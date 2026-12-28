@@ -2722,6 +2722,19 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
                )
     end
 
+    test "Pi.ThreadRuntime.code_change/3 gives a v14 state the fields added since" do
+      assert {:ok,
+              %{v: 14, statuses: [], status_due: false, async_runs: runs, async_latest: latest}} =
+               HalC2.Pi.ThreadRuntime.code_change(nil, %{v: 14, turn: nil}, nil)
+
+      assert {runs, latest} == {%{}, %{}}
+
+      kept = %{v: 14, turn: nil, statuses: [:waiting], status_due: true}
+
+      assert {:ok, %{statuses: [:waiting], status_due: true}} =
+               HalC2.Pi.ThreadRuntime.code_change(nil, kept, nil)
+    end
+
     test "Codex.ThreadRuntime.code_change/3 preserves last_run for wake origin attribution" do
       assert {:ok, %{last_run: "run-codex-1"}} =
                HalC2.Codex.ThreadRuntime.code_change(

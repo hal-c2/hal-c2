@@ -63,7 +63,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   alias HalC2.Orchestration.{AppliedModel, Entities, ToolImages, UnreadSteers}
   alias HalC2.Pi.{AsyncSubagents, ExtensionStatus}
 
-  @state_version 15
+  @state_version 14
   # Extension failures queued between turns: only the newest are kept, so an
   # extension failing on a timer while idle cannot grow state without bound.
   @queued_extension_errors 20
@@ -1106,6 +1106,8 @@ defmodule HalC2.Pi.ThreadRuntime do
   def code_change(_old, state, _extra), do: {:ok, migrate(state)}
 
   # Every older state shape migrates forward here.
+  # A field an older release can ignore is added at the same version, so going back to
+  # that release still works.
   defp migrate(%{v: @state_version} = state) do
     state =
       state
@@ -1117,6 +1119,10 @@ defmodule HalC2.Pi.ThreadRuntime do
       |> Map.put_new(:restart_late, [])
       |> Map.put_new(:late_run, nil)
       |> Map.put_new(:expiries, %{})
+      |> Map.put_new(:statuses, [])
+      |> Map.put_new(:status_due, false)
+      |> Map.put_new(:async_runs, %{})
+      |> Map.put_new(:async_latest, %{})
 
     if Map.has_key?(state, :last_run_id) do
       state
@@ -1135,18 +1141,6 @@ defmodule HalC2.Pi.ThreadRuntime do
   # A wake's deliveries were refs, which name nothing once the runtime is gone.
   defp migrate(%{v: 12} = state), do: state |> Map.merge(%{v: 13, wake: nil}) |> migrate()
   # A Pi launched before workspace trust was launched trusted.
-  defp migrate(%{v: 14} = state),
-    do:
-      state
-      |> Map.merge(%{
-        v: 15,
-        statuses: [],
-        status_due: false,
-        async_runs: %{},
-        async_latest: %{}
-      })
-      |> migrate()
-
   defp migrate(%{v: 13} = state), do: state |> Map.merge(%{v: 14, trusted: true}) |> migrate()
 
   # Steers out at the upgrade are labelled with no steer: one Pi rejects is not resent.
