@@ -207,6 +207,7 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   # that settles its subagents then mostly sweeps, as only then must it leave this one.
   def command(state) do
     frequency(
+      # Settling gives an armed resume up, so it is drawn often while one is.
       [
         {if(state.limited, do: 1, else: 8), {:call, __MODULE__, :limit, [false]}},
         {cond do
@@ -232,6 +233,10 @@ defmodule HalC2.LimitedThreadsResumePropTest do
       ] ++
         if(armable?(state),
           do: [{4, {:call, __MODULE__, :act_between, [oneof([:snooze_by_hand, choice()])]}}],
+          else: []
+        ) ++
+        if(state.limited and state.armed != nil and state.armed.auto,
+          do: [{5, {:call, __MODULE__, :wake, [:settle]}}],
           else: []
         ) ++
         if(state.limited,
