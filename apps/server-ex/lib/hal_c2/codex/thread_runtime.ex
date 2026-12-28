@@ -906,6 +906,15 @@ defmodule HalC2.Codex.ThreadRuntime do
         state = resolve_request(%{state | requests: requests}, request_id, decision)
         {:reply, :ok, state}
 
+      {{:permissions, rpc_id, grant, {thread, turn_id}}, requests} ->
+        decision = response["decision"] || "decline"
+        # The answer has no cancel, which for the other approvals ends the turn that asked.
+        if decision == "cancel", do: interrupt_unwaited(state, thread, turn_id)
+        answer = HalC2.Codex.Permissions.answer(grant, decision)
+        Connection.respond(state.conn, rpc_id, {:ok, answer})
+        state = resolve_request(%{state | requests: requests}, request_id, decision)
+        {:reply, :ok, state}
+
       {request, requests} ->
         decision = response["decision"] || "decline"
         told = codex_decision(request, decision, by_user?(response))
@@ -1416,27 +1425,6 @@ defmodule HalC2.Codex.ThreadRuntime do
       for {mime, data} <- HalC2.Attachments.native_images(attachments),
           do: %{"type" => "image", "url" => "data:#{mime};base64,#{data}"}
   end
-
-  # A permissions request: file writes are a file change,
-  # file reads a file read; anything else stays a plain permission. Paths may
-  # come as read/write lists or as entries naming a glob or special path: only
-  # the access they ask for decides the kind.
-  defp permissions_kind(%{"fileSystem" => %{} = fs}) do
-    entries = fs["entries"] || []
-
-    cond do
-      (fs["write"] || []) != [] or Enum.any?(entries, &(&1["access"] == "write")) ->
-        "file-change"
-
-      (fs["read"] || []) != [] or Enum.any?(entries, &(&1["access"] == "read")) ->
-        "file-read"
-
-      true ->
-        "permission"
-    end
-  end
-
-  defp permissions_kind(_permissions), do: "permission"
 
   defp non_empty(value, default) when is_binary(value),
     do: if(String.trim(value) == "", do: default, else: String.trim(value))
@@ -2141,6 +2129,23 @@ defmodule HalC2.Codex.ThreadRuntime do
     %{state | allowances: allowances}
   end
 
+  # Codex's reason is the prompt; what approving allows is the approval's own reason, which
+  # clients show in full.
+  defp ask_approval(state, id, "item/permissions/requestApproval", params) do
+    %{kind: kind, text: text, grant: grant} =
+      HalC2.Codex.Permissions.read(params["permissions"])
+
+    native = params["approvalId"] || params["itemId"] || "request-#{id}"
+    options = HalC2.Codex.Permissions.options()
+    fields = %{"reason" => text}
+
+    {state, request_id} =
+      open_request(flush(state), native, kind, params["reason"], options, fields)
+
+    request = {:permissions, id, grant, {params["threadId"], params["turnId"]}}
+    %{state | requests: Map.put(state.requests, request_id, request)}
+  end
+
   defp ask_approval(state, id, method, params) do
     {kind, prompt} =
       case method do
@@ -2163,9 +2168,6 @@ defmodule HalC2.Codex.ThreadRuntime do
 
         "applyPatchApproval" ->
           {"file-change", file_change_prompt(state, params)}
-
-        _ ->
-          {permissions_kind(params["permissions"]), params["reason"]}
       end
 
     native =
@@ -2184,6 +2186,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   # The app-server request id a pending request is waiting to answer.
   defp request_rpc_id({:question, id, _question_ids}), do: id
   defp request_rpc_id({:elicitation, id, _params}), do: id
+  defp request_rpc_id({:permissions, id, _grant, _turn}), do: id
   defp request_rpc_id({:untracked, request}), do: request_rpc_id(request)
   defp request_rpc_id({:legacy, id}), do: id
   defp request_rpc_id(id), do: id

@@ -169,8 +169,18 @@ defmodule HalC2.Steps.Providers.Codex do
     decision =
       World.await_provider_log(context, "codex", &(get_in(&1, ["in", "id"]) == "approval-1"))
 
-    assert get_in(decision, ["in", "result", "decision"]) == "accept"
+    result = get_in(decision, ["in", "result"])
     World.await_runs(context, @thread, ["completed"])
+
+    # Extra permissions are answered with the access itself, which the fake then says it has.
+    if context.request["kind"] == "permission" do
+      network = %{"network" => %{"enabled" => true}}
+      assert result == %{"permissions" => network, "scope" => "turn"}
+      await_item(context, &(&1["text"] == ~s(granted ["network"])))
+    else
+      assert result["decision"] == "accept"
+    end
+
     context
   end
 
@@ -5237,14 +5247,14 @@ Red"} <- StreamState.get(state, "message")[message],
        %{args: [access, path]} = context do
     context = start_waiting(context)
     kind = if access == "write files", do: "write", else: "read"
+    pattern = %{"type" => "glob_pattern", "pattern" => path}
+    asked = %{"fileSystem" => %{"entries" => [%{"access" => kind, "path" => pattern}]}}
 
-    codex_request(context, "approval-perm", "item/permissions/requestApproval", %{
+    context
+    |> Map.put(:access_asked, asked)
+    |> codex_request("approval-perm", "item/permissions/requestApproval", %{
       "itemId" => "perm-1",
-      "permissions" => %{
-        "fileSystem" => %{
-          "entries" => [%{"access" => kind, "path" => %{"type" => "glob", "value" => path}}]
-        }
-      }
+      "permissions" => asked
     })
   end
 
@@ -5258,7 +5268,7 @@ Red"} <- StreamState.get(state, "message")[message],
   step "Codex is answered as before", context do
     respond(context, "accept")
     answer = codex_answer(context, "approval-perm")
-    assert get_in(answer, ["result", "decision"]) == "accept"
+    assert answer["result"] == %{"permissions" => context.access_asked, "scope" => "turn"}
     context
   end
 
