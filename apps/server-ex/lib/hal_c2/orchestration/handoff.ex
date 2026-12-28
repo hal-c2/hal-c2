@@ -1978,43 +1978,109 @@ defmodule HalC2.Orchestration.Handoff do
   defp merge_backs(state, merges, ids, at, max_chars) do
     max_chars = div(max_chars, max(length(merges), 1))
 
-    merges
-    |> Enum.reduce({[], []}, fn transfer, {texts, changes} ->
-      fork_id = transfer["sourceThreadId"]
-      fork = HalC2.Streams.state(fork_id)
+    {texts, changes} =
+      merges
+      |> Enum.with_index(1)
+      |> Enum.map(fn {transfer, nth} ->
+        handoff_id = "context-handoff:#{transfer["id"]}"
+
+        case fork_work(transfer, max_chars) do
+          {:rewound, title} ->
+            {nil, withdrawn(state, transfer, handoff_id, title, ids, at, nth)}
+
+          # A fork that is gone since a run took this first is read as that run was to get it.
+          {:gone, range} ->
+            text = taken(state, handoff_id, max_chars)
+            {text, brought(state, transfer, handoff_id, range, text, ids, at)}
+
+          {text, range} ->
+            {text, brought(state, transfer, handoff_id, range, text, ids, at)}
+        end
+      end)
+      |> Enum.unzip()
+
+    {texts |> Enum.reject(&is_nil/1) |> Enum.join("\n\n"), Enum.concat(changes)}
+  end
+
+  # The work `transfer` stands for, as its fork has it now, and the runs it covers:
+  # `:gone` for the work when the fork no longer has them. `{:rewound, title}` when the
+  # fork was taken back past all of it, so there is none to bring any more.
+  defp fork_work(%{"sourceThreadId" => fork_id} = transfer, max_chars) do
+    HalC2.Streams.read(fork_id, fn fork ->
       runs = StreamState.get(fork, "run")
-      to = get_in(runs, [transfer["sourcePoint"]["runId"], "ordinal"]) || 0
+      last = runs[transfer["sourcePoint"]["runId"]]
+      to = last["ordinal"] || 0
       from = get_in(runs, [get_in(transfer, ["basePoint", "runId"]), "ordinal"]) || 0
-      text = HalC2.Streams.read(fork_id, &transcript(&1, to + 1, from, max_chars))
+      text = transcript(fork, to + 1, from, max_chars)
       title = get_in(StreamState.get(fork, "thread"), [fork_id, "title"]) || fork_id
-      handoff_id = "context-handoff:#{transfer["id"]}"
 
-      # A fork that is gone since a run took this first is read as that run was to get it.
-      merged =
-        if text,
-          do: "From the fork \"#{title}\":\n\n#{text}",
-          else: taken(state, handoff_id, max_chars)
-
-      settled =
-        settle(state, transfer, ids.run, at, %{
-          "status" => "consumed",
-          "resolution" => %{"strategy" => "portable_context", "contextHandoffId" => handoff_id}
-        })
-
-      handoff =
-        handoff(
-          handoff_id,
-          transfer,
-          ids,
-          {from + 1, to},
-          "fork_delta_summary",
-          merged,
-          at
-        )
-
-      {texts ++ List.wrap(merged), changes ++ [settled, handoff]}
+      cond do
+        text != nil -> {"From the fork \"#{title}\":\n\n#{text}", {from + 1, to}}
+        last == nil -> {:gone, {from + 1, to}}
+        Enum.any?(runs, &rolled_back_in?(&1, from, to)) -> {:rewound, title}
+        true -> {nil, {from + 1, to}}
+      end
     end)
-    |> then(fn {texts, changes} -> {Enum.join(texts, "\n\n"), changes} end)
+  end
+
+  defp rolled_back_in?({_id, run}, from, to),
+    do: run["ordinal"] in (from + 1)..to//1 and run["status"] == "rolled_back"
+
+  defp brought(state, transfer, handoff_id, range, text, ids, at) do
+    [
+      settle(state, transfer, ids.run, at, %{
+        "status" => "consumed",
+        "resolution" => %{"strategy" => "portable_context", "contextHandoffId" => handoff_id}
+      }),
+      handoff(handoff_id, transfer, ids, range, "fork_delta_summary", text, at)
+    ]
+  end
+
+  # A merge whose work the fork took back is over: no run waits for it, the thread's next
+  # merge from the fork starts where it did, and the run that would have brought it says
+  # so. What an earlier run was to hand over of it is told to nobody after this.
+  defp withdrawn(state, transfer, handoff_id, title, ids, at, nth) do
+    message =
+      "The fork \"#{title}\" was rewound past the work waiting to be merged back, so the " <>
+        "agent was not given it. Merge the fork back again to bring what it has now."
+
+    ended =
+      Orchestration.upsert(state, "context-transfer", transfer["id"], fn entity ->
+        Map.merge(entity, %{
+          "status" => "failed",
+          "error" => message,
+          "targetRunId" => ids.run,
+          "updatedAt" => at,
+          "consumedAt" => nil
+        })
+      end)
+
+    kept =
+      if StreamState.get(state, "context-handoff")[handoff_id],
+        do:
+          Orchestration.upsert(state, "context-handoff", handoff_id, fn entity ->
+            Map.merge(entity, %{
+              "status" => "superseded",
+              "summaryText" => "",
+              "updatedAt" => at
+            })
+          end)
+
+    id = "turn-item:merge-back-withdrawn:#{transfer["id"]}"
+
+    # After the message that starts the run, which takes the next place.
+    notice =
+      Orchestration.Entities.turn_item(
+        Map.put_new(ids, :root_node, nil),
+        id,
+        "system_notice",
+        Orchestration.next_ordinal(state) + nth,
+        "completed",
+        at,
+        %{"title" => "Fork not merged back", "message" => message, "level" => "error"}
+      )
+
+    Enum.reject([ended, kept, Orchestration.create("turn-item", id, notice)], &is_nil/1)
   end
 
   defp taken(state, handoff_id, max_chars) do

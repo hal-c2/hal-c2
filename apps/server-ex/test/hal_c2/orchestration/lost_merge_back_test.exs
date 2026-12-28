@@ -75,6 +75,63 @@ defmodule HalC2.Orchestration.LostMergeBackTest do
     refute context =~ "asked in two 2"
   end
 
+  describe "a merge whose fork was rewound past its work" do
+    test "is over with the next message, which says so and brings none of it" do
+      :ok = merge_back("one", "first")
+      assert ended(2, "failed", %{"unsent" => true}) =~ "asked in one 2"
+      rewind("one", 2)
+
+      refute ended(3, "completed") =~ "asked in one 2"
+      assert [%{"status" => "failed", "error" => error, "targetRunId" => "run-3"}] = merges()
+
+      assert error =~
+               ~s(The fork "Parent fork" was rewound past the work waiting to be merged back)
+
+      assert [%{"runId" => "run-3", "level" => "error", "message" => ^error}] = notices()
+
+      # It holds up no other fork, and no agent that takes the thread over is told of it.
+      assert Handoff.merges_waiting(Streams.state("parent")) == []
+      refute plan("parent", 4, "po").context =~ "asked in one 2"
+
+      # The fork's next merge brings what it did instead, from where this one was to start.
+      commit("one", turn("one", 3, "completed"))
+      :ok = merge_back("one", "second")
+      context = ended(4, "completed")
+      assert context =~ "asked in one 3"
+      refute context =~ "asked in one 2"
+      assert [_only] = notices()
+    end
+
+    test "is over when no run had taken it yet" do
+      :ok = merge_back("one", "first")
+      rewind("one", 2)
+      refute ended(2, "completed") =~ "asked in one 2"
+      assert [%{"status" => "failed"}] = merges()
+      assert [%{"runId" => "run-2"}] = notices()
+    end
+
+    test "is no part of a run that took it, was queued again and then ran" do
+      :ok = merge_back("one", "first")
+      assert ended(2, "queued", %{"startedAt" => nil}) =~ "asked in one 2"
+      rewind("one", 2)
+      refute ended(2, "completed") =~ "asked in one 2"
+      refute plan("parent", 3, "po").context =~ "asked in one 2"
+    end
+
+    test "brings what the rewind left of it" do
+      commit("one", turn("one", 3, "completed"))
+      :ok = merge_back("one", "first")
+      ended(2, "failed", %{"unsent" => true})
+      rewind("one", 3)
+
+      context = ended(3, "completed")
+      assert count(context, "asked in one 2") == 1
+      refute context =~ "asked in one 3"
+      assert [%{"status" => "consumed"}] = merges()
+      assert notices() == []
+    end
+  end
+
   # Run `n` of the parent takes what waits and ends as said: what its agent was handed.
   defp ended(n, status, fields \\ %{}) do
     plan = plan("parent", n, "pt")
@@ -146,6 +203,15 @@ defmodule HalC2.Orchestration.LostMergeBackTest do
           StreamState.list(Streams.state("parent"), "context-transfer"),
         do: transfer
   end
+
+  defp notices do
+    for %{"title" => "Fork not merged back"} = item <-
+          StreamState.list(Streams.state("parent"), "turn-item"),
+        do: item
+  end
+
+  defp rewind(thread, n),
+    do: commit(thread, turn(thread, n, "rolled_back", %{"completedAt" => @at}))
 
   defp commit(thread, rows) do
     changes = for {kind, entity} <- rows, do: {kind, entity["id"], Patch.diff(nil, entity)}

@@ -1418,6 +1418,35 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
     context
   end
 
+  step "the user rewound {string} past the work it was merged back for",
+       %{args: [fork]} = context do
+    last = length(World.runs(context, fork))
+    context = World.rollback(context, fork, last - 1, %{"restoreFiles" => false})
+    assert {:ok, _} = context.reply
+    World.await_state(context, fork, &(run(&1, last)["status"] == "rolled_back"), 10_000)
+    context
+  end
+
+  step "{string} says that {string} was not merged back", %{args: [thread, fork]} = context do
+    title = World.thread(context, fork)["title"]
+
+    assert [%{"title" => "Fork not merged back", "level" => "error"} = notice] =
+             context
+             |> World.state(thread)
+             |> StreamState.list("turn-item")
+             |> Enum.filter(&(&1["type"] == "system_notice"))
+
+    assert notice["runId"] == World.latest_run(context, thread)["id"]
+    assert notice["message"] =~ ~s(The fork "#{title}" was rewound past the work waiting)
+    context
+  end
+
+  step "no merge-back waits for the next message of {string}", %{args: [thread]} = context do
+    assert [%{"status" => "failed"}] = merge_backs(context, thread)
+    assert HalC2.Orchestration.Handoff.merges_waiting(World.state(context, thread)) == []
+    context
+  end
+
   step "the earlier merge-back transfer is superseded by the new one", context do
     assert {:ok, _} = context.reply
     [earlier, later] = merge_backs(context, "t1")

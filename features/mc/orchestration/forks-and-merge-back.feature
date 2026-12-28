@@ -404,6 +404,18 @@ Feature: Forking a thread and merging work back
       | stopped it     | another account of Codex |
       | its run failed | another agent            |
 
+  # The review of hal-c2#4318: the work a lost message was to bring was kept, and sent although the
+  # fork had been taken back past it since.
+  @mc
+  Scenario: Merged work its fork was rewound past is not sent with the next message
+    Given "f1" was merged back into "t1"
+    And the user sent "never read" to "t1" and stopped it before Codex got it
+    And the user rewound "f1" past the work it was merged back for
+    When the user sends "Carry on" to "t1" for the same agent
+    Then the agent is not given "write f1-work-1.txt" again
+    And "t1" says that "f1" was not merged back
+    And no merge-back waits for the next message of "t1"
+
   # hal-c2#4201: the history a new conversation is handed left out what was merged into its runs.
   @mc
   Scenario: An agent that takes a thread over is handed the work merged into it earlier

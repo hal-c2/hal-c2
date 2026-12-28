@@ -27,7 +27,10 @@ defmodule HalC2.HandoffDeltaPropTest do
   Forks are merged back between the runs. Their work goes with the next run, once, and with
   the one after it as long as the run it went with surely never got it to its agent
   (hal-c2#4201); from then on it is part of the run that brought it: a conversation handed
-  that run is handed it, and no other is. No fresh session starts while one waits.
+  that run is handed it, and no other is. No fresh session starts while one waits. A fork
+  taken back past its work (`rewind`) has none to bring: the merge that waited for it ends
+  with the next run that starts, which says so, and nobody is handed the work. What an agent
+  got before that stays part of its run.
 
   What each conversation holds is kept beside the stream, from what each run was handed.
   The stream is kept in memory (`HalC2.StreamState`); the plan is a read of it and of the
@@ -45,6 +48,8 @@ defmodule HalC2.HandoffDeltaPropTest do
               [:unsent, :unasked, :unqueued]
   # What surely left the run's message, and what it was to bring, unread.
   @unread [:refused, :returned, :unsent, :unasked, :unqueued]
+  # What leaves nothing of the run's plan: it did not start, or its start was taken back.
+  @unstarted [:refused, :returned, :unqueued]
   # A conversation: the run it began with, the runs it surely holds, whether what it was
   # last handed may not have arrived, and whether an account left it for a new one.
   @empty %{since: 0, runs: [], unsure?: false, left?: false}
@@ -57,6 +62,16 @@ defmodule HalC2.HandoffDeltaPropTest do
   @forks 5
 
   setup_all do
+    previous = Application.fetch_env(:hal_c2, :home)
+
+    # `scratch_home/1` is undone by the process that called it, which ends before the tests.
+    on_exit(fn ->
+      case previous do
+        {:ok, home} -> Application.put_env(:hal_c2, :home, home)
+        :error -> Application.delete_env(:hal_c2, :home)
+      end
+    end)
+
     home = HalC2.Prop.scratch_home("handoff-delta")
     start_supervised!({HalC2.Store, path: Path.join(home, "hal-c2.sqlite")})
     start_supervised!(Streams)
@@ -70,6 +85,7 @@ defmodule HalC2.HandoffDeltaPropTest do
     forall cmds <- commands(__MODULE__) do
       Process.put(:stream, stream())
       Process.put(:held, %{})
+      for k <- 1..@forks, do: fork_ran(k, "completed")
       {history, state, result} = run_commands(__MODULE__, cmds)
 
       (result == :ok)
@@ -82,8 +98,8 @@ defmodule HalC2.HandoffDeltaPropTest do
 
   # runs: `{ordinal, outcome}` newest first; fresh: the latest run that started a fresh
   # session, 0 for none; merges: by fork, the run that got its work to an agent, `:waiting`
-  # while none has.
-  def initial_state, do: %{runs: [], fresh: 0, merges: %{}}
+  # while none has, `:over` once it ended without; rewound: the forks taken back.
+  def initial_state, do: %{runs: [], fresh: 0, merges: %{}, rewound: []}
 
   def command(state) do
     run =
@@ -96,7 +112,13 @@ defmodule HalC2.HandoffDeltaPropTest do
        ]}
 
     merge = {:call, __MODULE__, :merge, [map_size(state.merges) + 1]}
-    if merge?(state), do: frequency([{3, run}, {1, merge}]), else: run
+    merges = if merge?(state), do: [{1, merge}], else: []
+
+    rewinds =
+      for k <- Map.keys(state.merges) -- state.rewound,
+          do: {1, {:call, __MODULE__, :rewind, [k]}}
+
+    frequency([{3, run} | merges ++ rewinds])
   end
 
   def precondition(state, {:call, _, :run, [n, _, _, fresh?]}),
@@ -104,6 +126,9 @@ defmodule HalC2.HandoffDeltaPropTest do
 
   def precondition(state, {:call, _, :merge, [k]}),
     do: k == map_size(state.merges) + 1 and merge?(state)
+
+  def precondition(state, {:call, _, :rewind, [k]}),
+    do: is_map_key(state.merges, k) and k not in state.rewound
 
   # One waits at most (`HalC2.Orchestration.Fork.refusal/3`).
   defp merge?(state), do: map_size(state.merges) < @forks and waiting(state) == []
@@ -114,15 +139,28 @@ defmodule HalC2.HandoffDeltaPropTest do
     fresh = if fresh? and outcome != :unqueued, do: n, else: state.fresh
 
     merges =
-      if outcome in @unread,
-        do: state.merges,
-        else: Map.new(state.merges, fn {k, got} -> {k, if(got == :waiting, do: n, else: got)} end)
+      Map.new(state.merges, fn
+        {k, :waiting} ->
+          cond do
+            k in state.rewound -> {k, if(outcome in @unstarted, do: :waiting, else: :over)}
+            outcome in @unread -> {k, :waiting}
+            true -> {k, n}
+          end
+
+        ended ->
+          ended
+      end)
 
     %{state | runs: [{n, outcome} | state.runs], fresh: fresh, merges: merges}
   end
 
   def next_state(state, _result, {:call, _, :merge, [k]}),
     do: put_in(state.merges[k], :waiting)
+
+  def next_state(state, _result, {:call, _, :rewind, [k]}),
+    do: %{state | rewound: [k | state.rewound]}
+
+  def postcondition(_state, {:call, _, :rewind, [_k]}, result), do: result == :ok
 
   def postcondition(_state, {:call, _, :merge, [_k]}, refusal), do: is_binary(refusal)
 
@@ -137,10 +175,13 @@ defmodule HalC2.HandoffDeltaPropTest do
 
     merges? =
       Enum.all?(state.merges, fn {k, got} ->
-        times(plan.context, work(k)) == if(got == :waiting or got in handed, do: 1, else: 0)
+        brought? = if got == :waiting, do: k not in state.rewound, else: got in handed
+        times(plan.context, work(k)) == if(brought?, do: 1, else: 0)
       end)
 
-    merges? and
+    over = for k <- waiting(state), k in state.rewound, do: "merge-#{k}"
+
+    merges? and Enum.sort(said_over(plan)) == Enum.sort(over) and
       cond do
         found == nil -> whole?
         found.since < state.fresh -> plan.new_conversation and whole?
@@ -204,7 +245,7 @@ defmodule HalC2.HandoffDeltaPropTest do
     # provider thread has read to, and marks a handoff no answer confirmed, as
     # `HalC2.Orchestration` does.
     taken =
-      if outcome in [:refused, :returned, :unqueued],
+      if outcome in @unstarted,
         do: [],
         else:
           for(
@@ -301,6 +342,9 @@ defmodule HalC2.HandoffDeltaPropTest do
     Handoff.fresh_refusal(stream)
   end
 
+  # Fork `k` is taken back to where it was forked.
+  def rewind(k), do: fork_ran(k, "rolled_back")
+
   defp hold(native, held), do: Process.put(:held, Map.put(Process.get(:held), native, held))
 
   # --- helpers --------------------------------------------------------------------
@@ -318,6 +362,22 @@ defmodule HalC2.HandoffDeltaPropTest do
       Streams.commit(id, :thread, [
         {"thread", id, %{"s" => %{"id" => id, "title" => id}}} | changes
       ])
+  end
+
+  # How fork `k`'s own turn stands. The forks are made once, for every case.
+  defp fork_ran(k, status) do
+    {:ok, _} =
+      Streams.commit("fork-#{k}", :thread, [
+        {"run", "fork-#{k}-run-2", %{"s" => %{"status" => status}}}
+      ])
+
+    :ok
+  end
+
+  # The merges the run says were not brought.
+  defp said_over(plan) do
+    for {"turn-item", "turn-item:merge-back-withdrawn:" <> merge, _patch} <- plan.changes,
+        do: merge
   end
 
   defp fork_run(id, n, answer) do
