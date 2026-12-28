@@ -149,6 +149,29 @@ defmodule HalC2.ClaudeUnstartedTest do
     assert claude_session(context) == session
   end
 
+  # A Claude that refuses full access as root says so among whatever else it printed, and
+  # starts again once it can (upstream #23804).
+  test "a turn refused full access as root says only that, and the next one starts",
+       %{context: context, command: command} do
+    session = claude_session(context)
+    release_claude(context)
+    Application.put_env(:hal_c2, :claude_command, command)
+    # The fake launched below reads it; the thread was made in full access.
+    World.put_os_env("FAKE_CLAUDE_AS_ROOT", "Warning: a deprecated API is used")
+    World.post_message(context, @thread, "try once")
+    World.await_latest_run(context, @thread, "failed")
+
+    assert List.last(World.runs(context, @thread))["failure"] ==
+             "Full access cannot be used with root or sudo privileges. Claude said: " <>
+               "--dangerously-skip-permissions cannot be used with root/sudo privileges " <>
+               "for security reasons"
+
+    World.put_os_env("FAKE_CLAUDE_AS_ROOT", nil)
+    World.post_message(context, @thread, "where are we")
+    World.await_latest_run(context, @thread, "completed")
+    assert resume_of(context) == session
+  end
+
   # #3519's second counterexample: the turn that could not start reached no Claude, so
   # the next turn, which resumes the session, hands Claude its message before its own,
   # as it does a turn refused for background work (Upstream #16287). The user wrote it
