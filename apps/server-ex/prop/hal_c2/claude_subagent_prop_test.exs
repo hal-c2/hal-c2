@@ -32,6 +32,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
   #29801). The commands a subagent leaves open when it finishes before any Stop are
   not promised here; a workflow's agent's are, in `claude_workflow_members_prop_test.exs`.
 
+  A file Claude or a subagent edits is shown as the diff Claude reported beside its result,
+  when it did, never as the words of the result: those of a refused edit are its failure.
+
   A steer first asks Claude to move each subagent the turn waits on to the background, and
   no other. One it moved runs on, its launch call answered, until its task's notification
   ends it; one it did not stays the turn's, as if never asked (Upstream #19210).
@@ -248,7 +251,8 @@ defmodule HalC2.ClaudeSubagentPropTest do
   #   turn shows; n: a counter for unique ids; stopped: whether the user pressed Stop;
   #   ended: whether the turn ended, after which nothing more is said; opens: the id of
   #   each command a subagent left open -> %{agent, status}, its status :unknown when
-  #   its subagent finished before any Stop. An agent's status is the subagent's.
+  #   its subagent finished before any Stop. An agent's status is the subagent's; edits: the
+  #   file edits, each {n, who made it, how it ended}, in no order.
   def initial_state,
     do: %{
       parent: [],
@@ -260,7 +264,8 @@ defmodule HalC2.ClaudeSubagentPropTest do
       n: 1,
       stopped: false,
       ended: false,
-      opens: %{}
+      opens: %{},
+      edits: []
     }
 
   def command(%{ended: true, calls: calls}) do
@@ -283,6 +288,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
       {3, {:call, __MODULE__, :parent_says, [n, boolean()]}},
       {3, {:call, __MODULE__, :parent_streams, [n, open != nil]}},
       {1, {:call, __MODULE__, :parent_runs, [n]}},
+      {2, {:call, __MODULE__, :edits, [oneof([:parent | running]), n, edit_end()]}},
       {1, {:call, __MODULE__, :stray, [n]}},
       {1, {:call, __MODULE__, :parent_calls, [n]}},
       {1, {:call, __MODULE__, :send_nobody, [n]}},
@@ -380,7 +386,15 @@ defmodule HalC2.ClaudeSubagentPropTest do
     |> frequency()
   end
 
+  # A diff placed in the file, of a new file, none (a subagent's), or a refused edit.
+  defp edit_end, do: oneof([:placed, :created, :unplaced, :refused])
+
   def precondition(%{ended: true}, {:call, _, name, _}), do: name in [:owner, :check]
+
+  def precondition(%{open: open}, {:call, _, :edits, [:parent, _, _]}), do: open == nil
+
+  def precondition(%{agents: agents}, {:call, _, :edits, [a, _, _]}),
+    do: match?(%{done: false}, agents[a])
 
   def precondition(%{stopped: stopped, open: open}, {:call, _, :end_turn, []}),
     do: stopped and open == nil
@@ -469,6 +483,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
     do: %{state | parent: state.parent ++ [snapshot(text, settled)], open: nil}
 
   defp step(state, _call, :parent_runs), do: %{state | commands: state.commands + 1}
+
+  defp step(state, {_, _, _, [who, n, how]}, :edits),
+    do: %{state | edits: [{n, who, how} | state.edits]}
 
   defp step(state, {_, _, _, [a]}, name) when name in [:start_agent, :resume_missed],
     do:
@@ -632,6 +649,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
       parent: state.parent,
       commands: state.commands,
       sends: state.sends,
+      edits: Map.new(state.edits, fn {n, who, how} -> {{who, n}, edited(n, how)} end),
       agents:
         Map.new(state.agents, fn {a, agent} ->
           opens =
@@ -651,6 +669,12 @@ defmodule HalC2.ClaudeSubagentPropTest do
         end)
     }
   end
+
+  # {status, lines added and removed, failure} an edit shows, with the diff's changed lines.
+  defp edited(n, :placed), do: {"completed", 1, 1, ["-old #{n}", "+new #{n}"], nil}
+  defp edited(n, :created), do: {"completed", 1, 0, ["+new #{n}"], nil}
+  defp edited(_n, :unplaced), do: {"completed", nil, nil, [], nil}
+  defp edited(_n, :refused), do: {"failed", nil, nil, [], "String not found."}
 
   # What check/0 saw, less the commands the model promises nothing for.
   defp known(seen, state) do
@@ -695,6 +719,49 @@ defmodule HalC2.ClaudeSubagentPropTest do
   defp snapshot(text, true), do: text <> "settled"
 
   def parent_runs(n), do: says(run("cmd-#{n}", "make #{n}"))
+
+  def edits(who, n, how) do
+    path = "/work/f#{n}.txt"
+    result = %{"type" => "tool_result", "tool_use_id" => "edit-#{n}", "content" => "Updated."}
+
+    refused = %{
+      "content" => "<tool_use_error>String not found.</tool_use_error>",
+      "is_error" => true
+    }
+
+    placed = %{
+      "filePath" => path,
+      "originalFile" => "the whole file",
+      "structuredPatch" => [
+        %{
+          "oldStart" => 7,
+          "oldLines" => 1,
+          "newStart" => 7,
+          "newLines" => 1,
+          "lines" => ["-old #{n}", "+new #{n}"]
+        }
+      ]
+    }
+
+    created = %{
+      "type" => "create",
+      "filePath" => path,
+      "content" => "new #{n}\n",
+      "structuredPatch" => []
+    }
+
+    ended =
+      case how do
+        :placed -> [result] |> user() |> Map.put("tool_use_result", placed)
+        :created -> [result] |> user() |> Map.put("tool_use_result", created)
+        :unplaced -> user([result])
+        :refused -> user([Map.merge(result, refused)])
+      end
+
+    input = %{"file_path" => path, "old_string" => "old #{n}", "new_string" => "new #{n}"}
+    messages = [assistant("m-edit-#{n}", [tool_use("edit-#{n}", "Edit", input)]), ended]
+    says(if who == :parent, do: messages, else: Enum.map(messages, &under(who, &1)))
+  end
 
   def start_agent(a) do
     says([
@@ -1010,6 +1077,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
 
         {a,
          %{
+           edits: file_changes(child_items),
            prompt: prompt,
            said: Enum.map(said, &elem(&1, 1)),
            commands: Enum.count(child_items, &(&1["type"] == "command_execution")),
@@ -1023,7 +1091,14 @@ defmodule HalC2.ClaudeSubagentPropTest do
          }}
       end
 
+    {edits, agents} =
+      Enum.reduce(agents, {%{parent: file_changes(items)}, %{}}, fn {a, agent}, {edits, agents} ->
+        {mine, agent} = Map.pop(agent, :edits)
+        {Map.put(edits, a, mine), Map.put(agents, a, agent)}
+      end)
+
     %{
+      edits: for({who, mine} <- edits, {n, edit} <- mine, into: %{}, do: {{who, n}, edit}),
       parent:
         for(
           %{"type" => "assistant_message"} = item <- Enum.sort_by(items, & &1["ordinal"]),
@@ -1033,6 +1108,22 @@ defmodule HalC2.ClaudeSubagentPropTest do
       sends: Enum.count(items, &(&1["toolName"] == "SendMessage")),
       agents: agents
     }
+  end
+
+  # Each file edit by its number, as `edited/2` has it.
+  defp file_changes(items) do
+    for %{"type" => "file_change", "id" => id} = item <- items do
+      [n] = Regex.run(~r/edit-(\d+)\z/, id, capture: :all_but_first)
+      n = String.to_integer(n)
+
+      changed =
+        for <<sign, _::binary>> = line <- String.split(item["diffStr"] || "", "\n"),
+            sign in ~c"+-",
+            line not in ["--- a//work/f#{n}.txt", "--- /dev/null", "+++ b//work/f#{n}.txt"],
+            do: line
+
+      {n, {item["status"], item["additions"], item["deletions"], changed, item["failure"]}}
+    end
   end
 
   # --- Claude's messages ------------------------------------------------------------

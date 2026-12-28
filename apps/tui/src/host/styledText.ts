@@ -4,6 +4,7 @@ import { TextAttributes, type RGBA, type TextChunk } from "@opentui/core";
 import { printable } from "../controlCharacters.ts";
 import { clipCells } from "../format.ts";
 import { parseMarkdownTable, type MarkdownTable } from "../markdownTable.ts";
+import { MODEL_REFERENCE } from "../modelMentions.ts";
 import { parseThreadLink } from "../threadLinks.ts";
 import {
   codeFences,
@@ -84,6 +85,7 @@ const INLINE = new RegExp(
       .source,
     /<(?<auto>https?:\/\/[^>\s]+)>/u.source,
     /(?<![\p{L}\p{N}_/.])(?<www>www\.[^\s<>]*[^\s<>.,;:!?'"\]*_~])/u.source,
+    `(?<model>${MODEL_REFERENCE.source})`,
   ].join("|"),
   "gu",
 );
@@ -224,7 +226,10 @@ export function decodeEntities(text: string): string {
 
 const ESCAPABLE = `!"#$%&'()*+,-./:;<=>?@[\\]^_\`{|}~`;
 
-/** What a link reads instead of its written label, by address; null keeps the label. */
+/**
+ * What a link reads instead of its written label, by address, and what a model's reference
+ * (`model:claude/opus`) reads; null keeps what was written.
+ */
 export type LinkLabels = (url: string) => string | null;
 
 let linkLabels: LinkLabels | null = null;
@@ -318,6 +323,10 @@ export function inlineMarkdown(text: string, palette: Palette, base: ChunkStyle 
       else if (safe && (span.label === "" || url.split("/").at(-1) === label)) push(label, style);
       else if (safe) pushInline(label, style);
       else pushInline(label, {});
+    } else if (span.model !== undefined) {
+      const name = linkLabels?.(span.model) ?? null;
+      if (name === null) pushRaw(span.model, {});
+      else pushRaw(name, { fg: palette.accent });
     } else if (span.auto !== undefined) linked(span.auto, span.auto);
     else if (span.www !== undefined) {
       // What is cut off the address is given back as plain text.

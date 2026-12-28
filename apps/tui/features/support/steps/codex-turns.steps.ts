@@ -14,6 +14,7 @@ import {
   updateThread,
 } from "../threadWorld.ts";
 import {
+  addFileChange,
   addItem,
   itemsOf,
   linesOf,
@@ -240,7 +241,7 @@ step("the request for the admin is copied", (ctx: CodexTurnWorld) => {
 
 // --- One patch, several files -------------------------------------------------------------------
 
-/** What the MC projects for a Codex patch (codex_steps.exs): per-file headers in `diffStr`. */
+/** What the MC keeps of a Codex patch (codex_steps.exs), with per-file headers. */
 function patchDiff(edited: string, added: string, deleted: string, from: string, to: string) {
   return [
     `diff --git a/${edited} b/${edited}\n--- a/${edited}\n+++ b/${edited}\n@@ -1 +1 @@\n-a\n+b`,
@@ -262,7 +263,7 @@ step(
   ) => {
     await turns(ctx);
     await startRun(ctx, 30);
-    await addItem(ctx, "file_change", {
+    await addFileChange(ctx, patchDiff(edited, added, deleted, from, to), {
       fileName: edited,
       changes: [
         { operation: "update", path: edited },
@@ -270,7 +271,6 @@ step(
         { operation: "delete", path: deleted },
         { operation: "update", path: to, oldPath: from },
       ],
-      diffStr: patchDiff(edited, added, deleted, from, to),
     });
     await settleRun(ctx, "completed", 30);
     await openFold(ctx);
@@ -293,6 +293,7 @@ step("the rename shows it came from {string}", (ctx: CodexTurnWorld, from: strin
 
 step("the change shows every file's diff", async (ctx: CodexTurnWorld) => {
   await clickText(ctx, "a.ts");
+  await settle();
   const screen = await snapshot(ctx);
   for (const path of ["a.ts", "b.ts", "e.ts", "d.ts"]) expect(screen).toContain(path);
   for (const text of ["1 + b", "2 + second", "1 - gone", "1 - c"]) expect(screen).toContain(text);

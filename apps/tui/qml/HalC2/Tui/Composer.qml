@@ -284,10 +284,10 @@ Item {
             }
         }
 
-        // Files referenced with "@": a click on a chip drops it and its mention.
+        // Files and models referenced with "@": a click on a chip drops it and its mention.
         Item {
             objectName: "composerReferences"
-            visible: dock.model.references.length + dock.model.contexts.length + dock.model.citations.length > 0
+            visible: dock.model.references.length + dock.model.models.length + dock.model.contexts.length + dock.model.citations.length > 0
             flexDirection: "row"
             height: 1
             flexShrink: 0
@@ -300,6 +300,18 @@ Item {
                     flexShrink: 0
                     wrapMode: "none"
                     onMouseDown: Shell.dispatch("composer.reference.remove", { path: modelData.path })
+                    Span { text: "× "; color: Theme.colors.accent }
+                    Span { text: modelData.label; color: Theme.colors.text }
+                }
+            }
+            Repeater {
+                model: dock.model.models
+                delegate: Text {
+                    objectName: "composerNamedModel-" + modelData.token
+                    marginRight: 1
+                    flexShrink: 0
+                    wrapMode: "none"
+                    onMouseDown: Shell.dispatch("composer.reference.remove", { token: modelData.token })
                     Span { text: "× "; color: Theme.colors.accent }
                     Span { text: modelData.label; color: Theme.colors.text }
                 }
@@ -418,6 +430,7 @@ Item {
                 focusedBackgroundColor: Theme.colors.bg
                 // Typing breaks a `text` binding; follow the host's draft by hand
                 // (sent, cleared, restored from the editor).
+                document: dock.model.target
                 readonly property string hostText: dock.model.text
                 onHostTextChanged: if (text !== hostText) text = hostText
                 onTextEdited: Shell.dispatch("composer.text.set", { text: text })
@@ -425,6 +438,9 @@ Item {
                     if (event.key === "return" && !event.shift && !event.ctrl && !event.alt) {
                         Shell.dispatch("composer.submit")
                         event.accepted = true
+                    } else if (event.key === "return" || event.key === "kpenter" || event.key === "linefeed") {
+                        // An empty list item moves out of its list instead of starting a line.
+                        event.accepted = Shell.dispatch("composer.list.newLine") === true
                     } else if ((event.key === "up" || event.key === "down") && !event.shift && !event.ctrl && !event.alt) {
                         // Recall earlier prompts; the host declines when there is nothing to recall.
                         event.accepted = Shell.dispatch(event.key === "up" ? "composer.history.previous" : "composer.history.next") === true

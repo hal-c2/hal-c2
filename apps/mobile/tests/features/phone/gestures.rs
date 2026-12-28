@@ -621,6 +621,34 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
+    // A dialog of the shell's own: it has no Back of its own, so the window's
+    // takes it (its scrim is what says so), and the screen under the dialog is
+    // left where it is.
+    steps.step(
+        "the user is renaming it in a dialog over the thread",
+        |world, _, _| {
+            open_menu(world, THREAD)?;
+            pick(world, "rename")?;
+            world.wait_until(
+                |world| world.find("renameThreadTitle").is_some(),
+                |world| format!("the rename dialog: {}", screen(world)),
+            )?;
+            world.let_popups_settle()
+        },
+    );
+    steps.step(
+        "the app is still in front and the same thread is still the screen under it",
+        |world, _, _| {
+            expect!(world.part::<UnderMenu>().taken, "Back left the app");
+            world.sync()?;
+            expect!(
+                world.find("threadScreen").is_some() && shown_thread(world) == THREAD,
+                "{THREAD} under the dialog, not {}",
+                screen(world)
+            );
+            Ok(())
+        },
+    );
     steps.step("the phone leaves the app", |world, _, _| {
         expect!(!world.part::<UnderMenu>().taken, "the app took Back");
         Ok(())

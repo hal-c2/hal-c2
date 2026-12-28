@@ -88,6 +88,9 @@ defmodule HalC2.Claude.ConversationLoad do
 
   # The document a file goes as, if any, and how many bytes were read to tell. Its size is
   # looked at first, so a file there is no room for is never read.
+  # The path is `HalC2.Attachments.path/1`'s, which the orchestration gives each attachment
+  # of a message: a checked id inside the attachments folder, never a path a client names.
+  # sobelow_skip ["Traversal.FileModule"]
   defp document(%{path: path} = attachment, load, room) when is_binary(path) do
     with true <- load["pages"] < @max_pages and pdf?(attachment),
          {:ok, %File.Stat{type: :regular, size: size}} when size <= room <- File.stat(path),

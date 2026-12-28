@@ -38,6 +38,8 @@ interface Fixture {
 
 export interface TurnWorld extends ThreadWorld {
   turns?: Fixture;
+  /** What the MC keeps of each file change's diff, by its item. */
+  fileDiffs?: Record<string, string>;
 }
 
 export const time = (ms: number) => DateTime.makeUnsafe(new Date(ms));
@@ -157,6 +159,32 @@ export async function sync(ctx: TurnWorld): Promise<void> {
   await settle();
 }
 
+/**
+ * A file change as the MC sends it: with `hasDiff` and its counts in place of the diff, which
+ * `getFileChangeDiff` answers with.
+ */
+export async function addFileChange(
+  ctx: TurnWorld,
+  diff: string,
+  fields: Fields = {},
+): Promise<string> {
+  const starting = (mark: string) =>
+    diff.split("\n").filter((row) => row.startsWith(mark) && !row.startsWith(mark.repeat(3)));
+  const id = await addItem(ctx, "file_change", {
+    hasDiff: true,
+    additions: starting("+").length,
+    deletions: starting("-").length,
+    ...fields,
+  });
+  ctx.fileDiffs = { ...ctx.fileDiffs, [id]: diff };
+  ctx.fake!.override("getFileChangeDiff", async (_thread, item) => {
+    const kept = ctx.fileDiffs![item];
+    if (kept === undefined) throw new Error("That tool call has no diff in this thread.");
+    return kept;
+  });
+  return id;
+}
+
 /** Change the thread's own fields (interaction mode, …) and stream it. */
 export async function setThread(ctx: TurnWorld, fields: Fields): Promise<void> {
   const fixture = await turns(ctx);
@@ -216,7 +244,20 @@ export async function startRun(
 
 /** A turn item of the current run, a tenth of a second after the one before. */
 export async function addItem(ctx: TurnWorld, type: string, fields: Fields = {}): Promise<string> {
+  const id = putItem(ctx, await turns(ctx), type, fields);
+  await sync(ctx);
+  return id;
+}
+
+/** Commands `from` to `from + count - 1` of the turn, without streaming the thread for each. */
+export async function putCommands(ctx: TurnWorld, from: number, count: number): Promise<void> {
   const fixture = await turns(ctx);
+  for (let n = from; n < from + count; n += 1) {
+    putItem(ctx, fixture, "command_execution", commandFields(n, "completed"));
+  }
+}
+
+function putItem(ctx: TurnWorld, fixture: Fixture, type: string, fields: Fields): string {
   const run = latestRun(fixture);
   fixture.created += 1;
   const id = String(fields.id ?? `item-${fixture.created}`);
@@ -304,19 +345,20 @@ export async function addItem(ctx: TurnWorld, type: string, fields: Fields = {})
     });
   }
   fixture.items.push(item);
-  await sync(ctx);
   return id;
 }
 
 /** The nth command of the turn: `bun test cart-<n>`. */
 export const addCommand = (ctx: TurnWorld, n: number, status = "completed") =>
-  addItem(ctx, "command_execution", {
-    id: `call-${n}`,
-    status,
-    input: `bun test cart-${n}`,
-    output: status === "completed" ? "ok" : "",
-    ...(status === "completed" ? { exitCode: 0 } : {}),
-  });
+  addItem(ctx, "command_execution", commandFields(n, status));
+
+const commandFields = (n: number, status: string): Fields => ({
+  id: `call-${n}`,
+  status,
+  input: `bun test cart-${n}`,
+  output: status === "completed" ? "ok" : "",
+  ...(status === "completed" ? { exitCode: 0 } : {}),
+});
 
 /** Change an item (and its message, when it is one) and stream the thread. */
 export async function setItem(ctx: TurnWorld, id: string, fields: Fields): Promise<void> {

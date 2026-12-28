@@ -806,7 +806,7 @@ defmodule HalC2.MuseTest do
                  "completed"
                )
 
-      assert {:file, %{"fileName" => "src/a.ts", "oldStr" => "a", "newStr" => "b"}} =
+      assert {:file, %{"fileName" => "src/a.ts", "oldStr" => "a", "newStr" => "b"} = file} =
                ThreadRuntime.tool(
                  %{
                    "kind" => "toolCall",
@@ -815,6 +815,9 @@ defmodule HalC2.MuseTest do
                  },
                  "completed"
                )
+
+      assert %{"additions" => 1, "deletions" => 1, "diffStr" => "diff --git " <> _ = diff} = file
+      assert diff =~ "-a\n+b\n"
 
       assert {:web,
               %{"patterns" => ["elixir"], "results" => [%{"url" => "https://x", "title" => "X"}]}} =

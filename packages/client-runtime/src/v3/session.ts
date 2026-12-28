@@ -129,6 +129,7 @@ import {
   type ShapeFrame,
   type TerminalShape,
   type StreamResumePoint,
+  type WindowCut,
   type WindowedSubscription,
 } from "./clusterSocket.ts";
 import { type SettledAsk, ShellRows, ShellShapeFold, type ShellRow } from "./shellShape.ts";
@@ -295,9 +296,9 @@ const decodeAgentSessionError = Schema.decodeUnknownOption(
   ]),
 );
 
-// A thread opens as its newest runs holding about this many turn items, and each
-// page adds as many (the Qt desktop's window).
-const THREAD_WINDOW_ITEMS = 200;
+// A thread opens as its newest turn items, about this many of them, with the message
+// that started them; each page adds as many.
+const THREAD_WINDOW_ITEMS = 150;
 
 /**
  * Where the thread streams of replaced sessions stopped, so the session that replaces
@@ -351,6 +352,7 @@ function foldThreadFrame(
         offset: Number(frame.offset),
         at: typeof frame.at === "number" ? frame.at : null,
         ...(typeof frame.floor === "number" || frame.floor === null ? { floor: frame.floor } : {}),
+        cut: frame.cut as WindowCut | undefined,
       });
     case "page":
       return fold.page({
@@ -358,6 +360,7 @@ function foldThreadFrame(
         done: frame.done === true,
         offset: Number(frame.offset),
         floor: typeof frame.floor === "number" ? frame.floor : null,
+        cut: frame.cut as WindowCut | undefined,
       });
     case "events":
       return fold.events(frame.events as ReadonlyArray<ShapeEvent>);

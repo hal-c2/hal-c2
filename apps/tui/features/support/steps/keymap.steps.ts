@@ -106,7 +106,8 @@ step(
       row.chords[0]!.replace(/(^|\+)(\w)/g, (_, sep, c) => sep + c.toUpperCase()),
     );
     await settle(ctx);
-    expect(ctx.dispatched![0]?.action).toBe(row.hostAction);
+    // The last: one the host declined before it let the key through (Shift+Tab outside a list).
+    expect(ctx.dispatched!.at(-1)?.action).toBe(row.hostAction);
   },
 );
 

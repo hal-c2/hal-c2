@@ -1900,7 +1900,8 @@ defmodule HalC2.Steps.Providers.Cursor do
 
   step "the file change shows the diff", context do
     change = Enum.find(items(context), &(&1["type"] == "file_change"))
-    assert change["diffStr"] =~ "+new line"
+    # Cursor's own shows no line numbers, so it is no patch a diff view could place.
+    assert change["output"] =~ "+new line"
     Map.put(context, :change, change)
   end
 

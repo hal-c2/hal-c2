@@ -22,6 +22,7 @@ import {
   type ClusterSocket,
   type ShapeFrame,
   type StreamResumePoint,
+  type WindowCut,
 } from "./clusterSocket.ts";
 import { makeV3Session, ThreadResumes } from "./session.ts";
 
@@ -576,7 +577,7 @@ describe("makeV3Session thread resumes", () => {
   ) as Record<string, unknown>;
 
   /** A socket whose thread stream sends a snapshot at offset 9 and an event at 12. */
-  function socketStreaming() {
+  function socketStreaming(window: { readonly floor: number | null; readonly cut?: WindowCut }) {
     const resumes: Array<StreamResumePoint | undefined> = [];
     const socket = {
       subscribe: (_shape: unknown, listener: (frame: ShapeFrame) => void) => {
@@ -598,14 +599,14 @@ describe("makeV3Session thread resumes", () => {
             part: 0,
             done: true,
             offset: 9,
-            floor: null,
+            ...window,
           });
           listener({ t: "events", offset: 12, events: [[12, "thread", v2ThreadId, {}, 12]] });
         });
         return {
           unsubscribe: () => {},
           more: () => true,
-          resumePoint: () => ({ offset: 12, floor: null, handle: "log-1" }),
+          resumePoint: () => ({ offset: 12, ...window, handle: "log-1" }),
         };
       },
     } as unknown as ClusterSocket;
@@ -629,7 +630,7 @@ describe("makeV3Session thread resumes", () => {
 
   it.effect("carries a replaced session's stream on when the thread state holds all of it", () =>
     Effect.gen(function* () {
-      const { socket, resumes } = socketStreaming();
+      const { socket, resumes } = socketStreaming({ floor: null });
       const store = new ThreadResumes();
       yield* subscribe(socket, store, {});
       yield* subscribe(socket, store, { afterSequence: 12 });
@@ -639,11 +640,27 @@ describe("makeV3Session thread resumes", () => {
 
   it.effect("loads the thread again when the thread state is behind the stream", () =>
     Effect.gen(function* () {
-      const { socket, resumes } = socketStreaming();
+      const { socket, resumes } = socketStreaming({ floor: null });
       const store = new ThreadResumes();
       yield* subscribe(socket, store, {});
       yield* subscribe(socket, store, { afterSequence: 9 });
       expect(resumes).toEqual([undefined, undefined]);
+    }),
+  );
+
+  it.effect("carries on a stream that starts inside a run from where it starts", () =>
+    Effect.gen(function* () {
+      const cut = { run: "run-2", from: 40, keep: ["message-1"], items: 450 };
+      const { socket, resumes } = socketStreaming({ floor: 7, cut });
+      const store = new ThreadResumes();
+      const [first] = yield* subscribe(socket, store, {});
+      expect(first).toMatchObject({
+        kind: "snapshot",
+        historyCursor: "7",
+        partialRun: { runId: "run-2", missingItems: 450 },
+      });
+      yield* subscribe(socket, store, { afterSequence: 12 });
+      expect(resumes).toEqual([undefined, { offset: 12, floor: 7, cut, handle: "log-1" }]);
     }),
   );
 });

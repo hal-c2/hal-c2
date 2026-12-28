@@ -134,6 +134,7 @@ mod theme_prop;
 mod thread_find;
 mod thread_find_prop;
 mod thread_notice_prop;
+mod thread_notice_snooze_prop;
 mod threads;
 mod timeline_brick;
 mod toasts;

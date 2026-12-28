@@ -106,6 +106,10 @@ delete it like other inline context. Copying, reloading, and restoring a
 with its quote, and sending tells the agent which words were quoted and which comment you wrote.
 The quoted text and comment count toward the message limit.
 
+In the terminal client, run **Quote part of a reply in the prompt…** from the command palette. A
+sent quote shows the passage in the words around it with your comment below, and copying the
+message copies both.
+
 Mobile displays saved quotes and comments, but does not create citations or
 navigate to their sources.
 
@@ -161,6 +165,12 @@ stash menu when there are several.
 Stashes containing uploaded files must be restored in their original environment.
 Those files are retained for 24 hours. After an upload expires, restore the prompt
 and use **Attach again** or remove the missing file before sending.
+
+In the terminal client, press `Ctrl+S` to stash the prompt, and again with an empty prompt to
+choose one to restore. The command palette also restores a stashed prompt into a draft you have
+started, and deletes one. Every terminal client on the same computer shares these prompts, apart
+from the desktop's. Files that are not images are read again from where they were, so keep them
+there until you restore the prompt.
 
 ## Vim keys
 
@@ -252,6 +262,11 @@ pull requests in the current project's repository. Continue typing digits to fil
 by any part of its pull request numbers. A complete number is also resolved directly, even when that
 pull request is older than the recent list. Type a single word after `#` to search pull requests in
 the repository by text. Choose a result to insert it as a chip.
+
+In the terminal client, `#` lists the project's open pull requests, and choosing one inserts a link
+to it. Type `@` there for a file or folder, or at least two letters of a model's or provider's name
+to name a model. Naming a model tells the agent which one you mean; the thread keeps running on its
+own. Enter, Tab or a click takes a suggestion, and Escape leaves what you typed as text.
 
 Another thread can be context too. Type `@` followed by part of its title to pick one from
 the same server, or on desktop drag a thread out of the sidebar and drop it on the

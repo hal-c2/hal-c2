@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import * as DateTime from "effect/DateTime";
 
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -6,6 +7,7 @@ import * as NodePath from "node:path";
 import {
   buildThreadReplyTurn,
   buildThreadCreationBootstrap,
+  historyToPage,
   buildTuiRuntime,
   connectionWasLost,
   makeTuiClient,
@@ -69,6 +71,31 @@ describe("makeTuiClient warm thread registry", () => {
     const client = makeTuiClient(f.runtime);
     client.subscribeThread(tid("A"), () => {});
     expect(client.peekThread(tid("A"))).toBeNull();
+  });
+});
+
+describe("the paging state of a thread", () => {
+  const history = {
+    hasMoreHistory: true,
+    loading: false,
+    error: null,
+    partialRun: { runId: "run-2", missingItems: 450 },
+  } as unknown as Parameters<typeof historyToPage>[0];
+  const runs = (status: string) =>
+    [
+      { id: "run-2", status, startedAt: DateTime.makeUnsafe("2026-12-28T09:00:00.000Z") },
+    ] as unknown as Parameters<typeof historyToPage>[1];
+
+  it("Given history that starts inside a turn, then it says which one, since when and how much is missing", () => {
+    expect(historyToPage(history, runs("completed")).partialTurn).toEqual({
+      turnId: "run-2",
+      missing: 450,
+      startedAt: "2026-12-28T09:00:00.000Z",
+    });
+  });
+
+  it("Given the turn was rolled back, then there is nothing of it to load", () => {
+    expect(historyToPage(history, runs("rolled_back")).partialTurn).toBeNull();
   });
 });
 

@@ -166,6 +166,44 @@ describe("turn folds", () => {
     expect(rows.some((r) => r.kind === "turn-fold")).toBe(false);
     expect(rows.map((r) => r.kind)).toEqual(["message", "message"]);
   });
+
+  it("folds a settled turn that is loaded in part with what is missing and all of its time", () => {
+    const partial = { turnId: "t1", missing: 450, startedAt: "2026-06-19T00:00:00.000Z" };
+    const work = [toolActivity("a451", "2026-06-19T00:10:00.000Z", "t1")];
+    for (const loaded of [work, []]) {
+      const rows = deriveTimelineEntries(
+        [
+          message("u1", "user", "2026-06-19T00:00:00.000Z", { turnId: "t1" }),
+          message("m1", "assistant", "2026-06-19T00:12:00.000Z", { turnId: "t1", text: "done" }),
+        ],
+        loaded,
+        null,
+        partial,
+      );
+      // Folded even with none of the work loaded: opening it is how the work loads.
+      expect(rows.map((r) => r.kind)).toEqual(["message", "turn-fold", "message"]);
+      expect(rows[1]).toMatchObject({ turnId: "t1", missing: 450, label: "Worked for 12m" });
+    }
+  });
+
+  it("says where a running turn is loaded from, before the first of its loaded work", () => {
+    const rows = deriveTimelineEntries(
+      [
+        message("u1", "user", "2026-06-19T00:00:00.000Z", { turnId: "t1" }),
+        message("c1", "assistant", "2026-06-19T00:10:02.000Z", { turnId: "t1" }),
+      ],
+      [toolActivity("a451", "2026-06-19T00:10:00.000Z", "t1")],
+      latestTurn({
+        turnId: "t1",
+        state: "running",
+        startedAt: "2026-06-19T00:00:00.000Z",
+        completedAt: null,
+      }),
+      { turnId: "t1", missing: 450, startedAt: "2026-06-19T00:00:00.000Z" },
+    );
+    expect(rows.map((r) => r.kind)).toEqual(["message", "missing", "work", "message"]);
+    expect(rows[1]).toMatchObject({ id: "missing:t1", missing: 450 });
+  });
 });
 
 describe("extension notices", () => {

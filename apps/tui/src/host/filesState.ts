@@ -296,6 +296,8 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
     }
     return viewer.rendered;
   };
+  /** Whether only one file was asked for (from a diff): leaving it closes the browser too. */
+  let alone = false;
   // Answers to an earlier open (or file) are dropped.
   let generation = 0;
   // The same for the open file, so opening one never drops the listing under it.
@@ -388,14 +390,16 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
     });
   };
 
-  const openBrowser = (forAttach = false) => {
+  /** Open the browser, or with `onlyFile` just its viewer: the workspace is not listed then. */
+  const openBrowser = (forAttach = false, onlyFile = false) => {
     const workspace = options.cwd();
     if (workspace === null) return;
     const token = ++generation;
     open = true;
+    alone = onlyFile;
     attach = forAttach;
     cwd = workspace;
-    status = "loading";
+    status = onlyFile ? "ready" : "loading";
     tree = [];
     collapsed = new Set();
     selectedPath = null;
@@ -403,6 +407,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
     options.setOpen(true);
     publish();
     loadEditors(token, workspace);
+    if (onlyFile) return;
     track(
       client.listEntries(workspace).then(
         (entries) => {
@@ -509,11 +514,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
 
   /** Left / Backspace: leave the folder the selection is in (the tree's ".."). */
   const up = () => {
-    if (viewer) {
-      viewer = null;
-      publish();
-      return;
-    }
+    if (viewer) return back();
     const rows = flat();
     const index = selectedIndex(rows);
     const row = rows[index];
@@ -718,7 +719,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
   };
 
   const back = () => {
-    if (viewer) {
+    if (viewer && !alone) {
       viewGeneration += 1;
       viewer = null;
       publish();
@@ -777,11 +778,13 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
           if (open) back();
           return true;
         case "files.view": {
-          // A file named from elsewhere (a search match): the browser opens on it.
+          // A file named from elsewhere (a search match): the browser opens on it, unless the
+          // file is asked for `alone`.
           const path = field(payload, "path");
           const line = field(payload, "line");
           if (typeof path !== "string") return true;
-          if (!open) openBrowser();
+          const only = field(payload, "alone") === true && (alone || !open);
+          if (!open || (alone && !only)) openBrowser(false, only);
           if (!open) return false;
           selectedPath = workspacePath(cwd, path);
           openFile(selectedPath, typeof line === "number" ? line : undefined);

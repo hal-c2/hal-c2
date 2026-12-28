@@ -79,6 +79,7 @@ defmodule HalC2.StreamState do
 
   @type key :: {kind :: String.t(), id :: String.t()}
   @type row :: {String.t(), String.t(), Patch.entity()}
+  @type created_row :: {non_neg_integer, String.t(), String.t(), Patch.entity()}
   @typedoc "Where a page of rows ends: the seq it is ordered by, kind and id."
   @type cursor :: {integer, String.t(), String.t()}
   @type tag :: :item | :queued_user | :interrupt_request | {:interrupt_result, String.t()}
@@ -331,11 +332,9 @@ defmodule HalC2.StreamState do
   ids) only the cold entities of those runs.
   """
   @spec rows(t, keyword) :: Enumerable.t(row)
-  def rows(state, opts \\ []) do
-    state
-    |> created_rows(opts)
-    |> Stream.map(fn {_created, kind, id, entity} -> {kind, id, entity} end)
-  end
+  def rows(state, opts \\ []), do: state |> created_rows(opts) |> Stream.map(&undated/1)
+
+  defp undated({_created, kind, id, entity}), do: {kind, id, entity}
 
   @doc """
   Up to `limit` of the rows `rows/2` reads, from after `cursor` (nil for the first),
@@ -351,7 +350,19 @@ defmodule HalC2.StreamState do
     {for({_created, kind, id, entity} <- page, do: {kind, id, entity}), next}
   end
 
-  defp created_rows(state, opts) do
+  @doc """
+  `rows/2`, each with the seq it was created at: `{created, kind, id, entity}`. `:runs`
+  keeps only the turn items, messages and nodes of those runs, as `run_rows/2` does.
+  """
+  @spec created_rows(t, keyword) :: Enumerable.t(created_row)
+  def created_rows(state, opts) do
+    case Keyword.fetch(opts, :runs) do
+      {:ok, runs} -> created_run_rows(state, MapSet.new(runs))
+      :error -> created_rows_of(state, opts)
+    end
+  end
+
+  defp created_rows_of(state, opts) do
     kinds = Keyword.get(opts, :kinds)
     cold_kinds = if kinds, do: Enum.filter(kinds, &(&1 in @windowed)), else: nil
     cold_runs = Keyword.get(opts, :cold_runs, :all)
@@ -386,9 +397,9 @@ defmodule HalC2.StreamState do
   created, cold ones included.
   """
   @spec run_rows(t, Enumerable.t(String.t())) :: Enumerable.t(row)
-  def run_rows(state, runs) do
-    runs = MapSet.new(runs)
+  def run_rows(state, runs), do: state |> created_rows(runs: runs) |> Stream.map(&undated/1)
 
+  defp created_run_rows(state, runs) do
     hot =
       for kind <- @windowed,
           {id, %{"runId" => run} = entity} <- get(state, kind),
@@ -406,9 +417,7 @@ defmodule HalC2.StreamState do
         do: [],
         else: cold_pages(state, :created, -1, runs: cold_runs) |> Stream.map(&created_rows/1)
 
-    hot
-    |> sorted(cold)
-    |> Stream.map(fn {_created, kind, id, entity} -> {kind, id, entity} end)
+    sorted(hot, cold)
   end
 
   defp below?(_run, nil), do: false

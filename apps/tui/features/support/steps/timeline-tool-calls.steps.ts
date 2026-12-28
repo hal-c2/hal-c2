@@ -18,11 +18,13 @@ import {
   plain,
   recorded,
   settle,
+  shownText,
   timelineText,
 } from "../threadWorld.ts";
 import { readsDuration } from "./timeline-streaming.steps.ts";
 import {
   addCommand,
+  addFileChange,
   addItem,
   currentRun,
   itemsOf,
@@ -52,7 +54,10 @@ function lastCall(ctx: TurnWorld) {
 
 // A command's row opens its output; its output lines below it are not calls.
 const isCallRow = (line: ShownItem["lines"][number]) =>
-  line.action === null || line.action === "command.toggle" || line.action === "thread.open";
+  line.action === null ||
+  line.action === "command.toggle" ||
+  line.action === "thread.open" ||
+  line.action === "diff.item";
 const callRows = (group: ShownItem) => group.lines.filter(isCallRow);
 
 // --- groups of calls -------------------------------------------------------------------
@@ -1868,11 +1873,9 @@ step(
     servesReturned(ctx, { shell: "2 passed" });
     await finishTurn(ctx, [
       ["command_execution", { id: "shell", input: "bun test", output: "ok", toolSource }],
-      [
-        "file_change",
-        { id: "edit", fileName: "src/cart.ts", diffStr: unifiedDiff(["src/cart.ts"]), toolSource },
-      ],
+      ["file_change", { id: "edit", fileName: "src/cart.ts", hasDiff: true, toolSource }],
     ]);
+    ctx.fake!.override("getFileChangeDiff", async () => unifiedDiff(["src/cart.ts"]));
   },
 );
 
@@ -2018,6 +2021,211 @@ step(
     await refresh();
     expect(await drawnFolds(ctx)).toEqual({ [path!]: "folded" });
     expect(await snapshot(ctx)).not.toContain("new line");
+  },
+);
+
+// --- one tool call's own diff -----------------------------------------------------------------
+
+interface CallDiffWorld extends ToolWorld {
+  shopRoot?: string;
+}
+
+const CART = "src/cart.ts";
+
+/** What the MC keeps of a call: a patch with a side missing for a file it added. */
+const callDiff = (path: string, before: ReadonlyArray<string>, after: ReadonlyArray<string>) =>
+  [
+    `diff --git a/${path} b/${path}`,
+    before.length > 0 ? `--- a/${path}` : "--- /dev/null",
+    `+++ b/${path}`,
+    `@@ -${before.length > 0 ? 1 : 0},${before.length} +1,${after.length} @@`,
+    ...before.map((row) => `-${row}`),
+    ...after.map((row) => `+${row}`),
+  ].join("\n");
+const CART_DIFF = callDiff(CART, ["const total = net;"], ["const total = net * 1.25;"]);
+const CLAUDE_ERROR = "String to replace not found in file.";
+
+step(/^the project (is|is not) a Git repository$/, async (ctx: CallDiffWorld, is: string) => {
+  // Only a repository has checkpoints, whose diff is the whole turn's.
+  await (is === "is" ? twoTurns(ctx, [CART, "src/tax.ts"]) : turns(ctx));
+});
+
+step("the project {string} is at {string}", async (ctx: CallDiffWorld, title, root: string) => {
+  ctx.shopRoot = root;
+  await openThread(ctx, undefined, {
+    listEntries: async () => [{ path: CART, kind: "file" }] as never,
+    readFile: async (_cwd, path) =>
+      path === CART ? { contents: "const total = net * 1.25;\n", truncated: false } : null,
+  });
+  ctx.fake!.emitShell(shell(undefined, [{ ...project, title, workspaceRoot: root }] as never));
+});
+
+step("the agent changed {string} in a tool call", async (ctx: CallDiffWorld, path: string) => {
+  await startRun(ctx);
+  await addFileChange(ctx, path === CART ? CART_DIFF : callDiff(path, ["old"], ["new"]), {
+    id: "call",
+    fileName: path,
+  });
+});
+
+step(
+  "the agent's edit of {string} failed after it proposed a patch",
+  async (ctx: TurnWorld, fileName: string) => {
+    await startRun(ctx);
+    await addFileChange(ctx, CART_DIFF, { id: "call", fileName, status: "failed" });
+  },
+);
+
+const CLAUDE_EDITS: Record<string, (ctx: TurnWorld, path: string) => Promise<unknown>> = {
+  edited: (ctx, fileName) => addFileChange(ctx, CART_DIFF, { id: "call", fileName }),
+  "wrote the new file": (ctx, fileName) =>
+    addFileChange(ctx, callDiff(fileName, [], ["export const basket = [];"]), {
+      id: "call",
+      fileName,
+    }),
+  // The MC keeps no diff of either, and says why the edit failed.
+  "wrote an empty new file": (ctx, fileName) =>
+    addItem(ctx, "file_change", { id: "call", fileName }),
+  "failed to edit": (ctx, fileName) =>
+    addItem(ctx, "file_change", {
+      id: "call",
+      fileName,
+      status: "failed",
+      failure: CLAUDE_ERROR,
+    }),
+};
+
+step(
+  /^Claude (edited|wrote the new file|wrote an empty new file|failed to edit) "([^"]+)" in a tool call$/,
+  async (ctx: TurnWorld, edit: string, path: string) => {
+    await startRun(ctx);
+    await CLAUDE_EDITS[edit]!(ctx, path);
+  },
+);
+
+step(
+  "an ACP agent changed {string} and {string} in one tool call",
+  async (ctx: TurnWorld, first: string, second: string) => {
+    await startRun(ctx);
+    const diff = [callDiff(first, ["one"], ["1"]), callDiff(second, ["two"], ["2"])].join("\n");
+    await addFileChange(ctx, diff, {
+      id: "call",
+      fileName: first,
+      changes: [first, second].map((path) => ({ operation: "update", path })),
+    });
+  },
+);
+
+const openCallDiff = async (ctx: TurnWorld) => {
+  const call = lastOf(ctx, "work").lines.find((row) => row.action === "diff.item");
+  // A call with no diff to open has no such row: a click on it does nothing.
+  await clickText(
+    ctx,
+    plain((call ?? lastOf(ctx, "work").lines[0]!).text)
+      .trim()
+      .slice(2, 30),
+  );
+  await settle();
+};
+step("the user chooses {string} on that tool call", (ctx: TurnWorld) => openCallDiff(ctx));
+
+/** The rows the viewer draws for the files it lists. */
+async function drawnDiff(ctx: TurnWorld, paths: string[]): Promise<string> {
+  const diff = hostState(ctx, "diff");
+  expect(diff).toMatchObject({ open: true, status: "ready" });
+  expect(diff.files.map((file: { path: string }) => file.path)).toEqual(paths);
+  // What that call changed is asked for by name; a turn's checkpoint is not read.
+  expect(recorded(ctx, "getFileChangeDiff")).toEqual([[ctx.thread!.id, "call"]]);
+  expect(recorded(ctx, "getTurnDiff")).toEqual([]);
+  expect(recorded(ctx, "getFullThreadDiff")).toEqual([]);
+  return snapshot(ctx);
+}
+
+step(
+  "the diff view shows the change that tool call made to {string}",
+  async (ctx: TurnWorld, path: string) => {
+    const screen = await drawnDiff(ctx, [path]);
+    expect(screen).toContain("- const total = net;");
+    expect(screen).toContain("+ const total = net * 1.25;");
+  },
+);
+
+step("the diff view says it shows one tool call", async (ctx: TurnWorld) => {
+  expect(shownText(findObject(ctx, "diffTitle").get("text"))).toBe(
+    `diff · one tool call · ${CART}`,
+  );
+  expect(await snapshot(ctx)).toContain("one tool call");
+});
+
+step("the diff view says the edit failed and was not applied", async (ctx: TurnWorld) => {
+  expect(await snapshot(ctx)).toContain("This edit failed and was not applied.");
+});
+
+step("the diff view shows the lines Claude changed", async (ctx: TurnWorld) => {
+  const screen = await drawnDiff(ctx, [CART]);
+  expect(screen).toContain("- const total = net;");
+  expect(screen).toContain("+ const total = net * 1.25;");
+});
+
+step("the diff view shows {string} as an added file", async (ctx: TurnWorld, path: string) => {
+  const screen = await drawnDiff(ctx, [path]);
+  expect(screen).toMatch(new RegExp(`▾ ${path}.*added`));
+  expect(screen).toContain("+ export const basket = [];");
+});
+
+step("the diff view says there is no patch for this selection", async (ctx: TurnWorld) => {
+  expect(hostState(ctx, "diff")).toMatchObject({ open: true, status: "empty" });
+  expect(await snapshot(ctx)).toContain("no patch available for this selection");
+  expect(recorded(ctx, "getFileChangeDiff")).toEqual([]);
+});
+
+step("the tool call shows Claude's error", async (ctx: TurnWorld) => {
+  // There is no diff to open: the call itself says what went wrong.
+  expect(hostState(ctx, "diff").open).toBe(false);
+  expect(await snapshot(ctx)).toContain(CLAUDE_ERROR);
+});
+
+step(
+  "the diff view shows the change to {string} and the change to {string}",
+  async (ctx: TurnWorld, first: string, second: string) => {
+    const screen = await drawnDiff(ctx, [first, second]);
+    for (const row of ["- one", "+ 1", "- two", "+ 2"]) expect(screen).toContain(row);
+  },
+);
+
+step(
+  "the user opens that tool call's diff and chooses the file's name",
+  async (ctx: CallDiffWorld) => {
+    await openCallDiff(ctx);
+    const [file] = hostState(ctx, "diff").files as { path: string }[];
+    await clickText(ctx, file!.path);
+    await settle();
+  },
+);
+
+step("{string} opens in a file tab", async (ctx: CallDiffWorld, path: string) => {
+  expect(recorded(ctx, "readFile")).toEqual([[ctx.shopRoot!, path]]);
+  expect(hostState(ctx, "files")).toMatchObject({ open: true });
+  expect(await snapshot(ctx)).toContain("const total = net * 1.25;");
+  // Closed, the viewer gives the pane and the keys back to the diff.
+  await pressKey(ctx, "escape");
+  await settle();
+  expect(hostState(ctx, "mode")).toBe("diff");
+  expect(hostState(ctx, "files").open).toBe(false);
+  // The keyboard's way there.
+  await pressKey(ctx, "o");
+  await settle();
+  expect(recorded(ctx, "readFile")).toHaveLength(2);
+});
+
+step(
+  "nothing opens, as for a file outside {string}",
+  async (ctx: CallDiffWorld, _project: string) => {
+    await pressKey(ctx, "o");
+    await settle();
+    expect(recorded(ctx, "readFile")).toEqual([]);
+    expect(hostState(ctx, "files").open).toBe(false);
+    expect(hostState(ctx, "diff")).toMatchObject({ open: true, status: "ready" });
   },
 );
 

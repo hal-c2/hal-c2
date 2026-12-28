@@ -32,6 +32,16 @@ describe("workspaceRelative", () => {
     );
     expect(workspaceRelative("/workspace/shop/cart.ts", null)).toBe("/workspace/shop/cart.ts");
   });
+
+  it("reads a Windows path with either slash, in either case", () => {
+    expect(workspaceRelative("C:\\repo\\src\\a.ts", "C:\\repo")).toBe("src/a.ts");
+    expect(workspaceRelative("c:/Repo/src/A.ts", "C:\\repo\\")).toBe("src/A.ts");
+    expect(workspaceRelative("\\\\host\\share\\a.ts", "\\\\host\\share")).toBe("a.ts");
+    expect(workspaceRelative("C:\\repository\\a.ts", "C:\\repo")).toBe("C:\\repository\\a.ts");
+    // Elsewhere a backslash is part of the name, and case tells two folders apart.
+    expect(workspaceRelative("/w/a\\b.ts", "/w")).toBe("a\\b.ts");
+    expect(workspaceRelative("/W/a.ts", "/w")).toBe("/W/a.ts");
+  });
 });
 
 describe("callFailed", () => {
