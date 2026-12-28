@@ -188,6 +188,20 @@ defmodule HalC2.SourceControl do
     end
   end
 
+  @doc """
+  A fingerprint of the login for the Bitbucket at `host`, which tells one account from
+  another without keeping its token; nil when there is none, or it cannot be read.
+  """
+  def bitbucket_credential(host) do
+    case bitbucket_config(host) do
+      {:ok, %{authorization: login}} when is_binary(login) ->
+        :crypto.hash(:sha256, login) |> Base.encode16(case: :lower)
+
+      _ ->
+        nil
+    end
+  end
+
   # The API and the login requests for `host` go with. Without an API address in the
   # environment every one of them goes to Bitbucket Cloud. A token saved in Settings
   # (`HalC2.SourceControl.HostTokens`) replaces the environment's whole login, its API
@@ -256,7 +270,8 @@ defmodule HalC2.SourceControl do
   say otherwise): `{:ok, object}`, or `{:error, {reason, detail}}` with `reason`
   `:rate_limited`, `:timeout` (no whole answer within 30 seconds, or `:timeout` ms),
   `:unauthenticated` (HTTP 401), `:forbidden` (HTTP 403, a private repository this
-  account may not read), `:not_found` or `:failed`. What a request created is `{:ok,
+  account may not read), `:not_found`, `:gone` (HTTP 410, an address Bitbucket retired) or
+  `:failed`. What a request created, or left Bitbucket to carry out (HTTP 202), is `{:ok,
   %{}}` when Bitbucket's description of it cannot be read. It waits
   its turn at `HalC2.SourceControl.HostGate`, as a background read unless `user:
   true` (a request the user made), which goes out while Bitbucket's rate limit pauses
@@ -335,10 +350,10 @@ defmodule HalC2.SourceControl do
     do: Application.get_env(:hal_c2, :bitbucket_probe_timeout, @bitbucket_probe_timeout)
 
   # `{outcome, result}` for the gate: what the answer tells it, and what the caller gets.
-  defp bitbucket_answer({:ok, status, _headers, body}, _timeout) when status in [200, 201] do
+  defp bitbucket_answer({:ok, status, _headers, body}, _timeout) when status in [200, 201, 202] do
     case JSON.decode(body) do
       {:ok, %{} = object} -> {:answered, {:ok, object}}
-      _ when status == 201 -> {:answered, {:ok, %{}}}
+      _ when status in [201, 202] -> {:answered, {:ok, %{}}}
       _ -> {:answered, {:error, {:failed, "Bitbucket answered in an unexpected shape."}}}
     end
   end
@@ -361,12 +376,14 @@ defmodule HalC2.SourceControl do
   defp bitbucket_answer({:ok, 404, _headers, _body}, _timeout),
     do: {:answered, {:error, {:not_found, "Bitbucket has no such repository or pull request."}}}
 
-  # A name already taken, or one it does not allow.
-  defp bitbucket_answer({:ok, 400, _headers, body}, _timeout),
-    do: {:answered, {:error, {:failed, bitbucket_said("Bitbucket answered with HTTP 400", body)}}}
+  defp bitbucket_answer({:ok, 410, _headers, body}, _timeout),
+    do: {:answered, {:error, {:gone, bitbucket_said("Bitbucket no longer answers this", body)}}}
 
-  defp bitbucket_answer({:ok, status, _headers, _body}, _timeout),
-    do: {:answered, {:error, {:failed, "Bitbucket answered with HTTP #{status}."}}}
+  # A name already taken or not allowed, a pull request that cannot be merged.
+  defp bitbucket_answer({:ok, status, _headers, body}, _timeout) do
+    {:answered,
+     {:error, {:failed, bitbucket_said("Bitbucket answered with HTTP #{status}", body)}}}
+  end
 
   defp bitbucket_answer({:error, :timeout}, timeout) do
     seconds = if rem(timeout, 1000) == 0, do: div(timeout, 1000), else: timeout / 1000

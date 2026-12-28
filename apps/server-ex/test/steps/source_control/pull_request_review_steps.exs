@@ -3615,6 +3615,9 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
       |> String.replace_suffix(".git", "")
 
     Map.merge(context, %{
+      pr_project: title,
+      pr_repository: repository,
+      pr_number: 7,
       host_ref: %{"projectId" => project.id, "repository" => repository, "number" => 7},
       host_root: project.root,
       host_calls: Enum.count(World.cli_calls(context), &(&1["cwd"] == project.root))
