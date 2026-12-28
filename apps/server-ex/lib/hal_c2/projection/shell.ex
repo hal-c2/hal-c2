@@ -25,8 +25,9 @@ defmodule HalC2.Projection.Shell do
   # `moving` and `movedTo` mark a thread leaving for, or gone to, another machine
   # (`HalC2.ThreadMove`). `plugin` marks a thread a plugin started (`HalC2.Plugins.Host`).
   # `watchesStoppedAt` is when the user's Stop ended its watches (`HalC2.PullRequests.Wakes`).
+  # `heavyUse` is what its agent keeps using a lot of (`HalC2.RunUse`).
   @optional_fields ~w(linkedPullRequest branchPullRequest activeOrderKey autoSettleDisabledAt historyOrigin
-                     lastSnoozeWakeAt moving movedTo plugin watchesStoppedAt)
+                     lastSnoozeWakeAt moving movedTo plugin watchesStoppedAt heavyUse)
 
   @spec thread_shell(StreamState.t(), StreamState.t() | Timeline.resolve() | nil) :: map
   def thread_shell(%StreamState{} = state, source \\ nil) do
@@ -42,11 +43,12 @@ defmodule HalC2.Projection.Shell do
       |> Enum.filter(&(interruptible?(&1) or get(&1, "status") == "waiting"))
       |> latest_by(&(get(&1, "ordinal") || 0))
 
-    pending_request =
+    pending_requests =
       state
       |> StreamState.list("runtime-request")
       |> Enum.filter(&(get(&1, "status") == "pending"))
-      |> latest_by(&epoch_ms(get(&1, "createdAt")))
+      |> Enum.sort_by(&epoch_ms(get(&1, "createdAt")), :desc)
+      |> Enum.map(&request_summary/1)
 
     background =
       BackgroundWork.derive(
@@ -116,6 +118,12 @@ defmodule HalC2.Projection.Shell do
     # Finished links beyond the row's share stay on the thread; readers that must see
     # every link (`HalC2.PullRequests.linked_threads/1`) read the thread when this is set.
     |> Map.merge(omitted)
+    # Only when the newest, which every row has, is not the only one.
+    |> Map.merge(
+      if match?([_, _ | _], pending_requests),
+        do: %{"pendingRuntimeRequests" => pending_requests},
+        else: %{}
+    )
     |> Map.merge(%{
       "createdBy" => get(thread, "createdBy"),
       "creationSource" => get(thread, "creationSource"),
@@ -142,7 +150,7 @@ defmodule HalC2.Projection.Shell do
       "activityRunStartedAt" =>
         get(activity_run, "startedAt") || get(activity_run, "requestedAt"),
       "status" => get(latest_run, "status") || "idle",
-      "pendingRuntimeRequest" => pending_request && request_summary(pending_request),
+      "pendingRuntimeRequest" => List.first(pending_requests),
       # Thread detail owns message bodies; shell rows stay independent of transcript size.
       "latestVisibleMessage" => nil,
       "latestUserMessageAt" => get(latest_user_message, "updatedAt"),
@@ -260,6 +268,17 @@ defmodule HalC2.Projection.Shell do
       _ ->
         false
     end
+  end
+
+  @doc """
+  What the thread of sidebar `row` waits on the user for, as its request summaries, newest
+  first. A provider's token refresh is a client's to answer, so it is not among them. An
+  older MC's row has the newest request alone.
+  """
+  @spec user_requests(map) :: [map]
+  def user_requests(row) do
+    requests = row["pendingRuntimeRequests"] || List.wrap(row["pendingRuntimeRequest"])
+    Enum.reject(requests, &(&1["kind"] == "auth_refresh"))
   end
 
   # `secret` only when it asks for one: no agent may answer that, so clients ask the user.

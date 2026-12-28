@@ -184,6 +184,29 @@ defmodule HalC2.SubprocessGroupTest do
            ]
   end
 
+  test "a program's descendants are found through their parents, in any group" do
+    table =
+      Orphans.parse_ps_table("""
+          1     0 Ss  Mon Dec 21 10:00:00 2026
+         12     1 Ss  Mon Dec 21 10:00:01 2026
+         13    12 S+  Mon Dec 21 10:00:02 2026
+         14    13 R   Tue Dec  1 09:00:00 2026
+         15    12 Z   Mon Dec 21 10:00:03 2026
+         16     1 S   Mon Dec 21 10:00:04 2026
+      garbage
+      """)
+
+    assert Enum.sort(Orphans.descendants(table, [12])) == [
+             {13, "Mon Dec 21 10:00:02 2026"},
+             {14, "Tue Dec  1 09:00:00 2026"}
+           ]
+
+    assert Orphans.descendants(table, [13, 14]) == []
+    assert Orphans.descendants(table, [99]) == []
+    # Pids that changed hands as they were read can name a circle.
+    assert [{21, _}] = Orphans.descendants(%{20 => {21, "a"}, 21 => {20, "b"}}, [20])
+  end
+
   @tag skip: if(System.find_executable("ps"), do: false, else: "no ps here")
   test "ps names a running program in its group, with a start that reads" do
     {sub, pid} = start(@holds)

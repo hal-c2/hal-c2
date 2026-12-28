@@ -920,6 +920,7 @@ defmodule HalC2.ThreadArchive do
     entity =
       entity
       |> Map.drop(["movedTo", "moving", "plugin", "spacePage", "continuationRetry"])
+      |> HalC2.RunUse.dropped()
       |> Map.put("worktreePath", worktree)
       |> then(&if(arrived, do: Map.put(&1, "arrived", arrived), else: &1))
 

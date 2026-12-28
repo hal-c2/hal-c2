@@ -229,13 +229,27 @@ export function createAgentsPanel(deps: {
           : "It ends alone; the run it works for and its other subagents go on.",
         // Its row keeps what the MC says of it: a stop the provider does not confirm is
         // refused, and the subagent goes on.
-        () =>
-          deps
+        async () => {
+          // Only the work asked about is stopped: a subagent that ended meanwhile, or was
+          // resumed, which keeps its run and its id, is left alone.
+          const now = store.getState().detail?.id === threadId ? worker(agent.id) : agent;
+          if (!now || !isOrchestrationV2WorkActive(now.status)) {
+            store.setStatus(`${title} already ended; nothing was stopped.`);
+            return;
+          }
+          if ((now.resumedAt ?? null) !== (agent.resumedAt ?? null)) {
+            store.setStatus(
+              `${title} was resumed; ${named === undefined ? "press c again to stop it" : "nothing was stopped"}.`,
+            );
+            return;
+          }
+          await deps
             .stopSubagent(threadId as string, how.runId, agent.id)
             .then(asked, (error: unknown) => {
               const reason = error instanceof Error ? error.message : String(error);
               store.setStatus(`Could not stop ${title}: ${reason}`, "error");
-            }),
+            });
+        },
       );
       return;
     }

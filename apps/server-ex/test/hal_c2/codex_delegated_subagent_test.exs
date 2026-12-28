@@ -60,6 +60,87 @@ defmodule HalC2.CodexDelegatedSubagentTest do
     assert_settled(pid)
   end
 
+  # Codex can say which model runs a subagent only once it has started it.
+  test "a subagent spawned without a model shows the one a later report names", %{work: work} do
+    delegated(work)
+    {pid, runtime} = running_turn()
+    native = %{"threadId" => runtime.native_thread_id, "turnId" => runtime.turn.native_turn_id}
+
+    reports = fn event, item ->
+      notify(pid, runtime, "item/#{event}", Map.put(native, "item", item))
+      _ = :sys.get_state(pid)
+    end
+
+    models = fn ->
+      [%{"childThreadId" => child} = subagent] = list(@tid, "subagent")
+      [thread] = list(child, "thread")
+      {subagent["model"], thread["modelSelection"]["model"]}
+    end
+
+    reports.("started", collab())
+    assert {nil, _} = models.()
+
+    reports.("completed", Map.put(collab(), "model", "gpt-5.5"))
+    assert models.() == {"gpt-5.5", "gpt-5.5"}
+
+    # One that leaves it out, or a later one, changes nothing.
+    reports.("completed", collab())
+    reports.("completed", Map.put(collab(), "model", "gpt-5.4"))
+    assert models.() == {"gpt-5.5", "gpt-5.5"}
+  end
+
+  # The MC was updated while the subagent ran: what the runtime kept of it does not say
+  # whether its model is still to come (review of hal-c2#4365).
+  test "a subagent of an older MC's takes the model a later report names, unless it has one",
+       %{work: work} do
+    delegated(work)
+    {pid, runtime} = running_turn()
+    native = %{"threadId" => runtime.native_thread_id, "turnId" => runtime.turn.native_turn_id}
+
+    reports = fn event, item ->
+      notify(pid, runtime, "item/#{event}", Map.put(native, "item", item))
+      _ = :sys.get_state(pid)
+    end
+
+    named = Map.merge(collab(), %{"id" => "collab-2", "receiverThreadIds" => ["native-child-2"]})
+    named = Map.merge(named, %{"model" => "gpt-5.4", "agentsStates" => %{}})
+    reports.("started", collab())
+    reports.("started", named)
+
+    :sys.replace_state(pid, fn runtime ->
+      update_in(runtime.subagents, fn subagents ->
+        Map.new(subagents, fn {id, entry} -> {id, Map.delete(entry, :model_unknown)} end)
+      end)
+    end)
+
+    reports.("completed", Map.put(collab(), "model", "gpt-5.5"))
+    reports.("completed", Map.put(named, "model", "gpt-5.5"))
+
+    models =
+      for %{"childThreadId" => child} = subagent <- list(@tid, "subagent"), into: %{} do
+        [thread] = list(child, "thread")
+
+        {subagent["nativeTaskRef"]["nativeId"],
+         {subagent["model"], thread["modelSelection"]["model"]}}
+      end
+
+    assert Map.values(models) |> Enum.sort() == [{"gpt-5.4", "gpt-5.4"}, {"gpt-5.5", "gpt-5.5"}]
+  end
+
+  test "a subagent shows the model Codex names once the turn that spawned it ended",
+       %{work: work} do
+    {pid, runtime} = waiting_on_subagent(work)
+    native = %{"threadId" => runtime.native_thread_id, "turnId" => runtime.turn_id}
+    item = Map.put(collab(), "model", "gpt-5.5")
+    notify(pid, runtime, "item/completed", Map.put(native, "item", item))
+    :ok = GenServer.call(pid, :settle)
+
+    assert [%{"childThreadId" => child, "model" => "gpt-5.5", "status" => "running"}] =
+             list(@tid, "subagent")
+
+    assert [%{"modelSelection" => %{"model" => "gpt-5.5"}}] = list(child, "thread")
+  end
+
   # Codex telling of the subagent's end in a report of its agents' states, between the
   # child's turns: no turn of the child's reports the end, so the runtime does.
   test "a subagent Codex reports ended between a delegated child's turns settles the task",
@@ -394,8 +475,9 @@ defmodule HalC2.CodexDelegatedSubagentTest do
 
   defp stream(id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
 
-  # Wakes on the threads' own commits.
-  defp await(fun, thread \\ @tid, deadline \\ System.monotonic_time(:millisecond) + 5_000) do
+  # Wakes on the threads' own commits; on a busy machine a turn's git checkpoint alone can
+  # take 5 seconds.
+  defp await(fun, thread \\ @tid, deadline \\ System.monotonic_time(:millisecond) + 30_000) do
     case fun.() do
       result when result in [nil, false, []] ->
         receive do
