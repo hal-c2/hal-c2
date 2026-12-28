@@ -6261,6 +6261,8 @@ export function createComposer(options: ComposerOptions): Composer {
         const key = threadTarget(threadId);
         const give = (given: DraftContent) => setDraft(key, (draft) => giveTo(draft, given));
         give({ ...withoutFileLinks(prompt), images: [] });
+        // The user goes on after the prompt that came back, not in front of it.
+        if (key === target()) options.onTextCompleted?.(draftFor(key).text);
         const loads = images.map(() => startImageLoad(key));
         for (const [at, file] of images.entries()) {
           try {

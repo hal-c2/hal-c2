@@ -950,6 +950,8 @@ export interface TuiThreadExtras {
    * request waits for an answer (`message.dispatch` with `manualContinuationOfRunId`).
    */
   readonly resumableRunId?: string;
+  /** The MC kept the folder as it was before the thread's first turn, so a rewind can go there. */
+  readonly rewindsToStart?: boolean;
   /** The provider instance that had taken that run's request; absent while none had. */
   readonly resumableTakenBy?: string;
   /** The latest refused host a sandbox notice still offers to allow (`^X w`). */
@@ -1737,6 +1739,15 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
         }
       : {}),
     ...allowableHostExtras(projection),
+    // The one `revertThreadCheckpoint` takes for turn 0.
+    ...(projection.checkpoints.some(
+      (checkpoint) =>
+        checkpoint.ordinalWithinScope === 0 &&
+        checkpoint.appRunOrdinal === null &&
+        checkpoint.status === "ready",
+    )
+      ? { rewindsToStart: true }
+      : {}),
     checkpoints: deriveThreadCheckpointSummaries(projection).flatMap((checkpoint) =>
       checkpoint.status === "stale"
         ? []
