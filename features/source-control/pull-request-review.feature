@@ -3684,6 +3684,20 @@ Feature: Reviewing a pull request
     Then nothing fails
     And the MC asked GitLab to delete that award
 
+  # GitLab has no reactions of its own: a heart is an award emoji posted by GitLab's name
+  # for it, on the note's awards, or on the merge request's own for the description.
+  @mc @priority-low
+  Scenario: A heart on a GitLab comment is posted as an award emoji on that note
+    Given a GitLab merge request with one comment
+    When the user gives that comment a heart
+    Then GitLab is asked to award "heart" on that note
+
+  @mc @priority-low
+  Scenario: A heart on the GitLab merge request itself is posted on the merge request
+    Given a GitLab merge request with one comment
+    When the user gives the merge request a heart
+    Then GitLab is asked to award "heart" on the merge request
+
   # Legacy: apps/server/src/pullRequest/ForgejoPullRequestProvider.ts (setReaction, reviewCommentId)
   @mc @priority-low
   Scenario: A reaction to a Forgejo review goes to the comment the review made

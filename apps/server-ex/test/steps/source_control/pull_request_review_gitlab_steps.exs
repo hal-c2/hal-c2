@@ -730,6 +730,40 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewGitLab do
     context
   end
 
+  step "a GitLab merge request with one comment", context do
+    context
+    |> merge_request(%{})
+    |> discussions([plain("d1", 12)])
+    |> World.cli_rules([
+      %{
+        "cmd" => "glab",
+        "args" => ["/merge_requests/7/notes/12/award_emoji", "--method", "POST"],
+        "stdout" => %{"id" => 901, "name" => "heart"}
+      },
+      %{
+        "cmd" => "glab",
+        "args" => ["/merge_requests/7/award_emoji", "--method", "POST"],
+        "stdout" => %{"id" => 902, "name" => "heart"}
+      }
+    ])
+  end
+
+  step "the user gives that comment a heart", context do
+    give_heart(context, "12")
+  end
+
+  step "the user gives the merge request a heart", context do
+    give_heart(context, nil)
+  end
+
+  step "GitLab is asked to award {string} on that note", %{args: [name]} = context do
+    awarded(context, name, "/merge_requests/7/notes/12/award_emoji")
+  end
+
+  step "GitLab is asked to award {string} on the merge request", %{args: [name]} = context do
+    awarded(context, name, "/merge_requests/7/award_emoji")
+  end
+
   step "the user's heart on a comment of a GitLab merge request is deleted between the read and the delete",
        context do
     context
@@ -1031,6 +1065,24 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewGitLab do
         }
       }
     }
+  end
+
+  defp give_heart(context, subject) do
+    call(context, "pullRequests.setReaction", %{
+      "subjectId" => subject,
+      "content" => "heart",
+      "reacted" => true
+    })
+  end
+
+  # The one POST the MC made for an award: the path it went to, and GitLab's own name for
+  # the emoji on its stdin, which is all the body carries.
+  defp awarded(context, name, path) do
+    assert {:ok, _} = context.reply
+    assert [call] = World.cli_calls(context, "--method POST")
+    assert Enum.at(call["args"], 1) == "projects/acme%2Fshop#{path}"
+    assert JSON.decode!(call["stdin"]) == %{"name" => name}
+    context
   end
 
   defp take_heart_back(context) do

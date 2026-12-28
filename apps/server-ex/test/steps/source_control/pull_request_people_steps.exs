@@ -277,8 +277,9 @@ defmodule HalC2.Steps.SourceControl.PullRequestPeople do
     context
   end
 
-  # A host with no reference search of its own: the project alone says it is Forgejo, and
-  # its fake CLIs answer nothing, so any call made to the host fails and is logged.
+  # A host with no reference search of its own: the project alone says it is Forgejo. Its
+  # fake CLIs record whatever is run, so a later step can hold the MC to asking the host
+  # nothing at all.
   step "a Forgejo project", context do
     context = World.create_project(context, "acme/shop")
     root = World.project(context, "acme/shop").root
