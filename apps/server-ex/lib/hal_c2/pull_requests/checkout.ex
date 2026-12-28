@@ -196,14 +196,18 @@ defmodule HalC2.PullRequests.Checkout do
     |> String.replace(~r{#{Regex.escape(from)}(?=(?:\.git)?/*$)}i, fn _ -> to end)
   end
 
-  # Whether the server a pull request's address names is not the checkout's. Of a GitHub one
-  # the port counts too, unless the remote is SSH and does not say it. On any other host a
-  # link that names a port of its own is that server's, never the checkout on another port
-  # (#4263); one that names none is the checkout's, whose port an SSH remote does not say.
+  # Whether the server a pull request's address names is not the checkout's. Its hostname
+  # has to be the checkout's, through whatever `Host` alias an SSH remote is written with.
+  # The port counts only beside an http(s) remote, which says the web one: a link naming a
+  # port of its own is then that server's, never the checkout on another port (#4263), and
+  # on GitHub the port is part of the server a token is saved for. An SSH remote says
+  # nothing of the web port, so beside one the hostname alone decides; a link that names no
+  # port is the checkout's either way.
   defp elsewhere?(name, server, %{host: host, kind: kind}, url) do
     cond do
       kind == "github" and not ssh?(url) -> server != host
       name != ssh_hostname(host, url) -> true
+      ssh?(url) -> false
       server == name -> false
       true -> server != PullRequests.web_server(url)
     end

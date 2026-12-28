@@ -1058,6 +1058,17 @@ Feature: Acting on a pull request
     When the user checks out pull request 42 by its forgejo.acme.dev:8443 URL in this repository
     Then the branch holds the pull request's commit from forgejo.acme.dev:8443
 
+  # Review of #4263: an SSH remote names no web port, so a link that names one is still the
+  # checkout's own server. Reading the port as another server's built an address without the
+  # remote's SSH port and left a second remote on it behind.
+  @mc
+  Scenario: A link to the web port of a server reached over SSH is the checkout's own
+    Given the checkout's "acme/web" is on a Forgejo reached over SSH on port 2222
+    And pull request 42 of "acme/web" is on that Forgejo, whose web address names port 8443
+    When the user checks out pull request 42 by its forgejo.acme.dev:8443 URL in this repository
+    Then the branch holds the pull request's commit from forgejo.acme.dev:8443
+    And the checkout kept its own remote on port 2222, and gained no other
+
   # Review of #1307: an `ssh_config` alias is not another host; ssh says which host it reaches,
   # whether the remote names the user (`git@github-work:`) or ssh_config does (`github-work:`).
   @mc
