@@ -1056,6 +1056,8 @@ export const OrchestrationV2Notification = Schema.Struct({
       // Link keys (`host/repository#number`) of the pull requests that changed.
       pullRequests: Schema.Array(TrimmedNonEmptyString),
     }),
+    // HAL-C2 itself, such as a resumed thread.
+    Schema.Struct({ kind: Schema.Literal("system") }),
   ]),
   // Item status describes this timeline record; outcome describes the reported work.
   outcome: Schema.Literals(["completed", "failed", "cancelled", "updated", "unknown"]),

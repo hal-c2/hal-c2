@@ -1081,6 +1081,7 @@ it("round-trips typed notifications and keeps work outcome separate from item st
     { kind: "background_task" },
     { kind: "background_command" },
     { kind: "monitor" },
+    { kind: "system" },
   ]) {
     const runtime = decodeOrchestrationV2TurnItem({ ...base, source, updatedAt: now });
     const wire = encodeOrchestrationV2TurnItemJson(runtime);
