@@ -461,6 +461,43 @@ defmodule HalC2.Acp.OpenCode do
       [{"OPENCODE_DISABLE_PROJECT_CONFIG", "1"}]
   end
 
+  @writer "hal-c2-writer"
+
+  @doc """
+  `env` for a run that may use no tool and that nobody can answer, such as one that writes a
+  title. OpenCode runs most tools without asking, so refusing what it asks is not enough:
+  the run gets an agent of its own that is denied them all. An agent's own rules come after
+  every other, so none in the user's configuration opens one again. The rest of an
+  `OPENCODE_CONFIG_CONTENT` in `env`, or else the MC's own, is kept.
+  """
+  @spec without_tools([{String.t(), String.t()}]) :: [{String.t(), String.t()}]
+  def without_tools(env) do
+    {own, env} = Enum.split_with(env, &(elem(&1, 0) == "OPENCODE_CONFIG_CONTENT"))
+
+    content =
+      case List.last(own) do
+        {_name, value} -> value
+        nil -> System.get_env("OPENCODE_CONFIG_CONTENT")
+      end
+
+    config =
+      case JSON.decode(content || "") do
+        {:ok, %{} = config} -> config
+        _ -> %{}
+      end
+
+    agents = if is_map(config["agent"]), do: config["agent"], else: %{}
+    writer = %{"mode" => "primary", "permission" => %{"*" => "deny"}}
+
+    config =
+      Map.merge(config, %{
+        "agent" => Map.put(agents, @writer, writer),
+        "default_agent" => @writer
+      })
+
+    env ++ [{"OPENCODE_CONFIG_CONTENT", JSON.encode!(config)}]
+  end
+
   defp kept(source, nil), do: {:ok, source}
 
   defp kept(source, before) do
