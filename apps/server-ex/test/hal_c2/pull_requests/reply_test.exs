@@ -50,6 +50,13 @@ defmodule HalC2.PullRequests.ReplyTest do
     assert Reply.follow(same, @asked + 1, closed, @asked) == :stands
   end
 
+  test "a time is the same with its milliseconds or without" do
+    closed = %{@before | "state" => "closed"}
+    reopened = %{@before | "updatedAt" => "2026-09-02T00:00:00.000Z"}
+    assert {:follows, %{"state" => "open"}} = Reply.follow(closed, @asked - 1, reopened, @asked)
+    assert Reply.follow(@before, @asked + 1, reopened, @asked) == :stands
+  end
+
   test "a reply of another head commit says too little: its checks and diff are others" do
     assert Reply.follow(%{@before | "headSha" => "two"}, @asked - 1, @merged, @asked) == :unsure
   end

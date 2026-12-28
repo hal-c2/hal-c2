@@ -20,6 +20,8 @@ defmodule HalC2.PullRequests.Reply do
   """
   def follow(kept, read_at, reply, asked_at) do
     {was, now} = {rank(kept), rank(reply)}
+    # The same time may be written with or without its milliseconds.
+    reply = if was == now, do: Map.merge(reply, Map.take(kept, ["updatedAt"])), else: reply
     followed = onto(kept, reply)
 
     cond do
@@ -66,7 +68,10 @@ defmodule HalC2.PullRequests.Reply do
 
   def kept(_what, _value, _read_at, _number, _reply, _asked_at), do: nil
 
-  defp rank(pull), do: {if(pull["state"] == "merged", do: 1, else: 0), pull["updatedAt"] || ""}
+  defp rank(pull) do
+    updated = HalC2.Projection.JS.epoch_ms(pull["updatedAt"]) || 0
+    {if(pull["state"] == "merged", do: 1, else: 0), updated}
+  end
 
   defp onto(kept, reply),
     do: kept |> Map.merge(Map.take(reply, @fields)) |> auto_merge(reply) |> finished()
