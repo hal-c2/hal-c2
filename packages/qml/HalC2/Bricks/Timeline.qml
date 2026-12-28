@@ -3131,7 +3131,7 @@ Item {
                 if (!root.model)
                     return "";
                 if (root.model.status === "unreachable")
-                    return qsTr("This thread's MC cannot be reached: %1").arg(root.model.problem ?? "");
+                    return qsTr("This conversation could not be loaded: %1").arg(root.model.problem ?? "");
                 return qsTr("Loading…");
             }
         }

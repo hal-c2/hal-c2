@@ -22,6 +22,7 @@ pub mod maintenance;
 pub mod notifications;
 mod offline;
 pub mod pairing;
+mod pending_thread;
 mod project;
 mod project_settings;
 mod pull_requests;
@@ -99,6 +100,7 @@ pub fn register(steps: &mut Steps) {
     thread_menu_list::register(steps);
     thread_pin::register(steps);
     thread_snooze::register(steps);
+    pending_thread::register(steps);
     thread_status::register(steps);
     thread_titles::register(steps);
 }

@@ -19,6 +19,7 @@ pub mod maintenance;
 pub mod mobile_terminal;
 pub mod notifications;
 pub mod pairing;
+pub mod pending_thread;
 pub mod push_crypto;
 pub mod push_inbox;
 pub mod push_receiver;
@@ -136,6 +137,7 @@ pub fn registrations() -> Vec<Registration> {
             Scope::Shared,
         ),
         Registration::new::<pairing::Pairing>("pairing", &["pairing"], Scope::Shared),
+        Registration::new::<pending_thread::PendingThread>("pendingThread", &[], Scope::Window),
         Registration::new::<resume::ResumeConnection>("resume", &[], Scope::Shared),
         Registration::new::<scanner::Scanner>("scanner", &["scanner"], Scope::Shared),
         Registration::new::<thread_status::ThreadStatusLine>("threadStatus", &[], Scope::Window),

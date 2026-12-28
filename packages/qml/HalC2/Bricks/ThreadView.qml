@@ -162,7 +162,7 @@ Item {
             spacing: 12
             Label {
                 Layout.fillWidth: true
-                text: qsTr("This thread's MC cannot be reached: %1").arg(view.model ? view.model.problem : "")
+                text: qsTr("This conversation could not be loaded: %1").arg(view.model ? view.model.problem : "")
                 color: Theme.palette.color("text", "#e4e4e7")
                 font.family: view.uiFamily
                 font.pixelSize: Theme.type.body.size
