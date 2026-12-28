@@ -393,10 +393,10 @@ describe("the project a task on another machine names", () => {
 describe("the base branch picker", () => {
   /** The picker of a new task for "api", on an MC that lists `names`, `limit` at a time. */
   async function branchPicker(names: string[], limit: number) {
-    const reads: Array<string | undefined> = [];
+    const reads: string[] = [];
     const fake = fakeClient({
       listRefs: async (_cwd, query) => {
-        reads.push(query);
+        reads.push(query ?? "all");
         const found = names.filter((name) => name.includes(query ?? ""));
         return {
           refs: found
@@ -448,7 +448,7 @@ describe("the base branch picker", () => {
     expect(offered()).toEqual(["release/2"]);
     await type("");
     expect(offered()).toEqual(["main", "release/2", "rework"]);
-    expect(reads).toEqual([undefined]);
+    expect(reads).toEqual(["all"]);
     host.destroy();
   });
 
@@ -457,7 +457,7 @@ describe("the base branch picker", () => {
     expect(offered()).toEqual(["main", "next"]);
     await type("rel");
     expect(offered()).toEqual(["release/2"]);
-    expect(reads).toEqual([undefined, "rel"]);
+    expect(reads).toEqual(["all", "rel"]);
     host.destroy();
   });
 });

@@ -288,6 +288,15 @@ step("no pin or archive control is offered for them", async (ctx: World) => {
     titles.filter((title) => /^(Pin|Unpin|Archive|Unarchive) project web/.test(title)),
   ).toEqual([]);
   expect(titles.filter((title) => /^(Archive|Unarchive) project/.test(title))).toEqual([]);
+  await pressKey(ctx, "Esc");
+  // Nor does the project's row in a picker name a key for it.
+  ctx.host!.dispatch("section.close");
+  ctx.host!.dispatch("sidebar.scopePicker.toggle");
+  await settle(ctx);
+  await highlightProject(ctx, "web");
+  expect(await snapshot(ctx)).not.toMatch(/\^⇧P (un)?pin/);
+  await highlightProject(ctx, "shop");
+  expect(await snapshot(ctx)).toMatch(/\^⇧P pin/);
 });
 
 type Verb = "Pin" | "Unpin";
@@ -301,12 +310,18 @@ async function pinHighlighted(ctx: World, verb: Verb): Promise<void> {
   expect(await snapshot(ctx)).toMatch(new RegExp(`\\^⇧P ${back.toLowerCase()}\\b`));
 }
 
-/** Moves the highlight to `title`'s row of the open picker and pins or unpins it there. */
-async function pinInPicker(ctx: World, title: string, verb: Verb): Promise<void> {
+/** Moves the highlight of the open picker to `title`'s row, and reads the row highlighted. */
+async function highlightProject(ctx: World, title: string) {
   const row = () => select(ctx).options[select(ctx).index]!;
   const { length } = select(ctx).options;
   for (let i = 0; i < length && titleOf(row().label) !== title; i++) await pressKey(ctx, "Down");
   expect(titleOf(row().label)).toBe(title);
+  return row;
+}
+
+/** Pins or unpins `title` from its row of the open picker. */
+async function pinInPicker(ctx: World, title: string, verb: Verb): Promise<void> {
+  const row = await highlightProject(ctx, title);
   await pinHighlighted(ctx, verb);
   expect(titleOf(row().label)).toBe(title);
   expect(row().description.startsWith("Pinned · ")).toBe(verb === "Pin");
