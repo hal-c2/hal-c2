@@ -810,13 +810,15 @@ defmodule HalC2.Environment do
   # what offers providers, so a driver whose bundled plugin this MC lacks, such
   # as Grok without `HalC2.Plugins.Bundled.Grok`, is not listed.
   defp builtin_providers do
-    drivers =
-      MapSet.new(HalC2.Plugins.Bundled.modules(), &to_string(&1.manifest()[:provider][:driver]))
+    entries =
+      Enum.group_by(
+        HalC2.Codex.Provider.entries() ++
+          HalC2.Claude.Provider.entries() ++ HalC2.Acp.entries(),
+        & &1["driver"]
+      )
 
-    for entry <-
-          HalC2.Codex.Provider.entries() ++
-            HalC2.Claude.Provider.entries() ++ HalC2.Acp.entries(),
-        MapSet.member?(drivers, entry["driver"]) do
+    for module <- HalC2.Plugins.Bundled.modules(),
+        entry <- Map.get(entries, to_string(module.manifest()[:provider][:driver]), []) do
       entry
       |> HalC2.ProviderUpdates.put_state()
       |> with_instance_settings()

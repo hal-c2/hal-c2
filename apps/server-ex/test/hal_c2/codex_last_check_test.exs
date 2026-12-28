@@ -44,8 +44,11 @@ defmodule HalC2.CodexLastCheckTest do
     {:ok, _} = Settings.put(Map.put(settings, "providerInstances", instances), version)
   end
 
-  defp passed(id, version \\ "0.142.0"),
-    do: LastCheck.keep(id, LastCheck.runs_with(id), version)
+  defp passed(id, models \\ nil),
+    do: LastCheck.keep(id, LastCheck.runs_with(id), "0.142.0", models)
+
+  defp model(slug), do: %{"slug" => slug, "name" => slug, "isDefault" => true}
+  defp listed, do: for(m <- Provider.entry("codex-work")["models"], do: m["slug"])
 
   defp files(dir), do: Path.wildcard(Path.join(dir, "**/codex-checks/*"))
 
@@ -71,6 +74,22 @@ defmodule HalC2.CodexLastCheckTest do
 
     assert %{"status" => "warning", "version" => "0.143.0", "message" => @unchecked} =
              Provider.entry("codex-work")
+  end
+
+  test "the models a kept check listed stand until this session's check lists its own",
+       %{codex: codex} do
+    passed("codex-work", [model("gpt-kept")])
+    # Its own, before what the built-in Codex lists.
+    Provider.record_models("codex", [model("gpt-built-in")])
+    on_exit(fn -> for id <- ["codex", "codex-work"], do: Provider.record_models(id, nil) end)
+    assert listed() == ["gpt-kept"]
+
+    Provider.record_models("codex-work", [model("gpt-now")])
+    assert listed() == ["gpt-now"]
+
+    Provider.record_models("codex-work", nil)
+    says(codex, "echo 'codex-cli 0.143.0'")
+    refute "gpt-kept" in listed()
   end
 
   test "a CLI that does not say its version yet is listed with the last one", %{codex: codex} do
@@ -115,7 +134,7 @@ defmodule HalC2.CodexLastCheckTest do
     assert [file] = files(dir)
     assert Bitwise.band(File.stat!(file).mode, 0o777) == 0o600
     saved = file |> File.read!() |> JSON.decode!()
-    assert saved |> Map.keys() |> Enum.sort() == ["checkedAt", "runsWith", "version"]
+    assert saved |> Map.keys() |> Enum.sort() == ["checkedAt", "models", "runsWith", "version"]
     assert is_integer(saved["runsWith"])
   end
 

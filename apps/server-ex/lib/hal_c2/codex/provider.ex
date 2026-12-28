@@ -36,7 +36,8 @@ defmodule HalC2.Codex.Provider do
     # that project's turns can run on it.
     checked? = enabled or HalC2.Settings.provider_on_in_a_project?(id)
 
-    with [executable | _] <- command(id),
+    with true <- checked? || off_entry(id),
+         [executable | _] <- command(id),
          path when is_binary(path) <- System.find_executable(executable) do
       path = HalC2.ProviderCli.target(id, path)
       version = version(path)
@@ -54,7 +55,7 @@ defmodule HalC2.Codex.Provider do
         "availability" => "available",
         "auth" => %{"status" => "authenticated"},
         "checkedAt" => HalC2.Orchestration.Entities.now(),
-        "models" => entry_models(id) |> Enum.map(&model_entry/1) |> with_manifest(),
+        "models" => shown_models(id, version),
         "slashCommands" => slash_commands(),
         "skills" => [],
         "workspaceSnapshots" =>
@@ -63,12 +64,52 @@ defmodule HalC2.Codex.Provider do
           |> Map.values()
       }
       |> with_update_required()
-      |> with_health(id, checked?)
+      |> with_health(id)
     else
-      _ -> not_installed_or_checked(id, enabled, checked?)
+      %{} = off -> off
+      _ -> not_installed_or_checked(id, enabled)
     end
     |> with_continuation(id)
   end
+
+  # Turned off here and in every project: its binary is not looked for, so neither a
+  # version nor an update is known (upstream #16772). It stays listed, with the models
+  # it had, so it can be turned back on.
+  defp off_entry(id) do
+    %{
+      "instanceId" => id,
+      "driver" => "codex",
+      "enabled" => false,
+      "installed" => true,
+      "version" => nil,
+      "status" => "disabled",
+      "availability" => "available",
+      "message" => "Codex is disabled in HAL-C2 settings.",
+      "auth" => %{"status" => "unknown"},
+      "checkedAt" => HalC2.Orchestration.Entities.now(),
+      "models" => shown_models(id, "unknown"),
+      "slashCommands" => [],
+      "skills" => []
+    }
+  end
+
+  # Until a check of this session has read them, the models are those the last one that
+  # passed read, unless another version of the CLI did.
+  defp shown_models(id, version) do
+    listed =
+      with nil <- listed_models(id),
+           %{"version" => last, "models" => models} <- HalC2.Codex.LastCheck.read(id),
+           true <- same_cli?(version, last) do
+        models
+      else
+        [_ | _] = models -> models
+        _ -> nil
+      end
+
+    id |> entry_models(listed) |> Enum.map(&model_entry/1) |> with_manifest()
+  end
+
+  defp same_cli?(version, last), do: version == last or version == "unknown"
 
   # Codex lists only the models its own build knows. The manifest names those a newer
   # one brings (upstream `codexUpdateRequiredModels`).
@@ -84,16 +125,9 @@ defmodule HalC2.Codex.Provider do
 
   # What the last check (`load/0`) found, in the entry's own terms: a Codex nobody
   # has checked this session is listed as the check it passed before the MC restarted
-  # left it, or warns rather than claims ready, one that failed its
-  # check says why, and a turned-off one says that instead (`checkCodexProviderStatus`).
-  defp with_health(entry, _id, false) do
-    Map.merge(entry, %{
-      "status" => "disabled",
-      "message" => "Codex is disabled in HAL-C2 settings."
-    })
-  end
-
-  defp with_health(entry, id, true) do
+  # left it, or warns rather than claims ready, and one that failed its
+  # check says why (`checkCodexProviderStatus`).
+  defp with_health(entry, id) do
     case check(id) do
       nil ->
         unchecked(entry, HalC2.Codex.LastCheck.read(id))
@@ -119,27 +153,26 @@ defmodule HalC2.Codex.Provider do
   end
 
   # A CLI of another version than the one checked is not the one that passed.
-  defp unchecked(%{"version" => version} = entry, %{"version" => last, "checkedAt" => at})
-       when version == last or version == "unknown" do
-    Map.merge(entry, %{
-      "version" => last || version,
-      "checkedAt" => at,
-      "message" =>
-        "Codex was ready when it was last checked. It has not been checked in this session yet."
-    })
-  end
-
-  defp unchecked(entry, _none) do
-    Map.merge(entry, %{
-      "status" => "warning",
-      "message" => "Codex provider status has not been checked in this session yet."
-    })
+  defp unchecked(%{"version" => version} = entry, last) do
+    if last != nil and same_cli?(version, last["version"]),
+      do:
+        Map.merge(entry, %{
+          "version" => last["version"] || version,
+          "checkedAt" => last["checkedAt"],
+          "message" =>
+            "Codex was ready when it was last checked. It has not been checked in this session yet."
+        }),
+      else:
+        Map.merge(entry, %{
+          "status" => "warning",
+          "message" => "Codex provider status has not been checked in this session yet."
+        })
   end
 
   # No executable a path names: not installed — unless a check already ran and
   # could not start it, which is the answer that check gave.
-  defp not_installed_or_checked(id, enabled, checked?) do
-    case checked? && check(id) do
+  defp not_installed_or_checked(id, enabled) do
+    case check(id) do
       %{"message" => message, "installed" => installed} ->
         %{
           "instanceId" => id,
@@ -235,12 +268,16 @@ defmodule HalC2.Codex.Provider do
     # tells clients itself (`boot/0`).
   end
 
-  @doc "Probes one Codex instance or a list of Codex instances (`model/list` + status)."
+  @doc """
+  Probes one Codex instance or a list of Codex instances (`model/list` + status). One
+  turned off here and in every project is not started, and is checked as soon as it is
+  turned on (`outdated/0`).
+  """
   @spec load(String.t() | [String.t()]) :: :ok
   def load(id) when is_binary(id), do: load([id])
 
   def load(ids) when is_list(ids) do
-    _ = check_apart(ids, false)
+    _ = check_on(ids, false)
     :ok
   end
 
@@ -248,11 +285,12 @@ defmodule HalC2.Codex.Provider do
   The periodic check of `ids` (`HalC2.ModelRefresh`): `load/1`, but one failure does not
   make a ready Codex unavailable. It is held back and its id returned, to be checked
   again soon: a second failure is recorded, unless a check of any kind recorded something
-  in between. One turned off here and in every project is not started, and is checked as
-  soon as it is turned on (`outdated/0`).
+  in between.
   """
   @spec periodic_check([String.t()]) :: [String.t()]
-  def periodic_check(ids) do
+  def periodic_check(ids), do: check_on(ids, true)
+
+  defp check_on(ids, hold?) do
     {on, off} = Enum.split_with(ids, &on?/1)
 
     if off != [] do
@@ -260,7 +298,7 @@ defmodule HalC2.Codex.Provider do
       HalC2.PersistentTerm.put(@checked_with, Map.drop(checked_with, off))
     end
 
-    if on == [], do: [], else: check_apart(on, true)
+    if on == [], do: [], else: check_apart(on, hold?)
   end
 
   defp on?(id) do
@@ -365,7 +403,7 @@ defmodule HalC2.Codex.Provider do
            :ok <- Connection.notify(conn, "initialized", nil) do
         # The account and binary checked out; only the model list can still be
         # slow. That must not throw the successful check away: the entry warns
-        # and keeps the last list (`with_health/3`).
+        # and keeps the last list (`with_health/2`).
         result =
           case list_models(conn, init, spawned_at, deadline) do
             {:ok, models} ->
@@ -453,7 +491,7 @@ defmodule HalC2.Codex.Provider do
 
       :ok ->
         put_check(id, :ok)
-        HalC2.Codex.LastCheck.keep(id, ran_with, installed_version(id))
+        HalC2.Codex.LastCheck.keep(id, ran_with, installed_version(id), listed_models(id))
 
       {:warning, message} ->
         put_check(id, %{"warning" => message})
@@ -1008,8 +1046,8 @@ defmodule HalC2.Codex.Provider do
   # (`HalC2.Plugins.ProviderRoutes.put_models/2`) follows them. What this machine's login
   # may use says nothing of a proxy's, so an instance a plugin sends elsewhere offers no
   # cyber access programs, however its models came here.
-  defp entry_models(id) do
-    listed = listed_models(id) || :persistent_term.get(@key, @default_models)
+  defp entry_models(id, own \\ nil) do
+    listed = own || listed_models(id) || :persistent_term.get(@key, @default_models)
     known = MapSet.new(listed, & &1["slug"])
     routed = HalC2.Plugins.ProviderRoutes.models(id)
     routed? = routed != nil or HalC2.Plugins.ProviderRoutes.get(id) != nil
