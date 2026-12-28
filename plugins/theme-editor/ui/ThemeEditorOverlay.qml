@@ -314,6 +314,15 @@ Item {
                     onTextEdited: editor.filter = text.trim().toLowerCase()
                 }
 
+                Label {
+                    anchors.top: filterField.bottom
+                    anchors.topMargin: Theme.space.sm
+                    visible: editor.advanced && editor.rows.length === 0
+                    text: qsTr("No matches.")
+                    color: editor.muted
+                    font.pixelSize: Theme.type.meta.size
+                }
+
                 ListView {
                     objectName: "roles"
                     anchors.top: filterField.bottom
@@ -497,7 +506,7 @@ Item {
                     objectName: "importConflict"
                     Layout.fillWidth: true
                     visible: dialog.conflicted
-                    text: qsTr("%1 is already installed.").arg(Themes.importConflicts.join(", "))
+                    text: (Themes.importConflicts.length > 1 ? qsTr("%1 are already installed.") : qsTr("%1 is already installed.")).arg(Themes.importConflicts.join(", "))
                     color: dialog.foreground
                     wrapMode: Text.Wrap
                     font.pixelSize: Theme.type.meta.size
@@ -544,7 +553,7 @@ Item {
                         visible: !dialog.conflicted
                         primary: true
                         enabled: json.text.trim().length > 0
-                        text: qsTr("Import")
+                        text: qsTr("Add theme")
                         onClicked: dialog.finish(Themes.importText(json.text))
                     }
                 }

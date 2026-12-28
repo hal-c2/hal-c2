@@ -19,12 +19,32 @@ Rectangle {
     readonly property var model: Shell.state.providerSettings ?? null
     readonly property var environments: model ? model.environments : []
     readonly property var providers: model ? model.providers : []
-    // The provider whose advisory popover is open, kept on the page: a
-    // republish recreates every card delegate, so the open state cannot live
-    // in the delegate or the popover would vanish on Update itself.
+    // The cards, by instance: a list that changes only when one comes, goes or
+    // moves, so a republish updates a card in place and what the user has open,
+    // focused or half typed on it stays.
+    readonly property string cardKey: providers.map(provider => provider.instanceId).join("\n")
+    readonly property var cards: cardKey.length > 0 ? cardKey.split("\n") : []
+    // The instances whose settings are open, kept on the page for when the
+    // cards are made again.
+    property var configuring: ({})
+
+    function setConfiguring(id, open) {
+        configuring = Object.assign({}, configuring, { [id]: open });
+    }
+
+    // Scrolls just far enough to show `item` whole.
+    function bringIntoView(item) {
+        const top = item.mapToItem(pageScroll.contentItem, 0, 0).y - Theme.space.md;
+        const bottom = top + item.height + 2 * Theme.space.md;
+        const y = top < pageScroll.contentY ? top : Math.max(pageScroll.contentY, bottom - pageScroll.height);
+        pageScroll.contentY = Math.max(0, Math.min(y, pageScroll.contentHeight - pageScroll.height));
+    }
+
+    // The provider whose advisory popover is open, kept on the page: a card
+    // made again (its provider gone from a list and back) must not lose it.
     property string openAdvisory: ""
-    // A close is forgotten only once the event loop turns: a republish closes
-    // the old delegate's popover before destroying it, and the replacement
+    // A close is forgotten only once the event loop turns: a card
+    // destroyed by a republish closes its popover first, and its replacement
     // reopening (a new generation) cancels the forget.
     property int advisoryGeneration: 0
     property string pendingForget: ""
@@ -293,6 +313,9 @@ Rectangle {
             Shell.dispatch("providerSettings.wizard" + action, payload || {});
         }
 
+        // The registry's search waits under "Show more".
+        property bool more: false
+
         // The label and id being typed stay on the page, not republished per
         // keystroke; leaving a field or the step hands them over.
         function typed(payload) {
@@ -325,13 +348,18 @@ Rectangle {
                 Repeater {
                     model: wizardCard.wizard.steps
 
-                    delegate: Label {
+                    // Pressing one goes there, as far as what is entered allows.
+                    delegate: ShellButton {
                         required property string modelData
                         required property int index
+                        objectName: "step_" + index
+                        subtle: true
+                        enabled: !wizardCard.wizard.saving
                         text: (index + 1) + ". " + modelData
-                        color: index === wizardCard.wizard.step ? page.foreground : page.muted
-                        font.pixelSize: Theme.type.caption.size
+                        tint: index === wizardCard.wizard.step ? page.foreground : page.muted
+                        fontPixelSize: Theme.type.caption.size
                         font.weight: index === wizardCard.wizard.step ? Font.DemiBold : Font.Normal
+                        onClicked: wizardCard.send("Step", wizardCard.typed({ step: index }))
                     }
                 }
             }
@@ -340,6 +368,7 @@ Rectangle {
                 objectName: "drivers"
                 Layout.fillWidth: true
                 visible: wizardCard.wizard.step === 0
+                enabled: !wizardCard.wizard.saving
                 spacing: Theme.space.sm
 
                 Repeater {
@@ -361,6 +390,9 @@ Rectangle {
                 id: registryPane
 
                 readonly property var registry: wizardCard.wizard.registry
+                // An agent being chosen, or a reason to choose one, is never folded away.
+                readonly property bool inUse: registry.manual || registry.busy || registry.selected !== null || registry.error.length > 0 || registry.selectionError.length > 0
+                readonly property bool shown: wizardCard.more || inUse
 
                 function send(action, payload) {
                     Shell.dispatch("providerSettings.registry" + action, payload || {});
@@ -369,6 +401,7 @@ Rectangle {
                 objectName: "registry"
                 Layout.fillWidth: true
                 visible: wizardCard.wizard.step === 0
+                enabled: !wizardCard.wizard.saving
                 spacing: Theme.space.sm
 
                 RowLayout {
@@ -377,14 +410,24 @@ Rectangle {
 
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("Or choose from ACP Registry")
+                        objectName: "registryHeading"
+                        text: wizardCard.wizard.registryBadge ? qsTr("Or choose from ACP Registry (%1)").arg(wizardCard.wizard.registryBadge) : qsTr("Or choose from ACP Registry")
                         color: page.foreground
                         font.pixelSize: Theme.type.meta.size
                         font.weight: Font.Medium
                     }
 
                     ShellButton {
+                        objectName: "registryMore"
+                        visible: !registryPane.inUse
+                        subtle: true
+                        text: wizardCard.more ? qsTr("Show less") : qsTr("Show more")
+                        onClicked: wizardCard.more = !wizardCard.more
+                    }
+
+                    ShellButton {
                         objectName: "registryManual"
+                        visible: registryPane.shown
                         primary: registryPane.registry.manual
                         subtle: !primary
                         enabled: !registryPane.registry.busy
@@ -398,7 +441,7 @@ Rectangle {
 
                     objectName: "registryQuery"
                     Layout.fillWidth: true
-                    visible: !registryPane.registry.manual
+                    visible: registryPane.shown && !registryPane.registry.manual
                     placeholderText: qsTr("Search ACP agents")
                     Accessible.name: qsTr("Search the ACP Registry")
                     onTextEdited: registryDebounce.restart()
@@ -416,13 +459,13 @@ Rectangle {
                 }
 
                 Note {
-                    visible: !registryPane.registry.manual && registryPane.registry.agents === null && registryPane.registry.searching
+                    visible: registryPane.shown && !registryPane.registry.manual && registryPane.registry.agents === null && registryPane.registry.searching
                     text: qsTr("Searching…")
                 }
 
                 ColumnLayout {
                     objectName: "registryEmpty"
-                    visible: !registryPane.registry.manual && registryPane.registry.agents !== null && registryPane.registry.agents.length === 0
+                    visible: registryPane.shown && !registryPane.registry.manual && registryPane.registry.agents !== null && registryPane.registry.agents.length === 0
                     spacing: Theme.space.xxs
 
                     Label {
@@ -437,7 +480,7 @@ Rectangle {
                 }
 
                 Repeater {
-                    model: registryPane.registry.manual ? [] : (registryPane.registry.agents ?? [])
+                    model: !registryPane.shown || registryPane.registry.manual ? [] : (registryPane.registry.agents ?? [])
 
                     delegate: RowLayout {
                         id: agentRow
@@ -602,6 +645,12 @@ Rectangle {
                 }
             }
 
+            Note {
+                objectName: "accountNote"
+                visible: text.length > 0
+                text: wizardCard.wizard.accountNote
+            }
+
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Theme.space.sm
@@ -629,6 +678,7 @@ Rectangle {
                     objectName: "next"
                     visible: wizardCard.wizard.step < wizardCard.wizard.steps.length - 1
                     primary: true
+                    enabled: !wizardCard.wizard.saving
                     text: qsTr("Next")
                     onClicked: wizardCard.send("Step", wizardCard.typed({ step: wizardCard.wizard.step + 1 }))
                 }
@@ -648,11 +698,17 @@ Rectangle {
     component ProviderCard: Item {
         id: card
 
-        required property var modelData
-        readonly property var provider: modelData
+        required property string modelData
+        // The card outlives its instance by a moment when that is deleted.
+        property var last: null
+        readonly property var found: page.providers.find(provider => provider.instanceId === modelData) ?? null
+        readonly property var provider: found ?? last
         readonly property var account: provider.account
         readonly property var advisory: provider.advisory
-        property bool configuring: false
+        readonly property bool configuring: page.configuring[modelData] === true
+
+        onFoundChanged: if (found !== null) last = found
+        Component.onCompleted: last = found
 
         objectName: "provider_" + provider.instanceId
         Layout.fillWidth: true
@@ -699,6 +755,15 @@ Rectangle {
                 }
 
                 Label {
+                    objectName: "badge"
+                    visible: text.length > 0
+                    text: card.provider.badge
+                    color: page.muted
+                    font.pixelSize: Theme.type.caption.size
+                }
+
+                Label {
+                    objectName: "version"
                     visible: card.provider.version.length > 0
                     text: card.provider.version
                     color: page.muted
@@ -868,6 +933,7 @@ Rectangle {
                                 spacing: Theme.space.sm
 
                                 Label {
+                                    objectName: "advisoryTitle"
                                     Layout.fillWidth: true
                                     text: card.advisory ? card.advisory.title : ""
                                     color: card.advisory && card.advisory.strong ? page.warning : page.foreground
@@ -877,7 +943,15 @@ Rectangle {
                                 }
 
                                 Note {
+                                    objectName: "advisoryDetail"
                                     text: card.advisory ? card.advisory.detail : ""
+                                }
+
+                                Note {
+                                    objectName: "updateError"
+                                    visible: text.length > 0
+                                    text: card.provider.updateError
+                                    color: page.danger
                                 }
 
                                 RowLayout {
@@ -925,7 +999,7 @@ Rectangle {
                     subtle: true
                     iconName: "settings"
                     Accessible.name: qsTr("Configure %1").arg(card.provider.name)
-                    onClicked: card.configuring = !card.configuring
+                    onClicked: page.setConfiguring(card.modelData, !card.configuring)
                 }
 
                 ShellSwitch {
@@ -1368,6 +1442,7 @@ Rectangle {
                 ProviderModelList {
                     Layout.fillWidth: true
                     provider: card.provider
+                    onAdded: row => Qt.callLater(page.bringIntoView, row)
                 }
 
                 ProviderCustomModels {
@@ -1583,7 +1658,7 @@ Rectangle {
             // Every provider on one list, each on its own hairline. Straight in the
             // page's column, so a card that grows lays the page out in one pass.
             Repeater {
-                model: page.providers
+                model: page.cards
 
                 delegate: ProviderCard {}
             }
