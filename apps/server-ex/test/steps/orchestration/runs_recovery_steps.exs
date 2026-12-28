@@ -220,22 +220,17 @@ defmodule HalC2.Steps.Orchestration.RunsRecovery do
     Map.put(context, :methods_before, length(World.codex_methods(context)))
   end
 
-  # The user stops the turn and Codex goes on with it past the stop's deadline:
-  # the run is interrupted while its native turn keeps running, held as the
+  # A stop no user is waiting on, as a restart's is, and Codex goes on with the turn past
+  # its deadline: the run is interrupted while its native turn keeps running, held as the
   # runtime's left-over.
   defp interrupted_abandoned(context, thread) do
     context = World.running_turn(context, thread)
     World.put_app_env(:codex_interrupt_deadline_ms, 100)
     File.write!(Path.join(context.mc.home, "ignore-interrupt"), "")
 
-    context =
-      World.command(context, %{
-        "type" => "run.interrupt",
-        "threadId" => World.thread_id(context, thread),
-        "runId" => context.running
-      })
+    :ok =
+      HalC2.Codex.ThreadRuntime.interrupt(World.thread_id(context, thread), context.running)
 
-    assert {:ok, _} = context.reply, "run.interrupt failed: #{inspect(context.reply)}"
     World.await_runs(context, thread, ["interrupted"])
 
     {_, runtime} = World.codex_runtime(context, thread)

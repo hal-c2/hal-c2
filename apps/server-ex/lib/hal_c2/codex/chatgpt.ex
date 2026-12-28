@@ -114,6 +114,21 @@ defmodule HalC2.Codex.ChatGpt do
     do: HalC2.Secrets.put(secret(instance), JSON.encode!(record))
 
   @doc """
+  Which login HAL-C2 last gave `instance`: an opaque id that changes with each sign-in,
+  adopted account and sign-out, and not when Codex renews the login's token. An app-server
+  holds the login it started with, so one started under another id holds an earlier login
+  (`HalC2.Codex.ThreadRuntime`). Nil until the first.
+  """
+  def login_id(instance), do: HalC2.Secrets.get(login_secret(instance))
+
+  # Goes after the login itself: an app-server that starts between the two holds the new
+  # login under the old id, and is only replaced once more than it needs.
+  defp login_changed(instance),
+    do: HalC2.Secrets.put(login_secret(instance), HalC2.Environment.uuid4())
+
+  defp login_secret(instance), do: "codex-login-" <> dir_name(instance)
+
+  @doc """
   What a usage probe of a managed instance saw (`account/read`'s account, or nil):
   the remembered account follows it, and the hint for a signed-out one is returned.
   """
@@ -234,6 +249,11 @@ defmodule HalC2.Codex.ChatGpt do
   costs: the message is returned, else nil. `{:error, message}` when the login cannot be
   put in place: the instance keeps the one it had.
 
+  The instance's sessions hold the login they started with, so the idle ones stop now. A
+  running turn finishes on the account it started with, its token renewed by Codex itself,
+  and its session stops then. One that could not be stopped is not used again
+  (`login_id/1`): the next turn starts Codex on the new login either way.
+
   A sign-in from before a release upgrade ran in the instance's own home, so its login is
   there already.
   """
@@ -255,8 +275,10 @@ defmodule HalC2.Codex.ChatGpt do
   end
 
   def signed_in(instance, %{account: account, first?: first?}) do
+    login_changed(instance)
     remember(instance, account)
     Limits.remember_account(instance, Usage.account(account))
+    stop_sessions(instance)
     if first?, do: @first
   end
 
@@ -495,13 +517,15 @@ defmodule HalC2.Codex.ChatGpt do
   # sobelow_skip ["Traversal.FileModule"]
   defp signed_out(instance) do
     File.rm(login_path(instance))
+    login_changed(instance)
     seen(instance, nil)
     Limits.remember_account(instance, @unauthenticated)
     :ok
   end
 
   # A turn that is running keeps its session until it ends; the next one starts
-  # Codex again in the signed-out home.
+  # Codex again with the login the home has then, if any. A session this could not stop
+  # is replaced by the next turn (`login_id/1`).
   defp stop_sessions(instance) do
     HalC2.Orchestration.release_instances([instance])
     :ok
@@ -559,6 +583,7 @@ defmodule HalC2.Codex.ChatGpt do
           :ok ->
             stop_sessions(instance)
             File.rm(login_path(instance))
+            login_changed(instance)
             HalC2.Secrets.delete(secret(instance))
             Limits.remember_account(instance, @unauthenticated)
             {:ok, %{"instanceId" => instance, "environmentId" => environment}}
@@ -594,9 +619,11 @@ defmodule HalC2.Codex.ChatGpt do
   defp take(instance, login, record) do
     {:ok, _} = make_managed(instance)
     put_login!(instance, login)
+    login_changed(instance)
     put_record(instance, Map.put(record, "signedIn", true))
     Limits.remember_account(instance, Usage.account(Map.put(record, "type", "chatgpt")))
-    :ok
+    # As a sign-in here does (`signed_in/2`).
+    stop_sessions(instance)
   rescue
     error in [File.Error, File.RenameError] ->
       {:error, "The account could not be saved there: " <> Exception.message(error)}

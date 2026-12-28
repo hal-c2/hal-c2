@@ -37,6 +37,7 @@ defmodule HalC2.Steps.Settings.Updates do
     --version) printf "$(cat "$dir/format")\\n" "$(cat "$dir/version")" ;;
     update)
       [ -f "$dir/delay" ] && sleep "$(cat "$dir/delay")"
+      [ -f "$dir/progress" ] && sh "$dir/progress"
       if [ -f "$dir/stderr" ]; then cat "$dir/stderr" >&2; exit 1; fi
       echo 9.9.9 > "$dir/version" ;;
     *) exec python3 -u #{sh(@fake_codex)} "$@" ;;
@@ -821,8 +822,10 @@ defmodule HalC2.Steps.Settings.Updates do
     Map.put(context, :mise_log, Path.join(bin, "mise.log"))
   end
 
+  # The provider the scenario set up, which it names in `:update_provider`.
   step "the user updates that provider", context do
-    {reply, context} = World.call(context, "server.updateProvider", %{"provider" => "codex"})
+    provider = context[:update_provider] || "codex"
+    {reply, context} = World.call(context, "server.updateProvider", %{"provider" => provider})
     assert {:ok, _} = reply
     Map.put(context, :reply, reply)
   end
@@ -896,6 +899,15 @@ defmodule HalC2.Steps.Settings.Updates do
   end
 
   defp claude_dir(context), do: Path.join(context.mc.home, "claude/versions")
+
+  @doc """
+  Makes Claude's own updater print `script` (shell, run by the updater itself) as it
+  updates, the way an installer writes its progress to the terminal.
+  """
+  def updater_prints(context, script) do
+    File.write!(Path.join(claude_dir(context), "progress"), script)
+    context
+  end
 
   # --- desktop app helpers -------------------------------------------------------------------
 
