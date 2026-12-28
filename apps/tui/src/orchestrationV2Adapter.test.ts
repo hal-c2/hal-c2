@@ -536,6 +536,46 @@ describe("orchestration V2 TUI presentation", () => {
     expect(result.messages.map((entry) => entry.id as string)).toEqual(["typed", "reply", "sent"]);
   });
 
+  it("says HAL-C2 sent the message that goes on after a usage limit, written as the user's", () => {
+    const message = (id: string, fields: Record<string, unknown>) => ({
+      id,
+      threadId,
+      runId: null,
+      nodeId: null,
+      role: "user",
+      text: id,
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: "user",
+      creationSource: "web",
+      ...fields,
+    });
+    const result = presentTuiThread({
+      ...projection(),
+      messages: [
+        message("typed", {}),
+        // The planner writes as the user from the server too; only a continuation is marked.
+        message("planned", { creationSource: "server" }),
+        message("continued", {
+          creationSource: "server",
+          usageLimitContinuationOfRunId: "run:1",
+        }),
+      ],
+    } as never);
+    expect(
+      result.messages.map((entry) => [
+        entry.id as string,
+        (entry as { sentByHalC2?: boolean }).sentByHalC2 ?? false,
+      ]),
+    ).toEqual([
+      ["typed", false],
+      ["planned", false],
+      ["continued", true],
+    ]);
+  });
+
   it("names the model that answered a run on its replies when it is not the pick", () => {
     const base = projection();
     const run = (id: string, model: string, appliedModel?: string) => ({

@@ -32,7 +32,7 @@ import {
   type TurnWorld,
 } from "../turnWorld.ts";
 import { settle as settleWorld, snapshot } from "../world.ts";
-import { formatDayAwareTimestamp } from "../../../src/timestampFormat.ts";
+import { formatUpcomingTimestamp } from "../../../src/timestampFormat.ts";
 import { callsTo } from "./composer.steps.ts";
 
 // --- How a message reached the agent -------------------------------------------------
@@ -347,8 +347,8 @@ step("the timeline shows one warning line naming when to retry", async (ctx: Thr
   const [banner, ...rest] = itemsOf(ctx, "notice");
   expect(rest).toEqual([]);
   expect(linesOf(banner!)).toHaveLength(1);
-  expect(linesOf(banner!)[0]).toMatch(/^⚠ Usage limit reached · retry at .*:00/);
-  expect(await snapshot(ctx)).toContain("Usage limit reached · retry at");
+  expect(linesOf(banner!)[0]).toMatch(/^⚠ Usage limit reached · resets .*:00/);
+  expect(await snapshot(ctx)).toContain("Usage limit reached · resets");
 });
 
 // --- A steer restarts the run --------------------------------------------------------
@@ -544,8 +544,8 @@ step(
       },
     });
     const screen = await snapshot(ctx);
-    expect(screen).toContain("Resumes at");
-    expect(screen).toContain(formatDayAwareTimestamp(ctx.limitReset!, "locale", Date.now()));
+    expect(screen).toContain("Usage limit reached · Resumes ");
+    expect(screen).toContain(formatUpcomingTimestamp(ctx.limitReset!, "locale", Date.now()));
     expect(screen).not.toContain("⧉ Resume at the reset");
   },
 );
@@ -596,6 +596,6 @@ step(
     await showLimitRow(ctx, false);
     const screen = await snapshot(ctx);
     expect(screen).toContain("Resume at the reset");
-    expect(screen).not.toContain("Resumes at");
+    expect(screen).not.toContain("Resumes ");
   },
 );

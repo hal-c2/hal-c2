@@ -14,6 +14,7 @@ import {
   resolveContextMenuLayout,
 } from "../contextMenu.logic.ts";
 import { clip } from "../format.ts";
+import { limitedRun } from "../limitedThread.ts";
 import type { Row } from "../sidebar.logic.ts";
 import { type TuiThreadShell } from "../orchestrationV2Adapter.ts";
 import { organizeProjects, projectScopes } from "./projectCheckouts.ts";
@@ -108,6 +109,8 @@ export interface ThreadActionsContext {
   /** Moving to another machine of the cluster (moveState.ts); offered only when there is one. */
   readonly canMove: () => boolean;
   readonly move: (thread: TuiThreadShell) => void;
+  /** Goes on from the usage limit that stopped the thread (composerState.ts: `resumeLimited`). */
+  readonly resume?: (thread: TuiThreadShell) => void;
   /** The open thread's conversation is on screen, so text can be found in it. */
   readonly canFind: () => boolean;
   readonly find: () => void;
@@ -269,6 +272,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       woke: woke(thread),
       canMarkUnread: canMarkUnread(thread),
       canMove: ctx.canMove(),
+      canResume: ctx.resume !== undefined && limitedRun(thread) !== null,
       canFind: find && ctx.canFind(),
     });
     menuAt = { x, y, threadId: thread.id };
@@ -355,6 +359,8 @@ export function createThreadActions(ctx: ThreadActionsContext) {
 
   const runMenuAction = (thread: TuiThreadShell, action: ThreadContextMenuAction) => {
     switch (action) {
+      case "resume":
+        return ctx.resume?.(thread);
       case "find":
         return ctx.find();
       case "settle":

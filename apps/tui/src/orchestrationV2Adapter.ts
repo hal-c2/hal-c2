@@ -1398,8 +1398,12 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       updatedAt: iso(message.updatedAt),
       // Another agent's thread sent this message (a subagent reporting to its parent).
       ...(message.senderThreadId ? { senderThreadId: message.senderThreadId } : {}),
-      // HAL-C2 sent this itself (the /compact of an idle Claude thread).
-      ...(message.role === "user" && message.createdBy === "system" ? { sentByHalC2: true } : {}),
+      // HAL-C2 sent this itself (the /compact of an idle Claude thread, or going on once a
+      // usage limit reset, which the MC writes as the user's).
+      ...(message.role === "user" &&
+      (message.createdBy === "system" || message.usageLimitContinuationOfRunId !== undefined)
+        ? { sentByHalC2: true }
+        : {}),
       ...(intents.has(message.id) ? { intent: intents.get(message.id)! } : {}),
       // The provider has not taken this steer yet.
       ...(message.steer === "pending" ? { steerPending: true } : {}),

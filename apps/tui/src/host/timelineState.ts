@@ -30,7 +30,12 @@ import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
 import { breakCells, clip, oneLine, plainLines, wrapCells } from "../format.ts";
 import { runnableShellCommand } from "../shellRun.ts";
-import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../timestampFormat.ts";
+import {
+  formatChatTimestampTooltip,
+  formatDayAwareTimestamp,
+  formatUpcomingTimestamp,
+  timeZoneName,
+} from "../timestampFormat.ts";
 import { fileGlyph, fileTypeColor, STATUS_ICONS, TOOL_ICONS } from "../icons.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import { AGENT_STATES } from "../agentStates.ts";
@@ -144,12 +149,20 @@ export const EMPTY_TIMELINE_VIEW: TimelineView = {
   windowEnd: null,
 };
 
-/** Why the latest run failed. A usage limit reads as a warning that names when to retry. */
+/** Why the latest run failed. A usage limit reads as a warning that says how the thread goes on. */
 export interface TimelineError {
   readonly message: string;
   readonly usageLimit: {
     readonly resetAt: string | null;
     readonly code?: string | null;
+    /** The run it ended: its stored error is this notice, not a row of its own. */
+    readonly endedRunId?: string | null;
+    /** Going on at once from the run it ended, while the thread can (`limitedRun`). */
+    readonly resumeNow?: { readonly threadId: string; readonly runId: string } | null;
+    /** The snoozed thread, and when it wakes: a scheduled resume waits for that. */
+    readonly snoozed?: { readonly threadId: string; readonly until: string } | null;
+    /** The thread is settled: it is done with, so nothing is offered. */
+    readonly settled?: boolean;
     /**
      * Resuming at `resetAt` after run `runId`: offered once the agent said when the limit
      * resets, `scheduled` while the MC will carry the choice out.
@@ -536,7 +549,10 @@ function drawTimeline(input: TimelineInput): TimelineState {
   const keyName = input.keyName ?? DEFAULT_KEY_NAMES;
   const rows = deriveTimelineEntries(
     detail.messages,
-    withoutApprovalRows(withLiveNoticeKeys(detail.activities, keyName), pending),
+    withoutApprovalRows(
+      withLiveNoticeKeys(withoutLimitRow(detail.activities, input.error), keyName),
+      pending,
+    ),
     detail.latestTurn ?? null,
   );
   const window = resolveTimelineWindow(rows.length, view.windowEnd);
@@ -692,8 +708,11 @@ function drawTimeline(input: TimelineInput): TimelineState {
 
   const error = showingLatest ? input.error : null;
   if (error) {
-    const reset = error.usageLimit?.resetAt;
-    const recovery = error.usageLimit ? planLimitRecovery(error.usageLimit.code) : null;
+    const limit = error.usageLimit;
+    const recovery = limit && !limit.settled ? planLimitRecovery(limit.code) : null;
+    const known = limit ? planLimitRecovery(limit.code) !== null : false;
+    const offer = (label: string, action: string, payload?: unknown) =>
+      line(styled(chunk(`  ⧉ ${label}`, { fg: palette.accent })), action, payload ?? null);
     items.push(
       item(
         "error",
@@ -707,18 +726,12 @@ function drawTimeline(input: TimelineInput): TimelineState {
               )
             : line(
                 styled(
-                  recovery
-                    ? chunk(`⚠ ${error.message}`, { fg: palette.warning })
-                    : error.usageLimit
-                      ? chunk(
-                          `⚠ Usage limit reached${
-                            reset
-                              ? ` · retry at ${formatDayAwareTimestamp(reset, ctx.timestampFormat, input.nowMs)}`
-                              : ""
-                          }`,
-                          { fg: palette.warning },
-                        )
-                      : chunk(`✖ ${error.message}`, { fg: palette.error }),
+                  limit
+                    ? chunk(
+                        `⚠ ${known ? error.message : "Usage limit reached"}${limitTime(limit, known, ctx.timestampFormat, input.nowMs)}`,
+                        { fg: palette.warning },
+                      )
+                    : chunk(`✖ ${error.message}`, { fg: palette.error }),
                 ),
                 null,
                 null,
@@ -728,33 +741,35 @@ function drawTimeline(input: TimelineInput): TimelineState {
                   text: styled(chunk("✕ dismiss", { fg: palette.dim })),
                 },
               ),
-          ...(error.usageLimit?.resume && !error.dismissed
+          ...(limit && !limit.settled && !error.dismissed
             ? [
-                line(
-                  styled(
-                    chunk(
-                      error.usageLimit.resume.scheduled
-                        ? `  ⧉ Resumes at ${formatDayAwareTimestamp(reset!, ctx.timestampFormat, input.nowMs)} · cancel`
-                        : `  ⧉ Resume at the reset`,
-                      { fg: palette.accent },
-                    ),
-                  ),
-                  "timeline.limit.resume",
-                  {
-                    threadId: error.usageLimit.resume.threadId,
-                    runId: error.usageLimit.resume.runId,
-                    resetAt: error.usageLimit.resume.resetAt,
-                    autoResume: !error.usageLimit.resume.scheduled,
-                  },
-                ),
-              ]
-            : []),
-          ...(recovery && !error.dismissed
-            ? [
-                line(
-                  styled(chunk(`  ⧉ ${recovery.action}`, { fg: palette.accent })),
-                  "timeline.error.recover",
-                ),
+                ...(limit.resumeNow
+                  ? [offer("Resume thread", "composer.run.resume", limit.resumeNow)]
+                  : []),
+                ...(limit.resume
+                  ? [
+                      offer(
+                        limit.resume.scheduled
+                          ? "Resumes on its own · cancel"
+                          : "Resume at the reset",
+                        "timeline.limit.resume",
+                        {
+                          threadId: limit.resume.threadId,
+                          runId: limit.resume.runId,
+                          resetAt: limit.resume.resetAt,
+                          autoResume: !limit.resume.scheduled,
+                        },
+                      ),
+                    ]
+                  : []),
+                ...(limit.snoozed
+                  ? [
+                      offer("Wake now", "thread.unsnooze", {
+                        key: threadKey(limit.snoozed.threadId),
+                      }),
+                    ]
+                  : []),
+                ...(recovery ? [offer(recovery.action, "timeline.error.recover")] : []),
               ]
             : []),
         ],
@@ -1890,6 +1905,47 @@ function runsAskedCommand(item: WorkLogEntry["item"], asked: Asked): boolean {
     typeof input === "string" &&
     (asked.detail === input || asked.detail === `Bash: ${input.slice(0, 400)}`)
   );
+}
+
+/**
+ * What the limit notice says of its time: when the MC resumes the thread, with the time zone
+ * it is told in, else when the limit resets. A plan's own message (`plan`) says the latter itself.
+ */
+function limitTime(
+  limit: NonNullable<TimelineError["usageLimit"]>,
+  plan: boolean,
+  format: TimestampFormat,
+  nowMs: number,
+): string {
+  if (limit.resume?.scheduled && !limit.settled) {
+    // The MC resumes a snoozed thread once it wakes, whichever comes last.
+    const until = limit.snoozed?.until;
+    const at =
+      until && Date.parse(until) > Date.parse(limit.resume.resetAt) ? until : limit.resume.resetAt;
+    return ` · Resumes ${formatUpcomingTimestamp(at, format, nowMs)} (${timeZoneName()})`;
+  }
+  if (!limit.resetAt || plan) return "";
+  return Date.parse(limit.resetAt) > nowMs
+    ? ` · resets ${formatUpcomingTimestamp(limit.resetAt, format, nowMs)}`
+    : ` · reset ${formatDayAwareTimestamp(limit.resetAt, format, nowMs)}`;
+}
+
+/** The rows without the usage-limit error the notice below them stands for. */
+function withoutLimitRow(
+  activities: ReadonlyArray<OrchestrationThreadActivity>,
+  error: TimelineError | null | undefined,
+): ReadonlyArray<OrchestrationThreadActivity> {
+  const run = error?.usageLimit?.endedRunId;
+  if (!run) return activities;
+  return activities.filter((activity) => {
+    const item = (activity.payload as { turnItem?: WorkLogEntry["item"] } | null)?.turnItem;
+    return !(
+      activity.turnId === run &&
+      item?.type === "error" &&
+      !item.retry &&
+      (item.failure as { readonly class: string }).class === "usage_limit"
+    );
+  });
 }
 
 /**

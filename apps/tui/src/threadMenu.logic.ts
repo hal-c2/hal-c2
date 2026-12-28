@@ -5,6 +5,7 @@ import type { Row } from "./sidebar.logic.ts";
 // The thread row's context menu, used by the QML host.
 
 export type ThreadContextMenuAction =
+  | "resume"
   | "find"
   | "settle"
   | "unsettle"
@@ -38,6 +39,8 @@ export function buildThreadContextMenuItems(input: {
   readonly woke?: boolean;
   /** The thread has a finished turn the user has seen (`thread.mark-unread`). */
   readonly canMarkUnread?: boolean;
+  /** A usage limit stopped the thread, and it can go on now (`limitedRun`). */
+  readonly canResume?: boolean;
   /** The cluster has another machine the thread could move to. */
   readonly canMove?: boolean;
   /** The menu is the open thread's title's, so it can find text in the thread. */
@@ -54,6 +57,7 @@ export function buildThreadContextMenuItems(input: {
             : { id: "snooze" as const, label: "Snooze", disabled: !input.canSnooze },
         ];
   const items: ReadonlyArray<ContextMenuItem<ThreadContextMenuAction>> = [
+    ...(input.canResume ? [{ id: "resume" as const, label: "Resume thread" }] : []),
     ...(input.settlementSupported
       ? [
           settled

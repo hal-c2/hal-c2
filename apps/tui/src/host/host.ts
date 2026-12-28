@@ -19,6 +19,7 @@ import {
 import type { ImageDecoder } from "../composerAttachments.ts";
 import type { Environments } from "../environments.ts";
 import { resolveSidebarListViewport } from "../layout.ts";
+import { limitedRun } from "../limitedThread.ts";
 import { buildRows, nextSidebarRefreshAt, SIDEBAR_SETTLED_SECTION_ID } from "../sidebar.logic.ts";
 import {
   chordHint,
@@ -1530,6 +1531,11 @@ export function createHost(options: HostOptions): Host {
           context.threadId !== null &&
           detail?.id === context.threadId &&
           (detail as typeof detail & TuiThreadExtras).resumableRunId !== undefined,
+        limited:
+          context.threadId !== null &&
+          limitedRun(
+            store.getState().shell?.threads.find((thread) => thread.id === context.threadId),
+          ) !== null,
       };
     },
     // After the composer's own entries: thread lifecycle and scope, then the
@@ -2200,6 +2206,7 @@ export function createHost(options: HostOptions): Host {
     now,
     canMove: move.available,
     move: move.start,
+    resume: (thread) => void composer!.dispatch("composer.run.resume", { threadId: thread.id }),
     canFind: () => findableThread() !== null,
     find: () => void dispatch("thread.find.open"),
   });

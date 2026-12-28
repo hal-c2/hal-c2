@@ -5,6 +5,7 @@ import type {
   KnownComposerContextRecord,
 } from "@hal-c2/contracts";
 import { checkpointFileTotals } from "@hal-c2/client-runtime/state/thread-checkpoints";
+import { effectiveSnoozed } from "@hal-c2/client-runtime/state/thread-settled";
 import { formatComposerContextReference } from "@hal-c2/shared/composerContextReferences";
 import type { PropertyMap } from "opentui-qml";
 
@@ -19,6 +20,7 @@ import {
 import type { TuiClient } from "../connection.ts";
 import { isCutDiff, splitUnifiedDiff, withoutCut, type DiffChange } from "../diffSplit.ts";
 import type { ReviewDiff } from "../featureClient.ts";
+import { limitedRun } from "../limitedThread.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import type { Store, StoreState } from "../store.ts";
 import { printable } from "../controlCharacters.ts";
@@ -467,6 +469,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const switched =
       typeof recovery?.instanceId === "string" &&
       row.modelSelection?.instanceId !== recovery.instanceId;
+    const limited = limitedRun(row);
     return {
       message,
       key,
@@ -475,6 +478,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           ? {
               resetAt,
               code: row.lastErrorCode ?? null,
+              endedRunId: row.latestTurn?.state === "error" ? row.latestTurn.turnId : null,
+              resumeNow: limited ? { threadId: detail.id, runId: limited } : null,
+              settled: row.settledOverride === "settled",
+              snoozed: effectiveSnoozed(row, { now: new Date(options.nowMs()).toISOString() })
+                ? { threadId: detail.id, until: row.snoozedUntil! }
+                : null,
               resume:
                 row.latestTurn && resetAt && resetMs > stoppedMs
                   ? {

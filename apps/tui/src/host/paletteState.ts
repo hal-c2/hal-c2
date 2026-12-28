@@ -94,6 +94,8 @@ export interface PaletteContext {
   readonly forceStoppable: boolean;
   /** The selected thread's latest run was stopped and nothing runs. */
   readonly resumable: boolean;
+  /** A usage limit stopped the selected thread, and it can go on now. */
+  readonly limited?: boolean;
   /** The connection was lost and is being retried. */
   readonly reconnecting: boolean;
   /** The host a sandbox refusal notice offers to allow, if one does. */
@@ -309,12 +311,12 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       action: "composer.forceStop",
     });
   }
-  if (context.threadId !== null && context.resumable) {
+  if (context.threadId !== null && (context.resumable || context.limited)) {
     list.push({
       id: "resume-run",
-      title: "Resume",
+      title: context.limited ? "Resume thread" : "Resume",
       keyOf: "composer.run.resume",
-      keywords: "stopped turn continue run",
+      keywords: "stopped turn continue run usage limit",
       action: "composer.run.resume",
     });
   }
