@@ -3,6 +3,7 @@
 import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 import { expect } from "bun:test";
 
+import type { MarkdownLine } from "../../../src/host/styledText.ts";
 import { THEME } from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
 import { cellAt, cellOn, expectColour, rectOf, textAt } from "../design.ts";
@@ -690,7 +691,9 @@ step("the timeline shows a plan card titled {string}", async (ctx: ThreadWorld, 
 step(
   "the plan body does not repeat the title or a {string} heading",
   async (ctx: ThreadWorld, heading: string) => {
-    const body = hostState(ctx, "timeline").plan.lines.map(plain).join("\n");
+    const body = hostState(ctx, "timeline")
+      .plan.lines.map((line: MarkdownLine) => plain(line.text))
+      .join("\n");
     expect(body).toContain("Cache the product list.");
     expect(body).not.toContain("Add caching");
     expect(body).not.toContain(heading);

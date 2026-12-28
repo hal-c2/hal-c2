@@ -84,6 +84,11 @@ export const PullRequestMergeMethod = Schema.Literals([
 ]);
 export type PullRequestMergeMethod = typeof PullRequestMergeMethod.Type;
 
+/**
+ * The actions a detail offers by name. Closed to new ones: a client that does not know a name in
+ * `actions` cannot read the detail at all, so a newer action is offered in a field of its own, as
+ * `deleteBranch` is.
+ */
 export const PullRequestAction = Schema.Literals([
   "merge",
   "ready",
@@ -442,6 +447,8 @@ export const PullRequestCapabilities = Schema.Struct({
   comment: Schema.Boolean,
   /** The actions this host can carry out; anything absent is never offered. */
   actions: Schema.Array(PullRequestAction),
+  /** The `delete-branch` action can be carried out. Absent where it cannot. */
+  deleteBranch: Schema.optional(Schema.Boolean),
   /** Merge strategies the provider itself offers, before repository settings narrow them. */
   mergeMethods: Schema.Array(PullRequestMergeMethod),
   /**
@@ -511,6 +518,11 @@ export const PullRequestViewerPermissions = Schema.Struct({
   stackRebase: Schema.optional(Schema.Boolean),
   /** Which of the actions this viewer may take; anything absent is theirs to look at only. */
   actions: Schema.Array(PullRequestAction),
+  /**
+   * This viewer may delete the branch the change request came from now (`delete-branch`). Absent
+   * while it is open, and wherever they may not.
+   */
+  deleteBranch: Schema.optional(Schema.Boolean),
   /** This viewer may write a remark: a comment, a reply, or a note against a line. */
   comment: Schema.Boolean,
   /** This viewer may mark a review conversation resolved, and unresolved again. */
@@ -595,6 +607,8 @@ export const PullRequestListEntry = Schema.Struct({
   reviewDecision: Schema.optional(PullRequestReviewDecision),
   /** Absent where the host reports no check rollup, or the change request has no checks. */
   checksState: Schema.optional(PullRequestChecksState),
+  /** True while the host merges it on its own once it can; absent otherwise. */
+  autoMergeEnabled: Schema.optional(Schema.Boolean),
 });
 export type PullRequestListEntry = typeof PullRequestListEntry.Type;
 
@@ -823,6 +837,8 @@ export const PullRequestSummary = Schema.Struct({
   reviewDecision: Schema.optional(Schema.NullOr(PullRequestReviewDecision)),
   checksState: Schema.optional(Schema.NullOr(PullRequestChecksState)),
   mergeability: Schema.optional(PullRequestMergeability),
+  /** True while the host merges it on its own once it can; absent otherwise. */
+  autoMergeEnabled: Schema.optional(Schema.Boolean),
 });
 export type PullRequestSummary = typeof PullRequestSummary.Type;
 
@@ -1188,7 +1204,12 @@ export const PullRequestActionInput = Schema.Struct({
   stackNumber: Schema.optional(PositiveInt),
   expectedStackHeads: Schema.optional(Schema.Array(PullRequestStackHead)),
   ...PullRequestRef.fields,
-  action: PullRequestAction,
+  /**
+   * `delete-branch` deletes the branch a merged or closed change request came from, in the
+   * repository it is in. It is kept, and the user told why, when it has moved past the change
+   * request's last commit. Offered as `deleteBranch`.
+   */
+  action: Schema.Union([PullRequestAction, Schema.Literal("delete-branch")]),
   /**
    * Which strategy the merge uses, read for `merge` and for `enable-auto-merge` alike — a merge
    * the host performs later is still a merge, and the strategy is chosen when it is armed rather

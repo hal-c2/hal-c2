@@ -21,7 +21,7 @@ defmodule HalC2.GitActions do
   alias HalC2.Projection.PullRequests, as: Links
   alias HalC2.{Git, GitHub, Paths, PullRequests, Scratch, TextGeneration, Vcs, Workspace}
   alias HalC2.Vcs.CheckoutLock
-  alias HalC2.SourceControl.{ChangeRequests, Forgejo, HostError}
+  alias HalC2.SourceControl.{ChangeRequests, Forgejo, HostError, MergeRequests}
   alias HalC2.TextGeneration.Style
 
   # Paths from the repository's top, whatever the user's `diff.relative` says.
@@ -1364,8 +1364,8 @@ defmodule HalC2.GitActions do
   defp upstream_ref_exists?(cwd, %{ref: ref}),
     do: match?({:ok, _}, Git.ok(cwd, ["rev-parse", "--verify", "--quiet", "refs/remotes/#{ref}"]))
 
-  # The open pull request for this branch, or a new one: on Forgejo through its API,
-  # anywhere else through `gh`. `pushed?` says this action's push step ran and
+  # The open pull request for this branch, or a new one: on Forgejo and GitLab through
+  # their APIs, anywhere else through `gh`. `pushed?` says this action's push step ran and
   # pushed, which is what makes a configured push remote the published one;
   # `republished?` that the push published a branch level with its upstream
   # (`republish_target/2`), whose open pull request may still be from where its
@@ -1377,6 +1377,9 @@ defmodule HalC2.GitActions do
     case target do
       %{kind: "forgejo"} ->
         forgejo_pull_request(cwd, branch, target, pushed?)
+
+      %{kind: "gitlab"} ->
+        gitlab_merge_request(cwd, branch, target, pushed?)
 
       %{kind: kind} when kind not in ["unknown"] ->
         github_pull_request(cwd, branch, kind, target, pushed?)
@@ -1470,6 +1473,12 @@ defmodule HalC2.GitActions do
 
   defp own_pull_request_open?(cwd, branch, head, %{kind: "forgejo"} = target, push?),
     do: existing_forgejo_pull_request(cwd, branch, head, target, nil, push?) != []
+
+  defp own_pull_request_open?(cwd, branch, head, %{kind: "gitlab"} = target, push?) do
+    cwd
+    |> gitlab_sources(branch, target, push?)
+    |> Enum.any?(&match?({:ok, _ends, %{}}, gitlab_open(&1, target, head)))
+  end
 
   defp own_pull_request_open?(cwd, _branch, head, target, _push?) do
     GitHub.asked(fn -> existing_github_pull_request(cwd, head, target_owners(target)) end) != nil
@@ -1857,6 +1866,81 @@ defmodule HalC2.GitActions do
         pulls -> pulls
       end
     end)
+  end
+
+  # The branch's open merge request, from any project it may be published in, or a new one
+  # from the project it was pushed to (`MergeRequests`).
+  defp gitlab_merge_request(cwd, branch, target, pushed?) do
+    head = pr_head(cwd, branch)
+    [{project, ends, _} | _] = looked = gitlab_looked(cwd, branch, head, target, pushed?)
+
+    case Enum.find_value(looked, fn {_project, _ends, mr} -> mr end) do
+      %{} = mr ->
+        %{
+          "status" => "opened_existing",
+          "url" => mr["web_url"],
+          "number" => mr["iid"],
+          "baseBranch" => mr["target_branch"],
+          "headBranch" => mr["source_branch"],
+          "title" => mr["title"]
+        }
+
+      nil ->
+        {base, base_qualified} = pr_base(cwd, branch)
+
+        %{"title" => title, "body" => body} =
+          pr_content(cwd, base, base_qualified, branch, target.kind)
+
+        attrs = %{source_branch: head, target_branch: base, title: title, description: body}
+
+        case MergeRequests.create(project, ends, attrs) do
+          {:ok, answer} ->
+            found = gitlab_found(answer) || gitlab_found(MergeRequests.open(project, ends, head))
+            created(found, base, head, title)
+
+          error ->
+            fail_merge_request!(error)
+        end
+    end
+  end
+
+  # Every project looked in before anything is opened: one that cannot say whether it has
+  # the merge request fails the action, or a second one could be opened.
+  defp gitlab_looked(cwd, branch, head, target, pushed?) do
+    for project <- gitlab_sources(cwd, branch, target, pushed?) do
+      case gitlab_open(project, target, head) do
+        {:ok, ends, mr} -> {project, ends, mr}
+        error -> fail_merge_request!(error)
+      end
+    end
+  end
+
+  defp gitlab_open(project, target, head) do
+    with {:ok, ends} <- MergeRequests.ends(project, target.repository),
+         {:ok, mr} <- MergeRequests.open(project, ends, head),
+         do: {:ok, ends, mr}
+  end
+
+  defp gitlab_sources(cwd, branch, target, pushed?) do
+    repositories =
+      case published_repositories(cwd, branch, pushed?) do
+        [] -> [target.repository]
+        repositories -> repositories
+      end
+
+    for repository <- repositories,
+        do: %{root: cwd, host: target.host, repository: repository}
+  end
+
+  defp gitlab_found({:ok, mr}), do: gitlab_found(mr)
+  defp gitlab_found(%{"iid" => number, "web_url" => url}), do: %{"url" => url, "number" => number}
+  defp gitlab_found(_), do: nil
+
+  defp fail_merge_request!({:error, {reason, detail}}) do
+    case HostError.of_create_reason(reason) do
+      %{} = host -> fail_host!(host)
+      nil -> fail!("GitLab could not create the MR: #{detail}")
+    end
   end
 
   # The branch the pull request is from, as its remote has it (`pr_head/2`),

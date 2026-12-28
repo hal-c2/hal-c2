@@ -1665,12 +1665,15 @@ defmodule HalC2.PullRequestsTest do
   test "what a host does not have is refused without asking it", %{dir: dir} do
     rules!(dir, [])
 
-    for {id, remote, action} <- [
-          {"bb", "https://bitbucket.org/acme/widgets.git", "reopen"},
-          {"gl", "https://gitlab.com/acme/widgets.git", "revert"}
+    for {id, remote, repository, action} <- [
+          {"bb", "https://bitbucket.org/acme/widgets.git", "acme/widgets", "reopen"},
+          {"bb-2", "https://bitbucket.org/acme/widgets.git", "acme/widgets", "delete-branch"},
+          {"az", "https://dev.azure.com/acme/shop/_git/widgets", "acme/shop/_git/widgets",
+           "delete-branch"},
+          {"gl", "https://gitlab.com/acme/widgets.git", "acme/widgets", "revert"}
         ] do
       project!(dir, id, remote)
-      ref = %{@ref | "projectId" => id}
+      ref = %{@ref | "projectId" => id, "repository" => repository}
 
       assert {:error, %{"_tag" => "PullRequestOperationError", "detail" => said}} =
                PullRequests.run_action(Map.put(ref, "action", action))

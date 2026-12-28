@@ -256,8 +256,7 @@ defmodule HalC2.Steps.Composer.ModelAndMode do
   #
   # A setup, not an assertion: the Codex thread "t1" works on a turn on the named model,
   # launched unless the feature's Background has made it. The same wording as a `Then`
-  # (`providers/models.feature`'s `Then the thread runs on "Opus 5.5"`, @backlog today)
-  # would land here too; hooking that up needs its own wording.
+  # would land here too, so `providers/models.feature` says "the new Claude thread runs on".
 
   step ~r/^the thread runs on "(?<model>[^"]+)"$/, %{args: [model]} = context do
     if (context[:threads] || %{})["t1"] do

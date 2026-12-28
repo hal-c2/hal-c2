@@ -50,6 +50,22 @@ describe("timeline URL links", () => {
     );
   });
 
+  it("Given URLs in the code of a quote or a list item, then only the prose around it is linked", () => {
+    const address = "https://example.com";
+    for (const [first, rest] of [
+      ["> ", "> "],
+      ["- a\n  - b\n    ", "    "],
+      ["- a\n  ", "  "],
+    ]) {
+      const code = `${first}\`\`\`sh\n${rest}curl ${address}\n${rest}    \`\`\`\n${rest}curl ${address}\n${rest}\`\`\``;
+      expect(linkifyTimelineUrls(`${code}\n\nSee ${address}`)).toBe(`${code}\n\nSee <${address}>`);
+    }
+    // The quote's end is its code's too.
+    expect(linkifyTimelineUrls(`> \`\`\`\n> a\nSee ${address}`)).toBe(
+      `> \`\`\`\n> a\nSee <${address}>`,
+    );
+  });
+
   it("Given a line that starts with inline triple-backtick code, then links after it still work", () => {
     expect(linkifyTimelineUrls("```npm ci``` installs it.\n\nSee https://example.com")).toBe(
       "```npm ci``` installs it.\n\nSee <https://example.com>",

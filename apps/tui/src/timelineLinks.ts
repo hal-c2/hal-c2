@@ -9,11 +9,101 @@ const TIMELINE_LINK_SCAN_MAX_CHARS = 256 * 1024;
  */
 export const FENCE_PATTERN = /^[ \t]{0,3}(`{3,}(?!`)(?!.*`)|~{3,})/;
 const INDENTED_CODE_PATTERN = /^(?: {4}|\t)/;
+/** A fence at any depth, and its info string. */
+const DEEP_FENCE = /^[ \t]*(`{3,}(?!`)(?![^\n]*`)|~{3,})([^\n]*)$/;
+const CLOSING_FENCE = /^[ \t]*(`{3,}|~{3,})\s*$/;
+/** A list item's indent, marker and text. */
+export const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+([^\n]*)$/;
+/** A quoted line, and what is quoted. */
+export const QUOTE = /^[ \t]{0,3}>\s?([^\n]*)$/;
 const REFERENCE_DEFINITION_PATTERN = /^[ \t]{0,3}\[[^\]]+\]:/;
 
 interface Range {
   readonly start: number;
   readonly end: number;
+}
+
+/** The columns `text` takes at the start of a line, where a tab goes on to the next fourth one. */
+const columnsOf = (text: string) => {
+  let columns = 0;
+  for (const char of text) columns += char === "\t" ? 4 - (columns % 4) : 1;
+  return columns;
+};
+const indentOf = (line: string) => columnsOf(/^[ \t]*/.exec(line)![0]);
+
+/** `line` without the first `columns` of its indent. */
+function outdent(line: string, columns: number): string {
+  let at = 0;
+  while (/[ \t]/.test(line[at] ?? "") && columnsOf(line.slice(0, at + 1)) <= columns) at += 1;
+  return line.slice(at);
+}
+
+/** What a line of Markdown is to the fenced code blocks of its text. */
+export type FencedLine =
+  | { readonly kind: "prose" }
+  /**
+   * The line that starts a code block, whose own lines lose `indent` columns; `item` is the
+   * marker of the list item it is the first line of ("" for none).
+   */
+  | {
+      readonly kind: "open";
+      readonly info: string;
+      readonly indent: number;
+      readonly item: string;
+    }
+  | { readonly kind: "code"; readonly code: string }
+  | { readonly kind: "close" };
+
+/**
+ * Reads a Markdown text line by line and says which lines are code: call it once for each line,
+ * in order. A fence may stand in a quote, whose end ends the code too, and under a list item as
+ * deep as the item's text. The one that closes a block is at most three columns further in than
+ * the text around the block, or as deep as the one that opened it: a deeper one is code.
+ */
+export function codeFences(): (line: string) => FencedLine {
+  let open: {
+    readonly run: string;
+    readonly quoted: boolean;
+    readonly indent: number;
+    readonly deepest: number;
+  } | null = null;
+  // Where the text of each list item around the line starts, outside a quote and in one.
+  let items: number[] = [];
+  let quotedItems: number[] = [];
+  return (line) => {
+    const quote = QUOTE.exec(line);
+    if (open?.quoted && !quote) open = null;
+    const text = quote && open?.quoted !== false ? quote[1]! : line;
+    let indent = indentOf(text);
+    if (open) {
+      const run = CLOSING_FENCE.exec(text)?.[1];
+      if (run?.[0] === open.run[0] && run!.length >= open.run.length && indent <= open.deepest) {
+        open = null;
+        return { kind: "close" };
+      }
+      return { kind: "code", code: outdent(text, open.indent) };
+    }
+    if (!quote) quotedItems = [];
+    else if (line.startsWith(">")) items = [];
+    const around = quote ? quotedItems : items;
+    const item = LIST_ITEM.exec(text);
+    const marker = item ? text.slice(0, text.length - item[3]!.length) : "";
+    if (item) {
+      while (around.length > 0 && around.at(-1)! > indent) around.pop();
+      indent = columnsOf(marker);
+      around.push(indent);
+    } else if (/^\S/.test(text)) around.length = 0;
+    const fence = DEEP_FENCE.exec(item?.[3] ?? text);
+    if (!fence || (around.length === 0 && !FENCE_PATTERN.test(text))) return { kind: "prose" };
+    const container = around.findLast((column) => column <= indent) ?? 0;
+    open = {
+      run: fence[1]!,
+      quoted: quote !== null,
+      indent,
+      deepest: Math.max(container + 3, indent),
+    };
+    return { kind: "open", info: fence[2]!, indent, item: marker };
+  };
 }
 
 function overlaps(range: Range, other: Range): boolean {
@@ -198,34 +288,11 @@ export function mapProseLines(
   markdown: string,
   change: (line: string, at: number) => string,
 ): string {
-  let fence: { readonly marker: "`" | "~"; readonly length: number } | null = null;
+  const read = codeFences();
   return markdown
     .split("\n")
-    .map((line, at) => {
-      const fenceMatch = line.match(FENCE_PATTERN);
-      if (fence) {
-        if (fenceMatch?.[1]) {
-          const run = fenceMatch[1];
-          const marker = run[0] as "`" | "~";
-          const trailing = line.slice((fenceMatch.index ?? 0) + fenceMatch[0].length);
-          if (
-            marker === fence.marker &&
-            run.length >= fence.length &&
-            trailing.trim().length === 0
-          ) {
-            fence = null;
-          }
-        }
-        return line;
-      }
-      if (fenceMatch?.[1]) {
-        const run = fenceMatch[1];
-        const marker = run[0] as "`" | "~";
-        fence = { marker, length: run.length };
-        return line;
-      }
-      if (INDENTED_CODE_PATTERN.test(line)) return line;
-      return change(line, at);
-    })
+    .map((line, at) =>
+      read(line).kind === "prose" && !INDENTED_CODE_PATTERN.test(line) ? change(line, at) : line,
+    )
     .join("\n");
 }

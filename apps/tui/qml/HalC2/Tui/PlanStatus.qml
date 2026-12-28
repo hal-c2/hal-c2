@@ -12,7 +12,7 @@ Item {
     flexDirection: "column"
     flexShrink: 0
     width: Shell.state.timeline.width
-    alignSelf: "center"
+    alignSelf: Shell.state.timeline.align
     paddingX: 1
 
     Repeater {

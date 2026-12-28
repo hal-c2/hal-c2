@@ -47,7 +47,9 @@ import { createCodeColours, type CodeColours } from "./codeColours.ts";
 import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import type { PaletteCommand } from "./paletteState.ts";
+import type { TextChunk } from "@opentui/core";
 import { chunk, styled } from "./styledText.ts";
+import { drawnLabel, drawnRows, hasRtl, proseChunks, readsRtl } from "./textDirection.ts";
 import type { AssistantCitation, OrchestrationV2ThreadFindMatch } from "@hal-c2/contracts";
 import { locateCitation, renderedReply } from "../citation.ts";
 import { deriveTimelineEntries, type FoldableRow, type TimelineRow } from "../timeline.ts";
@@ -255,8 +257,24 @@ type HeldAnswer = Pick<
 /** Rows of a question shown above its options. */
 const QUESTION_ROWS = 8;
 
+/** Whether a set of questions reads right to left: all of it votes, so no step turns the card. */
+const questionsReadRtl = (questions: ReadonlyArray<UserInputQuestion>) =>
+  readsRtl(
+    proseChunks(
+      questions
+        .flatMap(({ header, question, options }) => [
+          header,
+          question,
+          ...options.flatMap(({ label, description }) => [label, description]),
+        ])
+        // Each text has a vote of its own, as a sentence does.
+        .join(". "),
+    ),
+  );
+
 /** A question as asked, its line breaks kept, wrapped to `width`. */
 function questionText(question: string, width: number): string {
+  if (hasRtl(question)) return drawnRows(question, width, QUESTION_ROWS).join("\n");
   const rows = wrapCells(question, width, QUESTION_ROWS);
   if (rows.length <= QUESTION_ROWS) return rows.join("\n");
   const last = rows[QUESTION_ROWS - 1]!;
@@ -395,6 +413,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
    */
   let child: {
     readonly threadId: string;
+    /** The open thread that waits for it. */
+    readonly parent: string;
     stop: () => void;
     detail: OrchestrationThread | null;
   } | null = null;
@@ -577,20 +597,25 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       [...linkedUrls].map(linkLabel),
       [...namedThreads].map(openableTitle),
     ]);
-  /** The code blocks with a line wider than the timeline, in order, with how far each can pan. */
+  /** The code blocks and tables wider than the timeline, in order, with how far each can pan. */
   const wideCode = () =>
     (timeline?.items ?? []).flatMap((item) =>
       item.lines.flatMap((entry) =>
         (entry.parts ?? []).flatMap((part) =>
-          part.action === "timeline.code.wrap"
-            ? [part.payload as { key: string; farthest: number }]
+          part.action === "timeline.code.wrap" || part.action === "timeline.code.pan"
+            ? [
+                {
+                  ...(part.payload as { key: string; farthest: number }),
+                  // A table has no wrap to turn off: its cells wrap, and it slides when they cannot.
+                  wraps: part.action === "timeline.code.wrap",
+                },
+              ]
             : [],
         ),
       ),
     );
   /** The block the code keys act on: the one last touched, else the newest wide one. */
-  const focusedCode = () => {
-    const blocks = wideCode();
+  const focusedCode = (blocks = wideCode()) => {
     return blocks.find((block) => block.key === view.codeFocus) ?? blocks.at(-1);
   };
 
@@ -1297,6 +1322,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       Math.max(0, count - USER_INPUT_OPTION_WINDOW),
     );
     const total = pending.questions.length;
+    const rtl = questionsReadRtl(pending.questions);
+    /** A row's parts from the side the card reads from. */
+    const ordered = (...parts: Array<TextChunk | null>) =>
+      styled(...(rtl ? parts.reverse() : parts));
     // ComposerPendingUserInputPanel: labels clip to the composer, less its frame and marker.
     const labelRoom = Math.max(8, (options.composerWidth?.() ?? 64) - 8);
     state.set("userInput", {
@@ -1325,6 +1354,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           const index = start + offset;
           const isSelected = selected.includes(option.label);
           const highlighted = index === at;
+          const label = clip(option.label, labelRoom);
+          const room = labelRoom - Bun.stringWidth(label) - 2;
+          const about = option.description === option.label ? "" : oneLine(option.description);
           const box = current.multiSelect
             ? isSelected
               ? "[x]"
@@ -1339,18 +1371,21 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
             highlighted,
             selected: isSelected,
             text: `${highlighted ? "▸" : " "} ${box} ${option.label}`,
-            line: styled(
-              chunk(highlighted ? "▸ " : "  ", { fg: highlighted ? palette.accent : palette.dim }),
-              chunk(`${box} `, { fg: isSelected ? palette.accent : palette.dim }),
-              chunk(clip(option.label, labelRoom), {
-                fg: highlighted ? palette.text : palette.dim,
+            line: ordered(
+              chunk(highlighted ? (rtl ? " ◂" : "▸ ") : "  ", {
+                fg: highlighted ? palette.accent : palette.dim,
               }),
+              chunk(rtl ? ` ${box}` : `${box} `, { fg: isSelected ? palette.accent : palette.dim }),
+              chunk(drawnLabel(label, labelRoom), { fg: highlighted ? palette.text : palette.dim }),
+              about && room > 3 ? chunk("  ") : null,
+              about && room > 3 ? chunk(drawnLabel(about, room), { fg: palette.dim }) : null,
             ),
           };
         }),
       customAnswer: question.customAnswer,
       secret: current.secret === true,
       comments: (question.comments[current.id] ?? []).map((record) => `▪ ${record.label}`),
+      rtl,
       files: (question.files[current.id] ?? []).map(({ id, name }) => {
         const upload = options.uploads?.()?.status(id);
         const failed = upload?.phase === "failed";
@@ -1359,11 +1394,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           : `× ${printable(name)}${upload?.phase === "done" ? "" : " · uploading"}`;
         return { id, failed, text: clip(label, labelRoom) };
       }),
-      headerLine: styled(
+      headerLine: ordered(
         question.fromChild
           ? chunk(`${clip(childName(), Math.floor(labelRoom / 2))} asks · `, { fg: palette.dim })
           : null,
-        chunk(`${current.header}  `, { fg: palette.accent }),
+        chunk(drawnLabel(current.header, labelRoom), { fg: palette.accent }),
+        total > 1 ? chunk("  ") : null,
         total > 1
           ? chunk(`(${question.questionIndex + 1} of ${total})`, { fg: palette.dim })
           : null,
@@ -2212,13 +2248,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const followChild = () => {
     const request = childRequest();
     const asking = request?.kind === "input" ? request.threadId : null;
-    if (child && (!detail || (asking !== null && asking !== child.threadId))) {
+    // The open thread can change without a moment of none: one in the client's cache opens at once.
+    if (child && (child.parent !== detail?.id || (asking !== null && asking !== child.threadId))) {
       child.stop();
       child = null;
     }
-    if (asking !== null && child === null) {
+    if (detail && asking !== null && child === null) {
       const next = {
         threadId: asking,
+        parent: detail.id,
         detail: client.peekThread(asking as never),
         stop: () => {},
       };
@@ -2574,15 +2612,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         if (copy(text, String(field(payload, "label") ?? "Text"))) showCopied(key);
         return true;
       }
-      case "timeline.table.toggle":
-        setView({ collapsedTables: toggled(view.collapsedTables, String(field(payload, "key"))) });
-        return true;
       // Wrap on or off for a block (a click on its row, or Alt+W for the focused one); wrap on
       // starts it from its left edge again.
       case "timeline.code.wrap":
       case "timeline.code.wrapFocused": {
         const key =
-          action === "timeline.code.wrap" ? String(field(payload, "key")) : focusedCode()?.key;
+          action === "timeline.code.wrap"
+            ? String(field(payload, "key"))
+            : focusedCode(wideCode().filter((block) => block.wraps))?.key;
         if (key === undefined) return false;
         const offsets = new Map(view.codeOffsets);
         offsets.delete(key);
@@ -2600,7 +2637,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       case "timeline.code.pan": {
         const named = action === "timeline.code.pan" ? String(field(payload, "key")) : null;
         const block = named === null ? focusedCode() : wideCode().find((b) => b.key === named);
-        if (!block || !view.unwrappedCode.has(block.key)) return false;
+        if (!block || (block.wraps && !view.unwrappedCode.has(block.key))) return false;
         const at = view.codeOffsets.get(block.key) ?? 0;
         const direction =
           named !== null

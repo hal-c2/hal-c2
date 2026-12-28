@@ -223,23 +223,46 @@ defmodule HalC2.ComposerContext do
   @doc """
   `for_provider/2` for a message that carries `attachments`. One with no words of its
   own, blank or only links to its images, asks the agent to respond to what is attached
-  instead, so a provider is never handed an empty turn; the message keeps its text.
+  instead, so a provider is never handed an empty turn; the message keeps its text. An
+  `Ultrathink:` the message starts with is no words, and stays before what is asked.
   """
   def for_provider(text, context, attachments) do
-    if attachments != [] and attachments_only?(text),
-      do: @attachments_only,
-      else: for_provider(text, context)
+    with true <- attachments != [],
+         occurrences = occurrences(text),
+         true <- Enum.all?(occurrences, &(&1.kind == "image")),
+         {prefix, ""} <- text |> replace(occurrences, fn _ -> "" end) |> words() do
+      if prefix == "", do: @attachments_only, else: "Ultrathink:\n" <> @attachments_only
+    else
+      _ -> for_provider(text, context)
+    end
   end
 
   @doc "Whether `for_provider/3` wrote `text` for a message of attachments and no words."
   @spec wordless?(String.t() | nil) :: boolean
-  def wordless?(text), do: text == @attachments_only
+  def wordless?(text), do: is_binary(text) and match?({_, @attachments_only}, words(text))
 
-  defp attachments_only?(text) do
-    occurrences = occurrences(text)
+  @doc """
+  The text of a message with `attachments` as its user sent it. The MC keeps what
+  `for_provider/3` asks for one without words from the thread, but a thread imported from
+  T3 Code has it as the message's text.
+  """
+  @spec as_sent(String.t(), [map] | nil) :: String.t()
+  def as_sent(text, [_ | _]) do
+    case words(text) do
+      {prefix, @attachments_only} -> prefix
+      _ -> text
+    end
+  end
 
-    Enum.all?(occurrences, &(&1.kind == "image")) and
-      String.trim(replace(text, occurrences, fn _ -> "" end)) == ""
+  def as_sent(text, _none), do: text
+
+  # `text` as `{prefix, words}`: the `Ultrathink:` it starts with ("" for none), which asks
+  # for an effort and says nothing, and the rest, trimmed.
+  defp words(text) do
+    case Regex.run(~r/\A\s*Ultrathink:\s*/u, text) do
+      [prefix] -> {prefix, text |> String.replace_prefix(prefix, "") |> String.trim()}
+      nil -> {"", String.trim(text)}
+    end
   end
 
   @doc """

@@ -260,8 +260,8 @@ defmodule HalC2.Steps.Providers.SessionImport do
   step "the thread uses Claude's default model", context do
     assert {:ok, %{"importedCount" => 1}} = context.reply
     row = World.await_row("import:claudeAgent:#{@session_ids["shop-1"]}", & &1)
-    # DEFAULT_MODEL_BY_PROVIDER in packages/contracts/src/model.ts.
-    assert %{"instanceId" => "claudeAgent", "model" => "claude-fable-5-1"} = row["modelSelection"]
+    # The bundled manifest's, and DEFAULT_MODEL_BY_PROVIDER in packages/contracts/src/model.ts.
+    assert %{"instanceId" => "claudeAgent", "model" => "claude-opus-5-6"} = row["modelSelection"]
     context
   end
 

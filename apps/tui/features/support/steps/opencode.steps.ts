@@ -145,8 +145,8 @@ step("the reasoning label reads Default rather than blank", async (ctx: World) =
 // --- A resumed call (upstream #36386) ---------------------------------------------------------
 
 const CALLS = [
-  { id: "call-1", ref: "call-1", result: "First answer." },
-  { id: "task-2", ref: "task-2", result: "Second answer." },
+  { id: "call-1", ref: "call-1", result: "First." },
+  { id: "task-2", ref: "task-2", result: "Second." },
 ] as const;
 
 const callRow = async (ctx: World, id: string) => {
@@ -204,8 +204,8 @@ step(
     // carries its own answer, finished.
     const row = screen.split("\n").find((line) => line.includes("Call task-2")) ?? "";
     expect(row).toContain("Completed");
-    expect(row).toContain("Second answer.");
-    expect(row).not.toContain("First answer.");
+    expect(row).toContain("Second.");
+    expect(row).not.toContain("First.");
   },
 );
 

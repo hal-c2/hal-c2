@@ -3,20 +3,21 @@ defmodule HalC2.Codex.LastCheck do
   The last check each Codex instance passed, kept on disk so an MC that restarts lists
   Codex as it last found it until its first check is done (`HalC2.Codex.Provider`).
 
-  A file holds the version that ran, when, and a digest of the settings it ran with, so
-  a check made with other settings is not used. It holds no account and no variable of
+  A file holds the version that ran, when, the models it listed, and a digest of the
+  settings it ran with, so a check made with other settings is not used. It holds no account and no variable of
   the instance; the digest leaves the values of secret variables out. Only a passed check
   is kept: a failed one forgets it, as what a failing CLI prints could hold anything.
   """
 
-  @doc "Keeps that `id`, run as `runs_with/1` says, passed a check on `version`."
-  @spec keep(String.t(), integer, String.t() | nil) :: :ok
+  @doc "Keeps that `id`, run as `runs_with/1` says, passed a check on `version` listing `models`."
+  @spec keep(String.t(), integer, String.t() | nil, [map] | nil) :: :ok
   # The path is the MC's own cache directory and an encoded instance id.
   # sobelow_skip ["Traversal.FileModule"]
-  def keep(id, runs_with, version) do
+  def keep(id, runs_with, version, models) do
     saved = %{
       "runsWith" => runs_with,
       "version" => version,
+      "models" => models,
       "checkedAt" => HalC2.Orchestration.Entities.now()
     }
 
@@ -27,7 +28,10 @@ defmodule HalC2.Codex.LastCheck do
     :ok
   end
 
-  @doc "The last check `id` passed with the settings it has now, or nil."
+  @doc """
+  The last check `id` passed with the settings it has now, or nil. Its `"models"` are nil
+  when it kept none, as one an older MC wrote did not.
+  """
   @spec read(String.t()) :: %{String.t() => term} | nil
   # The path is the MC's own cache directory and an encoded instance id.
   # sobelow_skip ["Traversal.FileModule"]
@@ -36,11 +40,16 @@ defmodule HalC2.Codex.LastCheck do
          {:ok, %{"runsWith" => runs_with, "version" => version, "checkedAt" => at} = saved}
          when is_binary(at) and (is_binary(version) or is_nil(version)) <- JSON.decode(text),
          true <- runs_with == runs_with(id) do
-      saved
+      Map.put(saved, "models", models(saved["models"]))
     else
       _ -> nil
     end
   end
+
+  defp models([_ | _] = models),
+    do: if(Enum.all?(models, &match?(%{"slug" => s} when is_binary(s), &1)), do: models)
+
+  defp models(_none), do: nil
 
   @doc "Forgets the check kept for `id`."
   @spec forget(String.t()) :: :ok

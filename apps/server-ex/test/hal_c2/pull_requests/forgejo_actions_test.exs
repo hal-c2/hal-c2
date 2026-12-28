@@ -127,6 +127,13 @@ defmodule HalC2.PullRequests.ForgejoActionsTest do
     assert changes(log) == []
   end
 
+  test "a branch is not deleted on a host that does not offer it" do
+    log = serve()
+    said = refused(PullRequests.run_action(Map.put(@ref, "action", "delete-branch")))
+    assert said == "This host cannot delete-branch a change request."
+    assert changes(log) == []
+  end
+
   test "a merge method the repository does not allow is refused" do
     log = serve(%{"allow_squash_merge" => false})
 

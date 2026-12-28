@@ -37,7 +37,7 @@ const planCard = (ctx: TurnWorld) =>
   hostState(ctx, "timeline").plan as {
     id: string;
     title: ShownLine["text"];
-    lines: ShownLine["text"][];
+    lines: Pick<ShownLine, "text">[];
   } | null;
 
 // --- the plan card ---------------------------------------------------------------------
@@ -77,7 +77,7 @@ step("a plan without a heading is titled {string}", async (ctx: PlanWorld, title
 
 step("the plan's text starts with {string}", async (ctx: PlanWorld, text: string) => {
   const card = planCard(ctx)!;
-  expect(plain(card.lines[0]!)).toBe(text);
+  expect(plain(card.lines[0]!.text)).toBe(text);
   const screen = await snapshot(ctx);
   // The title is on the card once: the body does not repeat it.
   expect(screen.split(plain(card.title).slice(2))).toHaveLength(2);

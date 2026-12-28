@@ -4,7 +4,8 @@ import OpenTUI
 // (Shell.state.userInput, styled by the host): the header, the question, the
 // options around the highlight and the key hint. The typed answer is the
 // composer's editor row. Keys live in the host's "userInput" mode; Esc sets
-// the question aside and ^U (in the prompt) brings it back.
+// the question aside and ^U (in the prompt) brings it back. Questions that read right to left
+// stand on the right.
 Item {
     id: panel
     objectName: "pendingUserInput"
@@ -14,6 +15,7 @@ Item {
     flexDirection: "column"
     flexShrink: 0
     marginBottom: 1
+    alignItems: input.rtl ? "flex-end" : "stretch"
 
     Text { text: panel.input.headerLine ?? "" }
     Text { text: panel.input.questionLine ?? ""; color: Theme.colors.text }

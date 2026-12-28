@@ -145,6 +145,23 @@ defmodule HalC2.ThreadFindTest do
     assert total("**bold** [a](b)") == 1
   end
 
+  # A thread imported from T3 Code has that prompt as the message's text.
+  test "the prompt an agent got for images without words is nothing the user said" do
+    prompt =
+      "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]"
+
+    run("r1", "completed")
+    said("m1", "r1", prompt, [%{"id" => "a1", "type" => "image", "name" => "shot.png"}])
+    said("m2", "r1", "Ultrathink:\n" <> prompt, [%{"id" => "a2", "type" => "image"}])
+    assert total("attached files") == 0
+    assert total("ultrathink") == 1
+
+    # Said by the user, about nothing attached, it is found.
+    said("m3", "r1", prompt)
+    assert at(find("attached files")) == {0, "m3", 0}
+    assert total("attached files") == 1
+  end
+
   test "an answer is found on its question's card, and its message is not a second match" do
     run("r1", "completed")
     run("r2", "completed")
@@ -268,10 +285,16 @@ defmodule HalC2.ThreadFindTest do
   defp run(id, status, ordinal \\ 1),
     do: commit([{"run", id, %{"s" => %{"id" => id, "ordinal" => ordinal, "status" => status}}}])
 
-  defp said(id, run, text) do
-    commit([
-      {"message", id, %{"s" => %{"id" => id, "role" => "user", "text" => text, "runId" => run}}}
-    ])
+  defp said(id, run, text, attachments \\ []) do
+    message = %{
+      "id" => id,
+      "role" => "user",
+      "text" => text,
+      "runId" => run,
+      "attachments" => attachments
+    }
+
+    commit([{"message", id, %{"s" => message}}])
 
     item("item-#{id}", run, %{
       "type" => "user_message",
