@@ -33,7 +33,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsHosts do
   end
 
   # A project on gitlab.com with merge request 7, on a GitLab started with `opts`.
-  defp gitlab(context, opts \\ []) do
+  defp gitlab(context, opts) do
     context = World.create_project(context, @repository)
     root = World.project(context, @repository).root
     World.git!(root, ["remote", "add", "origin", "git@gitlab.com:#{@repository}.git"])
