@@ -18,7 +18,11 @@ import { drawnTypes } from "../../src/host/drawnTypes.ts";
 import { createHost, type Host, type HostOptions } from "../../src/host/host.ts";
 import { enginePluginPort } from "../../src/host/plugins.ts";
 import { filePromptStash } from "../../src/host/promptStash.ts";
-import { movePromptCursorToEnd, pasteAtPromptCursor } from "../../src/host/promptCursor.ts";
+import {
+  editAtPromptCursor,
+  movePromptCursorToEnd,
+  pasteAtPromptCursor,
+} from "../../src/host/promptCursor.ts";
 import type { StepContext } from "../steps.ts";
 import { fakeClient } from "./fakeClient.ts";
 import { TerminalBytes } from "./terminalBytes.ts";
@@ -159,6 +163,7 @@ export async function boot(
     promptCursorToEnd: (text) => {
       if (ctx.app) movePromptCursorToEnd(ctx.app.root, text);
     },
+    editAtPromptCursor: (edit) => !!ctx.app && editAtPromptCursor(ctx.app.root, edit),
     pasteAtPromptCursor: (text) => (ctx.app ? pasteAtPromptCursor(ctx.app.root, text) : null),
   });
   ctx.cleanups.push(() => host.destroy());

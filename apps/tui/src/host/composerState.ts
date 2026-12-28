@@ -162,6 +162,7 @@ import {
 import { createFallbackDismissals, spentDefaultKey } from "./fallbackDismissals.ts";
 import { composerSurfaceWidth, type TuiMode } from "./layoutState.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
+import { liftItem, nestItem, newLineInList, type EditPrompt } from "./promptLists.ts";
 import { createPromptStash, type PromptStashStore, type StashPrompt } from "./promptStash.ts";
 import { answerInTime, SendUnanswered } from "./sendDeadline.ts";
 import { idFromKey, projectKey, threadKey } from "./sidebarState.ts";
@@ -206,6 +207,8 @@ export interface ComposerOptions {
   readonly onTextCompleted?: (text: string) => void;
   /** Pastes into the prompt at its cursor; returns the text ahead of it, null without a prompt. */
   readonly pasteAtCursor?: (text: string) => string | null;
+  /** Edits the prompt around its cursor; false when the edit has nothing to do there. */
+  readonly editAtCursor?: (edit: EditPrompt) => boolean;
   /** A new-thread draft opened or closed: the sidebar row and the page follow it. */
   readonly onDraftChange?: () => void;
   /** How the composer names the effort: its word, or rising bars (Settings' effort display). */
@@ -5695,6 +5698,14 @@ export function createComposer(options: ComposerOptions): Composer {
         return true;
       case "composer.editor.open":
         editInEditor();
+        return true;
+      case "composer.list.indent":
+        return options.editAtCursor?.(nestItem) ?? false;
+      case "composer.list.newLine":
+        return options.editAtCursor?.(newLineInList) ?? false;
+      case "composer.list.outdent":
+        if (options.editAtCursor?.(liftItem)) return true;
+        toggleInteractionMode();
         return true;
       case "composer.interactionMode.toggle":
         toggleInteractionMode();

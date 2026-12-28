@@ -558,7 +558,7 @@ Feature: Editing the draft
       | the bullet "parent" | a task "todo"   |
       | the task "parent"   | a bullet "todo" |
   # Upstream #17138: Tab on a numbered item nests it under the item above, numbered as a child.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Tab on a numbered item nests it under the item above
     Given the draft reads "1. first" and then "2. nested" on the next line
     And the caret is in "2. nested"
@@ -568,7 +568,7 @@ Feature: Editing the draft
     And the caret is still in "nested"
 
   # Upstream #17138: a nested item continues the numbering of the nested items before it.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Tab continues the numbering of the nested items already there
     Given "first" already has a nested item "1. one"
     And the next line reads "2. two" at the outer level
@@ -576,7 +576,7 @@ Feature: Editing the draft
     Then "two" is numbered 2 under "first"
 
   # Upstream #27016: Shift+Tab moved focus to the Build/Plan toggle and left a nested item nested.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Shift+Tab moves a nested list item back out one level
     Given the draft reads "1. first", then "2. second" nested under it as "1. second"
     And the caret is at the end of "second"
@@ -586,7 +586,7 @@ Feature: Editing the draft
     And Shift+Tab on a top-level line still switches between Build and Plan
 
   # Upstream #17138: Shift+Enter on an empty nested item lifts it one level and renumbers the parent list.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A new line on an empty nested item moves it out one level
     Given the caret is on an empty item nested under "1. first"
     And "2. second" follows at the outer level
@@ -595,7 +595,7 @@ Feature: Editing the draft
     And "second" is renumbered 3
 
   # Upstream #17138: a further Shift+Enter on the lifted empty item leaves the list.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A new line on an empty outer item after lifting leaves the list
     Given the caret is on an empty item that was just moved out to the outer list
     When the user adds a new line
@@ -1261,7 +1261,7 @@ Feature: Editing the draft
 
   # Upstream #34802: pressing Backspace right after a list shortcut deleted the list marker instead
   # of undoing the list back to what the user typed.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario Outline: Backspace right after a list shortcut keeps the typed marker
     Given the user types "<typed>" on a new line in the composer so it becomes a list
     When the user presses Backspace immediately

@@ -24,7 +24,11 @@ import { fileProjectFilter, PROJECT_FILTER_FILE } from "./host/projectFilterSett
 import { fileWorkingSection, WORKING_SECTION_FILE } from "./host/workingSectionSetting.ts";
 import { EFFORT_DISPLAY_FILE, fileEffortDisplay } from "./host/effortDisplaySetting.ts";
 import { enginePluginPort, filePluginStore, PLUGIN_RECORDS_FILE } from "./host/plugins.ts";
-import { movePromptCursorToEnd, pasteAtPromptCursor } from "./host/promptCursor.ts";
+import {
+  editAtPromptCursor,
+  movePromptCursorToEnd,
+  pasteAtPromptCursor,
+} from "./host/promptCursor.ts";
 import {
   PLUGINS_DIR,
   readUserConfig,
@@ -258,6 +262,7 @@ async function main(): Promise<void> {
       promptCursorToEnd: (text) => {
         if (shellRoot) movePromptCursorToEnd(shellRoot, text);
       },
+      editAtPromptCursor: (edit) => shellRoot !== null && editAtPromptCursor(shellRoot, edit),
       pasteAtPromptCursor: (text) => (shellRoot ? pasteAtPromptCursor(shellRoot, text) : null),
       features: {
         saveKeymap: (action, chord) => saveKeymapRebind(configDir, action, chord),

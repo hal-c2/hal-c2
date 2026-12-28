@@ -426,6 +426,9 @@ Item {
                     if (event.key === "return" && !event.shift && !event.ctrl && !event.alt) {
                         Shell.dispatch("composer.submit")
                         event.accepted = true
+                    } else if (event.key === "return" || event.key === "kpenter" || event.key === "linefeed") {
+                        // An empty list item moves out of its list instead of starting a line.
+                        event.accepted = Shell.dispatch("composer.list.newLine") === true
                     } else if ((event.key === "up" || event.key === "down") && !event.shift && !event.ctrl && !event.alt) {
                         // Recall earlier prompts; the host declines when there is nothing to recall.
                         event.accepted = Shell.dispatch(event.key === "up" ? "composer.history.previous" : "composer.history.next") === true

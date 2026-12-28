@@ -27,12 +27,12 @@ export const forgetUndo = (editor: TextareaRenderable): void => forgets.get(edit
 
 /**
  * Make undo and redo of `editor` go by action: a run of typing, a run of erasing, a paste or
- * a new line. Setting its text (a sent prompt, another thread's draft) forgets them all.
+ * a new line, or an edit of its lines (`replaceText`). Setting its text (a sent prompt, another thread's draft) forgets them all.
  */
 export function undoByAction(editor: TextareaRenderable): void {
   let done: Action[] = [];
   let undone: Action[] = [];
-  const { undo, redo, handleKeyPress, handlePaste, setText } = editor;
+  const { undo, redo, handleKeyPress, handlePaste, setText, replaceText } = editor;
   let steps = 0;
 
   const edit = <Result>(kind: Kind, run: () => Result): Result => {
@@ -71,6 +71,11 @@ export function undoByAction(editor: TextareaRenderable): void {
   editor.redo = () => step(undone, done, "after");
   editor.handleKeyPress = (key) => edit(kindOf(key), () => handleKeyPress.call(editor, key));
   editor.handlePaste = (event) => edit("other", () => handlePaste.call(editor, event));
+  editor.replaceText = (text) => {
+    edit("other", () => replaceText.call(editor, text));
+    // Done for a key: what the key does around it is this same action.
+    steps += 1;
+  };
   const forget = () => {
     done = [];
     undone = [];

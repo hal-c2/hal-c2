@@ -61,6 +61,7 @@ import { createComposer, type KeptDrafts } from "./composerState.ts";
 import type { LocalFile } from "./uploads.ts";
 import { detailCommands } from "./detailCommands.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
+import type { EditPrompt } from "./promptLists.ts";
 import type { PromptStashStore } from "./promptStash.ts";
 import { memoryUsageView, type UsageViewStore } from "./usageViewSetting.ts";
 import { memoryTimestampFormat, type TimestampFormatStore } from "./timestampFormatSetting.ts";
@@ -262,6 +263,8 @@ export interface HostOptions {
   readonly promptCursorToEnd?: (text: string) => void;
   /** Pastes into the prompt at its cursor; returns the text ahead of it, null without a prompt. */
   readonly pasteAtPromptCursor?: (text: string) => string | null;
+  /** Edits the prompt around its cursor; false when the edit has nothing to do there. */
+  readonly editAtPromptCursor?: (edit: EditPrompt) => boolean;
   /** What the feature areas need from the entry (see features/index.ts). */
   readonly features?: FeatureOptions;
   /** Where this device keeps which plugins are turned off and where they came from. */
@@ -353,6 +356,8 @@ const DECLINABLE_ACTIONS = new Set([
   "composer.history.previous",
   "composer.history.next",
   "composer.stash",
+  "composer.list.indent",
+  "composer.list.newLine",
   "approval.approve",
   "approval.decline",
   "approval.reply",
@@ -1522,6 +1527,7 @@ export function createHost(options: HostOptions): Host {
     openLocalFile: options.openLocalFile ?? openLocalFile,
     ...(options.promptCursorToEnd ? { onTextCompleted: options.promptCursorToEnd } : {}),
     ...(options.pasteAtPromptCursor ? { pasteAtCursor: options.pasteAtPromptCursor } : {}),
+    ...(options.editAtPromptCursor ? { editAtCursor: options.editAtPromptCursor } : {}),
     ...(options.decodeImage ? { decodeImage: options.decodeImage } : {}),
     onDraftChange: () => {
       publishSidebar();
