@@ -77,8 +77,16 @@ import { createCodeColours, type CodeColours } from "./codeColours.ts";
 import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.ts";
 import { listItems, markdownFrame, type SpaceListItem } from "./spaceMarkdown.ts";
 import { ALERTS, blockVerbs, type SpaceBlockVerb } from "./spaceBlockMenu.ts";
-import { createSpaceEdits, type SpaceTyped } from "./spaceEdits.ts";
+import type { SpaceDraftStore } from "./spaceDraftStore.ts";
+import {
+  createSpaceEdits,
+  type SpaceDraft,
+  type SpacePart,
+  type SpaceSaving,
+} from "./spaceEdits.ts";
+import { asSource, escapesLines, type SpaceField } from "./spaceFields.ts";
 import { createSpaceImageView, type TuiSpaceImage, webImageUrl } from "./spaceImageView.ts";
+import { indentSteps } from "./spaceListIndent.ts";
 import { pageSections, type SpaceSection } from "./spaceSections.ts";
 import type { CellPixels } from "./timelineState.ts";
 import {
@@ -236,6 +244,11 @@ export interface SpaceControllerOptions {
   readonly promptChanged?: () => void;
   /** Starts an ask in the page's prompt, keeping what is written there. */
   readonly askInPrompt?: () => void;
+  /** The machine of the MC this client is connected to, once known. */
+  readonly machineId?: () => string | null;
+  /** Where this device keeps the typed text no MC has taken yet (default: this run only). */
+  readonly drafts?: SpaceDraftStore;
+  readonly nowMs?: () => number;
   /** How long after a Space stream change an open links view waits to refresh. */
   readonly linksRefreshMs?: number;
 }
@@ -291,7 +304,7 @@ const HINTS: Record<TuiSpaceView, string> = {
   pages:
     "  ⏎ open, expand a project · / search · b links · K dead links · n new · s new deck · S deck from page · a subpage · e rename · m move · d trash · r restore · D delete · p present a deck, publish a page · i import · t from thread · h history · v images · esc back",
   page: "  ⏎ edit, open a section, see an image · . block menu · tab indent · w copy a block · / search · b links · K dead links · n add · g chart · c comment · x tick/resolve · m move · d delete · l link · u update · y copy · S deck · p publish · h history · v images · A ask an agent · f its file · esc back",
-  deck: "  ⏎ edit · n add · m move · d delete · p present · r restore · v images · esc back",
+  deck: "  ⏎ edit · n add · w copy unsaved text · m move · d delete · p present · r restore · v images · esc back",
   present: "  → next · ← back · pgup/pgdn scroll · esc leave",
   images: "  ⏎ see it · n generate · i add a file · d trash · r restore · D delete · esc back",
   image: "  esc back",
@@ -354,10 +367,6 @@ const fenced = (code: string, language: string) => {
   const fence = "`".repeat(ticks);
   return `${fence}${language}\n${code}\n${fence}`;
 };
-
-/** Markdown the page keeps as written, a table and code are edited as their source. */
-const asSource = (block: SpaceBlock) =>
-  block.kind === "raw" || block.kind === "table" || block.kind === "code";
 
 /** What sets a raw block's source apart from the page's own blocks. */
 const RAW_GUTTER = "│ ";
@@ -630,10 +639,17 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     );
   const blockById = (id: string) =>
     entityOf(space, "block", id) as unknown as SpaceBlock | undefined;
+  const partById = (id: string | null) =>
+    id === null
+      ? undefined
+      : (blockById(id) ?? (entityOf(space, "slide", id) as unknown as SpaceSlide | undefined));
+  const machine = () => options.machineId?.() ?? null;
   const edits = createSpaceEdits({
-    call,
-    stored: blockById,
-    spaceId: () => spaceId,
+    call: (_machine, method, payload) => call(method, payload),
+    stored: partById,
+    space: () => ({ machineId: machine(), spaceId }),
+    store: options.drafts,
+    nowMs: options.nowMs ?? Date.now,
     refused: (why) => options.status(why, "error"),
     reason: refusalText,
     changed: () => publish(),
@@ -654,6 +670,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
 
   const decks = (): SpaceDeck[] => entitiesOf(space, "deck") as unknown as SpaceDeck[];
   const deckById = (id: string | null) => decks().find((deck) => deck.id === id);
+  /** Whether the Space still has the page or deck, in its trash or not. */
+  const isKept = (id: string) => pageById(id) !== undefined || deckById(id) !== undefined;
   const slidesOf = (id: string | null): SpaceSlide[] =>
     (entitiesOf(space, "slide") as unknown as SpaceSlide[])
       .filter((slide) => slide.deckId === id)
@@ -1124,13 +1142,17 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     return [...aboveRows, ...textRows];
   };
 
-  /** Typed text the MC refused, by the blocks of `page` it was for; "" holds the rest. */
+  const drafts = () => edits.drafts(machine(), spaceId ?? "");
+  /**
+   * Typed text the MC refused, by the blocks of `page`, or the slides of that deck, it was
+   * for; "" holds the rest.
+   */
   const draftRows = (page: string, shown: ReadonlySet<string>) =>
     Map.groupBy(
-      edits.drafts(spaceId ?? "").filter((draft) => draft.pageId === page),
+      drafts().filter((draft) => draft.pageId === page),
       (draft) => (draft.blockId !== null && shown.has(draft.blockId) ? draft.blockId : ""),
     );
-  const draftRow = (draft: { readonly id: string; readonly text: string }) =>
+  const draftRow = (draft: SpaceDraft) =>
     entryRow(
       `draft:${draft.id}`,
       "draft",
@@ -1390,6 +1412,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           rows.push(entryRow(`decktrash:${deck.id}`, "trashed", deck.title, {}, palette.dim));
         }
       }
+      // Under its page or deck, but for those of one deleted for good.
+      const homeless = space.ready ? drafts().filter((draft) => !isKept(draft.pageId)) : [];
+      if (homeless.length > 0) rows.push(label("Typed on a page that is gone"));
+      for (const draft of homeless) rows.push(draftRow(draft));
       return rows;
     }
     if (view === "history") {
@@ -1462,7 +1488,17 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           : blockRows(block, items[index], sections.at.get(block.id)),
       );
     }
-    if (view === "deck") return slidesOf(deckId).flatMap(slideRows);
+    if (view === "deck") {
+      const slides = slidesOf(deckId);
+      const unsaved = draftRows(deckId ?? "", new Set(slides.map((slide) => slide.id)));
+      return [
+        ...slides.flatMap((slide, index) => [
+          ...slideRows(slide, index),
+          ...(unsaved.get(slide.id) ?? []).map(draftRow),
+        ]),
+        ...(unsaved.get("") ?? []).map(draftRow),
+      ];
+    }
     if (view === "present") return presenterRows();
     if (view === "image") return [];
     if (view === "images") {
@@ -1832,6 +1868,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     unsubscribeSpace?.();
     space = EMPTY_STREAM_ENTITIES;
     spaceError = null;
+    edits.reload();
     let live = true;
     const stop = client.subscribeMcStream(
       spaceStreamId(id as SpaceId),
@@ -2624,7 +2661,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const selectedDraft = () => {
     const entry = selectedEntry();
     if (entry?.kind !== "draft") return undefined;
-    return edits.drafts(spaceId ?? "").find((draft) => draft.id === entry.id);
+    return drafts().find((draft) => draft.id === entry.id);
   };
 
   /** Opens or closes the collapsed section `block` starts or ends; false when it does neither. */
@@ -2815,56 +2852,47 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const deck = deckId;
     if (id === null || deck === null) return;
     const entry = selectedEntry();
-    const after = entry?.kind === "slide" ? entry.id : null;
-    const asked = generation;
-    options.ask({
-      label: "new slide",
-      placeholder: "title",
-      onSubmit: (title) => {
-        void send<{ slide: SpaceSlide }>(WS_METHODS.spaceSlideInsert, {
-          spaceId: id,
-          deckId: deck,
-          title,
-          body: "",
-          ...(after === null ? {} : { afterSlideId: after }),
-        }).then((result) => {
-          if (result && asked === generation && deckId === deck) {
-            selected.deck = `slide:${result.slide.id}`;
-            publish();
-          }
-        });
-      },
+    const after =
+      entry?.kind === "slide"
+        ? entry.id
+        : entry?.kind === "draft"
+          ? (selectedDraft()?.blockId ?? null)
+          : null;
+    askField({
+      ...typedIn(id, deck, after),
+      field: { type: "slide", part: "title" },
+      text: "",
     });
+  };
+
+  /** Adds a slide with what was typed for one, and selects it; rejects with the refusal. */
+  const placeSlide = async (typed: SpaceSaving, part: "title" | "body") => {
+    const { spaceId: id, pageId: deck, blockId } = typed;
+    const asked = generation;
+    const after = slidesOf(deck).some((slide) => slide.id === blockId) ? blockId : null;
+    const result = await call<{ slide: SpaceSlide }>(WS_METHODS.spaceSlideInsert, {
+      spaceId: id,
+      deckId: deck,
+      title: "",
+      body: "",
+      [part]: typed.text,
+      ...(after === null ? {} : { afterSlideId: after }),
+    });
+    if (asked === generation && deckId === deck) {
+      selected.deck = `slide:${result.slide.id}`;
+      publish();
+    }
   };
 
   /** Its title, then its body on one line; Esc at the body keeps the new title. */
   const editSlide = (id: string) => {
     const slide = slidesOf(deckId).find((candidate) => candidate.id === id);
     if (!slide) return;
-    const body = bodyToField(slide.body);
-    options.ask({
-      label: "slide title",
-      value: slide.title,
-      onSubmit: (title) => {
-        if (title !== slide.title) {
-          void send(WS_METHODS.spaceSlideUpdate, { spaceId, slideId: id, title });
-        }
-        options.ask({
-          label: "slide body, \\n for a new line",
-          value: body,
-          onSubmit: (text) => {
-            // The answer comes trimmed: a body left as it was is not an edit.
-            if (text !== body.trim()) {
-              void send(WS_METHODS.spaceSlideUpdate, {
-                spaceId,
-                slideId: id,
-                body: bodyFromField(text),
-              });
-            }
-          },
-        });
-      },
-    });
+    const typed = typedIn(spaceId ?? "", slide.deckId, id);
+    const { title, body } = slide;
+    askField({ ...typed, field: { type: "title", was: title }, text: title }, slide, () =>
+      askField({ ...typed, field: { type: "body", was: body }, text: body }, slide),
+    );
   };
 
   const newPage = (parentPageId: string | null) => {
@@ -2916,13 +2944,27 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     return null;
   };
 
-  /** Adds a block where a new one goes and selects it; rejects with the MC's refusal. */
-  const placeBlock = async (input: Record<string, unknown>) => {
-    const id = spaceId;
-    const page = pageId;
+  const typedIn = (id: string, page: string, blockId: string | null) => ({
+    machineId: machine(),
+    spaceId: id,
+    pageId: page,
+    blockId,
+  });
+
+  /**
+   * Adds a block where a new one goes, or after the one `at` names while the page has it, and
+   * selects it; rejects with the MC's refusal.
+   */
+  const placeBlock = async (
+    input: Record<string, unknown>,
+    at?: Omit<SpaceSaving, "field" | "text">,
+  ) => {
+    const id = at?.spaceId ?? spaceId;
+    const page = at?.pageId ?? pageId;
     if (id === null || page === null) return;
+    const named = blocksOf(page).some((block) => block.id === at?.blockId);
+    const anchor = named ? (at?.blockId ?? null) : page === pageId ? anchorBlock() : null;
     // A closed section is one thing to the reader, so what goes after it goes after its end.
-    const anchor = anchorBlock();
     const section = pageSections(blocksOf(page), chosenSections).at.get(anchor ?? "");
     const after = section && !section.open ? section.endId : anchor;
     const asked = generation;
@@ -2938,57 +2980,139 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     }
   };
 
-  /** Adds a block; `again` asks for its text once more, should the MC refuse it. */
-  const insertBlock = (input: Record<string, unknown>, again?: SpaceTyped["again"]) => {
-    const typed =
-      again && spaceId !== null && pageId !== null && typeof input.text === "string"
-        ? { spaceId, pageId, blockId: anchorBlock(), text: input.text, again }
-        : null;
-    if (again) edits.resent(again);
-    placeBlock(input).catch((error: unknown) => {
-      if (typed) edits.keep(typed, refusalText(error));
-      else options.status(refusalText(error), "error");
+  const insertBlock = (input: Record<string, unknown>) => {
+    placeBlock(input).catch((error: unknown) => options.status(refusalText(error), "error"));
+  };
+
+  /** How a field is asked for. */
+  const fieldSpec = (field: SpaceField): Pick<AskSpec, "label" | "placeholder"> => {
+    switch (field.type) {
+      case "text":
+        return { label: escapesLines(field) ? "edit Markdown, \\n for a new line" : "edit block" };
+      case "language":
+        return { label: "language", placeholder: "empty for none" };
+      case "cell":
+        return { label: "cell" };
+      case "block": {
+        const name = ADD_KINDS.find((entry) => entry.kind === field.kind)?.label ?? "Block";
+        const lines = escapesLines(field) ? ", \\n for a new line" : "";
+        return { label: `${name.toLowerCase()}${lines}`, placeholder: "text" };
+      }
+      case "title":
+        return { label: "slide title" };
+      case "slide":
+        if (field.part === "title") return { label: "new slide", placeholder: "title" };
+        return { label: "slide body, \\n for a new line" };
+      case "body":
+        return { label: "slide body, \\n for a new line" };
+    }
+  };
+
+  /**
+   * Asks for a field's text, starting from `typed.text`, and saves the answer; one the MC
+   * refuses is a draft of its page. `shown` is the block or slide as it opened.
+   */
+  const askField = (typed: SpaceSaving, shown?: SpacePart, then?: () => void) => {
+    const escaped = escapesLines(typed.field);
+    options.ask({
+      ...fieldSpec(typed.field),
+      value: escaped ? bodyToField(typed.text) : typed.text,
+      // As written, spaces and all: a source line's indent is part of its Markdown.
+      untrimmed: escaped,
+      onSubmit: (answer) => {
+        saveField({ ...typed, text: escaped ? bodyFromField(answer) : answer }, shown);
+        then?.();
+      },
     });
+  };
+
+  /**
+   * Saves what was typed where it was typed. The words and revision an edit starts from go
+   * with it, so words written meanwhile merge instead of being overwritten; a block deleted
+   * meanwhile is written anew, as a slide is once its text was refused.
+   */
+  const saveField = (typed: SpaceSaving, shown?: SpacePart) => {
+    const { field, text, blockId, id } = typed;
+    const was =
+      field.type === "text"
+        ? field.baseText
+        : field.type === "title" || field.type === "body"
+          ? field.was
+          : null;
+    if (text === was) {
+      if (id !== undefined) edits.drop(id);
+      return;
+    }
+    const here = spaceId === typed.spaceId && space.ready;
+    const gone = here && partById(blockId) === undefined;
+    if (field.type === "block") {
+      const depth = field.depth > 0 ? { depth: field.depth } : {};
+      edits.add(typed, () => placeBlock({ kind: field.kind, text, ...depth }, typed));
+    } else if (field.type === "text" && gone) {
+      edits.add(typed, () => placeBlock({ kind: field.kind, text }, typed));
+    } else if (field.type === "slide") {
+      edits.add(typed, () => placeSlide(typed, field.part));
+    } else if ((field.type === "title" || field.type === "body") && gone && id !== undefined) {
+      edits.add(typed, () => placeSlide(typed, field.type));
+    } else edits.save(typed, shown);
+  };
+
+  /** Opens what the MC refused as it was typed, to save it again. */
+  const retryDraft = (draft: SpaceDraft) => {
+    if (space.ready && !isKept(draft.pageId)) {
+      options.status("Its page is gone: w copies the text, d drops it.", "info");
+      return;
+    }
+    const { field } = draft;
+    const now = partById(draft.blockId);
+    // Asked for with the slide as it is now in view, so this save may write over it.
+    const over =
+      (field.type === "title" || field.type === "body") && now && "deckId" in now
+        ? { ...field, was: now[field.type] }
+        : field;
+    askField({ ...draft, field: over }, now);
   };
 
   const isItem = (kind: SpaceBlockKind) => ["bullet", "numbered", "checklist"].includes(kind);
 
-  /** Where a block sits in its list, and the deepest it can go there: one under the item above. */
-  const itemOf = (id: string | null) => {
-    const blocks = blocksOf(pageId ?? "");
-    const at = blocks.findIndex((block) => block.id === id);
-    const items = listItems(blocks);
-    const item = items[at];
-    return item ? { depth: item.depth, most: (items[at - 1]?.depth ?? -1) + 1 } : null;
-  };
+  // One move behind the other: the next starts from where the one before left the items.
+  let indenting: Promise<unknown> | null = null;
 
-  /** Tab and Shift+Tab: moves a list item one level in or out. */
+  /** Tab and Shift+Tab: moves a list item, with all nested under it, one level in or out. */
   const indent = (by: 1 | -1) => {
     const block = selectedBlock();
     if (!block || !isItem(block.kind)) {
       options.status("Only a list item can be indented.", "info");
       return;
     }
-    edits.change(block, (now) => {
-      const item = itemOf(block.id);
-      const depth = Math.min(now.depth ?? 0, item?.most ?? 0) + by;
-      if (depth < 0) return "This item is at the list's first level.";
-      if (depth > (item?.most ?? 0)) return "An item goes one level under the item above it.";
-      return { method: WS_METHODS.spaceBlockUpdate, input: { depth } };
+    const at = { machineId: machine(), spaceId };
+    const shown = blocksOf(block.pageId);
+    const run = async () => {
+      const blocks = spaceId === at.spaceId && space.ready ? blocksOf(block.pageId) : shown;
+      const steps = indentSteps(blocks.map(edits.latest), block.id, by);
+      if (typeof steps === "string") {
+        options.status(steps, "error");
+        return;
+      }
+      for (const [step, { block: item, depth }] of steps.entries()) {
+        const update = { method: WS_METHODS.spaceBlockUpdate, input: { depth } };
+        if (await edits.change(item, () => update, at)) continue;
+        if (step > 0) {
+          options.status("The item moved, but the MC refused to move all under it.", "error");
+        }
+        return;
+      }
+    };
+    const move = track(indenting ? indenting.then(run) : run());
+    indenting = move;
+    void move.then(() => {
+      if (indenting === move) indenting = null;
     });
   };
 
   /** Asks for a line about `block`; a save the MC refuses is kept to try again. */
-  const askChange: Parameters<typeof blockVerbs>[1]["ask"] = (block, spec, value, make) => {
-    const typed = { spaceId: spaceId ?? "", pageId: block.pageId, blockId: block.id };
-    const again = (from: string) =>
-      options.ask({
-        ...spec,
-        value: from,
-        onSubmit: (text) => edits.change(block, make(text), { ...typed, text, again }),
-      });
-    again(value);
-  };
+  const askChange = (block: SpaceBlock, field: SpaceField, text: string) =>
+    askField({ ...typedIn(spaceId ?? "", block.pageId, block.id), field, text }, block);
 
   /** What the selected block can be made into or have done to it. */
   const blockMenu = () => {
@@ -3054,27 +3178,17 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           insertBlock({ kind });
           return;
         }
-        const name = ADD_KINDS.find((entry) => entry.kind === kind)!.label.toLowerCase();
-        const code = kind === "code";
+        if (spaceId === null || pageId === null) return;
         // An item added on an item is beside it.
-        const depth = isItem(kind) ? (itemOf(anchorBlock())?.depth ?? 0) : 0;
-        const again = (value: string) =>
-          options.ask({
-            label: code ? "code, \\n for a new line" : name,
-            placeholder: "text",
-            value: code ? bodyToField(value) : value,
-            untrimmed: code,
-            onSubmit: (text) =>
-              insertBlock(
-                {
-                  kind,
-                  text: code ? bodyFromField(text) : text,
-                  ...(depth > 0 ? { depth } : {}),
-                },
-                again,
-              ),
-          });
-        again("");
+        const anchor = anchorBlock();
+        const blocks = blocksOf(pageId);
+        const on = blocks.findIndex((block) => block.id === anchor);
+        const depth = isItem(kind) ? (listItems(blocks)[on]?.depth ?? 0) : 0;
+        askField({
+          ...typedIn(spaceId, pageId, anchor),
+          field: { type: "block", kind, depth },
+          text: "",
+        });
       },
     });
   };
@@ -3201,38 +3315,15 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     });
   };
 
-  /**
-   * Asks for a block's words. The words and revision the edit starts from go with it, so
-   * words written meanwhile merge instead of being overwritten; a block deleted meanwhile
-   * is written anew.
-   */
   const askText = (block: SpaceBlock) => {
-    const typed = { spaceId: spaceId ?? "", pageId: block.pageId, blockId: block.id };
-    const base = { baseRevision: block.revision ?? 0, baseText: block.text };
-    // As written, spaces and all: a source line's indent is part of its Markdown.
-    const source = asSource(block);
-    const again = (from: string) =>
-      options.ask({
-        label: source ? "edit Markdown, \\n for a new line" : "edit block",
-        value: source ? bodyToField(from) : from,
-        untrimmed: source,
-        onSubmit: (field) => {
-          const text = source ? bodyFromField(field) : field;
-          if (source && text === block.text) return;
-          const here = spaceId === typed.spaceId && pageId === typed.pageId;
-          if (here && space.ready && !blockById(block.id)) {
-            insertBlock({ kind: block.kind, text }, again);
-            return;
-          }
-          const input = { text, ...base };
-          edits.change(block, () => ({ method: WS_METHODS.spaceBlockUpdate, input }), {
-            ...typed,
-            text,
-            again,
-          });
-        },
-      });
-    again(block.text);
+    const { kind, text } = block;
+    const field = {
+      type: "text",
+      kind,
+      baseRevision: block.revision ?? 0,
+      baseText: text,
+    } as const;
+    askChange(block, field, text);
   };
 
   const edit = () => {
@@ -3318,7 +3409,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       askEdit();
     } else if (entry.kind === "draft") {
       const draft = selectedDraft();
-      draft?.again(draft.text);
+      if (draft) retryDraft(draft);
     }
   };
 

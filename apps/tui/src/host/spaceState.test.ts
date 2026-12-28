@@ -376,7 +376,9 @@ describe("editing a slide on one line", () => {
     const field = t.asks.at(-1)!;
     expect(field.label).toContain("slide body");
     const sent = () => t.calls.filter((call) => call.method === "space.slide.update");
-    return { value: field.value!, submit: field.onSubmit, sent };
+    // As the prompt answers: trimmed, unless the field asks for every space.
+    const submit = (text: string) => field.onSubmit(field.untrimmed ? text : text.trim());
+    return { value: field.value!, submit, sent };
   };
 
   // Each is ambiguous to a field that writes a line break as " / ".
@@ -406,7 +408,7 @@ describe("editing a slide on one line", () => {
 
   test.each([...bodies, "  outer spaces  "])("%j left as it was sends nothing", (body) => {
     const field = bodyField(body);
-    field.submit(field.value.trim());
+    field.submit(field.value);
     expect(field.sent()).toEqual([]);
   });
 
@@ -2049,6 +2051,178 @@ describe("a page's blocks", () => {
       baseText: "Ship",
     });
     expect(t.texts("draft")).toEqual([]);
+  });
+
+  const lost = new Error("The connection to the MC was lost.");
+  const inDeck = (extra: Partial<SpaceControllerOptions> = {}) => {
+    const rows = [deck("d1", "Pitch"), slide("a", "Intro", "a", "Hello"), slide("b", "Plan", "b")];
+    const t = inResearch(rows, undefined, extra);
+    t.select("deck:d1");
+    t.controller.dispatch("space.activate", {});
+    return t;
+  };
+  const inSlide = (t: ReturnType<typeof setup>, title: string, body: string) => {
+    t.select("slide:a");
+    t.controller.dispatch("space.edit", {});
+    t.asks.at(-1)!.onSubmit(title);
+    t.asks.at(-1)!.onSubmit(body);
+  };
+
+  test("a slide's refused title and body are kept under it, opened as typed and saved again", async () => {
+    const t = inDeck();
+    inSlide(t, "Welcome", "Hi\\nall");
+    expect(input(t, "space.slide.update")).toEqual([
+      { spaceId: "s1", slideId: "a", title: "Welcome" },
+    ]);
+    t.refuse("space.slide.update", lost);
+    await settle();
+    t.refuse("space.slide.update", lost);
+    await settle();
+    expect(t.statuses.at(-1)).toBe("The connection to the MC was lost.");
+    expect(t.view().rows.map((row) => row.key.split(":")[0])).toEqual([
+      "slide",
+      "slide",
+      "draft",
+      "draft",
+      "slide",
+    ]);
+    const body = t.view().rows.findLast((row) => row.kind === "draft")!;
+    t.select(body.key);
+    t.controller.dispatch("space.activate", {});
+    expect(t.asks.at(-1)!.value).toBe("Hi\\nall");
+    t.asks.at(-1)!.onSubmit("Hi\\nyou");
+    expect(input(t, "space.slide.update").at(-1)).toMatchObject({ body: "Hi\nyou" });
+    expect(t.texts("draft")).toHaveLength(1);
+  });
+
+  test("words another client gave a slide are not written over until the user saves again", async () => {
+    const t = inDeck();
+    t.select("slide:a");
+    t.controller.dispatch("space.edit", {});
+    t.send("space:s1", events([11, "slide", "a", { s: { title: "Theirs" } }]));
+    t.asks.at(-1)!.onSubmit("Mine");
+    await settle();
+    expect(input(t, "space.slide.update")).toEqual([]);
+    expect(t.statuses.at(-1)).toContain("changed meanwhile");
+    t.select(t.view().rows.find((row) => row.kind === "draft")!.key);
+    t.controller.dispatch("space.activate", {});
+    t.asks.at(-1)!.onSubmit("Mine");
+    expect(input(t, "space.slide.update")).toEqual([
+      { spaceId: "s1", slideId: "a", title: "Mine" },
+    ]);
+  });
+
+  test("text for a slide or a deck that is gone is offered, and written nowhere by itself", async () => {
+    const copied: string[] = [];
+    const t = inDeck({ copy: (text) => copied.push(text) > 0 });
+    inSlide(t, "Intro", "Mine");
+    t.send("space:s1", events([11, "slide", "a", { d: true }]));
+    t.refuse("space.slide.update", new Error("This slide does not exist."));
+    await settle();
+    expect(input(t, "space.slide.insert")).toEqual([]);
+    const key = t.view().rows.at(-1)!.key;
+    expect(t.texts("draft")[0]).toEndWith("Mine");
+    t.select(key);
+    t.controller.dispatch("space.activate", {});
+    t.asks.at(-1)!.onSubmit("Mine");
+    expect(input(t, "space.slide.insert")).toEqual([
+      { spaceId: "s1", deckId: "d1", title: "", body: "Mine" },
+    ]);
+    t.refuse("space.slide.insert", lost);
+    await settle();
+    t.send("space:s1", events([12, "slide", "b", { d: true }], [13, "deck", "d1", { d: true }]));
+    expect(t.view().view).toBe("pages");
+    t.select(t.view().rows.find((row) => row.kind === "draft")!.key);
+    const asked = t.asks.length;
+    t.controller.dispatch("space.activate", {});
+    expect(t.asks).toHaveLength(asked);
+    expect(t.statuses.at(-1)).toContain("Its page is gone");
+    t.controller.dispatch("space.copyBlock", {});
+    expect(copied).toEqual(["Mine"]);
+    t.controller.dispatch("space.delete", {});
+    expect(t.texts("draft")).toEqual([]);
+  });
+
+  test("a new slide the MC refuses keeps its title", async () => {
+    const t = inDeck();
+    t.select("slide:a");
+    t.controller.dispatch("space.new", {});
+    t.asks.at(-1)!.onSubmit("Costs");
+    t.refuse("space.slide.insert", lost);
+    await settle();
+    t.select(t.view().rows.find((row) => row.kind === "draft")!.key);
+    t.controller.dispatch("space.activate", {});
+    expect(t.asks.at(-1)!.value).toBe("Costs");
+    t.asks.at(-1)!.onSubmit("Costs");
+    expect(input(t, "space.slide.insert").at(-1)).toEqual({
+      spaceId: "s1",
+      deckId: "d1",
+      title: "Costs",
+      body: "",
+      afterSlideId: "a",
+    });
+  });
+
+  const ITEMS = [
+    kinded("one", "a", { kind: "bullet", text: "One" }),
+    kinded("two", "b", { kind: "bullet", text: "Two" }),
+    kinded("under", "c", { kind: "bullet", text: "Under", depth: 1 }),
+    kinded("last", "d", { kind: "bullet", text: "Last" }),
+  ];
+  const depths = (t: ReturnType<typeof setup>) =>
+    input(t, "space.block.update").map((sent) => {
+      const { blockId, depth } = sent as { blockId: string; depth: number };
+      return [blockId, depth];
+    });
+  /** Answers the one save on its way as the MC does. */
+  const land = async (t: ReturnType<typeof setup>, revision: number) => {
+    const [blockId, depth] = depths(t).at(-1)!;
+    const now = ITEMS.find(([, id]) => id === blockId)![2];
+    t.reply("space.block.update", { block: { ...now, depth, revision } });
+    await settle();
+  };
+
+  test("Tab twice moves an item and what is under it twice, the second from the first's result", async () => {
+    const t = onPage([kinded("zero", "Z", { kind: "bullet" }), ...ITEMS.slice(1)]);
+    t.select("block:two");
+    t.controller.dispatch("space.indent", {});
+    t.controller.dispatch("space.outdent", {});
+    for (let revision = 1; revision <= 4; revision += 1) await land(t, revision);
+    expect(depths(t)).toEqual([
+      ["two", 1],
+      ["under", 2],
+      ["two", 0],
+      ["under", 1],
+    ]);
+  });
+
+  test("an item the MC refuses to move leaves what is under it, and one half moved says so", async () => {
+    const t = onPage(ITEMS);
+    t.select("block:two");
+    t.controller.dispatch("space.indent", {});
+    t.refuse("space.block.update", lost);
+    await settle();
+    expect(depths(t)).toEqual([["two", 1]]);
+    expect(t.statuses.at(-1)).toBe("The connection to the MC was lost.");
+    t.controller.dispatch("space.indent", {});
+    await land(t, 1);
+    t.refuse("space.block.update", lost);
+    await settle();
+    expect(t.statuses.at(-1)).toContain("refused to move all under it");
+  });
+
+  test("leaving the Space while a list moves does not leave it half moved", async () => {
+    const t = onPage(ITEMS);
+    t.select("block:two");
+    t.controller.dispatch("space.indent", {});
+    t.controller.dispatch("space.back", {});
+    t.controller.dispatch("space.back", {});
+    await land(t, 1);
+    expect(input(t, "space.block.update").at(-1)).toEqual({
+      spaceId: "s1",
+      blockId: "under",
+      depth: 2,
+    });
   });
 
   test("an image is fetched by a second click, never by one that only selects it", async () => {

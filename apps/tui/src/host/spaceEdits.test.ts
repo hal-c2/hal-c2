@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { SpaceBlock } from "@hal-c2/contracts";
 
-import { createSpaceEdits, type SpaceTyped } from "./spaceEdits.ts";
+import { MAX_SPACE_DRAFTS, type SpaceDraftStore } from "./spaceDraftStore.ts";
+import { createSpaceEdits, type SpaceDraft, type SpaceTyped } from "./spaceEdits.ts";
 
 const block = (fields: Partial<SpaceBlock> = {}) =>
   ({
@@ -14,8 +15,23 @@ const block = (fields: Partial<SpaceBlock> = {}) =>
     ...fields,
   }) as SpaceBlock;
 
+/** This device's drafts, as every client of it has them. */
+function device() {
+  const files = new Map<string, SpaceDraft>();
+  const disk = { full: false };
+  const store: SpaceDraftStore = {
+    list: () => [...files.values()].toSorted((a, b) => (a.id < b.id ? -1 : 1)),
+    save: (draft) => {
+      if (disk.full) throw new Error("no space left");
+      files.set(draft.id, draft);
+    },
+    remove: (id) => void files.delete(id),
+  };
+  return { store, disk };
+}
+
 /** Edits against a block the test stores, whose saves it lets land or fails one by one. */
-function setup() {
+function setup(store?: SpaceDraftStore) {
   const stored = new Map<string, SpaceBlock>([["b1", block()]]);
   const sent: Array<{
     input: Record<string, unknown>;
@@ -24,7 +40,7 @@ function setup() {
   }> = [];
   const said: string[] = [];
   const edits = createSpaceEdits({
-    call: (_method, payload) => {
+    call: (_machine, _method, payload) => {
       const input = payload as Record<string, unknown>;
       const reply = Promise.withResolvers<{ block: SpaceBlock }>();
       sent.push({
@@ -41,25 +57,29 @@ function setup() {
       return reply.promise;
     },
     stored: (id) => stored.get(id),
-    spaceId: () => "s1",
+    space: () => ({ machineId: "m1", spaceId: "s1" }),
+    store,
+    nowMs: () => 1_000,
     refused: (why) => said.push(why),
     reason: (error) => (error as Error).message,
     changed: () => {},
   });
+  edits.reload();
   const deeper = () =>
     edits.change(block(), (now) => ({ method: "update", input: { depth: (now.depth ?? 0) + 1 } }));
   const typed = (text: string, fields: Partial<SpaceTyped> = {}): SpaceTyped => ({
+    machineId: "m1",
     spaceId: "s1",
     pageId: "p1",
     blockId: "b1",
+    field: { type: "text", kind: "bullet", baseRevision: 1, baseText: "Ship" },
     text,
-    again: () => {},
     ...fields,
   });
-  const write = (draft: SpaceTyped) =>
-    edits.change(block(), () => ({ method: "update", input: { text: draft.text } }), draft);
-  const kept = () => edits.drafts("s1").map((draft) => draft.text);
-  return { edits, stored, sent, said, deeper, typed, write, kept };
+  const write = (draft: SpaceTyped) => edits.save(draft, block());
+  const drafts = () => edits.drafts("m1", "s1");
+  const kept = () => drafts().map((draft) => draft.text);
+  return { edits, stored, sent, said, deeper, typed, write, drafts, kept };
 }
 const settle = async () => {
   for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
@@ -136,9 +156,10 @@ describe("typed text the MC refused", () => {
     write(typed("Mine"));
     sent[0]!.fail("refused");
     await settle();
-    expect(edits.drafts("s2")).toEqual([]);
+    expect(edits.drafts("m1", "s2")).toEqual([]);
+    expect(edits.drafts("m2", "s1")).toEqual([]);
     expect(kept()).toEqual(["Mine"]);
-    edits.drop(edits.drafts("s1")[0]!.id);
+    edits.drop(edits.drafts("m1", "s1")[0]!.id);
     expect(kept()).toEqual([]);
   });
 
@@ -152,12 +173,11 @@ describe("typed text the MC refused", () => {
   });
 
   test("is not kept twice when it is tried again", async () => {
-    const { sent, typed, write, kept } = setup();
-    const draft = typed("Mine");
-    write(draft);
+    const { sent, typed, write, drafts, kept } = setup();
+    write(typed("Mine"));
     sent[0]!.fail("refused");
     await settle();
-    write({ ...draft, text: "Mine, longer" });
+    write({ ...drafts()[0]!, text: "Mine, longer" });
     expect(kept()).toEqual([]);
     sent[1]!.fail("refused");
     await settle();
@@ -178,5 +198,64 @@ describe("typed text the MC refused", () => {
     await settle();
     stored.set("b1", block({ conflict: { text: "Yours" } } as unknown as Partial<SpaceBlock>));
     expect(kept()).toEqual([]);
+  });
+});
+
+describe("typed text on this device's disk", () => {
+  test("is there for the next client from the moment it is sent, until it lands", async () => {
+    const { store } = device();
+    const first = setup(store);
+    first.write(first.typed("Mine"));
+    // The client closes with the answer still out.
+    expect(setup(store).kept()).toEqual(["Mine"]);
+    first.sent[0]!.land();
+    await settle();
+    expect(setup(store).kept()).toEqual([]);
+  });
+
+  test("a refused save is offered after a restart, saves from the words it began with, and goes", async () => {
+    const { store } = device();
+    const first = setup(store);
+    first.write(first.typed("Mine"));
+    first.sent[0]!.fail("refused");
+    await settle();
+    const next = setup(store);
+    next.write({ ...next.drafts()[0]!, text: "Mine again" });
+    expect(next.sent[0]!.input).toMatchObject({
+      text: "Mine again",
+      baseRevision: 1,
+      baseText: "Ship",
+    });
+    next.sent[0]!.land();
+    await settle();
+    expect(store.list()).toEqual([]);
+    // The client still open sees that when it reads the disk again.
+    first.edits.reload();
+    expect(first.kept()).toEqual([]);
+  });
+
+  test("the oldest makes room, and the user is told", async () => {
+    const { store } = device();
+    const t = setup(store);
+    for (let index = 0; index <= MAX_SPACE_DRAFTS; index += 1) {
+      t.write(t.typed(`Text ${index}`));
+      t.sent[index]!.fail("refused");
+      await settle();
+    }
+    expect(t.kept()).toHaveLength(MAX_SPACE_DRAFTS);
+    expect(t.kept()[0]).toBe("Text 1");
+    expect(store.list().map((draft) => draft.text)).toEqual(t.kept());
+    expect(t.said.at(-1)).toContain("oldest unsaved text was discarded");
+  });
+
+  test("a disk that refuses leaves the draft in this client, and says so", async () => {
+    const { store, disk } = device();
+    disk.full = true;
+    const t = setup(store);
+    t.write(t.typed("Mine"));
+    t.sent[0]!.fail("refused.");
+    await settle();
+    expect(t.kept()).toEqual(["Mine"]);
+    expect(t.said).toEqual(["refused. It is kept only until this client closes: no space left"]);
   });
 });

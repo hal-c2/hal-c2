@@ -1,0 +1,122 @@
+import {
+  type SpaceBlock,
+  type SpaceBlockKind,
+  type SpaceSlide,
+  WS_METHODS,
+} from "@hal-c2/contracts";
+
+import type { SpaceBlockChange } from "./spaceEdits.ts";
+import { findCell, type Grid } from "./spaceTable.ts";
+
+/**
+ * The field some text was typed in, and what it was typed over. Plain data, so what the MC
+ * refused can be asked for again after a restart.
+ */
+export type SpaceField =
+  /** A block's words, from the revision and words the edit began with. */
+  | {
+      readonly type: "text";
+      readonly kind: SpaceBlockKind;
+      readonly baseRevision: number;
+      readonly baseText: string;
+    }
+  | { readonly type: "language" }
+  /** A cell, picked in the table as it was shown. */
+  | { readonly type: "cell"; readonly shown: Grid; readonly row: number; readonly column: number }
+  /** A new block's words. */
+  | { readonly type: "block"; readonly kind: SpaceBlockKind; readonly depth: number }
+  | { readonly type: "title" | "body"; readonly was: string }
+  /** A new slide's title, or the body of one that was deleted meanwhile. */
+  | { readonly type: "slide"; readonly part: "title" | "body" };
+
+const FIELDS: ReadonlyArray<string> = [
+  "text",
+  "language",
+  "cell",
+  "block",
+  "title",
+  "body",
+  "slide",
+] satisfies ReadonlyArray<SpaceField["type"]>;
+
+export const isSpaceField = (field: unknown): field is SpaceField =>
+  typeof field === "object" &&
+  field !== null &&
+  "type" in field &&
+  FIELDS.includes(String(field.type));
+
+export const MOVED = "The table changed meanwhile: pick the place again.";
+const DELETED = "This block was deleted meanwhile.";
+
+/** Kinds shown, and so edited, as they are written. */
+export const asSource = (kind: SpaceBlockKind) =>
+  kind === "raw" || kind === "table" || kind === "code";
+
+/** Whether the field is one line for text of many, its line breaks written `\n`. */
+export const escapesLines = (field: SpaceField): boolean => {
+  if (field.type === "text") return asSource(field.kind);
+  if (field.type === "block") return field.kind === "code";
+  return field.type === "body" || (field.type === "slide" && field.part === "body");
+};
+
+/** What saving `text` in `field` changes on a block or slide, or why it changes nothing. */
+export function fieldChange(
+  field: SpaceField,
+  text: string,
+  now: SpaceBlock | SpaceSlide | undefined,
+): SpaceBlockChange {
+  const block = now && "kind" in now ? now : undefined;
+  const slide = now && "deckId" in now ? now : undefined;
+  switch (field.type) {
+    case "text": {
+      const { baseRevision, baseText } = field;
+      const input = { text, baseRevision, baseText };
+      return { method: WS_METHODS.spaceBlockUpdate, input };
+    }
+    case "language":
+      return {
+        method: WS_METHODS.spaceBlockUpdate,
+        input: { language: text === "" ? null : text },
+      };
+    case "cell": {
+      if (!block) return DELETED;
+      const found = findCell(field.shown, block.table?.rows ?? [], field.row, field.column);
+      if (!found) return MOVED;
+      const edit = { type: "setCell", ...found, text };
+      return { method: WS_METHODS.spaceBlockEditTable, input: { edit } };
+    }
+    case "title":
+    case "body":
+      // The MC has no merge for a slide: the last write would take the other one's words.
+      if (slide && slide[field.type] !== field.was && slide[field.type] !== text) {
+        return `This slide's ${field.type} was changed meanwhile. Save again to write over it.`;
+      }
+      return { method: WS_METHODS.spaceSlideUpdate, input: { [field.type]: text } };
+    case "block":
+    case "slide":
+      return "This is added, not changed.";
+  }
+}
+
+/**
+ * Whether the page has `text` where it was typed for. The words of a merge that failed are on
+ * the block, and a save whose answer was lost may have landed.
+ */
+export function hasLanded(
+  field: SpaceField,
+  text: string,
+  now: SpaceBlock | SpaceSlide | undefined,
+): boolean {
+  if (!now) return false;
+  if ("deckId" in now) {
+    return (field.type === "title" || field.type === "body") && now[field.type] === text;
+  }
+  switch (field.type) {
+    case "text":
+      return now.text === text || now.conflict?.text === text;
+    case "language":
+      return (now.language ?? "") === text;
+    default:
+      return false;
+  }
+}

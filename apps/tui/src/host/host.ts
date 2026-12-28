@@ -63,6 +63,7 @@ import { detailCommands } from "./detailCommands.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import type { EditPrompt } from "./promptLists.ts";
 import type { PromptStashStore } from "./promptStash.ts";
+import type { SpaceDraftStore } from "./spaceDraftStore.ts";
 import { memoryUsageView, type UsageViewStore } from "./usageViewSetting.ts";
 import { memoryTimestampFormat, type TimestampFormatStore } from "./timestampFormatSetting.ts";
 import {
@@ -252,6 +253,8 @@ export interface HostOptions {
   readonly dismissedFallbacks?: MutedThreadsStore;
   /** The prompts this device set aside; without it nothing can be stashed. */
   readonly promptStash?: PromptStashStore;
+  /** The text typed on Spaces' pages no MC took; without it, it lasts as long as the client. */
+  readonly spaceDrafts?: SpaceDraftStore;
   /** Sees every action dispatched, from QML, keymaps or the palette (tests, debugging). */
   readonly trace?: (action: string, payload: unknown) => void;
   /** Run `run` after `ms`, returning its cancel (default: setTimeout); tests fire it by hand. */
@@ -1309,6 +1312,9 @@ export function createHost(options: HostOptions): Host {
       );
     },
     ...(options.projectSections ? { projectSections: options.projectSections } : {}),
+    machineId: () => environmentId,
+    nowMs: () => Date.parse(now()),
+    ...(options.spaceDrafts ? { drafts: options.spaceDrafts } : {}),
     showFile: (projectId, path) => {
       const project = homeProjects().find((entry) => entry.id === projectId);
       if (!project) {
