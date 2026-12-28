@@ -19,6 +19,7 @@ import {
 import type { ImageDecoder } from "../composerAttachments.ts";
 import type { Environments } from "../environments.ts";
 import { resolveSidebarListViewport } from "../layout.ts";
+import { limitedRun } from "../limitedThread.ts";
 import { buildRows, nextSidebarRefreshAt, SIDEBAR_SETTLED_SECTION_ID } from "../sidebar.logic.ts";
 import {
   chordHint,
@@ -68,6 +69,7 @@ import {
   type EffortDisplayStore,
 } from "./effortDisplaySetting.ts";
 import type { ProjectFilterStore } from "./projectFilterSetting.ts";
+import type { ProjectFoldersStore } from "./projectFoldersSetting.ts";
 import { memoryWorkingSection, type WorkingSectionStore } from "./workingSectionSetting.ts";
 import { TIMESTAMP_FORMAT_LABELS, TIMESTAMP_FORMATS } from "../timestampFormat.ts";
 import { createFilesController, type TuiFilesState } from "./filesState.ts";
@@ -225,6 +227,8 @@ export interface HostOptions {
   readonly workingSection?: WorkingSectionStore;
   /** Where this device keeps the projects the thread list is filtered to (default: this run only). */
   readonly projectFilter?: ProjectFilterStore;
+  /** Where this device keeps whether threads list by project folder, and the closed ones (default: this run only). */
+  readonly projectFolders?: ProjectFoldersStore;
   /** This device's colour theme; kept only for the run when absent. */
   readonly colourTheme?: ColourThemeStore;
   /** Where this device keeps the view the usage page was last set to (default: this run only). */
@@ -350,6 +354,9 @@ const DECLINABLE_ACTIONS = new Set([
   "select.pin",
   "palette.pin",
   "palette.submenu.leave",
+  "sidebar.list.in",
+  "sidebar.list.out",
+  "sidebar.list.menu",
 ]);
 
 const payloadField = (payload: unknown, field: string): unknown =>
@@ -384,6 +391,7 @@ export function createHost(options: HostOptions): Host {
   const store = createStore(client, {
     now,
     ...(options.projectFilter ? { projectFilter: options.projectFilter } : {}),
+    ...(options.projectFolders ? { projectFolders: options.projectFolders } : {}),
   });
   const workingSections = options.workingSection ?? memoryWorkingSection();
   store.setWorkingShelf(workingSections.load());
@@ -416,6 +424,7 @@ export function createHost(options: HostOptions): Host {
   let autoSettleOptOutSupported = false;
   let visitedTrackingSupported = false;
   let projectOrganizationSupported = false;
+  let freshSessionsSupported = false;
   let environmentId: string | null = null;
   let environmentOs: string | null = null;
   let scrollTop = 0;
@@ -551,6 +560,7 @@ export function createHost(options: HostOptions): Host {
       next.showSettledPluginThreads,
       pluginParts.listed,
       next.workingShelf,
+      next.projectFolders ? next.closedFolders : null,
     );
 
   // Republish a key only when what it is derived from changed, so bindings
@@ -741,6 +751,7 @@ export function createHost(options: HostOptions): Host {
       rows: rowsNow(next),
       selectedThreadId,
       selection: next.selection,
+      focusedFolder: next.focusedFolder,
       projectScopeIds: next.projectScopeIds,
       filter: next.filter,
       now: at,
@@ -794,7 +805,11 @@ export function createHost(options: HostOptions): Host {
       prev.showSettledPluginThreads !== next.showSettledPluginThreads ||
       prev.selection !== next.selection ||
       prev.filter !== next.filter ||
-      prev.projectScopeIds !== next.projectScopeIds
+      prev.projectScopeIds !== next.projectScopeIds ||
+      prev.workingShelf !== next.workingShelf ||
+      prev.projectFolders !== next.projectFolders ||
+      prev.closedFolders !== next.closedFolders ||
+      prev.focusedFolder !== next.focusedFolder
     ) {
       publishSidebar();
     }
@@ -876,6 +891,7 @@ export function createHost(options: HostOptions): Host {
                     : threadView.composeMode()))
         : requested;
     if (next === mode) return;
+    if (mode === "list") store.leaveList();
     mode = next;
     state.set("mode", mode);
     publishLayout();
@@ -1102,6 +1118,15 @@ export function createHost(options: HostOptions): Host {
     return project.machineId === undefined || project.machineId === home?.id
       ? projectOrganizationSupported
       : others.find(({ id }) => id === project.machineId)?.projectOrganization === true;
+  };
+  /** The MC that has the thread can start a fresh session in it: without that, no "/clear". */
+  const startsFresh = (threadId: string) => {
+    const { shell } = store.getState();
+    const [home, ...others] = shell?.machines ?? [];
+    const machine = shell?.threads.find(({ id }) => id === threadId)?.machine;
+    return machine === undefined || machine === home?.label
+      ? freshSessionsSupported
+      : others.find(({ label }) => label === machine)?.freshSessions === true;
   };
   const pinning: ProjectPinning = (projectId) => {
     const all = store.getState().shell?.projects ?? [];
@@ -1354,6 +1379,7 @@ export function createHost(options: HostOptions): Host {
         }
       : null,
     appVersion: options.appVersion ?? null,
+    after,
     usageView: options.usageView ?? memoryUsageView(),
     diagrams,
     serverUpdated: () => updateNotice.check(),
@@ -1456,7 +1482,9 @@ export function createHost(options: HostOptions): Host {
       return chord === null ? null : chordHint(chord);
     },
     question: () => threadView.question(),
+    childQuestion: () => threadView.childQuestion(),
     declineApprovals: () => threadView.declineApprovals(),
+    startsFresh,
     inlineImages: (options.inlineImages ?? null) !== null,
     env: options.env ?? { VISUAL: process.env.VISUAL, EDITOR: process.env.EDITOR },
     homeDir: home,
@@ -1530,6 +1558,11 @@ export function createHost(options: HostOptions): Host {
           context.threadId !== null &&
           detail?.id === context.threadId &&
           (detail as typeof detail & TuiThreadExtras).resumableRunId !== undefined,
+        limited:
+          context.threadId !== null &&
+          limitedRun(
+            store.getState().shell?.threads.find((thread) => thread.id === context.threadId),
+          ) !== null,
       };
     },
     // After the composer's own entries: thread lifecycle and scope, then the
@@ -1805,6 +1838,11 @@ export function createHost(options: HostOptions): Host {
         }
         return true;
       }
+      case "sidebar.folder.toggle": {
+        const key = payloadField(payload, "key");
+        if (typeof key === "string") store.toggleFolder(idFromKey(key));
+        return true;
+      }
       case "sidebar.more":
         store.loadMore(SIDEBAR_SETTLED_SECTION_ID);
         return true;
@@ -2020,6 +2058,29 @@ export function createHost(options: HostOptions): Host {
       case "sidebar.list.focus":
         setMode("list");
         return true;
+      case "sidebar.list.next":
+        store.moveListFocus(1);
+        return true;
+      case "sidebar.list.previous":
+        store.moveListFocus(-1);
+        return true;
+      case "sidebar.list.in":
+        return store.foldList("in");
+      case "sidebar.list.out":
+        return store.foldList("out");
+      case "sidebar.list.menu": {
+        // The menu of the folder or thread the list's keys are on.
+        const { projectFolders, focusedFolder, selection } = store.getState();
+        if (!projectFolders) return false;
+        const at = { x: 2, y: 4 };
+        if (focusedFolder !== null) {
+          return dispatch("project.folder.menu", { ...at, key: projectKey(focusedFolder) });
+        }
+        return (
+          selection?.kind === "thread" &&
+          dispatch("thread.menu", { ...at, key: threadKey(selection.id) })
+        );
+      }
       case "sidebar.list.blur":
         if (mode === "list") setMode(restingMode());
         return true;
@@ -2113,6 +2174,15 @@ export function createHost(options: HostOptions): Host {
         );
         return true;
       }
+      case "projectFolders.toggle": {
+        const on = !store.getState().projectFolders;
+        store.setProjectFolders(on);
+        store.setStatus(
+          on ? "Active threads list by project." : "Active threads list together.",
+          "success",
+        );
+        return true;
+      }
       case "effortDisplay.pick":
         composer!.pick({
           title: "effort display",
@@ -2198,10 +2268,14 @@ export function createHost(options: HostOptions): Host {
     copyToClipboard: options.copyToClipboard,
     offline: () => offline(),
     now,
+    timestampFormat: () => timestampFormat,
     canMove: move.available,
     move: move.start,
+    resume: (thread) => void composer!.dispatch("composer.run.resume", { threadId: thread.id }),
     canFind: () => findableThread() !== null,
     find: () => void dispatch("thread.find.open"),
+    pinning,
+    dispatch: (action, payload) => void dispatch(action, payload),
   });
 
   const ask = createAsk({ state, mode: () => mode, setMode: (next) => setMode(next) });
@@ -2267,6 +2341,7 @@ export function createHost(options: HostOptions): Host {
       autoSettleOptOutSupported = config.environment?.capabilities?.threadAutoSettleOptOut === true;
       visitedTrackingSupported = config.environment?.capabilities?.threadVisitedTracking === true;
       projectOrganizationSupported = config.environment?.capabilities?.projectOrganization === true;
+      freshSessionsSupported = config.environment?.capabilities?.threadFreshSessions === true;
       publishSidebar();
       // Thread links name an environment: which one is ours changes how they read.
       threadView.sync(store.getState(), store.getState());

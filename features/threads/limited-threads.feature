@@ -57,7 +57,7 @@ Feature: Threads stopped by a usage limit
 
   # Upstream #22915: the composer's limit banner wrote the reset time in the system's long
   # form, ignoring Time format, while the timeline row above it followed it.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: The reset time is written in the chosen time format
     Given the user set the time format to "24-hour"
     And "Port tests" stopped on a usage limit that resets tomorrow at 17:30
@@ -66,7 +66,7 @@ Feature: Threads stopped by a usage limit
 
   # Upstream #23029: the notice of an automatic retry gave its time without a zone, so a user
   # watching a host in another zone could not match it to the agent's reset message.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: The time a limited thread resumes names the viewer's time zone
     Given the user's device is set to the "Europe/Oslo" time zone
     And "Port tests" is scheduled to resume at the reset
@@ -80,7 +80,7 @@ Feature: Threads stopped by a usage limit
     Then "Port tests" continues on its own at 14:00
 
   # Upstream #29838: the continuation sent at the reset carried no sender.
-  @mc @shared @backlog
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: The continuation sent at the reset is shown as sent by HAL-C2
     Given "Port tests" is scheduled to resume at 14:00
     When it continues on its own at 14:00
@@ -168,7 +168,7 @@ Feature: Threads stopped by a usage limit
     But a resume the agent had already started is not sent again
 
   # Upstream #17867: Resume sends the composer's model selection with the continuation turn
-  @backlog @shared @mobile
+  @backlog-desktop @backlog-mobile @shared @mobile
   Scenario: Resuming a limited thread uses the model picked in the composer
     Given "Port tests" stopped on a usage limit of its model
     And the user picked another model or account in the composer
@@ -176,7 +176,7 @@ Feature: Threads stopped by a usage limit
     Then the thread continues on the picked model and account, not the limited one
 
   # Upstream #24697: switching threads while Resume saved its settings sent the other thread's model.
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: Resume keeps the model shown when it was pressed after the user switches threads
     Given "Port tests" on Claude Opus and "Tax rounding" on Codex are both open
     And resuming "Port tests" has to save a changed permission first
@@ -317,7 +317,7 @@ Feature: Threads stopped by a usage limit
 
   # Upstream #29292: one pause showed up to five notices (the timeline error, the provider's own limit
   # message, the snooze row, and a recovery card with a second "Wake now").
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: A usage limit pause shows one recovery notice
     Given "Port tests" is snoozed until its limit resets at 14:00 and set to resume then
     When the user opens "Port tests"
@@ -326,14 +326,14 @@ Feature: Threads stopped by a usage limit
     And no separate usage-limit error or snooze row shows for the same stop
 
   # Upstream #29292: a manual snooze after auto-resume was armed moves the time the notice names.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A later snooze moves the time the limit notice names
     Given "Port tests" is snoozed until its limit resets at 14:00 and set to resume then
     When the user snoozes "Port tests" until 16:00
     Then the limit notice says "Resumes 16:00"
 
   # Upstream #29292: a settled thread's limit notice kept offering to resume or snooze it.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A settled limited thread offers no recovery actions
     Given "Port tests" stopped on a usage limit that resets at 14:00
     When the user settles "Port tests"
@@ -347,7 +347,7 @@ Feature: Threads stopped by a usage limit
 
   # Upstream #27662: the phone's Resume only resumed the queue, which the server refuses while the
   # limit holds it, and the refusal was only logged.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Resuming a limited thread continues it before its queue
     Given the agent stopped "Port tests" on a limit without saying when it resets
     And "also update the changelog" is queued behind the limit
@@ -356,7 +356,7 @@ Feature: Threads stopped by a usage limit
     And "also update the changelog" runs after it
 
   # Upstream #27662: the phone offered Resume only when the queue was held.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A limited thread with nothing queued can be resumed
     Given the agent stopped "Port tests" on a limit without saying when it resets
     And nothing is queued in "Port tests"
@@ -365,7 +365,7 @@ Feature: Threads stopped by a usage limit
     Then "Port tests" continues where it left off
 
   # Upstream #27662: the phone saves composer modes to the thread before continuing.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Resuming carries a mode the user changed in the composer
     Given "Port tests" stopped on a usage limit
     And the user switched the composer of "Port tests" to plan mode
@@ -373,7 +373,7 @@ Feature: Threads stopped by a usage limit
     Then "Port tests" continues in plan mode
 
   # Upstream #27662: the phone shows a failed continue or resume in a dialog.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A resume that fails is shown once
     Given "Port tests" stopped on a usage limit
     And the environment refuses to continue "Port tests"
@@ -415,16 +415,16 @@ Feature: Threads stopped by a usage limit
     Given "Port tests" stopped on a usage limit that resets at 14:00
     And <change>
     When the user chooses to resume at the reset
-    Then the choice is refused with "The provider limit changed before recovery could be configured."
+    Then the choice is refused with "<refusal>"
     And "Port tests" is not scheduled to resume
 
     Examples:
-      | change                                          |
-      | a newer turn has run on "Port tests" since      |
-      | "Port tests" is archived                        |
-      | the user settled "Port tests"                   |
-      | "Port tests" is waiting on an approval          |
-      | the choice names a reset time other than 14:00  |
+      | change                                          | refusal                                                          |
+      | a newer turn has run on "Port tests" since      | The provider limit changed before recovery could be configured.  |
+      | "Port tests" is archived                        | The provider limit changed before recovery could be configured.  |
+      | the user settled "Port tests"                   | A settled thread cannot configure recovery. Unsettle it first.   |
+      | "Port tests" is waiting on an approval          | The provider limit changed before recovery could be configured.  |
+      | the choice names a reset time other than 14:00  | The provider limit changed before recovery could be configured.  |
 
   # A limit stop holds the messages queued behind it, since they would only hit the same
   # limit. They do not stand in the way of a recovery choice, and the resume starts them
@@ -532,7 +532,7 @@ Feature: Threads stopped by a usage limit
     And "Port tests" is no longer snoozed
 
   # Upstream #36238: a limited thread with no known reset can be snoozed manually.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: A limited thread with no known reset can be snoozed manually
     Given a usage limit with no reset time holds a queued follow-up
     When the user snoozes the thread for an hour
@@ -540,7 +540,7 @@ Feature: Threads stopped by a usage limit
 
   # Upstream #28360: settling a usage-limited thread left an already-armed auto-resume pending,
   # and requesting recovery on a settled thread returned the generic "limit changed" error.
-  @backlog @mc
+  @mc
   Scenario: Settling a usage-limited thread disarms pending auto-resume and names the refusal clearly
     Given a usage-limited thread has auto-resume armed
     When the user settles the thread

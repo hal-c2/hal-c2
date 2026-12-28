@@ -4,7 +4,11 @@
 // turn with `startRun`, `addItem` and `settleRun`; each change is streamed in
 // like a live update. The clock is pinned at 10:00 on 23 September 2026, local
 // time, so durations and message stamps read the same everywhere.
-import type { OrchestrationThread, OrchestrationV2ThreadProjection } from "@hal-c2/contracts";
+import type {
+  OrchestrationThread,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2ThreadShell,
+} from "@hal-c2/contracts";
 import * as DateTime from "effect/DateTime";
 
 import { presentTuiThread } from "../../src/orchestrationV2Adapter.ts";
@@ -118,6 +122,28 @@ export function projection(ctx: TurnWorld): OrchestrationV2ThreadProjection {
     })),
     updatedAt: time(NOW_MS),
   } as unknown as OrchestrationV2ThreadProjection;
+}
+
+/** The MC's thread list row of the thread and its latest run. */
+export function mcThreadRow(ctx: TurnWorld, fields: Fields): OrchestrationV2ThreadShell {
+  const run = latestRun(ctx.turns!);
+  return {
+    ...projection(ctx).thread,
+    pullRequests: [],
+    activeProviderThreadId: "provider-thread-1",
+    latestRunId: run.id,
+    latestRunRequestedAt: run.requestedAt,
+    latestRunStartedAt: run.startedAt,
+    latestRunCompletedAt: run.completedAt,
+    activeRunId: run.id,
+    activityRunStatus: run.status,
+    status: run.status,
+    pendingRuntimeRequest: null,
+    latestUserMessageAt: run.requestedAt,
+    hasActionableProposedPlan: false,
+    createdAt: time(NOW_MS),
+    ...fields,
+  } as unknown as OrchestrationV2ThreadShell;
 }
 
 /** What the client makes of the thread as it stands (without sending it). */

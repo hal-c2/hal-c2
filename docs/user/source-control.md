@@ -188,8 +188,10 @@ for ten minutes during a GitHub outage; new credentials must be verified first. 
 an uncertain result is never automatically retried elsewhere. Listings, diffs, and checkout or
 PR creation from Git actions continue to use the project's environment.
 
-For Azure DevOps, use the host website to change comments. Bitbucket does not support reopening a
-declined pull request.
+For Azure DevOps, use the host website to change comments.
+
+On Bitbucket you can merge, decline, comment, approve, and request changes. Use the Bitbucket website
+to read the diff and the conversation. Bitbucket does not support reopening a declined pull request.
 
 ### Mark files as viewed
 

@@ -33,6 +33,7 @@ const PROBLEMS: Readonly<Partial<Record<EnvironmentProblem, string>>> = {
   incompatible: "another version",
   revoked: "access revoked",
   unpaired: "not paired",
+  mismatched: "another environment",
 };
 
 const PHASES: Readonly<Record<TuiConnectionPhase, string>> = {
@@ -153,8 +154,19 @@ export function environmentsSection(
       );
   };
 
-  const pair = (input: PairingInput) =>
-    go({ going: "Pairing", failed: "Could not pair" }, null, () => environments.pair(input));
+  /** Pairs with the input; `to` is the environment the user is adding an address to. */
+  const pair = (input: PairingInput, to?: KnownEnvironment) =>
+    go({ going: "Pairing", failed: "Could not pair" }, null, () =>
+      environments.pair(input, to?.key),
+    );
+
+  const askLink = (to?: KnownEnvironment) =>
+    host.ask(
+      { label: "Pairing link", placeholder: "paste the link the environment shows" },
+      (pairingUrl) => {
+        if (pairingUrl !== "") pair({ pairingUrl }, to);
+      },
+    );
 
   const remove = ({ key, label }: KnownEnvironment) =>
     host.confirm(
@@ -187,6 +199,16 @@ export function environmentsSection(
       ...(failure?.key === key
         ? [{ kind: "note", text: failure.text, tone: "error", indent: 2 } as const]
         : []),
+      ...(environment.extendable
+        ? [
+            {
+              kind: "row",
+              id: `environment-address-${key}`,
+              label: `  Add an address for ${label}`,
+              run: () => askLink(environment),
+            } as const,
+          ]
+        : []),
       ...(environment.removable
         ? [
             {
@@ -207,13 +229,7 @@ export function environmentsSection(
       kind: "row",
       id: "environment-pair-link",
       label: "Pair with a pairing link",
-      run: () =>
-        host.ask(
-          { label: "Pairing link", placeholder: "paste the link the environment shows" },
-          (pairingUrl) => {
-            if (pairingUrl !== "") pair({ pairingUrl });
-          },
-        ),
+      run: () => askLink(),
     },
     {
       kind: "row",

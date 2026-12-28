@@ -207,6 +207,8 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   # that settles its subagents then mostly sweeps, as only then must it leave this one.
   def command(state) do
     frequency(
+      # Settling gives an armed resume up, so it is drawn often while one is.
+      # A stop nothing has armed yet is settled too, so the settings must then leave it.
       [
         {if(state.limited, do: 1, else: 8), {:call, __MODULE__, :limit, [false]}},
         {cond do
@@ -232,6 +234,14 @@ defmodule HalC2.LimitedThreadsResumePropTest do
       ] ++
         if(armable?(state),
           do: [{4, {:call, __MODULE__, :act_between, [oneof([:snooze_by_hand, choice()])]}}],
+          else: []
+        ) ++
+        if(state.limited and state.armed != nil and state.armed.auto,
+          do: [{5, {:call, __MODULE__, :wake, [:settle]}}],
+          else: []
+        ) ++
+        if(state.limited and state.armed == nil,
+          do: [{2, {:call, __MODULE__, :wake, [:settle]}}],
           else: []
         ) ++
         if(state.limited,
@@ -376,11 +386,11 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   def next_state(state, _result, {:call, _, :switch, [agent]}),
     do: task_checked(%{state | agent: agent})
 
-  # Settling the subagent withdraws its resume until it is unsettled, which is too late
-  # for the task.
+  # Settling the subagent gives up its resume for good (upstream #28360), and with it the
+  # task, though it is unsettled again.
   def next_state(state, _result, {:call, _, :wake, [how]}) do
     state = snoozed(state, nil)
-    if how == :settle, do: task_ended(state, :failed), else: state
+    if how == :settle, do: task_ended(disarmed(state), :failed), else: state
   end
 
   def next_state(state, _result, {:call, _, :snooze_by_hand, []}), do: snoozed(state, :hand)
@@ -432,6 +442,12 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   defp snoozed(state, wake),
     do: %{state | wake: wake, armed: state.armed && %{state.armed | snooze: false}}
 
+  # Settling gives the resume up, storing that for a stop nothing had armed or chosen.
+  defp disarmed(%{limited: true, armed: nil} = state),
+    do: %{state | armed: %{auto: false, snooze: false, agent: state.agent}}
+
+  defp disarmed(state), do: %{state | armed: state.armed && %{state.armed | auto: false}}
+
   defp resumed(state),
     do: task_ended(%{state | limited: false, wake: nil, sent: state.sent + 1}, :completed)
 
@@ -476,6 +492,12 @@ defmodule HalC2.LimitedThreadsResumePropTest do
 
   def postcondition(state, {:call, _, :follow, []}, seen),
     do: not seen.settled and seen?(state, seen)
+
+  # A settled thread refuses a recovery choice by name.
+  def postcondition(state, {:call, _, :wake, [:settle]} = call, seen) do
+    match?({:error, "A settled thread" <> _}, seen.refusal) and
+      seen?(next_state(state, nil, call), seen)
+  end
 
   def postcondition(state, call, seen), do: seen?(next_state(state, nil, call), seen)
 
@@ -558,12 +580,18 @@ defmodule HalC2.LimitedThreadsResumePropTest do
         settle: ["thread.settle", "thread.unsettle"]
       }[how]
 
-    for type <- types do
-      {:ok, _} = Orchestration.dispatch(%{"type" => type, "threadId" => @sub})
-      settled()
-    end
+    refusal =
+      for type <- types, reduce: nil do
+        refusal ->
+          {:ok, _} = Orchestration.dispatch(%{"type" => type, "threadId" => @sub})
+          settled()
 
-    observed()
+          if type == "thread.settle",
+            do: choose_reply(%{"autoResume" => true}),
+            else: refusal
+      end
+
+    Map.put(observed(), :refusal, refusal)
   end
 
   # Three hours on: past the reset of any limit so far.
@@ -583,19 +611,22 @@ defmodule HalC2.LimitedThreadsResumePropTest do
   # The user's choice for the stop the thread shows, as a client sends it: only the
   # options it names.
   def choose(choice) do
+    {:ok, _} = choose_reply(choice)
+    observed()
+  end
+
+  # Asks for `choice` on the stop the subagent shows.
+  defp choose_reply(choice) do
     shell = HalC2.Projection.Shell.thread_shell(current(@sub))
     stop = %{"runId" => shell["latestRunId"], "resetAt" => shell["usageLimitResetAt"]}
 
-    {:ok, _} =
-      Orchestration.dispatch(%{
-        "type" => "thread.metadata.update",
-        # Every client names its command, and the MC tells two choices apart by it.
-        "commandId" => "choose-#{System.unique_integer([:positive])}",
-        "threadId" => @sub,
-        "limitRecovery" => Map.merge(stop, choice)
-      })
-
-    observed()
+    Orchestration.dispatch(%{
+      "type" => "thread.metadata.update",
+      # Every client names its command, and the MC tells two choices apart by it.
+      "commandId" => "choose-#{System.unique_integer([:positive])}",
+      "threadId" => @sub,
+      "limitRecovery" => Map.merge(stop, choice)
+    })
   end
 
   def put_away(how) do

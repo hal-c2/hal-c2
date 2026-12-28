@@ -39,6 +39,8 @@ a notification with **Undo** for five seconds. Undo restores the thread's previo
 state, including its pinned position, and reopens an archived thread you were
 viewing. `mod+z` triggers the most recent Undo when no text field is focused; see
 [Keybindings](./keybindings.md#commands-with-special-behavior).
+In the terminal client, **Undo settle** in the command palette brings back the thread
+you settled last, to the place it had.
 
 On desktop, you can also drag files from your computer onto any thread row:
 the thread opens and the files are attached in its composer, ready for
@@ -115,6 +117,20 @@ it leaves, so a run that continues or a settle that follows doesn't flash it thr
 While the section is on, the active list keeps the order threads came back in, so you can't
 rearrange it; drags into other sections still work. Turn it off with **Working section** in
 Settings › General to arrange the active list yourself.
+
+### Group threads by project
+
+In the terminal client, choose **Turn on Boring sidebar (group by project)** in the command
+palette to list active threads in a folder per project, between your pinned threads and
+**Snoozed**. The setting is kept on this device and starts off.
+
+Click a folder to close or open it, its **+** to start a thread there, and right-click it to pin
+the project, copy its path or open its settings. A closed folder shows how many threads it holds
+and whether one needs you. With **Go to the thread list** in the command palette, use the arrow
+keys: `Left` closes a folder, `Right` opens it, and `m` opens its menu.
+
+A project without active threads has no folder unless you pin it or filter the list to it.
+There is no Working section while threads are grouped.
 
 ## Settle finished work
 
@@ -197,7 +213,13 @@ threads** in **Settings › General** on desktop, or **Settings › Thread
 behavior** on mobile, to schedule limit stops by default.
 The environment must be running when the reset arrives; it resumes overdue
 continuations after a restart. Sending a new message, archiving, or settling the
-thread prevents a pending continuation from starting.
+thread prevents a pending continuation from starting. Unsettling does not bring
+it back; choose **Resume at reset** again.
+
+In the terminal client, choose **Resume thread** on the limit notice, in the thread's
+menu or in the command palette to continue right away, for example after switching to
+another model. The agent continues on the model and mode the composer shows, before any
+queued messages.
 
 Choose **Snooze until reset** to hide the thread until its allowance returns.
 Snooze and auto-resume are independent: snooze alone wakes the thread without

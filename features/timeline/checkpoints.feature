@@ -76,7 +76,7 @@ Feature: Checkpoints and rewinding
     And the second message's prompt and attachments are added to the draft
 
   # Upstream #18982: after an earlier rewind, Edit from here aimed at history that was gone.
-  @shared @backlog @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Editing from a message works after an earlier rewind
     Given the thread was rewound to turn 1 and has since run turns 2 and 3 again
     When the user edits from the third message and reverts the files too

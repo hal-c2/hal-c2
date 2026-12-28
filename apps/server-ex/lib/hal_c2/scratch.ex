@@ -170,10 +170,10 @@ defmodule HalC2.Scratch do
   end
 
   @doc "Every place the MC may have put scratch: the default, `HAL_C2_TMPDIR`, the chosen one."
-  def roots, do: Enum.uniq([Paths.default_scratch_dir(), Paths.scratch_dir(), root()])
+  def roots, do: Enum.uniq([Paths.default_scratch_dir(), Paths.scratch_dir(), wanted()])
 
-  # The chosen place while it can be used. `get/0` reads a table, so a launch can afford it.
-  defp root do
+  # The chosen place, by its settings. `get/0` reads a table, so a launch can afford it.
+  defp wanted do
     # The MC keeps the document as written, so a hand-edited one may hold anything here.
     chosen =
       case HalC2.Settings.settings()["storageCleanup"] do
@@ -181,16 +181,18 @@ defmodule HalC2.Scratch do
         _ -> nil
       end
 
-    wanted = Paths.scratch_dir(chosen)
+    Paths.scratch_dir(chosen)
+  end
 
-    try do
-      Paths.mkdir_private!(wanted)
-      wanted
-    rescue
-      error in File.Error ->
-        Logger.warning("temporary files go to the default: #{Exception.message(error)}")
-        Paths.default_scratch_dir()
-    end
+  # The chosen place while it can be used.
+  defp root do
+    wanted = wanted()
+    Paths.mkdir_private!(wanted)
+    wanted
+  rescue
+    error in File.Error ->
+      Logger.warning("temporary files go to the default: #{Exception.message(error)}")
+      Paths.default_scratch_dir()
   end
 
   defp key(thread_id) do

@@ -1,7 +1,8 @@
 import OpenTUI
 
 // The conversation's rows (Shell.state.timeline): pre-styled lines, each with
-// the action a click dispatches. User messages sit in an accent bubble on the
+// the action a click dispatches, drawn many to a text so that a message of any
+// length costs what is on screen. User messages sit in an accent bubble on the
 // right; a collapsed one clips its body to a fixed number of rows. The view
 // sticks to the newest row while the latest page is mounted; the host asks for
 // jumps through `timelineScroll`.
@@ -174,6 +175,17 @@ ScrollView {
         alignSelf: "center"
         width: scroller.timeline.width
 
+        // A sideways swipe across a table or code block drifts a row up or down now and then.
+        // That is no scroll of the timeline, which would stop following the reply over it.
+        property real sidewaysAt: 0
+        onMouseScroll: (mouse) => {
+            if (!mouse.scroll) return
+            const d = mouse.scroll.direction
+            const sideways = d === "left" || d === "right" || mouse.modifiers.shift
+            if (sideways) sidewaysAt = Date.now()
+            if (sideways || Date.now() - sidewaysAt < 200) mouse.accepted = true
+        }
+
         KeyedRepeater {
             model: scroller.timeline.items
             delegate: Item {
@@ -203,10 +215,12 @@ ScrollView {
 
                     readonly property var clip: entry.entryData.boxed ? entry.entryData.clip : null
                     readonly property var lines: entry.entryData.boxed ? entry.entryData.lines : []
+                    // Inside the border and the padding.
+                    readonly property int cells: entry.entryData.width - 4
 
                     KeyedRepeater {
-                        model: bubble.clip ? bubble.lines.slice(0, bubble.clip.from) : bubble.lines
-                        delegate: TimelineLine { line: modelData }
+                        model: TimelineText.runs(bubble.clip ? bubble.lines.slice(0, bubble.clip.from) : bubble.lines, bubble.cells)
+                        delegate: TimelineLine { run: modelData }
                     }
                     Item {
                         visible: bubble.clip !== null
@@ -215,13 +229,13 @@ ScrollView {
                         height: bubble.clip ? bubble.clip.rows : 0
                         overflow: "hidden"
                         KeyedRepeater {
-                            model: bubble.clip ? bubble.lines.slice(bubble.clip.from, bubble.clip.to) : []
-                            delegate: TimelineLine { line: modelData }
+                            model: TimelineText.runs(bubble.clip ? bubble.lines.slice(bubble.clip.from, bubble.clip.to) : [], bubble.cells)
+                            delegate: TimelineLine { run: modelData }
                         }
                     }
                     KeyedRepeater {
-                        model: bubble.clip ? bubble.lines.slice(bubble.clip.to) : []
-                        delegate: TimelineLine { line: modelData }
+                        model: TimelineText.runs(bubble.clip ? bubble.lines.slice(bubble.clip.to) : [], bubble.cells)
+                        delegate: TimelineLine { run: modelData }
                     }
                 }
                 Item {
@@ -231,8 +245,8 @@ ScrollView {
                     flexShrink: 0
 
                     KeyedRepeater {
-                        model: entry.entryData.boxed ? [] : entry.entryData.lines
-                        delegate: TimelineLine { line: modelData }
+                        model: TimelineText.runs(entry.entryData.boxed ? [] : entry.entryData.lines, entry.entryData.width)
+                        delegate: TimelineLine { run: modelData }
                     }
                 }
             }
@@ -252,9 +266,9 @@ ScrollView {
             paddingX: 1
 
             Text { text: planCard.plan ? planCard.plan.title : "" }
-            Repeater {
-                model: planCard.plan ? planCard.plan.lines : []
-                delegate: Text { wrapMode: "word"; text: modelData }
+            KeyedRepeater {
+                model: TimelineText.runs((planCard.plan ? planCard.plan.lines : []).map(text => ({ text })), scroller.timeline.width - 4)
+                delegate: TimelineLine { run: modelData }
             }
             Text {
                 text: planCard.plan ? planCard.plan.hint : ""

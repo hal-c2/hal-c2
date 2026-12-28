@@ -260,6 +260,7 @@ export function mcpConnectorsSection(host: SectionHost): SettingsSection {
               label: `${entry.name}${entry.sensitive ? " (new secret value)" : ""}`,
               value: entry.sensitive ? "" : (entry.value ?? ""),
               trim: false,
+              secret: entry.sensitive === true,
             },
             (typed) =>
               patchEntries(

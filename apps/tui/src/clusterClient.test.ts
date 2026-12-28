@@ -31,7 +31,7 @@ function machine(name: string, status?: () => ClusterStatus) {
   const onTerminals = new Set<(event: unknown) => void>();
   // Whether paths are hosted here, and what its pull request answers wait for.
   const local = { here: true, answers: Promise.resolve() };
-  const capabilities = { projectOrganization: false };
+  const capabilities = { projectOrganization: false, threadFreshSessions: false };
   const client = {
     subscribeShell: (callback: typeof onShell) => {
       onShell = callback;
@@ -358,7 +358,7 @@ describe("makeClusterClient", () => {
     expect(last().machines?.map((entry) => entry.off)).toEqual([undefined, undefined, undefined]);
   });
 
-  it("Given a member whose MC learns to keep project pins, when it comes back, then its machine says so", async () => {
+  it("Given a member whose MC learns to keep project pins and start fresh sessions, when it comes back, then its machine says so", async () => {
     const { laptop, desktop, client, last, setStatus } = await clustered();
     const offline = member("env-server", "server", false);
     laptop.pushShell(shell([], []));
@@ -367,6 +367,7 @@ describe("makeClusterClient", () => {
     expect(said()).toEqual([undefined, undefined, undefined]);
 
     desktop.capabilities.projectOrganization = true;
+    desktop.capabilities.threadFreshSessions = true;
     await client.clusterStatus();
     expect(desktop.calls).toEqual([]);
     setStatus(cluster([member("env-desktop", "desktop", false), offline]));
@@ -376,6 +377,11 @@ describe("makeClusterClient", () => {
 
     expect(desktop.calls).toEqual(["getServerConfig"]);
     expect(said()).toEqual([undefined, true, undefined]);
+    expect(last().machines?.map((entry) => entry.freshSessions)).toEqual([
+      undefined,
+      true,
+      undefined,
+    ]);
   });
 
   it("Given a thread on its way to another machine, when only the one it is leaving lists it, then it is shown there as moving", async () => {
@@ -634,6 +640,16 @@ describe("makeClusterClient", () => {
     expect(desktop.calls).toEqual(["listRefs /src/docs", "listRefs /src/shop"]);
     expect(laptop.calls).toEqual([]);
 
+    // A thread read beside it leaves the open one on screen.
+    const read = client.subscribeThread(
+      "alpha" as Parameters<TuiClient["subscribeThread"]>[0],
+      () => {},
+      { beside: true },
+    );
+    await client.listRefs("/src/shop");
+    expect(laptop.calls).toEqual([]);
+    read();
+
     // A draft opened in the laptop's project over that thread means the laptop's checkout.
     client.viewProject("p-laptop");
     await client.listRefs("/src/shop");
@@ -643,6 +659,7 @@ describe("makeClusterClient", () => {
     await client.listRefs("/src/shop");
     expect(desktop.calls).toEqual([
       "listRefs /src/docs",
+      "listRefs /src/shop",
       "listRefs /src/shop",
       "listRefs /src/shop",
     ]);

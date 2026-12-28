@@ -30,7 +30,12 @@ import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
 import { breakCells, clip, oneLine, plainLines, wrapCells } from "../format.ts";
 import { runnableShellCommand } from "../shellRun.ts";
-import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../timestampFormat.ts";
+import {
+  formatChatTimestampTooltip,
+  formatDayAwareTimestamp,
+  formatUpcomingTimestamp,
+  timeZoneName,
+} from "../timestampFormat.ts";
 import { fileGlyph, fileTypeColor, STATUS_ICONS, TOOL_ICONS } from "../icons.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import { AGENT_STATES } from "../agentStates.ts";
@@ -144,12 +149,20 @@ export const EMPTY_TIMELINE_VIEW: TimelineView = {
   windowEnd: null,
 };
 
-/** Why the latest run failed. A usage limit reads as a warning that names when to retry. */
+/** Why the latest run failed. A usage limit reads as a warning that says how the thread goes on. */
 export interface TimelineError {
   readonly message: string;
   readonly usageLimit: {
     readonly resetAt: string | null;
     readonly code?: string | null;
+    /** The run it ended: its stored error is this notice, not a row of its own. */
+    readonly endedRunId?: string | null;
+    /** Going on at once from the run it ended, while the thread can (`limitedRun`). */
+    readonly resumeNow?: { readonly threadId: string; readonly runId: string } | null;
+    /** The snoozed thread, and when it wakes: a scheduled resume waits for that. */
+    readonly snoozed?: { readonly threadId: string; readonly until: string } | null;
+    /** The thread is settled: it is done with, so nothing is offered. */
+    readonly settled?: boolean;
     /**
      * Resuming at `resetAt` after run `runId`: offered once the agent said when the limit
      * resets, `scheduled` while the MC will carry the choice out.
@@ -203,6 +216,8 @@ export interface TimelineLine {
   } | null;
   /** An inline image drawn in place of the text (only when the terminal draws images). */
   readonly image: TimelineImage | null;
+  /** The images of a message without words, side by side in place of the text. */
+  readonly tiles?: ReadonlyArray<TimelineTile>;
   /** Further parts after the text, each with its own action (a table's copy and cell controls). */
   readonly parts: ReadonlyArray<{
     readonly text: StyledText;
@@ -222,6 +237,13 @@ export interface TimelineImage {
   readonly source: Uint8Array;
   readonly columns: number;
   readonly rows: number;
+}
+
+/** An image cropped into a box of its own; a click opens it full size. */
+export interface TimelineTile extends Omit<TimelineImage, "source"> {
+  readonly name: string;
+  /** Null while it loads: the box has its size from the start and shows the name. */
+  readonly source: Uint8Array | null;
 }
 
 /** Pixel size of one terminal cell. */
@@ -469,6 +491,13 @@ const item = (
   ...(extra.marked === undefined ? {} : { marked: extra.marked }),
 });
 
+/** A title in the middle of a rule across the column. */
+const ruled = (title: string, width: number): string => {
+  const rule = Math.max(0, width - Bun.stringWidth(title) - 2);
+  const left = Math.floor(rule / 2);
+  return `${"─".repeat(left)} ${title} ${"─".repeat(rule - left)}`;
+};
+
 /** Timeline column width inside a pane of `paneWidth` (border + padding = 4). */
 export const timelineColumnWidth = (paneWidth: number): number =>
   Math.min(CHAT_CONTENT_MAX_WIDTH, Math.max(1, paneWidth - 4));
@@ -536,7 +565,10 @@ function drawTimeline(input: TimelineInput): TimelineState {
   const keyName = input.keyName ?? DEFAULT_KEY_NAMES;
   const rows = deriveTimelineEntries(
     detail.messages,
-    withoutApprovalRows(withLiveNoticeKeys(detail.activities, keyName), pending),
+    withoutApprovalRows(
+      withLiveNoticeKeys(withoutLimitRow(detail.activities, input.error), keyName),
+      pending,
+    ),
     detail.latestTurn ?? null,
   );
   const window = resolveTimelineWindow(rows.length, view.windowEnd);
@@ -692,8 +724,11 @@ function drawTimeline(input: TimelineInput): TimelineState {
 
   const error = showingLatest ? input.error : null;
   if (error) {
-    const reset = error.usageLimit?.resetAt;
-    const recovery = error.usageLimit ? planLimitRecovery(error.usageLimit.code) : null;
+    const limit = error.usageLimit;
+    const recovery = limit && !limit.settled ? planLimitRecovery(limit.code) : null;
+    const known = limit ? planLimitRecovery(limit.code) !== null : false;
+    const offer = (label: string, action: string, payload?: unknown) =>
+      line(styled(chunk(`  ⧉ ${label}`, { fg: palette.accent })), action, payload ?? null);
     items.push(
       item(
         "error",
@@ -707,18 +742,12 @@ function drawTimeline(input: TimelineInput): TimelineState {
               )
             : line(
                 styled(
-                  recovery
-                    ? chunk(`⚠ ${error.message}`, { fg: palette.warning })
-                    : error.usageLimit
-                      ? chunk(
-                          `⚠ Usage limit reached${
-                            reset
-                              ? ` · retry at ${formatDayAwareTimestamp(reset, ctx.timestampFormat, input.nowMs)}`
-                              : ""
-                          }`,
-                          { fg: palette.warning },
-                        )
-                      : chunk(`✖ ${error.message}`, { fg: palette.error }),
+                  limit
+                    ? chunk(
+                        `⚠ ${known ? error.message : "Usage limit reached"}${limitTime(limit, known, ctx.timestampFormat, input.nowMs)}`,
+                        { fg: palette.warning },
+                      )
+                    : chunk(`✖ ${error.message}`, { fg: palette.error }),
                 ),
                 null,
                 null,
@@ -728,33 +757,35 @@ function drawTimeline(input: TimelineInput): TimelineState {
                   text: styled(chunk("✕ dismiss", { fg: palette.dim })),
                 },
               ),
-          ...(error.usageLimit?.resume && !error.dismissed
+          ...(limit && !limit.settled && !error.dismissed
             ? [
-                line(
-                  styled(
-                    chunk(
-                      error.usageLimit.resume.scheduled
-                        ? `  ⧉ Resumes at ${formatDayAwareTimestamp(reset!, ctx.timestampFormat, input.nowMs)} · cancel`
-                        : `  ⧉ Resume at the reset`,
-                      { fg: palette.accent },
-                    ),
-                  ),
-                  "timeline.limit.resume",
-                  {
-                    threadId: error.usageLimit.resume.threadId,
-                    runId: error.usageLimit.resume.runId,
-                    resetAt: error.usageLimit.resume.resetAt,
-                    autoResume: !error.usageLimit.resume.scheduled,
-                  },
-                ),
-              ]
-            : []),
-          ...(recovery && !error.dismissed
-            ? [
-                line(
-                  styled(chunk(`  ⧉ ${recovery.action}`, { fg: palette.accent })),
-                  "timeline.error.recover",
-                ),
+                ...(limit.resumeNow
+                  ? [offer("Resume thread", "composer.run.resume", limit.resumeNow)]
+                  : []),
+                ...(limit.resume
+                  ? [
+                      offer(
+                        limit.resume.scheduled
+                          ? "Resumes on its own · cancel"
+                          : "Resume at the reset",
+                        "timeline.limit.resume",
+                        {
+                          threadId: limit.resume.threadId,
+                          runId: limit.resume.runId,
+                          resetAt: limit.resume.resetAt,
+                          autoResume: !limit.resume.scheduled,
+                        },
+                      ),
+                    ]
+                  : []),
+                ...(limit.snoozed
+                  ? [
+                      offer("Wake now", "thread.unsnooze", {
+                        key: threadKey(limit.snoozed.threadId),
+                      }),
+                    ]
+                  : []),
+                ...(recovery ? [offer(recovery.action, "timeline.error.recover")] : []),
               ]
             : []),
         ],
@@ -810,7 +841,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
               ? 0
               : 1000 - ((((input.nowMs - Date.parse(workingFrom!)) % 1000) + 1000) % 1000),
           text: workingText(
-            (detail as OrchestrationThread & TuiThreadExtras).runStop,
+            detail as OrchestrationThread & TuiThreadExtras,
             elapsed,
             palette,
             keyName,
@@ -940,9 +971,10 @@ function workLeftRunning(
 /**
  * The working row: the turn's time, or "Stopping" from the user's Stop until the turn really
  * ends (upstream #27252 `presentRunStop`), saying so once the agent left the Stop unanswered.
+ * A turn with nothing left but its subagents names them.
  */
 function workingText(
-  stop: TuiThreadExtras["runStop"],
+  { runStop: stop, awaitedSubagents }: TuiThreadExtras,
   elapsed: number | null,
   palette: Palette,
   keyName: KeyNameOf,
@@ -963,6 +995,14 @@ function workingText(
   }
   if (stop)
     return styled(chunk("● ", { fg: palette.warning }), chunk("Stopping…", { fg: palette.dim }));
+  if (awaitedSubagents) {
+    const named = awaitedSubagents === 1 ? "a subagent" : `${awaitedSubagents} subagents`;
+    const time = elapsed === null ? "" : ` · ${formatWorkingTimer(elapsed)}`;
+    return styled(
+      chunk("● ", { fg: palette.accent }),
+      chunk(`Waiting on ${named}${time}`, { fg: palette.dim }),
+    );
+  }
   return styled(
     chunk("● ", { fg: palette.accent }),
     elapsed === null
@@ -1095,6 +1135,7 @@ interface RowContext {
 const UNAVAILABLE_ATTACHMENT: AttachmentPreview = {
   link: { state: "unavailable" },
   image: null,
+  draws: false,
 };
 
 // The web bounds conversation previews to a ~206x220px grid cell; terminal
@@ -1102,6 +1143,11 @@ const UNAVAILABLE_ATTACHMENT: AttachmentPreview = {
 // it (never up).
 const PREVIEW_MAX_WIDTH_PX = 420;
 const PREVIEW_MAX_HEIGHT_PX = 440;
+// Images sent without words, at twice the web's sizes for the same reason.
+const TILE_HEIGHT_PX = 384;
+const TILE_MIN_WIDTH_PX = 192;
+const TILE_LOADING_WIDTH_PX = 512;
+const COLLAGE_WIDTH_PX = 640;
 /** The least room the link part of an attachment line keeps before it is clipped. */
 const ATTACHMENT_TAIL_MIN = 8;
 /** Room a user bubble keeps for an attachment line's link/state tail. */
@@ -1236,6 +1282,64 @@ function attachmentLines(
   return lines;
 }
 
+/**
+ * The images of a message without words. One keeps its shape at a fixed height; more share one
+ * collage, two to a row and an odd last one across it. An image that is not drawn (no graphics
+ * in this terminal, or it did not load) has its label and link instead.
+ */
+function wordlessImageLines(
+  images: ReadonlyArray<ImageAttachment>,
+  maxWidth: number,
+  ctx: RowContext,
+): TimelineLine[] {
+  const { cellPixels } = ctx;
+  const columnsOf = (pixels: number) =>
+    Math.min(maxWidth, Math.max(1, Math.round(pixels / cellPixels.width)));
+  const rowsOf = (pixels: number) => Math.max(1, Math.round(pixels / cellPixels.height));
+  const drawn = images.filter(({ id }) => ctx.attachments(id, "image").draws);
+  const tile = ({ id, name }: ImageAttachment, columns: number, rows: number): TimelineTile => ({
+    id,
+    name,
+    source: ctx.attachments(id, "image").image?.source ?? null,
+    columns,
+    rows,
+  });
+  const rows: TimelineTile[][] = [];
+  if (drawn.length === 1) {
+    const { image } = ctx.attachments(drawn[0]!.id, "image");
+    const pixels = image
+      ? Math.max(TILE_MIN_WIDTH_PX, (image.imageWidth / image.imageHeight) * TILE_HEIGHT_PX)
+      : TILE_LOADING_WIDTH_PX;
+    rows.push([tile(drawn[0]!, columnsOf(pixels), rowsOf(TILE_HEIGHT_PX))]);
+  } else {
+    const columns = columnsOf(COLLAGE_WIDTH_PX);
+    const half = Math.max(1, Math.floor((columns - 1) / 2));
+    const height = rowsOf(drawn.length === 2 ? TILE_HEIGHT_PX : TILE_HEIGHT_PX / 2);
+    for (let at = 0; at < drawn.length; at += 2) {
+      const [left, right] = [drawn[at]!, drawn[at + 1]];
+      rows.push(
+        right
+          ? [tile(left, half, height), tile(right, Math.max(1, columns - 1 - half), height)]
+          : [tile(left, columns, height)],
+      );
+    }
+  }
+  return [
+    ...rows.flatMap((tiles, index) => [
+      ...(index > 0 ? [line(styled(chunk(" ")))] : []),
+      { ...line(styled()), tiles },
+    ]),
+    ...images
+      .filter((image) => !drawn.includes(image))
+      .flatMap((image) => attachmentLines(image, maxWidth, ctx)),
+  ];
+}
+
+const drawnWidth = ({ text, tiles }: TimelineLine): number =>
+  tiles
+    ? tiles.reduce((sum, { columns }) => sum + columns, tiles.length - 1)
+    : Bun.stringWidth(plainText(text));
+
 function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void {
   if (row.kind === "notice") {
     items.push(item(row.id, "notice", ctx.width, noticeLines(row.entry, ctx), { marginBottom: 1 }));
@@ -1297,7 +1401,9 @@ function pushFoldable(
   // A sent message's quotes are drawn as their own lines, under the user's words.
   const text = drawnMessageText(message);
   const sent = message.role === "user" ? splitCitations(text) : { words: text, citations: [] };
-  const rawBody = sent.words.trim().length > 0 ? sent.words : sent.citations.length > 0 ? "" : "…";
+  const wordless = message.role === "user" && (message.attachments ?? []).length > 0;
+  const rawBody =
+    sent.words.trim().length > 0 ? sent.words : sent.citations.length > 0 || wordless ? "" : "…";
   const body = linkifyTimelineUrls(rawBody);
   const quotes = sent.citations.map((citation) =>
     oneLine(plainLines(citation.comment?.trim() || citation.text)).trim(),
@@ -1371,6 +1477,9 @@ function pushFoldable(
     const drawBody = () => markdownLines(body, palette, innerWidth).map(textLine);
     const { lines: bodyLines, row: markedRow } =
       body === "" ? { lines: [], row: 0 } : markedLines(message.id, innerWidth, ctx, drawBody);
+    // Images sent without words stand on their own, with no bubble behind them.
+    const onlyImages =
+      body === "" && quotes.length === 0 && images.every(({ type }) => type === "image");
     const quoteLines = quotes.map((quote, index) =>
       line(
         styled(chunk(`❝ “${clip(quote, Math.max(1, innerWidth - 4))}”`, { fg: palette.dim })),
@@ -1378,9 +1487,9 @@ function pushFoldable(
         { messageId: message.id, index },
       ),
     );
-    const imageLines = images.flatMap((attachment) =>
-      attachmentLines(attachment, Math.max(8, innerWidth), ctx),
-    );
+    const imageLines = onlyImages
+      ? wordlessImageLines(images, maxBubble, ctx)
+      : images.flatMap((attachment) => attachmentLines(attachment, Math.max(8, innerWidth), ctx));
     const head = [
       ...(waiting && queued ? [queuedLine(waiting, queued, palette)] : []),
       ...(marker && !waiting ? [line(styled(chunk(marker, { fg: palette.dim })))] : []),
@@ -1392,15 +1501,37 @@ function pushFoldable(
           ]
         : []),
       ...(byHalC2 ? [line(styled(chunk(byHalC2, { fg: palette.dim })))] : []),
-      ...(imageLines.length > 0 ? [...imageLines, line(styled(chunk("")))] : []),
+      ...imageLines,
+      ...(imageLines.length > 0 && !onlyImages && rawBody + quotes !== ""
+        ? [line(styled(chunk("")))]
+        : []),
     ];
     const collapsed = canCollapse && !expanded;
     const shown = collapsed ? clipRows(bodyLines, innerWidth) : bodyLines;
+    // The agent was given nothing from above this line.
+    if ((message as { startsSession?: boolean }).startsSession)
+      items.push(
+        item(
+          `${row.id}:session`,
+          "notice",
+          width,
+          [line(styled(chunk(ruled("New session", width), { fg: palette.dim })))],
+          { marginTop: 1 },
+        ),
+      );
     items.push(
       item(
         row.id,
         "message",
-        bubbleWidth,
+        onlyImages
+          ? Math.min(
+              maxBubble,
+              Math.max(
+                ...head.map(drawnWidth),
+                waiting ? Bun.stringWidth(waiting) + queuedControlsWidth(queued!) : 0,
+              ),
+            )
+          : bubbleWidth,
         [
           ...head,
           ...shown,
@@ -1415,7 +1546,7 @@ function pushFoldable(
         ],
         {
           align: "right",
-          boxed: true,
+          boxed: !onlyImages,
           marginTop: 1,
           // Under the border and what stands above the text.
           ...(markedRow === null
@@ -1726,6 +1857,12 @@ function clipRows(lines: ReadonlyArray<TimelineLine>, innerWidth: number): Timel
   return kept;
 }
 
+const previousCalls = (count: number) => `+${count} previous tool call${count === 1 ? "" : "s"}`;
+
+/** Reasoning the agent is still writing, whose row reads "Thinking". */
+const isThinkingEntry = ({ item }: WorkLogEntry) =>
+  item?.type === "reasoning" && (item.streaming === true || item.status === "running");
+
 function workGroupLines(
   id: string,
   entries: ReadonlyArray<WorkLogEntry>,
@@ -1747,6 +1884,21 @@ function workGroupLines(
         )
       : entries;
   const hidden = entries.length - visible.length;
+  // Thinking has nothing of its own to open, so its live row opens the run's calls, and
+  // stays above them to close them.
+  const live = entries.at(-1);
+  if (hasOverflow && live && isThinkingEntry(live) && (expanded || hidden > 0)) {
+    const calls = (expanded ? entries : visible).slice(0, -1);
+    const below = calls.flatMap((entry) => callLines(entry, toolRow(entry, ctx), ctx));
+    const [head] = callLines(live, toolRow(live, ctx), ctx);
+    const toggle = { action: "timeline.workGroup.toggle", payload: { id } };
+    const label = expanded ? "⌃ Show fewer tool calls" : previousCalls(hidden);
+    const row = line(head!.text, toggle.action, toggle.payload, {
+      text: styled(chunk(label, { fg: palette.dim })),
+      ...toggle,
+    });
+    return expanded ? [row, ...below] : [...below, row];
+  }
   const shown = visible.map((entry) => callLines(entry, toolRow(entry, ctx), ctx));
   const lines = shown.flat();
   if (hasOverflow && !expanded) {
@@ -1756,9 +1908,7 @@ function workGroupLines(
     return [
       ...shown.slice(0, -1).flat(),
       line(latest!.text, latest!.action, latest!.payload, {
-        text: styled(
-          chunk(`+${hidden} previous tool call${hidden === 1 ? "" : "s"}`, { fg: palette.dim }),
-        ),
+        text: styled(chunk(previousCalls(hidden), { fg: palette.dim })),
         action: "timeline.workGroup.toggle",
         payload: { id },
       }),
@@ -1893,6 +2043,47 @@ function runsAskedCommand(item: WorkLogEntry["item"], asked: Asked): boolean {
 }
 
 /**
+ * What the limit notice says of its time: when the MC resumes the thread, with the time zone
+ * it is told in, else when the limit resets. A plan's own message (`plan`) says the latter itself.
+ */
+function limitTime(
+  limit: NonNullable<TimelineError["usageLimit"]>,
+  plan: boolean,
+  format: TimestampFormat,
+  nowMs: number,
+): string {
+  if (limit.resume?.scheduled && !limit.settled) {
+    // The MC resumes a snoozed thread once it wakes, whichever comes last.
+    const until = limit.snoozed?.until;
+    const at =
+      until && Date.parse(until) > Date.parse(limit.resume.resetAt) ? until : limit.resume.resetAt;
+    return ` · Resumes ${formatUpcomingTimestamp(at, format, nowMs)} (${timeZoneName()})`;
+  }
+  if (!limit.resetAt || plan) return "";
+  return Date.parse(limit.resetAt) > nowMs
+    ? ` · resets ${formatUpcomingTimestamp(limit.resetAt, format, nowMs)}`
+    : ` · reset ${formatDayAwareTimestamp(limit.resetAt, format, nowMs)}`;
+}
+
+/** The rows without the usage-limit error the notice below them stands for. */
+function withoutLimitRow(
+  activities: ReadonlyArray<OrchestrationThreadActivity>,
+  error: TimelineError | null | undefined,
+): ReadonlyArray<OrchestrationThreadActivity> {
+  const run = error?.usageLimit?.endedRunId;
+  if (!run) return activities;
+  return activities.filter((activity) => {
+    const item = (activity.payload as { turnItem?: WorkLogEntry["item"] } | null)?.turnItem;
+    return !(
+      activity.turnId === run &&
+      item?.type === "error" &&
+      !item.retry &&
+      (item.failure as { readonly class: string }).class === "usage_limit"
+    );
+  });
+}
+
+/**
  * The activities without the approvals that are not rows of their own: a pending
  * one is drawn on its call's row, else in the panel under the timeline, and an
  * approved one whose call is here is said by that row running on.
@@ -1994,7 +2185,7 @@ function approvalLines(
 
 // A subagent's row opens the thread it works in.
 // A file change's row opens its diff.
-// A command's row opens into its output, below the call and muted.
+// A command's or a tool call's row opens into what it returned, below the call and muted.
 // A failed call whose detail does not fit beside its label gives the detail whole, wrapped, below it.
 function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
   const approval = ctx.approvalFor.get(entry.id);
@@ -2048,8 +2239,6 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   }
   if (entry.diff) return [line(text, "diff.item", { id: entry.id })];
   const item = entry.item;
-  const images = toolImages(item);
-  if (images.length > 0) return toolImageLines(String(item?.id), text, images, ctx);
   const counts = searchCounts(item);
   if (counts.length > 0) {
     // A counting search lists each file with its count ("1 match", "3 matches") below the call.
@@ -2062,22 +2251,44 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       ),
     ];
   }
-  if (item?.type !== "command_execution" || typeof item.id !== "string") return [line(text)];
-  const id = item.id;
-  const open = ctx.view.openCommands.has(id);
+  return item ? openedCallLines(item, text, ctx) : [line(text)];
+}
+
+/**
+ * A command or a tool call, whose row opens into what it returned: the text the MC keeps for
+ * it, asked for once the row opens, and its images. One that returned nothing does not open.
+ */
+function openedCallLines(
+  item: Readonly<Record<string, unknown>>,
+  text: StyledText,
+  ctx: RowContext,
+): TimelineLine[] {
+  const { id } = item;
+  const images = toolImages(item);
+  const command = item.type === "command_execution";
+  const working = item.status === "running" || item.status === "pending";
+  // A command prints as it runs; a tool's result comes at its end.
+  const returns = command || (item.type === "dynamic_tool" && !working) || images.length > 0;
+  if (!returns || typeof id !== "string") return [line(text)];
   const head = line(text, "command.toggle", { id });
-  if (!open) return [head];
+  if (!ctx.view.openCommands.has(id)) return [head];
   const output = ctx.commandOutput(id);
-  const room = Math.max(8, ctx.width - 6);
+  if (output === "" && images.length === 0 && !working) return [line(text)];
   const body =
     output === null
       ? ["Loading output…"]
       : typeof output === "object"
         ? ["Output unavailable"]
-        : output === ""
-          ? ["No output"]
-          : tailLines(output, room);
-  return [head, ...body.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.dim }))))];
+        : output !== ""
+          ? tailLines(output, Math.max(8, ctx.width - 6))
+          : images.length > 0
+            ? []
+            : ["No output yet"];
+  return [
+    head,
+    ...body.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.dim })))),
+    ...images.flatMap((image) => attachmentLines(image, ctx.width - 4, ctx)),
+  ];
 }
 
 /** A search's per-file results that carry a count or snippet, as "file  preview". */
@@ -2096,20 +2307,6 @@ function searchCounts(item: Readonly<Record<string, unknown>> | undefined): stri
 function toolImages(item: Readonly<Record<string, unknown>> | undefined): ImageAttachment[] {
   if (item?.type !== "dynamic_tool" || !Array.isArray(item.attachments)) return [];
   return (item.attachments as ImageAttachment[]).filter((file) => file.type === "image");
-}
-
-// A tool call that returned images opens into them, under the call (a click toggles).
-function toolImageLines(
-  id: string,
-  text: StyledText,
-  images: ImageAttachment[],
-  ctx: RowContext,
-): TimelineLine[] {
-  const key = `tool-images:${id}`;
-  const open = ctx.view.expandedGroups.has(key);
-  const head = line(text, "timeline.workGroup.toggle", { id: key });
-  if (!open) return [head];
-  return [head, ...images.flatMap((image) => attachmentLines(image, ctx.width - 4, ctx))];
 }
 
 /** Most rows an error's detail takes; a longer one ends in a line saying the rest is cut. */

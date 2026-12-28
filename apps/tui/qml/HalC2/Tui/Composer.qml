@@ -38,10 +38,10 @@ Item {
         if (auxMode === "rename") renameInput.text = Shell.state.overlay.title
         if (auxMode === "join") joinInput.text = ""
     }
-    // Each commit prompt starts with an empty message, and keeps it while its file
-    // picker is open.
+    // Each commit prompt starts with an empty message, or the one a failed commit was
+    // given, and keeps it while its file picker is open.
     readonly property int commitSeq: Shell.state.git.commitPrompt !== null ? Shell.state.git.commitPrompt.seq : 0
-    onCommitSeqChanged: commitInput.text = ""
+    onCommitSeqChanged: commitInput.text = Shell.state.git.commitPrompt !== null ? Shell.state.git.commitPrompt.message : ""
     // One question can follow another without the mode changing.
     readonly property int askSeq: Shell.state.ask !== null ? Shell.state.ask.seq : 0
     onAskSeqChanged: if (Shell.state.ask !== null) askInput.text = Shell.state.ask.value
@@ -77,6 +77,7 @@ Item {
                 flexGrow: 1
                 height: 1
                 focus: dock.auxMode === "ask"
+                masked: Shell.state.ask !== null && Shell.state.ask.secret === true
                 placeholderText: Shell.state.ask !== null ? Shell.state.ask.placeholder : ""
                 placeholderColor: Theme.colors.dim
                 cursorColor: Theme.colors.accent
@@ -174,7 +175,7 @@ Item {
             }
         }
 
-        // A subagent waits on the user: its request is answered in its own thread.
+        // A subagent waits on the user: its question is answered here, an approval in its thread.
         Item {
             objectName: "composerChildRequest"
             visible: dock.model.childRequest !== null
@@ -193,7 +194,7 @@ Item {
                 wrapMode: "none"
                 text: dock.model.childRequest ? "[" + dock.model.childRequest.open + "]" : ""
                 color: Theme.colors.accent
-                onMouseDown: Shell.dispatch("thread.open", { key: dock.model.childRequest.key })
+                onMouseDown: Shell.dispatch(dock.model.childRequest.action, dock.model.childRequest.payload)
             }
         }
 
@@ -258,6 +259,28 @@ Item {
                     text: modelData
                     color: Theme.colors.dim
                 }
+            }
+        }
+
+        // "/clear" was sent: the next message starts over, unless this is dismissed.
+        Item {
+            objectName: "composerFresh"
+            visible: dock.model.freshNotice !== null
+            flexDirection: "row"
+            height: 1
+            flexShrink: 0
+            Text {
+                flexShrink: 0
+                wrapMode: "none"
+                text: dock.model.freshNotice || ""
+                color: Theme.colors.accent
+            }
+            Text {
+                objectName: "composerFreshDismiss"
+                flexShrink: 0
+                text: " ×"
+                color: Theme.colors.dim
+                onMouseDown: Shell.dispatch("composer.fresh.dismiss")
             }
         }
 
@@ -431,6 +454,7 @@ Item {
                     { name: "kpenter", action: "submit" },
                     { name: "linefeed", action: "submit" }
                 ]
+                masked: dock.question.secret === true
                 placeholderText: dock.question.answerPlaceholder ?? ""
                 placeholderColor: Theme.colors.dim
                 color: Theme.colors.text

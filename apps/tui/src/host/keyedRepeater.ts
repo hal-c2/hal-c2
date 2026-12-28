@@ -9,6 +9,7 @@ import {
   resolveModel,
   toComponentObject,
   untrack,
+  unwrapStore,
   type ComponentObject,
   type ModelEntry,
   type QmlObject,
@@ -67,7 +68,8 @@ class KeyedRepeater extends Repeater {
     const base = parent.children.indexOf(this) + 1;
     for (let i = kept; i < entries.length; i += 1) {
       const [value, setValue] = createSignal<unknown>(entries[i]!.modelData, {
-        equals: (a, b) => Bun.deepEquals(a, b, true),
+        // Through the store's proxies every field compared would become a signal of its own.
+        equals: (a, b) => Bun.deepEquals(unwrapStore(a), unwrapStore(b), true),
       });
       const item = delegate.createInstance({
         parent,

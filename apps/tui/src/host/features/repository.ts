@@ -13,11 +13,14 @@ import {
   type PullRequestUpdateMethod,
   type SourceControlProviderKind,
   type VcsListRefsResult,
+  type VcsRef,
 } from "@hal-c2/contracts";
+import { resolveBranchSelectionTarget } from "@hal-c2/shared/git";
 import * as Option from "effect/Option";
 
 import { errorText, type Feature, type FeatureKit, type FeatureWorkspace } from "./kit.ts";
 import { sigil } from "../../linkNames.ts";
+import { isWorking } from "../../timeline.ts";
 import type { DraftCheckout, PickRequest } from "../composerState.ts";
 import { projectKey } from "../sidebarState.ts";
 import { hasReviewThreads, reviewThreadsMenu } from "./reviewThreads.ts";
@@ -54,29 +57,76 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     where: string,
     what: string,
     menu: (listed: VcsListRefsResult) => PickRequest,
+    /** Calls back when what the menu says of the refs may have changed; returns the way to stop. */
+    watch: (changed: () => void) => () => void = () => () => {},
   ) =>
     kit.track(
       client.listRefs(where).then(
         (listed) => {
-          let shown = menu(listed);
+          let refs = listed;
+          let shown = menu(refs);
           const update = kit.menu({
             ...shown,
             onChoose: (value) => shown.onChoose(value),
             onClose: () => stop(),
           });
-          const stop = client.followRefs(where, (again) => {
-            shown = menu(again);
+          const again = () => {
+            shown = menu(refs);
             update({ options: shown.options });
+          };
+          const unfollow = client.followRefs(where, (next) => {
+            refs = next;
+            again();
           });
+          const unwatch = watch(again);
+          const stop = () => {
+            unfollow();
+            unwatch();
+          };
         },
         (error: unknown) => kit.status(`Could not list ${what}: ${errorText(error)}`, "error"),
       ),
     );
 
+  const threadWorking = () => {
+    const { detail, selection } = store.getState();
+    return detail !== null && detail.id === selection?.id && isWorking(detail);
+  };
+  /** Calls back when a turn of the open thread starts or ends. */
+  const watchTurn = (changed: () => void) => {
+    let working = threadWorking();
+    return store.subscribe(() => {
+      if (threadWorking() === working) return;
+      working = !working;
+      changed();
+    });
+  };
+
   const switchRef = () => {
-    const where = cwd();
-    if (!where) return;
-    void refsMenu(where, "branches", (listed) => ({
+    const workspace = kit.workspace();
+    if (!workspace) return;
+    const where = workspace.cwd;
+    /** Another checkout's branch: git refuses to switch to it here, so the thread goes there. */
+    const elsewhere = (ref: VcsRef) => !ref.current && !!ref.worktreePath;
+    const moveTo = (ref: VcsRef) => {
+      const project = store
+        .getState()
+        .shell?.projects.find((candidate) => candidate.id === workspace.projectId);
+      const { nextWorktreePath } = resolveBranchSelectionTarget({
+        activeProjectCwd: project?.workspaceRoot ?? where,
+        activeWorktreePath: workspace.worktree ? where : null,
+        refName: ref,
+      });
+      void report(
+        client.moveThreadToCheckout(ThreadId.make(workspace.threadId), {
+          branch: ref.name,
+          worktreePath: nextWorktreePath,
+        }),
+        () => `The thread now works on ${ref.name} in ${nextWorktreePath ?? "the project folder"}.`,
+        "Could not move the thread",
+      );
+    };
+    const menu = (listed: VcsListRefsResult): PickRequest => ({
       title: "branch",
       searchable: true,
       options: [
@@ -92,16 +142,21 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
           description: ref.current
             ? "current"
             : ref.worktreePath
-              ? `in a worktree: ${ref.worktreePath}`
+              ? threadWorking()
+                ? `once the turn ends · in a worktree: ${ref.worktreePath}`
+                : `in a worktree: ${ref.worktreePath}`
               : ref.isRemote === true
                 ? "remote branch"
                 : "local branch",
           value: ref.name,
+          disabled: elsewhere(ref) && threadWorking(),
         })),
       ],
       index: 1,
       onChoose: (name) => {
         if (name !== NEW) {
+          const ref = listed.refs.find((candidate) => candidate.name === name);
+          if (ref && elsewhere(ref)) return moveTo(ref);
           void report(client.switchRef(where, name), () => `Switched to ${name}.`, "Switch failed");
           return;
         }
@@ -118,7 +173,8 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
           },
         });
       },
-    }));
+    });
+    void refsMenu(where, "branches", menu, watchTurn);
   };
 
   // --- review against a base -----------------------------------------------------

@@ -3345,6 +3345,34 @@ defmodule HalC2.Steps.Threads do
     continues(context, thread, at)
   end
 
+  step ~r/^it continues on its own at (?<time>\d{1,2}:\d{2})$/, %{args: [time]} = context do
+    continues(context, World.current(context), next_clock(time))
+  end
+
+  step "the continuation message is shown as sent by HAL-C2", context do
+    [_said, continuation] = user_messages(context)
+    [run, _resumed] = runs(context)
+
+    # What clients tell it by: the server wrote it for the user, for the run the limit ended.
+    assert %{
+             "text" => "Continue where you left off.",
+             "createdBy" => "user",
+             "creationSource" => "server",
+             "usageLimitContinuationOfRunId" => limited
+           } = continuation
+
+    assert limited == run["id"]
+    context
+  end
+
+  step "messages the user sent before keep their sender", context do
+    [said, _continuation] = user_messages(context)
+    assert %{"createdBy" => "user", "creationSource" => source} = said
+    assert source != "server"
+    refute said["usageLimitContinuationOfRunId"]
+    context
+  end
+
   step ~r/^"(?<thread>[^"]+)" does not continue on its own at (?<time>\d{1,2}:\d{2})$/,
        %{args: [thread, time]} = context do
     assert resumes(context, thread, next_clock(time)) == []
@@ -3461,6 +3489,67 @@ defmodule HalC2.Steps.Threads do
     assert [{^text, %{"queueHeld" => true}}] = World.queued(context, thread)
     World.await_row(id, &(&1["lastErrorClass"] == "usage_limit"))
     Map.merge(context, %{limit_reset: reset, limit_time: time, current: thread, held: text})
+  end
+
+  # As above, the stop lets the queue run, and the limit holds what was queued behind it.
+  step "a usage limit with no reset time holds a queued follow-up", context do
+    thread = World.current(context)
+    id = World.thread_id(context, thread)
+    {{:ok, _}, context} = World.send_message(context, thread, "wait for it")
+
+    World.await_thread(
+      context,
+      thread,
+      &Enum.any?(HalC2.StreamState.list(&1, "run"), fn run -> run["status"] == "running" end)
+    )
+
+    {{:ok, _}, context} = World.send_message(context, thread, "usage limit until unknown")
+    {{:ok, _}, context} = World.send_message(context, thread, "and then this")
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{
+        "type" => "run.interrupt",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => id,
+        "holdQueue" => false
+      })
+
+    World.await_runs(context, thread, ["interrupted", "failed", "queued"])
+    assert [{"and then this", %{"queueHeld" => true}}] = World.queued(context, thread)
+    row = World.await_row(id, &(&1["lastErrorClass"] == "usage_limit"))
+    assert row["usageLimitResetAt"] == nil
+    context
+  end
+
+  step "the user snoozes the thread for an hour", context do
+    id = World.thread_id(context, World.current(context))
+
+    until =
+      DateTime.utc_now()
+      |> DateTime.add(1, :hour)
+      |> DateTime.truncate(:millisecond)
+      |> DateTime.to_iso8601()
+
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "thread.snooze",
+        "threadId" => id,
+        "snoozedUntil" => until
+      })
+
+    Map.merge(context, %{reply: reply, snoozed_for: until})
+  end
+
+  step "the thread is snoozed with the follow-up still queued", context do
+    thread = World.current(context)
+    assert {:ok, _} = context.reply
+    id = World.thread_id(context, thread)
+    row = World.await_row(id, &(&1["snoozedUntil"] == context.snoozed_for))
+    assert Settlement.snoozed?(row, System.os_time(:millisecond))
+    # No reset to wait for: the sweep leaves the follow-up to the user.
+    assert LimitRecovery.sweep() == []
+    assert [{"and then this", %{"queueHeld" => true}}] = World.queued(context, thread)
+    context
   end
 
   step "the user chooses to snooze {string} until the reset", %{args: [thread]} = context do
@@ -3749,6 +3838,43 @@ defmodule HalC2.Steps.Threads do
     {{:ok, _}, context} = World.dispatch(context, %{"type" => "thread.settle", "threadId" => id})
     World.await_row(id, &(&1["settledOverride"] == "settled"))
     context
+  end
+
+  step "a usage-limited thread has auto-resume armed", context do
+    context
+    |> limit_stop("Port tests", "14:00")
+    |> choose_recovery("Port tests", %{"autoResume" => true})
+  end
+
+  step "the pending auto-resume is disarmed so un-settling later does not unexpectedly start a run",
+       context do
+    assert {:ok, _} = context.settle_reply
+    id = World.thread_id(context, context.thread)
+    World.await_row(id, &(&1["settledOverride"] == "settled"))
+    refute World.row(context, context.thread)["limitRecovery"]["autoResume"]
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{"type" => "thread.unsettle", "threadId" => id})
+
+    World.await_row(id, &(&1["settledOverride"] != "settled"))
+    assert recoveries(context, context.thread, context.limit_reset + 1_000) == []
+    context
+  end
+
+  step "any recovery request against the settled thread fails with a clear message saying a settled thread cannot configure recovery",
+       context do
+    id = World.thread_id(context, context.thread)
+    {{:ok, _}, context} = World.dispatch(context, %{"type" => "thread.settle", "threadId" => id})
+    World.await_row(id, &(&1["settledOverride"] == "settled"))
+
+    for choice <- [%{"autoResume" => true}, %{"snooze" => true}, %{"autoResume" => false}],
+        reduce: context do
+      context ->
+        context = choose_recovery(context, context.thread, choice)
+        assert {:error, message, _} = context.reply
+        assert message =~ "A settled thread cannot configure recovery"
+        context
+    end
   end
 
   step "the choice names a reset time other than {word}", context do
@@ -4356,6 +4482,21 @@ defmodule HalC2.Steps.Threads do
     # A second sweep sends nothing more.
     assert resumes(context, thread, at) == []
     context
+  end
+
+  defp user_messages(context) do
+    context
+    |> World.stream(World.current(context))
+    |> HalC2.StreamState.list("message")
+    |> Enum.filter(&(&1["role"] == "user"))
+    |> Enum.sort_by(& &1["createdAt"])
+  end
+
+  defp runs(context) do
+    context
+    |> World.stream(World.current(context))
+    |> HalC2.StreamState.list("run")
+    |> Enum.sort_by(& &1["ordinal"])
   end
 
   defp continued?(context, thread) do
