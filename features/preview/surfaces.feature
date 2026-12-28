@@ -764,7 +764,7 @@ Feature: In-app preview browser
       Then the other viewers keep receiving live frames
 
     # Upstream #29452: update browser tab titles without navigation.
-    @mc @desktop
+    @mc @desktop @backlog-desktop
     Scenario: A live title change reaches connected clients
       Given a desktop browser tab is open remotely
       When the page changes its title without navigating

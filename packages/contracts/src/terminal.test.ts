@@ -6,7 +6,6 @@ import {
   TerminalAttachInput,
   TerminalClearInput,
   TerminalCloseInput,
-  type TerminalCwdNotFoundError,
   TerminalEvent,
   TerminalError,
   TerminalListResult,
@@ -46,17 +45,11 @@ describe("TerminalCwdNotFoundError", () => {
   });
 
   it("carries what to do about it, which an older server leaves out", () => {
-    const advice = (error: object) =>
-      (
-        decodeTerminalError({
-          _tag: "TerminalCwdNotFoundError",
-          cwd: "/work/feature",
-          ...error,
-        }) as TerminalCwdNotFoundError
-      ).advice;
+    const missing = { _tag: "TerminalCwdNotFoundError", cwd: "/work/feature" };
+    const advice = "Restore the folder.";
 
-    expect(advice({})).toBeUndefined();
-    expect(advice({ advice: "Restore the folder." })).toBe("Restore the folder.");
+    expect(decodeTerminalError(missing)).not.toHaveProperty("advice");
+    expect(decodeTerminalError({ ...missing, advice })).toMatchObject({ advice });
   });
 });
 

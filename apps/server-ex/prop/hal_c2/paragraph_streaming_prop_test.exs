@@ -162,6 +162,10 @@ defmodule HalC2.ParagraphStreamingPropTest do
 
     not timer? and String.starts_with?(state.written <> part, shown) and
       cond do
+        # All there is of the line reads as the end of the open block.
+        state.fence and String.trim(part) == "```" ->
+          byte_size(shown) == size
+
         part == "" or state.fence ->
           paused_at?(state, shown, state.held || byte_size(state.written))
 
