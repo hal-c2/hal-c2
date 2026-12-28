@@ -3801,8 +3801,10 @@ export function createComposer(options: ComposerOptions): Composer {
     setDraft(key, (current) => afterEdit(current, keep ? edit : editing.stashed));
     store.setStatus(
       keep
-        ? "The queued message is no longer queued. Your unsaved edit was kept in the prompt."
-        : "The queued message is no longer queued. The edit ended.",
+        ? "The queued message is no longer queued. Your unsaved edit was kept in the composer."
+        : changed.text || changed.parts
+          ? "The queued message is no longer queued. Your unsaved edit was discarded."
+          : "The queued message is no longer queued. The edit ended.",
       "warning",
     );
   };
