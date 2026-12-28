@@ -407,7 +407,36 @@ function writeSavedSessions(path: string, sessions: SavedSessions["sessions"]): 
 }
 
 const LOCK_WAIT_MS = 10;
-const LOCK_WAITS = 100;
+const LOCK_DEAD_MS = 1_000;
+
+/** Which lock stands there, as each client makes its own; null for none. */
+function standingLock(lock: string): string | null {
+  const stat = NodeFS.statSync(lock, { throwIfNoEntry: false });
+  return stat ? `${stat.ino}:${stat.mtimeMs}` : null;
+}
+
+/** Takes the lock, once it is free or the client that holds it has died with it. */
+function takeLock(lock: string): void {
+  let standing: string | null = null;
+  let since = 0;
+  for (;;) {
+    try {
+      NodeFS.closeSync(NodeFS.openSync(lock, "wx", 0o600));
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    const now = standingLock(lock);
+    if (now !== standing) {
+      standing = now;
+      since = performance.now();
+    } else if (now !== null && performance.now() - since >= LOCK_DEAD_MS) {
+      NodeFS.rmSync(lock, { force: true });
+      continue;
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LOCK_WAIT_MS);
+  }
+}
 
 /**
  * Changes the saved sessions while no other terminal client does: each writes the whole file,
@@ -422,15 +451,7 @@ function updateSessions(
   if (change(before) === before) return;
   NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true, mode: 0o700 });
   const lock = `${path}.lock`;
-  for (let waits = 0; waits < LOCK_WAITS; waits++) {
-    try {
-      NodeFS.closeSync(NodeFS.openSync(lock, "wx", 0o600));
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LOCK_WAIT_MS);
-    }
-  }
+  takeLock(lock);
   try {
     const sessions = readSavedSessions(path);
     const changed = change(sessions);
