@@ -138,6 +138,20 @@ export function splitCitations(message: string): {
   return { words: words.replace(/\n{3,}/g, "\n\n").trim(), citations };
 }
 
+/**
+ * A sent message as text to paste elsewhere: the words, then each quote once as a Markdown
+ * quote with the user's comment under it.
+ */
+export function writtenOut(message: string): string {
+  const { words, citations } = splitCitations(message);
+  if (citations.length === 0) return message;
+  const quotes = citations.flatMap(({ text, comment }) => [
+    text.trim().replace(/^/gm, "> "),
+    comment?.trim() ?? "",
+  ]);
+  return [words, ...quotes].filter(Boolean).join("\n\n");
+}
+
 /** The quotes of a paragraph that holds nothing else, or null when it holds anything more. */
 export function onlyCitations(paragraph: string): ReadonlyArray<AssistantCitation> | null {
   const citations = [...paragraph.matchAll(CITATION_LINK)].map(citationOfLink);

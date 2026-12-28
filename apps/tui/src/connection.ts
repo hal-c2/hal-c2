@@ -1167,6 +1167,15 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   /** List the workspace's files + directories (bounded index) for the file browser. */
   readonly listEntries: (cwd: string) => Promise<ReadonlyArray<ProjectEntry>>;
   /**
+   * The files and folders of a workspace that best match `query`, best first (the most
+   * recently changed without one), `limit` at most. Rejects when they cannot be searched.
+   */
+  readonly searchEntries: (
+    cwd: string,
+    query: string,
+    limit: number,
+  ) => Promise<ReadonlyArray<ProjectEntry>>;
+  /**
    * Read a workspace file's text, or null when there is no such file; any other
    * failure rejects with why. `truncated`: the file is larger than the MC reads
    * whole (1 MB), and `contents` is only its start.
@@ -2102,6 +2111,13 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           request(WS_METHODS.projectsListEntries, { cwd }).pipe(Effect.map((r) => r.entries)),
         )
         .catch(() => []),
+
+    searchEntries: (cwd, query, limit) =>
+      runtime.runPromise(
+        request(WS_METHODS.projectsSearchEntries, { cwd, query, limit }).pipe(
+          Effect.map((r) => r.entries),
+        ),
+      ),
 
     readFile: (cwd, relativePath) =>
       runtime

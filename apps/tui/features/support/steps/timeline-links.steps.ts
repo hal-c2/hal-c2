@@ -325,7 +325,7 @@ step("the user follows the citation", (ctx: LinkWorld & CiteWorld) =>
 );
 
 /** The text drawn as the followed quote. */
-const highlighted = (ctx: LinkWorld) =>
+export const highlighted = (ctx: ThreadWorld) =>
   (hostState(ctx, "timeline").items as Array<{ lines: Array<{ text: any }> }>)
     .flatMap((item) => item.lines)
     .map((line) =>
@@ -355,7 +355,7 @@ step("the earlier reply is shown with {string}", async (ctx: LinkWorld, told: st
 });
 
 /** The quote as its chip in the sent message draws it. */
-const chip = (ctx: LinkWorld) => `❝ “${sentenceOf(ctx.linked!)}”`;
+const chip = (ctx: LinkWorld) => `❝ ${ctx.linked!.replace("-", " ")} “${sentenceOf(ctx.linked!)}”`;
 
 async function expectUnavailable(ctx: LinkWorld, told: string) {
   await render(ctx);
@@ -379,14 +379,14 @@ step(
 
 step("the user opens the quote in the sent message", async (ctx: LinkWorld) => {
   const screen = await snapshot(ctx);
-  expect(screen).toContain("❝ “Too slow?”");
+  expect(screen).toContain(chip(ctx));
   expect(screen).not.toContain("citation://");
-  await clickText(ctx, "❝ “Too slow?”");
+  await chooseCommand(ctx, "Open a quote in the conversation…");
   await render(ctx);
 });
 
 step("the quoted text and {string} are shown", async (ctx: LinkWorld, comment: string) => {
-  // In the opened quote itself: the row in the conversation shows only one of the two.
+  // In the opened quote itself, not only in the conversation.
   const shown = (select(ctx).detail ?? []).join("\n");
   expect(shown).toContain(`“${sentenceOf("Reply-3")}”`);
   expect(shown).toContain(comment);
