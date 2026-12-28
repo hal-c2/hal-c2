@@ -141,6 +141,7 @@ mobile/gestures.feature:Deleting from the long-press menu asks first
 mobile/gestures.feature:Long pressing an archived thread offers to unarchive or delete it
 mobile/gestures.feature:Swiping from the edge goes back to the previous screen
 mobile/gestures.feature:Back closes a thread's menu before it leaves the screen under it*
+mobile/gestures.feature:Back over a dialog with no back of its own stays on the thread
 mobile/gestures.feature:An environment without settling offers archive in the long-press menu
 mobile/gestures.feature:The long-press menu of a settled thread leaves out the moves that do not apply*
 mobile/gestures.feature:A diagonal swipe opens thread actions on Android
