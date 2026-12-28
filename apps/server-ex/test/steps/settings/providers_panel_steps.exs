@@ -20,6 +20,7 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
   alias HalC2.Test.Mc.World
 
   @fake_acp Path.expand("../../support/fake_acp.py", __DIR__)
+  @fake_claude Path.expand("../../support/fake_claude.py", __DIR__)
   @instance "gemini"
 
   step "the user has opened the Providers settings for the environment {string}",
@@ -630,6 +631,8 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
   # npm holds Codex's update until the scenario lets it go on. The page asked for it, and
   # what it saves next goes over the same socket.
   step ~r/^"Codex" is currently running a provider update$/, context do
+    # Claude is installed too: the page lists a provider only where its CLI is.
+    World.put_app_env(:claude_command, ["python3", "-u", @fake_claude])
     context = context |> Updates.install("Codex", "a global npm install") |> Updates.check()
     npm = Path.join([context.mc.home, "npm", "bin", "npm"])
     hold = Path.join(context.mc.home, "codex-update.hold")
