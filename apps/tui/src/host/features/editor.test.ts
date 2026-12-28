@@ -11,6 +11,7 @@ const text = (contents: string): TuiFileText => ({ contents, truncated: false })
 async function follow(
   readFile: (path: string) => TuiFileText | null,
   onEdit: (file: string) => Promise<void> = async () => {},
+  path = "plan.md",
 ) {
   const asked: string[] = [];
   const statuses: string[] = [];
@@ -35,7 +36,7 @@ async function follow(
       opened.push(await NodeFSP.readFile(file, "utf8"));
       await onEdit(file);
     },
-  }).dispatch("file.edit", { path: "plan.md", line: null, checkouts: ["/one", "/two"] });
+  }).dispatch("file.edit", { path, line: null, checkouts: ["/one", "/two"] });
   await Promise.all(pending);
   return { asked, last: statuses.at(-1), menus, opened };
 }
@@ -47,6 +48,17 @@ describe("opening a cited file", () => {
     );
     expect(asked).toEqual(["plan.md", "/one/plan.md", "/two/plan.md"]);
     expect(opened).toEqual(["two"]);
+  });
+
+  it("takes one beside the workspace, or named in full, from where it is", async () => {
+    for (const [path, read] of [
+      ["../notes/plan.md", "/notes/plan.md"],
+      ["/repo/docs/plan.md", "docs/plan.md"],
+    ]) {
+      const { asked, opened } = await follow(() => text("plan"), undefined, path);
+      expect([...new Set(asked)]).toEqual([read!]);
+      expect(opened).toEqual(["plan"]);
+    }
   });
 
   it("shows why one that is there cannot be read, and opens no other", async () => {
