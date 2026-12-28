@@ -702,7 +702,7 @@ defmodule HalC2.Steps.Orchestration.Projections do
     context
     |> World.numbered_run(thread, 1, "completed")
     |> World.add_item(thread, "kept", "user_message", "run-1")
-    |> World.numbered_run(thread, 2, "cancelled")
+    |> World.numbered_run(thread, 2, "cancelled", %{"startedAt" => nil})
     |> World.add_item(thread, "gone-1", "user_message", "run-2", %{
       "inputIntent" => "queued_turn"
     })

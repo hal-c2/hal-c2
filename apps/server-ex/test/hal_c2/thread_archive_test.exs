@@ -912,6 +912,29 @@ defmodule HalC2.ThreadArchiveTest do
     end
   end
 
+  # Git runs in the project's sandbox too, so without one it cannot read which repository the
+  # checkout is of: the thread came to the checkout without a word, or with the wrong one.
+  test "a thread whose worktree cannot be made without the sandbox says so", %{
+    context: context,
+    root: root
+  } do
+    log = Path.join(context.mc.home, "starts")
+    Env.put_app(:acp_commands, %{"opencode" => FakeBwrap.logged(["false"], log)})
+    start_supervised!(HalC2.Settings)
+    archive = OpenCodeArchive.build(context.mc.home, root, "th-cart", "2.4.5", worktree: true)
+    branches = World.git!(root, ~w(for-each-ref refs/heads))
+    FakeBwrap.sandbox(context.mc.home, "shop")
+    refused = FakeBwrap.missing()
+
+    assert {:ok, %{session: false, notes: [worktree, session]}} =
+             ThreadArchive.import_archive(archive, project: "shop")
+
+    assert worktree =~ "Cart could not get its own worktree on the branch feature-th-cart"
+    assert session == "OpenCode's session was not carried. #{refused}"
+    assert ThreadArchive.local_thread("th-cart")["worktreePath"] == nil
+    assert World.git!(root, ~w(for-each-ref refs/heads)) == branches
+  end
+
   # One from an MC that knows no `sessionNote` has none, and an MC that knows none reads
   # past it.
   test "an archive without its session is imported, saying why when it knows", %{root: root} do

@@ -1055,11 +1055,19 @@ defmodule HalC2.PluginsPropTest do
         new = entry(desc, if(code?(desc), do: :uncompiled, else: :compiled))
 
         cond do
-          not runnable?(s, id, new) -> new
-          # It marks `swap` exec, and an unscoped call of it runs: it does not load.
-          s.busy == id and version(new) == "2" -> keep(held, %{new | st: :error_code})
-          compiles?(desc) -> %{new | st: :compiled}
-          true -> keep(held, %{new | st: :error_code})
+          not runnable?(s, id, new) ->
+            new
+
+          # It marks `swap` exec, and an unscoped call of it runs: its code does not load.
+          # One of UI parts only has no code the call could run, so it does.
+          s.busy == id and version(new) == "2" and code?(desc) ->
+            keep(held, %{new | st: :error_code})
+
+          compiles?(desc) ->
+            %{new | st: :compiled}
+
+          true ->
+            keep(held, %{new | st: :error_code})
         end
 
       true ->

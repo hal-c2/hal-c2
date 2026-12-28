@@ -40,8 +40,10 @@ scenarios_test=apps/server-ex/test/hal_c2/scenarios_test.exs
 # directory's files. A file runs in the first group that names it, and in `rest` when none
 # does, new directories included. Sized to end well inside the Scenarios step's limit
 # (ci.yml): on 2026-12-27 plugins took 18 of the 36 minutes `rest` then needed, and
-# providers would take 29, of which 12 are now with threads, which took 8.
-scenario_groups=("mc/orchestration" "providers/[a-c]*" "threads providers/[d-z]*" "source-control" "mc/platform parity connections" "settings terminal files" "plugins" "rest")
+# providers would take 29, of which 12 are now with threads, which took 8. On 2026-12-28
+# agent-code-review took 21 of source-control's 35: each of its scenarios installs the
+# plugin, which compiles it.
+scenario_groups=("mc/orchestration" "providers/[a-c]*" "threads providers/[d-z]*" "source-control/agent-code-review*" "source-control" "mc/platform parity connections" "settings terminal files" "plugins" "rest")
 
 # The group that runs a feature file, given its path under features/.
 group_of() {

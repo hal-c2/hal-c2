@@ -235,15 +235,16 @@ defmodule HalC2.OpenShellExecPropTest do
 
   def health, do: Client.health(Process.get(:exec_prop).conn)
 
-  # Refused, with no connection opened and no stream asked of the gateway.
+  # Refused over the exec's own connection, which is closed again. It may still be
+  # closing as the refusal comes: gRPC answers a disconnect before it stops.
   def foreign do
     before = connections()
     result = Client.exec(Process.get(:exec_prop).conn, "theirs", ["cat"])
-    opened = connections() -- before
+    left = Enum.reject(connections() -- before, &gone?/1)
 
     cond do
       result != {:error, :not_owned} -> {:ran, result}
-      opened != [] -> {:opened, opened}
+      left != [] -> {:left_open, left}
       true -> :refused
     end
   end
