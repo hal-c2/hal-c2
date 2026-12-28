@@ -39,9 +39,9 @@ defmodule HalC2.Streams.View do
   did, a row the client lacks stays one it lacks however often it changes, and what
   is held now was held at the offset a client resumes from. `keep` names what the
   client reads out of turn, chosen with the cut: rows still at work (a command in
-  the background, an approval that waits), subagents, errors, notices and plans,
-  which a folded turn shows on its own, and the messages, nodes and parents of the
-  items it holds.
+  the background, an approval that waits), subagents, errors, notices, plans and task
+  lists, which a client shows beside the turn's folded work, and the messages, nodes
+  and parents of the items it holds.
 
   `more` first brings the rows before the cut, a page at a time, and only a run held
   whole again lets the floor move to earlier runs (`take/4`). The client keeps the
@@ -57,7 +57,7 @@ defmodule HalC2.Streams.View do
   # The turn items whose earlier events in a commit the wire reads (`running_at/6`).
   @folded ~w(subagent dynamic_tool)
   # The turn items a client shows or reads wherever they lie in a turn it holds in part.
-  @standing ~w(subagent error system_notice proposed_plan)
+  @standing ~w(subagent error system_notice proposed_plan todo_list)
   @active ~w(pending running waiting)
 
   @type kinds :: %{String.t() => %{String.t() => term}} | nil

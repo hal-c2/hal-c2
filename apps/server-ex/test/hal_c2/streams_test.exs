@@ -459,6 +459,25 @@ defmodule HalC2.StreamsTest do
     assert ids(page, "turn-item") == ~w(item-0)
   end
 
+  test "what a client shows beside a turn's work is held from before the cut" do
+    long_run("th-46")
+    standing = ~w(subagent error system_notice proposed_plan todo_list)
+
+    {:ok, seq} =
+      Streams.commit(
+        "th-46",
+        :thread,
+        for({type, n} <- Enum.with_index(standing, 3), do: item(n, 2, %{"type" => type}))
+      )
+
+    :ok = Streams.subscribe("th-46", self(), nil, @partial)
+
+    {^seq, meta, rows} = client_snapshot("th-46")
+    assert ids(rows, "turn-item") == ["asked" | for(n <- 2..10, do: "item-#{n}")]
+    # Only the command that opened the run is left out.
+    assert %{cut: %{items: 1}} = meta
+  end
+
   test "a client that does not say it understands a run held in part is sent whole runs" do
     seq = long_run("th-41")
     :ok = Streams.subscribe("th-41", self(), nil, %{window: {:items, 3}})
