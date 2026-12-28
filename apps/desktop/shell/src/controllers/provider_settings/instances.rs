@@ -22,10 +22,12 @@
 //! Each listed provider also carries: editable (its settings arrived),
 //! custom (added, so deletable), resettable, label (its own name, "" for
 //! none), placeholder, accentColor, fields [{key, label, description,
-//! placeholder, control: text | password | select, options [{value, label}],
-//! value, secret}], secrets [{name, label, description, placeholder, stored}],
+//! placeholder, control: text | password | select | switch, options [{value,
+//! label}], value (a switch's is `true` or `false`), stored (a secret one the
+//! environment holds and does not send), error (why what was typed, its
+//! `value`, is not saved), secret}], secrets [{name, label, description, placeholder, stored}],
 //! variables [{name, value, sensitive, redacted, invalid, placeholder,
-//! secret}],
+//! notice (why the row is not saved yet), secret}],
 //! pending (added but not yet reported by the environment), takesModels,
 //! customModels [{slug, name, options}], modelPresets and copyFrom [{slug,
 //! name, options}] (options to start from), modelDraft (null | {slug, name,
@@ -40,8 +42,8 @@
 //! driver, driverLabel, accountNote ("" unless one is signed in), label, accentColor, instanceId, instanceIdError ("" until
 //! moving on was tried), fields, saving, registry (see [`super::registry`])}.
 
-use std::cell::Cell;
-use std::collections::{BTreeSet, HashSet};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use ljos::prelude::Engine;
@@ -56,6 +58,7 @@ use crate::mc::McError;
 use crate::provider::drivers::{self, Field};
 use crate::provider::{custom_models, instances};
 
+const STORED_SECRET: &str = "Stored secret, enter a new value to replace";
 const STEPS: [&str; 3] = ["Provider", "Identity", "Config"];
 /// An agent chosen from the registry is set up by it; it signs in from its
 /// card.
@@ -97,6 +100,10 @@ pub(super) struct FormField {
     // The manifest declares a number: it edits as text and saves as a
     // JSON number, the only kind the MC takes for it.
     number: bool,
+    // The pattern the manifest declares for the text, as the MC checks it.
+    pattern: Option<String>,
+    // What the driver does when the setting is not stored.
+    default: Option<Json>,
 }
 
 impl From<&Field> for FormField {
@@ -115,6 +122,8 @@ impl From<&Field> for FormField {
             keep_empty: field.keep_empty,
             boolean: false,
             number: false,
+            pattern: None,
+            default: None,
         }
     }
 }
@@ -133,6 +142,7 @@ pub(super) fn manifest_fields(entry: &Json) -> Vec<FormField> {
             let control = match str_at(field, "type") {
                 "secret" => "password",
                 "choice" => "select",
+                "boolean" => "switch",
                 _ if super::bool_at(field, "secret") => "password",
                 _ => "text",
             };
@@ -172,6 +182,11 @@ pub(super) fn manifest_fields(entry: &Json) -> Vec<FormField> {
                     keep_empty: str_at(field, "clearWhenEmpty") == "persist",
                     boolean: str_at(field, "type") == "boolean",
                     number: str_at(field, "type") == "number",
+                    pattern: field
+                        .get("pattern")
+                        .and_then(Json::as_str)
+                        .map(String::from),
+                    default: field.get("default").filter(|d| !d.is_null()).cloned(),
                 },
             )
         })
@@ -182,15 +197,16 @@ pub(super) fn manifest_fields(entry: &Json) -> Vec<FormField> {
 
 /// What a field's typed text saves as: a JSON boolean for a boolean field
 /// (`true`/`false`, trimmed, any case), a JSON number for a number field
-/// (trimmed, finite), and the text itself otherwise — including words a
-/// boolean or number cannot take, which the MC then refuses.
+/// (trimmed, finite), and the text itself otherwise. A switch put where its
+/// declared default leaves it saves as nothing (null).
 fn field_value(field: &FormField, text: &str) -> Json {
-    if field.boolean {
-        match text.trim().to_ascii_lowercase().as_str() {
-            "true" => return Json::Bool(true),
-            "false" => return Json::Bool(false),
-            _ => {}
-        }
+    if field.boolean
+        && let Some(on) = boolean(text)
+    {
+        return match &field.default {
+            Some(default) if *default == Json::Bool(on) => Json::Null,
+            _ => Json::Bool(on),
+        };
     }
     if field.number
         && let Ok(value) = text.trim().parse::<Json>()
@@ -200,6 +216,40 @@ fn field_value(field: &FormField, text: &str) -> Json {
     }
     Json::String(text.to_owned())
 }
+
+fn boolean(text: &str) -> Option<bool> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Why `field` cannot hold `text`, by the checks the MC would refuse the
+/// save with (`HalC2.Plugins.ProviderSettings`); empty text clears it.
+fn refusal(field: &FormField, text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let taken = if field.boolean {
+        boolean(text).is_some()
+    } else if field.number {
+        text.parse::<Json>().is_ok_and(|value| value.is_number())
+    } else {
+        // A pattern this cannot read is the MC's to check.
+        field
+            .pattern
+            .as_deref()
+            .and_then(|pattern| fancy_regex::Regex::new(pattern).ok())
+            .is_none_or(|pattern| pattern.is_match(text).unwrap_or(true))
+    };
+    (!taken).then(|| format!("{} cannot be \"{text}\".", field.label))
+}
+
+/// The refused texts of a form's fields, by key: what was typed and why it
+/// was not saved.
+pub(super) type Refused = HashMap<String, (String, String)>;
 
 /// A driver's form fields: its manifest's, when the MC sent them on a
 /// provider entry, and the static table only as the fallback for an MC (or a
@@ -214,8 +264,13 @@ fn form_fields(driver: &str, entry: &Json) -> Vec<FormField> {
         .unwrap_or_default()
 }
 
-/// A driver's settings with `config`'s values.
-fn fields(form: &[FormField], config: &Map<String, Json>) -> Vec<Json> {
+/// What the MC sends in place of a secret setting's value
+/// (`HalC2.ProviderSecrets`).
+const SEALED: &str = "••••••";
+
+/// A driver's settings with `config`'s values, or what was typed over one
+/// and refused.
+fn fields(form: &[FormField], config: &Map<String, Json>, refused: Option<&Refused>) -> Vec<Json> {
     form.iter()
         .map(|field| {
             let options: Vec<Json> = field
@@ -229,7 +284,19 @@ fn fields(form: &[FormField], config: &Map<String, Json>) -> Vec<Json> {
             } else {
                 None
             };
-            let mut value = config_text(stored);
+            let refused = refused.and_then(|refused| refused.get(&field.key));
+            let sealed = field.control == "password" && stored.as_str() == Some(SEALED);
+            let mut value = match refused {
+                Some((typed, _)) => typed.clone(),
+                None if sealed => String::new(),
+                None => config_text(stored),
+            };
+            if value.is_empty() && field.boolean {
+                value = field
+                    .default
+                    .as_ref()
+                    .map_or_else(|| "false".into(), config_text);
+            }
             if value.is_empty()
                 && let Some((first, _)) = field.options.first()
             {
@@ -239,10 +306,12 @@ fn fields(form: &[FormField], config: &Map<String, Json>) -> Vec<Json> {
                 "key": field.key,
                 "label": field.label,
                 "description": field.description,
-                "placeholder": field.placeholder,
+                "placeholder": if sealed { STORED_SECRET } else { field.placeholder.as_str() },
                 "control": field.control,
                 "options": options,
                 "value": value,
+                "stored": sealed,
+                "error": refused.map(|(_, why)| why.as_str()).unwrap_or_default(),
                 "secret": secret.unwrap_or(Json::Null),
             })
         })
@@ -271,9 +340,186 @@ pub(super) fn secret_reference(value: &Json) -> Option<Json> {
         .then(|| json!({"provider": provider, "reference": reference}))
 }
 
+/// An instance's variable rows while they are edited, over the ones the
+/// environment holds. A row the user touched carries `edited` and stays as
+/// they left it; the others follow the environment. One whose stored secret
+/// cannot go with its new name, or into plain text, carries that secret's
+/// name as `stored` until it gets a value: until then nothing about it is
+/// saved.
+#[derive(Clone, Debug, Default)]
+pub(super) struct VariableDraft {
+    rows: Vec<Json>,
+    // Every name the rows started from or were saved under: one of these the
+    // rows lack was removed here, any other is another client's.
+    known: HashSet<String>,
+    // Counts the edits, so a save knows whether it carried the last one.
+    edits: u64,
+    // The last edit is saved, and the environment's settings with it are
+    // still to come: the rows stand until they do.
+    saved: bool,
+}
+
+impl VariableDraft {
+    fn new(now: Vec<Json>) -> Self {
+        VariableDraft {
+            known: names(&now),
+            rows: now,
+            edits: 0,
+            saved: false,
+        }
+    }
+
+    /// The rows over what the environment holds `now`.
+    fn over(&self, now: &[Json]) -> Vec<Json> {
+        let mut rows: Vec<Json> = self
+            .rows
+            .iter()
+            .filter_map(|row| {
+                if super::bool_at(row, "edited") {
+                    return Some(row.clone());
+                }
+                now.iter()
+                    .find(|v| str_at(v, "name") == str_at(row, "name"))
+                    .cloned()
+            })
+            .collect();
+        let shown = names(&rows);
+        rows.extend(
+            now.iter()
+                .filter(|v| {
+                    let name = str_at(v, "name");
+                    !self.known.contains(name) && !shown.contains(name)
+                })
+                .cloned(),
+        );
+        rows
+    }
+
+    fn rebase(&mut self, now: &[Json]) {
+        self.rows = self.over(now);
+        self.known.extend(names(now));
+    }
+
+    /// The rows are saved: they follow the environment again, all but the
+    /// ones that were held back. Whether that is every one of them.
+    fn settle(&mut self) -> bool {
+        for row in &mut self.rows {
+            if !blank(row)
+                && !awaiting(row)
+                && let Some(row) = row.as_object_mut()
+            {
+                row.remove("edited");
+            }
+        }
+        !self.rows.iter().any(|row| super::bool_at(row, "edited"))
+    }
+}
+
+fn names(rows: &[Json]) -> HashSet<String> {
+    rows.iter()
+        .map(|row| str_at(row, "name").to_owned())
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+/// Whether the row's stored secret waits for a new value.
+fn awaiting(row: &Json) -> bool {
+    row.get("stored").is_some()
+}
+
+/// What `rows` save as over the environment's `now`; None while one of them
+/// has a name the environment cannot use.
+fn environment_of(rows: &[Json], now: &[Json]) -> Option<Vec<Json>> {
+    let mut environment = Vec::new();
+    for row in rows {
+        if invalid(row) {
+            return None;
+        }
+        if blank(row) {
+            continue;
+        }
+        if awaiting(row) {
+            let stored = str_at(row, "stored");
+            environment.extend(now.iter().find(|v| str_at(v, "name") == stored).cloned());
+            continue;
+        }
+        let name = str_at(row, "name").trim();
+        // A reference is always sensitive and holds no value of its own.
+        if let Some(secret) = secret_reference(at(row, "secret")) {
+            environment
+                .push(json!({"name": name, "value": "", "sensitive": true, "secret": secret}));
+            continue;
+        }
+        let mut variable = json!({
+            "name": name,
+            "value": str_at(row, "value"),
+            "sensitive": super::bool_at(row, "sensitive"),
+        });
+        if super::bool_at(row, "valueRedacted") {
+            variable["valueRedacted"] = Json::Bool(true);
+        }
+        environment.push(variable);
+    }
+    Some(environment)
+}
+
+/// An edit of one row: {name | value | sensitive | secret}.
+fn edit_row(row: &Json, payload: &Json) -> Json {
+    let mut row = row.as_object().cloned().unwrap_or_default();
+    row.insert("edited".into(), Json::Bool(true));
+    // The name the row's stored secret is held under.
+    let stored = match row.remove("stored") {
+        Some(name) => Some(name),
+        None if row.get("valueRedacted") == Some(&Json::Bool(true)) => row.get("name").cloned(),
+        None => None,
+    };
+    let mut entered = false;
+    if has(payload, "name") {
+        let name = input_string(payload, "name").trim().to_owned();
+        row.insert("name".into(), Json::String(name));
+    }
+    // An empty value replaces no stored secret.
+    if has(payload, "value") && (stored.is_none() || !input_string(payload, "value").is_empty()) {
+        row.insert("value".into(), Json::String(input_string(payload, "value")));
+        entered = true;
+    }
+    if has(payload, "secret") {
+        // Pointing at a secret provider drops a value held before; null
+        // holds a value again, asked for anew.
+        match secret_reference(at(payload, "secret")) {
+            Some(secret) => {
+                row.insert("secret".into(), secret);
+                row.insert("sensitive".into(), Json::Bool(true));
+                row.insert("value".into(), Json::String(String::new()));
+            }
+            None => {
+                row.remove("secret");
+            }
+        }
+        entered = true;
+    }
+    if has(payload, "sensitive") && row.get("secret").is_none() {
+        row.insert(
+            "sensitive".into(),
+            Json::Bool(input_bool(payload, "sensitive")),
+        );
+    }
+    if let Some(stored) = stored.filter(|_| !entered) {
+        let kept = row.get("name") == Some(&stored) && row.get("sensitive") == Some(&json!(true));
+        row.insert("valueRedacted".into(), Json::Bool(kept));
+        if !kept {
+            row.insert("stored".into(), stored);
+        }
+    } else if entered {
+        row.insert("valueRedacted".into(), Json::Bool(false));
+    }
+    Json::Object(row)
+}
+
 /// A row just added and left alone, which is not saved.
 fn blank(row: &Json) -> bool {
-    str_at(row, "name").trim().is_empty()
+    !awaiting(row)
+        && str_at(row, "name").trim().is_empty()
         && str_at(row, "value").is_empty()
         && super::bool_at(row, "sensitive")
         && row.get("valueRedacted").is_none()
@@ -379,59 +625,72 @@ impl ProviderSettings {
         );
     }
 
+    /// The instance's variables as the environment holds them.
+    fn held_variables(&self, instance_id: &str, driver: &str) -> Vec<Json> {
+        let settings = self.shown_settings().unwrap_or_else(|| json!({}));
+        generic_rows(&instances::of(&settings, instance_id, driver), driver)
+    }
+
+    /// The environment's settings came: the rows saved before them follow
+    /// them again.
+    pub(super) fn settle_variables(&mut self) {
+        self.variables
+            .retain(|_, draft| !std::mem::take(&mut draft.saved) || !draft.settle());
+    }
+
     /// The rows as edited; they are saved once each is complete.
-    fn set_variables(&mut self, engine: &Engine, instance_id: &str, rows: Vec<Json>) {
-        self.variables.insert(instance_id.to_owned(), rows.clone());
+    fn save_variables(&mut self, engine: &Engine, instance_id: &str, driver: &str) {
         self.publish(engine);
-        let mut environment = Vec::new();
-        for row in &rows {
-            if invalid(row) {
-                return;
-            }
-            if blank(row) {
-                continue;
-            }
-            let name = str_at(row, "name").trim();
-            // A reference is always sensitive and holds no value of its own.
-            if let Some(secret) = secret_reference(at(row, "secret")) {
-                environment
-                    .push(json!({"name": name, "value": "", "sensitive": true, "secret": secret}));
-                continue;
-            }
-            let mut variable = json!({
-                "name": name,
-                "value": str_at(row, "value"),
-                "sensitive": super::bool_at(row, "sensitive"),
-            });
-            if super::bool_at(row, "valueRedacted") {
-                variable["valueRedacted"] = Json::Bool(true);
-            }
-            environment.push(variable);
-        }
-        let own: HashSet<String> = dedicated(&self.driver_of(instance_id))
-            .into_iter()
-            .map(String::from)
-            .collect();
+        let now = self.held_variables(instance_id, driver);
+        let Some(draft) = self.variables.get_mut(instance_id) else {
+            return;
+        };
+        let Some(environment) = environment_of(&draft.rows, &now) else {
+            return;
+        };
+        draft.known.extend(names(&environment));
+        let draft = draft.clone();
+        let edits = draft.edits;
+        let own = dedicated(driver);
+        let of = driver.to_owned();
+        let settled = of.clone();
+        // The rows the save was made over, to tell the environment's answer by.
+        let before = Rc::new(RefCell::new(Vec::new()));
+        let read = before.clone();
         let id = instance_id.to_owned();
         self.edit_instance(
             engine,
             instance_id,
             move |instance| {
+                // Over the settings being written, so what another client
+                // saved since stays.
+                let now = generic_rows(&instance, &of);
+                read.replace(now.clone());
+                let Some(environment) = environment_of(&draft.over(&now), &now) else {
+                    return instance;
+                };
                 let mut next: Vec<Json> = array_at(&instance, "environment")
                     .iter()
                     .filter(|v| own.contains(str_at(v, "name")))
                     .cloned()
                     .collect();
-                next.extend(environment.iter().cloned());
+                next.extend(environment);
                 with_environment(instance, next)
             },
             Some(Box::new(
                 move |c: &mut ProviderSettings, engine: &Engine, saved| {
                     // Saved rows show as the environment keeps them (a secret
-                    // redacted); a blank one stays until it is filled in or removed.
-                    let settled = !rows.iter().any(blank);
-                    if saved && settled && c.variables.get(&id) == Some(&rows) {
-                        c.variables.remove(&id);
+                    // redacted); one held back stays until it is filled in or
+                    // removed.
+                    let told = c.held_variables(&id, &settled) != *before.borrow();
+                    if saved
+                        && let Some(draft) = c.variables.get_mut(&id)
+                        && draft.edits == edits
+                    {
+                        draft.saved = true;
+                        if told {
+                            c.settle_variables();
+                        }
                     }
                     c.publish(engine);
                 },
@@ -479,6 +738,18 @@ impl ProviderSettings {
                     return true;
                 };
                 let value = input_string(payload, "value");
+                let refused = self.refused.entry(instance_id.clone()).or_default();
+                let was_refused = refused.remove(&found.key).is_some();
+                if !has(payload, "secret")
+                    && let Some(why) = refusal(&found, &value)
+                {
+                    refused.insert(found.key, (value, why));
+                    self.publish(engine);
+                    return true;
+                }
+                if was_refused {
+                    self.publish(engine);
+                }
                 let typed = if has(payload, "secret") {
                     if found.control != "password" {
                         return true;
@@ -539,74 +810,36 @@ impl ProviderSettings {
                 if driver.is_empty() {
                     return true;
                 }
-                let mut rows = match self.variables.get(&instance_id) {
-                    Some(rows) => rows.clone(),
-                    None => {
-                        let settings = self.shown_settings().unwrap_or_else(|| json!({}));
-                        generic_rows(&instances::of(&settings, &instance_id, &driver), &driver)
-                    }
-                };
+                let now = self.held_variables(&instance_id, &driver);
+                let draft = self
+                    .variables
+                    .entry(instance_id.clone())
+                    .or_insert_with(|| VariableDraft::new(now.clone()));
+                draft.rebase(&now);
+                if action == "providerSettings.addVariable" {
+                    draft
+                        .rows
+                        .push(json!({"name": "", "value": "", "sensitive": true, "edited": true}));
+                    self.publish(engine);
+                    return true;
+                }
                 let index = if has(payload, "index") {
                     input_int(payload, "index")
                 } else {
                     -1
                 };
-                if action == "providerSettings.addVariable" {
-                    rows.push(json!({"name": "", "value": "", "sensitive": true}));
-                    self.variables.insert(instance_id, rows);
-                    self.publish(engine);
-                    return true;
-                }
-                if index < 0 || index as usize >= rows.len() {
+                if index < 0 || index as usize >= draft.rows.len() {
                     return true;
                 }
                 let index = index as usize;
+                draft.edits += 1;
+                draft.saved = false;
                 if action == "providerSettings.removeVariable" {
-                    rows.remove(index);
+                    draft.rows.remove(index);
                 } else {
-                    let mut row = rows[index].as_object().cloned().unwrap_or_default();
-                    if has(payload, "name") {
-                        let name = input_string(payload, "name").trim().to_owned();
-                        // The stored secret belongs to the old name; a renamed
-                        // row asks for its value again.
-                        let old = row.get("name").and_then(Json::as_str).unwrap_or_default();
-                        if name != old
-                            && row.get("valueRedacted").and_then(Json::as_bool) == Some(true)
-                        {
-                            row.insert("valueRedacted".into(), Json::Bool(false));
-                        }
-                        row.insert("name".into(), Json::String(name));
-                    }
-                    if has(payload, "value") {
-                        row.insert("value".into(), Json::String(input_string(payload, "value")));
-                        row.insert("valueRedacted".into(), Json::Bool(false));
-                    }
-                    if has(payload, "secret") {
-                        // Pointing at a secret provider drops a value held
-                        // before; null holds a value again, asked for anew.
-                        match secret_reference(at(payload, "secret")) {
-                            Some(secret) => {
-                                row.insert("secret".into(), secret);
-                                row.insert("sensitive".into(), Json::Bool(true));
-                                row.insert("value".into(), Json::String(String::new()));
-                            }
-                            None => {
-                                row.remove("secret");
-                            }
-                        }
-                        row.insert("valueRedacted".into(), Json::Bool(false));
-                    }
-                    if has(payload, "sensitive") && row.get("secret").is_none() {
-                        let sensitive = input_bool(payload, "sensitive");
-                        row.insert("sensitive".into(), Json::Bool(sensitive));
-                        // A secret made plain text needs its value again.
-                        if !sensitive && row.contains_key("valueRedacted") {
-                            row.insert("valueRedacted".into(), Json::Bool(false));
-                        }
-                    }
-                    rows[index] = Json::Object(row);
+                    draft.rows[index] = edit_row(&draft.rows[index], payload);
                 }
-                self.set_variables(engine, &instance_id, rows);
+                self.save_variables(engine, &instance_id, &driver);
             }
             "providerSettings.delete" => {
                 let built_in = drivers::find(&driver).is_some_and(|d| d.built_in);
@@ -771,6 +1004,15 @@ impl ProviderSettings {
                     .cloned()
                     .unwrap_or_default();
                 let value = input_string(payload, "value");
+                let refused = wizard
+                    .refused_fields
+                    .entry(wizard.driver.clone())
+                    .or_default();
+                refused.remove(&found.key);
+                if let Some(why) = refusal(&found, &value) {
+                    refused.insert(found.key, (value, why));
+                    return true;
+                }
                 let config = instances::with_config(
                     json!({"config": current}),
                     &found.key,
@@ -843,6 +1085,14 @@ impl ProviderSettings {
         wizard.attempted = true;
         if !valid {
             wizard.step = 1;
+            return;
+        }
+        if wizard
+            .refused_fields
+            .get(&driver)
+            .is_some_and(|refused| !refused.is_empty())
+        {
+            wizard.step = steps(&driver, wizard.manual).len() as i64 - 1;
             return;
         }
         let mut instance = json!({"driver": driver, "enabled": true});
@@ -929,6 +1179,7 @@ impl ProviderSettings {
 
     fn reset_instance(&mut self, engine: &Engine, driver: &str) {
         self.variables.remove(driver);
+        self.refused.remove(driver);
         let driver = driver.to_owned();
         self.save(
             engine,
@@ -956,6 +1207,7 @@ impl ProviderSettings {
         let environment = self.followed.clone();
         let registry = driver == REGISTRY;
         self.variables.remove(instance_id);
+        self.refused.remove(instance_id);
         let id = instance_id.to_owned();
         self.save(
             engine,
@@ -1139,6 +1391,7 @@ impl ProviderSettings {
             Json::Array(fields(
                 &form_fields(driver, &self.provider(instance_id)),
                 &object_at(&instance, "config"),
+                self.refused.get(instance_id),
             )),
         );
         let environment = array_at(&instance, "environment");
@@ -1161,7 +1414,7 @@ impl ProviderSettings {
             .collect();
         result.insert("secrets".into(), Json::Array(secrets));
         let rows = match self.variables.get(instance_id) {
-            Some(rows) => rows.clone(),
+            Some(draft) => draft.over(&generic_rows(&instance, driver)),
             None => generic_rows(&instance, driver),
         };
         let variables: Vec<Json> = rows
@@ -1175,7 +1428,8 @@ impl ProviderSettings {
                     "sensitive": secret.is_some() || super::bool_at(row, "sensitive"),
                     "redacted": redacted,
                     "invalid": invalid(row),
-                    "placeholder": if redacted { "Stored secret, enter a new value to replace" } else { "value" },
+                    "placeholder": if redacted { STORED_SECRET } else { "value" },
+                    "notice": if awaiting(row) { "Enter a new value to rename it or make it plain text." } else { "" },
                     "secret": secret.unwrap_or(Json::Null),
                 })
             })
@@ -1310,7 +1564,7 @@ impl ProviderSettings {
             "accentColor": str_at(&identity, "accentColor"),
             "instanceId": id,
             "instanceIdError": if wizard.attempted { drivers::validate_id(&id, &taken) } else { String::new() },
-            "fields": fields(&form_fields(driver.id, &self.provider(driver.id)), &config),
+            "fields": fields(&form_fields(driver.id, &self.provider(driver.id)), &config, wizard.refused_fields.get(driver.id)),
             "saving": wizard.saving,
         })
     }

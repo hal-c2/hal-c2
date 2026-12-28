@@ -493,7 +493,9 @@ pub fn register(steps: &mut Steps) {
     });
     steps.step(&format!("{Q} is listed"), |world, c, _| {
         // The model picker's scenarios first, then an open command palette.
-        if super::composer_picker::model_picker_lists(world, &c[0], true)? {
+        if super::composer_picker::model_picker_lists(world, &c[0], true)?
+            || super::provider_fields::variable_listed(world, &c[0])?
+        {
             return Ok(());
         }
         let title = c[0].clone();

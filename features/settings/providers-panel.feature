@@ -137,14 +137,10 @@ Feature: Providers settings panel
       Examples:
         | state                                    | message                                                             |
         | no environment is connected              | Connect an execution environment before configuring providers.      |
-
-      @backlog @desktop
-      Examples:
-        | state                                    | message                                                             |
         | the environments are still being read    | Reading connected execution environments.                           |
 
     # Legacy: apps/web/src/components/settings/ProviderSettingsPanel.logic.ts (resolveSelectedProviderEnvironmentId)
-    @backlog @desktop
+    @desktop
     Scenario Outline: The environment shown falls back when the chosen one is gone
       Given the user chose to show the providers of "Build box"
       And <situation>
@@ -212,7 +208,7 @@ Feature: Providers settings panel
   # same id rules, are in providers/provider-instances.feature.
     # Upstream #32537: only the text label inside a provider row selected that provider, leaving
     # blank space across the rest of the row unclickable.
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: Clicking anywhere on a provider row selects it without toggling its switch
       Given the Providers settings list shows several providers
       When the user clicks empty space inside a provider row
@@ -432,13 +428,13 @@ Feature: Providers settings panel
       When the MC is asked to uninstall "gemini-cli"
       Then the uninstall is refused
 
-    @backlog @desktop
+    @desktop
     Scenario: The registry step lists compatible agents before the user types
       When the user opens the ACP Registry step
       Then the compatible agents are listed without a search
       And the user is told how many were found
 
-    @backlog @desktop
+    @desktop
     Scenario: The registry is searched when typing pauses
       When the user types "gem" and keeps typing
       Then the registry is not searched on every letter
@@ -447,20 +443,20 @@ Feature: Providers settings panel
       When the user presses Enter
       Then the registry is searched at once
 
-    @backlog @desktop
+    @desktop
     Scenario: Searching again for the same text refreshes the results
       Given the user searched the ACP Registry for "gemini"
       When the user searches for "gemini" again
       Then the results are read again
       And the earlier results stay visible while they refresh
 
-    @backlog @desktop
+    @desktop
     Scenario: A registry that cannot be reached reports why
       Given the ACP Registry cannot be reached from the environment
       When the user opens the ACP Registry step
       Then the user is shown the reason the search failed
 
-    @backlog @desktop
+    @desktop
     Scenario Outline: An agent being prepared says what is happening
       Given the registry agent "<agent>" is distributed <distribution>
       When the user adds "<agent>"
@@ -472,14 +468,14 @@ Feature: Providers settings panel
         | gemini-cli | as a binary  | Downloading |
         | other-cli  | as a package | Preparing   |
 
-    @backlog @desktop
+    @desktop
     Scenario: An agent that cannot be prepared says why and the user can try another
       Given preparing "gemini-cli" fails with "The agent could not be downloaded."
       When the user adds "gemini-cli"
       Then the user is shown "The agent could not be downloaded."
       And the user can search for and add another agent
 
-    @backlog @desktop
+    @desktop
     Scenario: Registry icons are only fetched from the official registry
       Given a registry agent has an icon outside the official registry address
       When the registry results are shown
@@ -508,7 +504,7 @@ Feature: Providers settings panel
   @priority-low
   Rule: Native ACP sessions and model providers
 
-    @backlog @desktop
+    @desktop
     Scenario: Native sessions are listed for one project at a time
       Given the environment has the projects "hal-c2" and "shop"
       When the user lists the native sessions of the agent
@@ -516,13 +512,13 @@ Feature: Providers settings panel
       When the user chooses "shop"
       Then the sessions of "shop" are listed
 
-    @backlog @desktop
+    @desktop
     Scenario: Native sessions need a project to import into
       Given the environment has no projects
       When the user opens an agent that lists native sessions
       Then the user is told to add a project before importing sessions
 
-    @backlog @desktop
+    @desktop
     Scenario: A long list of native sessions loads more on request
       Given the agent has more native sessions than it returns at once
       When the user lists the native sessions
@@ -530,14 +526,14 @@ Feature: Providers settings panel
       When the user loads more
       Then the next page is added below the first
 
-    @backlog @desktop
+    @desktop
     Scenario: Importing a session that was already imported says so
       Given a native session was already imported as a thread
       When the user imports that session again
       Then the user is told it was already imported
       And no second thread is created
 
-    @backlog @desktop
+    @desktop
     Scenario Outline: Only what the agent supports is offered for native sessions
       Given the agent <ability>
       When the user opens its native sessions
@@ -549,7 +545,7 @@ Feature: Providers settings panel
         | can list but not resume or load | sessions are listed but cannot be imported |
         | can list but not delete         | sessions are listed without delete       |
 
-    @backlog @desktop
+    @desktop
     Scenario: Deleting a native session asks first and names it
       Given the agent has a native session titled "Fix login"
       When the user deletes that session
@@ -557,24 +553,24 @@ Feature: Providers settings panel
       When the user cancels
       Then the session is still listed
 
-    @backlog @desktop
+    @desktop
     Scenario: A session without a title is named by its id when deleting
       Given the agent has a native session with no title and the id "s-42"
       When the user deletes that session
       Then the user is asked to confirm permanently deleting "s-42"
 
-    @backlog @desktop
+    @desktop
     Scenario: One session operation at a time per project
       Given the user is importing a native session
       Then listing, importing, deleting and changing project are unavailable until it finishes
 
-    @backlog @desktop
+    @desktop
     Scenario: A failed session or provider operation is reported with its reason
       Given the agent refuses to list its sessions with "Not signed in."
       When the user lists the native sessions
       Then the user is told the sessions could not be listed and why
 
-    @backlog @desktop
+    @desktop
     Scenario Outline: A model provider needs an API type and a base URL before saving
       Given the agent offers a configurable model provider
       When the user leaves <missing> empty
@@ -585,33 +581,33 @@ Feature: Providers settings panel
         | the API type |
         | the base URL |
 
-    @backlog @desktop
+    @desktop
     Scenario: A model provider's API type is chosen from what the agent supports
       Given the agent's model provider supports two API types
       When the user opens the model provider
       Then only those two API types are offered
       And a model provider already set shows its current API type and base URL
 
-    @backlog @desktop
+    @desktop
     Scenario: A model provider shows whether it is configured
       Given the agent has one model provider configured and one that is not
       When the user lists the agent's model providers
       Then the configured one is marked "Configured" and the other "Disabled"
 
-    @backlog @desktop
+    @desktop
     Scenario: Disabling a model provider asks first
       When the user disables a configured model provider
       Then the user is asked to confirm disabling it by name
       When the user cancels
       Then the model provider stays configured
 
-    @backlog @desktop
+    @desktop
     Scenario: Saved headers are never shown again
       Given a model provider was saved with an authorization header
       When the user lists the agent's model providers again
       Then the headers field is empty and says headers are write-only
 
-    @backlog @desktop
+    @desktop
     Scenario Outline: Logging out is offered only when the agent cannot be signed in from HAL-C2
       Given the agent can sign out and <sign-in>
       When the user opens the agent's native sessions
@@ -694,12 +690,12 @@ Feature: Providers settings panel
       Given the instance keeps "API_KEY" as a stored secret
       When the user renames the variable "API_KEY" to "OPENAI_KEY"
       Then "OPENAI_KEY" asks for a new value instead of showing a stored secret
-      And the secret stored for "API_KEY" is forgotten
+      When the user enters a new value for "OPENAI_KEY"
+      Then the secret stored for "API_KEY" is forgotten
 
     # Upstream #23168: renaming a stored secret, or making it plain text, quietly emptied it and the
-    # provider lost its key. Upstream asks for a new value first; the passing scenario above
-    # still renames and forgets the secret until the desktop follows.
-    @backlog @shared @priority-high
+    # provider lost its key. A new value comes first, and the scenario above has the user enter it.
+    @shared @backlog-mobile @backlog-tui @priority-high
     Scenario Outline: A stored secret keeps its value until the user enters a new one
       Given the instance keeps "API_KEY" as a stored secret
       When the user tries to <change> without entering a new value
@@ -713,7 +709,7 @@ Feature: Providers settings panel
         | make it plain text         |
 
     # Upstream #20446: any provider setting entered like a password is treated as a secret.
-    @mc @desktop @backlog-desktop @priority-high
+    @mc @desktop @priority-high
     Scenario: A provider setting entered like a password is stored as a secret
       Given a provider offers a setting that is entered like a password
       When the user saves a value for it
@@ -767,7 +763,7 @@ Feature: Providers settings panel
       Then the provider still gets the value saved before
 
     # Upstream #20446: a saved secret field can be cleared from the form.
-    @backlog @desktop
+    @desktop
     Scenario: A saved secret setting can be cleared
       Given the OpenCode instance keeps a stored server password
       When the user clears the server password
@@ -828,7 +824,7 @@ Feature: Providers settings panel
       Then the instance no longer stores a server URL
       And the settings the panel does not show are kept as they were
 
-    @backlog @desktop
+    @desktop
     Scenario Outline: A switch left at its default is not stored
       Given a provider setting that is <default> by default and currently <stored>
       When the user sets it to <chosen>
@@ -858,7 +854,7 @@ Feature: Providers settings panel
         | the user added an instance of it   |
         | the user gave it a binary path     |
 
-    @backlog @desktop
+    @desktop
     Scenario: A link to a provider that was removed does not open another account
       Given the user follows a link to the instance "claudeAgent_work"
       And that instance no longer exists on this environment
@@ -866,13 +862,13 @@ Feature: Providers settings panel
       Then the user is told the provider instance is no longer available on this device
       And no other instance is selected or changed
 
-    @backlog @desktop
+    @desktop
     Scenario: A link to a provider opens that instance
       Given the user follows a link to the instance "claudeAgent_work"
       When the Providers settings open
       Then "claudeAgent_work" is shown for editing
 
-    @backlog @desktop
+    @desktop
     Scenario: With no providers configured the panel says so
       Given the environment has no provider instances
       When the user opens the Providers settings
@@ -903,7 +899,7 @@ Feature: Providers settings panel
 
     # Upstream #35100: typing an invalid provider field value such as "300k" for Claude's
     # auto-compact window saved into the instance config and caused the MC to mark Claude offline.
-    @backlog @desktop @priority-high
+    @desktop @priority-high
     Scenario: An invalid provider setting value is refused at its field instead of taking the provider offline
       Given the user is editing a Claude provider instance
       When the user enters an invalid value such as "300k" for the auto-compact window
@@ -911,7 +907,7 @@ Feature: Providers settings panel
       And Claude stays available instead of failing config validation
 
     # Upstream #30115: a variable row the user was still typing vanished when another client saved a variable.
-    @backlog @shared
+    @shared @backlog-mobile @backlog-tui
     Scenario: A variable being typed survives another client's change to the instance
       Given the user is typing a new environment variable "API_URL" on the instance
       When another client saves the variable "TOKEN" on the same instance
@@ -943,7 +939,7 @@ Feature: Providers settings panel
       Then the environment removes it
       And the card offers installing Antigravity again
 
-    @backlog @desktop @plugin-antigravity
+    @desktop @plugin-antigravity
     Scenario Outline: The runtime card says where the runtime stands
       Given <state>
       When the user opens the Antigravity instance
@@ -960,7 +956,7 @@ Feature: Providers settings panel
         | a custom binary path is set and nothing runs there            | The configured Antigravity runtime is unavailable.  |
         | a custom binary path is set and the instance is off           | The configured Antigravity runtime has not been checked. |
 
-    @backlog @desktop @plugin-antigravity
+    @desktop @plugin-antigravity
     Scenario Outline: The install action names what it will do
       Given <state>
       When the user opens the Antigravity instance
@@ -974,14 +970,14 @@ Feature: Providers settings panel
         | the runtime is installed and current          | Reinstall Antigravity       |
         | the last installation failed                  | Retry installation          |
 
-    @backlog @desktop @plugin-antigravity
+    @desktop @plugin-antigravity
     Scenario: Removing the runtime says what is kept
       Given the Antigravity runtime is installed on "Laptop"
       When the user removes the downloaded runtime
       Then the user is asked to confirm removing it from "Laptop"
       And the question says the Google sign-in and thread history are kept
 
-    @backlog @desktop @plugin-antigravity
+    @desktop @plugin-antigravity
     Scenario: A custom binary path is not hidden by a managed install
       Given a managed runtime is installed
       And the instance's binary path points at a runtime that does not work
@@ -1001,13 +997,13 @@ Feature: Providers settings panel
         | the session may only view providers     | Provider setup is read-only.                 |
         | the environment is too old for setup    | Update this environment to manage Antigravity. |
 
-    @backlog @desktop @plugin-antigravity
+    @desktop @plugin-antigravity
     Scenario: Pressing sign in twice starts one sign-in
       Given Antigravity is signed out
       When the user presses sign in twice before the first start has answered
       Then one sign-in is started
 
-    @backlog @desktop @plugin-antigravity
+    @desktop @plugin-antigravity
     Scenario Outline: Sign-in actions follow what is known about the account
       Given the account is <account>
       When the user opens the Antigravity instance
@@ -1020,14 +1016,14 @@ Feature: Providers settings panel
         | signed in, with the runtime unable to name the account  | change account and sign out |
         | signed in earlier but its credentials expired            | sign in again              |
 
-    @backlog @desktop @plugin-antigravity
+    @desktop @plugin-antigravity
     Scenario: A sign-in is finished from the pasted address only while it is current
       Given the user pasted a return address for a sign-in that was since replaced
       When the user submits it
       Then nothing is sent to the environment
       And the sign-in state is read again
 
-    @backlog @desktop @plugin-antigravity
+    @desktop @plugin-antigravity
     Scenario: A pasted return address shows signed in only once the environment confirms it
       Given the user submitted a return address
       When the environment has not yet verified the sign-in
@@ -1035,7 +1031,7 @@ Feature: Providers settings panel
       When the environment confirms the sign-in
       Then the card says the user is signed in
 
-    @backlog @desktop @plugin-antigravity @priority-low
+    @desktop @plugin-antigravity @priority-low
     Scenario: The same status message is shown once
       Given the runtime and the sign-in report the same problem
       When the user opens the Antigravity instance
@@ -1153,20 +1149,20 @@ Feature: Providers settings panel
       When the user pastes "http://localhost:1455/callback?code=abc" as the final sign-in address
       Then the environment finishes the sign-in with "http://localhost:1455/callback?code=abc"
 
-    @backlog @desktop
+    @desktop
     Scenario: Signing out says what it will stop
       Given "Gemini" is signed in from HAL-C2 on "Laptop"
       When the user signs out of "Gemini"
       Then the user is asked to confirm signing out of "Gemini" on "Laptop"
       And the question says threads sharing the sign-in are stopped and thread history is kept
 
-    @backlog @desktop
+    @desktop
     Scenario: A device code is shown to type in the browser
       Given "Gemini" can sign in from HAL-C2 and is signed out
       When the user signs in to "Gemini" and the agent asks for a device code
       Then the code is shown with the instruction to enter it in the browser
 
-    @backlog @desktop
+    @desktop
     Scenario: The sign-in link can be copied
       Given "Gemini" is waiting for the user to finish signing in in the browser
       When the user copies the sign-in link
@@ -1174,13 +1170,13 @@ Feature: Providers settings panel
       When the clipboard cannot be written
       Then the user is told the link could not be copied
 
-    @backlog @desktop
+    @desktop
     Scenario: A sign-in page that cannot be opened offers the link
       Given "Gemini" is waiting for the user to finish signing in in the browser
       When the user opens the sign-in page and the computer cannot open it
       Then the user is told to copy the link and open it in a browser
 
-    @backlog @desktop
+    @desktop
     Scenario Outline: The panel says what sign-in is possible
       Given <state>
       When the user opens the instance
@@ -1192,20 +1188,20 @@ Feature: Providers settings panel
         | the agent advertises no sign-in the app can run     | No in-app sign-in advertised. Follow the provider's docs to finish setup. |
         | the agent can sign in and the user is signed out    | Sign in on Laptop.                                                   |
 
-    @backlog @desktop
+    @desktop
     Scenario: A method the agent no longer offers is not sent
       Given the user chose the sign-in method "API key"
       And the agent stopped offering "API key"
       When the user signs in
       Then the sign-in starts with the provider's default method
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A long pasted answer reaches the sign-in terminal in pieces in order
       Given the agent's login terminal waits for input
       When the user pastes 10,000 characters into the sign-in terminal
       Then the environment receives them in order, 4,096 characters at a time
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A failed send to the sign-in terminal drops what was still queued
       Given the user pasted a long answer into the sign-in terminal
       When the environment rejects one piece

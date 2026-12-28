@@ -53,6 +53,16 @@ pub(super) fn options_of(selection: &Obj) -> Vec<Json> {
         .unwrap_or_default()
 }
 
+/// The environment `target`, a thread or a draft, runs on; empty for neither.
+fn target_environment(engine: &Engine, target: &str) -> String {
+    match drafts::draft(engine, target) {
+        Some(draft) => draft.environment_id,
+        None => thread_of(engine, target)
+            .map(|t| t.environment_id)
+            .unwrap_or_default(),
+    }
+}
+
 impl Composer {
     /// The route thread's requests, plan and queue; a draft's sending.
     pub(super) fn turn_state(&self, engine: &Engine) -> Json {
@@ -570,13 +580,7 @@ impl Composer {
         } else {
             "refine"
         };
-        let mut environment_id = thread
-            .as_ref()
-            .map(|t| t.environment_id.clone())
-            .unwrap_or_default();
-        if is_draft && let Some(draft) = drafts::draft(engine, &target) {
-            environment_id = draft.environment_id;
-        }
+        let environment_id = target_environment(engine, &target);
         let offline = !store::with(engine, |s| s.environment_online(&environment_id));
         let no_provider = !self.catalogue.iter().any(Instance::ready);
         let busy = is_draft && self.launching.contains(&target);
@@ -787,6 +791,8 @@ impl Composer {
         let images = self.on_images();
         let stand_in = model::no_provider_stand_in(&self.catalogue);
         json!({
+            // Whose providers these are.
+            "environmentId": target_environment(engine, &target),
             "instances": instances,
             "locked": !images && thread.as_ref().is_some_and(|t| t.runtime.is_some()),
             // What stands where the model would be when no provider can run

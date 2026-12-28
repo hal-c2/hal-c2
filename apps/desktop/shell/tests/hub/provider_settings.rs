@@ -909,17 +909,18 @@ fn a_visible_number_manifest_field_saves_as_a_json_number() {
     );
     accept_write(&hub, 2);
 
-    // Words a number cannot take are passed on for the MC to refuse, and
-    // a text field's "3" stays text.
+    // Words a number cannot take are refused where they were typed, and a
+    // text field's "3" stays text.
+    let sent = writes(&hub);
     hub.dispatch(
         "providerSettings.field",
         json!({"instanceId": "grok", "key": "retries", "value": "many"}),
     );
-    assert_eq!(
-        written(&hub)["providerInstances"]["grok"]["config"]["retries"],
-        json!("many")
-    );
-    accept_write(&hub, 3);
+    settle(&hub);
+    assert_eq!(writes(&hub), sent);
+    let retries = card(&hub, "grok")["fields"][0].clone();
+    assert_eq!(retries["value"], "many");
+    assert_eq!(retries["error"], "Retries cannot be \"many\".");
     hub.dispatch(
         "providerSettings.field",
         json!({"instanceId": "grok", "key": "binaryPath", "value": "3"}),
@@ -928,7 +929,101 @@ fn a_visible_number_manifest_field_saves_as_a_json_number() {
         written(&hub)["providerInstances"]["grok"]["config"]["binaryPath"],
         json!("3")
     );
-    accept_write(&hub, 4);
+    accept_write(&hub, 3);
+    // Clearing the refused one leaves nothing refused.
+    hub.dispatch(
+        "providerSettings.field",
+        json!({"instanceId": "grok", "key": "retries", "value": ""}),
+    );
+    assert_eq!(card(&hub, "grok")["fields"][0]["error"], "");
+}
+
+#[test]
+fn a_value_the_manifest_refuses_is_not_saved_and_says_so() {
+    let mut claude = provider("claudeAgent", "claudeAgent");
+    claude["instanceSettings"] = json!([{
+        "key": "autoCompactWindow", "label": "Auto-compact after", "type": "text",
+        "pattern": "^(?:|[1-9][0-9]{5}|1000000)$",
+    }]);
+    let settings = json!({"providerInstances": {"claudeAgent": {
+        "driver": "claudeAgent", "config": {"autoCompactWindow": "300000"},
+    }}});
+    let (hub, _dir) = opened(settings, vec![claude], true);
+    let typed = |value: &str| {
+        hub.dispatch(
+            "providerSettings.field",
+            json!({"instanceId": "claudeAgent", "key": "autoCompactWindow", "value": value}),
+        );
+        settle(&hub);
+        card(&hub, "claudeAgent")["fields"][0].clone()
+    };
+
+    let field = typed("300k");
+    assert_eq!(field["value"], "300k", "what was typed stays: {field}");
+    assert_eq!(field["error"], "Auto-compact after cannot be \"300k\".");
+    assert_eq!(writes(&hub), 0);
+
+    let field = typed("400000");
+    assert_eq!(field["error"], "", "{field}");
+    assert_eq!(
+        written(&hub)["providerInstances"]["claudeAgent"]["config"]["autoCompactWindow"],
+        "400000"
+    );
+}
+
+#[test]
+fn a_switch_put_at_its_default_is_stored_no_longer() {
+    let mut grok = provider("grok", "grok");
+    grok["instanceSettings"] = json!([
+        {"key": "telemetry", "label": "Telemetry", "type": "boolean", "default": true},
+    ]);
+    let settings = json!({"providerInstances": {"grok": {
+        "driver": "grok", "config": {"telemetry": false, "binaryPath": "/opt/grok"},
+    }}});
+    let (hub, _dir) = opened(settings, vec![grok], true);
+    let field = card(&hub, "grok")["fields"][0].clone();
+    assert_eq!(
+        (&field["control"], &field["value"]),
+        (&json!("switch"), &json!("false"))
+    );
+
+    hub.dispatch(
+        "providerSettings.field",
+        json!({"instanceId": "grok", "key": "telemetry", "value": "true"}),
+    );
+    assert_eq!(
+        written(&hub)["providerInstances"]["grok"]["config"],
+        json!({"binaryPath": "/opt/grok"})
+    );
+    accept_write(&hub, 2);
+    assert_eq!(card(&hub, "grok")["fields"][0]["value"], "true");
+}
+
+#[test]
+fn a_stored_secret_setting_shows_as_stored_and_can_be_cleared() {
+    let mut opencode = provider("opencode", "opencode");
+    opencode["instanceSettings"] = json!([
+        {"key": "serverPassword", "label": "Server password", "type": "secret"},
+    ]);
+    let settings = json!({"providerInstances": {"opencode": {
+        "driver": "opencode",
+        "config": {"serverPassword": "••••••", "serverUrl": "http://desk:4096"},
+    }}});
+    let (hub, _dir) = opened(settings, vec![opencode], true);
+    let field = card(&hub, "opencode")["fields"][0].clone();
+    assert_eq!(field["stored"], true);
+    assert_eq!(field["value"], "", "the seal is no value: {field}");
+
+    hub.dispatch(
+        "providerSettings.field",
+        json!({"instanceId": "opencode", "key": "serverPassword", "value": ""}),
+    );
+    assert_eq!(
+        written(&hub)["providerInstances"]["opencode"]["config"],
+        json!({"serverUrl": "http://desk:4096"})
+    );
+    accept_write(&hub, 2);
+    assert_eq!(card(&hub, "opencode")["fields"][0]["stored"], false);
 }
 
 #[test]
@@ -1048,12 +1143,25 @@ fn a_variable_is_saved_once_complete_and_kept_as_a_secret() {
         "Stored secret, enter a new value to replace"
     );
 
-    // Renamed, it asks for its value again.
+    // Renamed, it asks for its value again and is not saved until it has it.
+    let sent = writes(&hub);
     hub.dispatch(
         "providerSettings.variable",
         json!({"instanceId": "codex", "index": 0, "name": "OTHER_TOKEN"}),
     );
-    assert_eq!(card(&hub, "codex")["variables"][0]["redacted"], false);
+    settle(&hub);
+    let row = card(&hub, "codex")["variables"][0].clone();
+    assert_eq!(row["redacted"], false);
+    assert_eq!(
+        row["notice"],
+        "Enter a new value to rename it or make it plain text."
+    );
+    if writes(&hub) > sent {
+        assert_eq!(
+            written(&hub)["providerInstances"]["codex"]["environment"],
+            json!([{"name": "API_TOKEN", "value": "", "sensitive": true, "valueRedacted": true}])
+        );
+    }
 
     hub.dispatch(
         "providerSettings.removeVariable",
@@ -1064,6 +1172,172 @@ fn a_variable_is_saved_once_complete_and_kept_as_a_secret() {
             .get("environment")
             .is_none()
     );
+}
+
+/// Codex holding the stored secret API_KEY.
+fn codex_with_a_secret() -> (Hub, tempfile::TempDir) {
+    opened(
+        json!({"providerInstances": {"codex": {
+            "driver": "codex",
+            "environment": [{"name": "API_KEY", "value": "", "sensitive": true, "valueRedacted": true}],
+        }}}),
+        vec![provider("codex", "codex")],
+        true,
+    )
+}
+
+/// The names in Codex's variable rows.
+fn variable_names(hub: &Hub) -> Vec<String> {
+    card(hub, "codex")["variables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+fn row(hub: &Hub, index: usize, edit: Json) {
+    let mut payload = json!({"instanceId": "codex", "index": index});
+    for (key, value) in edit.as_object().unwrap() {
+        payload[key] = value.clone();
+    }
+    hub.dispatch("providerSettings.variable", payload);
+    settle(hub);
+}
+
+#[test]
+fn a_stored_secret_changes_name_only_with_a_new_value() {
+    let (hub, _dir) = codex_with_a_secret();
+    row(&hub, 0, json!({"name": "OPENAI_KEY"}));
+    for (_, method, payload) in hub.mc.calls.borrow().iter() {
+        if method == WRITE {
+            assert_eq!(
+                payload["settings"]["providerInstances"]["codex"]["environment"][0]["name"],
+                "API_KEY"
+            );
+        }
+    }
+    // Its old name back, it is the stored secret again.
+    row(&hub, 0, json!({"name": "API_KEY"}));
+    let shown = card(&hub, "codex")["variables"][0].clone();
+    assert_eq!(
+        (&shown["redacted"], &shown["notice"]),
+        (&json!(true), &json!(""))
+    );
+
+    row(&hub, 0, json!({"name": "OPENAI_KEY", "value": "sk-new"}));
+    assert_eq!(
+        written(&hub)["providerInstances"]["codex"]["environment"],
+        json!([{"name": "OPENAI_KEY", "value": "sk-new", "sensitive": true}])
+    );
+}
+
+#[test]
+fn another_clients_variable_joins_the_rows_being_edited() {
+    let (hub, _dir) = codex_and_claude();
+    hub.dispatch(
+        "providerSettings.addVariable",
+        json!({"instanceId": "codex"}),
+    );
+    row(&hub, 0, json!({"name": "1BAD"}));
+    let listed = || json!([provider("codex", "codex")]);
+    let theirs = json!({"providerInstances": {"codex": {
+        "driver": "codex",
+        "environment": [{"name": "THEIRS", "value": "1", "sensitive": false}],
+    }}});
+    send_config(&hub, json!({"settings": theirs, "providers": listed()}), 2);
+    let names = || variable_names(&hub);
+    assert_eq!(names(), ["1BAD", "THEIRS"], "the half-typed row stays");
+
+    // Once it is complete both are saved.
+    row(&hub, 0, json!({"name": "MINE", "value": "2"}));
+    let saved = written(&hub)["providerInstances"]["codex"]["environment"].clone();
+    let saved: Vec<&Json> = saved
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| &v["name"])
+        .collect();
+    assert_eq!(saved, ["MINE", "THEIRS"]);
+
+    // One removed here is not taken for another client's.
+    hub.dispatch(
+        "providerSettings.removeVariable",
+        json!({"instanceId": "codex", "index": 1}),
+    );
+    assert_eq!(names(), ["MINE"]);
+}
+
+/// The MC may answer a save before it sends the settings saved: the rows stay
+/// as edited until those come, and follow them after.
+#[test]
+fn a_saved_variable_stays_until_the_settings_with_it_come() {
+    let (hub, _dir) = codex_and_claude();
+    hub.dispatch(
+        "providerSettings.addVariable",
+        json!({"instanceId": "codex"}),
+    );
+    row(&hub, 0, json!({"name": "MINE"}));
+    let settings = written(&hub);
+    answer(&hub, "env-1", WRITE, Ok(json!({"version": 2})));
+    assert_eq!(variable_names(&hub), ["MINE"]);
+
+    let sent = |settings: &Json, version| {
+        send_config(
+            &hub,
+            json!({"settings": settings, "providers": [provider("codex", "codex")]}),
+            version,
+        );
+    };
+    sent(&settings, 2);
+    assert_eq!(variable_names(&hub), ["MINE"]);
+    // Another client's change to it shows: the row is the environment's again.
+    let mut theirs = settings.clone();
+    theirs["providerInstances"]["codex"]["environment"] = json!([]);
+    sent(&theirs, 3);
+    assert_eq!(variable_names(&hub), Vec::<String>::new());
+
+    // One removed does not come back meanwhile either.
+    sent(&settings, 4);
+    hub.dispatch(
+        "providerSettings.removeVariable",
+        json!({"instanceId": "codex", "index": 0}),
+    );
+    settle(&hub);
+    answer(&hub, "env-1", WRITE, Ok(json!({"version": 5})));
+    assert_eq!(variable_names(&hub), Vec::<String>::new());
+}
+
+/// A desktop paired with nothing has nothing to wait for; one whose
+/// connection has yet to say what it has does.
+#[test]
+fn no_environment_reads_as_loading_only_while_one_may_come() {
+    let hub = Hub::with(Launch {
+        mc_origin: Some("http://127.0.0.1:3773".into()),
+        ..Launch::default()
+    });
+    open(&hub, SECTION);
+    assert_eq!(page(&hub)["status"], "none");
+    hub.mc.set_ready(&hub.engine, true);
+    settle(&hub);
+    assert_eq!(page(&hub)["status"], "loading");
+}
+
+#[test]
+fn the_providers_of_another_environment_show_when_the_chosen_ones_go() {
+    let (hub, _dir) = codex_and_claude();
+    hub.dispatch("providerSettings.environment", json!({"id": "env-2"}));
+    assert_eq!(page(&hub)["environmentId"], "env-2");
+    let gone = |mc: &str| {
+        hub.mc.frame(
+            &hub.engine,
+            "shell",
+            "",
+            json!({"t": "shell.mc", "mc": mc, "online": false, "removed": true}),
+        );
+    };
+    gone("mc-2");
+    assert_eq!(page(&hub)["environmentId"], "env-1");
 }
 
 #[test]
@@ -1327,6 +1601,82 @@ fn terminal_keystrokes_go_one_request_at_a_time_in_order() {
         "The provider sign-in terminal is no longer available."
     );
     assert_eq!(pending_respond(&hub), 0);
+}
+
+/// Opens nothing, as where no browser is set up.
+struct NoBrowser;
+
+impl ljos::prelude::OpenUrlService for NoBrowser {
+    fn open(&self, _url: &str) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_callback_from_an_earlier_sign_in_is_not_sent() {
+    let (hub, _dir) = codex_and_claude();
+    auth(&hub, "codex", browser_flow("codex"));
+    assert_eq!(card(&hub, "codex")["account"]["flowId"], "flow-1");
+    let (followed, _) = shape(&hub, "providerAuth", "codex").unwrap();
+    let paste = |flow_id: &str| {
+        hub.dispatch(
+            "providerSettings.signInCallback",
+            json!({"instanceId": "codex", "url": "http://localhost:1455/cb", "flowId": flow_id}),
+        );
+    };
+    paste("flow-0");
+    assert_eq!(count(&hub, "provider.auth.complete"), 0);
+    assert_eq!(
+        card(&hub, "codex")["account"]["error"],
+        "That address belongs to an earlier sign-in. Finish the current one."
+    );
+    // The environment is asked where the sign-in stands, once.
+    let (again, _) = shape(&hub, "providerAuth", "codex").unwrap();
+    assert_ne!(again, followed);
+    auth(&hub, "codex", browser_flow("codex"));
+    paste("flow-1");
+    assert_eq!(
+        last(&hub, "env-1", "provider.auth.complete")["flowId"],
+        "flow-1"
+    );
+}
+
+#[test]
+fn a_sign_in_page_that_does_not_open_says_how_to_reach_it() {
+    let (hub, _dir) = codex_and_claude();
+    Platform::of(&hub.engine).set_open_url(Rc::new(NoBrowser));
+    auth(&hub, "codex", browser_flow("codex"));
+    hub.dispatch(
+        "providerSettings.openSignIn",
+        json!({"instanceId": "codex"}),
+    );
+    assert_eq!(
+        card(&hub, "codex")["account"]["error"],
+        "Could not open the sign-in page. Copy the sign-in link and open it in a browser."
+    );
+    hub.dispatch(
+        "providerSettings.copySignInLink",
+        json!({"instanceId": "codex"}),
+    );
+    assert_eq!(card(&hub, "codex")["account"]["error"], "");
+}
+
+#[test]
+fn a_sign_in_terminal_gone_says_when_input_was_lost() {
+    let (hub, _dir) = codex_and_claude();
+    auth(&hub, "codex", terminal_flow("codex"));
+    for data in ["a", "b"] {
+        hub.dispatch(
+            "providerSettings.signInTerminal",
+            json!({"instanceId": "codex", "data": data}),
+        );
+    }
+    answer(&hub, "env-1", "provider.auth.respond", Err(failure("gone")));
+    assert_eq!(
+        card(&hub, "codex")["account"]["error"],
+        "Some of your input was not sent. The provider sign-in terminal is no longer available."
+    );
+    assert_eq!(count(&hub, "provider.auth.respond"), 1);
 }
 
 #[test]
@@ -1676,6 +2026,63 @@ fn the_antigravity_runtime_installs_cancels_and_is_removed() {
     assert_eq!(card(&hub, "antigravity")["runtime"]["error"], "In use");
 }
 
+#[test]
+fn an_antigravity_of_the_users_own_is_not_called_installed_by_the_managed_one() {
+    let mut antigravity = provider("antigravity", "antigravity");
+    antigravity["installed"] = json!(false);
+    antigravity["setup"] = json!({"canAuthenticate": true, "canInstall": true});
+    let status = |enabled: bool, path: &str| {
+        let mut listed = antigravity.clone();
+        listed["enabled"] = json!(enabled);
+        let (hub, _dir) = opened(
+            json!({"providerInstances": {"antigravity": {
+                "driver": "antigravity", "enabled": enabled, "config": {"binaryPath": path},
+            }}}),
+            vec![listed],
+            true,
+        );
+        install(
+            &hub,
+            "antigravity",
+            json!({"phase": "idle", "installedVersion": "1.0.0", "canRemove": true}),
+        );
+        card(&hub, "antigravity")["runtime"]["status"].clone()
+    };
+    assert_eq!(status(true, ""), "Installed.");
+    assert_eq!(
+        status(true, "/opt/agy"),
+        "The configured Antigravity runtime is unavailable."
+    );
+    assert_eq!(
+        status(false, "/opt/agy"),
+        "The configured Antigravity runtime has not been checked."
+    );
+}
+
+#[test]
+fn a_problem_the_runtime_and_the_sign_in_share_shows_once() {
+    let mut antigravity = provider("antigravity", "antigravity");
+    antigravity["setup"] = json!({"canAuthenticate": true, "canInstall": true});
+    let (hub, _dir) = opened(json!({}), vec![antigravity], true);
+    install(
+        &hub,
+        "antigravity",
+        json!({"phase": "failed", "message": "No network."}),
+    );
+    assert_eq!(
+        card(&hub, "antigravity")["runtime"]["message"],
+        "No network."
+    );
+    auth(
+        &hub,
+        "antigravity",
+        json!({"instanceId": "antigravity", "phase": "failed", "message": "No network."}),
+    );
+    let card = card(&hub, "antigravity");
+    assert_eq!(card["account"]["error"], "No network.");
+    assert_eq!(card["runtime"]["message"], "");
+}
+
 // ---- A registry agent's sessions -------------------------------------------
 
 #[test]
@@ -1758,6 +2165,253 @@ fn a_registry_agents_sessions_are_listed_imported_and_deleted() {
     );
 }
 
+const GOOSE: &str = "acpRegistry_goose";
+const LIST: &str = "server.listAcpRegistrySessions";
+const PROJECTS: [&str; 2] = ["p1", "p2"];
+
+/// Goose, listing its own sessions, with the projects p1 and p2 to ask it from.
+fn goose_with_two_projects() -> (Hub, tempfile::TempDir) {
+    let mut goose = provider(GOOSE, "acpRegistry");
+    goose["setup"] = json!({});
+    goose["nativeSessions"] = json!({"canList": true, "canLoad": true, "canDelete": true});
+    let (hub, dir) = opened(
+        json!({"providerInstances": {GOOSE: {"driver": "acpRegistry", "config": {"agentId": "goose"}}}}),
+        vec![goose],
+        true,
+    );
+    hub.mc.frame(
+        &hub.engine,
+        "shell",
+        "",
+        json!({"t": "shell",
+               "mcs": [{"mc": "mc-1",
+                        "environment": {"environmentId": "env-1", "label": "Laptop", "capabilities": {}},
+                        "online": true, "epoch": "e1", "rev": 2}],
+               "rows": [["mc-1", "p1", "project", {"id": "p1", "title": "Ljos", "workspaceRoot": "/w/ljos"}],
+                        ["mc-1", "p2", "project", {"id": "p2", "title": "Shop", "workspaceRoot": "/w/shop"}]]}),
+    );
+    (hub, dir)
+}
+
+#[test]
+fn choosing_another_project_lists_its_sessions_once_some_were_listed() {
+    let (hub, _dir) = goose_with_two_projects();
+    let choose = |id: &str| {
+        hub.dispatch(
+            "providerSettings.acpProject",
+            json!({"instanceId": GOOSE, "projectId": id}),
+        );
+    };
+    // Nothing was listed yet, so nothing is asked.
+    choose("p2");
+    assert_eq!(count(&hub, LIST), 0);
+    choose("p1");
+    hub.dispatch("providerSettings.acpSessions", json!({"instanceId": GOOSE}));
+    answer(
+        &hub,
+        "env-1",
+        LIST,
+        Ok(json!({"sessions": [{"sessionId": "p1-1"}], "nextCursor": "p1"})),
+    );
+    choose("p2");
+    assert_eq!(
+        last(&hub, "env-1", LIST),
+        json!({"instanceId": GOOSE, "projectId": "p2"})
+    );
+    let acp = &card(&hub, GOOSE)["acp"];
+    assert_eq!(acp["busy"], "sessions");
+    assert_eq!(acp["sessions"], Json::Null);
+}
+
+#[derive(Clone, Debug)]
+enum Ask {
+    Project(usize),
+    List,
+    More,
+    Import,
+    Answer(bool),
+}
+
+fn ask() -> impl Strategy<Value = Ask> {
+    prop_oneof![
+        (0..2_usize).prop_map(Ask::Project),
+        Just(Ask::List),
+        Just(Ask::More),
+        Just(Ask::Import),
+        any::<bool>().prop_map(Ask::Answer),
+        any::<bool>().prop_map(Ask::Answer),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// A registry agent asked for its sessions while the user changes project,
+    /// pages and imports, its answers coming at any time: it is asked one thing
+    /// at a time, the sessions shown are always the shown project's, and a
+    /// page's cursor only ever goes back to the project it came from.
+    #[test]
+    fn a_registry_agents_sessions_are_the_shown_projects(
+        steps in proptest::collection::vec(ask(), 1..32)
+    ) {
+        const IMPORT: &str = "server.importAcpRegistrySession";
+        let (hub, _dir) = goose_with_two_projects();
+        for step in &steps {
+            let before = card(&hub, GOOSE)["acp"].clone();
+            let asked = |action: &str, mut payload: Json| {
+                payload["instanceId"] = json!(GOOSE);
+                hub.dispatch(&format!("providerSettings.{action}"), payload);
+            };
+            match step {
+                Ask::Project(i) => asked("acpProject", json!({"projectId": PROJECTS[*i]})),
+                Ask::List => asked("acpSessions", json!({})),
+                Ask::More => asked("acpSessions", json!({"more": true})),
+                Ask::Import => asked("acpImport", json!({"sessionId": before["sessions"][0]["sessionId"]})),
+                Ask::Answer(accepted) => {
+                    for method in [LIST, IMPORT] {
+                        let Some(index) = hub.mc.pending_on("env-1", method) else {
+                            continue;
+                        };
+                        let project = hub.mc.calls.borrow()[index].2["projectId"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned();
+                        let result = if !accepted {
+                            Err(failure("Not signed in."))
+                        } else if method == LIST {
+                            Ok(json!({"sessions": [{"sessionId": format!("{project}-{index}")}],
+                                      "nextCursor": project}))
+                        } else {
+                            Ok(json!({"threadId": "t-1", "imported": true}))
+                        };
+                        hub.mc.reply(&hub.engine, index, result);
+                    }
+                }
+            }
+            let after = card(&hub, GOOSE)["acp"].clone();
+            let waiting = [LIST, IMPORT]
+                .iter()
+                .filter(|method| hub.mc.pending_on("env-1", method).is_some())
+                .count();
+            prop_assert_eq!(waiting, usize::from(after["busy"] != ""), "{:?}: {}", step, after);
+            let shown = after["projectId"].as_str().unwrap();
+            for session in after["sessions"].as_array().into_iter().flatten() {
+                let id = session["sessionId"].as_str().unwrap();
+                prop_assert!(id.starts_with(shown), "{} under {}", id, shown);
+            }
+            for (_, method, payload) in hub.mc.calls.borrow().iter() {
+                if method == LIST && payload.get("cursor").is_some() {
+                    prop_assert_eq!(&payload["cursor"], &payload["projectId"]);
+                }
+            }
+            if let Ask::Project(i) = step
+                && before["busy"] == ""
+            {
+                prop_assert_eq!(shown, PROJECTS[*i]);
+                let listing = before["sessions"].is_array();
+                prop_assert_eq!(after["busy"] == "sessions", listing, "{}", after);
+            }
+        }
+    }
+}
+
+// ---- A sign-in's calls, answers and replacements ---------------------------
+
+#[derive(Clone, Debug)]
+enum Sign {
+    /// The environment starts the next sign-in in place of the one showing.
+    Replace,
+    /// The user pastes an address meant for this many sign-ins ago.
+    Paste(usize),
+    Type(usize),
+    /// The oldest call waiting is answered.
+    Answer(bool),
+}
+
+fn sign() -> impl Strategy<Value = Sign> {
+    prop_oneof![
+        1 => Just(Sign::Replace),
+        2 => (0..3usize).prop_map(Sign::Paste),
+        3 => (0..KEYS.len()).prop_map(Sign::Type),
+        3 => any::<bool>().prop_map(Sign::Answer),
+    ]
+}
+
+const KEYS: [&str; 3] = ["a", "bc", "\r"];
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// Sign-ins replacing each other while the user pastes addresses and types,
+    /// answers coming at any time: an address only ever finishes the sign-in it
+    /// was pasted for, one the environment has replaced is refused and says so,
+    /// and what is typed goes one request at a time.
+    #[test]
+    fn a_sign_in_is_finished_only_by_its_own_address(
+        steps in proptest::collection::vec(sign(), 1..32)
+    ) {
+        const COMPLETE: &str = "provider.auth.complete";
+        const RESPOND: &str = "provider.auth.respond";
+        let (hub, _dir) = codex_and_claude();
+        let mut flow = 3;
+        let start = |flow: usize| {
+            let mut state = terminal_flow("codex");
+            state["flowId"] = json!(format!("flow-{flow}"));
+            auth(&hub, "codex", state);
+        };
+        start(flow);
+        for step in &steps {
+            let sent = count(&hub, COMPLETE);
+            match step {
+                Sign::Replace => {
+                    flow += 1;
+                    start(flow);
+                }
+                Sign::Paste(ago) => {
+                    let meant = format!("flow-{}", flow - ago);
+                    let busy = hub.mc.pending_on("env-1", COMPLETE).is_some();
+                    hub.dispatch(
+                        "providerSettings.signInCallback",
+                        json!({"instanceId": "codex", "url": format!("http://localhost/{meant}"),
+                               "flowId": meant}),
+                    );
+                    if *ago > 0 {
+                        prop_assert_eq!(count(&hub, COMPLETE), sent);
+                        if !busy {
+                            let error = card(&hub, "codex")["account"]["error"].clone();
+                            prop_assert!(
+                                error.as_str().unwrap().starts_with("That address belongs"),
+                                "{}", error
+                            );
+                        }
+                        // Asked again, the environment says where it stands.
+                        start(flow);
+                    }
+                }
+                Sign::Type(i) => hub.dispatch(
+                    "providerSettings.signInTerminal",
+                    json!({"instanceId": "codex", "data": KEYS[*i]}),
+                ),
+                Sign::Answer(accepted) => {
+                    for method in [COMPLETE, RESPOND] {
+                        if let Some(index) = hub.mc.pending_on("env-1", method) {
+                            let result = if *accepted { Ok(json!({})) } else { Err(failure("gone")) };
+                            hub.mc.reply(&hub.engine, index, result);
+                        }
+                    }
+                }
+            }
+            prop_assert!(pending_respond(&hub) <= 1);
+            for (_, method, payload) in hub.mc.calls.borrow().iter() {
+                if method == COMPLETE {
+                    let flow_id = payload["flowId"].as_str().unwrap();
+                    prop_assert!(payload["callbackUrl"].as_str().unwrap().ends_with(flow_id), "{}", payload);
+                }
+            }
+        }
+    }
+}
+
 // ---- The wizard and instance edits, interleaved ----------------------------
 
 #[derive(Clone, Debug)]
@@ -1783,12 +2437,17 @@ enum Step {
     Write(bool),
     /// Another client adds an instance with this id, if it is free.
     TheyAdd(usize),
+    /// Another client adds the variable THEIRS to Codex, if it has none.
+    TheyAddVariable,
+    /// Codex's number setting gets this text.
+    Field(usize),
 }
 
 const DRIVERS: [&str; 5] = ["codex", "claudeAgent", "cursor", "opencode", "acpRegistry"];
 const LABELS: [&str; 4] = ["", "Work", "Claude", "Two words"];
 const IDS: [&str; 5] = ["codex", "codex_work", "1bad", "fresh", ""];
 const NAMES: [&str; 4] = ["API_TOKEN", "1BAD", "", "OTHER"];
+const TYPED: [&str; 4] = ["3", "many", "", " 0.5 "];
 /// What another client adds: ids the wizard derives or is given.
 const THEIRS: [&str; 4] = [
     "codex_work",
@@ -1815,6 +2474,8 @@ fn step() -> impl Strategy<Value = Step> {
         3 => Just(Step::Read),
         4 => any::<bool>().prop_map(Step::Write),
         2 => (0..THEIRS.len()).prop_map(Step::TheyAdd),
+        1 => Just(Step::TheyAddVariable),
+        2 => (0..TYPED.len()).prop_map(Step::Field),
     ]
 }
 
@@ -1829,11 +2490,20 @@ fn variables_valid(document: &Json) -> bool {
         .all(|v| instances::valid_variable_name(v["name"].as_str().unwrap_or_default()))
 }
 
+/// Whether a document's Codex holds the variable `name`; a stored secret
+/// counts only while it is still the stored one.
+fn holds(document: &Json, name: &str) -> bool {
+    document["providerInstances"]["codex"]["environment"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|v| v["name"] == name && (name != "KEPT" || v["valueRedacted"] == true))
+}
+
 fn listed() -> Json {
-    json!([
-        provider("codex", "codex"),
-        provider("claudeAgent", "claudeAgent")
-    ])
+    let mut codex = provider("codex", "codex");
+    codex["instanceSettings"] = json!([{"key": "retries", "label": "Retries", "type": "number"}]);
+    json!([codex, provider("claudeAgent", "claudeAgent")])
 }
 
 /// Answers the oldest write as the MC would: an accepted one becomes the
@@ -1848,8 +2518,11 @@ fn answer_write(hub: &Hub, accepted: bool, version: &mut i64, held: &mut Json) {
         let document = hub.mc.calls.borrow()[index].2["settings"].clone();
         *held = document.clone();
         *version += 1;
+        let rows = variable_names(hub);
         hub.mc
             .reply(&hub.engine, index, Ok(json!({"version": *version})));
+        // No row goes or comes back before the settings saved are heard.
+        assert_eq!(variable_names(hub), rows);
         send_config(
             hub,
             json!({"settings": document, "providers": listed()}),
@@ -1886,19 +2559,37 @@ proptest! {
     /// or its save went through, changes nothing while it saves, and every
     /// write keeps the variables valid. Another client adding instances
     /// meanwhile keeps them: an add of a taken id is refused and goes back to
-    /// Identity saying so, never written over theirs.
+    /// Identity saying so, never written over theirs. A variable another client
+    /// adds, and a stored secret, stay until the user removes or changes them,
+    /// a secret only with a value of its own; a setting that is refused says so
+    /// and is never sent.
     #[test]
     fn the_wizard_and_instance_edits_keep_their_promises(
         steps in proptest::collection::vec(step(), 1..32)
     ) {
-        let (hub, _dir) = codex_and_claude();
+        let mut document = json!({"providerInstances": {"codex": {
+            "driver": "codex",
+            "environment": [{"name": "KEPT", "value": "", "sensitive": true, "valueRedacted": true}],
+        }}});
+        let (hub, _dir) = opened(document.clone(), listed().as_array().unwrap().clone(), true);
         let mut version = 1;
-        let mut document = json!({});
         let mut theirs = std::collections::BTreeMap::new();
+        // The variables of Codex nobody here has touched.
+        let mut untouched = std::collections::BTreeSet::from(["KEPT"]);
         for step in &steps {
             let before = page(&hub)["wizard"].clone();
             let reads = count(&hub, READ);
             let saving = before["saving"] == true;
+            if let Step::VariableName(i, _) | Step::VariableValue(i) | Step::RemoveVariable(i) = step {
+                let row = card(&hub, "codex")["variables"][*i].clone();
+                let secret = row["redacted"] == true || row["notice"].as_str().is_some_and(|n| !n.is_empty());
+                if secret && !matches!(step, Step::VariableName(..)) {
+                    untouched.remove("KEPT");
+                }
+                if row["name"] == "THEIRS" && !matches!(step, Step::VariableValue(_)) {
+                    untouched.remove("THEIRS");
+                }
+            }
             match step {
                 Step::Open => hub.dispatch("providerSettings.wizardOpen", json!({})),
                 Step::Close => hub.dispatch("providerSettings.wizardClose", json!({})),
@@ -1920,6 +2611,27 @@ proptest! {
                         theirs.insert(THEIRS[*i], instance);
                     }
                 }
+                Step::TheyAddVariable => {
+                    if !holds(&document, "THEIRS") {
+                        let codex = &mut document["providerInstances"]["codex"];
+                        if !codex["environment"].is_array() {
+                            codex["environment"] = json!([]);
+                        }
+                        codex["environment"].as_array_mut().unwrap()
+                            .push(json!({"name": "THEIRS", "value": "1", "sensitive": false}));
+                        version += 1;
+                        send_config(&hub, json!({"settings": document.clone(), "providers": listed()}), version);
+                        untouched.insert("THEIRS");
+                    }
+                }
+                Step::Field(i) => {
+                    hub.dispatch("providerSettings.field", json!({"instanceId": "codex", "key": "retries", "value": TYPED[*i]}));
+                    let error = card(&hub, "codex")["fields"][0]["error"].clone();
+                    prop_assert_eq!(error != "", TYPED[*i] == "many", "{}", error);
+                }
+            }
+            for name in &untouched {
+                prop_assert!(holds(&document, name), "{} was lost: {}", name, document);
             }
             // What another client added stays as it saved it.
             for (id, instance) in &theirs {
@@ -1931,6 +2643,8 @@ proptest! {
             for (_, method, payload) in hub.mc.calls.borrow().iter() {
                 if method == WRITE {
                     prop_assert!(variables_valid(&payload["settings"]), "{}", payload);
+                    let retries = &payload["settings"]["providerInstances"]["codex"]["config"]["retries"];
+                    prop_assert!(retries.is_null() || retries.is_number(), "{}", retries);
                 }
             }
             match (&before, &after) {

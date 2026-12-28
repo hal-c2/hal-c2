@@ -66,7 +66,7 @@ fn number(world: &World, brick: &Brick, item: ObjectId, name: &str) -> f64 {
 }
 
 /// Scrolls the page until `item` is in the window, as the wheel would.
-fn reveal(world: &mut World, brick: &Brick, item: ObjectId) -> Outcome {
+pub(super) fn reveal(world: &mut World, brick: &Brick, item: ObjectId) -> Outcome {
     let (_, y) = brick.at(world, item, 0.5, 0.5)?;
     let (_, height) = brick.size(world);
     if y > 40.0 && y < height - 40.0 {
