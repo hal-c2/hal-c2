@@ -72,9 +72,10 @@ export interface RpcSession {
   /**
    * Reads settled threads the shell left out (`OrchestrationV2ShellSnapshot.settledLeftOut`)
    * into it: the next of some projects', those a search finds, or named threads. Nothing
-   * happens when none were left out. Only protocol-3 sessions have it.
+   * happens when none were left out. Gives the ids of those it read. Only protocol-3
+   * sessions have it.
    */
-  readonly readSettled?: (ask: SettledAsk) => Effect.Effect<void, Error>;
+  readonly readSettled?: (ask: SettledAsk) => Effect.Effect<ReadonlyArray<string>, Error>;
   /**
    * Asks for the turns before the window of an open thread subscription. They arrive
    * on that subscription as a snapshot of the longer thread. Only protocol-3

@@ -721,7 +721,7 @@ Feature: Moving through a thread and following links
     Then thread "t2" on "laptop" opens
 
   # Upstream #32830: a thread the client had not loaded read "Thread no longer available" until searched for.
-  @backlog @mc @shared @mobile
+  @mc @shared @mobile @backlog-desktop @backlog-mobile @backlog-mc
   Scenario: A thread link to a thread the client has not loaded shows its title and project
     Given a reply links to thread "t2", titled "Fix checkout" in the project "shop"
     And the client has not loaded "t2"

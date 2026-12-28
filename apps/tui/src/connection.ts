@@ -877,8 +877,9 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   /**
    * Reads settled threads the shell left out (`TuiShellSnapshot.settledLeftOut`) into it: the
    * next older ones of some projects, those whose title has the query, or threads by id.
+   * Gives the ids of those it read.
    */
-  readonly readSettledThreads: (ask: SettledAsk) => Promise<void>;
+  readonly readSettledThreads: (ask: SettledAsk) => Promise<ReadonlyArray<string>>;
   /**
    * What the MC has under a thread id the list does not show, and lists it if it is an
    * older settled one the shell left out: "missing" when it has no

@@ -517,17 +517,19 @@ export function makeV3Session(input: {
     const limited = config.environment.capabilities.settledThreads === true;
     type SettledRows = ReturnType<ShellRows["read"]>;
     const shellReaders = new Set<(rows: SettledRows) => void>();
-    let lastRead: Promise<void> = Promise.resolve();
-    const readSettled = (ask: SettledAsk): Promise<void> => {
-      const read = async (): Promise<void> => {
+    let lastRead: Promise<unknown> = Promise.resolve();
+    const readSettled = (ask: SettledAsk): Promise<ReadonlyArray<string>> => {
+      const read = async (): Promise<ReadonlyArray<string>> => {
         const { generation } = shellRows;
         const payload = limited ? shellRows.request(mc, ask) : null;
-        if (payload === null) return;
+        if (payload === null) return [];
         const answer = await socket.call(input.environmentId, "hal-c2.settledThreads", payload);
         // The rows were sent whole meanwhile, and what they left out is counted anew.
         if (generation !== shellRows.generation) return read();
         const rows = shellRows.read(mc, ask, answer as Record<string, unknown>);
         for (const tell of shellReaders) tell(rows);
+        // Those held already too: the MC has them all the same.
+        return (answer as { rows: ReadonlyArray<ShellRow> }).rows.map(([, id]) => id);
       };
       const reading = lastRead.then(read);
       lastRead = reading.catch(() => {});

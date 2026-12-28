@@ -45,6 +45,7 @@ import {
 import type { AnswerOwner, Composer, OutgoingRow } from "./composerState.ts";
 import type { DraftFile } from "./draft.ts";
 import { type Uploads, WAIT_FOR_UPLOADS } from "./uploads.ts";
+import { createUnlistedLinks } from "./unlistedLinks.ts";
 import { createAttachmentPreviews } from "./attachmentPreviews.ts";
 import { createAutomationTitles } from "./automationTitles.ts";
 import { findAll } from "./findText.ts";
@@ -560,6 +561,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const thread = shellThread(threadId);
     return !thread || thread.archivedAt ? null : oneLine(thread.title).trim() || null;
   };
+  const unlistedLinks = createUnlistedLinks({ client, changed: () => publishTimeline() });
   /** Thread links as they read now, looked up once per list the MC sends. */
   let labelled: {
     readonly shell: StoreState["shell"];
@@ -573,7 +575,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const shell = store.getState().shell;
     const own = options.environmentId?.() ?? null;
     if (labelled?.shell !== shell || labelled.own !== own) {
-      labelled = { shell, own, label: threadLinkLabels(shell, own) };
+      unlistedLinks.listed();
+      labelled = { shell, own, label: threadLinkLabels(shell, own, unlistedLinks) };
     }
     return labelled.label(url);
   };
