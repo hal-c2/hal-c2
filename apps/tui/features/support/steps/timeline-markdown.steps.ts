@@ -4,6 +4,7 @@
 import { expect, spyOn } from "bun:test";
 import { getTreeSitterClient, TextAttributes, type RGBA } from "@opentui/core";
 
+import { RUN_LINES, type TimelineRun } from "../../../src/host/timelineRuns.ts";
 import { setColourTheme, THEME } from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
 import {
@@ -33,9 +34,9 @@ import {
 interface MarkdownWorld extends TurnWorld, MermaidWorld {
   /** The text of the reply being written. */
   written?: string;
-  /** The reply's entry and its first paragraphs' rows, before it grew. */
+  /** The reply's entry and the texts it was drawn as, before it grew. */
   shownEntry?: ReturnType<typeof findObject>;
-  shownRows?: Array<[unknown, unknown]>;
+  shownRuns?: Array<[unknown, TimelineRun]>;
   /** The code block's lines before it was closed. */
   codeBefore?: string[];
   /** The code the agent has written so far, in the block it is still writing. */
@@ -528,23 +529,32 @@ step("the link's text is shown and nothing can be opened", async (ctx: MarkdownW
 
 // --- a reply being written -------------------------------------------------------------
 
-/** Every drawn row of the reply's lines, each with the line it was drawn from. */
-function drawnRows(ctx: MarkdownWorld) {
-  const rows = (object: ReturnType<typeof findObject>): Array<[unknown, unknown]> =>
+/** The texts the reply is drawn as, each with the run of its lines it was given. */
+function drawnRuns(ctx: MarkdownWorld) {
+  const runs = (object: ReturnType<typeof findObject>): Array<[unknown, TimelineRun]> =>
     object.children.flatMap((child) => {
-      // A row has a `line`; the column and its repeater hold rows.
-      const line = child.get("line");
-      return line ? [[child, line] as [unknown, unknown]] : rows(child as typeof object);
+      // A drawn text has a `run`; the column and its repeater hold them.
+      const run = child.get("run") as TimelineRun | null | undefined;
+      return run ? [[child, run] as [unknown, TimelineRun]] : runs(child as typeof object);
     });
-  return rows(findObject(ctx, "timelineItem-reply"));
+  return runs(findObject(ctx, "timelineItem-reply"));
 }
 
 step("the agent is writing a reply of several paragraphs", async (ctx: MarkdownWorld) => {
-  await startWriting(ctx, "Discounts apply first.\n\nTax rounds to the cent.\n\nTotals");
+  // Longer than the lines one text holds, so that some of it is finished being drawn.
+  const rules = Array.from({ length: RUN_LINES }, (_, i) => `Rule ${i + 1} holds.`);
+  await startWriting(
+    ctx,
+    [...rules, "Discounts apply first.", "Tax rounds to the cent.", "Totals"].join("\n\n"),
+  );
   await snapshot(ctx);
-  // The first two paragraphs and the blank lines after them; the third is still being written.
-  ctx.shownRows = drawnRows(ctx).slice(0, 4);
-  expect(ctx.shownRows).toHaveLength(4);
+  ctx.shownRuns = drawnRuns(ctx);
+  // A paragraph is its line and the blank one after it; the last text is still being written.
+  expect(ctx.shownRuns.map(([, run]) => run.lines.length === RUN_LINES)).toEqual([
+    true,
+    true,
+    false,
+  ]);
   ctx.shownEntry = findObject(ctx, "timelineItem-reply");
 });
 
@@ -559,14 +569,13 @@ step("the paragraphs already shown are not drawn again", async (ctx: MarkdownWor
   expect(screen).toContain("Discounts apply first.");
   expect(screen).toContain("Totals are cached until the cart changes.");
   expect(screen).toContain("VAT is rounded per line.");
-  // The same message, the same rows in it, and nothing new given to any of them to draw.
+  // The same message and the same texts in it. What came after the finished ones gave them
+  // nothing to draw; only the text the reply ends in was set again.
   expect(findObject(ctx, "timelineItem-reply")).toBe(ctx.shownEntry!);
-  const now = drawnRows(ctx);
-  expect(now.length).toBeGreaterThan(ctx.shownRows!.length);
-  ctx.shownRows!.forEach(([row, line], index) => {
-    expect(now[index]![0]).toBe(row);
-    expect(now[index]![1]).toBe(line);
-  });
+  const now = drawnRuns(ctx);
+  expect(now.map(([text]) => text)).toEqual(ctx.shownRuns!.map(([text]) => text));
+  const setAgain = now.map(([, run], index) => run !== ctx.shownRuns![index]![1]);
+  expect(setAgain).toEqual([false, false, true]);
 });
 
 step("the agent is writing a code block", async (ctx: MarkdownWorld) => {
