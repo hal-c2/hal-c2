@@ -149,7 +149,7 @@ defmodule HalC2.ClaudeSessionPropTest do
   # back to `claude` on the PATH, #2347). A `claude` on the PATH that records its call
   # and fails stands behind it, and a run that reaches it fails here.
   setup_all do
-    dir = Path.join(HalC2.Prop.scratch_home("claude-path"), "bin")
+    dir = Path.join(HalC2.Prop.scratch_home_for_module("claude-path"), "bin")
     called = Path.join(dir, "called")
     File.mkdir_p!(dir)
     File.write!(Path.join(dir, "claude"), "#!/bin/sh\necho \"$@\" >> '#{called}'\nexit 1\n")
