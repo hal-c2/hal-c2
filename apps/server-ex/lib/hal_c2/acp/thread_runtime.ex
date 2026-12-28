@@ -1619,7 +1619,10 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp busy_retry(state) do
     Logger.info("#{state.agent} is still busy; run #{state.turn.ids.run} waits for it")
     retry_later(state)
-    Map.put(state, :busy, true)
+
+    # The agent answered this turn, so the turn ends with it, whichever is heard first of
+    # its end and of a prompt it no longer got (`resends?/1`).
+    state |> Map.update!(:turn, &Map.delete(&1, :resend)) |> Map.put(:busy, true)
   end
 
   defp retry_later(state),

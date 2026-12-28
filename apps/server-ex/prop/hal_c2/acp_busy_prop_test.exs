@@ -6,8 +6,9 @@ defmodule HalC2.AcpBusyPropTest do
 
   - the turn goes on while the agent refuses it, and completes on one answer once it is
     ready;
-  - a stopped turn ends interrupted, and one whose agent or runtime ended fails, and the
-    agent is never sent that turn's prompt again;
+  - a stopped turn ends interrupted, and one whose agent or runtime ended fails, also when
+    the agent ended with the prompt on its way again, and the agent is never sent that
+    turn's prompt again;
   - a stopped turn is recorded as one the agent never got, also when the stop came
     with the prompt on its way again;
   - the next turn is answered, on one prompt when the agent is ready.
@@ -62,6 +63,7 @@ defmodule HalC2.AcpBusyPropTest do
       {3, {:call, __MODULE__, :stop, [state.turns - 1]}},
       {2, {:call, __MODULE__, :stop_resent, [state.turns - 1]}},
       {2, {:call, __MODULE__, :end_agent, [state.turns - 1]}},
+      {2, {:call, __MODULE__, :end_agent_resent, [state.turns - 1]}},
       {2, {:call, __MODULE__, :crash_runtime, [state.turns - 1]}}
     ])
   end
@@ -150,6 +152,17 @@ defmodule HalC2.AcpBusyPropTest do
     [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
     %{conn: conn} = :sys.get_state(runtime)
     {_, 0} = System.cmd("kill", ["-KILL", "#{Connection.os_pid(conn)}"])
+    over(n)
+  end
+
+  # The agent ends while the prompt is out again: the runtime hears that the prompt never
+  # reached it before it hears of the end.
+  def end_agent_resent(n) do
+    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
+    finish = HalC2.Test.GoneAtSend.finish(Connection.os_pid(:sys.get_state(runtime).conn))
+    conn = resent()
+    finish.()
+    :sys.resume(conn)
     over(n)
   end
 
