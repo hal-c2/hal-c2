@@ -219,7 +219,8 @@ defmodule HalC2.Steps.Providers.ModelsManifest do
   # The cached copy is a manifest fetched before this release was cut, naming a model
   # the release no longer carries.
   step "the MC was updated with a manifest newer than its cached copy", context do
-    context = context |> World.fake_providers() |> fresh()
+    # At a version that can run the release's default.
+    context = context |> World.fake_providers(claude_version: "2.1.354") |> fresh()
     bundled = ModelManifest.bundled()
 
     stale =
@@ -967,6 +968,135 @@ defmodule HalC2.Steps.Providers.ModelsManifest do
     refute Map.has_key?(context.renamed, "shortName")
     context
   end
+
+  # --- the bundled Claude catalog ------------------------------------------------------
+
+  step "the current models are {string}, {string}, {string} and {string}",
+       %{args: names} = context do
+    current = for m <- context.models, m["isLegacy"] == false, do: m["name"]
+    assert Enum.sort(current) == names |> Enum.map(&("Claude " <> &1)) |> Enum.sort()
+    context
+  end
+
+  step ~r/^(?<names>"[^"]+"(?:, "[^"]+")*(?: and "[^"]+")?) (?:is|are) listed as legacy$/,
+       %{args: [names]} = context do
+    for name <- quoted(names), do: assert(%{"isLegacy" => true} = by_name(context, name))
+    context
+  end
+
+  step ~r/^the alias(?:es)? (?<aliases>.+) picks? (?<names>.+)$/,
+       %{args: [aliases, names]} = context do
+    for {short, name} <- Enum.zip_with([quoted(aliases), quoted(names)], &List.to_tuple/1) do
+      %{"slug" => slug, "aliases" => own} = by_name(context, name)
+      # In the picker's search, and for a thread saved on the short name.
+      assert short in own
+      assert model_launched(short) == slug
+    end
+
+    context
+  end
+
+  step ~r/^"(?<name>[^"]+)" is listed among the current models with the effort options and 1M context of (?<other>.+)$/,
+       %{args: [name, other]} = context do
+    model = by_name(context, name)
+    assert model["isLegacy"] == false
+
+    other = by_name(context, other)
+    assert %{"options" => [_, _ | _]} = effort = option(model, "effort")
+    assert effort == option(other, "effort")
+
+    # Its one window, so there is no option for it.
+    for %{"slug" => slug} = model <- [model, other] do
+      assert option(model, "contextWindow") == nil
+      assert HalC2.Claude.Provider.launch(slug, %{}).context_window == 1_000_000
+    end
+
+    context
+  end
+
+  step ~r/^the installed Claude is version (?<version>[\d.]+) or newer$/,
+       %{args: [version]} = context do
+    World.fake_providers(context, claude_version: version)
+  end
+
+  step ~r/^the user opens the options for "(?<name>[^"]+)"$/, %{args: [name]} = context do
+    {providers, context} = World.provider_list(context)
+    context = Map.put(context, :models, FakeAcp.find(providers, "claudeAgent")["models"])
+    Map.put(context, :model, by_name(context, name))
+  end
+
+  # First is the one a thread starts at: the manifest lists the levels from low to high.
+  step ~r/^the user can choose (?<choices>.+), with (?<first>\w+) first$/,
+       %{args: [choices, first]} = context do
+    options = option(context.model, "effort")["options"]
+    offered = Enum.map(options, &String.downcase(&1["label"]))
+    assert Enum.sort(offered) == choices |> String.split(~r/, | or /) |> Enum.sort()
+    assert [%{"id" => ^first}] = Enum.filter(options, & &1["isDefault"])
+    assert HalC2.Claude.Provider.launch(context.model["slug"], %{}).effort == first
+    context
+  end
+
+  step "there is no fast mode", context do
+    assert option(context.model, "fastMode") == nil
+    context
+  end
+
+  step "the user has not chosen a default Claude model", context do
+    context = World.fake_providers(context, claude_version: "2.1.354")
+    assert HalC2.Settings.settings()["defaultModelSelection"] == nil
+    context
+  end
+
+  # Claude is the one agent that is on, and the create names no model.
+  step "the user starts a new thread on Claude", context do
+    {providers, context} = World.provider_list(context)
+
+    others =
+      for %{"instanceId" => id} <- providers, id != "claudeAgent", into: %{} do
+        {id, %{"enabled" => false}}
+      end
+
+    # The scenario's settings server starts after the shell, which watches it from its own
+    # start in an MC.
+    :ok = HalC2.Settings.watch(Process.whereis(HalC2.Shell))
+    context = World.update_settings(context, %{"providerInstances" => others})
+
+    # What the project's row says a new thread starts on, as a client drafting one reads it.
+    World.await_row(World.project(context).id, fn row ->
+      get_in(row, ["newThreadModelSelection", "instanceId"]) == "claudeAgent"
+    end)
+
+    context
+    |> World.create_thread("On Claude", nil, %{"modelSelection" => nil})
+    |> Map.put(:providers, providers)
+  end
+
+  step "the new Claude thread runs on {string}", %{args: [name]} = context do
+    models = FakeAcp.find(context.providers, "claudeAgent")["models"]
+    %{"slug" => slug} = by_name(%{models: models}, name)
+
+    assert %{"instanceId" => "claudeAgent", "model" => ^slug} =
+             World.thread(context, "On Claude")["modelSelection"]
+
+    assert model_launched(slug) == slug
+    context
+  end
+
+  defp quoted(text),
+    do: ~r/"([^"]+)"/ |> Regex.scan(text, capture: :all_but_first) |> Enum.concat()
+
+  # The catalog's names carry the maker's: "Claude Opus 5.6".
+  defp by_name(context, name) do
+    Enum.find(context.models, &(&1["name"] == "Claude " <> name)) ||
+      flunk("#{name} is not offered")
+  end
+
+  defp option(model, id),
+    do: Enum.find(model["capabilities"]["optionDescriptors"], &(&1["id"] == id))
+
+  # The model Claude Code is started on, without its context window's suffix.
+  defp model_launched(slug),
+    do: String.replace_suffix(HalC2.Claude.Provider.launch(slug, %{}).model, "[1m]", "")
 
   defp codex_lists(context, models) do
     context = World.fake_providers(context)

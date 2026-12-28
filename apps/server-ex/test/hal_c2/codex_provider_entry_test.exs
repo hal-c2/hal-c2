@@ -59,6 +59,35 @@ defmodule HalC2.CodexProviderEntryTest do
     assert slugs("codex-work") == ["gpt-builtin"]
   end
 
+  test "one turned off is listed without its binary being looked for or run", %{tmp_dir: dir} do
+    ran = Path.join(dir, "ran")
+    codex = Path.join(dir, "codex-off")
+    File.write!(codex, "#!/bin/sh\necho \"$@\" >> '#{ran}'\necho 'codex-cli 0.130.0'\n")
+    File.chmod!(codex, 0o755)
+    off = %{"driver" => "codex", "enabled" => false, "config" => %{"binaryPath" => codex}}
+    {settings, version} = Settings.get()
+
+    {:ok, version} =
+      Settings.put(put_in(settings["providerInstances"]["codex-off"], off), version)
+
+    HalC2.ProviderUpdates.reread_versions(["codex-off"])
+    Provider.load("codex-off")
+    entry = Provider.entry("codex-off")
+    assert %{"enabled" => false, "status" => "disabled", "version" => nil} = entry
+    refute Map.has_key?(entry, "versionAdvisory")
+    refute File.exists?(ran)
+
+    # Nor does it say that nothing is there.
+    File.rm!(codex)
+    assert %{"status" => "disabled"} = Provider.entry("codex-off")
+
+    # On, both are said again, and it is due a check.
+    on = put_in(settings["providerInstances"]["codex-off"], %{off | "enabled" => true})
+    {:ok, _} = Settings.put(on, version)
+    assert %{"status" => "error", "installed" => false} = Provider.entry("codex-off")
+    assert "codex-off" in Provider.outdated()
+  end
+
   test "a periodic check's first failure over a ready Codex is held back, its next shown", %{
     tmp_dir: dir
   } do

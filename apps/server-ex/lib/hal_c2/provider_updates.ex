@@ -774,13 +774,15 @@ defmodule HalC2.ProviderUpdates do
 
   @doc """
   Reads the versions of `ids` again, for a refresh by hand: a provider may have been
-  updated outside HAL-C2. An ACP agent's is read as it starts again, not here.
+  updated outside HAL-C2. An ACP agent's is read as it starts again, not here, and a
+  Codex that is off has none read.
   """
   @spec reread_versions([String.t()]) :: :ok
   def reread_versions(ids) do
     for driver <- ["codex", "claudeAgent"],
         instance <- [driver | HalC2.Settings.instances_of(driver)],
         instance in ids,
+        driver != "codex" or on?(driver, instance),
         path = executable(driver, instance),
         do: forget_version(driver, instance, path)
 

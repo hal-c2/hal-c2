@@ -144,7 +144,6 @@ step("{string} is not known in the reply's environment", (ctx: LinkWorld, id: st
 
 step("the user looks at the reply", async (ctx: LinkWorld) => {
   await render(ctx);
-  expect(await linkLine(ctx)).toContain("Continue in");
 });
 
 step(

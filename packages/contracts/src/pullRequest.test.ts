@@ -257,6 +257,13 @@ describe("PullRequestCapabilities", () => {
   it("decodes a server that says nothing about reactions as a server with none", () => {
     expect(decodeCapabilities(base).reactions).toBeUndefined();
   });
+
+  it("offers Delete branch beside the actions, which an older client reads", () => {
+    expect(decodeCapabilities({ ...base, deleteBranch: true }).deleteBranch).toBe(true);
+    expect(() => decodeCapabilities({ ...base, actions: ["delete-branch"] })).toThrow();
+    const ref = { projectId: "p1", repository: "acme/web", number: 7 };
+    expect(decodeAction({ ...ref, action: "delete-branch" }).action).toBe("delete-branch");
+  });
 });
 
 describe("naming the reader as the author to narrow by", () => {

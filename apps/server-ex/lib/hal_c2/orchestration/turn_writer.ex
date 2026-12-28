@@ -468,6 +468,50 @@ defmodule HalC2.Orchestration.TurnWriter do
   end
 
   @doc """
+  Shows the finished thought `native` (an item of kind `:reasoning`) as the provider's
+  answer, in its place: what a provider sent as thinking turned out to be written for
+  the user. Plugins that hear turns hear the answer too, as they heard only a thought.
+  The item keeps the text as `:promoted`, which tells it from an answer the provider
+  gave as one.
+  """
+  def say_thought(state, native) do
+    %{id: item_id, node: node_id, kind: :reasoning} = item = Map.fetch!(state.items, native)
+    message_id = "message:#{Entities.driver(state.turn.ids)}:#{native}"
+    at = Entities.now()
+
+    said =
+      HalC2.Streams.transact(state.thread_id, :thread, fn stream ->
+        said =
+          stream
+          |> StreamState.fetch("turn-item", item_id)
+          |> Map.merge(%{
+            "type" => "assistant_message",
+            "messageId" => message_id,
+            "updatedAt" => at
+          })
+
+        ids = Map.put(state.turn.ids, :node, node_id)
+        extra = %{"nodeId" => node_id}
+        message = Entities.message(ids, message_id, "assistant", said["text"], false, at, extra)
+
+        {[
+           Orchestration.upsert(stream, "turn-item", item_id, fn _ -> said end),
+           Orchestration.upsert(
+             stream,
+             "node",
+             node_id,
+             &Map.put(&1, "kind", "assistant_message")
+           ),
+           Orchestration.create("message", message_id, message)
+         ], said}
+      end)
+
+    observe_item(state, "completed", said)
+    item = %{item | kind: :assistant, message: message_id}
+    put_in(state.items[native], Map.put(item, :promoted, said["text"]))
+  end
+
+  @doc """
   Ends an item its turn no longer holds, such as a command left running in the
   background after its turn: turn item `item_id` and its node `node_id` take `status`,
   with `fun` applied to the item. A command is read for pull requests as `finish_item/5`

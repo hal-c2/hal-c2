@@ -232,7 +232,7 @@ pub fn register(steps: &mut Steps) {
         }
     });
 
-    // Which models this device's picker offers (providers/models.feature).
+    // Which models this device's picker offers (composer/model-and-mode.feature).
     steps.step(&format!("the user hid the model {Q}"), |world, c, _| {
         offer_claude(world)?;
         world.mc.part::<ProviderList>().hid_model = true;

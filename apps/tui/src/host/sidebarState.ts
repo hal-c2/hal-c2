@@ -36,6 +36,7 @@ import {
 } from "../theme.ts";
 import { scopeNames } from "./projectCheckouts.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
+import { drawnLabel } from "./textDirection.ts";
 
 /**
  * The TUI talks to one environment, so every key is scoped to this id. It
@@ -324,7 +325,7 @@ function rowLines(
     const words = titled + Bun.stringWidth(marked) <= space ? marked : (status?.label ?? "");
     const state = status ? ` ${clip(words, Math.max(1, space - Math.min(4, titled)))}` : "";
     const room = Math.max(1, width - 4 - count.length - Bun.stringWidth(state));
-    const title = clip(row.title, room);
+    const title = drawnLabel(row.title, room);
     return [
       styled(
         chunk(`${selected ? "▌" : " "} `, { fg: palette.accent }),
@@ -346,6 +347,7 @@ function rowLines(
   // The status word is the marker's spoken name: a terminal screen reader reads text, not glyphs.
   const trailing = idle ? time : threadStatusText(status, workNowMs);
   const trailingFg = idle ? palette.dim : ansi(status.color);
+  const threadTitle = (room: number) => padClip(drawnLabel(row.thread.title, room), room);
   if (row.folder !== undefined) {
     // One line under its folder, two cells in; the folder names the project.
     const room = innerWidth - 7 - markText.length - Bun.stringWidth(trailing);
@@ -355,7 +357,7 @@ function rowLines(
         chunk("  "),
         dot,
         chunk(` ${markText}`, { fg: palette.dim }),
-        chunk(padClip(row.thread.title, Math.max(1, room)), { fg: palette.text }),
+        chunk(threadTitle(Math.max(1, room)), { fg: palette.text }),
         chunk(` ${trailing}`, { fg: trailingFg }),
       ),
     ];
@@ -367,7 +369,7 @@ function rowLines(
         marker,
         dot,
         chunk(` ${markText}`, { fg: palette.dim }),
-        chunk(padClip(row.thread.title, titleBudget), { fg: palette.text }),
+        chunk(threadTitle(titleBudget), { fg: palette.text }),
         chunk(` ${time}`, { fg: palette.dim }),
       ),
     ];
@@ -391,7 +393,7 @@ function rowLines(
       marker,
       dot,
       chunk(` ${markText}`, { fg: palette.dim }),
-      chunk(padClip(row.thread.title, textBudget), { fg: palette.text, bold: true }),
+      chunk(threadTitle(textBudget), { fg: palette.text, bold: true }),
       chunk(` ${trailing}`, { fg: trailingFg }),
     ),
     styled(chunk(`    ${padClip(detail, detailWidth)}`, { fg: palette.dim })),

@@ -1753,7 +1753,7 @@ Red"} <- StreamState.get(state, "message")[message],
   end
 
   # The labels offered, in order ("a, b, c" or "a or b"), for the opened option.
-  step ~r/^the user can choose (?<choices>(?:[\w ]+, )+[\w ]+|[\w ]+ or [\w ]+)$/,
+  step ~r/^the user can choose (?!.* first$)(?<choices>(?:[\w ]+, )+[\w ]+|[\w ]+ or [\w ]+)$/,
        %{args: [choices]} = context do
     expected = choices |> String.downcase() |> String.split(~r/, | or /)
 

@@ -5,7 +5,10 @@ defmodule HalC2.CodexLastCheckPropTest do
   only warning, given other settings, handed to another provider or removed, and the MC
   restarts. An instance is listed as its kept check left it only while nothing has checked
   it since the restart, and only when its last check passed with the settings it has now;
-  the other instance's check never stands in for it.
+  the other instance's check never stands in for it. The models such a check listed are
+  shown under the same terms, until a check of this session lists some, and also when
+  this session's check could only warn. A turn finds the options of the models shown, and
+  of no others.
   """
 
   use ExUnit.Case, async: false
@@ -19,6 +22,7 @@ defmodule HalC2.CodexLastCheckPropTest do
 
   @ids ["codex_a", "codex_b"]
   @homes ["/one", "/two"]
+  @models ["gpt-one", "gpt-two"]
 
   property "a kept check is used only for the instance and settings it was made with",
     numtests: HalC2.Prop.numtests(100),
@@ -43,6 +47,7 @@ defmodule HalC2.CodexLastCheckPropTest do
               |> aggregate(command_names(cmds))
             after
               forget_session()
+              Provider.record_models("codex", nil)
               HalC2.Prop.stop_services()
             end
           end,
@@ -55,18 +60,24 @@ defmodule HalC2.CodexLastCheckPropTest do
   # --- model ------------------------------------------------------------------
 
   # Per id: driver (nil when there is no such instance) and home, what this session's
-  # check found (nil before one), and the home the kept check ran with, or nil.
-  def initial_state, do: Map.new(@ids, &{&1, %{driver: nil, home: nil, session: nil, kept: nil}})
+  # check found (nil before one) and the model it listed, and the home and model of the
+  # kept check, or nil.
+  def initial_state do
+    none = %{driver: nil, home: nil, session: nil, listed: nil, kept: nil}
+    Map.new(@ids, &{&1, none})
+  end
 
   def command(_state) do
     frequency([
       {4, {:call, __MODULE__, :save, [oneof(@ids), oneof(@homes)]}},
-      {6, {:call, __MODULE__, :check, [oneof(@ids), oneof([:ok, :ok, :warned, :failed])]}},
+      {6, {:call, __MODULE__, :check, [oneof(@ids), found()]}},
       {4, {:call, __MODULE__, :restart, []}},
       {1, {:call, __MODULE__, :hand_over, [oneof(@ids)]}},
       {1, {:call, __MODULE__, :remove, [oneof(@ids)]}}
     ])
   end
+
+  defp found, do: frequency([{2, {:ok, oneof(@models)}}, {1, :warned}, {1, :failed}])
 
   # Only a Codex is checked as one.
   def precondition(state, {:call, _, :check, [id, _found]}), do: state[id].driver == "codex"
@@ -75,8 +86,8 @@ defmodule HalC2.CodexLastCheckPropTest do
   def next_state(state, _result, {:call, _, :save, [id, home]}),
     do: update(state, id, %{driver: "codex", home: home})
 
-  def next_state(state, _result, {:call, _, :check, [id, :ok]}),
-    do: update(state, id, %{session: :ok, kept: state[id].home})
+  def next_state(state, _result, {:call, _, :check, [id, {:ok, model}]}),
+    do: update(state, id, %{session: :ok, listed: model, kept: {state[id].home, model}})
 
   def next_state(state, _result, {:call, _, :check, [id, :warned]}),
     do: update(state, id, %{session: :warned})
@@ -88,7 +99,7 @@ defmodule HalC2.CodexLastCheckPropTest do
   def next_state(state, _result, {:call, _, :restart, []}) do
     Map.new(state, fn {id, instance} ->
       kept = if instance.driver == "codex", do: instance.kept
-      {id, %{instance | session: nil, kept: kept}}
+      {id, %{instance | session: nil, listed: nil, kept: kept}}
     end)
   end
 
@@ -104,20 +115,40 @@ defmodule HalC2.CodexLastCheckPropTest do
     Enum.all?(@ids, &(listed(&1) == expected(after_call[&1])))
   end
 
-  defp expected(%{driver: "codex", session: nil, kept: home, home: home}) when is_binary(home),
-    do: {"ready", true}
+  defp expected(%{driver: "codex"} = instance) do
+    kept =
+      case instance do
+        %{kept: {home, model}, home: home} -> model
+        _ -> nil
+      end
 
-  defp expected(%{driver: "codex", session: nil}), do: {"warning", false}
-  defp expected(%{driver: "codex", session: :ok}), do: {"ready", false}
-  defp expected(%{driver: "codex", session: :warned}), do: {"warning", false}
-  defp expected(%{driver: "codex", session: :failed}), do: {"error", false}
+    {status, kept?} =
+      case instance.session do
+        nil when kept != nil -> {"ready", true}
+        nil -> {"warning", false}
+        :ok -> {"ready", false}
+        :warned -> {"warning", false}
+        :failed -> {"error", false}
+      end
+
+    model = instance.listed || kept || "gpt-built-in"
+    {status, kept?, model, [model]}
+  end
+
   defp expected(_no_codex), do: nil
 
-  # An instance's status, and whether it is the kept check's.
+  # An instance's status, whether it is the kept check's, its model, and the models a turn
+  # finds the options of.
   defp listed(id) do
     if id in HalC2.Settings.instances_of("codex") do
+      offered =
+        for model <- ["gpt-built-in" | @models],
+            Provider.cyber_access_program(id, model, "picked") == "picked",
+            do: model
+
       entry = Provider.entry(id)
-      {entry["status"], (entry["message"] || "") =~ "when it was last checked"}
+      [%{"slug" => model}] = entry["models"]
+      {entry["status"], (entry["message"] || "") =~ "when it was last checked", model, offered}
     end
   end
 
@@ -140,9 +171,10 @@ defmodule HalC2.CodexLastCheckPropTest do
   end
 
   # What a check records, as `HalC2.Codex.Provider` does once its app-server answered.
-  def check(id, :ok) do
+  def check(id, {:ok, model}) do
+    Provider.record_models(id, models(model))
     Provider.record_check(id, :ok)
-    LastCheck.keep(id, LastCheck.runs_with(id), "0.142.0")
+    LastCheck.keep(id, LastCheck.runs_with(id), "0.142.0", models(model))
   end
 
   def check(id, :warned), do: Provider.record_check(id, %{"warning" => "slow to list"})
@@ -155,5 +187,19 @@ defmodule HalC2.CodexLastCheckPropTest do
     LastCheck.forget_others(["codex" | HalC2.Settings.instances_of("codex")])
   end
 
-  defp forget_session, do: for(id <- @ids, do: Provider.record_check(id, nil))
+  defp models(slug) do
+    programs = %{"id" => "cyberAccessProgram", "options" => [%{"id" => "picked"}]}
+    capabilities = %{"optionDescriptors" => [programs]}
+    [%{"slug" => slug, "name" => slug, "isDefault" => true, "capabilities" => capabilities}]
+  end
+
+  # An instance nothing has listed models for shows the built-in Codex's.
+  defp forget_session do
+    Provider.record_models("codex", models("gpt-built-in"))
+
+    for id <- @ids do
+      Provider.record_check(id, nil)
+      Provider.record_models(id, nil)
+    end
+  end
 end
