@@ -50,12 +50,17 @@ Rectangle {
                 flexGrow: 1
                 flexShrink: 1
                 text: conversation.header ? conversation.header.text : ""
+                onMouseDown: (mouse) => {
+                    mouse.accepted = true
+                    Shell.dispatch("thread.title.menu", { x: mouse.screenX, y: mouse.screenY })
+                }
             }
             Text {
                 objectName: "conversationStatus"
                 text: conversation.header ? conversation.header.right.text : ""
             }
         }
+        FindBar { visible: conversation.header !== null && find !== null }
         // The header of a plugin's thread, built by the host (`Shell.state.pluginExtras`).
         Item {
             objectName: "pluginHeader"
