@@ -157,6 +157,8 @@ impl Route {
     }
 }
 
+type Hook = Rc<dyn Fn(&Engine)>;
+
 pub struct Navigation {
     bridge: Bridge,
     me: Me<Self>,
@@ -198,7 +200,7 @@ pub struct Navigation {
     window_raise: u64,
     /// Told when the open thread was deleted elsewhere and home took its
     /// place.
-    thread_gone: Vec<Rc<dyn Fn(&Engine)>>,
+    thread_gone: Vec<Hook>,
 }
 
 impl Controller for Navigation {
