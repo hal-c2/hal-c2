@@ -137,3 +137,17 @@ it("a new thread takes the keys, and the bar has them back once it is cancelled"
     await findText(ctx, "refund");
     expect(findBar(ctx)!.count).toBe("1/1");
   }));
+
+it("steps with the number pad's Enter, a key of its own on a Kitty terminal", () =>
+  searchable([message("m1", "user", "ab ab ab", 0)], async (ctx) => {
+    await open(ctx);
+    await findText(ctx, "ab");
+    for (const [key, count] of [
+      ["\x1b[57414u", "2/3"],
+      ["\x1b[57414;2u", "1/3"],
+    ] as const) {
+      ctx.app!.renderer.stdin.emit("data", Buffer.from(key));
+      await settle(ctx);
+      expect(findBar(ctx)!.count).toBe(count);
+    }
+  }));

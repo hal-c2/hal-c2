@@ -30,9 +30,9 @@ Item {
         cursorColor: Theme.colors.accent
         backgroundColor: Theme.colors.bg
         focusedBackgroundColor: Theme.colors.bg
-        // Enter is a field's own key, before any keymap's.
+        // Enter, the number pad's too, is a field's own key, before any keymap's.
         Keys.onPressed: (event) => {
-            if (event.key !== "return" || event.ctrl || event.alt) return
+            if (!["return", "kpenter"].includes(event.key) || event.ctrl || event.alt) return
             Shell.dispatch(event.shift ? "thread.find.previous" : "thread.find.next")
             event.accepted = true
         }
