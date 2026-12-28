@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import * as Option from "effect/Option";
 
 import type { Store } from "../store.ts";
 import {
@@ -40,7 +41,9 @@ async function localFolder(
       },
     } as unknown as AddProjectControllerOptions["client"],
     store,
-    currentProjectCwd: () => null,
+    machines: () => [{ id: null, label: "" }],
+    openConnections: () => {},
+    currentProject: () => null,
     baseDirectory: () => "/work",
     foldsCase: () => false,
     viewport: () => ({ width: 80, maxRows: 20 }),
@@ -120,7 +123,9 @@ async function browsing(
       getState: () => ({ shell: { projects: [] }, projectScopeIds: [] }),
       setStatus: () => {},
     } as unknown as Store,
-    currentProjectCwd: () => null,
+    machines: () => [{ id: null, label: "" }],
+    openConnections: () => {},
+    currentProject: () => null,
     baseDirectory: () => "/work",
     foldsCase: () => foldsCase,
     viewport: () => ({ width: 80, maxRows: 40 }),
@@ -204,5 +209,133 @@ describe("choosing where to clone", () => {
     const folding = await browsing(tree, "clone", true);
     await folding.choose("Shop");
     expect(folding.state().query).toBe("/work/Shop/");
+  });
+});
+
+const signedIn = (kind: string, label: string) => ({
+  kind,
+  label,
+  status: "available",
+  auth: { status: "authenticated", account: Option.some("sam") },
+});
+
+/** The New project name step on `desk`, the second of two machines. */
+async function newProject(
+  created: { commitError?: string },
+  publishRepository: () => Promise<unknown> = async () => ({ repository: { url: "https://x" } }),
+) {
+  let state!: TuiAddProjectState;
+  const statuses: string[] = [];
+  const asked: unknown[] = [];
+  const drafts: string[] = [];
+  const project = { id: "desk:p-new", workspaceRoot: "/projects/tilt", machineId: "desk" };
+  const projects = [{ id: "p-notes", workspaceRoot: "/work/notes", machineId: "here" }];
+  const machine = {
+    discoverSourceControl: async () => ({
+      versionControlSystems: [],
+      sourceControlProviders: [signedIn("github", "GitHub")],
+    }),
+    createNewProject: async () => {
+      projects.push(project);
+      return { projectId: project.id, workspaceRoot: project.workspaceRoot, ...created };
+    },
+    createProject: async (path: string) => {
+      asked.push(["createProject", path]);
+      projects.push(project);
+      return project.id;
+    },
+    browseFilesystem: async () => ({ parentPath: "/work", entries: [] }),
+  };
+  const controller = createAddProjectController({
+    client: {
+      hostPlatform: "linux",
+      onMachine: (id: string) => (id === "desk" ? machine : undefined),
+      publishRepository: (input: unknown, id: string) => {
+        asked.push(["publishRepository", input, id]);
+        return publishRepository();
+      },
+    } as unknown as AddProjectControllerOptions["client"],
+    store: {
+      getState: () => ({ shell: { projects }, projectScopeIds: [] }),
+      followProject: () => {},
+      setStatus: (text: string) => statuses.push(text),
+    } as unknown as Store,
+    machines: () => [
+      { id: "here", label: "here" },
+      { id: "desk", label: "desk" },
+    ],
+    openConnections: () => {},
+    currentProject: () => null,
+    baseDirectory: () => "/work",
+    foldsCase: () => false,
+    viewport: () => ({ width: 80, maxRows: 40 }),
+    setOpen: () => {},
+    openDraft: (projectId) => drafts.push(projectId),
+    publish: (next) => (state = next),
+  });
+  const send = async (action: string, payload: unknown = null) => {
+    controller.dispatch(action, payload);
+    await controller.settled();
+  };
+  const choose = (title: string) =>
+    send("project.add.select", { index: state.rows.find((row) => row.title === title)!.index });
+  await send("project.add");
+  await choose("desk");
+  return { send, choose, statuses, asked, drafts };
+}
+
+describe("a new project on another machine", () => {
+  const onGitHub = async (flow: Awaited<ReturnType<typeof newProject>>) => {
+    await flow.choose("New project");
+    await flow.send("project.add.input", { text: "Tilt" });
+    await flow.choose("[ ] Create private repository on GitHub");
+    await flow.send("project.add.action");
+  };
+
+  it("is published as the account's, by the machine it is on", async () => {
+    const flow = await newProject({});
+    await onGitHub(flow);
+    expect(flow.asked).toEqual([
+      [
+        "publishRepository",
+        {
+          cwd: "/projects/tilt",
+          provider: "github",
+          repository: "sam/tilt",
+          visibility: "private",
+          protocol: "auto",
+        },
+        "desk:p-new",
+      ],
+    ]);
+    expect(flow.statuses.at(-1)).toBe("Published to GitHub: https://x");
+  });
+
+  it("is kept, and says so, when publishing fails", async () => {
+    const flow = await newProject({}, async () => {
+      throw new Error("name taken");
+    });
+    await onGitHub(flow);
+    expect(flow.statuses.at(-1)).toBe(
+      "Project created, but publishing to GitHub failed: name taken",
+    );
+  });
+
+  it("is created and opened, but not published, when its first commit failed", async () => {
+    const flow = await newProject({ commitError: "no user name" });
+    await onGitHub(flow);
+    expect(flow.drafts).toEqual(["desk:p-new"]);
+    expect(flow.asked).toEqual([]);
+    expect(flow.statuses.at(-1)).toBe(
+      "Project created, not published to GitHub: its first commit failed: no user name",
+    );
+  });
+
+  it("does not take the same folder on this machine for one already added there", async () => {
+    const flow = await newProject({});
+    await flow.choose("Local folder");
+    await flow.send("project.add.input", { text: "/work/notes" });
+    await flow.send("project.add.action");
+    expect(flow.asked).toEqual([["createProject", "/work/notes"]]);
   });
 });

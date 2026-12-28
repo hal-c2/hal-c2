@@ -84,6 +84,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly movedTo?: OrchestrationV2ThreadMoveTarget | null;
     /** Only awaited background work is left: the thread reads Waiting, not Working. */
     readonly waitingOnBackground?: boolean;
+    /** Why its goal stopped; absent while there is nothing to say, and from an older MC. */
+    readonly goalStatus?: OrchestrationV2ThreadShell["goalStatus"];
     /** When the user last looked at it on any device; absent where the MC keeps no visits. */
     readonly lastVisitedAt?: string | null;
     /** When the work it is doing began; see `continueWorkingSince` for work that wakes it. */
@@ -274,6 +276,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
     backgroundLiveness: (thread.pendingBackgroundTasks?.length ?? 0) > 0 ? "working" : null,
     ...(waitsOnBackground(thread) ? { waitingOnBackground: true } : {}),
+    ...(thread.goalStatus ? { goalStatus: thread.goalStatus } : {}),
     ...(thread.lastVisitedAt === undefined
       ? {}
       : { lastVisitedAt: nullableIso(thread.lastVisitedAt) }),
@@ -954,6 +957,8 @@ export interface TuiQueuedMessage {
    * runs this message next (the MC's `Compact.bare/1`; upstream #25837).
    */
   readonly compacting?: boolean;
+  /** The provider can neither take it into the running turn nor be stopped for it. */
+  readonly mustWait?: boolean;
 }
 
 /** How a user's message reached the agent: queued, steered, or queued then promoted. */
@@ -1130,6 +1135,22 @@ export function compactsRun(
 }
 
 /**
+ * Whether a message can only wait for `run` to end: its provider's session says it takes no
+ * steer and cannot be stopped. A session not known yet reads as able, as on the desktop.
+ */
+function mustWaitFor(projection: OrchestrationV2ThreadProjection, runId: string | null): boolean {
+  const run = projection.runs.find((candidate) => candidate.id === runId);
+  const thread = projection.providerThreads.find((entry) => entry.id === run?.providerThreadId);
+  const turns = projection.providerSessions.find((entry) => entry.id === thread?.providerSessionId)
+    ?.capabilities.turns;
+  return (
+    turns?.supportsActiveSteering === false &&
+    !turns.supportsSteeringByInterruptRestart &&
+    !turns.supportsInterrupt
+  );
+}
+
+/**
  * When the work the latest run belongs to began. A run that goes on with what came before it
  * keeps the earlier start: one the MC resumed after a restart, one background work or a
  * delegated result woke, and one the agent queued behind a run still going. A run the user
@@ -1255,6 +1276,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     projection.runs.find((run) => run.id === runtime?.activeRunId),
     projection.messages,
   );
+  const mustWait = mustWaitFor(projection, runtime?.activeRunId ?? null);
   const proposedPlans = projection.plans.flatMap((plan) => {
     if (plan.kind !== "proposed_plan") return [];
     const item = projection.turnItems.findLast(
@@ -1368,6 +1390,8 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
           }
         : { text: printableEntity(message).text }),
       attachments: message.attachments,
+      // What the text's context links name, for an edit of a queued message to send again.
+      ...(message.role === "user" && message.context ? { context: message.context } : {}),
       turnId: message.runId as unknown as OrchestrationThread["messages"][number]["turnId"],
       streaming: message.streaming,
       createdAt: iso(message.createdAt),
@@ -1377,6 +1401,8 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       // HAL-C2 sent this itself (the /compact of an idle Claude thread).
       ...(message.role === "user" && message.createdBy === "system" ? { sentByHalC2: true } : {}),
       ...(intents.has(message.id) ? { intent: intents.get(message.id)! } : {}),
+      // The provider has not taken this steer yet.
+      ...(message.steer === "pending" ? { steerPending: true } : {}),
       ...(cutOff.has(message.id) ? { cutOff: true } : {}),
       ...(message.role === "assistant" && message.runId !== null && served.has(message.runId)
         ? { servedModel: served.get(message.runId)! }
@@ -1389,6 +1415,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
               position: queuedRuns.get(message.runId)!.queuePosition ?? null,
               held: queuedRuns.get(message.runId)!.queueHeld === true,
               ...(compacting ? { compacting } : {}),
+              ...(mustWait ? { mustWait } : {}),
             } satisfies TuiQueuedMessage,
           }
         : {}),

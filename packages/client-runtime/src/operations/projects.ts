@@ -192,6 +192,35 @@ export function buildAddProjectRemoteSourceReadiness(
   return readiness;
 }
 
+const BITBUCKET_WORKSPACE = /^[a-z0-9_-]+$/;
+
+/**
+ * The hosts a project started from just a name can be published to, GitHub first: those signed
+ * in with an account that says where the repository goes. Azure DevOps puts repositories in a
+ * project, which its sign-in does not name, and Bitbucket's account may be an email or a display
+ * name when the token gives no username.
+ */
+export function newProjectHosts(discovery: SourceControlDiscoveryResult | null): ReadonlyArray<{
+  readonly kind: AddProjectRemoteProviderKind;
+  readonly label: string;
+  readonly account: string;
+}> {
+  return ADD_PROJECT_REMOTE_PROVIDER_SOURCES.flatMap((kind) => {
+    const provider = discovery?.sourceControlProviders.find((found) => found.kind === kind);
+    const account = provider && Option.getOrNull(provider.auth.account);
+    if (
+      !account ||
+      kind === "azure-devops" ||
+      provider.status !== "available" ||
+      provider.auth.status !== "authenticated" ||
+      (kind === "bitbucket" && !BITBUCKET_WORKSPACE.test(account))
+    ) {
+      return [];
+    }
+    return [{ kind, label: provider.label, account }];
+  });
+}
+
 export function getAddProjectInitialQuery(baseDirectory: string | null | undefined): string {
   const trimmed = baseDirectory?.trim() ?? "";
   return trimmed.length === 0 ? "~/" : ensureBrowseDirectoryPath(trimmed);

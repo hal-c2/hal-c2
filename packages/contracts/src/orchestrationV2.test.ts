@@ -25,6 +25,7 @@ import {
   OrchestrationV2CheckpointFileSummary,
   OrchestrationV2CheckpointScope,
   OrchestrationV2Command,
+  OrchestrationV2ConversationMessage,
   OrchestrationV2LimitRecovery,
   OrchestrationV2LimitRecoveryUpdate,
   OrchestrationV2DomainEvent,
@@ -1063,6 +1064,45 @@ it("round-trips typed notifications and keeps work outcome separate from item st
   expect(() =>
     decodeOrchestrationV2TurnItem({ ...base, source: { kind: "delegated_task" }, updatedAt: now }),
   ).toThrow();
+});
+
+// The MC says these in fields of their own, which an older client passes over. The values it
+// saved in `level` and `steer` before that are still in its threads.
+it("reads a notice's tone and a steer's wait, and the values saved before those fields", () => {
+  const notice = {
+    id: "notice",
+    threadId: "thread",
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: null,
+    startedAt: null,
+    completedAt: null,
+    type: "system_notice",
+    message: "Tests are failing",
+  };
+  const item = { ...notice, updatedAt: DateTime.makeUnsafe("2026-09-09T00:00:00Z") };
+  const json = { ...notice, updatedAt: "2026-09-09T00:00:00.000Z" };
+  for (const said of [
+    { tone: "info" },
+    { tone: "warning" },
+    { level: "info" },
+    { level: "warning" },
+    { level: "error" },
+  ]) {
+    expect(decodeOrchestrationV2TurnItem({ ...item, ...said })).toMatchObject(said);
+    expect(decodeOrchestrationV2TurnItemJson({ ...json, ...said })).toMatchObject(said);
+  }
+
+  const { steer, steerWaiting } = OrchestrationV2ConversationMessage.fields;
+  expect(Schema.decodeUnknownSync(steerWaiting)(true)).toBe(true);
+  expect(Schema.decodeUnknownSync(steer)("pending")).toBe("pending");
+  expect(Schema.decodeUnknownSync(steer)("waiting")).toBe("waiting");
 });
 
 it("keeps a delegated result's worker thread, title and result on its notification", () => {

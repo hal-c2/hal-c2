@@ -147,6 +147,9 @@ defmodule HalC2.CodexAllowancesTest do
     assert_received {:"$gen_cast", {:respond, 33, {:ok, %{"decision" => "accept"}}}}
     ask.(34, @file_change)
     assert_received {:"$gen_cast", {:respond, 34, {:error, %{"code" => -32001}}}}
+    # Codex takes the error as nothing granted.
+    ask.(35, "item/permissions/requestApproval")
+    assert_received {:"$gen_cast", {:respond, 35, {:error, %{"code" => -32001}}}}
   end
 
   test "a runtime from before allowances were kept starts with none" do

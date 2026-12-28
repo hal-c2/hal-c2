@@ -276,6 +276,8 @@ proptest! {
     ) {
         let (hub, _dir) = opened(json!({}), vec![provider(CODEX, CODEX)], true);
         let mut held = Held { document: json!({}), version: 1 };
+        // The draft the user last pressed Save for, until they change it.
+        let mut pressed = Json::Null;
         for step in &steps {
             let before = card(&hub, CODEX);
             let typed = before["newModel"].as_str().unwrap().to_owned();
@@ -313,12 +315,25 @@ proptest! {
             if draft["slug"].is_string() && !matches!(step, Edit::Open(_) | Edit::Name(_)) {
                 let slug = draft["slug"].as_str().unwrap();
                 let removed = matches!(step, Edit::Remove(m) if TYPED[*m] == slug);
-                let saved = matches!(step, Edit::Write(true) | Edit::Read)
-                    && after["customModels"].as_array().unwrap().contains(&draft);
+                // A save reads the document before it writes, so it finishes
+                // when that read is answered: by a settle, by the write
+                // coming back, or by the settings another client's change
+                // brings. A save of what the environment already holds
+                // writes nothing and is done the moment it reads. Only a
+                // draft the user pressed Save for closes that way.
+                let answered = matches!(step, Edit::Write(true) | Edit::Read)
+                    || (matches!(step, Edit::TheyAdd(_)) && pressed == draft);
+                let saved =
+                    answered && after["customModels"].as_array().unwrap().contains(&draft);
                 prop_assert!(
                     after["modelDraft"] == draft || removed || saved,
                     "{:?} closed {}", step, draft
                 );
+            }
+            match step {
+                Edit::Save => pressed = draft.clone(),
+                Edit::Open(_) | Edit::Name(_) => pressed = Json::Null,
+                _ => {}
             }
             let mut names: Vec<String> = held
                 .customs()
@@ -364,4 +379,40 @@ fn adding_a_model_another_client_saved_first_keeps_theirs() {
         settle(&hub);
     }
     assert_eq!(held.customs(), [theirs]);
+}
+
+/// Saving a model the environment already holds as edited writes nothing, so
+/// the save is done as soon as it has read the document: here the settings
+/// another client's change brings answer that read, and the editor closes.
+#[test]
+fn saving_a_model_already_held_as_edited_closes_its_editor() {
+    let (hub, _dir) = opened(json!({}), vec![provider(CODEX, CODEX)], true);
+    let mut held = Held {
+        document: json!({}),
+        version: 1,
+    };
+    let theirs = |slug: &str| json!({"slug": slug, "name": "Theirs"});
+    let say = |held: &mut Held, all: Vec<Json>| {
+        let mut document = held.document.clone();
+        document["providerInstances"][CODEX] =
+            json!({"driver": CODEX, "config": {"customModels": all}});
+        held.say(&hub, document);
+    };
+
+    say(&mut held, vec![theirs("one")]);
+    act(&hub, "editModel", json!({"slug": "one"}));
+    let draft = card(&hub, CODEX)["modelDraft"].clone();
+    assert_eq!(draft["slug"], json!("one"));
+
+    act(&hub, "saveModel", json!({"slug": "one"}));
+    // The save is still reading the document, so the editor stays open.
+    assert_eq!(card(&hub, CODEX)["modelDraft"], draft);
+
+    say(&mut held, vec![theirs("one"), theirs("two")]);
+    assert_eq!(card(&hub, CODEX)["modelDraft"], Json::Null);
+    let shown = card(&hub, CODEX);
+    assert!(shown["customModels"].as_array().unwrap().contains(&draft));
+    // Nothing was written: the environment already held it that way.
+    settle(&hub);
+    assert!(hub.mc.pending_on("env-1", WRITE).is_none());
 }

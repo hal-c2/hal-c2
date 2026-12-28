@@ -221,7 +221,8 @@ defmodule HalC2.Test.Mc do
   @doc "Opens a socket with the MC's token (or `query`) and consumes the hello frame."
   def connect(%{port: port}, query \\ nil) do
     {:ok, client} = WsClient.connect(port, "/ws?" <> (query || "token=#{HalC2.Web.token()}"))
-    {%{"t" => "hello", "protocol" => 3}, client} = WsClient.recv(client, 1_000)
+    # Waits like `await_stream/3`: a busy machine takes seconds, only a broken socket this long.
+    {%{"t" => "hello", "protocol" => 3}, client} = WsClient.recv(client, 30_000)
     client
   end
 

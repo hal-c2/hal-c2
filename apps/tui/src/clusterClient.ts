@@ -80,7 +80,9 @@ export function makeClusterClient(
   /**
    * The machine a thread lives on. Late in a move both ends list it: the one it is
    * going to holds it by then, whether or not the one it is leaving is still there to let go.
+   * One no machine lists yet is where a link to it found it (`findThread`).
    */
+  const foundOn = new Map<string, string>();
   const clientForThread = (threadId: string): TuiClient => {
     const rows = [{ client: home, shell: homeShell }, ...members.values()].flatMap(
       ({ client, shell }) => {
@@ -88,7 +90,8 @@ export function makeClusterClient(
         return thread ? [{ client, thread }] : [];
       },
     );
-    return (rows.find(({ thread }) => !thread.moving) ?? rows[0])?.client ?? home;
+    const found = members.get(foundOn.get(threadId) ?? "")?.client;
+    return (rows.find(({ thread }) => !thread.moving) ?? rows[0])?.client ?? found ?? home;
   };
   /** What the merged list calls a project of the machine `machineId`. */
   const projectKey = (machineId: string, projectId: string) =>
@@ -377,6 +380,15 @@ export function makeClusterClient(
         subscription.stop();
       };
     },
+    findThread: async (threadId, environmentId, signal) => {
+      const found = await (members.get(environmentId)?.client ?? home).findThread(
+        threadId,
+        environmentId,
+        signal,
+      );
+      if (found === "open" && members.has(environmentId)) foundOn.set(threadId, environmentId);
+      return found;
+    },
     loadOlderThreadTurns: (threadId) => clientForThread(threadId).loadOlderThreadTurns(threadId),
     peekThread: (threadId) => {
       const client = clientForThread(threadId);
@@ -592,8 +604,27 @@ export function makeClusterClient(
       checkout
         ? clientForCheckout(checkout.cwd, checkout.projectId).discoverSourceControl()
         : home.discoverSourceControl(),
+    onMachine: (environmentId) => {
+      if (!labels.has(environmentId)) return home;
+      const client =
+        members.get(environmentId)?.client ??
+        absentClient(`${labels.get(environmentId)} has left the cluster.`);
+      const { browseFilesystem, discoverSourceControl, lookupRepository, cloneRepository } = client;
+      return {
+        browseFilesystem,
+        discoverSourceControl,
+        lookupRepository,
+        cloneRepository,
+        createProject: async (workspaceRoot) =>
+          projectKey(environmentId, await client.createProject(workspaceRoot)),
+        createNewProject: async (name) => {
+          const created = await client.createNewProject(name);
+          return { ...created, projectId: projectKey(environmentId, created.projectId) };
+        },
+      };
+    },
     runGitPull: (cwd) => clientForPath(cwd).runGitPull(cwd),
-    listRefs: (cwd) => clientForPath(cwd).listRefs(cwd),
+    listRefs: (cwd, query) => clientForPath(cwd).listRefs(cwd, query),
     followRefs: (cwd, onListed) => clientForPath(cwd).followRefs(cwd, onListed),
     switchRef: (cwd, refName) => clientForPath(cwd).switchRef(cwd, refName),
     listEntries: (cwd) => clientForPath(cwd).listEntries(cwd),

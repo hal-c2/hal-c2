@@ -158,6 +158,7 @@ composer/context-references.feature:A bare currency sign*
 composer/context-references.feature:Closing the suggestions*
 composer/context-references.feature:A provider command is put into the draft*
 composer/context-references.feature:A thread offers the skills and commands of the folder*
+composer/context-references.feature:Markdown punctuation stays literal in a file mention
 composer/queue-and-steer.feature:A held queue*
 composer/queue-and-steer.feature:A resume that the MC refuses*
 composer/queue-and-steer.feature:A resume while reconnecting*

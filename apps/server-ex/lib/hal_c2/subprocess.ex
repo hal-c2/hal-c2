@@ -1339,7 +1339,9 @@ defmodule HalC2.Subprocess do
   """
   @spec stderr_written(t, timeout) :: non_neg_integer
   def stderr_written(sub, timeout \\ 1_000)
-  def stderr_written(%__MODULE__{durable: %{dir: dir}}, _timeout), do: Durable.stderr_written(dir)
+
+  def stderr_written(%__MODULE__{durable: %{dir: dir}}, _timeout),
+    do: Durable.stderr_counter(dir).()
 
   def stderr_written(%__MODULE__{errors: errors}, timeout) when is_pid(errors),
     do: ask_errors(errors, :stderr_written, timeout, 0)

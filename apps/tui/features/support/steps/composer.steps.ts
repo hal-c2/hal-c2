@@ -17,6 +17,8 @@ import {
   replaceComposerContextReferences,
 } from "@hal-c2/shared/composerContextReferences";
 
+import { decodeImage } from "@hal-c2/opentui-image";
+
 import { step } from "../../steps.ts";
 import type { TuiComposerState, TuiNewThreadState } from "../../../src/host/composerState.ts";
 import { projectKey } from "../../../src/host/sidebarState.ts";
@@ -28,7 +30,7 @@ import { PROVIDERS, project, shell, thread } from "../fakeClient.ts";
 import { THEME } from "../../../src/theme.ts";
 import { block, cellAt, cellOn, expectColour, objectRows, rectOf, textAt } from "../design.ts";
 import { vcsStatus } from "../gitWorld.ts";
-import { chooseCommand, clickText } from "../threadUi.ts";
+import { chooseCommand, clickText, statusText } from "../threadUi.ts";
 import { message, shownText } from "../threadWorld.ts";
 import {
   boot,
@@ -62,6 +64,8 @@ export interface ComposerWorld extends World {
   editorSaves?: string | null;
   localImages?: Map<string, Uint8Array>;
   localReads?: string[];
+  /** Images whose reading a step holds open, oldest first: `finish` one, then wait for `read`. */
+  heldImages?: Array<{ finish: () => void; read: Promise<unknown> }>;
   clipboardImage?: { bytes: Uint8Array; mimeType: string };
   textBeforePaste?: string;
   releaseSend?: () => void;
@@ -100,6 +104,14 @@ export function prepareHost(ctx: ComposerWorld): void {
       const bytes = localImages.get(path);
       if (!bytes) throw new Error("The pasted image path is not a file.");
       return bytes;
+    },
+    decodeImage: async (encoded) => {
+      const decode = () => decodeImage(encoded, { maxWidth: 240, maxHeight: 160 });
+      if (!ctx.heldImages) return decode();
+      const held = Promise.withResolvers<void>();
+      const read = held.promise.then(decode);
+      ctx.heldImages.push({ finish: held.resolve, read });
+      return read;
     },
     ...ctx.hostOptions,
   };
@@ -1205,6 +1217,69 @@ step("the terminal can read images from the clipboard", (ctx: ComposerWorld) => 
 step("the user pastes an image", async (ctx: ComposerWorld) => {
   await pasteBytes(ctx, ctx.clipboardImage!.bytes, ctx.clipboardImage!.mimeType);
 });
+
+/** From now on an image takes until `finishImage` to load. */
+export function holdImages(ctx: ComposerWorld): void {
+  ctx.heldImages = [];
+  ctx.held = (ctx.held ?? 0) + 1;
+}
+
+/** Let the `at`th image still loading finish. */
+export async function finishImage(ctx: ComposerWorld, at = 0): Promise<void> {
+  const [image] = ctx.heldImages!.splice(at, 1);
+  image!.finish();
+  // Its own decoding, however long: `settle` waits for no other image while one is held.
+  await image!.read.catch(() => undefined);
+  if (ctx.heldImages!.length === 0) {
+    delete ctx.heldImages;
+    ctx.held = ctx.held! - 1;
+  }
+  await settle(ctx);
+}
+
+step(
+  "the user pastes an image and types {string} before it finishes loading",
+  async (ctx: ComposerWorld, text: string) => {
+    holdImages(ctx);
+    await pasteBytes(ctx, PNG, "image/png");
+    await typeIntoPrompt(ctx, text);
+    expect(attachmentNames(ctx)).toEqual([]);
+    // Sent now, the message would go without its image: it waits, and nothing is lost.
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(callsTo(ctx, "sendReply")).toEqual([]);
+    await expectPrompt(ctx, text);
+    expect(statusText(ctx)).toContain("Still adding an image");
+    // A second image that loads sooner does not take the first one's place.
+    await pasteBytes(ctx, PNG, "image/png");
+    await finishImage(ctx, 1);
+    expect(attachmentNames(ctx)).toEqual(["clipboard-image-2.png"]);
+    await finishImage(ctx);
+  },
+);
+
+step(
+  "the image precedes {string} and typing continues after {string}",
+  async (ctx: ComposerWorld, before: string, after: string) => {
+    const names = ["clipboard-image-1.png", "clipboard-image-2.png"];
+    expect(attachmentNames(ctx)).toEqual(names);
+    await expectPrompt(ctx, before);
+    const screen = await snapshot(ctx);
+    const image = screen.indexOf(`× ${attachmentLabel(ctx, names[0]!)}`);
+    expect(image).toBeGreaterThan(-1);
+    expect(screen.indexOf(before, image)).toBeGreaterThan(image);
+    await typeText(ctx, " there");
+    await expectPrompt(ctx, `${after} there`);
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    const sent = callsTo(ctx, "sendReply");
+    expect(sent).toHaveLength(1);
+    expect(JSON.stringify(sent[0]!.args)).toContain(`${after} there`);
+    expect(
+      [...JSON.stringify(sent[0]!.args).matchAll(/"name":"([^"]+)"/g)].map((m) => m[1]),
+    ).toEqual(names);
+  },
+);
 
 step("a clipboard image is attached to the draft", async (ctx: World) => {
   await settle(ctx);

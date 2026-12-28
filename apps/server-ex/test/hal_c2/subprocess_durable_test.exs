@@ -1177,6 +1177,34 @@ defmodule HalC2.SubprocessDurableTest do
     end
   end
 
+  # The stop removes the file the program's stderr went to.
+  test "a stop counts what the program wrote to stderr until its end" do
+    Logger.put_module_level(Connection, :info)
+    on_exit(fn -> Logger.delete_module_level(Connection) end)
+
+    # Not a shell: some report a child that the stop's signal ends on stderr too.
+    script = """
+    import os, signal
+    signal.signal(signal.SIGTERM, lambda *_: (os.write(2, b"0" * 100), os._exit(0)))
+    os.write(2, b"up")
+    os.write(1, b"{}\\n")
+    while True: signal.pause()
+    """
+
+    {:ok, conn} =
+      Connection.start_link(
+        cmd: ["python3", "-c", script],
+        handler: self(),
+        durable: "t1",
+        stderr_tail: true,
+        stderr_label: "Agent"
+      )
+
+    assert_receive {:json_rpc, ^conn, _}, 5_000
+    log = ExUnit.CaptureLog.capture_log(fn -> Connection.stop(conn) end)
+    assert log =~ "Agent: wrote 102 bytes to its error output"
+  end
+
   test "a stop ends a program, whose stdin never closes" do
     {:ok, sub} = Subprocess.start(@echo, durable: "t1")
     pid = Subprocess.os_pid(sub)

@@ -9,8 +9,9 @@ defmodule HalC2.StreamState do
   latest event that was activity (unix ms); quiet patches such as visits do not move it.
   `row_updated_at` is the same but for the stream's sidebar row (`HalC2.Projection.Shell`):
   it also stays put while a transcript entry that already exists changes (a streamed
-  reply growing, an item's status), so a streaming agent does not rewrite its row on
-  every delta. A transcript entry appearing or going away still moves it.
+  reply growing, an item's status) and while a goal only counts what it spent, so a
+  working agent does not rewrite its row on every delta. A transcript entry appearing or
+  going away still moves it, and so does a goal's status.
 
   `changed` records the seq of each entity's latest change and `deleted` the seq at
   which an entity went away, so a client that is behind can be sent only the entities
@@ -221,7 +222,7 @@ defmodule HalC2.StreamState do
         patch["q"] == true ->
           %{state | seq: seq}
 
-        kind in @windowed and was != nil and next != nil ->
+        (kind in @windowed and was != nil and next != nil) or goal_progress?(kind, was, next) ->
           %{state | seq: seq, updated_at: event[:at] || state.updated_at}
 
         true ->
@@ -256,6 +257,19 @@ defmodule HalC2.StreamState do
         }
     end
   end
+
+  # Whether a provider thread changed only in what its goal spent or found: the tokens,
+  # time and checks its row does not show.
+  defp goal_progress?(
+         "provider-thread",
+         %{"goal" => %{} = was} = before,
+         %{"goal" => %{} = goal} = next
+       ),
+       do:
+         was["status"] == goal["status"] and
+           Map.drop(before, ["goal", "updatedAt"]) == Map.drop(next, ["goal", "updatedAt"])
+
+  defp goal_progress?(_kind, _was, _next), do: false
 
   defp forget_old_deletions(%{deleted: deleted} = state) when map_size(deleted) <= @max_deleted,
     do: state

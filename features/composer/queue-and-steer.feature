@@ -534,7 +534,7 @@ Feature: Follow-ups while the agent is working
     Then "a" is shown once in the conversation and no longer in the queue
 
   # Upstream #25846: Send now is offered only when it can send.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Send now is not offered when the message cannot be sent now
     Given "a" is queued
     And the provider can neither take a steer nor be stopped for "a"
@@ -767,7 +767,7 @@ Feature: Follow-ups while the agent is working
 
   # Upstream #24785: a Claude steer sent while a command ran in the foreground said "Steered the
   # active turn" before Claude had taken it.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A steer the provider has not taken yet says it is waiting
     Given Claude is running a command in the foreground of the turn
     When the user steers the turn
@@ -776,7 +776,7 @@ Feature: Follow-ups while the agent is working
 
   # Upstream #29601: removing a queued message's attachment did not count as an edit, so the
   # message ran with the attachment when its run started before the edit was saved.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Removing a queued message's attachment counts as an edit when the message runs
     Given "check the logs" is queued with the attachment "trace.log"
     And the user is editing it and removed "trace.log"
@@ -815,7 +815,7 @@ Feature: Follow-ups while the agent is working
     And a press after that interval resumes the queue
 
   # Upstream #36578: recovered queued edits keep their mentions and context.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Recovering a queued edit keeps the whole request
     Given the user is editing a queued message and the thread draft is empty
     When the queued message starts or is cancelled elsewhere
@@ -823,7 +823,7 @@ Feature: Follow-ups while the agent is working
     And the thread keeps its chosen model and mode
 
   # Upstream #36578: recovered queued edits keep their mentions and context.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Recovered edits respect upload ownership
     When a recovered queued edit contains a file uploaded to another environment
     Then the file must be uploaded again or reattached before sending

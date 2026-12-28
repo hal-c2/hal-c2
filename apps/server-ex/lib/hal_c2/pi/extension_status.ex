@@ -61,7 +61,7 @@ defmodule HalC2.Pi.ExtensionStatus do
   def record(thread_id, instance, changes) do
     HalC2.Streams.transact(thread_id, :thread, fn stream ->
       {edits(stream, fn session ->
-         if session["providerInstanceId"] == instance and session["status"] != "stopped",
+         if session["providerInstanceId"] == instance,
            do: with_statuses(session, put(session[@field] || [], changes)),
            else: session
        end), :ok}

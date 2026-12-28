@@ -30,8 +30,33 @@ defmodule HalC2.Acp.CursorChildThreadTest do
     }
 
     sub = NativeSubagent.start(ids, "task-1", %{"prompt" => "List the modules"})
-    state = %{subagents: %{"task-1" => %{session: "child-s", sub: sub}}, orphans: %{}}
+
+    state = %{
+      subagents: %{"task-1" => %{session: "child-s", sub: sub}},
+      orphans: %{},
+      flush_timer: nil
+    }
+
     {:ok, state: state, sub: sub}
+  end
+
+  defp said(id, text),
+    do: %{
+      "sessionUpdate" => "agent_message_chunk",
+      "messageId" => id,
+      "content" => %{"text" => text}
+    }
+
+  defp texts(state),
+    do: for(%{"type" => "assistant_message", "text" => text} <- items(state), do: text)
+
+  # What was written to `stream` since the last look, one entry a write.
+  defp writes(stream) do
+    receive do
+      {:hal_c2_stream, ^stream, {:events, events}} -> [events | writes(stream)]
+    after
+      0 -> []
+    end
   end
 
   defp update(state, update),
@@ -199,5 +224,105 @@ defmodule HalC2.Acp.CursorChildThreadTest do
 
     assert [%{"attachments" => ^saved}] =
              tools.(update(state, Map.put(call, "status", "completed")))
+  end
+
+  # hal-c2#4285: each chunk wrote the whole reply again, and sent it to every client.
+  test "a long reply is written as it starts and once more as it ends, not for every chunk", %{
+    state: state,
+    sub: sub
+  } do
+    :ok = HalC2.Streams.subscribe(sub.child, self(), nil)
+    _ = writes(sub.child)
+    chunks = for n <- 1..200, do: "word #{n} "
+
+    state = update(state, said("m1", hd(chunks)))
+    assert texts(state) == ["word 1 "]
+    assert length(writes(sub.child)) == 1
+
+    state = Enum.reduce(tl(chunks), state, &update(&2, said("m1", &1)))
+    NativeSubagent.finish(state.subagents["task-1"].sub, "completed", nil)
+    assert texts(state) == [Enum.join(chunks)]
+    assert length(writes(sub.child)) == 1
+  end
+
+  describe "what was gathered is written first" do
+    setup %{state: state, sub: sub} do
+      state = state |> update(said("m1", "One ")) |> update(said("m1", "two"))
+      assert texts(state) == ["One "]
+      # One process writes to both threads and hears of both, in the order they changed.
+      for stream <- [sub.thread, sub.child],
+          do: :ok = HalC2.Streams.subscribe(stream, self(), nil)
+
+      _ = changes([sub.thread, sub.child])
+      {:ok, state: state}
+    end
+
+    for status <- ~w(completed failed interrupted cancelled) do
+      test "as the subagent ends as #{status}", %{state: state, sub: sub} do
+        ended = NativeSubagent.finish(state.subagents["task-1"].sub, unquote(status), nil)
+
+        changes = changes([sub.thread, sub.child])
+        said = Enum.find_index(changes, &match?({_, "turn-item", _}, &1))
+        over = Enum.find_index(changes, &match?({_, "subagent", _}, &1))
+        assert {stream, _, _} = Enum.at(changes, said)
+        assert stream == sub.child
+        assert said < over
+
+        assert texts(state) == ["One two"]
+        refute Map.has_key?(ended, :held)
+
+        assert %{"status" => unquote(status), "result" => "One two"} =
+                 sub.thread
+                 |> HalC2.Streams.ensure()
+                 |> HalC2.Streams.Server.state()
+                 |> StreamState.fetch("subagent", sub.id)
+      end
+    end
+
+    test "as the subagent calls a tool, or starts another message", %{state: state} do
+      call = %{"sessionUpdate" => "tool_call", "toolCallId" => "c1", "kind" => "execute"}
+
+      state = update(state, Map.put(call, "rawInput", %{"command" => "ls"}))
+      assert texts(state) == ["One two"]
+
+      state = state |> update(said("m2", "Three ")) |> update(said("m2", "four"))
+      assert texts(state) == ["One two", "Three "]
+      state = update(state, said("m3", "Five"))
+      assert texts(state) == ["One two", "Three four", "Five"]
+    end
+
+    test "as an answer of its own follows it", %{state: state} do
+      NativeSubagent.finish(state.subagents["task-1"].sub, "completed", "The answer")
+      assert texts(state) == ["One two", "The answer"]
+    end
+
+    test "but for the message that is replaced, whose old text is not written again", %{
+      state: state,
+      sub: sub
+    } do
+      handle = state.subagents["task-1"].sub
+      fields = %{"text" => "Replaced"}
+      native = "cursor-task-message:m1"
+      handle = NativeSubagent.item(handle, native, "assistant_message", "completed", fields)
+
+      assert texts(state) == ["Replaced"]
+      assert length(writes(sub.child)) == 1
+      NativeSubagent.finish(handle, "completed", nil)
+      assert texts(state) == ["Replaced"]
+    end
+  end
+
+  # The entities changed in `streams` since the last look, in order: `{stream, kind, id}`.
+  defp changes(streams) do
+    receive do
+      {:hal_c2_stream, stream, {:events, events}} ->
+        true = stream in streams
+        for(event <- events, do: {stream, event.kind, event.entity}) ++ changes(streams)
+
+      {:hal_c2_stream, _stream, _other} ->
+        changes(streams)
+    after
+      0 -> []
+    end
   end
 end
