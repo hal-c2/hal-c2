@@ -25,6 +25,22 @@ describe("threadLinkLabels", () => {
     expect(Bun.stringWidth(label)).toBeLessThanOrEqual(60);
   });
 
+  it("puts the icon its project was given before the title, when a terminal can write it", () => {
+    const titled = (projectIcon: unknown) => {
+      const list = {
+        ...shell("Fix checkout"),
+        projects: [{ id: "shop", projectIcon }],
+        threads: [{ id: "t2", title: "Fix checkout", projectId: "shop" }],
+      } as unknown as TuiShellSnapshot;
+      return threadLinkLabels(list, "env-local")("hal-c2://thread/t2");
+    };
+    expect(titled({ kind: "emoji", emoji: "🛒" })).toBe("🛒 Fix checkout");
+    expect(titled({ kind: "emoji", emoji: "\u001b[2J🛒" })).toBe("🛒 Fix checkout");
+    expect(titled({ kind: "monogram", text: "SH", color: "blue" })).toBe("[SH] Fix checkout");
+    expect(titled({ kind: "lucide", name: "folder", color: "blue" })).toBe("Fix checkout");
+    expect(titled(null)).toBe("Fix checkout");
+  });
+
   it("says which threads cannot be opened, and keeps the label when it cannot tell", () => {
     const label = threadLinkLabels(shell("Fix checkout"), "env-local");
     expect(label("hal-c2://thread/env-local/gone")).toBe(GONE_LINK);

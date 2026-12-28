@@ -131,7 +131,7 @@ export function placeInRun(run: TimelineRun, row: number, column: number): RunPl
     return { action: part?.action ?? null, payload: part?.payload ?? null, pan };
   }
   const file = fileAt(lineChunks(line, run), row - first, column);
-  if (file) return { action: "files.view", payload: file, pan };
+  if (file) return { action: "files.view", payload: { ...file, linked: true }, pan };
   const right = run.right === null ? rightOf(line) : null;
   const hit = right && column >= run.width - cellsOf(plainText(right.text)) ? right : line;
   return { action: hit.action ?? null, payload: hit.payload ?? null, pan };

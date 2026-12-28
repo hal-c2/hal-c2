@@ -112,7 +112,7 @@ describe("placeInRun", () => {
     expect(placeInRun(run!, 0, 1)?.action).toBe("open");
     expect(placeInRun(run!, 0, 5)).toMatchObject({
       action: "files.view",
-      payload: { path: "src/cart.ts", line: 7 },
+      payload: { path: "src/cart.ts", line: 7, linked: true },
     });
     expect(placeInRun(run!, 0, plainText(reply).length - 1)?.action).toBe("open");
   });

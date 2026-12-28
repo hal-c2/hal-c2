@@ -12,6 +12,7 @@ async function follow(
   readFile: (path: string) => TuiFileText | null,
   onEdit: (file: string) => Promise<void> = async () => {},
   path = "plan.md",
+  found: ReadonlyArray<string> = [],
 ) {
   const asked: string[] = [];
   const statuses: string[] = [];
@@ -24,6 +25,7 @@ async function follow(
         asked.push(path);
         return readFile(path);
       },
+      searchFiles: async () => ({ paths: found, truncated: false }),
     },
     workspace: () => ({ projectId: "p1", cwd: "/repo" }),
     status: (message: string) => statuses.push(message),
@@ -48,6 +50,15 @@ describe("opening a cited file", () => {
     );
     expect(asked).toEqual(["plan.md", "/one/plan.md", "/two/plan.md"]);
     expect(opened).toEqual(["two"]);
+  });
+
+  it("opens the one file whose path ends in what no checkout has", async () => {
+    const read = (path: string) => (path === "docs/plan.md" ? text("the plan") : null);
+    const { opened } = await follow(read, undefined, "plan.md", ["docs/plan.md"]);
+    expect(opened).toEqual(["the plan"]);
+    const several = await follow(read, undefined, "plan.md", ["docs/plan.md", "old/plan.md"]);
+    expect(several.opened).toEqual([]);
+    expect(several.last).toBe("Could not read plan.md.");
   });
 
   it("takes one beside the workspace, or named in full, from where it is", async () => {

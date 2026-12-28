@@ -494,6 +494,11 @@ describe("inlineMarkdown", () => {
     expect(file("notes/README.md#install")).toBe("notes/README.md:null");
     expect(file("app/(shop)/a%23b.ts")).toBe("app/(shop)/a#b.ts:null");
     expect(file("node_modules/@scope/pkg/index.ts")).toBe("node_modules/@scope/pkg/index.ts:null");
+    expect(file("http.ts:42-64")).toBe("http.ts:42");
+    // Windows' separators, but not Markdown's escapes nor a full path's.
+    expect(file(String.raw`src\app\main.ts:3`)).toBe("src/app/main.ts:3");
+    expect(file(String.raw`my\_file.ts`)).toBe("my_file.ts:null");
+    expect(file(String.raw`C:\work\a.ts`)).toBe(String.raw`C:\work\a.ts:null`);
     for (const other of [
       "https://a.dev/x.md",
       "https://a.dev:80",
@@ -511,6 +516,36 @@ describe("inlineMarkdown", () => {
       expect(file(other)).toBeNull();
     const chips = inlineMarkdown("[[id].tsx](a/[id].tsx) ![x](a.png) [y](b.dev/)", THEME);
     expect(chips.flatMap((part) => (chipFile(part) ? [part.text] : []))).toEqual(["[id].tsx"]);
+  });
+
+  it("makes a chip of inline code that cites a file's line, and of no other code", () => {
+    const chip = (code: string) => {
+      const [part] = inlineMarkdown(`\`${code}\``, THEME);
+      const file = chipFile(part!);
+      return file && `${part!.text} ${file.path}:${file.line}`;
+    };
+    expect(chip("src/app.ts:12")).toBe("src/app.ts:12 src/app.ts:12");
+    expect(chip("src/http.ts:42-64")).toBe("http.ts L42–64 src/http.ts:42");
+    expect(chip("http.ts#L42-L64")).toBe("http.ts L42–64 http.ts:42");
+    expect(chip("./bin/run:12")).toBe("./bin/run:12 bin/run:12");
+    expect(chip("docs/README:12")).toBe("docs/README:12 docs/README:12");
+    for (const other of [
+      "src/app.ts",
+      "I/W217:220",
+      "bin/run:12",
+      "localhost:3000",
+      "example.com:443",
+      "www.example.org:80",
+      "me@example.co:22",
+      "http://a.dev:80",
+      "a.ts:1 b.ts:2",
+      "1.5:2",
+      "//host/a.ts:3",
+    ])
+      expect(chip(other)).toBeNull();
+    // A link's label opens what the link names, whatever it cites.
+    const [label] = inlineMarkdown("[`src/app.ts:12`](https://a.dev)", THEME);
+    expect(chipFile(label!)).toBeNull();
   });
 
   it("keeps a Windows destination's backslashes and decodes its character references once", () => {

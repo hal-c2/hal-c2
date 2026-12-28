@@ -631,6 +631,7 @@ export function fakeClient({
     }),
     createThread,
     listEntries,
+    searchFiles: async () => ({ paths: [], truncated: false }),
     readFile,
     subscribeTerminal: (
       input: Parameters<TuiClient["subscribeTerminal"]>[0],

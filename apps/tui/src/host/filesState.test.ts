@@ -148,7 +148,7 @@ describe("opening a file an agent names", () => {
       await files.settled();
       return state()!.viewer!.message;
     };
-    expect(await said("gone.ts")).toBe("failed to read file: there is no gone.ts here.");
+    expect(await said("gone.ts")).toBe("failed to read file: there is no /w/gone.ts here.");
     expect(await said("src/v1.2")).toBe("failed to read file: 'src/v1.2' is not a file.");
   });
 });

@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 
 import { resolveEditorCommand, type EditorCommand } from "../../promptEditor.ts";
 import { TRUNCATED_READ_ONLY, workspacePath } from "../filesState.ts";
+import { findLinkedFile } from "../linkedFile.ts";
 import { errorText, payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
 export interface EditorOptions {
@@ -87,7 +88,8 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
 
   /**
    * Edits the workspace's file; one it does not have is taken from the first of
-   * `checkouts` that does, and saved back there. A file that is there but cannot be read
+   * `checkouts` that does, and saved back there, or else is the one file whose path ends in
+   * it (`linkedFile.ts`). A file that is there but cannot be read
    * is not looked for elsewhere: why is shown. A checkout's file goes by its full path
    * in the workspace, whose machine has it: another one can list a project at that folder.
    */
@@ -106,6 +108,13 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
           if (read !== null) break;
           path = NodePath.posix.resolve(checkout, cited);
           read = await client.readFile(cwd, path);
+        }
+        if (read === null) {
+          const found = await findLinkedFile(client, cwd, cited);
+          if (found.kind === "one") {
+            path = found.path;
+            read = await client.readFile(cwd, path);
+          }
         }
         if (read === null) {
           kit.status(`Could not read ${cited}.`, "error");

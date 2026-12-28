@@ -1171,6 +1171,11 @@ export function createHost(options: HostOptions): Host {
     diagrams,
     codeColours,
     cwd: () => filesFor?.cwd ?? selectedWorkspace()?.cwd ?? null,
+    machine: () => {
+      const machines = store.getState().shell?.machines ?? [];
+      const id = machineOf(filesProject) ?? machines[0]?.id;
+      return machines.find((machine) => machine.id === id)?.label || null;
+    },
     height: () => layout.panesRows,
     width: () => layout.chatWidth,
     setOpen: (open) => {

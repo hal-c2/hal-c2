@@ -133,25 +133,69 @@ export interface FileLink {
   readonly line: number | null;
 }
 
+// Where in a file a link points: `:42`, `:42:7`, `#L42`, and a range (`:42-64`, `#L42-L64`).
+const POSITION = /(?::(\d+)(?::\d+)?(?:-(\d+)(?::\d+)?)?|#L(\d+)(?:C\d+)?(?:-L?(\d+))?.*)$/;
+
+/** `text` without the place in a file it ends with, and that place's first and last line. */
+function splitPosition(text: string) {
+  const [place = "", colon, colonEnd, hash, hashEnd] = POSITION.exec(text) ?? [];
+  const [line, end] = [colon ?? hash, colonEnd ?? hashEnd];
+  return {
+    path: text.slice(0, text.length - place.length),
+    line: line === undefined ? null : Number(line),
+    end: end === undefined ? null : Number(end),
+  };
+}
+
 /**
  * The file a link's destination, as written, names, in any script and with any punctuation
- * (`app/(shop)/[id].tsx#L7`, `a.ts:7`). Null for what is no file: a web, mail or thread link, a bare
- * address (`me@example.com`), a folder, and a path that is not safe to ask for.
+ * (`app/(shop)/[id].tsx#L7`, `a.ts:7`, `a.ts:7-9`, `src\app\a.ts`). Null for what is no file: a
+ * web, mail or thread link, a bare address (`me@example.com`), a folder, and a path that is not
+ * safe to ask for.
  */
 export function fileLink(destination: string): FileLink | null {
-  const [, named = "", hash, colon] =
-    /^([^#]*?)(?:#(?:L(\d+))?.*|:(\d+)(?::\d+)?)?$/.exec(linkDestination(destination)) ?? [];
+  const at = splitPosition(destination);
+  // A relative path with a `\` before a letter is Windows', so each one separates names; one
+  // before punctuation alone (`my\_file.ts`) is Markdown's escape.
+  const written =
+    /\\[\p{L}\p{N}]/u.test(at.path) && !/^(?:[\\/]|[A-Za-z]:)/.test(at.path)
+      ? at.path.replaceAll("\\", "/")
+      : at.path;
+  const named = linkDestination(written).replace(/#.*$/, "");
   let path = named;
   try {
     path = decodeURIComponent(named);
   } catch {
     // A `%` that encodes nothing is the file's own.
   }
-  if (!isSafeLink(destination.replace(/(?::\d+)+$/, "")) || !isSafeLink(path)) return null;
+  if (!isSafeLink(at.path) || !isSafeLink(path)) return null;
   if (/^(?:[a-z][a-z0-9+.-]+:|www\.)/i.test(path)) return null;
   if (!/\.[\p{L}\p{N}_-]+$/u.test(path) || /^[^\\/]*@[^\\/]*$/.test(path)) return null;
-  const line = hash ?? colon;
-  return { path: path.replace(/^\.\//, ""), line: line === undefined ? null : Number(line) };
+  return { path: path.replace(/^\.\//, ""), line: at.line };
+}
+
+// Files whose names have no extension.
+const BARE_FILE =
+  /^(?:README|LICENSE|CHANGELOG|Makefile|Dockerfile|Justfile|Gemfile|Rakefile|Procfile)$/i;
+
+/**
+ * The file inline code cites with a line (`src/app.ts:12`, `./bin/run:12`, `http.ts:42-64`), and
+ * what its chip reads. Null for what only looks like one: spreadsheet cells (`I/W217:220`), a
+ * host and its port (`localhost:3000`, `example.com:443`), and a path without a line.
+ */
+function citedFile(code: string): { readonly file: FileLink; readonly label: string } | null {
+  if (/\s|…|\.\.\.|:\/\//.test(code)) return null;
+  const { path, line, end } = splitPosition(code);
+  if (line === null || /[:#]/.test(path.replace(WINDOWS_DRIVE_PATH, "")) || !isSafeLink(path))
+    return null;
+  const parts = path.split(/[\\/]/);
+  const name = parts.at(-1)!;
+  if (/^(?:www\.|[^\\/]*@)|\.(?:com|org|net|io|dev|app|local|internal|lan)$/i.test(parts[0]!))
+    return null;
+  const extended = /\.[\p{N}_-]*\p{L}[\p{L}\p{N}_-]*$/u.test(name);
+  if (name === "" || !(extended || /^\.{1,2}[\\/]/.test(path) || BARE_FILE.test(name))) return null;
+  const file = { path: path.replace(/^\.\//, ""), line };
+  return { file, label: end === null ? code : `${name} L${line}–${end}` };
 }
 
 /**
@@ -294,8 +338,11 @@ export function inlineMarkdown(text: string, palette: Palette, base: ChunkStyle 
       // Windows path, where it is the path's own separator and stays.
       if (ESCAPABLE.includes(span.esc) && !inWindowsPath(index)) pushRaw(span.esc, {});
       else pushRaw(`\\${span.esc}`, {});
-    } else if (span.code !== undefined) pushRaw(span.code, { fg: palette.warning, code: true });
-    else if (span.strong !== undefined || span.under !== undefined) {
+    } else if (span.code !== undefined) {
+      const cited = inLabel ? null : citedFile(span.code);
+      if (cited) pushRaw(cited.label, { ...linkStyle("", cited.file), code: true });
+      else pushRaw(span.code, { fg: palette.warning, code: true });
+    } else if (span.strong !== undefined || span.under !== undefined) {
       pushInline(span.strong ?? span.under!, { bold: true });
     } else if (span.struck !== undefined) pushInline(span.struck, { strikethrough: true });
     else if (span.em !== undefined || span.emu !== undefined) {

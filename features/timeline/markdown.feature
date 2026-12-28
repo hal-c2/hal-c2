@@ -1799,7 +1799,7 @@ Feature: Formatted messages
 
   # Upstream #22621: a thread link in a message is shown as the same chip as an attached
   # thread, with its project's icon and the thread's current title.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A link to a thread in a reply is shown as a thread chip
     Given the thread "Fix checkout" is in the project "shop"
     When the agent's reply links to "Fix checkout" with the text "that thread"
@@ -1807,7 +1807,7 @@ Feature: Formatted messages
     And following it opens "Fix checkout"
 
   # Upstream #22621: a link to a thread that is gone says so.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A link to a thread that no longer exists says so
     Given the agent's reply links to a thread that has been deleted
     When the user points at the link
@@ -1852,7 +1852,7 @@ Feature: Formatted messages
       | Open C:\a\_b                 | Open C:\a\_b                 |
       | A \*literal\* star           | A *literal* star             |
 
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A descriptive file link keeps its words
     Given a reply says "This function [validates the input](/repo/src/example.ts:12)."
     When the reply is shown
@@ -1875,7 +1875,7 @@ Feature: Formatted messages
     Then the path expands to the environment's home before project-relative resolution
 
   # Upstream #19677: missing media names the remote host and the absolute path that was checked.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A media link that is not found says where it was looked for
     Given a reply links "shots/after.png" on the environment "server"
     And the file is not there
@@ -1895,7 +1895,7 @@ Feature: Formatted messages
       | an image          |
       | a Mermaid diagram |
   # Upstream #33643: a relative file link written with Windows backslashes did not open the file.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A relative file link with backslashes opens the file
     Given the agent's reply links "src\app\main.ts"
     When the user opens the link
@@ -1904,7 +1904,7 @@ Feature: Formatted messages
   # Upstream #33943: agents cite paths relative to a package, so chat links often opened the
   # "file could not be accessed" page. A missing relative link now opens the one workspace file it
   # ends, and agents are asked to link the files they cite by absolute path.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: A relative file link that misses opens the one file it names
     Given the thread's workspace has <files>
     When the user opens the link "<link>"
@@ -1917,7 +1917,7 @@ Feature: Formatted messages
       | an "index.ts" in two packages              | index.ts                      | the link opens as written                  |
 
   # Upstream #34006: a line range such as "http.ts:42-64" was plain code, not a file link.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: A file link with a line range opens at its first line
     When the agent's reply cites "<citation>"
     Then it is a file link labelled "L42–64"
@@ -1945,7 +1945,7 @@ Feature: Formatted messages
     And opening it opens Calculator
   # Upstream #23203: inline `I/W217:220` became a "W217 · L220" file chip that opened a missing
   # file and lost the spreadsheet notation.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: Inline code that only looks like a path with a line stays code
     When the agent's reply has the inline code "<code>"
     Then it is shown as <shown>
@@ -2005,7 +2005,7 @@ Feature: Formatted messages
 
   # Upstream #34831: file links relative to a nested git worktree under a gitignored directory
   # failed to resolve because the worktree was omitted from the file index.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A file link inside a gitignored nested git worktree resolves and opens
     Given the project has a gitignored nested git worktree at ".worktrees/fix/src/app.ts"
     And the thread runs in ".worktrees/fix"
@@ -2204,7 +2204,7 @@ Feature: Formatted messages
 
   # Upstream #36758: relative Codex citations containing filename punctuation like "%", "#" or "?"
   # (e.g. "reports/100% #1? draft.md") rendered as ordinary links and failed to open the local file.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Relative Codex citations with filename punctuation open the local file
     Given a workspace contains the file "reports/100% #1? draft.md"
     And a message includes a relative Codex citation to "reports/100% #1? draft.md"
