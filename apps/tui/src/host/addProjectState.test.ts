@@ -227,6 +227,7 @@ async function newProject(
   let state!: TuiAddProjectState;
   const statuses: string[] = [];
   const asked: unknown[] = [];
+  const drafts: string[] = [];
   const project = { id: "desk:p-new", workspaceRoot: "/projects/tilt", machineId: "desk" };
   const projects = [{ id: "p-notes", workspaceRoot: "/work/notes", machineId: "here" }];
   const machine = {
@@ -269,7 +270,7 @@ async function newProject(
     foldsCase: () => false,
     viewport: () => ({ width: 80, maxRows: 40 }),
     setOpen: () => {},
-    openDraft: () => {},
+    openDraft: (projectId) => drafts.push(projectId),
     publish: (next) => (state = next),
   });
   const send = async (action: string, payload: unknown = null) => {
@@ -280,7 +281,7 @@ async function newProject(
     send("project.add.select", { index: state.rows.find((row) => row.title === title)!.index });
   await send("project.add");
   await choose("desk");
-  return { send, choose, statuses, asked };
+  return { send, choose, statuses, asked, drafts };
 }
 
 describe("a new project on another machine", () => {
@@ -320,9 +321,10 @@ describe("a new project on another machine", () => {
     );
   });
 
-  it("publishes nothing when there is no first commit to publish", async () => {
+  it("is created and opened, but not published, when its first commit failed", async () => {
     const flow = await newProject({ commitError: "no user name" });
     await onGitHub(flow);
+    expect(flow.drafts).toEqual(["desk:p-new"]);
     expect(flow.asked).toEqual([]);
     expect(flow.statuses.at(-1)).toBe(
       "Project created, not published to GitHub: its first commit failed: no user name",
