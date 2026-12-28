@@ -1951,7 +1951,7 @@ Feature: Acting on a pull request
 
   # Upstream #23439: creating a GitLab merge request from a fork branch targeted the wrong project
   # instead of creating the merge request in the source fork project targeting the upstream project.
-  @backlog @mc
+  @mc
   Scenario: Creating a GitLab merge request from a fork targets the upstream project
     Given a local branch pushes to a GitLab fork whose upstream repository is another GitLab project
     When the user creates a merge request from that fork branch
