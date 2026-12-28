@@ -1464,6 +1464,7 @@ export function createHost(options: HostOptions): Host {
       const detail = store.getState().detail;
       return {
         ...context,
+        reconnecting: offline(),
         projects: organizeProjects(store.getState().shell?.projects ?? []).pickable.map(
           (project) => ({
             title: projectLabel(project),
@@ -1673,6 +1674,10 @@ export function createHost(options: HostOptions): Host {
       void loadBalancing.refresh();
     }
     if (palette.dispatch(action, payload)) return true;
+    if (action === "connection.retry") {
+      if (offline()) client.retryNow();
+      return true;
+    }
     // A draft would have nowhere to go: say so instead of opening one.
     if (action === "thread.new" && offline()) {
       store.setStatus("The environment is offline.", "error");
@@ -2270,6 +2275,7 @@ export function createHost(options: HostOptions): Host {
           working:
             (state.get("composer") as { isRunning?: boolean } | undefined)?.isRunning === true,
           draft: page?.kind === "draft",
+          reconnecting: (state.get("connection") as TuiConnectionState).state === "reconnecting",
           pinnedError: (state.get("statusError") as { text: string } | null)?.text ?? null,
           keyName,
           paletteAvailable: paletteChord(state.get("mode") as TuiMode) !== null,
@@ -2335,7 +2341,12 @@ export function createHost(options: HostOptions): Host {
   // that is over within a second and a half says nothing, as on the desktop.
   let cancelDropNotice: (() => void) | null = null;
   let dropAnnounced = false;
-  const unsubscribeConnection = client.subscribeConnection((phase) => {
+  let refused: string | null = null;
+  const sayReconnecting = () => {
+    dropAnnounced = true;
+    store.setStatus("The server went away; reconnecting…", "busy");
+  };
+  const unsubscribeConnection = client.subscribeConnection((phase, refusal) => {
     const before = connectionPhase;
     connectionPhase = phase;
     state.set("connection", { state: phase } satisfies TuiConnectionState);
@@ -2348,8 +2359,7 @@ export function createHost(options: HostOptions): Host {
       cancelDropNotice?.();
       cancelDropNotice = after(RECONNECT_GRACE_MS, () => {
         cancelDropNotice = null;
-        dropAnnounced = true;
-        store.setStatus("The server went away; reconnecting…", "busy");
+        sayReconnecting();
       });
     } else if (before === "reconnecting" && phase === "connected") {
       cancelDropNotice?.();
@@ -2357,6 +2367,19 @@ export function createHost(options: HostOptions): Host {
       if (dropAnnounced) {
         dropAnnounced = false;
         store.setStatus("The server is back; carrying on where you were.", "success");
+      }
+    }
+    // The MC turned this client down: its reason takes the place of "reconnecting…".
+    if (refusal !== refused) {
+      if (refused !== null) statusLog.withdraw(refused);
+      refused = refusal;
+      if (refusal !== null) {
+        cancelDropNotice?.();
+        cancelDropNotice = null;
+        dropAnnounced = true;
+        store.setStatus(refusal, "error");
+      } else if (phase === "reconnecting") {
+        sayReconnecting();
       }
     }
     // A report belongs to the socket it was sent on: a new connection sends it again.

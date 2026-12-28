@@ -594,6 +594,7 @@ export function makeClusterClient(
         : home.discoverSourceControl(),
     runGitPull: (cwd) => clientForPath(cwd).runGitPull(cwd),
     listRefs: (cwd) => clientForPath(cwd).listRefs(cwd),
+    followRefs: (cwd, onListed) => clientForPath(cwd).followRefs(cwd, onListed),
     switchRef: (cwd, refName) => clientForPath(cwd).switchRef(cwd, refName),
     listEntries: (cwd) => clientForPath(cwd).listEntries(cwd),
     readFile: (cwd, relativePath) => clientForPath(cwd).readFile(cwd, relativePath),

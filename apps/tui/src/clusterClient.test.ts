@@ -79,6 +79,10 @@ function machine(name: string, status?: () => ClusterStatus) {
       calls.push(`listRefs ${cwd}`);
       return Promise.resolve([]);
     },
+    followRefs: (cwd: string) => {
+      calls.push(`followRefs ${cwd}`);
+      return () => {};
+    },
     subscribeProjectClones: (_cwd: string, onClones: (clones: ReadonlyArray<unknown>) => void) => {
       onClones([{ projectId: "p1", phase: "running" }]);
       return () => {};
@@ -238,6 +242,7 @@ const HOME_ON_PURPOSE: Partial<Record<keyof TuiClient, string>> = {
   uploadToMc: "goes to the address an MC signed",
   subscribeSpacePresence: "the MC this client is paired with serves the Spaces it shows",
   mcCall: NAMES_ITS_MACHINE,
+  mcRead: NAMES_ITS_MACHINE,
   subscribeScheduledTasks: NAMES_ITS_MACHINE,
   subscribeMcStream: NAMES_ITS_MACHINE,
   subscribeStoreSpace: NAMES_ITS_MACHINE,
@@ -248,6 +253,7 @@ const HOME_ON_PURPOSE: Partial<Record<keyof TuiClient, string>> = {
   cloneRepository: ADDS_HERE,
   createProject: ADDS_HERE,
   subscribeConnection: PAIRED_MC,
+  retryNow: PAIRED_MC,
   subscribeCluster: PAIRED_MC,
   clusterInvite: PAIRED_MC,
   clusterUpdate: PAIRED_MC,

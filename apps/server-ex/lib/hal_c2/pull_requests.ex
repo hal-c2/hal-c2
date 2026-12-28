@@ -790,19 +790,22 @@ defmodule HalC2.PullRequests do
     end)
   end
 
-  # Cursor `next` naming the rows already `answered` whose remembered copy, last updated
-  # before the host's, would come up again on a page after it. A cursor past the
-  # contract's length is refused, so the copies furthest down the list go unnamed first.
+  # Cursor `next` naming the rows already `answered` that a page after it could offer
+  # again: each whose remembered copy, last updated before the host's, belongs further
+  # down, and each the MC remembers nothing of yet, which a read between two pages can
+  # give such a copy (#4272). The ones the cursor's own `seen` holds are named there
+  # already. A cursor past the contract's length is refused, so the ones furthest down
+  # the list go unnamed first, and a row of no known time counts as the boundary's.
   defp with_answered(next, remembered, answered) do
-    [boundary | _] = String.split(next, "|")
+    [boundary, _delivered, seen] = String.split(next, "|")
+    seen = seen |> String.split(",", trim: true) |> MapSet.new(&String.to_integer/1)
+    times = Map.new(remembered, fn {item, _at} -> {item["number"], item["updatedAt"]} end)
 
-    remembered
-    |> Enum.filter(fn {item, _at} ->
-      item["number"] in answered and no_newer?(item["updatedAt"], boundary)
-    end)
-    |> Enum.sort_by(fn {item, _at} -> instant_key(item["updatedAt"]) end, :desc)
-    |> Enum.reduce_while({next, "|"}, fn {item, _at}, {cursor, separator} ->
-      longer = "#{cursor}#{separator}#{item["number"]}"
+    answered
+    |> Enum.reject(&(&1 in seen or (times[&1] && not no_newer?(times[&1], boundary))))
+    |> Enum.sort_by(&instant_key(times[&1] || boundary), :desc)
+    |> Enum.reduce_while({next, "|"}, fn number, {cursor, separator} ->
+      longer = "#{cursor}#{separator}#{number}"
 
       if byte_size(longer) <= @cursor_length,
         do: {:cont, {longer, ","}},
@@ -823,8 +826,7 @@ defmodule HalC2.PullRequests do
 
     (last == nil or older?(last, at)) and
       (cursor == nil or
-         (no_newer?(at, cursor.boundary) and
-            not (same_instant?(at, cursor.boundary) and item["number"] in cursor.seen)))
+         (no_newer?(at, cursor.boundary) and item["number"] not in cursor.seen))
   end
 
   # A repository GitHub keeps giving up on is held back from background reads

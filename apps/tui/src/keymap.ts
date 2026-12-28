@@ -45,6 +45,7 @@ export const LEADER_ACTIONS: ReadonlyArray<{
     title: "Allow the refused host",
     action: "composer.notice.allowHost",
   },
+  { key: "c", short: "retry now", title: "Retry now", action: "connection.retry" },
 ];
 
 /** The reference's line for the leader, naming each of `actions` by the key that follows it now. */
@@ -116,6 +117,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
           "x",
           "r",
           "w",
+          "c",
         ],
       },
     ],
