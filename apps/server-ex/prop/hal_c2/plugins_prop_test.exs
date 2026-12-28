@@ -218,7 +218,8 @@ defmodule HalC2.PluginsPropTest do
         {1, {:call, __MODULE__, :kill_client, [client()]}},
         {1, {:call, __MODULE__, :kill_plugins, []}},
         {1, {:call, __MODULE__, :stale_worker, [held]}},
-        {1, {:call, __MODULE__, :update_in_place, []}},
+        {if(only_loaded_stays?(state), do: 25, else: 1),
+         {:call, __MODULE__, :update_in_place, []}},
         {1, {:call, __MODULE__, :unreadable_scan, [held]}},
         {1, {:call, __MODULE__, :install_uncopied, [id(), desc()]}},
         {2, {:call, __MODULE__, :listen, [id(), oneof(["1", "2"])]}},
@@ -265,6 +266,18 @@ defmodule HalC2.PluginsPropTest do
             ]
         end
     )
+  end
+
+  # Whether the host holds a version that declares `threadsStay` where the disk no longer
+  # does, so only the host's table says it.
+  defp only_loaded_stays?(state) do
+    Enum.any?(state.held, fn {id, e} ->
+      version(e) == "1" and
+        case state.disk[id] do
+          nil -> true
+          {variant, version, _} -> version == "2" and variant != :bad_json
+        end
+    end)
   end
 
   defp id, do: frequency([{5, "alpha"}, {4, "beta"}, {1, "Gamma"}])
@@ -919,8 +932,9 @@ defmodule HalC2.PluginsPropTest do
   # Its supervisor is not known, so it is no one's, whatever runs now.
   defp act(s, {:call, _, :stale_worker, [_id]}), do: {s, :ok}
 
-  # A release upgrade changes nothing the host holds.
-  defp act(s, {:call, _, :update_in_place, []}), do: {s, :ok}
+  # A release upgrade changes nothing the host holds, and the declarations read during it
+  # are those of the versions loaded.
+  defp act(s, {:call, _, :update_in_place, []}), do: {s, {:exactly, {:stays_kept, true}}}
 
   # A scan that cannot read `id`'s manifest refuses the package as one whose manifest is
   # broken, though it is the version held: the next scan reads it again. The version
@@ -1938,11 +1952,13 @@ defmodule HalC2.PluginsPropTest do
   # The host updated in place by a release upgrade from a version without the table of
   # `threadsStay` declarations: `init/1` does not run again, so the table is not there
   # until `code_change/3` makes it. Every later step then needs the host to have kept
-  # working; the reply says whether the table is there. The plugins' own supervisors are
-  # suspended meanwhile, as an upgrade that changes them holds them. The host asks only
+  # working; the reply says whether the host, not yet resumed, has the table and the
+  # declarations read as before the upgrade. The plugins' own supervisors are suspended meanwhile, as an upgrade that changes them holds them. The host asks only
   # a provider's supervisor and this model has no providers, so a host that waits on one
   # is caught by `HalC2.Upgrade.CodeChangeTest`, not here.
   def update_in_place do
+    before = stays()
+
     :sys.replace_state(Plugins, fn state ->
       :ets.delete(HalC2.Plugins.Stays)
       state
@@ -1951,17 +1967,18 @@ defmodule HalC2.PluginsPropTest do
     held = for {_, %{sup: sup}} <- :sys.get_state(Plugins).plugins, sup != nil, do: sup
 
     # Resumed whatever happens, so a step that fails here is the one reported.
-    try do
-      Enum.each(held, &:sys.suspend/1)
-      :ok = :sys.suspend(Plugins)
-      :ok = :sys.change_code(Plugins, Plugins, "before", [], 4_000)
-    after
-      Enum.each(held, &:sys.resume(&1, 60_000))
-      :sys.resume(Plugins, 60_000)
-    end
+    kept =
+      try do
+        Enum.each(held, &:sys.suspend/1)
+        :ok = :sys.suspend(Plugins)
+        :ok = :sys.change_code(Plugins, Plugins, "before", [], 4_000)
+        :ets.whereis(HalC2.Plugins.Stays) != :undefined and stays() == before
+      after
+        Enum.each(held, &:sys.resume(&1, 60_000))
+        :sys.resume(Plugins, 60_000)
+      end
 
-    reply = if :ets.whereis(HalC2.Plugins.Stays) == :undefined, do: :no_table, else: :ok
-    {reply, observe()}
+    {{:stays_kept, kept}, observe()}
   end
 
   # A scan while `id`'s manifest cannot be read, as when an install replaces the package
@@ -2052,9 +2069,9 @@ defmodule HalC2.PluginsPropTest do
   end
 
   defp scanned,
-    do:
-      {Map.new(@ids, &{&1, Plugins.threads_stay?(&1)}), Plugins.node_types(),
-       Plugins.shipped_flows()}
+    do: {stays(), Plugins.node_types(), Plugins.shipped_flows()}
+
+  defp stays, do: Map.new(@ids, &{&1, Plugins.threads_stay?(&1)})
 
   def listen(id, version) do
     put_package(id, {:ok, version, ["slack:read"]})
@@ -2458,6 +2475,9 @@ defmodule HalC2.PluginsPropTest do
         "settings" => @settings,
         # Version 2 needs the shell's scope for `swap` (`install_mid_call/2`).
         "execCalls" => if(version == "2", do: ["swap"], else: []),
+        # Version 1 keeps its threads on the machine, also while the disk holds a version
+        # 2 that is not loaded (`update_in_place/0`).
+        "threadsStay" => version == "1",
         "contributes" => %{
           "pages" => [%{"id" => "main", "title" => "Main", "qml" => "ui/main.qml"}]
         }
