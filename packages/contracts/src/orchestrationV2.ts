@@ -1025,8 +1025,9 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   context: Schema.optional(OrchestrationMessageContext),
   attachments: Schema.Array(ChatAttachment),
   streaming: Schema.Boolean,
-  // In the running turn, and the provider can still refuse it.
-  steer: Schema.optional(Schema.Literal("pending")),
+  // In the running turn, and the provider can still refuse it. "waiting" is only read: the
+  // MCs between #4267 and `steerWaiting` saved it.
+  steer: Schema.optional(Schema.Literals(["pending", "waiting"])),
   // The provider holds it queued, and the running turn has yet to read it. Not a `steer`
   // of its own, which clients from before this field cannot read.
   steerWaiting: Schema.optional(Schema.Boolean),
@@ -1452,8 +1453,11 @@ export const OrchestrationV2TurnItem = Schema.Union([
     sandboxHost: Schema.optional(Schema.String),
     /** The user allowed `sandboxHost`: it applies from the thread's next turn. */
     allowed: Schema.optional(Schema.Boolean),
-    /** An `error` notice reads as an error and stays in view when its turn folds; absent is an ordinary notice. */
-    level: Schema.optional(Schema.Literals(["error"])),
+    /**
+     * An `error` notice reads as an error and stays in view when its turn folds; absent is an
+     * ordinary notice. The others are only read: the MCs between #4267 and `tone` saved them.
+     */
+    level: Schema.optional(Schema.Literals(["info", "warning", "error"])),
     /**
      * How an agent extension's notice below an error reads. Not a `level`, whose new values
      * clients from before this field cannot read.
@@ -2269,8 +2273,11 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     sandboxHost: Schema.optional(Schema.String),
     /** The user allowed `sandboxHost`: it applies from the thread's next turn. */
     allowed: Schema.optional(Schema.Boolean),
-    /** An `error` notice reads as an error and stays in view when its turn folds; absent is an ordinary notice. */
-    level: Schema.optional(Schema.Literals(["error"])),
+    /**
+     * An `error` notice reads as an error and stays in view when its turn folds; absent is an
+     * ordinary notice. The others are only read: the MCs between #4267 and `tone` saved them.
+     */
+    level: Schema.optional(Schema.Literals(["info", "warning", "error"])),
     /**
      * How an agent extension's notice below an error reads. Not a `level`, whose new values
      * clients from before this field cannot read.

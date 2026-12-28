@@ -168,9 +168,12 @@ defmodule HalC2.Orchestration.RecoveryTest do
       message = %{"id" => "#{run}-m", "runId" => run, "text" => "q#{i}"}
 
       message =
-        if i == 1,
-          do: Map.merge(message, %{"streaming" => true, "steerWaiting" => true}),
-          else: message
+        case i do
+          1 -> Map.merge(message, %{"streaming" => true, "steerWaiting" => true})
+          # Saved by an MC from before `steerWaiting`.
+          2 -> Map.put(message, "steer", "waiting")
+          _ -> message
+        end
 
       {:ok, _} =
         HalC2.Streams.commit("t9", :thread, [
@@ -186,9 +189,11 @@ defmodule HalC2.Orchestration.RecoveryTest do
     state = HalC2.Streams.state("t9")
     assert state.floor != nil and StreamState.get(state, "message")["r1-m"] == nil
 
-    assert {1, nil} = Recovery.settle("t9")
+    assert {2, nil} = Recovery.settle("t9")
     message = StreamState.fetch(HalC2.Streams.state("t9"), "message", "r1-m")
     assert message["streaming"] == false and not Map.has_key?(message, "steerWaiting")
+    saved = StreamState.fetch(HalC2.Streams.state("t9"), "message", "r2-m")
+    assert saved["text"] == "q2" and not Map.has_key?(saved, "steer")
   end
 
   # A held run that a newer message passed is numbered above the run that passed it.
