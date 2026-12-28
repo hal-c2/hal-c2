@@ -198,6 +198,8 @@ Item {
     clip: swiped > 0
     Accessible.role: Accessible.ListItem
     Accessible.name: item.title
+    // The open thread, as a page a navigation is on.
+    Accessible.current: row.active
     Accessible.description: [statusWord, unsentDraft ? qsTr("Unsent draft") : "", projectName, branchName].filter(part => part.length > 0).join(", ")
     // The keyboard opens a row from the Sidebar's list (Enter at its cursor).
     Accessible.onPressAction: row.activated()

@@ -212,4 +212,30 @@ defmodule HalC2.OfficeFloorTest do
       refute in_office?(floor, @start + @hour)
     end
   end
+
+  # Settings the office refuses (`HalC2Plugins.Office.validate_settings/1`) still reach
+  # the floor from a settings file written by hand or by an older version. Each seats the
+  # default rather than nobody: a `maxPeople` under one left an empty office and an
+  # `idleHours` of none forgot every idle thread at once.
+  for {name, refused} <- [
+        {"room for nobody", %{"maxPeople" => 0}},
+        {"room for half a person", %{"maxPeople" => 0.5}},
+        {"room for as many people as the word lots", %{"maxPeople" => "lots"}},
+        {"no idle hours", %{"idleHours" => 0}},
+        {"more idle hours than a year", %{"idleHours" => 100_000}}
+      ] do
+    test "#{name} in the settings is as if it had not been given" do
+      rows = [
+        row("working", nil, @start),
+        Map.put(row("idle", @start - 60_000, @start), "id", "t2")
+      ]
+
+      refused = Floor.rows(Floor.new(unquote(Macro.escape(refused))), rows, @start)
+      default = Floor.rows(Floor.new(%{}), rows, @start)
+
+      assert in_office?(refused, @start)
+      assert Floor.view(refused, @start) == Floor.view(default, @start)
+      assert Floor.next_change(refused, @start) == Floor.next_change(default, @start)
+    end
+  end
 end

@@ -972,6 +972,9 @@ pub fn register(steps: &mut Steps) {
         if &c[0] == "Stop" && super::run_stop::run_stop_chooses(world, "Stop")? {
             return Ok(());
         }
+        if &c[0] == "Escape" && super::layout_window::escape(world)? {
+            return Ok(());
+        }
         // A feature may quote the chord.
         press(world, &c[0].replace('"', ""))
     });

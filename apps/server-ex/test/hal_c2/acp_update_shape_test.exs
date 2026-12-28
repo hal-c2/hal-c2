@@ -36,4 +36,12 @@ defmodule HalC2.Acp.UpdateShapeTest do
     assert UpdateShape.flaw(%{"sessionId" => "secret"}) == ~s("update" is missing)
     assert UpdateShape.flaw(nil) == ~s("params" is not valid)
   end
+
+  test "the kinds a thread has a use for are known, and the second generation's own are not" do
+    for kind <- ~w(plan_update compaction_update state_update tool_call_update),
+        do: assert(UpdateShape.known?(kind))
+
+    for kind <- ~w(agent_message agent_thought tool_call_content_chunk hologram),
+        do: refute(UpdateShape.known?(kind))
+  end
 end

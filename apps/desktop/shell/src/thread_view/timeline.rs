@@ -2734,7 +2734,9 @@ impl Timeline {
                     return false;
                 }
             }
+            // Cancelled before it started: one its agent cancelled had its message sent.
             if status == "cancelled"
+                && text(run(run_id), "startedAt").is_empty()
                 && kind == "user_message"
                 && text(item, "inputIntent") == "queued_turn"
             {
