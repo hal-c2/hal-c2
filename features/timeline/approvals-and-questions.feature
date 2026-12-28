@@ -190,7 +190,7 @@ Feature: Approvals and agent questions
     And the user is told the approval could not be declined
 
   # Legacy: packages/client-runtime/src/pendingRequests.ts (closedApprovals, closedUserInputs)
-  @desktop @mobile @backlog-desktop @priority-high
+  @desktop @mobile @priority-high
   Scenario: A request that was settled stays settled whatever order the news arrived in
     Given the client hears that an approval was resolved before it hears that it was asked
     Then the approval is not offered to the user

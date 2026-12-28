@@ -357,6 +357,7 @@ mobile/gestures.feature: An environment without settling offers archive instead
 mobile/gestures.feature: Archiving is refused while the agent is working
 mobile/gestures.feature: Back closes a thread's menu before it leaves the screen under it [the archived threads, the list of settings shows]
 mobile/gestures.feature: Back closes a thread's menu before it leaves the screen under it [the thread list, the phone leaves the app]
+mobile/gestures.feature: Back over a dialog with no back of its own stays on the thread
 mobile/gestures.feature: Backing out of the snooze choice leaves the thread alone
 mobile/gestures.feature: Deleting from the long-press menu asks first
 mobile/gestures.feature: Every thread's menu offers Archive
@@ -993,6 +994,9 @@ source-control/agent-code-review.feature: The reviews page shows which machine r
 source-control/agent-code-review.feature: The reviews page starts a queued review now
 source-control/agent-code-review.feature: The settings offer each source control host
 source-control/agent-code-review.feature: The user starts a review from the reviews page
+source-control/checkpoint-diffs.feature: A turn's diff that cannot be loaded can be asked for again
+source-control/checkpoint-diffs.feature: Picking a turn's diff from the thread
+source-control/checkpoint-diffs.feature: The diff opens on all changes when the latest turn changed nothing
 source-control/commit-and-generated-messages.feature: Commit finishes a merge resolved entirely in favour of the current branch
 source-control/pull-request-actions.feature: Merging a pull request that was pushed to since the user read it is refused [Azure DevOps]
 source-control/pull-request-actions.feature: Merging a pull request that was pushed to since the user read it is refused [Forgejo]
