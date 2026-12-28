@@ -835,6 +835,12 @@ Feature: Plans and subagents
     When the user stops it from the line
     Then the line goes away once "Tax tests" stops
 
+  @backlog-desktop @backlog-mobile @shared
+  Scenario: A user who may only read a thread cannot stop its subagent from the background work line
+    Given the turn finished and left the subagent "Tax tests" working for 40 seconds
+    When a user who may only read the thread stops it from the line
+    Then they are told so and "Tax tests" keeps working
+
   # Upstream #25837: a skipped compaction showed "Context compaction stopped" and a "Run
   # interrupted" row that only repeated it.
   @backlog-desktop @backlog-mobile @shared

@@ -1,5 +1,4 @@
 import {
-  canSnooze,
   effectiveSnoozed,
   resolveSnoozePresets,
 } from "@hal-c2/client-runtime/state/thread-settled";
@@ -16,7 +15,7 @@ import {
 import { clip } from "../format.ts";
 import { limitedRun } from "../limitedThread.ts";
 import type { Row } from "../sidebar.logic.ts";
-import { type TuiThreadShell } from "../orchestrationV2Adapter.ts";
+import { mayBeSnoozed, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
 import { organizeProjects, type ProjectPinning, projectScopes } from "./projectCheckouts.ts";
 import { type Store } from "../store.ts";
 import type { TimestampFormat } from "../timestampFormat.ts";
@@ -259,9 +258,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     ctx.setMode("contextMenu");
   };
 
-  /** The server's rule, and a subagent's approval waits on the user as the thread's own does. */
-  const maySnooze = (thread: TuiThreadShell) =>
-    thread.childRequest?.kind !== "approval" && canSnooze(thread, { now: ctx.now() });
+  const maySnooze = (thread: TuiThreadShell) => mayBeSnoozed(thread, ctx.now());
   const tracksVisits = () => ctx.visitedTrackingSupported?.() ?? false;
   const woke = (thread: TuiThreadShell) =>
     tracksVisits() && visibleWokeAt(thread, ctx.now()) !== null;

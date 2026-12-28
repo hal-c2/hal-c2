@@ -1818,6 +1818,8 @@ export type OrchestrationV2ShellThreadStatus = typeof OrchestrationV2ShellThread
 export const OrchestrationV2PendingRuntimeRequestSummary = Schema.Struct({
   id: RuntimeRequestId,
   kind: OrchestrationV2RuntimeRequest.fields.kind,
+  // It asks for a secret, which no agent may answer. Absent from older MCs.
+  secret: Schema.optional(Schema.Boolean),
   createdAt: Schema.DateTimeUtc,
 });
 export type OrchestrationV2PendingRuntimeRequestSummary =

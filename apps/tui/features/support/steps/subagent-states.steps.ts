@@ -1129,6 +1129,21 @@ step("the user stops it from the line", async (ctx: TurnWorld) => {
   await confirmStop(ctx, "Tax tests");
 });
 
+step("a user who may only read the thread stops it from the line", async (ctx: TurnWorld) => {
+  // This client never opened the agents panel, which reads what it may do.
+  Object.assign(ctx.fake!.client, { getSessionScopes: async () => ["orchestration:read"] });
+  await clickText(ctx, "■ Stop");
+  await settle();
+});
+
+step("they are told so and {string} keeps working", async (ctx: TurnWorld, title: string) => {
+  expect(hostState(ctx, "select").open).toBe(false);
+  // The status line cuts it at this width.
+  expect(await snapshot(ctx)).toContain("This client may only read the");
+  expect(recorded(ctx, "interrupt")).toEqual([]);
+  expect(await backgroundLine(ctx)).toContain(title);
+});
+
 step("the line goes away once {string} stops", async (ctx: TurnWorld, title: string) => {
   // Its own run alone, and the line stays while it still works.
   expect(recorded(ctx, "interrupt")).toEqual([["thread-left-0", "run-thread-left-0"]]);

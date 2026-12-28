@@ -160,6 +160,16 @@ export function createAgentsPanel(deps: {
     deps.openThread(agent.childThreadId);
   };
 
+  /** Reads whether this client may stop anything. Not known: the MC decides what a stop may do. */
+  const learnMayOperate = () =>
+    deps.mayOperate().then(
+      (allowed) => {
+        mayOperate = allowed;
+        publishAgents();
+      },
+      () => {},
+    );
+
   /** Asks, then stops one worker: the one named by `id` (the timeline's line), else as `target`. */
   const stop = (payload: unknown) => {
     const named = field(payload, "id");
@@ -279,7 +289,9 @@ export function createAgentsPanel(deps: {
         open(payload);
         return true;
       case "agents.stop":
-        stop(payload);
+        // The timeline's line asks with the panel closed, which is what reads it otherwise.
+        if (field(payload, "id") === undefined) stop(payload);
+        else deps.track(learnMayOperate().then(() => stop(payload)));
         return true;
       case "agents.parent": {
         const parent = parentId();
@@ -321,16 +333,7 @@ export function createAgentsPanel(deps: {
     panelChanged: (open: boolean) => {
       if (open) {
         selectedId = null;
-        // Not known: the MC decides what a stop may do.
-        deps.track(
-          deps.mayOperate().then(
-            (allowed) => {
-              mayOperate = allowed;
-              publishAgents();
-            },
-            () => {},
-          ),
-        );
+        deps.track(learnMayOperate());
       } else asking += 1;
       publishAgents();
     },

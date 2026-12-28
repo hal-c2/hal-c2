@@ -9,6 +9,7 @@ import type {
 
 import { splitCitations, type CitedPlace } from "../citation.ts";
 import {
+  type ChildRequestKind,
   drawnMessageText,
   type TuiMessageIntent,
   type TuiQueuedMessage,
@@ -382,7 +383,7 @@ export interface TimelineInput {
   /** The thread's row in the list. */
   readonly row?: RowFacts | null;
   /** What a delegated subagent of this thread asks the user. */
-  readonly childRequest?: "approval" | "input" | null;
+  readonly childRequest?: ChildRequestKind | null;
   /** The thread came back from a snooze and nobody has said they saw it. */
   readonly woke?: boolean;
   readonly view: TimelineView;
@@ -1202,7 +1203,7 @@ export interface HeaderWaits {
   /** Its row in the list: why its goal stopped, and whether the user saw its last run end. */
   readonly row?: RowFacts | null;
   /** What a delegated subagent asks the user, which the thread list shows on this thread. */
-  readonly childRequest?: "approval" | "input" | null;
+  readonly childRequest?: ChildRequestKind | null;
 }
 
 /**
@@ -1218,7 +1219,7 @@ export function headerState(
   const status = resolveThreadStatus({
     session,
     hasPendingApprovals: waits.approvalCount > 0 || waits.childRequest === "approval",
-    hasPendingUserInput: (waits.questionCount ?? 0) > 0,
+    hasPendingUserInput: (waits.questionCount ?? 0) > 0 || waits.childRequest === "secret",
     waitingOnBackground: waits.waitingOnBackground === true,
     ...(goalStatus ? { goalStatus } : {}),
     ...(latestTurn ? { latestTurn } : {}),

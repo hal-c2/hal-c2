@@ -16,6 +16,7 @@ import {
   type ThreadPluginMark,
 } from "@hal-c2/contracts";
 import { deriveThreadCheckpointSummaries } from "@hal-c2/client-runtime/state/thread-checkpoints";
+import { canSnooze } from "@hal-c2/client-runtime/state/thread-settled";
 import {
   deriveLatestThreadRun,
   deriveThreadRuntime,
@@ -107,8 +108,10 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly lastVisitedAt?: string | null;
     /** When the work it is doing began; see `continueWorkingSince` for work that wakes it. */
     readonly workingSince?: string | null;
-    /** A delegated subagent, at any depth, that waits on the user: its thread has no row. */
-    readonly childRequest?: { readonly threadId: string; readonly kind: "approval" | "input" };
+    /** It waits on a secret, which only the user can give. */
+    readonly hasPendingSecret?: boolean;
+    /** What a delegated subagent, at any depth, asks: its thread has no row to say it on. */
+    readonly childRequest?: { readonly threadId: string; readonly kind: ChildRequestKind };
     /** Why a starting session has not started work yet. */
     readonly startingAs?: StartingState;
     /** The plugin that started it, such as a code review. */
@@ -290,6 +293,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
       thread.pendingRuntimeRequest.kind !== "user_input" &&
       thread.pendingRuntimeRequest.kind !== "auth_refresh",
     hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input",
+    ...(thread.pendingRuntimeRequest?.secret ? { hasPendingSecret: true } : {}),
     ...(thread.pendingRuntimeRequest?.kind === "user_input"
       ? { pendingUserInputAt: iso(thread.pendingRuntimeRequest.createdAt) }
       : {}),
@@ -353,6 +357,16 @@ export const isSubagentThread = (thread: {
   readonly lineage?: TuiThreadShell["lineage"] | undefined;
 }): boolean => thread.lineage?.relationshipToParent === "subagent";
 
+/** What a subagent asks. Its parent's agent can answer an `input`; the others are the user's. */
+export type ChildRequestKind = "approval" | "secret" | "input";
+
+/**
+ * Whether the user may snooze a thread now: the server's rule, and what a subagent asks of the
+ * user holds its parent as the thread's own approval does.
+ */
+export const mayBeSnoozed = (thread: TuiThreadShell, now: string): boolean =>
+  (thread.childRequest?.kind ?? "input") === "input" && canSnooze(thread, { now });
+
 /** Whether the sidebar counts and lists this thread as one of the user's own. */
 export const isOwnThread = (thread: {
   readonly archivedAt?: string | null | undefined;
@@ -361,9 +375,10 @@ export const isOwnThread = (thread: {
 
 /**
  * A delegated subagent's thread has no row, so what it asks shows on the nearest thread that
- * has one: `childRequest` offers it there. Only an approval marks that thread as needing the
- * user, since its agent can answer a question; one whose subagent ended is left to the
- * subagent's own thread. The thread's own request comes first, and an approval before a question.
+ * has one: `childRequest` offers it there. Only an approval or a secret marks that thread as
+ * needing the user, since its agent can answer a question; one whose subagent ended is left to
+ * the subagent's own thread. The thread's own request comes first, then an approval, a secret
+ * and a question.
  */
 function withChildRequests(threads: ReadonlyArray<TuiThreadShell>): ReadonlyArray<TuiThreadShell> {
   const asking = threads.filter(
@@ -375,6 +390,9 @@ function withChildRequests(threads: ReadonlyArray<TuiThreadShell>): ReadonlyArra
   if (asking.length === 0) return threads;
   const byId = new Map(threads.map((thread) => [thread.id as string, thread]));
   const requests = new Map<string, TuiThreadShell>();
+  const kindOf = (child: TuiThreadShell): ChildRequestKind =>
+    child.hasPendingApprovals ? "approval" : child.hasPendingSecret ? "secret" : "input";
+  const first: ReadonlyArray<ChildRequestKind> = ["approval", "secret", "input"];
   for (const child of asking) {
     const seen = new Set<string>();
     let owner: TuiThreadShell | undefined = child;
@@ -384,20 +402,22 @@ function withChildRequests(threads: ReadonlyArray<TuiThreadShell>): ReadonlyArra
     }
     if (!owner || isSubagentThread(owner)) continue;
     const known = requests.get(owner.id);
-    if (!known || (child.hasPendingApprovals && !known.hasPendingApprovals)) {
+    if (!known || first.indexOf(kindOf(child)) < first.indexOf(kindOf(known))) {
       requests.set(owner.id, child);
     }
   }
   return threads.map((thread) => {
     const child = requests.get(thread.id);
     if (!child || thread.hasPendingApprovals || thread.hasPendingUserInput) return thread;
+    const kind = kindOf(child);
     return {
       ...thread,
-      hasPendingApprovals: child.hasPendingApprovals,
-      childRequest: {
-        threadId: child.id,
-        kind: child.hasPendingApprovals ? "approval" : "input",
-      },
+      hasPendingApprovals: kind === "approval",
+      hasPendingUserInput: kind === "secret",
+      ...(kind === "secret" && child.pendingUserInputAt
+        ? { pendingUserInputAt: child.pendingUserInputAt }
+        : {}),
+      childRequest: { threadId: child.id, kind },
     };
   });
 }
