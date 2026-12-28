@@ -809,6 +809,7 @@ describe("a file picked for a new thread", () => {
       await settle(ctx);
     };
     const { ctx, finish } = await opening(thread(), newThread);
+    ctx.fake!.override("uploadFile", async () => "pending");
     ctx.host!.dispatch("newThread.cancel");
     await newThread(ctx);
     await finish();
