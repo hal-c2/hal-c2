@@ -67,6 +67,7 @@ import {
   workingElapsedSeconds,
   workingStartedAt,
 } from "../timeline.ts";
+import { parseMergeRequestChangesLink } from "../mergeRequestLinks.ts";
 import { parseThreadLink } from "../threadLinks.ts";
 import { firstSentence } from "../thoughtPreview.ts";
 import { linkifyTimelineUrls } from "../timelineLinks.ts";
@@ -462,9 +463,13 @@ const line = (
   right: TimelineLine["right"] = null,
 ): TimelineLine => ({ text, action, payload, right, image: null, parts: null });
 
-/** A line of a message's text; one holding a thread link opens that thread when clicked. */
+/** A thread, or the changes of a merge request; any other link is the terminal's to open. */
+const opensHere = (url: string) =>
+  parseThreadLink(url) !== null || parseMergeRequestChangesLink(url) !== null;
+
+/** A line of a message's text; one holding a link the client opens itself does so when clicked. */
 const textLine = ({ text, rtl, table }: MarkdownLine): TimelineLine => {
-  const url = text.chunks.find((part) => part.link && parseThreadLink(part.link.url))?.link?.url;
+  const url = text.chunks.find((part) => part.link && opensHere(part.link.url))?.link?.url;
   const drawn = url ? line(text, "link.open", { url }) : line(text);
   return { ...drawn, ...(rtl && { rtl }), ...(table && { whole: true }) };
 };

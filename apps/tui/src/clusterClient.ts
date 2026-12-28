@@ -38,6 +38,14 @@ const absentClient = (reason: string): TuiClient =>
   });
 
 /**
+ * Which machine a project of the merged list is on: the environment id its name starts with, or
+ * "" for one of this machine's own. It holds from before the cluster is known until after the
+ * machine left, when the list no longer has the project.
+ */
+export const machineOfProject = (projectId: string): string =>
+  projectId.slice(0, Math.max(0, projectId.indexOf(":")));
+
+/**
  * One client over every machine of a cluster. An MC serves its own projects
  * and threads, so each connected member gets a client of its own (`connect`,
  * through the MC this terminal is paired with); this merges their shells into
@@ -627,14 +635,17 @@ export function makeClusterClient(
       viewedProject = projectId;
     },
     browseFilesystem: (partialPath, cwd) => clientForPath(cwd).browseFilesystem(partialPath, cwd),
-    subscribeVcsStatus: (cwd, onStatus) => clientForPath(cwd).subscribeVcsStatus(cwd, onStatus),
+    // A checkout named with its project is on that project's machine, whatever is on screen.
+    subscribeVcsStatus: (cwd, onStatus, projectId) =>
+      clientForCheckout(cwd, projectId ?? null).subscribeVcsStatus(cwd, onStatus),
     subscribeProjectClones: (cwd, onClones) => {
       const client = clientForPath(cwd);
       return client.subscribeProjectClones(cwd, (clones) =>
         onClones(clones.map((clone) => keyed(client, clone))),
       );
     },
-    refreshVcsStatus: (cwd) => clientForPath(cwd).refreshVcsStatus(cwd),
+    refreshVcsStatus: (cwd, projectId) =>
+      clientForCheckout(cwd, projectId ?? null).refreshVcsStatus(cwd),
     initRepository: (cwd) => clientForPath(cwd).initRepository(cwd),
     createRef: (cwd, refName) => clientForPath(cwd).createRef(cwd, refName),
     createWorktree: (cwd, ...rest) => clientForPath(cwd).createWorktree(cwd, ...rest),
@@ -645,8 +656,8 @@ export function makeClusterClient(
     preparePullRequest: (input, projectId) =>
       clientForCheckout(input.cwd, projectId).preparePullRequest(input, projectId),
     reviewDiff: (cwd, ...rest) => clientForPath(cwd).reviewDiff(cwd, ...rest),
-    runGitStackedAction: (input, onProgress) =>
-      clientForPath(input.cwd).runGitStackedAction(input, onProgress),
+    runGitStackedAction: (input, onProgress, projectId) =>
+      clientForCheckout(input.cwd, projectId ?? null).runGitStackedAction(input, onProgress),
     publishRepository: (input, projectId) =>
       clientForCheckout(input.cwd, projectId).publishRepository(input, projectId),
     // Adding a project names no checkout: that is about this machine's tools.
@@ -673,7 +684,7 @@ export function makeClusterClient(
         },
       };
     },
-    runGitPull: (cwd) => clientForPath(cwd).runGitPull(cwd),
+    runGitPull: (cwd, projectId) => clientForCheckout(cwd, projectId ?? null).runGitPull(cwd),
     listRefs: (cwd, query) => clientForPath(cwd).listRefs(cwd, query),
     followRefs: (cwd, onListed) => clientForPath(cwd).followRefs(cwd, onListed),
     switchRef: (cwd, refName) => clientForPath(cwd).switchRef(cwd, refName),
