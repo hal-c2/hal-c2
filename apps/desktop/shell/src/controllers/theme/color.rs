@@ -13,8 +13,8 @@ use serde_json::Map;
 use crate::json::Json;
 
 /// A CSS colour as `#rrggbb` (or `#rrggbbaa`): hex as it is, short hex
-/// spelled out, `oklch(...)` converted, a named colour as its hex; `None`
-/// for what cannot be drawn.
+/// spelled out, `oklch(...)`, `rgb(...)`, `hsl(...)` and `color(...)`
+/// converted, a named colour as its hex; `None` for what cannot be drawn.
 pub fn canonical_color(css: &str) -> Option<String> {
     let value = css.trim().to_lowercase();
     if value.is_empty() || value.encode_utf16().count() > 64 {
@@ -39,6 +39,14 @@ pub fn canonical_color(css: &str) -> Option<String> {
     {
         return oklch_to_hex(body);
     }
+    if let Some((name, body)) = value.strip_suffix(')').and_then(|v| v.split_once('(')) {
+        return match name {
+            "rgb" | "rgba" => rgb_to_hex(body),
+            "hsl" | "hsla" => hsl_to_hex(body),
+            "color" => color_to_hex(body),
+            _ => None,
+        };
+    }
     // QColor reads `alice blue` as `aliceblue`.
     let name: String = value.chars().filter(|c| *c != ' ').collect();
     NAMED
@@ -57,61 +65,129 @@ pub fn canonical_colors(colors: &Map<String, Json>) -> Map<String, Json> {
         .collect()
 }
 
+/// The parts of a CSS colour function's body, however they are separated.
+fn parts(body: &str) -> Vec<&str> {
+    body.split(|c: char| c.is_whitespace() || c == ',' || c == '/')
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// A function's number: `none` is 0, a percentage counts `percent` a point.
+fn number(text: &str, percent: f64) -> Option<f64> {
+    if text == "none" {
+        return Some(0.0);
+    }
+    let (digits, scale) = match text.strip_suffix('%') {
+        Some(digits) => (digits, percent),
+        None => (text.strip_suffix("deg").unwrap_or(text), 1.0),
+    };
+    let n: f64 = digits.parse().ok()?;
+    n.is_finite().then_some(n * scale)
+}
+
+/// sRGB channels and an opacity, all 0..=1, as `#rrggbb` or `#rrggbbaa`.
+fn hex_of(channels: [f64; 3], alpha: f64) -> String {
+    let byte = |v: f64| format!("{:02x}", (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let mut hex = format!("#{}", channels.map(byte).concat());
+    if alpha < 1.0 {
+        hex += &byte(alpha);
+    }
+    hex
+}
+
+fn alpha_of(part: Option<&&str>) -> Option<f64> {
+    part.map_or(Some(1.0), |a| number(a, 0.01))
+}
+
+/// `R G B [/ A]`, each 0..=255 or a percentage.
+fn rgb_to_hex(body: &str) -> Option<String> {
+    let parts = parts(body);
+    let ([r, g, b] | [r, g, b, _]) = parts[..] else {
+        return None;
+    };
+    let channel = |text| Some(number(text, 2.55)? / 255.0);
+    Some(hex_of(
+        [channel(r)?, channel(g)?, channel(b)?],
+        alpha_of(parts.get(3))?,
+    ))
+}
+
+/// `H S% L% [/ A]` (CSS Color 4's own conversion).
+fn hsl_to_hex(body: &str) -> Option<String> {
+    let parts = parts(body);
+    let ([h, s, l] | [h, s, l, _]) = parts[..] else {
+        return None;
+    };
+    let hue = number(h, 1.0)?.rem_euclid(360.0);
+    // A bare number reads as the percentage it is.
+    let share = |text: &str| Some(number(text, 1.0)?.clamp(0.0, 100.0) / 100.0);
+    let (s, l) = (share(s)?, share(l)?);
+    let channel = |n: f64| {
+        let k = (n + hue / 30.0) % 12.0;
+        l - s * l.min(1.0 - l) * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
+    };
+    Some(hex_of(
+        [channel(0.0), channel(8.0), channel(4.0)],
+        alpha_of(parts.get(3))?,
+    ))
+}
+
+/// `srgb R G B [/ A]` or `display-p3 R G B [/ A]`, clipped to sRGB.
+fn color_to_hex(body: &str) -> Option<String> {
+    let parts = parts(body);
+    let ([space, r, g, b] | [space, r, g, b, _]) = parts[..] else {
+        return None;
+    };
+    let given = [number(r, 0.01)?, number(g, 0.01)?, number(b, 0.01)?];
+    let channels = match space {
+        "srgb" => given,
+        "display-p3" => {
+            let [r, g, b] = given.map(|c| linear(c.clamp(0.0, 1.0)));
+            [
+                1.2249401763 * r - 0.2249401763 * g,
+                -0.0420569547 * r + 1.0420569547 * g,
+                -0.0196375546 * r - 0.0786360456 * g + 1.0982736001 * b,
+            ]
+            .map(gamma)
+        }
+        _ => return None,
+    };
+    Some(hex_of(channels, alpha_of(parts.get(4))?))
+}
+
+/// A linear sRGB channel, clipped, as it is written.
+fn gamma(linear: f64) -> f64 {
+    let linear = linear.clamp(0.0, 1.0);
+    if linear <= 0.0031308 {
+        12.92 * linear
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    }
+}
+
 /// `L C H [/ A]` to sRGB, clipped to the gamut (the CSS Color 4 matrices).
 pub fn oklch_to_hex(body: &str) -> Option<String> {
-    let parts: Vec<&str> = body
-        .split(|c: char| c.is_whitespace() || c == ',' || c == '/')
-        .filter(|p| !p.is_empty())
-        .collect();
+    let parts = parts(body);
     if !(3..=4).contains(&parts.len()) {
         return None;
     }
-    let number = |text: &str, percent: f64| -> Option<f64> {
-        if text == "none" {
-            return Some(0.0);
-        }
-        if let Some(n) = text.strip_suffix('%') {
-            return n.parse::<f64>().ok().map(|n| n * percent);
-        }
-        text.strip_suffix("deg").unwrap_or(text).parse().ok()
-    };
     let l = number(parts[0], 0.01)?;
     let c = number(parts[1], 0.004)?;
     // As desktop-qt converts, to the last bit.
     let h = number(parts[2], 1.0)? * PI / 180.0;
-    let alpha = match parts.get(3) {
-        Some(a) => number(a, 0.01)?,
-        None => 1.0,
-    };
+    let alpha = alpha_of(parts.get(3))?;
     let (a, b) = (c * h.cos(), c * h.sin());
     let l_ = (l + 0.3963377774 * a + 0.2158037573 * b).powi(3);
     let m_ = (l - 0.1055613458 * a - 0.0638541728 * b).powi(3);
     let s_ = (l - 0.0894841775 * a - 1.2914855480 * b).powi(3);
-    let gamma = |linear: f64| {
-        let linear = linear.clamp(0.0, 1.0);
-        if linear <= 0.0031308 {
-            12.92 * linear
-        } else {
-            1.055 * linear.powf(1.0 / 2.4) - 0.055
-        }
-    };
-    let byte = |channel: f64| format!("{:02x}", (channel * 255.0).round().clamp(0.0, 255.0) as u8);
-    let mut hex = format!(
-        "#{}{}{}",
-        byte(gamma(
-            4.0767416621 * l_ - 3.3077115913 * m_ + 0.2309699292 * s_
-        )),
-        byte(gamma(
-            -1.2684380046 * l_ + 2.6097574011 * m_ - 0.3413193965 * s_
-        )),
-        byte(gamma(
-            -0.0041960863 * l_ - 0.7034186147 * m_ + 1.7076147010 * s_
-        )),
-    );
-    if alpha < 1.0 {
-        hex += &byte(alpha.clamp(0.0, 1.0));
-    }
-    Some(hex)
+    Some(hex_of(
+        [
+            gamma(4.0767416621 * l_ - 3.3077115913 * m_ + 0.2309699292 * s_),
+            gamma(-1.2684380046 * l_ + 2.6097574011 * m_ - 0.3413193965 * s_),
+            gamma(-0.0041960863 * l_ - 0.7034186147 * m_ + 1.7076147010 * s_),
+        ],
+        alpha,
+    ))
 }
 
 /// A colour as QColor keeps one: each channel 16 bits.
@@ -539,8 +615,9 @@ pub fn families(roles: &[String]) -> Json {
 }
 
 /// The colours `QColor::fromString` names (the SVG ones and
-/// `transparent`, drawn as its colour part), sorted for a binary search.
-const NAMED: [(&str, &str); 148] = [
+/// `transparent`) and CSS's `rebeccapurple`,
+/// sorted for a binary search.
+const NAMED: [(&str, &str); 149] = [
     ("aliceblue", "f0f8ff"),
     ("antiquewhite", "faebd7"),
     ("aqua", "00ffff"),
@@ -660,6 +737,7 @@ const NAMED: [(&str, &str); 148] = [
     ("plum", "dda0dd"),
     ("powderblue", "b0e0e6"),
     ("purple", "800080"),
+    ("rebeccapurple", "663399"),
     ("red", "ff0000"),
     ("rosybrown", "bc8f8f"),
     ("royalblue", "4169e1"),
@@ -681,7 +759,7 @@ const NAMED: [(&str, &str); 148] = [
     ("teal", "008080"),
     ("thistle", "d8bfd8"),
     ("tomato", "ff6347"),
-    ("transparent", "000000"),
+    ("transparent", "00000000"),
     ("turquoise", "40e0d0"),
     ("violet", "ee82ee"),
     ("wheat", "f5deb3"),

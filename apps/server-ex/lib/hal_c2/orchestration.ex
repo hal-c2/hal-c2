@@ -160,7 +160,9 @@ defmodule HalC2.Orchestration do
     do: turn_diff(thread_id, 0, input["toTurnCount"], input)
 
   # A command's output, which the thread's clients do not hold: what it has printed so
-  # far while it runs, what the thread kept once it ended (`CommandTail`).
+  # far while it runs, what the thread kept once it ended (`CommandTail`), as a terminal
+  # shows it (`CommandScreen`).
+  # A tool call answers the same way, with what it returned as text (`ToolResult`).
   def handle("orchestration.getCommandOutput", %{"threadId" => thread_id, "itemId" => item_id}) do
     # Fetched, not read from memory: the command may belong to a run gone cold.
     case StreamState.fetch(HalC2.Streams.state(thread_id), "turn-item", item_id) do
@@ -172,7 +174,15 @@ defmodule HalC2.Orchestration do
             do: HalC2.Orchestration.CommandTail.get(thread_id, item_id) || item["output"] || "",
             else: kept_output(item)
 
-        {:ok, %{"output" => output, "running" => running}}
+        {:ok,
+         %{
+           "output" => HalC2.Orchestration.CommandScreen.render(output),
+           "running" => running
+         }}
+
+      %{"type" => "dynamic_tool"} = item ->
+        text = HalC2.Orchestration.ToolResult.text(item["output"])
+        {:ok, %{"output" => text, "running" => item["status"] == "running"}}
 
       _ ->
         {:error,
@@ -777,6 +787,8 @@ defmodule HalC2.Orchestration do
       kill_runtimes(thread_id)
       if plugin_runtime, do: kill_process(plugin_runtime)
       HalC2.Subprocess.kill_thread(thread_id, programs)
+      # Every runtime of the thread was killed, one another provider's turn had left too.
+      :ok = HalC2.Orchestration.TurnWriter.close_requests(thread_id, :all, :closed)
       # Before the run ends: its end delivers what is still owed.
       HalC2.Orchestration.Delegation.stop_wakes(thread_id, run_id)
 
@@ -1576,8 +1588,11 @@ defmodule HalC2.Orchestration do
           # caller restarts it), so the target ends steered by it.
           case queue_waits(thread) do
             :queued ->
+              changes = requeued ++ Enum.reject(positions, &is_nil/1)
               steered = steered_by(state, target_id, run_id)
-              {requeued ++ Enum.reject([steered | positions], &is_nil/1), :queued}
+
+              {changes ++ Enum.reject([steered, unheld(state, changes, run_id)], &is_nil/1),
+               :queued}
 
             waits ->
               {requeued ++ Enum.reject(positions, &is_nil/1), waits}
@@ -2441,7 +2456,14 @@ defmodule HalC2.Orchestration do
 
     with :ok <- release_all(pids) do
       if pids == [], do: HalC2.StorageCleanup.session_stopped(thread_id)
-      if session_running?(thread_id), do: :ok, else: HalC2.Mcp.revoke(thread_id)
+
+      if session_running?(thread_id) do
+        :ok
+      else
+        # Those of a runtime that died before it could close them.
+        :ok = HalC2.Orchestration.TurnWriter.close_requests(thread_id, :all, :closed)
+        HalC2.Mcp.revoke(thread_id)
+      end
     end
   end
 
@@ -5508,6 +5530,11 @@ defmodule HalC2.Orchestration do
 
   defp hold(state, run), do: upsert(state, "run", run["id"], &Map.put(&1, "queueHeld", true))
 
+  # A held message the user sends now, after `changes`: it waits only for the turn it stops,
+  # and the rest of the held queue stays held.
+  defp unheld(state, changes, run_id),
+    do: state |> with_changes(changes) |> upsert("run", run_id, &Map.put(&1, "queueHeld", false))
+
   # The run is active and the user asked for it to stop: the provider is still
   # stopping it, and nothing more goes into it (upstream #16926).
   defp stopping?(state, %{"status" => status, "id" => id}) when status in @active_statuses,
@@ -5673,10 +5700,15 @@ defmodule HalC2.Orchestration do
     target_id = command["targetRunId"]
 
     with {:ok, result} <-
-           queue_change(
-             thread_id,
-             &[steered_by(&1, target_id, queued_id) | first_in_queue(&1, queued_id)]
-           ) do
+           queue_change(thread_id, fn state ->
+             positions = Enum.reject(first_in_queue(state, queued_id), &is_nil/1)
+
+             # Held or not, the message runs once the turn it stops ends.
+             case steered_by(state, target_id, queued_id) do
+               nil -> positions
+               steered -> [steered | positions] ++ [unheld(state, positions, queued_id)]
+             end
+           end) do
       restart_target(thread_id, target_id)
       {:ok, result}
     end

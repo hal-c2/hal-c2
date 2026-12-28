@@ -1334,26 +1334,18 @@ fn best(scores: &[Option<i32>]) -> Option<i32> {
     scores.iter().flatten().copied().min()
 }
 
+/// What a skill is shown as: its display name, else its own name as written
+/// (`frontend-design:frontend-design`, not "Frontend Design Frontend Design").
 fn skill_label(skill: &Obj) -> String {
     let named = text(skill, "displayName").trim();
-    if !named.is_empty() {
-        return named.to_owned();
+    if named.is_empty() {
+        text(skill, "name").to_owned()
+    } else {
+        named.to_owned()
     }
-    text(skill, "name")
-        .split(|c: char| c.is_whitespace() || matches!(c, ':' | '_' | '-'))
-        .filter(|w| !w.is_empty())
-        .map(|word| {
-            let mut chars = word.chars();
-            chars
-                .next()
-                .map(|first| first.to_uppercase().chain(chars).collect::<String>())
-                .unwrap_or_default()
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
-const BOUNDARIES: &str = " -_/";
+const BOUNDARIES: &str = " -_/:";
 
 /// How well a skill matches; `query` is already normalised.
 fn score_skill(skill: &Obj, query: &str) -> Option<i32> {

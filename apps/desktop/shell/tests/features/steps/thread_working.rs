@@ -36,7 +36,7 @@ fn id_of(title: &str) -> String {
     title_id(title)
 }
 
-fn put(world: &mut World, title: &str, mut row: Value) -> Outcome {
+pub(super) fn put(world: &mut World, title: &str, mut row: Value) -> Outcome {
     if row.get("projectId").is_none() {
         let project = world.mc.projects.keys().next().cloned().unwrap_or_default();
         row["projectId"] = json!(project);
@@ -47,7 +47,7 @@ fn put(world: &mut World, title: &str, mut row: Value) -> Outcome {
 }
 
 /// A run the user asked for at `at`, going.
-fn running(run: &str, at: DateTime<Utc>) -> Value {
+pub(super) fn running(run: &str, at: DateTime<Utc>) -> Value {
     json!({
         "latestRunId": run,
         "activeRunId": run,
@@ -68,7 +68,7 @@ fn change(world: &mut World, title: &str, edit: impl FnOnce(&mut Map<String, Val
     })
 }
 
-fn end_run(row: &mut Map<String, Value>, at: DateTime<Utc>) {
+pub(super) fn end_run(row: &mut Map<String, Value>, at: DateTime<Utc>) {
     row.insert("status".into(), json!("idle"));
     row.remove("activeRunId");
     row.insert("latestRunCompletedAt".into(), json!(iso(at)));
@@ -76,7 +76,7 @@ fn end_run(row: &mut Map<String, Value>, at: DateTime<Utc>) {
 
 /// The clock moves on and the list looks again, as the grace's timer has
 /// it do.
-fn advance(world: &mut World, ms: i64) -> Outcome {
+pub(super) fn advance(world: &mut World, ms: i64) -> Outcome {
     let at = world.now() + Duration::milliseconds(ms);
     world.set_time(at);
     world.with::<Sidebar, _>(|sidebar, engine| sidebar.refresh(engine))?;
@@ -92,7 +92,7 @@ fn titles(world: &World, section: &str) -> Vec<String> {
         .collect()
 }
 
-fn section_of_title(world: &mut World, title: &str) -> Outcome<String> {
+pub(super) fn section_of_title(world: &mut World, title: &str) -> Outcome<String> {
     let key = key_of(world, title)?;
     Ok(section_of(world, &key))
 }

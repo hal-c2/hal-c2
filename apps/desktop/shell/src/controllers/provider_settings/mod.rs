@@ -14,11 +14,11 @@
 //! [`instances`]), secretProviders [{id, label}] (what a sensitive field can
 //! read from, see [`instances`])}.
 //!
-//! An entry: {instanceId, driver, name, version, enabled, installed, status,
+//! An entry: {instanceId, driver, name, badge, version, enabled, installed, status,
 //! headline, detail, email, models [{slug, name, labels, favorite, hidden}],
 //! modelCount, modelSummary, modelFilter, advisory (null | {title, detail,
 //! updateCommand, targetVersion, strong}), canUpdate, installLabel, updating,
-//! account (null | {description, canSignIn, signInLabel, canCancel,
+//! updateError ("" unless the last update failed), account (null | {description, canSignIn, signInLabel, canCancel,
 //! canSignOut, url, userCode, error, methods [{id, name}], terminal (null |
 //! {key, output, offset}), credentials [{name, label, secret}],
 //! acceptsCallback, docsUrl}), urlAuth (null | {message, url}), acp, runtime,
@@ -439,7 +439,16 @@ fn advisory(provider: &Json) -> Json {
         return json!({
             "title": title,
             "detail": detail,
-            "updateCommand": if !target.is_empty() || latest_incompatible { Json::Null } else { update_command },
+            // The latest release cannot clear the warning when it is the one
+            // installed, or does not work here either.
+            "updateCommand": if !target.is_empty()
+                || latest_incompatible
+                || str_at(version, "status") == "current"
+            {
+                Json::Null
+            } else {
+                update_command
+            },
             "targetVersion": if target.is_empty() { Json::Null } else { Json::String(target) },
             "strong": status != "graceful",
         });
@@ -523,6 +532,15 @@ fn installable(provider: &Json) -> String {
 fn signs_in(provider: &Json) -> bool {
     bool_at(at(provider, "setup"), "canAuthenticate")
         || (str_at(provider, "driver") == REGISTRY && bool_at(provider, "installed"))
+}
+
+/// Where a listed model stands: a favourite, any other, or a hidden one.
+fn model_group(model: &Json) -> u8 {
+    match (bool_at(model, "hidden"), bool_at(model, "favorite")) {
+        (true, _) => 2,
+        (false, true) => 0,
+        (false, false) => 1,
+    }
 }
 
 /// The labels of what a model can do, from its option descriptors.
@@ -685,6 +703,8 @@ pub struct ProviderSettings {
     terminal_queue: HashMap<String, VecDeque<Json>>,
     terminal_sending: HashSet<String>,
     updating: HashSet<String>,
+    /// Why the environment refused an instance's last update.
+    update_errors: HashMap<String, String>,
     acp: HashMap<String, Acp>,
     wizard: Option<Wizard>,
     wizards: u64,
@@ -697,6 +717,10 @@ pub struct ProviderSettings {
     model_error: HashMap<String, String>,
     /// What the user typed over each instance's models list.
     model_filter: HashMap<String, String>,
+    /// The id typed for a new custom model, kept until it is saved.
+    model_slug: HashMap<String, String>,
+    /// The custom model added last, which the page brings into view.
+    model_added: HashMap<String, String>,
     refreshing: i32,
 }
 
@@ -747,6 +771,7 @@ impl Controller for ProviderSettings {
             terminal_queue: HashMap::new(),
             terminal_sending: HashSet::new(),
             updating: HashSet::new(),
+            update_errors: HashMap::new(),
             acp: HashMap::new(),
             wizard: None,
             wizards: 0,
@@ -754,6 +779,8 @@ impl Controller for ProviderSettings {
             model_draft: HashMap::new(),
             model_error: HashMap::new(),
             model_filter: HashMap::new(),
+            model_slug: HashMap::new(),
+            model_added: HashMap::new(),
             refreshing: 0,
         }
     }
@@ -822,7 +849,9 @@ impl Controller for ProviderSettings {
             // Which models this device's picker offers, and in what order: its
             // own preference (providerModelPreferences), whoever may change the
             // environment.
-            "providerSettings.modelHidden" | "providerSettings.modelMove" => {
+            "providerSettings.modelHidden"
+            | "providerSettings.modelsHidden"
+            | "providerSettings.modelMove" => {
                 self.model_preference(engine, action, &instance_id, &entry, payload);
                 return true;
             }
@@ -1162,10 +1191,14 @@ impl ProviderSettings {
         self.auth_state.clear();
         self.auth_error.clear();
         self.busy.clear();
+        self.updating.clear();
+        self.update_errors.clear();
         self.terminal_queue.clear();
         self.wizard = None;
         self.variables.clear();
         self.model_draft.clear();
+        self.model_slug.clear();
+        self.model_added.clear();
         self.model_error.clear();
         self.acp.clear();
     }
@@ -1319,7 +1352,8 @@ impl ProviderSettings {
         payload: &Json,
     ) {
         let slug = input_string(payload, "slug");
-        if instance_id.is_empty() || slug.is_empty() {
+        let every = action == "providerSettings.modelsHidden";
+        if instance_id.is_empty() || (slug.is_empty() && !every) {
             return;
         }
         let settings = Settings::of(engine);
@@ -1332,34 +1366,54 @@ impl ProviderSettings {
             .and_then(Json::as_object)
             .cloned()
             .unwrap_or_default();
-        if action == "providerSettings.modelHidden" {
+        if action != "providerSettings.modelMove" {
+            // One model, or every one the provider brings. A custom model is
+            // always offered, and an entry for a model that is gone stays.
+            let named: Vec<&str> = array_at(entry, "models")
+                .iter()
+                .filter(|m| !bool_at(m, "isCustom"))
+                .map(|m| str_at(m, "slug"))
+                .filter(|s| every || *s == slug)
+                .collect();
             let mut hidden: Vec<Json> = preference
                 .get("hiddenModels")
                 .and_then(Json::as_array)
                 .cloned()
                 .unwrap_or_default();
-            hidden.retain(|h| h.as_str() != Some(slug.as_str()));
+            hidden.retain(|h| !h.as_str().is_some_and(|h| named.contains(&h)));
             if input_bool(payload, "hidden") {
-                hidden.push(Json::String(slug));
+                hidden.extend(named.iter().map(|s| json!(s)));
             }
             preference.insert("hiddenModels".into(), Json::Array(hidden));
         } else {
-            // The whole order as the page shows it, with this model moved `by` places.
-            let (models, _, _) = self.models(engine, entry);
-            let mut order: Vec<String> = models
-                .iter()
-                .map(|m| str_at(m, "slug").to_owned())
-                .collect();
-            let Some(from) = order.iter().position(|s| *s == slug) else {
+            // Moved `by` places among the models listed beside it, then put
+            // there in the whole order, which a filter lists only part of.
+            let slugs = |models: &[Json]| -> Vec<String> {
+                models
+                    .iter()
+                    .map(|m| str_at(m, "slug").to_owned())
+                    .collect()
+            };
+            let (listed, _, _) = self.models(engine, entry, true);
+            let Some(row) = listed.iter().find(|m| str_at(m, "slug") == slug) else {
                 return;
             };
-            let last = order.len() as i64 - 1;
+            let group: Vec<Json> = listed
+                .iter()
+                .filter(|m| model_group(m) == model_group(row))
+                .cloned()
+                .collect();
+            let group = slugs(&group);
+            let from = group.iter().position(|s| *s == slug).unwrap_or(0);
+            let last = group.len() as i64 - 1;
             let to = (from as i64 + input_int(payload, "by")).clamp(0, last) as usize;
             if to == from {
                 return;
             }
-            let moved = order.remove(from);
-            order.insert(to, moved);
+            let mut order = slugs(&self.models(engine, entry, false).0);
+            order.retain(|s| *s != slug);
+            let place = order.iter().position(|s| *s == group[to]).unwrap_or(0);
+            order.insert(place + usize::from(to > from), slug);
             preference.insert("modelOrder".into(), json!(order));
         }
         preferences.insert(instance_id.to_owned(), Json::Object(preference));
@@ -1582,25 +1636,30 @@ impl ProviderSettings {
             request["targetVersion"] = Json::String(target);
         }
         self.updating.insert(instance_id.to_owned());
+        self.update_errors.remove(instance_id);
         self.publish(engine);
         let me = self.me.clone();
         let id = instance_id.to_owned();
+        let following = self.following;
         self.mc.call(
             &self.followed,
             "server.updateProvider",
             request,
             Box::new(move |engine, result| {
                 me.run(engine, move |c, engine| {
-                    c.updating.remove(&id);
+                    // Another environment may be shown by now, with an
+                    // instance of the same id.
+                    let shown = c.following == following;
+                    if shown {
+                        c.updating.remove(&id);
+                    }
                     if let Err(error) = result {
-                        toast_error(
-                            engine,
-                            &format!("Could not update {name}"),
-                            &error_text(
-                                &error,
-                                "The provider update command could not be started.",
-                            ),
-                        );
+                        let reason =
+                            error_text(&error, "The provider update command could not be started.");
+                        toast_error(engine, &format!("Could not update {name}"), &reason);
+                        if shown {
+                            c.update_errors.insert(id, reason);
+                        }
                     }
                     c.publish(engine);
                 });
@@ -1745,9 +1804,14 @@ impl ProviderSettings {
     }
 
     /// The models list: what each can do, this device's favourites and
-    /// hidden ones, and the filter typed over it; with how many are
-    /// favourites and hidden.
-    fn models(&self, engine: &Engine, provider: &Json) -> (Vec<Json>, usize, usize) {
+    /// hidden ones, and the filter typed over it when `filtered`; with how
+    /// many are favourites and hidden.
+    fn models(
+        &self,
+        engine: &Engine,
+        provider: &Json,
+        filtered: bool,
+    ) -> (Vec<Json>, usize, usize) {
         let instance_id = str_at(provider, "instanceId");
         let device = Json::Object(Settings::of(engine).device());
         let preference = at(at(&device, "providerModelPreferences"), instance_id);
@@ -1764,6 +1828,7 @@ impl ProviderSettings {
         let filter = self
             .model_filter
             .get(instance_id)
+            .filter(|_| filtered)
             .map(|f| f.trim().to_lowercase())
             .unwrap_or_default();
         let (mut favorite_count, mut hidden_count) = (0, 0);
@@ -1772,7 +1837,9 @@ impl ProviderSettings {
             let slug = str_at(model, "slug");
             let name = str_at(model, "name");
             let is_favorite = favorites.contains(slug);
-            let is_hidden = hidden.contains(slug);
+            // The picker offers a custom model whatever this device hid.
+            let is_custom = bool_at(model, "isCustom");
+            let is_hidden = !is_custom && hidden.contains(slug);
             favorite_count += usize::from(is_favorite);
             hidden_count += usize::from(is_hidden);
             if !filter.is_empty()
@@ -1787,16 +1854,23 @@ impl ProviderSettings {
                 "labels": model_labels(model),
                 "favorite": is_favorite,
                 "hidden": is_hidden,
+                "custom": is_custom,
             }));
         }
-        // In this device's order (providerModelPreferences.modelOrder).
+        // Favourites, then the rest, then the hidden ones, each in this
+        // device's order (providerModelPreferences.modelOrder).
         let rank = |model: &Json| {
             order
                 .iter()
                 .position(|o| o.as_str() == Some(str_at(model, "slug")))
                 .unwrap_or(usize::MAX)
         };
-        models.sort_by_key(rank);
+        models.sort_by_key(|model| (model_group(model), rank(model)));
+        let groups: Vec<u8> = models.iter().map(model_group).collect();
+        for (index, model) in models.iter_mut().enumerate() {
+            model["first"] = json!(index == 0 || groups[index - 1] != groups[index]);
+            model["last"] = json!(groups.get(index + 1) != Some(&groups[index]));
+        }
         (models, favorite_count, hidden_count)
     }
 
@@ -1805,8 +1879,12 @@ impl ProviderSettings {
         let driver = str_at(provider, "driver");
         let auth = at(provider, "auth");
         let (headline, detail) = summary(provider);
-        let (models, favorite_count, hidden_count) = self.models(engine, provider);
+        let (models, favorite_count, hidden_count) = self.models(engine, provider, true);
         let reported = array_at(provider, "models").len();
+        let built_in = array_at(provider, "models")
+            .iter()
+            .filter(|m| !bool_at(m, "isCustom"))
+            .count();
         let mut model_summary = if reported == 1 {
             "1 model".to_owned()
         } else {
@@ -1825,6 +1903,13 @@ impl ProviderSettings {
         let updating = self.updating.contains(instance_id)
             || update_status == "queued"
             || update_status == "running";
+        // Why the last update did not happen, until the next one starts.
+        let update_error = match self.update_errors.get(instance_id) {
+            _ if updating => String::new(),
+            Some(refused) => refused.clone(),
+            None if update_status == "failed" => text(at(provider, "updateState"), "message"),
+            None => String::new(),
+        };
         let name = match text(provider, "displayName") {
             name if !name.is_empty() => name,
             _ => drivers::find(driver)
@@ -1836,6 +1921,7 @@ impl ProviderSettings {
             "instanceId": instance_id,
             "driver": driver,
             "name": name,
+            "badge": drivers::find(driver).map(|d| d.badge).unwrap_or_default(),
             "version": version_label(&text(provider, "version")),
             "enabled": bool_at(provider, "enabled"),
             "installed": bool_at(provider, "installed"),
@@ -1847,11 +1933,21 @@ impl ProviderSettings {
             "models": models,
             "modelCount": reported,
             "modelSummary": model_summary,
+            "modelsEmpty": if reported == 0 {
+                "No models reported for this provider yet."
+            } else {
+                "No models match."
+            },
+            "canHideModels": hidden_count < built_in,
+            "canShowModels": hidden_count > 0,
+            "newModel": self.model_slug.get(instance_id).cloned().unwrap_or_default(),
+            "addedModel": self.model_added.get(instance_id).cloned().unwrap_or_default(),
             "modelFilter": self.model_filter.get(instance_id).cloned().unwrap_or_default(),
             "advisory": advisory(provider),
             "canUpdate": updatable(provider),
             "installLabel": if installable.is_empty() { String::new() } else { format!("Install {}", version_label(&installable)) },
             "updating": updating,
+            "updateError": update_error,
             "account": Json::Null,
         });
         let Json::Object(result) = &mut result else {
@@ -2123,7 +2219,7 @@ impl ProviderSettings {
                 "checkedAt": checked_at,
                 "providers": providers,
                 "health": self.health(),
-                "wizard": self.wizard_entry(),
+                "wizard": self.wizard_entry(engine),
                 "secretProviders": self.secret_providers(engine, &environment),
             }),
         );

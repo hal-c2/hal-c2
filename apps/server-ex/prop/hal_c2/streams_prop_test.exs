@@ -370,6 +370,8 @@ defmodule HalC2.StreamsPropTest do
       "done",
       %{"isError" => false, "structuredContent" => %{"taskId" => "task-1", "log" => "x"}},
       %{"content" => [%{"type" => "text", "text" => "no ids"}]},
+      # Images as a Codex call kept them before calls had `attachments`.
+      [%{"type" => "text", "text" => "shot"}, %{"type" => "image", "id" => "att-1"}],
       let_dup(oneof([16_384, 20_000]), "x")
     ])
   end

@@ -127,6 +127,14 @@ defmodule HalC2.Acp.ClientDisplay do
 
   def text(_content), do: nil
 
+  @doc "The image blocks of tool content, such as a screenshot an MCP tool returned."
+  @spec images(term) :: [map]
+  def images(content) when is_list(content),
+    do:
+      for(%{"type" => "content", "content" => %{"type" => "image"} = image} <- content, do: image)
+
+  def images(_content), do: []
+
   # Every terminal as text, sharing what the thread keeps of a command's output.
   defp texts(state, content) do
     share = div(CommandTail.kept(), max(Enum.count(content, &terminal?/1), 1))

@@ -38,9 +38,11 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, Handoff, NativeSubagent}
+  alias HalC2.Orchestration.ToolImages
   alias HalC2.Acp.Antigravity.{ClientFiles, EditDiff, Reads, Silence, TurnRecord}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
   alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy, Elicitation, UpdateShape, UrlAuth}
+  alias HalC2.Acp.Devin
   alias HalC2.Acp.Form
   alias HalC2.Acp.{GrokSkills, GrokWork}
   alias HalC2.Acp.Kimi
@@ -97,26 +99,6 @@ defmodule HalC2.Acp.ThreadRuntime do
   @xai_plan ["x.ai/exit_plan_mode", "_x.ai/exit_plan_mode"]
   # A single text update is cut to this many characters.
   @max_chunk 65_536
-  # The session update kinds of the ACP schema, and the ones HAL-C2's agents add.
-  @session_updates [
-    "user_message_chunk",
-    "user_message",
-    "agent_message_chunk",
-    "agent_thought_chunk",
-    "tool_call",
-    "tool_call_update",
-    "plan",
-    "available_commands_update",
-    "current_mode_update",
-    "config_option_update",
-    "session_info_update",
-    "usage_update",
-    "proposed_plan",
-    "terminal_update",
-    "terminal_output_chunk",
-    "turn_completed",
-    "task_completed"
-  ]
 
   # ACP's client methods: this client answers each, or says it does not support it.
   @client_methods [
@@ -791,6 +773,9 @@ defmodule HalC2.Acp.ThreadRuntime do
         state
       )
       when is_map(update) do
+    params = if state.agent_id == "devin", do: Devin.update(params), else: params
+    update = params["update"]
+
     # Antigravity's tool data is bounded before anything of it is stored.
     {update, state} =
       if Antigravity.antigravity?(state.agent),
@@ -897,6 +882,18 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   def handle_info({:json_rpc, _conn, {:notification, @copilot_event, params}}, state),
     do: copilot_event(state, params || %{})
+
+  # Mistral Vibe waits to send a failed model request again. It counts no attempts.
+  def handle_info(
+        {:json_rpc, _conn,
+         {:notification, "_session/retrying",
+          %{"sessionId" => session, "category" => category, "detail" => detail}}},
+        %{agent_id: "mistral-vibe", session_id: session, turn: %{}} = state
+      )
+      when is_binary(session) and is_binary(detail) do
+    attempt = (state.items[retry_native(state)][:attempt] || 0) + 1
+    {:noreply, provider_retry(state, PromptErrors.vibe_retry(category, detail), attempt, nil)}
+  end
 
   # Grok says the turn is complete although its prompt request may never be
   # answered: the notice ends the turn the prompt's answer would have.
@@ -1202,6 +1199,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     reason = HalC2.ProviderSecrets.hide(reason, state.agent)
     log_ending(state, reason)
     stopping? = HalC2.Orchestration.Recovery.stopping?()
+    session_ended(state, :failed)
     state = if stopping?, do: state, else: let_go(state)
 
     # The MC ending the agent on the way down leaves the run and its work for the next
@@ -1246,6 +1244,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       Process.unlink(conn)
       Connection.stop(conn)
+      session_ended(state, :failed)
       state = let_go(state)
       state = if state.turn, do: end_turn(state, "failed", failure), else: state
 
@@ -1750,8 +1749,9 @@ defmodule HalC2.Acp.ThreadRuntime do
         _ when state.interrupted ->
           {"interrupted", nil}
 
+        # Not the user's stop. A built-in agent's stays told as one.
         {:ok, %{"stopReason" => "cancelled"}} ->
-          {"interrupted", nil}
+          {if(registry?(state), do: "cancelled", else: "interrupted"), nil}
 
         # The agent ended without finishing (upstream #28797).
         {:ok, %{"stopReason" => reason}} when is_map_key(@unfinished, reason) ->
@@ -1786,7 +1786,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     # Antigravity answers a turn an error ended like any other, but records the error.
     recorded =
-      if match?({:ok, _}, result) and status != "interrupted",
+      if match?({:ok, _}, result) and status not in ["interrupted", "cancelled"],
         do: TurnRecord.failure(state.turn[:record], System.system_time(:millisecond))
 
     {status, failure} = if recorded, do: {"failed", recorded}, else: {status, failure}
@@ -1998,8 +1998,6 @@ defmodule HalC2.Acp.ThreadRuntime do
   # (`"opencode/retry": null`) as each attempt's step starts, which a failed attempt's does
   # right before the next retry is announced, so that says nothing of how it went: the row
   # settles on what the turn does next, or with it (`TurnWriter.retrying/2`).
-  defp opencode_retry(%{interrupted: true} = state, _attempt, _retry), do: state
-
   defp opencode_retry(state, attempt, retry) do
     error = if is_map(retry["error"]), do: retry["error"], else: %{}
     message = meta(error["message"], "The model request failed.")
@@ -2016,19 +2014,24 @@ defmodule HalC2.Acp.ThreadRuntime do
           "code" => meta(error["type"], nil)
         }
 
+    provider_retry(state, failure, attempt, retry_delay(retry["nextRetryAt"]))
+  end
+
+  defp retry_native(state), do: "terminal-failure:#{state.turn.ids.provider_turn}"
+
+  defp provider_retry(%{interrupted: true} = state, _failure, _attempt, _delay), do: state
+
+  defp provider_retry(state, failure, attempt, delay) do
     fields = %{
       "title" => "Provider retry",
       "failure" => Map.put(failure, "retryable", true),
-      "retry" => %{
-        "attempt" => attempt,
-        "maxAttempts" => nil,
-        "retryDelayMs" => retry_delay(retry["nextRetryAt"])
-      }
+      "retry" => %{"attempt" => attempt, "maxAttempts" => nil, "retryDelayMs" => delay}
     }
 
-    native = "terminal-failure:#{state.turn.ids.provider_turn}"
+    native = retry_native(state)
     state = state |> next_segment(native) |> flush() |> ensure_item(native, :error, fields)
-    %{id: item_id} = state.items[native]
+    %{id: item_id} = item = state.items[native]
+    state = %{state | items: Map.put(state.items, native, Map.put(item, :attempt, attempt))}
     running = Map.merge(fields, %{"status" => "running", "updatedAt" => Entities.now()})
 
     commit(state, fn stream ->
@@ -2082,7 +2085,11 @@ defmodule HalC2.Acp.ThreadRuntime do
         do: grok_failure(state, error, message),
         else: detail_failure(state, error)
 
-    if registry?(state), do: PromptErrors.failure(text, error["code"]), else: text
+    cond do
+      state.agent_id == "mistral-vibe" -> PromptErrors.vibe_failure(text, error["code"])
+      registry?(state) -> PromptErrors.failure(text, error["code"])
+      true -> text
+    end
   end
 
   defp blank_message?(message),
@@ -2142,6 +2149,8 @@ defmodule HalC2.Acp.ThreadRuntime do
     unless HalC2.Orchestration.Recovery.stopping?(), do: close_mcp_bridge(state)
 
     unless reason in [:normal, :shutdown] or match?({:shutdown, _}, reason) do
+      session_ended(state, :failed)
+
       for {_, %{done: false, sub: sub}} <- state.subagents,
           do: NativeSubagent.finish(sub, "failed", nil)
 
@@ -2153,10 +2162,12 @@ defmodule HalC2.Acp.ThreadRuntime do
     stop_conn(state)
   end
 
-  def terminate(_reason, state) do
+  def terminate(reason, state) do
     Registry.unregister(@registry, state.thread_id)
     state = ClientAccess.stop(state)
     Durable.leaving(state, &flush(&1, :timer))
+    # A form can wait on the user after its turn ended.
+    session_stopped(state, reason)
     # The agent of an MC that stops keeps its connections for the next one; the bridge
     # goes with this process.
     unless HalC2.Orchestration.Recovery.stopping?(), do: close_mcp_bridge(state)
@@ -2533,10 +2544,17 @@ defmodule HalC2.Acp.ThreadRuntime do
   # A registry agent's connection fails its calls with how the agent ended, in the ACP
   # client's words ("ACP process exited with code 1", "ACP input stream ended."), and
   # keeps its error output for the failure. A line of it that is not JSON ends it too.
+  # It alone may be of either protocol generation.
   # Built-in agents keep their own wording.
   defp exits(instance) do
     if HalC2.Acp.driver(instance) == "acpRegistry",
-      do: [program: "ACP", stderr_tail: :whole, eof_grace: 100, strict: true],
+      do: [
+        program: "ACP",
+        stderr_tail: :whole,
+        eof_grace: 100,
+        strict: true,
+        generations: true
+      ],
       else: []
   end
 
@@ -4580,7 +4598,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # A registry agent's update of a kind the protocol does not name is shown in the
   # work log rather than dropped. Built-in agents send vendor kinds of their own.
   defp update(%{"sessionUpdate" => kind}, state) when is_binary(kind) do
-    if kind in @session_updates or HalC2.Acp.driver(state.agent) != "acpRegistry" do
+    if UpdateShape.known?(kind) or HalC2.Acp.driver(state.agent) != "acpRegistry" do
       state
     else
       text = "Unsupported ACP update: #{String.slice(kind, 0, 256)}"
@@ -5030,6 +5048,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     ~r/===\s*Task\s+(#{@uuid})\s*===/i
   ]
 
+  # Devin's (`HalC2.Acp.Devin`).
+  defp subagent_call?(%{subagent: true}, _state), do: true
+
   defp subagent_call?(call, %{kimi: true}), do: Kimi.subagent?(call)
 
   # Grok's Task / spawn_subagent tool.
@@ -5352,6 +5373,8 @@ defmodule HalC2.Acp.ThreadRuntime do
     changed = call |> Enum.reject(fn {_key, value} -> is_nil(value) end) |> Map.new()
     call = Map.merge(Map.get(calls, call_id, %{}), changed)
     {type, status, fields} = child_item(call, state)
+    {call, images} = child_images(call, type, changed["content"], sub.child)
+    fields = Map.merge(fields, images)
 
     sub
     |> Map.merge(%{
@@ -5360,6 +5383,20 @@ defmodule HalC2.Acp.ThreadRuntime do
     })
     |> NativeSubagent.item("cursor-task-tool:#{call_id}", type, status, fields)
   end
+
+  # The images of an update of a subagent's call, saved with its child thread as they
+  # arrive: the update that ends the call need not carry them again. One that repeats
+  # those the call already has saves nothing, which the call keeps their hash to know.
+  defp child_images(call, "dynamic_tool", content, child) do
+    images = ClientDisplay.images(content)
+    seen = :erlang.phash2(images, 4_294_967_296)
+
+    if images == [] or call["imagesSeen"] == seen,
+      do: {call, %{}},
+      else: {Map.put(call, "imagesSeen", seen), ToolImages.store(%{}, images, child)}
+  end
+
+  defp child_images(call, _type, _content, _child), do: {call, %{}}
 
   # What the next sparse update needs of a call, and no more: the output is kept as the
   # bounded text the item shows (the cache lives in memory and in the durable checkpoint),
@@ -5718,7 +5755,8 @@ defmodule HalC2.Acp.ThreadRuntime do
           {messages, offset} =
             Kimi.read(Kimi.wire(dir, agent), offsets[agent] || 0, "context.append_message")
 
-          sub = Enum.reduce(messages, entry.sub, &Kimi.work(&2, &1))
+          blobs = Kimi.blobs(dir, agent)
+          sub = Enum.reduce(messages, entry.sub, &Kimi.work(&2, &1, blobs))
           {Map.put(subagents, id, %{entry | sub: sub}), Map.put(offsets, agent, offset)}
 
         _, acc ->
@@ -6312,6 +6350,15 @@ defmodule HalC2.Acp.ThreadRuntime do
       HalC2.Acp.copilot?(instance) ->
         %{"_meta" => %{"github.com/copilot" => %{"events" => @copilot_events}}}
 
+      # Devin tells of its subagents, and of which message a chunk is, only when asked to.
+      HalC2.Acp.agent_id(instance) == "devin" ->
+        %{
+          "_meta" => %{
+            "cognition.ai/subagentSupport" => true,
+            "cognition.ai/messageGrouping" => true
+          }
+        }
+
       true ->
         %{}
     end
@@ -6698,6 +6745,12 @@ defmodule HalC2.Acp.ThreadRuntime do
         do: HalC2.Acp.Antigravity.Protocol.native_fields(call),
         else: %{}
 
+    # Saved here, before the thread's stream takes the item.
+    images =
+      if kind == :tool,
+        do: ToolImages.store(%{}, ClientDisplay.images(call["content"]), state.thread_id),
+        else: %{}
+
     finish_item(state, id, status, fn entity ->
       case kind do
         :command ->
@@ -6751,6 +6804,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         :tool ->
           entity
           |> Map.put("output", native[:output] || output || entity["output"] || "")
+          |> Map.merge(images)
           |> then(&if(call["rawInput"], do: Map.put(&1, "input", call["rawInput"]), else: &1))
           |> then(
             &if(native[:image_path], do: Map.put(&1, "imagePath", native.image_path), else: &1)
@@ -7018,9 +7072,14 @@ defmodule HalC2.Acp.ThreadRuntime do
   # client (`HalC2.Acp.ClientAccess`).
   defp approval(state, {conn, id, options}, call, tool, open, covers \\ nil) do
     if goes_ahead?(state, call, tool, covers) do
-      answer = decided(state, options, "accept")
+      # The mode's answer is a lasting one, so that a registry agent need not ask again. A
+      # form is answered once, since the user did not ask for it to be remembered.
+      full? = state.turn.runtime_mode == "full-access"
+      lasting? = full? and is_list(options) and registry?(state)
+      decision = if lasting?, do: "acceptForSession", else: "accept"
+      answer = decided(state, options, decision)
       Connection.respond(conn, id, {:ok, answer})
-      refuse_edit(state, id, "accept", answer)
+      refuse_edit(state, id, decision, answer)
     else
       {state, request_id} = state |> flush() |> open.()
       request = {:permission, id, options, tool}

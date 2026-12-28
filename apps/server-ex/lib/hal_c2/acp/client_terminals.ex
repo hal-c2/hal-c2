@@ -220,7 +220,7 @@ defmodule HalC2.Acp.ClientTerminals do
 
       %{output: output} = terminal ->
         shown = %{
-          text: Output.newest(output, output.total |> Kernel.-(from) |> max(0) |> min(cap())),
+          text: Output.since(output, from, cap()),
           total: output.total,
           running: Map.get(terminal, :exit, %{}) == nil
         }

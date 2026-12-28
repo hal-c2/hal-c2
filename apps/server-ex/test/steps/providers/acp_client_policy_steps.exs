@@ -410,12 +410,9 @@ defmodule HalC2.Steps.Providers.AcpClientPolicy do
 
   # --- files through the client ------------------------------------------------------
 
-  step ~r/^the thread lets "acme" (?<may>edit files|edit only the workspace|read and edit files)$/,
-       %{args: [may]} = context do
-    acme(
-      context,
-      if(may == "edit only the workspace", do: "auto-accept-edits", else: "full-access")
-    )
+  # The other "the thread lets ..." steps are `acp_registry_quirks_steps.exs`'s.
+  step "the thread lets {string} edit files", %{args: [_]} = context do
+    acme(context, "full-access")
   end
 
   step "{string} writes a workspace file in a folder that does not exist yet",
@@ -431,16 +428,10 @@ defmodule HalC2.Steps.Providers.AcpClientPolicy do
     context
   end
 
-  step "the workspace holds a link whose target no longer exists", context do
-    outside = Path.join(Acp.dir(context), "gone")
-    link = Path.join(root(context), "link")
-    File.ln_s!(outside, link)
-    Map.merge(context, %{dangling: link, outside: outside})
-  end
-
-  step ~r/^"acme" asks to (?:edit a file through that link|write through that link)$/, context do
-    # The link to a folder outside is `antigravity_steps.exs`'s.
-    through = context[:dangling] || Path.join(root(context), "link/notes.txt")
+  # The link to a folder outside is `antigravity_steps.exs`'s; the one that leads nowhere,
+  # and the write through it, are `acp_registry_quirks_steps.exs`'s.
+  step "{string} asks to edit a file through that link", %{args: [_]} = context do
+    through = Path.join(root(context), "link/notes.txt")
     inside = Path.join(root(context), "notes.txt")
     beyond = Path.join(Acp.dir(context), "notes.txt")
     for file <- [inside, beyond], do: File.write!(file, "as it was\n")
@@ -450,61 +441,5 @@ defmodule HalC2.Steps.Providers.AcpClientPolicy do
     ctx = run(context, [write("asked", through)])
     assert File.ls(context.outside) == listing
     Map.merge(ctx, %{checked: {:write, through}, before: before, files: {inside, beyond}})
-  end
-
-  # A folder in the file's place: the file system refuses both, whoever runs the tests.
-  step ~r/^"acme" asks the client to (?<operation>read|write) "\/w\/(?<file>[^"]+)" and the file system refuses$/,
-       %{args: [operation, file]} = context do
-    path = Path.join(root(context), file)
-    File.mkdir_p!(path)
-
-    run(context, [
-      if(operation == "read",
-        do: ask("asked", "fs/read_text_file", %{"path" => path}),
-        else: write("asked", path)
-      )
-    ])
-  end
-
-  # --- the user's answer ---------------------------------------------------------------
-
-  step "{string} asks for an approval and offers the choices allow once, allow always and reject once",
-       %{args: [_]} = context do
-    ctx = acme(context, "approval-required")
-
-    Map.merge(ctx, %{
-      script: [edit("ask", Path.join(root(ctx), "notes.txt"))],
-      approve: &answered(&1, "accept"),
-      cancel: &answered(&1, "cancel")
-    })
-  end
-
-  # "the user approves it" and "the user cancels it" are steps of `office_steps.exs` and
-  # `common_steps.exs`, which call `context.approve` and `context.cancel`.
-  step ~r/^the user (?<answers>approves it for the session|declines it)$/,
-       %{args: [answers]} = context do
-    decisions = %{"approves it for the session" => "acceptForSession", "declines it" => "decline"}
-    answered(context, decisions[answers])
-  end
-
-  defp answered(context, decision) do
-    ctx = start(context, context.script)
-    await_approval(ctx)
-    answer(ctx, [decision])
-    Map.put(ctx, :answers, told(ctx))
-  end
-
-  step ~r/^"acme" is told (?<choice>its allow once choice|its allow always choice|its reject once choice|that the request was cancelled)$/,
-       %{args: [choice]} = context do
-    outcome =
-      case choice do
-        "its allow once choice" -> %{"outcome" => "selected", "optionId" => "once"}
-        "its allow always choice" -> %{"outcome" => "selected", "optionId" => "always"}
-        "its reject once choice" -> %{"outcome" => "selected", "optionId" => "no"}
-        "that the request was cancelled" -> %{"outcome" => "cancelled"}
-      end
-
-    assert result(context, "ask")["outcome"] == outcome
-    context
   end
 end

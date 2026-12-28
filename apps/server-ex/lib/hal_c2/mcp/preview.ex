@@ -41,6 +41,8 @@ defmodule HalC2.Mcp.Preview do
 
   def call("preview_snapshot", args, caller) do
     {_, input} = Map.split(args, ~w(includeImage save tabId timeoutMs))
+    # The desktop narrows the screenshot for the agent; a saved one is the whole capture.
+    input = if args["save"] == true, do: Map.put(input, "fullScreenshot", true), else: input
 
     case invoke(caller, "snapshot", input, tab: args["tabId"], timeout: args["timeoutMs"]) do
       {:ok, snapshot} ->
@@ -376,10 +378,11 @@ defmodule HalC2.Mcp.Preview do
   @shed_order ~w(actionTimeline networkEntries consoleEntries interactiveElements)
 
   defp snapshot_content(%{"screenshot" => shot} = snapshot, args) do
-    page = Map.delete(snapshot, "screenshot")
-    png = Base.decode64!(shot["data"])
+    page = Map.drop(snapshot, ~w(screenshot fullScreenshot))
+    # An older desktop sends no full capture.
+    full = snapshot["fullScreenshot"] || shot
 
-    with {:ok, saved} <- maybe_save(args["save"] == true, snapshot["url"] || "", png) do
+    with {:ok, saved} <- maybe_save(args["save"] == true, snapshot["url"] || "", full) do
       url = cut(snapshot["url"] || "", @max_identifier)
 
       # Providers replay a tool's images on every later request, and some
@@ -426,9 +429,10 @@ defmodule HalC2.Mcp.Preview do
   # Where saved screenshots go, kept with the user's data.
   def artifacts_dir, do: Path.join(HalC2.Paths.data_dir(), "browser-artifacts")
 
-  defp maybe_save(false, _url, _png), do: {:ok, nil}
+  defp maybe_save(false, _url, _shot), do: {:ok, nil}
 
-  defp maybe_save(true, url, png) do
+  defp maybe_save(true, url, shot) do
+    png = Base.decode64!(shot["data"])
     dir = artifacts_dir()
     stamp = System.system_time(:millisecond) |> Integer.to_string(36) |> String.downcase()
     suffix = :crypto.strong_rand_bytes(4) |> Base.encode16(case: :lower)

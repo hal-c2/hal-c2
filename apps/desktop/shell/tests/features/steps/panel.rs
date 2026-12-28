@@ -103,7 +103,7 @@ fn extension(mc: &mut FakeMc) {
     });
 }
 
-fn describe_panel(world: &World) -> String {
+pub(super) fn describe_panel(world: &World) -> String {
     format!("the panel is {}", show(&world.state("panel")))
 }
 
@@ -593,7 +593,7 @@ fn tree_rows(world: &World) -> Outcome<Vec<(String, String, String)>> {
 
 // --- Tabs -----------------------------------------------------------------
 
-fn tab_titles(world: &World) -> Vec<String> {
+pub(super) fn tab_titles(world: &World) -> Vec<String> {
     let state = world.state("panel");
     at(&state, "tabs")
         .as_array()
@@ -601,7 +601,7 @@ fn tab_titles(world: &World) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn tab_id_titled(world: &World, title: &str) -> Outcome<String> {
+pub(super) fn tab_id_titled(world: &World, title: &str) -> Outcome<String> {
     let state = world.state("panel");
     if let Some(tabs) = at(&state, "tabs").as_array() {
         for tab in tabs {
@@ -614,7 +614,7 @@ fn tab_id_titled(world: &World, title: &str) -> Outcome<String> {
 }
 
 /// The stage's tabs, and the tabs docked in the side panel, by id.
-fn stage_tabs(world: &World) -> Vec<String> {
+pub(super) fn stage_tabs(world: &World) -> Vec<String> {
     let state = world.state("panel");
     at(&state, "stage.tabs")
         .as_array()
@@ -622,7 +622,7 @@ fn stage_tabs(world: &World) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn docked_tabs(world: &World) -> Vec<String> {
+pub(super) fn docked_tabs(world: &World) -> Vec<String> {
     let state = world.state("panel");
     at(&state, "tabs")
         .as_array()
@@ -649,7 +649,7 @@ fn kind_of(name: &str) -> &'static str {
     }
 }
 
-fn active_id(world: &World) -> String {
+pub(super) fn active_id(world: &World) -> String {
     text(at(&world.state("panel"), "activeId"))
 }
 
@@ -1767,6 +1767,10 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(&format!("the thread {Q} is open"), |world, c, _| {
+        if !world.checking {
+            let key = super::thread_list::ensure_thread(world, &c[0], "")?;
+            return super::thread_menu::view(world, &key);
+        }
         let key = format!("{}:thread-parent", world.mc.environment_id);
         world.wait_for_with(
             |w| threads::active(w.engine()) == key,

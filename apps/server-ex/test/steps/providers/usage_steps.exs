@@ -2149,7 +2149,191 @@ defmodule HalC2.Steps.Providers.Usage do
     context
   end
 
+  # --- saved totals -----------------------------------------------------------------------------
+
+  step "the MC has saved usage records and prices", context do
+    context = summary(context)
+    assert Enum.all?(context.usage["buckets"], &(&1["costSource"] == "modelPriced"))
+
+    # As after a restart, with a turn since that only a scan can find.
+    ExUnit.Callbacks.stop_supervised!(HalC2.Usage)
+    claude(context.usage_dirs.claude, "since", [claude_line("since", now(), output: 70)])
+    Mc.ensure(HalC2.Usage)
+    Map.put(context, :saved_usage, context.usage)
+  end
+
+  step "the user opens Usage during a history scan", context do
+    context = context |> hold_scans() |> ask_usage("exact") |> scan_started()
+    summary(context, Map.put(default_input(), "provisional", true))
+  end
+
+  # The scan is held until the next step, so an answer here is one that did not wait.
+  step "the saved totals appear marked as refreshing", context do
+    %{usage: usage, saved_usage: saved} = context
+    assert usage["buckets"] == saved["buckets"]
+    assert usage["pricing"] == saved["pricing"]
+    assert [_, _, _] = usage["sources"]
+    assert Enum.all?(usage["sources"], &(&1["refreshing"] == true))
+    refute Enum.any?(saved["sources"], & &1["refreshing"])
+    context
+  end
+
+  step "current totals replace them when the scan finishes", context do
+    {{:ok, usage}, context} = context |> release_scan() |> await_usage("exact")
+    assert output(usage, "claude") == output(context.saved_usage, "claude") + 70
+    refute Enum.any?(usage["sources"], & &1["refreshing"])
+
+    context = summary(context, Map.put(default_input(), "provisional", true))
+    assert context.usage["buckets"] == usage["buckets"]
+    context
+  end
+
+  # --- which models count -----------------------------------------------------------------------
+
+  # The environment's whole history, in place of the Background's: "orbit-1" also ran in
+  # Codex, so that naming its provider matters.
+  step "turns on {string}, {string} and {string} in one environment",
+       %{args: [first, second, third]} = context do
+    for {_provider, dir} <- context.usage_dirs, do: File.rm_rf!(dir)
+    at = now() - 60_000
+
+    claude(context.usage_dirs.claude, "models", [
+      claude_line("m1", at, model: first, input: 1, output: 10),
+      claude_line("m2", at, model: second, input: 2, output: 20),
+      claude_line("m3", at, model: third, input: 4, output: 40)
+    ])
+
+    codex(context.usage_dirs.codex, "models", first, [codex_count(at, input: 8, output: 80)])
+
+    context
+  end
+
+  step "that environment's settings include only {string} from Claude",
+       %{args: [model]} = context do
+    write_settings(context, %{
+      "usageModelFilter" => %{"include" => [%{"provider" => "claude", "model" => model}]}
+    })
+  end
+
+  step "that environment's settings exclude {string}", %{args: [model]} = context do
+    write_settings(context, %{"usageModelFilter" => %{"exclude" => [%{"model" => model}]}})
+  end
+
+  step "Usage excludes {string}", %{args: [model]} = context do
+    write_settings(context, %{"usageModelFilter" => %{"exclude" => [%{"model" => model}]}})
+  end
+
+  step "the totals count only {string} from Claude", %{args: [model]} = context do
+    assert counted(context.usage) == %{{"claude", model} => {1, 10}}
+    context
+  end
+
+  step "the totals count only {string} and {string}", %{args: [first, second]} = context do
+    assert counted(context.usage) == %{
+             {"claude", first} => {1, 10},
+             {"claude", second} => {2, 20},
+             {"codex", first} => {8, 80}
+           }
+
+    context
+  end
+
+  step "one session ran turns on {string} and {string}", %{args: [kept, other]} = context do
+    at = now() - 60_000
+
+    claude(context.usage_dirs.claude, "mixed", [
+      claude_line("x1", at, session: "mixed", model: kept, input: 100, output: 10),
+      claude_line("x2", at + 1, session: "mixed", model: other, input: 1000, output: 100),
+      claude_line("x3", at + 2, session: "mixed", model: kept, input: 200, output: 20)
+    ])
+
+    rates(context, %{
+      "anthropic/#{kept}" => %{"input_cost_per_token" => 1.0e-3, "output_cost_per_token" => 1.0},
+      "anthropic/#{other}" => %{"input_cost_per_token" => 5.0, "output_cost_per_token" => 5.0}
+    })
+  end
+
+  step "the session's {string} tokens and cost are counted in full",
+       %{args: [model]} = context do
+    kept = bucket(context.usage, "claude", model)
+
+    assert %{"records" => 2, "sessions" => 1, "costSource" => "modelPriced"} = kept
+    assert %{"uncachedInputTokens" => 300, "outputTokens" => 30} = kept["totals"]
+    assert_in_delta kept["costUsd"], 300 * 1.0e-3 + 30 * 1.0, 1.0e-9
+    context
+  end
+
+  step "none of its {string} tokens are", %{args: [model]} = context do
+    refute Enum.any?(context.usage["buckets"], &(&1["model"] == model))
+    # The Background's Claude turn (500) and the kept ones.
+    assert output(context.usage, "claude") == 500 + 30
+    context
+  end
+
+  step "the model prices map {string} to {string}", %{args: [preview, model]} = context do
+    at = now() - 60_000
+
+    claude(context.usage_dirs.claude, "preview", [
+      claude_line("v1", at, session: "a", model: preview, input: 100, output: 10),
+      claude_line("v2", at, session: "b", model: model, input: 200, output: 20)
+    ])
+
+    context
+    |> rates(%{
+      "anthropic/#{preview}" => %{"input_cost_per_token" => 7.0, "output_cost_per_token" => 7.0},
+      "anthropic/#{model}" => %{"input_cost_per_token" => 1.0e-3, "output_cost_per_token" => 1.0}
+    })
+    |> write_settings(%{"usageModelAliases" => %{preview => model}})
+    |> Map.put(:preview, preview)
+  end
+
+  step("usage is summed", context, do: summary(context))
+
+  step "the preview model's tokens and cost count under {string} at that model's price",
+       %{args: [model]} = context do
+    both = bucket(context.usage, "claude", model)
+    assert %{"records" => 2, "sessions" => 2, "costSource" => "modelPriced"} = both
+    assert %{"uncachedInputTokens" => 300, "outputTokens" => 30} = both["totals"]
+    assert_in_delta both["costUsd"], 300 * 1.0e-3 + 30 * 1.0, 1.0e-9
+    refute Enum.any?(context.usage["buckets"], &(&1["model"] == context.preview))
+    Map.put(context, :mapped_to, model)
+  end
+
+  step "clearing the mapping lists the preview model on its own row again", context do
+    context = context |> write_settings(%{"usageModelAliases" => %{}}) |> summary()
+    own = bucket(context.usage, "claude", context.preview)
+    assert %{"uncachedInputTokens" => 100, "outputTokens" => 10} = own["totals"]
+    assert_in_delta own["costUsd"], 110 * 7.0, 1.0e-9
+
+    assert %{"uncachedInputTokens" => 200, "outputTokens" => 20} =
+             bucket(context.usage, "claude", context.mapped_to)["totals"]
+
+    context
+  end
+
   # --- helpers ----------------------------------------------------------------------------------
+
+  # `{input, output}` of every provider's model in the totals.
+  defp counted(usage) do
+    Map.new(usage["buckets"], fn %{"totals" => totals} = bucket ->
+      {{bucket["provider"], bucket["model"]},
+       {totals["uncachedInputTokens"], totals["outputTokens"]}}
+    end)
+  end
+
+  # Replaces top-level settings, as a client or an edited settings file does.
+  defp write_settings(context, values) do
+    {%{"settings" => settings, "version" => version}, context} =
+      World.call!(context, "hal-c2.readSettings")
+
+    {_, context} =
+      World.call!(context, "hal-c2.writeSettings", %{
+        "settings" => Map.merge(settings, values),
+        "version" => version
+      })
+
+    context
+  end
 
   defp new_model_turn(context) do
     claude(context.usage_dirs.claude, "new", [
