@@ -86,7 +86,10 @@ async function runPickle(
         if (next && typeof next === "object") ctx = next;
       } catch (error) {
         if (error instanceof Error) {
-          error.message = `${label}\n  (features/${uri}:${where?.line ?? "?"})\n${error.message}`;
+          // A schema's error reads its message through a getter: assigning to it throws.
+          Object.defineProperty(error, "message", {
+            value: `${label}\n  (features/${uri}:${where?.line ?? "?"})\n${error.message}`,
+          });
         }
         throw error;
       }

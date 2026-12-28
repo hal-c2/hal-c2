@@ -183,7 +183,6 @@ defmodule HalC2.Application do
       HalC2.PullRequests.Branches,
       HalC2.PullRequests.Discovery,
       HalC2.PullRequests.Sync,
-      HalC2.PullRequests.Wakes,
       HalC2.Orchestration.Settlement,
       # A delegated task's item in its parent says what its child waits on.
       HalC2.Orchestration.SubagentWaits,
@@ -205,6 +204,8 @@ defmodule HalC2.Application do
       # Ephemeral in-memory provider routing overrides owned by running plugins.
       HalC2.Plugins.ProviderRoutes,
       HalC2.Plugins,
+      # After the plugin host: a pull request whose host's plugin is off wakes nothing.
+      HalC2.PullRequests.Wakes,
       # Threads stopped on a usage limit resume at the reset, where the user asked. After the
       # plugin host: a resume refused for want of its provider's plugin is given up.
       HalC2.Orchestration.LimitRecovery,

@@ -26,7 +26,7 @@ import {
   selectRow,
   type SettingsWorld,
 } from "../settingsWorld.ts";
-import { pressKey, settle } from "../world.ts";
+import { pressKey, settle, type World } from "../world.ts";
 
 interface FakeTasks {
   /** Tasks by environment; "" is the MC the terminal is connected to. */
@@ -114,6 +114,11 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     const asked = fields.workspaceStrategy as { type?: string } | undefined;
     if (asked?.type === "worktree" && ctx.outsideGit?.has(String(fields.projectId))) {
       fields.workspaceStrategy = { type: "root" };
+    }
+    // A webhook's omitted fields keep their stored values (`ScheduledTasks.webhook_input/3`).
+    const trigger = fields.schedule as { type?: string } | undefined;
+    if (trigger?.type === "webhook" && stored?.schedule.type === "webhook") {
+      fields.schedule = { ...stored.schedule, ...trigger };
     }
     const task = {
       lastRunStatus: "never",
@@ -996,9 +1001,11 @@ step("the user opens the task for editing", async (ctx: TasksWorld) => {
 step("the editor says it cannot change the task's trigger", async (ctx: TasksWorld) => {
   const page = words(pageText(ctx));
   expect(page).toContain("Schedule On a webhook");
-  expect(page).toContain("This app cannot change this trigger yet; saving keeps it.");
+  expect(page).toContain(
+    "This app cannot change this trigger to another or edit its signature; saving keeps them.",
+  );
   expect(page).not.toContain("Monday");
-  expect(await paneWords(ctx)).toContain("This app cannot change this trigger yet");
+  expect(await paneWords(ctx)).toContain("This app cannot change this trigger to another");
 });
 
 step("the user renames the task and saves it", async (ctx: TasksWorld) => {
@@ -1533,4 +1540,204 @@ step("it is not counted as a run", async (ctx: TasksWorld) => {
   await pressKey(ctx, "Esc");
   await settle(ctx);
   expect(words(taskLines(ctx, "Triage").join(" "))).toContain("Never run");
+});
+
+// Upstream #30326: the MC deletes a one-thread task with its thread.
+const DELETES = "Deleting its thread deletes this task too.";
+
+step(
+  /^the user picks the destination "([^"]+)" for the task "([^"]+)"$/,
+  async (ctx: TasksWorld, destination: string, title: string) => {
+    seed(ctx, task("task-sentry", title, "api"));
+    await openTasks(ctx);
+    await chooseRow(ctx, title);
+    expect(pageText(ctx)).not.toContain(DELETES);
+    await openDestination(ctx);
+    await chooseRow(ctx, destination);
+    expect(words(pageText(ctx))).toContain(`Destination ${destination}`);
+  },
+);
+
+step("the editor says deleting its thread deletes the task too", async (ctx: TasksWorld) => {
+  await selectRow(ctx, "Destination");
+  expect(await paneWords(ctx)).toContain(DELETES);
+});
+
+// Upstream #31764: from a task that posts into one thread to that thread.
+step(/^a task that runs in the thread "([^"]+)"$/, (ctx: TasksWorld, thread: string) => {
+  fixture(ctx).threads = [
+    ["api", "Something else"],
+    ["api", thread],
+  ];
+  seed(
+    ctx,
+    task("task-triage", "Triage", "api", { threadId: `thread-${thread}`, threadMode: "continue" }),
+  );
+});
+
+step("the user opens scheduled tasks in the terminal", (ctx: TasksWorld) => openTasks(ctx));
+
+step(
+  /^the user chooses "([^"]+)" in the task's editor$/,
+  async (ctx: TasksWorld, choice: string) => {
+    await chooseRow(ctx, "Triage");
+    // With something typed and not saved, it asks first: a no stays in the editor.
+    await setField(ctx, "Title", "Triage the night");
+    await chooseRow(ctx, choice);
+    expect(ctx.host!.state.get("mode")).toBe("sectionConfirm");
+    await pressKey(ctx, "n");
+    expect(sectionState(ctx).title).toBe("scheduled tasks · Triage the night");
+    await save(ctx);
+    // Saved: nothing is lost, and it opens at once.
+    await chooseRow(ctx, "Triage the night");
+    await chooseRow(ctx, choice);
+  },
+);
+
+step(/^settings close and "([^"]+)" is open$/, async (ctx: TasksWorld, thread: string) => {
+  await settle(ctx);
+  expect(sectionState(ctx).open).toBe(false);
+  expect(ctx.host!.state.get("mode")).toBe("compose");
+  expect((ctx.host!.state.get("page") as { threadId: string }).threadId).toBe(`thread-${thread}`);
+});
+
+step("a task that starts a new thread each run", (ctx: TasksWorld) => {
+  fixture(ctx).threads = [["api", "Nightly triage"]];
+  seed(ctx, task("task-triage", "Triage", "api"));
+});
+
+step("the task offers no thread to open", async (ctx: TasksWorld) => {
+  await openTasks(ctx);
+  await chooseRow(ctx, "Triage");
+  expect(words(pageText(ctx))).toContain("Destination New thread each run");
+  expect(pageText(ctx)).not.toContain("Open thread");
+});
+
+// Upstream #36628: runs into a thread use the thread's model, not the one kept with the task.
+step(
+  /^thread "([^"]+)" uses model "([^"]+)" and the task default model is "([^"]+)"$/,
+  async (ctx: TasksWorld, thread: string, model: string, taskModel: string) => {
+    fixture(ctx).threads = [["api", thread, { instanceId: "codex", model: "multi-turn" }]];
+    seed(ctx, task("task-bound", "Bound", "api", { threadId: `thread-${thread}` }));
+    await connected(ctx);
+    ctx.fake!.override("listModels", (async () => [
+      { instanceId: "claude", model: "claude-model", label: taskModel, providerLabel: "Claude" },
+      { instanceId: "codex", model: "codex-model", label: taskModel, providerLabel: "Codex" },
+      { instanceId: "codex", model: "multi-turn", label: model, providerLabel: "Codex" },
+    ]) as never);
+  },
+);
+
+step(
+  /^the user creates or edits a scheduled task bound to continue thread "([^"]+)"$/,
+  async (ctx: TasksWorld, thread: string) => {
+    await newTask(ctx);
+    // Its own model, and free to change, until it is bound to the thread.
+    expect(words(pageText(ctx))).toContain("Model Claude · Showcase");
+    await chooseRow(ctx, "Model");
+    expect(sectionState(ctx).title).toBe("scheduled tasks · Model");
+    await pressKey(ctx, "Esc");
+    await openDestination(ctx);
+    await chooseRow(ctx, `Thread: ${thread}`);
+  },
+);
+
+step(
+  /^the Model picker is disabled and displays "([^"]+)"$/,
+  async (ctx: TasksWorld, model: string) => {
+    const locked = async (title: string) => {
+      expect(words(pageText(ctx))).toContain(`Model Codex · ${model}`);
+      expect(words(pageText(ctx))).toContain("Runs use the thread's model.");
+      await chooseRow(ctx, "Model");
+      expect(sectionState(ctx).title).toBe(title);
+    };
+    // The new task, then one saved bound.
+    await locked("scheduled tasks · new task");
+    await pressKey(ctx, "Esc");
+    await chooseRow(ctx, "Bound");
+    await locked("scheduled tasks · Bound");
+    // A thread each run again: the task's own model shows, free to change.
+    await openDestination(ctx);
+    await chooseRow(ctx, "New thread each run");
+    expect(words(pageText(ctx))).toContain("Model Codex · Showcase");
+  },
+);
+
+// Upstream #22194, #22234: which requests a webhook task runs for.
+step("a saved webhook task", (ctx: TasksWorld) => {
+  ctx.hostOptions = { ...ctx.hostOptions, origin: ORIGIN };
+  const schedule = {
+    ...WEBHOOK,
+    filters: [{ path: "headers.x-github-event", op: "equals", value: "pull_request" }],
+    dedupe: { replayKey: "{{headers.x-github-delivery}}" },
+  };
+  seed(ctx, task("task-hook", "Triage", "api", { schedule, nextRunAt: null }));
+});
+
+step(
+  /^the user adds the filter "([^"]+)" equals "([^"]+)" and saves$/,
+  async (ctx: TasksWorld, path: string, value: string) => {
+    await openTasks(ctx);
+    await chooseRow(ctx, "Triage");
+    // One it cannot read is asked for again, as it was typed.
+    await chooseRow(ctx, "+ Add a filter");
+    await fillField(ctx, `${path} is ${value}`);
+    expect(sectionState(ctx).input?.value).toBe(`${path} is ${value}`);
+    await fillField(ctx, `${path} equals ${value}`);
+    expect(words(pageText(ctx))).toContain(`Filter 2 ${path} equals ${value}`);
+    // Another client adds one of its own while the editor is open.
+    const hooked = structuredClone(stored(ctx)[0]!) as unknown as { schedule: typeof WEBHOOK };
+    hooked.schedule.filters.push({ path: "body.draft", op: "equals", value: "false" });
+    fakeTasks(ctx).byMachine.set("", [hooked as unknown as ScheduledTask]);
+    mc(ctx).emitScheduledTasks([hooked as never]);
+    await settle(ctx);
+    await save(ctx);
+  },
+);
+
+step(
+  /^the task runs only for requests whose action is "([^"]+)"$/,
+  (ctx: TasksWorld, action: string) => {
+    // The MC runs a request every filter matches; the other client's filter, the key and the
+    // signature are as they were.
+    expect(savedTask(ctx).schedule as unknown).toEqual({
+      ...WEBHOOK,
+      filters: [
+        { path: "headers.x-github-event", op: "equals", value: "pull_request" },
+        { path: "body.draft", op: "equals", value: "false" },
+        { path: "body.action", op: "equals", value: action },
+      ],
+      dedupe: { replayKey: "{{headers.x-github-delivery}}" },
+    });
+    // Only what the user changed was sent.
+    expect(Object.keys(lastUpsert(ctx).schedule as object).toSorted()).toEqual(["filters", "type"]);
+  },
+);
+
+step("the user edits a webhook task", async (ctx: TasksWorld) => {
+  seed(ctx, task("task-hook", "Triage", "api", { schedule: WEBHOOK, nextRunAt: null }));
+  await openTasks(ctx);
+  await chooseRow(ctx, "Triage");
+});
+
+step(
+  /^the field that drops repeated deliveries is called "([^"]+)"$/,
+  async (ctx: TasksWorld, label: string) => {
+    await setField(ctx, label, "{{headers.x-github-delivery}}");
+    expect(words(pageText(ctx))).toContain(`${label} {{headers.x-github-delivery}}`);
+    await save(ctx);
+    // Saved as the key that drops a repeat, beside the filters and signature it had.
+    expect(savedTask(ctx).schedule as unknown).toEqual({
+      ...WEBHOOK,
+      dedupe: { replayKey: "{{headers.x-github-delivery}}" },
+    });
+    await chooseRow(ctx, "Triage");
+  },
+);
+
+step("beside it the user is told a repeated key is dropped for seven days", async (ctx: World) => {
+  await selectRow(ctx, "Duplicate request key");
+  expect(await paneWords(ctx)).toContain(
+    "A request whose key was seen in the last seven days is dropped.",
+  );
 });

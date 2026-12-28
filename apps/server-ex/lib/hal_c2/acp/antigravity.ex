@@ -740,8 +740,11 @@ defmodule HalC2.Acp.Antigravity do
 
   # --- timeouts and the preferred model ------------------------------------------
 
-  @doc "How long a health check waits for the runtime, in milliseconds."
-  def health_timeout, do: Application.get_env(:hal_c2, :antigravity_health_timeout_ms, 90_000)
+  @doc "How long a health check of `instance` waits for the runtime, in milliseconds."
+  def health_timeout(instance) do
+    default = Application.get_env(:hal_c2, :antigravity_health_timeout_ms, 90_000)
+    HalC2.ProbeTimeout.ms("antigravity", instance, default)
+  end
 
   @doc "How long a model refresh waits for the runtime, in milliseconds."
   def model_refresh_timeout,

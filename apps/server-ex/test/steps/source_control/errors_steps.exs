@@ -98,10 +98,7 @@ defmodule HalC2.Steps.SourceControl.Errors do
 
   step "the fetch fails at once with the authentication failure", context do
     assert {:error, message} = context.fetched
-    # git 2.46 gives up on `credential.interactive`, an older one on the terminal prompt.
-    assert message =~
-             ~r/unable to get password from user|could not read Username.*terminal prompts disabled/
-
+    assert message =~ "Git could not authenticate with the remote."
     assert HalC2.Test.FakeHttp.requests(context.requests) != []
     context
   end
@@ -121,6 +118,137 @@ defmodule HalC2.Steps.SourceControl.Errors do
         {name, value} -> System.put_env(name, value)
       end)
     end)
+  end
+
+  # --- a fetch that fails, or finds its branch gone ----------------------------------
+
+  # A git that fails every fetch with `output`, and is the real one otherwise.
+  step "git answers a fetch with {string}", %{args: [output]} = context do
+    git = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "git-fetch"), "git")
+
+    File.write!(git, """
+    #!/bin/sh
+    case " $* " in *" fetch "*) echo #{sh(output)} >&2; exit 128 ;; esac
+    exec #{sh(System.find_executable("git"))} "$@"
+    """)
+
+    File.chmod!(git, 0o755)
+    World.put_app_env(:git_command, git)
+    context
+  end
+
+  step "the MC fetches the remote of {string}", %{args: [title]} = context do
+    root = World.project(context, title).root
+    assert {:error, message} = HalC2.Vcs.Fetches.fetch(root, "origin", :infinity)
+    Map.put(context, :reply, {:error, message, nil})
+  end
+
+  # Deleted in the remote itself, so the checkout keeps its branch and its copy of the
+  # remote's; the remote has gained "feature/new" since.
+  step "{string} was deleted on the remote", %{args: [branch]} = context do
+    bare = context.bare
+    World.git!(context.cwd, ["branch", branch])
+    World.git!(context.cwd, ["push", "-q", "-u", "origin", branch])
+    World.git!(bare, ["branch", "-q", "-D", branch])
+    World.git!(bare, ~w(branch feature/new main))
+    context
+  end
+
+  # A new worktree started from the remote's newest is what fetches one branch.
+  step "the MC fetches {string} from the remote", %{args: [branch]} = context do
+    World.launch_in_worktree(context, nil, "list the files", %{
+      "baseRef" => branch,
+      "startFromOrigin" => true
+    })
+  end
+
+  step "the rest of the remote is fetched and the fetch succeeds", context do
+    {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"))
+    assert %{"phase" => "done", "error" => nil} = snapshot
+    assert World.setup_stage(snapshot, "fetch") == "done"
+
+    assert World.git!(context.cwd, ~w(rev-parse origin/feature/new)) ==
+             World.git!(context.cwd, ~w(rev-parse origin/main))
+
+    context
+  end
+
+  # --- a branch that is gone ---------------------------------------------------------
+
+  step "the branch {string} was deleted", %{args: [branch]} = context do
+    World.git!(context.cwd, ["branch", branch])
+    World.git!(context.cwd, ["branch", "-q", "-D", branch])
+    context
+  end
+
+  step "the user starts a thread in a new worktree from {string}",
+       %{args: [branch]} = context do
+    context = World.launch_in_worktree(context, nil, "list the files", %{"baseRef" => branch})
+    {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"))
+    assert %{"phase" => "failed", "error" => error} = snapshot
+    Map.put(context, :said, [error])
+  end
+
+  step "the user switches the checkout to {string}", %{args: [branch]} = context do
+    {reply, context} =
+      World.call(context, "vcs.switchRef", %{"cwd" => context.cwd, "refName" => branch})
+
+    assert {:error, message, %{"reason" => "ref_not_found", "detail" => detail}} = reply
+    Map.put(context, :said, [message, detail])
+  end
+
+  step "the failure says the ref could not be found", context do
+    for said <- context.said do
+      assert said =~ ~r/base branch "feature\/old" was not found|The ref could not be found/
+      refute said =~ ~r/fatal|invalid reference|git checkout/
+    end
+
+    assert World.git!(context.cwd, ~w(branch --show-current)) != "feature/old"
+    context
+  end
+
+  # --- a refusal that is not GitHub's ------------------------------------------------
+
+  # `gh api` has only the status to print of an answer that is not GitHub's JSON.
+  step "a proxy in front of GitHub answers with a 403 and a Retry-After header", context do
+    HalC2.PullRequests.invalidate(%{})
+
+    context
+    |> Shared.open_pull_request(42)
+    |> World.cli_rules([
+      %{"args" => ["api graphql"], "stderr" => "gh: HTTP 403\n", "exit" => 1},
+      %{
+        "args" => ["api graphql"],
+        "head" => %{"status" => "HTTP/2.0 403 Forbidden", "headers" => %{"Retry-After" => "120"}}
+      }
+    ])
+  end
+
+  step("the MC reads a pull request", context, do: read_refused(context))
+
+  step "the read fails saying GitHub returned HTTP 403", context do
+    assert {:error, message, detail} = context.reply
+    assert "#{message} #{inspect(detail)}" =~ "GitHub returned HTTP 403."
+    refute message =~ "paused"
+    context
+  end
+
+  step "the MC's later GitHub reads are still sent", context do
+    before = length(World.cli_calls(context, "api graphql"))
+    context = read_refused(context)
+    assert length(World.cli_calls(context, "api graphql")) > before
+    context
+  end
+
+  defp read_refused(context) do
+    {reply, context} =
+      World.call(context, "pullRequests.detail", %{
+        "projectId" => World.project(context).id,
+        "repository" => context.repository,
+        "number" => 42
+      })
+
+    Map.put(context, :reply, reply)
   end
 
   # --- a code host's refusal, named --------------------------------------------------

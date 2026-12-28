@@ -1218,7 +1218,17 @@ for line in sys.stdin:
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
     elif method == "thread/fork" and refusal("FAKE_CODEX_REFUSE_FORK") is not None:
         # While the file FAKE_CODEX_REFUSE_FORK names exists, forking is refused with its text.
-        send({"id": mid, "error": {"code": -32600, "message": refusal("FAKE_CODEX_REFUSE_FORK")}})
+        # One that holds a JSON list of errors refuses once with each, and is gone after the last.
+        said = refusal("FAKE_CODEX_REFUSE_FORK")
+        error = {"code": -32600, "message": said}
+        if said.startswith("["):
+            error, *left = json.loads(said)
+            if left:
+                with open(os.environ["FAKE_CODEX_REFUSE_FORK"], "w") as f:
+                    json.dump(left, f)
+            else:
+                os.remove(os.environ["FAKE_CODEX_REFUSE_FORK"])
+        send({"id": mid, "error": error})
     elif method == "thread/fork" and SESSIONS:
         # A fork by `path` reads that rollout; the new thread works in the given cwd.
         path = params.get("path") or rollout_find(params["threadId"])

@@ -1309,69 +1309,17 @@ defmodule HalC2.Claude.ThreadRuntime do
     {:noreply, %{state | requests: Map.put(state.requests, request_id, request)}}
   end
 
-  def handle_info({:claude, _session, {:permission, id, tool, input, context}}, state) do
-    kind =
-      cond do
-        tool in @file_tools -> "file-change"
-        tool in ["Read", "Glob", "Grep", "LS"] -> "file-read"
-        # Bash, the subagent and web tools, and any tool HAL-C2 does not know.
-        true -> "command"
-      end
+  # A command Claude's own check names the safe spelling of goes back to Claude to write
+  # that way, without waiting on the user.
+  def handle_info({:claude, session, {:permission, id, tool, input, context}}, state) do
+    case hand_back(state, input, context) do
+      {message, state} ->
+        Session.answer_permission(session, id, {:deny, message})
+        {:noreply, state}
 
-    # The user approves what will actually run: a request carrying a command
-    # shows that command, and Claude's description of it only stands in when
-    # there is no command to show.
-    prompt =
-      context["title"] ||
-        if(command?(input),
-          do: summarize_tool(tool, input),
-          else:
-            context["description"] || context["decision_reason"] || summarize_tool(tool, input)
-        )
-
-    # When Claude forbids an always-allow rule, the approval offers only decline and
-    # approve (Upstream #22546).
-    # The CLI writes it snake_case; the SDKs' camelCase spelling stays read.
-    once? =
-      context["suppress_always_allow_rule"] == true or context["suppressAlwaysAllowRule"] == true
-
-    options =
-      if once?,
-        do: [
-          %{"decision" => "decline", "label" => "Decline"},
-          %{"decision" => "accept", "label" => "Approve"}
-        ]
-
-    {state, request_id} =
-      open_request(
-        flush(state),
-        id,
-        kind,
-        prompt,
-        options,
-        request_reason(state, prompt, context)
-      )
-
-    request =
-      {:permission, id, tool, if(once?, do: :once, else: context["permission_suggestions"])}
-
-    state = %{state | requests: Map.put(state.requests, request_id, request)}
-
-    # Claude reuses an answered request's id, so each ask sets its own id's place.
-    mode_ask? = not once? and mode_ask?(context)
-
-    mode_asks =
-      if mode_ask?,
-        do: MapSet.put(state.mode_asks, request_id),
-        else: MapSet.delete(state.mode_asks, request_id)
-
-    state = %{state | mode_asks: mode_asks}
-
-    # Claude wrote it before it read the switch to Full access, so it goes as the
-    # switch's others did.
-    state = if mode_ask? and state.switching, do: allow_mode_asks(state), else: state
-
-    {:noreply, state}
+      nil ->
+        ask_permission(state, id, tool, input, context)
+    end
   end
 
   # Nobody can be asked without a turn, so the request is cancelled rather than
@@ -1637,6 +1585,96 @@ defmodule HalC2.Claude.ThreadRuntime do
       context["decision_reason_code"] == nil and context["matched_ask_rule"] == nil and
       context["classifier_approvable"] == nil and context["requires_user_interaction"] != true
   end
+
+  defp ask_permission(state, id, tool, input, context) do
+    kind =
+      cond do
+        tool in @file_tools -> "file-change"
+        tool in ["Read", "Glob", "Grep", "LS"] -> "file-read"
+        # Bash, the subagent and web tools, and any tool HAL-C2 does not know.
+        true -> "command"
+      end
+
+    # The user approves what will actually run: a request carrying a command
+    # shows that command, and Claude's description of it only stands in when
+    # there is no command to show.
+    prompt =
+      context["title"] ||
+        if(command?(input),
+          do: summarize_tool(tool, input),
+          else:
+            context["description"] || context["decision_reason"] || summarize_tool(tool, input)
+        )
+
+    # When Claude forbids an always-allow rule, the approval offers only decline and
+    # approve (Upstream #22546).
+    # The CLI writes it snake_case; the SDKs' camelCase spelling stays read.
+    once? =
+      context["suppress_always_allow_rule"] == true or context["suppressAlwaysAllowRule"] == true
+
+    options =
+      if once?,
+        do: [
+          %{"decision" => "decline", "label" => "Decline"},
+          %{"decision" => "accept", "label" => "Approve"}
+        ]
+
+    {state, request_id} =
+      open_request(
+        flush(state),
+        id,
+        kind,
+        prompt,
+        options,
+        request_reason(state, prompt, context)
+      )
+
+    request =
+      {:permission, id, tool, if(once?, do: :once, else: context["permission_suggestions"])}
+
+    state = %{state | requests: Map.put(state.requests, request_id, request)}
+
+    # Claude reuses an answered request's id, so each ask sets its own id's place.
+    mode_ask? = not once? and mode_ask?(context)
+
+    mode_asks =
+      if mode_ask?,
+        do: MapSet.put(state.mode_asks, request_id),
+        else: MapSet.delete(state.mode_asks, request_id)
+
+    state = %{state | mode_asks: mode_asks}
+
+    # Claude wrote it before it read the switch to Full access, so it goes as the
+    # switch's others did.
+    state = if mode_ask? and state.switching, do: allow_mode_asks(state), else: state
+
+    {:noreply, state}
+  end
+
+  # Claude's check on a delete whose variable may be empty names the spelling it would
+  # let through (`rewrite it as "${DIR:?}"/*`). The command is not edited and approved
+  # here: an approval covers the whole command, and the check names only the first thing
+  # wrong with it, so Claude writes it again and its checks read it again. The same
+  # command sent twice in a turn is the user's to answer.
+  @rm_rewrite ~r/\ADangerous rm operation .*\(rewrite it as ./s
+  defp hand_back(%{turn: turn} = state, %{"command" => command}, %{"decision_reason" => reason})
+       when is_binary(command) and is_binary(reason) do
+    reason = plain_reason(reason)
+    # In the turn's map, which a turn of an earlier MC's has no key for.
+    handed_back = Map.get(turn, :handed_back, [])
+    hash = :erlang.phash2(command, 4_294_967_296)
+
+    if reason =~ @rm_rewrite and hash not in handed_back do
+      message =
+        "HAL-C2 did not run this command. The user was not asked and did not decline it: " <>
+          "Claude Code's own check stops it only for how it is written. " <>
+          "#{bounded(reason, 2000)}. Make that change and run the whole command again."
+
+      {message, %{state | turn: Map.put(turn, :handed_back, [hash | handed_back])}}
+    end
+  end
+
+  defp hand_back(_state, _input, _context), do: nil
 
   # The tool approvals Claude asked only for its mode (`mode_asks`), which a session
   # bypassing permissions would not have asked, answered as the user's "Approve" would
@@ -2721,7 +2759,9 @@ defmodule HalC2.Claude.ThreadRuntime do
   # transcript is not where this instance looks) or no message to resume at where the
   # turn asks (a subagent's). Ending for any other reason, the prompt never reached
   # Claude and the session may well be there: the turn fails and the thread keeps it,
-  # for the next turn to resume (Upstream #34762).
+  # for the next turn to resume (Upstream #34762). A fork is opened from its source's
+  # session the same way, and once more when Claude ends for another reason: no later
+  # turn forks again.
   defp ensure_session(state, turn) do
     Process.flag(:trap_exit, true)
 
@@ -2733,18 +2773,25 @@ defmodule HalC2.Claude.ThreadRuntime do
         start_new(Map.put(state, :fresh_start, true), new_conversation(turn))
 
       :resume ->
-        with {:ended, reason, state} <- start_opened(state, turn, fn _started -> true end) do
-          cond do
-            resume_gone?(reason) ->
-              start_new(Map.put(state, :fresh_start, true), new_conversation(turn))
+        open_saved(state, turn, if(Map.get(turn, :fork), do: 1, else: 0))
+    end
+  end
 
-            HalC2.ProviderCli.failover(state.started, reason) == :next ->
-              ensure_session(state, turn)
+  defp open_saved(state, turn, retries) do
+    with {:ended, reason, state} <- start_opened(state, turn, fn _started -> true end) do
+      cond do
+        resume_gone?(reason) ->
+          start_new(Map.put(state, :fresh_start, true), new_conversation(turn))
 
-            true ->
-              {:error, reason}
-          end
-        end
+        HalC2.ProviderCli.failover(state.started, reason) == :next ->
+          ensure_session(state, turn)
+
+        retries > 0 and not HalC2.Subprocess.Priority.not_started?(reason) ->
+          open_saved(state, turn, retries - 1)
+
+        true ->
+          {:error, reason}
+      end
     end
   end
 
@@ -2911,11 +2958,13 @@ defmodule HalC2.Claude.ThreadRuntime do
       state
   end
 
-  # A fork names its own session, and a carried one is checked as it opens (`open_session/2`).
-  # A sandboxed review's transcripts are in its sandbox, so nothing here is read for it.
-  defp saved_session(%{fork: %{}}), do: :new
+  # A carried session is checked as it opens (`open_session/2`), and a fork's source by
+  # Claude. A sandboxed review's transcripts are in its sandbox, so nothing here is read
+  # for it.
+  defp saved_session(%{fork: %{carried: true}}), do: :new
   defp saved_session(%{sandbox: true}), do: :new
   defp saved_session(%{review_sandbox: true}), do: :new
+  defp saved_session(%{fork: %{}}), do: :resume
 
   defp saved_session(%{native_thread_id: id} = turn) when is_binary(id) do
     instance = Entities.instance(turn.ids)
@@ -2939,11 +2988,11 @@ defmodule HalC2.Claude.ThreadRuntime do
     File.Error -> true
   end
 
-  # A fresh conversation resumes at nothing, but a run the provider never takes puts
-  # the head back (`unsent/2`), so it is kept aside for that.
+  # A fresh conversation resumes and forks nothing, but a run the provider never takes
+  # puts the head back (`unsent/2`), so it is kept aside for that.
   defp new_conversation(turn),
     do:
-      %{turn | native_thread_id: nil}
+      Map.merge(turn, %{native_thread_id: nil, fork: nil})
       |> Map.delete(:head)
       |> Map.put(:unsent_head, turn[:head])
 
@@ -2979,7 +3028,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       strict_mcp: strict_mcp(turn),
       title: title(state.thread_id),
       permission_mode: permission_mode(turn),
-      resume: fork_or(turn, :thread, turn.native_thread_id),
+      resume: moved_source(turn) || fork_or(turn, :thread, turn.native_thread_id),
       resume_at: fork_or(turn, :turn, resume_at(turn)),
       fork_session: Map.get(turn, :fork) != nil,
       partial_messages: true,
@@ -3261,6 +3310,21 @@ defmodule HalC2.Claude.ThreadRuntime do
   # A fork's first turn resumes the source session at the fork point, as a new session.
   defp fork_or(%{fork: %{} = fork}, key, _default), do: Map.fetch!(fork, key)
   defp fork_or(_turn, _key, default), do: default
+
+  # The transcript of a fork's source that ran in another folder than the fork does, as
+  # when the project moved. Claude looks a session's id up among those of the folder it
+  # runs in, and takes a transcript's path from anywhere. Nil for any other turn; a
+  # sandboxed review keeps its transcripts to itself.
+  defp moved_source(%{fork: %{thread: id} = fork} = turn)
+       when is_binary(id) and not is_map_key(fork, :carried) do
+    if Map.get(turn, :sandbox) != true and Map.get(turn, :review_sandbox) != true do
+      path = HalC2.PortableSessions.claude_transcript(Entities.instance(turn.ids), id, turn.cwd)
+      folder = HalC2.PortableSessions.claude_folder(turn.cwd)
+      if path && path |> Path.dirname() |> Path.basename() != folder, do: path
+    end
+  end
+
+  defp moved_source(_turn), do: nil
 
   # --- messages ------------------------------------------------------------------
 
@@ -6373,7 +6437,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     reason =
       case context["decision_reason"] do
         reason when is_binary(reason) ->
-          reason = reason |> String.replace(~r/\e\[[0-9;?]*[A-Za-z]/, "") |> String.trim()
+          reason = plain_reason(reason)
           if reason != "" and reason != prompt, do: bounded(reason, 2000)
 
         _ ->
@@ -6391,6 +6455,10 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     Map.reject(%{"reason" => reason, "fullAccessOverride" => override}, fn {_, v} -> is_nil(v) end)
   end
+
+  # Claude's reason without its terminal colours.
+  defp plain_reason(reason),
+    do: reason |> String.replace(~r/\e\[[0-9;?]*[A-Za-z]/, "") |> String.trim()
 
   defp bounded(text, max), do: text |> String.trim() |> String.slice(0, max)
 

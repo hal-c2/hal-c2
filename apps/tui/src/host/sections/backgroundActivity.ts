@@ -119,10 +119,15 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
   let machines: Machine[] = [];
   let machineId: string | null = null;
   let activity: Activity | null = null;
+  /** `keepAwakeWhileAgentsWork`: on unless turned off, as the MC reads it. */
+  let keepAwake = true;
   let error: string | null = null;
   /** The profile list is open (its own page). */
   let choosing = false;
   let generation = 0;
+  let opened = false;
+  /** Each machine's last save, by its id: the next one waits for it. */
+  const saves = new Map<string, Promise<void>>();
 
   const machine = () =>
     machines.find((candidate) => candidate.id === machineId) ??
@@ -143,7 +148,10 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
         .then(
           (document) => {
             if (asked !== generation || document === null) return;
+            // Read before a save that is still out: the page reads again once it is over.
+            if (activity !== null && saves.has(machine()?.id ?? "")) return;
             activity = readActivity(document.settings);
+            keepAwake = document.settings.keepAwakeWhileAgentsWork !== false;
             error = null;
             host.refresh();
           },
@@ -156,14 +164,46 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
     );
   };
 
-  const write = (next: Activity) => {
-    const target = machine();
-    if (!target) return;
-    activity = next;
+  const save = (
+    target: Machine,
+    change: (settings: Readonly<Record<string, unknown>>) => Record<string, unknown>,
+  ) => {
+    // A read still out may predate this change, so it does not land over it; the page
+    // reads again once the machine's last save is over, if it still shows that machine.
+    generation += 1;
+    const reread = () => {
+      if (saves.get(target.id) !== saved) return;
+      saves.delete(target.id);
+      if (opened && machine()?.id === target.id) load();
+    };
     host.refresh();
-    void host.track(
-      changeSettings(client, target, (settings) => ({
-        ...settings,
+    // One behind the other, so the machine ends up on what the user chose last.
+    const saved: Promise<void> = (saves.get(target.id) ?? Promise.resolve())
+      .then(() =>
+        changeSettings(client, target, (settings) => ({ ...settings, ...change(settings) })),
+      )
+      .then(
+        () => {
+          host.status("Background activity saved.", "success");
+          reread();
+        },
+        (cause: unknown) => {
+          host.status(`Could not save background activity: ${errorText(cause)}`, "error");
+          reread();
+        },
+      );
+    saves.set(target.id, saved);
+    void host.track(saved);
+  };
+
+  /** `change` is applied to the activity as the machine holds it when the save lands. */
+  const write = (change: (stored: Activity) => Activity) => {
+    const target = machine();
+    if (!target || !activity) return;
+    activity = change(activity);
+    save(target, (settings) => {
+      const next = change(readActivity(settings));
+      return {
         backgroundActivity:
           next.profile === "custom"
             ? {
@@ -173,18 +213,23 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
                 overrides: next.overrides,
               }
             : { schemaVersion: 1, profile: next.profile, overrides: {} },
-      })).then(
-        () => host.status("Background activity saved.", "success"),
-        (cause: unknown) => {
-          host.status(`Could not save background activity: ${errorText(cause)}`, "error");
-          load();
-        },
-      ),
-    );
+      };
+    });
   };
 
-  const override = (current: Activity, patch: Partial<BackgroundPolicy>) =>
-    write({ ...current, overrides: { ...current.overrides, ...patch } });
+  const override = (patch: Partial<BackgroundPolicy>) =>
+    write((stored) => ({
+      ...stored,
+      profile: "custom",
+      overrides: { ...stored.overrides, ...patch },
+    }));
+
+  const setKeepAwake = (on: boolean) => {
+    const target = machine();
+    if (!target) return;
+    keepAwake = on;
+    save(target, () => ({ keepAwakeWhileAgentsWork: on }));
+  };
 
   return {
     id: "backgroundActivity",
@@ -193,7 +238,8 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
       {
         id: "section.backgroundActivity",
         title: "Background activity",
-        keywords: "git fetch interval provider check battery power profile advanced settings",
+        keywords:
+          "git fetch interval provider check battery power sleep awake profile advanced settings",
         action: "section.open",
         payload: { id: "backgroundActivity" },
       },
@@ -204,6 +250,7 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
       return true;
     },
     open: () => {
+      opened = true;
       choosing = false;
       activity = null;
       error = null;
@@ -211,6 +258,7 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
       load();
     },
     close: () => {
+      opened = false;
       generation += 1;
     },
     page: () => {
@@ -250,9 +298,9 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
             run: () => {
               choosing = false;
               if (profile !== current.profile) {
-                write(
+                write((stored) =>
                   profile === "custom"
-                    ? { profile: "custom", baseProfile: current.baseProfile, overrides: {} }
+                    ? { ...stored, profile: "custom" }
                     : { profile, baseProfile: profile, overrides: {} },
                 );
               }
@@ -303,7 +351,7 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
                       const ms = parseInterval(text);
                       if (ms === null)
                         host.status("Enter an interval such as 90, 2m or 1h", "warning");
-                      else override(current, { [key]: ms });
+                      else override({ [key]: ms });
                     },
                   ),
               }
@@ -317,9 +365,17 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
           label,
           value: policy[key] ? "on" : "off",
           tone: policy[key] ? "success" : "dim",
-          ...(custom ? { run: () => override(current, { [key]: !policy[key] }) } : {}),
+          ...(custom ? { run: () => override({ [key]: !policy[key] }) } : {}),
         });
       }
+      items.push({
+        kind: "row",
+        id: "keep-awake",
+        label: "Keep the computer awake while agents work",
+        value: keepAwake ? "on" : "off",
+        tone: keepAwake ? "success" : "dim",
+        run: () => setKeepAwake(!keepAwake),
+      });
       return { title: "background activity", items };
     },
   };

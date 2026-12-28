@@ -268,11 +268,14 @@ defmodule HalC2.Acp.OpenCode do
 
   @doc """
   Forks `session` before the message `before` (all of it for nil): the fork's id and
-  each kept message's new id by its old one.
+  each kept message's new id by its old one. What the server drops or fails at is asked
+  once more. A session it no longer has is an error `gone?/2` tells from the others.
   """
   @spec fork(server, String.t(), String.t() | nil) ::
           {:ok, String.t(), %{String.t() => String.t()}} | {:error, String.t()}
   def fork(server, session, before) do
+    server = Map.put(server, :retry, true)
+
     with {:ok, source} <- messages(server, session),
          {:ok, kept} <- kept(source, before),
          {:ok, fork} <- fork_session(server, session, before),
@@ -282,6 +285,11 @@ defmodule HalC2.Acp.OpenCode do
         else: {:error, "OpenCode did not preserve the requested rewind boundary."}
     end
   end
+
+  @doc "Whether the server says it has no `session`. One that says nothing does not."
+  @spec gone?(server, String.t()) :: boolean
+  def gone?(server, session),
+    do: match?({:ok, 404, _}, request(server, :get, "/session/#{session}", nil))
 
   @doc "Titles `session`, so OpenCode does not name it itself."
   @spec retitle(server, String.t(), String.t()) :: :ok | {:error, String.t()}
@@ -503,7 +511,21 @@ defmodule HalC2.Acp.OpenCode do
   defp authorization(server),
     do: {"authorization", "Basic " <> Base.encode64("opencode:#{server.password}")}
 
-  defp request(server, method, path, body, headers \\ []) do
+  defp request(server, method, path, body, headers \\ [])
+
+  # A fork's (`fork/3`): one that got no answer, or a failure of the server's own, is made
+  # again. One that ran out of time is not: it would take as long again.
+  defp request(%{retry: true} = server, method, path, body, headers) do
+    server = Map.delete(server, :retry)
+
+    case request(server, method, path, body, headers) do
+      {:ok, status, _body} when status >= 500 -> request(server, method, path, body, headers)
+      {:error, reason} when reason != :timeout -> request(server, method, path, body, headers)
+      answer -> answer
+    end
+  end
+
+  defp request(server, method, path, body, headers) do
     headers =
       for {name, value} <- [authorization(server) | headers],
           do: {to_charlist(name), to_charlist(value)}

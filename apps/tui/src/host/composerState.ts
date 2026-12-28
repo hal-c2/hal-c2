@@ -85,6 +85,7 @@ import {
   runtimeModeLabel,
 } from "../controls.ts";
 import { placeNewThread } from "../loadBalancing.ts";
+import { sentByOther } from "../sentByOthers.ts";
 import {
   defaultModelSlug,
   effortReadout,
@@ -1475,7 +1476,10 @@ export function createComposer(options: ComposerOptions): Composer {
     const recalling = recall !== null && recall.key === key && recall.text === current;
     if (!recalling && (direction === "next" || current.length > 0)) return false;
     const sent = detail.messages
-      .filter((message) => message.role === "user" && message.text.trim().length > 0)
+      .filter(
+        (message) =>
+          message.role === "user" && message.text.trim().length > 0 && !sentByOther(message),
+      )
       .map((message) => withoutFileLinks(message.text));
     const index = (recalling ? recall!.index : sent.length) + (direction === "previous" ? -1 : 1);
     if (index < 0) return recalling;

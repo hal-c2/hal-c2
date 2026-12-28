@@ -1351,14 +1351,11 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
        %{args: [text, thread]} = context do
     assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
 
-    sent =
-      World.entities(context, thread, "run")
-      |> Enum.reject(&(&1["status"] == "queued"))
-      |> Enum.max_by(& &1["ordinal"])
-
-    World.await_state(context, thread, &(&1.entities["run"][sent["id"]]["status"] == "completed"))
+    # So is what the user sent: started, it would run in the project's own checkout.
     :ok = HalC2.Orchestration.start_next(World.thread_id(context, thread))
-    assert %{"status" => "queued", "queueHeld" => true} = run_for(context, text)
+    assert [_, _] = held = Enum.filter(World.entities(context, thread, "run"), & &1["queueHeld"])
+    assert Enum.all?(held, &(&1["status"] == "queued"))
+    assert run_for(context, text)["id"] in Enum.map(held, & &1["id"])
 
     # Once it has one, the user sending again resumes the queue.
     worktree = Mc.tmp_dir(context.mc, "worktree")

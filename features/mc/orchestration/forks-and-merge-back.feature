@@ -429,7 +429,7 @@ Feature: Forking a thread and merging work back
 
   # Upstream #22836: forking a Claude thread after its project's folder changed made a fork whose
   # first turn failed, because the session was looked for under the new folder.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A Claude thread forks after its project moved to another folder
     Given a Claude thread ran in the project's old folder
     And the project's folder was changed since
@@ -437,7 +437,7 @@ Feature: Forking a thread and merging work back
     Then the fork's first turn runs in the project's current folder
     And it continues from the conversation up to that reply
   # Upstream #27729: a native fork whose source provider session was deleted failed every send forever.
-  @backlog @mc
+  @mc
   Scenario: A native fork whose source provider session is gone falls back to a fresh session
     Given a thread was forked natively from a source thread whose native provider session no longer exists
     When the user sends a message in the fork
@@ -445,7 +445,7 @@ Feature: Forking a thread and merging work back
     And a fork whose source session is healthy still forks natively
   # Upstream #34823: forks created after an Edit from here rewind copied rolled-back turns from
   # the source thread into the fork's timeline, transcript and context handoff.
-  @backlog @mc
+  @mc
   Scenario: A fork created after rolling back turns skips the rolled-back turns
     Given a thread ran two turns, rolled back the second turn with Edit from here, and ran a replacement turn
     When the user forks the thread after the rewind
@@ -463,7 +463,7 @@ Feature: Forking a thread and merging work back
     And once the last live fork referencing them is also deleted, the files are cleaned up
 
   # Upstream #36657: retained forks keep inherited shell item counts after source deletion.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Deleting a source preserves inherited item counts
     Given a fork and its nested fork retain the source conversation
     When the user deletes the source and lists threads

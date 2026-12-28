@@ -3493,6 +3493,19 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert %{window: 64_000, reported: true} = room.([window(64_000)], "big")
     end
 
+    test "is sized by the window the message's model runs with over an earlier report" do
+      room = fn entities, given ->
+        message = %{text: "", attachments: [], model: "m", window: given}
+        Handoff.room(state(entities), %{"id" => "pt"}, message)
+      end
+
+      assert %{window: 500_000, reserve: 125_000, reported: true} =
+               room.([window(200_000)], 500_000)
+
+      assert %{window: 1_000_000, reported: false} = room.([], 1_000_000)
+      assert %{window: 200_000} = room.([window(200_000)], nil)
+    end
+
     test "keeps an earlier run's answer the room its own model could have filled" do
       windows = %{"wide" => 128_000, "narrow" => 100_000}
       thread = %{"id" => "pt", "modelWindows" => windows}
