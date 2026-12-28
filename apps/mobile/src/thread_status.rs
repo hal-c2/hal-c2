@@ -1,5 +1,5 @@
-//! `threadStatus`: the line above the open thread's composer that says why
-//! the conversation may not be current: how the connection stands, that its
+//! `threadStatus`: what the open conversation's working line says
+//! while it may not be current: how the connection stands, that its
 //! messages are loading or catching up, or that the agent is compacting it
 //! (features/mobile/offline-and-lifecycle.feature). The turn's subagents
 //! (`TurnAgents`) and the thread's notices (ThreadNotice) have lines of their
@@ -29,7 +29,7 @@ use serde_json::json;
 /// failure.
 pub const FAILED_AFTER_MS: i64 = 5_000;
 /// How long a conversation loads before the line says so: most are there
-/// at once, and a line that comes and goes moves the composer.
+/// at once, and a line that comes and goes moves the messages.
 pub const LOADING_AFTER_MS: i64 = 300;
 
 /// How the connection stands for the line, from `connection`.

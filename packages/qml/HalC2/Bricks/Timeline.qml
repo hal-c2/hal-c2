@@ -52,6 +52,12 @@ Item {
     // Whether the user's message is on its way to the MC: the indicator says
     // so until the agent starts working.
     property bool sending: false
+    // What the indicator says instead, "" for nothing: why the conversation
+    // may not be current, for a host with no other place for it (the phone's
+    // threadStatus). A tap on it asks to try again where `standingRetry` is set.
+    property string standing: ""
+    property bool standingRetry: false
+    signal standingActivated
     // Whether the view keeps the latest output in view.
     readonly property alias following: view.following
     // Whether the user has scrolled away from the latest output, as of their
@@ -3151,19 +3157,20 @@ Item {
 
     // "Working for 12s" under the rows, a static
     // line redrawn once a second while the agent works; "Sending…" while the
-    // user's message is on its way.
+    // user's message is on its way; or the host's `standing` instead.
     Item {
         id: indicator
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        height: Theme.control.md + Theme.space.sm
-        visible: root.working || root.sending
+        // As tall as a finger needs only where it takes one.
+        height: Math.max(root.standingRetry ? 48 : 0, Theme.control.md + Theme.space.sm)
+        visible: root.working || root.sending || root.standing.length > 0
         property int tick: 0
         Timer {
             interval: 1000
             repeat: true
-            running: root.working && root.visible
+            running: root.working && root.visible && root.standing.length === 0
             onTriggered: indicator.tick++
         }
         Item {
@@ -3174,6 +3181,7 @@ Item {
             // a second at a time.
             RowText {
                 objectName: "workingLabel"
+                visible: root.standing.length === 0
                 x: Theme.space.xs
                 anchors.verticalCenter: parent.verticalCenter
                 height: Theme.control.sm
@@ -3190,6 +3198,28 @@ Item {
                         return qsTr("Sending…");
                     return root.model && typeof root.model.workingLabel === "function" ? root.model.workingLabel() : qsTr("Working");
                 }
+            }
+        }
+        AbstractButton {
+            id: standingLine
+
+            objectName: "threadStatus"
+            x: Math.round((indicator.width - root.columnWidth) / 2)
+            width: root.columnWidth
+            height: indicator.height
+            leftPadding: Theme.space.xs
+            visible: root.standing.length > 0
+            enabled: root.standingRetry
+            text: root.standing
+            Accessible.description: enabled ? qsTr("Try again now") : ""
+            onClicked: root.standingActivated()
+            contentItem: RowText {
+                text: standingLine.text
+                verticalAlignment: Text.AlignVCenter
+                color: root.mutedColor
+                font.pixelSize: Theme.type.meta.size
+                wrapMode: Text.NoWrap
+                elide: Text.ElideRight
             }
         }
     }

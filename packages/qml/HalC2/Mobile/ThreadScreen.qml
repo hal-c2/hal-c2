@@ -19,8 +19,9 @@ import HalC2.Bricks
 // large text, the panels it has no room for are in the thread's menu instead.
 // Files dropped anywhere on the centre or the composer join
 // the draft. Above the composer, the subagents of the turn while it works
-// (TurnAgents), which open to their list, and why the conversation may not be
-// current (threadStatus).
+// (TurnAgents), which open to their list. Why the conversation may not be
+// current (threadStatus) is said in its own working line, so the conversation
+// keeps its size.
 Item {
     id: screen
 
@@ -192,6 +193,23 @@ Item {
                 property: "hasAgentsTab"
                 value: false
             }
+            // While the connection is down a tap on the status tries it again.
+            Binding {
+                target: centre.item as ThreadView
+                property: "standing"
+                value: Shell.state.threadStatus?.text ?? ""
+            }
+            Binding {
+                target: centre.item as ThreadView
+                property: "standingRetry"
+                value: Shell.state.threadStatus?.retry === true
+            }
+            Connections {
+                target: centre.item as ThreadView
+                function onStandingActivated() {
+                    Shell.dispatch("connection.retry", {});
+                }
+            }
             // A thread with no conversation yet suggests what to ask, as the web phone did.
             Binding {
                 target: centre.item as ThreadView
@@ -209,31 +227,6 @@ Item {
                 active: screen.panelShown
                 visible: active
                 sourceComponent: ({ files: files, diff: diff, "pull-requests": pullRequests })[screen.panelKind] ?? review
-            }
-        }
-
-        // Why the conversation may not be current (ThreadStatusLine); while
-        // the connection is down a tap tries it again.
-        ItemDelegate {
-            id: threadStatus
-
-            readonly property var current: Shell.state.threadStatus ?? null
-
-            objectName: "threadStatus"
-            Layout.fillWidth: true
-            visible: current !== null && !screen.panelShown
-            // As tall as a finger needs only where it takes one.
-            implicitHeight: current?.retry === true ? 48 : 36
-            enabled: current?.retry === true
-            text: current?.text ?? ""
-            Accessible.description: enabled ? qsTr("Try again now") : ""
-            onClicked: Shell.dispatch("connection.retry", {})
-
-            contentItem: Label {
-                text: threadStatus.text
-                elide: Text.ElideRight
-                verticalAlignment: Text.AlignVCenter
-                color: Theme.palette.color("textMuted", "#a1a1aa")
             }
         }
 

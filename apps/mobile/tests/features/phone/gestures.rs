@@ -589,7 +589,7 @@ pub fn register(steps: &mut Steps) {
     // Back over a thread's menu.
     steps.step("the user is looking at the thread list", |world, _, _| {
         have_state(world, THREAD, "active")?;
-        to_list(world)
+        row(world, THREAD).map(drop)
     });
     steps.step("the user long presses a thread there", |world, _, _| {
         let Some(item) = archived_row(world, THREAD).or_else(|| row_now(world, THREAD)) else {
