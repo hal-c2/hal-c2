@@ -17,7 +17,7 @@ defmodule HalC2.Orchestration do
   """
 
   alias HalC2.Orchestration.{ContinuationRetry, Entities, Handoff, IdleSessions, LiveSession}
-  alias HalC2.Orchestration.{Recovery, SecretRequests, Selection}
+  alias HalC2.Orchestration.{NativeSubagent, Recovery, SecretRequests, Selection}
   alias HalC2.{Patch, StreamState}
   alias HalC2.Projection.{JS, PullRequests}
 
@@ -26,6 +26,8 @@ defmodule HalC2.Orchestration do
   # How long a restart waits for the run it interrupted to end (`await_restart/3`).
   @restart_end_ms 30_000
   @active_statuses ~w(preparing starting running waiting)
+  # A subagent's, until it ends.
+  @working_statuses ~w(pending running waiting)
   @not_interruptible "This run is not interruptible: it has already failed."
 
   # The built-in runtimes' registries, in the order a release visits them. One
@@ -803,6 +805,33 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  # The user's Stop of one subagent Claude runs itself, or of a workflow with its agents
+  # (upstream's `subagent.stop`): its owner, the others and what is queued go on. It ends
+  # as Claude says it did; a stop Claude does not confirm leaves it as it was. A
+  # workflow's agent runs in no run of its own, and Claude has no way to stop just one.
+  def dispatch(%{"type" => "subagent.stop", "threadId" => thread_id, "runId" => run_id} = command) do
+    subagent = HalC2.Streams.get(thread_id, "subagent", command["subagentId"])
+
+    stopped =
+      case subagent do
+        %{
+          "origin" => "provider_native",
+          "driver" => "claudeAgent",
+          "nativeTaskRef" => %{},
+          "runId" => ^run_id
+        }
+        when is_binary(run_id) ->
+          if subagent["status"] in @working_statuses,
+            do: HalC2.Claude.ThreadRuntime.stop_subagent(thread_id, subagent["id"]),
+            else: :ok
+
+        _ ->
+          {:error, "The requested native subagent cannot be stopped on this run."}
+      end
+
+    with :ok <- stopped, do: {:ok, %{"sequence" => sequence(thread_id)}}
+  end
+
   # Cancelling a delegated result's wake gives up waking the agent for its tasks: they
   # are not woken for again, and their results stay readable from their status.
   def dispatch(%{"type" => "queued-run.cancel", "threadId" => thread_id, "runId" => run_id}) do
@@ -1492,13 +1521,13 @@ defmodule HalC2.Orchestration do
         input = steer_input(Map.merge(message, picked))
 
         case ask_steer(instance, thread_id, target["id"], input) do
-          answer when answer in [:ok, :held] ->
+          answer when answer in [:ok, :held, :queued] ->
             :ok =
               HalC2.Streams.transact(thread_id, :thread, &{written_over(&1, message), :ok})
 
             {:ok,
              Map.merge(
-               %{"sequence" => sequence(thread_id), "confirmed" => answer == :ok},
+               %{"sequence" => sequence(thread_id), "confirmed" => answer != :held},
                revised(moved)
              )}
 
@@ -2245,11 +2274,13 @@ defmodule HalC2.Orchestration do
                     state,
                     "provider-session",
                     session["id"],
-                    &Map.merge(&1, %{
-                      "status" => "stopped",
-                      "updatedAt" => at,
-                      "stopReason" => reason
-                    })
+                    &(&1
+                      |> HalC2.Pi.ExtensionStatus.dropped()
+                      |> Map.merge(%{
+                        "status" => "stopped",
+                        "updatedAt" => at,
+                        "stopReason" => reason
+                      }))
                   )
 
           worked? =
@@ -2361,12 +2392,13 @@ defmodule HalC2.Orchestration do
           subagent["status"] in ~w(pending running waiting),
           kind <- ~w(subagent node),
           do:
-            upsert(
-              state,
-              kind,
-              subagent["id"],
-              &(&1 && Map.merge(HalC2.Orchestration.NativeSubagent.drop_command(&1), ended))
-            )
+            upsert(state, kind, subagent["id"], fn entity ->
+              entity &&
+                entity
+                |> NativeSubagent.drop_command()
+                |> Map.merge(ended)
+                |> NativeSubagent.end_agents("interrupted", at)
+            end)
 
     items =
       for %{"type" => type} = item <- StreamState.list(state, "turn-item"),
@@ -6162,6 +6194,10 @@ defmodule HalC2.Orchestration do
   # `:held` (`HalC2.RuntimeSteer`): the message stays in the turn, and the receipt's
   # `"confirmed"` says nobody heard the provider take it.
   #
+  # One whose provider took it into a queue the turn has yet to read (Pi) answers
+  # `:queued`, having marked the message `"steer" => "waiting"` itself, and takes the
+  # mark off once the provider reads it or the turn ends.
+  #
   # A refusal takes the reserved message back out of the run. While the turn still
   # runs that is an error for the sender: the message was not delivered, so it is
   # neither shown in the turn nor queued. One sent to be delivered automatically waits in
@@ -6171,10 +6207,12 @@ defmodule HalC2.Orchestration do
   defp steer(thread_id, run, message_id, command) do
     instance = run["providerInstanceId"] || "codex"
 
-    case ask_steer(instance, thread_id, run["id"], steer_input(command)) do
-      answer when answer in [:ok, :held] ->
-        :ok = HalC2.Streams.transact(thread_id, :thread, &steer_taken(&1, message_id))
-        {:ok, %{"sequence" => sequence(thread_id), "confirmed" => answer == :ok}}
+    input = steer_input(Map.put(command, "id", message_id))
+
+    case ask_steer(instance, thread_id, run["id"], input) do
+      answer when answer in [:ok, :held, :queued] ->
+        :ok = HalC2.Streams.transact(thread_id, :thread, &steer_taken(&1, message_id, answer))
+        {:ok, %{"sequence" => sequence(thread_id), "confirmed" => answer != :held}}
 
       {:error, reason} ->
         resend = command |> Map.put("messageId", message_id) |> sent_as_queued()
@@ -6196,12 +6234,13 @@ defmodule HalC2.Orchestration do
 
   # The steer the provider took answers the questions asked in the background, as any
   # message the user writes does as its run starts (`new_run/5`).
-  defp steer_taken(state, message_id) do
+  defp steer_taken(state, message_id, answer) do
     message = StreamState.fetch(state, "message", message_id)
 
     taken =
       upsert(state, "message", message_id, fn
         nil -> nil
+        message when answer == :queued -> message
         message -> Map.delete(message, "steer")
       end)
 
@@ -6214,7 +6253,7 @@ defmodule HalC2.Orchestration do
   running: the agent gets a message when its provider takes the run, not while it waits
   in the queue, where the user can still take it back, nor when the run is refused
   before the provider has it. A steer closes them once its provider takes it
-  (`steer_taken/2`).
+  (`steer_taken/3`).
   """
   @spec run_taken(StreamState.t(), String.t()) :: [tuple]
   def run_taken(state, run_id) do
@@ -6257,7 +6296,7 @@ defmodule HalC2.Orchestration do
            {instance, thread_id, run_id, input}
          ) do
       {:ok, :ok} -> :ok
-      {:ok, :held} -> :held
+      {:ok, held} when held in [:held, :queued] -> held
       other -> other
     end
   end
@@ -6265,7 +6304,7 @@ defmodule HalC2.Orchestration do
   defp ask_steer_now(instance, thread_id, run_id, input) do
     case runtime(instance).steer(thread_id, run_id, input) do
       :ok -> :ok
-      :held -> {:ok, :held}
+      held when held in [:held, :queued] -> {:ok, held}
       {:error, reason} when is_binary(reason) -> {:error, String.slice(reason, 0, 200)}
       other -> {:error, "its runtime answered #{inspect(other, limit: 3, printable_limit: 80)}"}
     end
@@ -6329,6 +6368,7 @@ defmodule HalC2.Orchestration do
   # (`Plugins.Host.steer/4`): its steer is a redirect meant to cut the turn short.
   defp steer_input(message) do
     %{
+      id: message["id"],
       text:
         HalC2.ComposerContext.for_provider(
           message["text"] || "",
@@ -7575,7 +7615,12 @@ defmodule HalC2.Orchestration do
           subagent["origin"] == "provider_native" and
             subagent["status"] not in ~w(completed failed interrupted cancelled),
           change <- [
-            upsert(state, "subagent", subagent["id"], done),
+            upsert(
+              state,
+              "subagent",
+              subagent["id"],
+              &(&1 |> done.() |> NativeSubagent.end_agents("cancelled", at))
+            ),
             upsert(state, "node", subagent["id"], done),
             upsert(state, "turn-item", "turn-item:subagent:#{subagent["id"]}", done)
           ],
@@ -7696,7 +7741,9 @@ defmodule HalC2.Orchestration do
             state,
             "provider-session",
             session["id"],
-            &Map.merge(&1, %{"status" => "stopped", "updatedAt" => at})
+            &(&1
+              |> HalC2.Pi.ExtensionStatus.dropped()
+              |> Map.merge(%{"status" => "stopped", "updatedAt" => at}))
           )
   end
 
@@ -7939,10 +7986,14 @@ defmodule HalC2.Orchestration do
 
     with %{"status" => "cancelled", "userMessageId" => id} = run <-
            StreamState.fetch(state, "run", run_id),
-         nil <- run["startedAt"],
-         %{"providerWake" => true} <- StreamState.fetch(state, "message", id) do
-      HalC2.Claude.ThreadRuntime.queued_run_cancelled(thread_id, id)
-      HalC2.Muse.ThreadRuntime.queued_run_cancelled(thread_id, id)
+         nil <- run["startedAt"] do
+      # An ACP runtime knows its own wakes by their id.
+      HalC2.Acp.ThreadRuntime.queued_run_cancelled(thread_id, id)
+
+      with %{"providerWake" => true} <- StreamState.fetch(state, "message", id) do
+        HalC2.Claude.ThreadRuntime.queued_run_cancelled(thread_id, id)
+        HalC2.Muse.ThreadRuntime.queued_run_cancelled(thread_id, id)
+      end
     end
   end
 

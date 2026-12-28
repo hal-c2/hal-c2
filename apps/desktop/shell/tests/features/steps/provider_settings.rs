@@ -3760,7 +3760,7 @@ pub fn register(steps: &mut Steps) {
                 });
                 // The agent's glyph stands in until its picture has loaded.
                 expect!(
-                    icon.is_some() && brick.visible_in(world, row, "registryIcon")?.is_some(),
+                    icon.is_some() && brick.visible_in(world, row, "registryAgentIcon")?.is_some(),
                     "{id} shows no icon"
                 );
                 expect!(

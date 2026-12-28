@@ -23,6 +23,8 @@ Item {
     readonly property string bitmap: iconUrl ? iconUrl : ProviderIcons.bitmap(driverKind)
     // The glyph stands in for a picture that is on its way or never comes.
     readonly property bool pictured: bitmap.length > 0 && (glyph === null || picture.status === Image.Ready)
+    // Where the picture has got to, as an Image says it.
+    property alias status: picture.status
     readonly property bool dark: ProviderIcons.darkFor(Theme.palette.color("text", "#e4e4e7"))
     readonly property var viewBox: glyph ? glyph.viewBox : [0, 0, 1, 1]
     readonly property real glyphScale: size / Math.max(viewBox[2], viewBox[3])

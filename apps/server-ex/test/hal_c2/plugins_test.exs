@@ -71,6 +71,45 @@ defmodule HalC2.PluginsTest do
     assert Process.alive?(Process.whereis(HalC2.UsageLimitSources))
   end
 
+  test "a limit's reset is the first plugin's that knows one, whatever the others do" do
+    for {id, body} <- [
+          {"limita", "raise \"no\""},
+          {"limitb", "{:ok, nil}"},
+          {"limitc", "{:ok, \"soon\"}"},
+          {"limitd", "{:ok, request[\"model\"] && \"2099-01-01T00:00:00Z\"}"}
+        ] do
+      code_package(id, "1", [
+        {"limit.ex",
+         """
+         defmodule HalC2PluginsTest.#{String.capitalize(id)} do
+           @behaviour HalC2.Plugins.Extension
+           @behaviour HalC2.Plugins.UsageLimitSource
+           use GenServer
+
+           def start_link(settings), do: GenServer.start_link(__MODULE__, settings)
+           def init(settings), do: {:ok, settings}
+           def call(method, _input, _context), do: {:error, "no method " <> method}
+           def usage_limit_sources(_settings), do: {:ok, []}
+
+           def limit_reset(request, _settings) do
+             _ = request
+             #{body}
+           end
+         end
+         """}
+      ])
+    end
+
+    Plugins.handle("rescan", %{})
+
+    for id <- ~w(limita limitb limitc limitd),
+        do: assert({:ok, _} = Plugins.handle("enable", %{"id" => id, "acceptPermissions" => []}))
+
+    request = %{"driver" => "codex", "endpoint" => "http://hub.test", "model" => "gpt-5.4"}
+    assert Plugins.usage_limit_reset(request) == "2099-01-01T00:00:00.000Z"
+    assert Plugins.usage_limit_reset(%{request | "model" => nil}) == nil
+  end
+
   test "a usage source plugin's requests are summed in Usage as a source of its own", %{
     tmp_dir: dir
   } do
@@ -1215,6 +1254,47 @@ defmodule HalC2.PluginsTest do
     assert :ets.member(HalC2.Plugins.Stays, "busy")
     Plugins.handle("rescan", %{})
     assert Process.whereis(Plugins) == pid
+    assert Plugins.threads_stay?("busy")
+  end
+
+  # The upgrade holds the host suspended until every server has its new code, and other
+  # servers ask meanwhile. Here only the version loaded declares it: the update on disk
+  # failed to load and does not.
+  test "the version loaded keeps its threads while a release upgrade holds the host" do
+    code_package("busy", "1", [{"a.ex", busy_source("1")}])
+    manifest = Path.join(plugins_dir(), "busy/plugin.json")
+
+    File.write!(
+      manifest,
+      manifest |> File.read!() |> JSON.decode!() |> declare() |> JSON.encode!()
+    )
+
+    Plugins.handle("rescan", %{})
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "busy", "acceptPermissions" => []})
+
+    code_package("busy", "2", [
+      {"b.ex", "defmodule HalC2PluginsTest.Broken do\n  def b(, do: 1\n"}
+    ])
+
+    Plugins.handle("rescan", %{})
+    assert %{"version" => "1", "reloadError" => "" <> _} = listed("busy")
+    refute HalC2.Plugins.Package.threads_stay?("busy")
+
+    :sys.replace_state(Plugins, fn state ->
+      :ets.delete(HalC2.Plugins.Stays)
+      state
+    end)
+
+    :ok = :sys.suspend(Plugins)
+
+    try do
+      :ok = :sys.change_code(Plugins, Plugins, "before", [])
+      assert Plugins.threads_stay?("busy")
+    after
+      :sys.resume(Plugins)
+    end
+
+    _ = :sys.get_state(Plugins)
     assert Plugins.threads_stay?("busy")
   end
 

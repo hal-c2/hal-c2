@@ -6,8 +6,9 @@ defmodule HalC2.ProviderUsageLimits.ClaudeResetCredits do
   Claude Code has no command for either, so both ask Anthropic with the token Claude
   Code saved when the user signed in, read from the instance's config directory when it
   is needed and kept nowhere. Neither the token nor the organization's id is logged or
-  returned. On macOS the token is in the Keychain, which the MC does not read: nothing is
-  offered there and no request is sent.
+  returned; `workspace_id/2` gives a short hash of the latter. On macOS the token is in
+  the Keychain, which the MC does not read: nothing is offered there and no request is
+  sent.
 
   `:claude_reset_credits_url` is Anthropic's address; nil turns all of this off.
   """
@@ -49,6 +50,20 @@ defmodule HalC2.ProviderUsageLimits.ClaudeResetCredits do
            ),
          {:ok, %{@program => block}} <- JSON.decode(body) do
       credits(block, DateTime.utc_now())
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
+  The `workspaceId` (`HalC2.ProviderUsageLimits.workspace_id/1`) of the organization
+  `instance`'s saved login is for, nil when `account` (as in `read/2`) is not that login.
+  """
+  @spec workspace_id(String.t(), term) :: String.t() | nil
+  def workspace_id(instance, account) do
+    with true <- saved_login?(instance, account),
+         {:ok, organization} <- organization(instance) do
+      Limits.workspace_id(organization)
     else
       _ -> nil
     end

@@ -20,6 +20,9 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
     start_supervised!(Streams)
     start_supervised!(ScheduledTasks)
     start_supervised!(Flows.Supervisor)
+    # A wake still starting its turn when a test ends stops with it. Unsupervised it
+    # lives on and starts a provider in the next test's MC.
+    start_supervised!(HalC2.Orchestration.Wake)
     :ok
   end
 
@@ -1350,8 +1353,6 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       assert state_value(flow_c, "last")["runId"] == "run-flow-1"
       assert state_value(flow_c, "last")["status"] == "completed"
 
-      start_supervised!(HalC2.Orchestration.Wake)
-
       # Deliver a provider background wake referencing run-flow-1.
       {:ok, _} =
         HalC2.Orchestration.Wake.deliver(
@@ -1443,7 +1444,6 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       )
 
       :ok = TurnWriter.abandon(thread_id, "run-chain-flow", "completed", nil)
-      start_supervised!(HalC2.Orchestration.Wake)
 
       last_run_id =
         Enum.reduce(1..17, "run-chain-flow", fn n, origin_run_id ->
@@ -1503,8 +1503,6 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
 
       {observer, _t, _w} =
         recording_flow("Notice observer", "trigger.turn", %{"ignoreFlowThreads" => false})
-
-      start_supervised!(HalC2.Orchestration.Wake)
 
       {:ok, _} =
         HalC2.Orchestration.Wake.deliver(
@@ -2720,6 +2718,19 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
                  %{v: 14, turn: nil, last_run_id: "run-kept"},
                  nil
                )
+    end
+
+    test "Pi.ThreadRuntime.code_change/3 gives a v14 state the fields added since" do
+      assert {:ok,
+              %{v: 14, statuses: [], status_due: false, async_runs: runs, async_latest: latest}} =
+               HalC2.Pi.ThreadRuntime.code_change(nil, %{v: 14, turn: nil}, nil)
+
+      assert {runs, latest} == {%{}, %{}}
+
+      kept = %{v: 14, turn: nil, statuses: [:waiting], status_due: true}
+
+      assert {:ok, %{statuses: [:waiting], status_due: true}} =
+               HalC2.Pi.ThreadRuntime.code_change(nil, kept, nil)
     end
 
     test "Codex.ThreadRuntime.code_change/3 preserves last_run for wake origin attribution" do

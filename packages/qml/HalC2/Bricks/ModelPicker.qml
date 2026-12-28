@@ -483,7 +483,7 @@ AbstractButton {
         Text {
             objectName: "modelPickerEffort"
             visible: text.length > 0
-            implicitWidth: Math.min(contentWidth, Theme.control.md * 3)
+            Layout.maximumWidth: Theme.control.md * 3
             text: control.triggerEffort
             font: control.font
             color: control.muted
@@ -511,7 +511,7 @@ AbstractButton {
         Text {
             objectName: "modelPickerContextWindow"
             visible: text.length > 0
-            implicitWidth: Math.min(contentWidth, Theme.control.md * 3)
+            Layout.maximumWidth: Theme.control.md * 3
             text: control.triggerContextWindow
             font.family: control.fontFamily
             font.pixelSize: Theme.type.meta.size
@@ -936,7 +936,7 @@ AbstractButton {
                         font.pixelSize: Theme.type.meta.size
                         elide: Text.ElideRight
                         horizontalAlignment: Text.AlignRight
-                        implicitWidth: Math.min(contentWidth, parent.width / 2)
+                        Layout.maximumWidth: parent.width / 2
                     }
                 }
 

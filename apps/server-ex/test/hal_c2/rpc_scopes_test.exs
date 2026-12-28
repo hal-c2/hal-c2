@@ -167,6 +167,29 @@ defmodule HalC2.RpcScopesTest do
            }) == ["orchestration:read"]
   end
 
+  test "answering a card with a secret provider's reference needs terminal:operate, as checking one does" do
+    reference = %{"provider" => "work", "reference" => "op://vault/item/field"}
+    respond = %{"type" => "runtime-request.respond", "threadId" => "t", "requestId" => "r"}
+
+    needs =
+      &Rpc.required_scopes("orchestration.dispatchCommand", Map.put(respond, "answers", &1))
+
+    # Every shape the card takes an answer in.
+    for answer <- [reference, [reference], %{"answers" => [reference]}] do
+      assert needs.(%{"secret" => answer}) == ["orchestration:operate", "terminal:operate"]
+    end
+
+    assert Rpc.required_scopes("server.checkSecretSource", %{"source" => reference}) ==
+             ["orchestration:operate", "terminal:operate"]
+
+    for answers <- [%{"secret" => "typed"}, %{"secret" => ["typed"]}, %{"other" => "x"}, nil] do
+      assert needs.(answers) == ["orchestration:operate"]
+    end
+
+    assert Rpc.required_scopes("orchestration.dispatchCommand", Map.put(respond, "decision", "x")) ==
+             ["orchestration:operate"]
+  end
+
   test "opening an editor is shell work" do
     assert Rpc.required_scope("shell.openInEditor") == "terminal:operate"
   end

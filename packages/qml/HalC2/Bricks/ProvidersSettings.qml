@@ -575,7 +575,7 @@ Rectangle {
 
                         // The agent's name is beside it.
                         ProviderIcon {
-                            objectName: "registryIcon"
+                            objectName: "registryAgentIcon"
                             driverKind: "acpRegistry"
                             iconUrl: agentRow.modelData.iconUrl
                             size: 20
