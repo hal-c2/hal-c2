@@ -142,8 +142,6 @@ export function projectsSection(
   const projects = (): ReadonlyArray<ShellProject> => store.getState().shell?.projects ?? [];
   const project = (id: string) => projects().find((candidate) => candidate.id === id) ?? null;
   const scriptsOf = (target: ShellProject): ReadonlyArray<ProjectScript> => target.scripts ?? [];
-  const threadCount = (id: string) =>
-    (store.getState().shell?.threads ?? []).filter((thread) => thread.projectId === id).length;
 
   /**
    * The MC that owns `target`: this machine when alone or matching the cluster's

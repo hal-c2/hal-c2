@@ -199,6 +199,8 @@ export interface SpaceControllerOptions {
   readonly readLocalBytes?: (path: string, maxBytes: number) => Promise<Uint8Array>;
   /** The threads a page can be made from, and whose names show on agents' edits. */
   readonly threads: () => ReadonlyArray<{ readonly id: string; readonly title: string }>;
+  /** Whether there are threads `threads` lacks, which `openThread` can still open. */
+  readonly moreThreads?: () => boolean;
   /** The selected thread, offered first when making a page from a thread. */
   readonly currentThreadId?: () => string | null;
   /** Leave the pane for a thread: the one a page's agent runs in. */
@@ -3152,7 +3154,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   });
 
   const openAgentThread = withAgent((agent) => {
-    if (options.threads().some((thread) => thread.id === agent.threadId)) {
+    const listed = options.threads().some((thread) => thread.id === agent.threadId);
+    if (listed || options.moreThreads?.()) {
       options.openThread(agent.threadId);
     } else {
       options.status("The agent's thread is not available.", "info");

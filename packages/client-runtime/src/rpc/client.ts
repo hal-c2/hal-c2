@@ -15,6 +15,9 @@ import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import type { EntityStreamFrame } from "../state/streamEntities.ts";
+import type { SettledAsk } from "../v3/shellShape.ts";
+
+export type { SettledAsk };
 
 export class EnvironmentRpcUnavailableError extends Schema.TaggedError<EnvironmentRpcUnavailableError>()(
   "EnvironmentRpcUnavailableError",
@@ -162,6 +165,14 @@ export const mcRequest = Effect.fn("EnvironmentRpc.mcRequest")(function* (
     });
   }
   return yield* session.mcCall(method, payload);
+});
+
+/** Reads settled threads the shell left out into it (`RpcSession.readSettled`). */
+export const readSettledThreads = Effect.fn("EnvironmentRpc.readSettledThreads")(function* (
+  ask: SettledAsk,
+) {
+  const session = yield* currentSession();
+  if (session.readSettled) yield* session.readSettled(ask);
 });
 
 /**

@@ -200,6 +200,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   projectCloneTracking: Schema.optionalKey(Schema.Boolean),
   /** Server keeps `pinned` and `archived` from project.update. Older servers drop them. */
   projectOrganization: Schema.optionalKey(Schema.Boolean),
+  /** Server reads out the settled threads a shell `settledLimit` left out
+      (`hal-c2.settledThreads`). Without it a client asks for every row. */
+  settledThreads: Schema.optionalKey(Schema.Boolean),
   /** Server lists a checkout's gitignored files (`projects.listIgnoredFiles`), and
       `ignoredFileSearch` that it takes a `query`, which finds the files past the
       list's limit. Absent on older servers, where clients offer no files to copy. */
