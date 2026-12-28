@@ -263,6 +263,24 @@ defmodule HalC2.StreamsPropTest do
           | with_cuts
         ]
 
+    # A client whose cut run was rolled back asks for more: nothing of the run is left
+    # to page, so it gets the runs before it.
+    gone =
+      for {{_, id} = key, %{active: true, window: %{cut: cut}}} <- state.subs,
+          StreamState.get(fold(state, id), "run")[cut.run]["status"] == "rolled_back",
+          do: key
+
+    with_cuts =
+      if gone == [],
+        do: with_cuts,
+        else: [
+          {12,
+           let key <- oneof(gone) do
+             {:call, __MODULE__, :more, [key, oneof([1, 2]), state.subs[key].tag]}
+           end}
+          | with_cuts
+        ]
+
     reads = Map.keys(state.reads)
 
     with_reads =
@@ -1114,9 +1132,11 @@ defmodule HalC2.StreamsPropTest do
           do: to
 
     # A shrunk case can have lost the change that gave the run its ordinal.
-    ordinal = StreamState.get(st, "run")[cut.run]["ordinal"] || 0
+    run = StreamState.get(st, "run")[cut.run]
+    ordinal = run["ordinal"] || 0
 
     tagged(:cut, held.cut == cut and held.floor == ordinal) and
+      tagged(:cut_of_a_run_held, run["status"] != "rolled_back") and
       tagged(:cut_count, sub.kinds != nil or length(items) == cut.items) and
       tagged(
         :lacks_nothing_shown,
