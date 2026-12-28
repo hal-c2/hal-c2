@@ -14,7 +14,14 @@ async function shown(item: Record<string, unknown>, width = 400) {
   return callInputRows(item, width, colours.lines, THEME);
 }
 const text = (rows: Awaited<ReturnType<typeof shown>>) =>
-  rows.map((row) => row.chunks.map((part) => part.text).join("").slice(4)).join("\n");
+  rows
+    .map((row) =>
+      row.chunks
+        .map((part) => part.text)
+        .join("")
+        .slice(4),
+    )
+    .join("\n");
 
 const command = (input: string) => ({ type: "command_execution", input });
 const tool = (input: unknown) => ({ type: "dynamic_tool", input });
@@ -26,7 +33,7 @@ describe("callInputRows", () => {
     "cat <<A <<'B C'\none\nA\ntwo\nB C\nls",
     `bash -c 'bash -c "python3 -c \\"import re\\""' && X=1 Y="2 3" ls`,
     "bash -c '\nls\n\n'",
-    "for f in *.ts; do echo \"$f\" `pwd` $(ls) ${X:-1} \\\n  2>&1; done # end",
+    'for f in *.ts; do echo "$f" `pwd` $(ls) ${X:-1} \\\n  2>&1; done # end',
     `pwsh -Command '@"\nhi\n"@ | Out-Null'`,
     "echo 界é👩‍💻 | tr a b",
   ])("shows a command as it ran: %j", async (input) => {

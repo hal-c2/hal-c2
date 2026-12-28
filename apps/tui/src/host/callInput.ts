@@ -141,10 +141,7 @@ function rowsOf(runs: ReadonlyArray<OutputRun>, width: number, palette: Palette)
     for (const row of cutRuns(line, breakWords(text, width, INPUT_ROWS)))
       rows.push(styled(chunk("    "), ...row.map((run) => chunk(run.text, look(run.style)))));
     if (rows.length > INPUT_ROWS)
-      return [
-        ...rows.slice(0, INPUT_ROWS),
-        styled(chunk("    … more lines", { fg: palette.dim })),
-      ];
+      return [...rows.slice(0, INPUT_ROWS), styled(chunk("    … more lines", { fg: palette.dim }))];
   }
   return rows;
 }

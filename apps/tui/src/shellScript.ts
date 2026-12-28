@@ -96,7 +96,10 @@ export function readShell(text: string): {
       runs = null;
       takesScript = false;
     } else if (groups!.heredoc) {
-      opened.push({ end: token.replace(/^<<-?[ \t]*/, "").replace(/^(['"])(.*)\1$/s, "$2"), info: runs });
+      opened.push({
+        end: token.replace(/^<<-?[ \t]*/, "").replace(/^(['"])(.*)\1$/s, "$2"),
+        info: runs,
+      });
       upTo(end, "label");
     } else if (groups!.string) {
       const quote = token.startsWith("$") ? 2 : 1;
