@@ -46,8 +46,15 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
 
   // --- branches --------------------------------------------------------------
 
-  /** A menu of the refs of `where`; while it is open it is made again after each reconnect. */
-  const refsMenu = (where: string, menu: (listed: VcsListRefsResult) => PickRequest) =>
+  /**
+   * A menu of the refs of `where`; while it is open it is made again after each reconnect.
+   * `what` names what it lists, for when that fails.
+   */
+  const refsMenu = (
+    where: string,
+    what: string,
+    menu: (listed: VcsListRefsResult) => PickRequest,
+  ) =>
     kit.track(
       client.listRefs(where).then(
         (listed) => {
@@ -62,14 +69,14 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
             update({ options: shown.options });
           });
         },
-        (error: unknown) => kit.status(`Could not list branches: ${errorText(error)}`, "error"),
+        (error: unknown) => kit.status(`Could not list ${what}: ${errorText(error)}`, "error"),
       ),
     );
 
   const switchRef = () => {
     const where = cwd();
     if (!where) return;
-    void refsMenu(where, (listed) => ({
+    void refsMenu(where, "branches", (listed) => ({
       title: "branch",
       searchable: true,
       options: [
@@ -120,7 +127,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
   const review = () => {
     const where = cwd();
     if (!where) return;
-    void refsMenu(where, (listed) => ({
+    void refsMenu(where, "branches", (listed) => ({
       title: "compare against",
       searchable: true,
       options: listed.refs
@@ -181,7 +188,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
   const worktrees = () => {
     const where = cwd();
     if (!where) return;
-    void refsMenu(where, (listed) => {
+    void refsMenu(where, "worktrees", (listed) => {
       const existing = listed.refs.filter((ref) => ref.worktreePath !== null);
       return {
         title: "worktrees",
