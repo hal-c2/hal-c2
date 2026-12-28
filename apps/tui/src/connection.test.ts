@@ -1,14 +1,20 @@
 import { describe, expect, it } from "bun:test";
 
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import {
   buildThreadReplyTurn,
   buildThreadCreationBootstrap,
+  buildTuiRuntime,
   connectionWasLost,
   makeTuiClient,
   type TuiCreateThreadInput,
   type TuiRuntime,
 } from "./connection.ts";
+import { startFakeClusterMc } from "../features/support/fakeClusterMc.ts";
 import { clientOver } from "../features/support/launchClient.ts";
+import { manualClock, onClock } from "../features/support/manualClock.ts";
 import {
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
@@ -62,6 +68,65 @@ describe("makeTuiClient warm thread registry", () => {
     const client = makeTuiClient(f.runtime);
     client.subscribeThread(tid("A"), () => {});
     expect(client.peekThread(tid("A"))).toBeNull();
+  });
+});
+
+describe("findThread", () => {
+  // Waits of the client's cache, which are not retries.
+  const CACHE_WAITS = [500, 10_000];
+
+  const lookUp = (signal?: AbortSignal) => {
+    const mc = startFakeClusterMc([
+      {
+        mc: "home@fake",
+        environmentId: "env-home",
+        label: "home",
+        threads: [{ id: "t1", title: "One" }],
+      },
+    ]);
+    mc.breakThread("t1", true);
+    const clock = manualClock(() => 0.2, CACHE_WAITS);
+    const runtime = buildTuiRuntime({
+      origin: mc.origin,
+      bearerToken: "x",
+      mintSocketUrl: () => mc.mintSocketUrl(),
+      logPath: NodePath.join(process.env.TMPDIR ?? NodeOS.tmpdir(), "tui-find-thread.log"),
+      environmentId: "env-home",
+      orchestrationProtocolVersion: 3,
+    });
+    const client = makeTuiClient(onClock(runtime, clock), mc.origin);
+    const close = async () => {
+      await client.dispose();
+      mc.stop();
+    };
+    return { mc, clock, found: client.findThread(tid("t1"), "", signal), close };
+  };
+
+  it("Given the thread cannot be read at first, when it reads again, then the look-up is answered", async () => {
+    const { mc, clock, found, close } = lookUp();
+    try {
+      await clock.waited(1);
+      mc.breakThread("t1", false);
+      clock.advance(30_000);
+      expect(await found).toBe("open");
+    } finally {
+      await close();
+    }
+  });
+
+  it("Given the thread cannot be read, when the look-up is given up, then nothing asks for it again", async () => {
+    const stop = new AbortController();
+    const { clock, found, close } = lookUp(stop.signal);
+    try {
+      await clock.waited(1);
+      stop.abort(new Error("given up"));
+      await expect(found).rejects.toThrow("given up");
+      // The retry is interrupted in the runtime's own turn.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(clock.sleeping()).toBe(0);
+    } finally {
+      await close();
+    }
   });
 });
 
