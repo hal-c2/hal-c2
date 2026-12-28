@@ -14,6 +14,7 @@ import {
 
 import { formatAssistantCitationLink, onlyCitations } from "../citation.ts";
 import type { ComposerImageAttachment } from "../composerAttachments.ts";
+import { withFileLinks, withoutFileLinks } from "../fileMentions.ts";
 import { promptAfter } from "../rewind.ts";
 
 // What a prompt holds before it is sent, and how drafts join, load from a queued message
@@ -177,13 +178,13 @@ export interface DraftMessage {
  * The draft as the message the MC takes. Each context record is named in the text by its
  * reference link, after what was typed; the record itself (the terminal output, the diff
  * lines and the note) rides on the message. A quoted reply is only a link, which holds all
- * of it (the desktop's way). `uploaded` are the draft's files as the MC has them.
+ * of it (the desktop's way), and so is a picked file. `uploaded` are the draft's files as the MC has them.
  */
 export function messageOf(
   draft: DraftContent,
   uploaded: ReadonlyArray<ChatAttachment> = [],
 ): DraftMessage {
-  const typed = draft.text.trim();
+  const typed = withFileLinks(draft.text.trim(), draft.references);
   const contexts = draft.contexts ?? [];
   const inText = new Set(
     draft.linked?.length ? collectComposerContextReferences(typed).map((l) => l.contextId) : [],
@@ -255,11 +256,12 @@ export function draftOfMessage(
     text = linked.before;
     for (const record of contexts) records.delete(record.contextId);
   }
+  const typed = withoutFileLinks(text);
   return {
-    text,
+    text: typed.text,
     images: [],
     stored: (message.attachments ?? []).map((attachment) => ({ attachment, heldBy })),
-    references: [...text.matchAll(/(?<=^|\s)@(\S*[/.]\S*\w)/g)].map((match) => match[1]!),
+    references: typed.references,
     contexts: onlyLinks ? contexts : [],
     linked: [...records.values()],
     citations: (citations ?? []).map((citation) => ({ id: citationId(), citation })),

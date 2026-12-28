@@ -634,6 +634,12 @@ export function fakeClient({
     }),
     createThread,
     listEntries,
+    // Searches what `listEntries` gives now, so a step says once what the workspace holds.
+    searchEntries: async (cwd: string, query: string, limit: number) => {
+      const entries = await (impls.listEntries as TuiClient["listEntries"])(cwd);
+      const needle = query.toLowerCase();
+      return entries.filter(({ path }) => path.toLowerCase().includes(needle)).slice(0, limit);
+    },
     readFile,
     subscribeTerminal: (
       input: Parameters<TuiClient["subscribeTerminal"]>[0],

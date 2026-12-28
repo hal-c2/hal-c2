@@ -75,7 +75,9 @@ defmodule HalC2.Web.Protocol do
       {"t": "sub", "id": 1, "shape": {...}, "offset": 1234 | null}
         (a stream also takes "handle": the one its offset came with, and "window":
         {"items": n} to start with the newest runs holding n turn items or
-        {"floor": f} to keep the window it has; the shell takes "have":
+        {"floor": f} to keep the window it has, either with "partial": true from a
+        client that understands a run held in part, which names the "cut" of the
+        window it keeps as it was sent; the shell takes "have":
         {mc: [epoch, rev]}, each MC's rows as the client holds them, its shape's
         "omitIdleSubagents": true to leave idle subagent threads out of an MC
         sent whole (`HalC2.Shell.idle_subagent?/2`; a resume delta is never
@@ -86,7 +88,8 @@ defmodule HalC2.Web.Protocol do
         behind, and "maxHistoryBytes": n in its shape's input, to be sent at most the
         newest n bytes of its history)
       {"t": "more", "id": 1, "items": n}
-        (a windowed stream: the runs before its floor holding n turn items, as a page)
+        (a windowed stream: the runs before its floor holding n turn items, as a page;
+        with a cut, only the next n of the run it cuts)
       {"t": "ack", "id": 1, "sequence": n}
         (a terminal subscribed with "acks": the client has handled its snapshot and
         output up to that sequence. Past `HalC2.Terminal.OutputWindow.limit/0`
@@ -121,13 +124,17 @@ defmodule HalC2.Web.Protocol do
         environment and rows are no longer part of the shell; "trying" is false for
         an offline machine this MC stopped trying to reach often)
       {"t": "snapshot", "id", "offset", "at", "part", "rows": [[kind, id, entity]], "done",
-       "handle", "floor"?}
+       "handle", "floor"?, "cut"?}
         ("floor" with a window: the ordinal of its first run, null when it reaches
-        the start of the thread)
+        the start of the thread; "cut" to a "partial" client when that run is held in
+        part (`HalC2.Streams.View`): {"run", "from", "keep", "items"}, the last how many
+        of its turn items are left out)
       {"t": "events", "id", "offset", "events": [[seq, kind, id, patch, at]]}
       {"t": "live", "id", "offset", "handle"}     (caught up; later events are live)
-      {"t": "page", "id", "offset", "rows": [[kind, id, entity]], "floor", "done"}
-        (answers "more": rows to add, and the window's floor once they are)
+      {"t": "page", "id", "offset", "rows": [[kind, id, entity]], "floor", "cut"?, "done"}
+        (answers "more": rows to add, and the window's floor and cut once they are, no
+        cut when its runs are all whole. The rows of a run that was cut are all it has
+        before the cut, in creation order, those the client holds among them)
       {"t": "resync", "id", "offset"?}  (fell behind: resubscribe from offset; without
         one the stream restarted: resubscribe from what you hold)
       {"t": "error", "id", "reason", "detail"?}
@@ -217,8 +224,8 @@ defmodule HalC2.Web.Protocol do
           | {:ack, integer, integer}
 
   @typedoc """
-  Where a subscription continues from: a stream's `offset`, `handle`, `window`
-  and `kinds` (`HalC2.Streams.Server.client/0`), the shell's `have` and
+  Where a subscription continues from: a stream's `offset`, `handle`, `window`,
+  `partial`, `cut` and `kinds` (`HalC2.Streams.Server.client/0`), the shell's `have` and
   `settled_limit`. A shape that
   does not resume ignores it.
   """
@@ -226,6 +233,8 @@ defmodule HalC2.Web.Protocol do
           offset: non_neg_integer | nil,
           handle: String.t() | nil,
           window: {:items, pos_integer} | {:floor, integer | nil} | nil,
+          partial: boolean,
+          cut: HalC2.Streams.View.cut() | nil,
           kinds: %{String.t() => map} | nil,
           have: %{String.t() => {String.t(), non_neg_integer}},
           omit_idle_subagents: boolean,
@@ -456,6 +465,8 @@ defmodule HalC2.Web.Protocol do
       offset: offset(msg["offset"]),
       handle: if(is_binary(msg["handle"]), do: msg["handle"]),
       window: window(msg["window"]),
+      partial: match?(%{"partial" => true}, msg["window"]),
+      cut: cut(msg["window"]),
       kinds: kinds(shape["kinds"]),
       have: have(msg["have"]),
       omit_idle_subagents: shape["omitIdleSubagents"] == true,
@@ -470,6 +481,13 @@ defmodule HalC2.Web.Protocol do
   defp window(%{"items" => items}) when is_integer(items) and items > 0, do: {:items, items}
   defp window(%{"floor" => floor}) when is_integer(floor) or floor == nil, do: {:floor, floor}
   defp window(_), do: nil
+
+  defp cut(%{"cut" => %{"run" => run, "from" => from, "keep" => keep, "items" => items}})
+       when is_binary(run) and is_integer(from) and is_list(keep) and is_integer(items) do
+    if Enum.all?(keep, &is_binary/1), do: %{run: run, from: from, keep: keep, items: items}
+  end
+
+  defp cut(_), do: nil
 
   defp kinds(%{} = kinds), do: Map.filter(kinds, fn {_kind, where} -> is_map(where) end)
   defp kinds(_), do: nil

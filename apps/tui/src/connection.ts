@@ -67,6 +67,7 @@ import {
   NodeId,
   RunId,
   type OrchestrationV2LimitRecoveryUpdate,
+  type OrchestrationV2ThreadProjection,
   TurnItemId,
   WS_METHODS,
 } from "@hal-c2/contracts";
@@ -152,7 +153,7 @@ import {
   threadHistoryControllerLayer,
   ThreadSnapshotLoader,
 } from "@hal-c2/client-runtime/state/threads";
-import type { ThreadHistoryMeta } from "@hal-c2/client-runtime/state/threads";
+import type { ThreadHistoryGoal, ThreadHistoryMeta } from "@hal-c2/client-runtime/state/threads";
 import * as Clock from "effect/Clock";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -182,21 +183,38 @@ import {
   presentTuiThread,
   type TuiShellSnapshot as OrchestrationShellSnapshot,
 } from "./orchestrationV2Adapter.ts";
+import type { PartialTurn } from "./timeline.ts";
 
 /** Paging state for a live thread's older history, as the chat view renders it. */
 export interface TuiThreadPage {
   readonly hasMore: boolean;
   readonly loadingOlder: boolean;
+  /** The turn the loaded history starts inside; the rest of it loads when it is asked for. */
+  readonly partialTurn?: PartialTurn | null;
   /** Why the last request for earlier turns failed, until the next one starts. */
   readonly error?: string | null;
   /** Why the thread's MC cannot be reached (it left the cluster); the cluster client says so. */
   readonly unreachable?: string | null;
 }
 
-function historyToPage(history: ThreadHistoryMeta): TuiThreadPage {
+export function historyToPage(
+  history: ThreadHistoryMeta,
+  runs: OrchestrationV2ThreadProjection["runs"],
+): TuiThreadPage {
+  const partial = history.partialRun;
+  // A rolled back run is not shown, however much of it is loaded.
+  const run =
+    partial && runs.find((held) => held.id === partial.runId && held.status !== "rolled_back");
   return {
     hasMore: history.hasMoreHistory,
     loadingOlder: history.loading,
+    partialTurn: run
+      ? {
+          turnId: run.id,
+          missing: partial.missingItems,
+          startedAt: run.startedAt === null ? null : DateTime.formatIso(run.startedAt),
+        }
+      : null,
     error: history.error,
   };
 }
@@ -871,8 +889,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     environmentId: string,
     signal?: AbortSignal,
   ) => Promise<"open" | "archived" | "missing">;
-  /** Request the next bounded page of older turns for a live thread. */
-  readonly loadOlderThreadTurns: (threadId: ThreadId) => boolean;
+  /**
+   * Loads earlier turns of a live thread, in bounded pages, up to where one starts; `"run"`
+   * loads only the rest of the turn the thread starts inside.
+   */
+  readonly loadOlderThreadTurns: (threadId: ThreadId, goal?: ThreadHistoryGoal) => boolean;
   /** Last-seen detail for a thread (from the warm cache), or null. Synchronous. */
   readonly peekThread: (threadId: ThreadId) => OrchestrationThread | null;
   /**
@@ -1170,6 +1191,15 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   ) => Promise<ImagePreview | null>;
   /** List the workspace's files + directories (bounded index) for the file browser. */
   readonly listEntries: (cwd: string) => Promise<ReadonlyArray<ProjectEntry>>;
+  /**
+   * The files and folders of a workspace that best match `query`, best first (the most
+   * recently changed without one), `limit` at most. Rejects when they cannot be searched.
+   */
+  readonly searchEntries: (
+    cwd: string,
+    query: string,
+    limit: number,
+  ) => Promise<ReadonlyArray<ProjectEntry>>;
   /**
    * Read a workspace file's text, or null when there is no such file; any other
    * failure rejects with why. `truncated`: the file is larger than the MC reads
@@ -1506,7 +1536,10 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     subscribeThread: (threadId, onThread) =>
       readThread(threadId, (state) => {
         if (Option.isSome(state.data)) {
-          onThread(presentTuiThread(state.data.value), historyToPage(state.history));
+          onThread(
+            presentTuiThread(state.data.value),
+            historyToPage(state.history, state.data.value.runs),
+          );
         }
       }),
 
@@ -1533,12 +1566,12 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         signal?.addEventListener("abort", giveUp, { once: true });
       }),
 
-    loadOlderThreadTurns: (threadId) => {
+    loadOlderThreadTurns: (threadId, goal) => {
       runtime.runFork(
         Effect.gen(function* () {
           const controller = yield* ThreadHistoryController;
           const supervisor = yield* EnvironmentSupervisor;
-          return yield* controller.loadEarlier(supervisor.target.environmentId, threadId);
+          return yield* controller.loadEarlier(supervisor.target.environmentId, threadId, goal);
         }),
       );
       return true;
@@ -2115,6 +2148,13 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           request(WS_METHODS.projectsListEntries, { cwd }).pipe(Effect.map((r) => r.entries)),
         )
         .catch(() => []),
+
+    searchEntries: (cwd, query, limit) =>
+      runtime.runPromise(
+        request(WS_METHODS.projectsSearchEntries, { cwd, query, limit }).pipe(
+          Effect.map((r) => r.entries),
+        ),
+      ),
 
     readFile: (cwd, relativePath) =>
       runtime

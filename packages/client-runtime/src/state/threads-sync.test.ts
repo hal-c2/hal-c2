@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   EventId,
+  RunId,
   ORCHESTRATION_V2_WS_METHODS,
   ThreadId,
   TurnItemId,
@@ -38,6 +39,7 @@ import { v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
 import {
   ThreadHistoryController,
   threadHistoryControllerLayer,
+  type ThreadHistoryGoal,
 } from "./threadHistoryController.ts";
 import { ThreadSnapshotLoader, type ThreadSnapshotLoadResult } from "./threadSnapshot.ts";
 import { EMPTY_ENVIRONMENT_THREAD_STATE, type EnvironmentThreadState } from "./threadState.ts";
@@ -114,8 +116,8 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   readonly loadCached?: Effect.Effect<Option.Option<OrchestrationV2ThreadDetailSnapshot>>;
   readonly saveThread?: Persistence.EnvironmentCacheStore["Service"]["saveThread"];
   readonly historyPaging?: "enabled" | "no-controller";
-  /** What the MC sends on the thread's subscription once asked for earlier turns. */
-  readonly earlier?: OrchestrationV2ThreadStreamItem;
+  /** What the MC sends on the thread's subscription, one for each request for earlier turns. */
+  readonly earlier?: ReadonlyArray<OrchestrationV2ThreadStreamItem>;
   readonly earlierFailure?: RpcSession.EarlierTurnsUnavailableError;
 }) {
   const inputs = yield* Queue.unbounded<TestThreadInput>();
@@ -163,14 +165,14 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   const session = testSession(client, {
     ...options,
     loadEarlierThread: (threadId) =>
-      Ref.update(earlierRequests, (current) => [...current, threadId]).pipe(
-        Effect.andThen(
-          options?.earlierFailure !== undefined
-            ? Effect.fail(options.earlierFailure)
-            : options?.earlier === undefined
-              ? Effect.void
-              : Queue.offer(inputs, options.earlier),
-        ),
+      Ref.updateAndGet(earlierRequests, (current) => [...current, threadId]).pipe(
+        Effect.flatMap((requests) => {
+          const answer = options?.earlier?.[requests.length - 1];
+          if (answer !== undefined) return Queue.offer(inputs, answer);
+          return options?.earlierFailure === undefined
+            ? Effect.void
+            : Effect.fail(options.earlierFailure);
+        }),
         Effect.asVoid,
       ),
   });
@@ -265,7 +267,8 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
 
   return {
     threadState,
-    loadEarlier: () => historyController.loadEarlier(TARGET.environmentId, THREAD_ID),
+    loadEarlier: (goal?: ThreadHistoryGoal) =>
+      historyController.loadEarlier(TARGET.environmentId, THREAD_ID, goal),
     inputs,
     observed,
     latest,
@@ -769,13 +772,15 @@ describe("EnvironmentThreads", () => {
         turnItems: [olderItem, ...BASE_PROJECTION.turnItems],
       };
       const harness = yield* makeHarness({
-        earlier: {
-          kind: "snapshot",
-          snapshotSequence: 14,
-          projection: longer,
-          historyCursor: null,
-          hasMoreHistory: false,
-        },
+        earlier: [
+          {
+            kind: "snapshot",
+            snapshotSequence: 14,
+            projection: longer,
+            historyCursor: null,
+            hasMoreHistory: false,
+          },
+        ],
       });
       yield* Queue.offer(harness.inputs, {
         kind: "snapshot",
@@ -832,6 +837,98 @@ describe("EnvironmentThreads", () => {
       }
       expect(yield* Ref.get(harness.subscriptionCount)).toBe(2);
       expect(yield* Ref.get(harness.lastHistoryCursor)).toBeNull();
+    }),
+  );
+
+  // A thread that opens inside run 3, whose earlier pages are the rest of that run (two
+  // of them) and then run 2, itself longer than a page.
+  const startingAt = (
+    historyCursor: string,
+    missingItems: number | null,
+  ): OrchestrationV2ThreadStreamItem => ({
+    kind: "snapshot",
+    snapshotSequence: 14,
+    projection: BASE_PROJECTION,
+    historyCursor,
+    hasMoreHistory: true,
+    ...(missingItems === null
+      ? {}
+      : { partialRun: { runId: RunId.make(`run-${historyCursor}`), missingItems } }),
+  });
+  const PAGES = [
+    startingAt("3", 100),
+    startingAt("3", null),
+    startingAt("2", 200),
+    startingAt("2", 50),
+    startingAt("2", null),
+    startingAt("1", null),
+  ];
+
+  for (const [what, goal, requests, cursor] of [
+    ["the rest of the run it opens inside, and stops at its start", "run", 2, "3"],
+    ["the turns before, and stops only where one starts", "turns", 5, "2"],
+  ] as const) {
+    it.effect(`loads ${what}, a page at a time`, () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({ earlier: PAGES });
+        yield* Queue.offer(harness.inputs, startingAt("3", 250));
+        const opened = yield* awaitThreadState(
+          harness.observed,
+          (value) => value.history.historyCursor === "3",
+        );
+        expect(opened.history).toMatchObject({
+          partialRun: { runId: "run-3", missingItems: 250 },
+          loading: false,
+        });
+
+        expect(yield* harness.loadEarlier(goal)).toEqual({ _tag: "requested" });
+        // It says it is loading from the first page asked for to the last one taken.
+        const whole = yield* awaitThreadState(harness.observed, (value) => {
+          if (value.history.loading) return false;
+          return value.history.partialRun === null;
+        });
+        expect(whole.history).toMatchObject({ historyCursor: cursor, error: null });
+        expect(yield* Ref.get(harness.earlierRequests)).toHaveLength(requests);
+      }),
+    );
+  }
+
+  it.effect("keeps the pages it got when the next one cannot be asked for, and can go on", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        earlier: PAGES.slice(0, 1),
+        earlierFailure: new RpcSession.EarlierTurnsUnavailableError({ message: "Socket closed." }),
+      });
+      yield* Queue.offer(harness.inputs, startingAt("3", 250));
+      yield* awaitThreadState(harness.observed, (value) => value.history.historyCursor === "3");
+
+      yield* harness.loadEarlier("run");
+      const failed = yield* awaitThreadState(
+        harness.observed,
+        (value) => value.history.error !== null,
+      );
+      expect(failed.history).toMatchObject({
+        partialRun: { runId: "run-3", missingItems: 100 },
+        hasMoreHistory: true,
+        loading: false,
+      });
+      expect((yield* harness.loadEarlier("run"))._tag).toBe("error");
+      expect(yield* Ref.get(harness.earlierRequests)).toHaveLength(3);
+    }),
+  );
+
+  it.effect("a snapshot nobody asked for loads nothing, and the cache says where it starts", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({ earlier: PAGES });
+      yield* Queue.offer(harness.inputs, startingAt("3", 250));
+      yield* awaitThreadState(harness.observed, (value) => value.history.historyCursor === "3");
+      yield* TestClock.adjust("500 millis");
+      yield* Effect.yieldNow;
+      expect(yield* Ref.get(harness.earlierRequests)).toEqual([]);
+      expect((yield* Ref.get(harness.savedThreads)).at(-1)).toMatchObject({
+        historyCursor: "3",
+        partialRun: { runId: "run-3", missingItems: 250 },
+      });
     }),
   );
 

@@ -40,9 +40,12 @@ step(
 );
 
 step("the draft still reads {string}", async (ctx: World, text: string) => {
-  expect(composer(ctx).text).toBe(text);
+  // What is typed after "@" is in the search field of the menu it opened.
+  const menu = ctx.host!.state.get("select") as { open: boolean; query: string };
+  const searched = menu.open ? menu.query : "";
+  expect(composer(ctx).text + searched).toBe(text);
   const field = findObject(ctx, "composerInput");
-  expect(field.get("plainText") ?? field.get("text")).toBe(text);
+  expect(`${field.get("plainText") ?? field.get("text")}${searched}`).toBe(text);
 });
 
 // --- What a new thread starts with -------------------------------------------------------

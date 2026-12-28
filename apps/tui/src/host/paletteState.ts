@@ -390,7 +390,7 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
   if (composing && context.referenceCount > 0) {
     list.push({
       id: "remove-reference",
-      title: "Remove last file reference",
+      title: "Remove last file or model reference",
       keywords: "mention chip context",
       action: "composer.reference.remove",
     });

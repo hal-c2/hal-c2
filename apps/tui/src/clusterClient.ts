@@ -428,7 +428,8 @@ export function makeClusterClient(
       if (found === "open" && members.has(environmentId)) foundOn.set(threadId, environmentId);
       return found;
     },
-    loadOlderThreadTurns: (threadId) => clientForThread(threadId).loadOlderThreadTurns(threadId),
+    loadOlderThreadTurns: (threadId, goal) =>
+      clientForThread(threadId).loadOlderThreadTurns(threadId, goal),
     peekThread: (threadId) => {
       const client = clientForThread(threadId);
       const thread = client.peekThread(threadId);
@@ -677,6 +678,7 @@ export function makeClusterClient(
     followRefs: (cwd, onListed) => clientForPath(cwd).followRefs(cwd, onListed),
     switchRef: (cwd, refName) => clientForPath(cwd).switchRef(cwd, refName),
     listEntries: (cwd) => clientForPath(cwd).listEntries(cwd),
+    searchEntries: (cwd, query, limit) => clientForPath(cwd).searchEntries(cwd, query, limit),
     readFile: (cwd, relativePath) => clientForPath(cwd).readFile(cwd, relativePath),
     // Saved where it was read: by the workspace, also for a full path outside it.
     writeFile: (cwd, relativePath, contents) =>

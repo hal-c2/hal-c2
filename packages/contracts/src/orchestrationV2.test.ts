@@ -865,6 +865,17 @@ describe("orchestration V2 contracts", () => {
       latestLocalTurnOrdinal: 1,
       payloadBudgetExceeded: false,
     });
+    expect(boundedSnapshot).not.toHaveProperty("partialRun");
+
+    const startsInsideRun = decodeOrchestrationV2ThreadStreamItem({
+      kind: "snapshot",
+      snapshotSequence: 12,
+      projection,
+      historyCursor: "3",
+      hasMoreHistory: true,
+      partialRun: { runId: "run-3", missingItems: 450 },
+    });
+    expect(startsInsideRun).toMatchObject({ partialRun: { runId: "run-3", missingItems: 450 } });
   });
 
   it("decodes orchestration lifecycle turn items for compaction, handoff, and fork UI", () => {

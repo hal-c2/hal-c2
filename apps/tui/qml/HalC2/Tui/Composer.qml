@@ -284,10 +284,10 @@ Item {
             }
         }
 
-        // Files referenced with "@": a click on a chip drops it and its mention.
+        // Files and models referenced with "@": a click on a chip drops it and its mention.
         Item {
             objectName: "composerReferences"
-            visible: dock.model.references.length + dock.model.contexts.length + dock.model.citations.length > 0
+            visible: dock.model.references.length + dock.model.models.length + dock.model.contexts.length + dock.model.citations.length > 0
             flexDirection: "row"
             height: 1
             flexShrink: 0
@@ -300,6 +300,18 @@ Item {
                     flexShrink: 0
                     wrapMode: "none"
                     onMouseDown: Shell.dispatch("composer.reference.remove", { path: modelData.path })
+                    Span { text: "× "; color: Theme.colors.accent }
+                    Span { text: modelData.label; color: Theme.colors.text }
+                }
+            }
+            Repeater {
+                model: dock.model.models
+                delegate: Text {
+                    objectName: "composerNamedModel-" + modelData.token
+                    marginRight: 1
+                    flexShrink: 0
+                    wrapMode: "none"
+                    onMouseDown: Shell.dispatch("composer.reference.remove", { token: modelData.token })
                     Span { text: "× "; color: Theme.colors.accent }
                     Span { text: modelData.label; color: Theme.colors.text }
                 }

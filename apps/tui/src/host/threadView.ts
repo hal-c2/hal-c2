@@ -12,6 +12,7 @@ import { effectiveSnoozed } from "@hal-c2/client-runtime/state/thread-settled";
 import { formatComposerContextReference } from "@hal-c2/shared/composerContextReferences";
 import type { PropertyMap } from "opentui-qml";
 
+import { withoutFileLinks } from "../fileMentions.ts";
 import { TOOL_ICONS } from "../icons.ts";
 import {
   approvalTitle,
@@ -67,6 +68,7 @@ import {
   buildTimelineState,
   checkpointDirPaths,
   EMPTY_TIMELINE_VIEW,
+  REST_OF_TURN_KEY,
   TIMELINE_WINDOW_SIZE,
   type CellPixels,
   type TimelineMark,
@@ -130,6 +132,8 @@ export interface ThreadViewOptions {
   readonly cannotResume?: (instanceId: string) => boolean;
   /** What the provider of this instance is called. */
   readonly agentName?: (instanceId: string | null) => string | undefined;
+  /** What a model's reference in a message reads; null for one not on offer. */
+  readonly modelLabel?: (reference: string) => string | null;
   /** What "Edit from a message" asks of the composer (its draft, images and provider list). */
   readonly rewind?: () => Composer["rewind"] | undefined;
   /** The connection to the environment is lost: nothing can be sent. */
@@ -185,6 +189,8 @@ export interface ThreadView {
   readonly showReview: (review: DiffReview) => void;
   /** The user stopped this turn from this client. */
   readonly turnInterrupted: (turnId: string) => void;
+  /** The models on offer changed: a message that names one may read otherwise now. */
+  readonly modelsChanged: () => void;
   /** The answers begun and not sent, for the view that takes over when the client comes back here. */
   readonly answers: () => HeldAnswers;
   /** The keys were rebound: redraw the hints that name them. */
@@ -527,9 +533,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     readonly own: string | null;
     readonly label: (url: string) => string | null;
   } | null = null;
-  /** The thread links on screen: a rename of one of those redraws. */
+  /** The thread links and models named on screen: one that reads otherwise now redraws. */
   const linkedUrls = new Set<string>();
   const linkLabel = (url: string) => {
+    if (url.startsWith("model:")) return options.modelLabel?.(url) ?? null;
     const shell = store.getState().shell;
     const own = options.environmentId?.() ?? null;
     if (labelled?.shell !== shell || labelled.own !== own) {
@@ -680,6 +687,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       detail: withOutgoing(),
       hasOlderTurns: page?.hasMore ?? false,
       loadingOlderTurns: page?.loadingOlder ?? false,
+      partialTurn: page?.partialTurn ?? null,
+      olderTurnsError: page?.error ?? null,
       unreachable: page?.unreachable ?? null,
       approvalCount: approvals.length,
       approvals,
@@ -701,7 +710,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       agentName: options.agentName?.(detail?.session?.providerInstanceId ?? null),
       linkLabels: (url) => {
         const label = linkLabel(url);
-        if (parseThreadLink(url)) linkedUrls.add(url);
+        if (url.startsWith("model:") || parseThreadLink(url)) linkedUrls.add(url);
         return label;
       },
       marked,
@@ -993,6 +1002,20 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     requestScroll("top");
   };
 
+  /** Loads the rest of the turn the loaded history starts inside. */
+  const loadRestOfTurn = () => {
+    if (detail && page?.partialTurn && !page.loadingOlder)
+      client.loadOlderThreadTurns(detail.id as never, "run");
+  };
+
+  /** Folds or opens a turn's work; opening one that is loaded in part loads the rest. */
+  const toggleFold = (id: string) => {
+    const showsRest = () => timeline?.items.some((row) => row.key === REST_OF_TURN_KEY) ?? false;
+    const before = showsRest();
+    setView({ expandedFolds: toggled(view.expandedFolds, id) });
+    if (!before && showsRest()) loadRestOfTurn();
+  };
+
   /** Back to the newest rows and the bottom, from wherever the window and scroll are. */
   const showEnd = () => {
     marked = null;
@@ -1172,9 +1195,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       detail.messages,
       detail.activities,
       detail.latestTurn ?? null,
+      page?.partialTurn ?? null,
     );
-    const inside = (row: TimelineRow) =>
-      row.kind === "turn-fold" ? row.hiddenRows : row.kind === "notice" ? [] : [row];
+    const inside = (row: TimelineRow): ReadonlyArray<FoldableRow> => {
+      if (row.kind === "turn-fold") return row.hiddenRows;
+      return row.kind === "message" || row.kind === "work" ? [row] : [];
+    };
     const index = rows.findLastIndex((row) => inside(row).some(holds));
     const row = rows[index];
     const held = row && inside(row).findLast(holds);
@@ -1214,7 +1240,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   /** Once an older page lands, keep the window on the rows that arrived. */
   const settleOlderPage = () => {
-    if (!pendingOlder || !timeline) return;
+    // A request goes on for pages until a turn starts; the place is found once it is done.
+    if (!pendingOlder || !timeline || page?.loadingOlder) return;
     if (pendingOlder.detailId !== detail?.id) {
       pendingOlder = null;
     } else if (timeline.rowCount > pendingOlder.rowCount) {
@@ -1227,7 +1254,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       pendingOlder = null;
       setView({ windowEnd: end });
       requestScroll("top");
-    } else if (!page?.loadingOlder) {
+    } else {
       pendingOlder = null;
     }
   };
@@ -1950,7 +1977,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           text: styled(
             chunk(active ? "▸ " : "  ", { fg: active ? palette.accent : palette.dim }),
             chunk(
-              `${windowStart + offset + 1} · ${clip(message.text.replace(/\s+/g, " ").trim(), 60)}`,
+              `${windowStart + offset + 1} · ${clip(withoutFileLinks(message.text).text.replace(/\s+/g, " ").trim(), 60)}`,
               {
                 fg: active ? palette.text : palette.dim,
               },
@@ -2617,7 +2644,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         toggleCommand(String(field(payload, "id")));
         return true;
       case "timeline.fold.toggle":
-        setView({ expandedFolds: toggled(view.expandedFolds, String(field(payload, "id"))) });
+        toggleFold(String(field(payload, "id")));
+        return true;
+      case "timeline.turn.load":
+        loadRestOfTurn();
         return true;
       case "timeline.error.dismiss":
       case "timeline.error.show": {
@@ -2894,6 +2924,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     paneReplaced: () => diff.open || imageViewer !== null,
     diffOpen: () => diff.open,
     showReview,
+    modelsChanged: () => {
+      if (rowFacts() !== shownRow) publishTimeline();
+    },
     turnInterrupted: (turnId) => {
       interruptedTurns.add(turnId);
     },

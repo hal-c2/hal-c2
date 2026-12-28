@@ -13,6 +13,8 @@ defmodule HalC2.Steps.Timeline.ScrollingAndLinks do
   alias HalC2.Test.Mc.World
 
   @history 300
+  # The turn items a client asks for at a time.
+  @window 150
   @reply "message:live-reply"
 
   step "the user is looking at a long thread in {string}", %{args: [project]} = context do
@@ -118,8 +120,8 @@ defmodule HalC2.Steps.Timeline.ScrollingAndLinks do
   end
 
   # --- a last turn of many tool calls ----------------------------------------------------
-  # What the MC answers a client that opens the thread through its paged history; folding
-  # the work is the client's.
+  # What the MC answers a client that opens the thread, through its paged history or with a
+  # window on its stream; folding the work is the client's.
 
   step "the last turn of {string} ran {int} tool calls after the user's message",
        %{args: [thread, count]} = context do
@@ -132,27 +134,8 @@ defmodule HalC2.Steps.Timeline.ScrollingAndLinks do
       |> user_message(thread, "msg-last", "run-2", "fix the login")
 
     id = World.thread_id(context, thread)
-    at = HalC2.Orchestration.Entities.now()
-
-    tools =
-      for n <- 1..count do
-        item = %{
-          "id" => "tool-#{n}",
-          "threadId" => id,
-          "runId" => "run-2",
-          "type" => "command_execution",
-          "status" => "completed",
-          "ordinal" => 1_000_000 + n,
-          "startedAt" => at,
-          "completedAt" => at,
-          "updatedAt" => at
-        }
-
-        {"turn-item", item["id"], %{"s" => item}}
-      end
-
-    {:ok, _} = HalC2.Streams.commit(id, :thread, tools)
-    context
+    {:ok, _} = HalC2.Streams.commit(id, :thread, for(n <- 1..count, do: tool(id, "run-2", n)))
+    Map.put(context, :current, thread)
   end
 
   step "the user's last message is shown", context do
@@ -161,7 +144,9 @@ defmodule HalC2.Steps.Timeline.ScrollingAndLinks do
     assert ["turn-item:user:msg-last"] =
              for(%{"type" => "user_message", "id" => id} <- opened(context, "turn-item"), do: id)
 
-    context
+    {window, _client} = open_window(context, @window)
+    assert [%{"text" => "fix the login"}] = entities(window, "message")
+    Map.put(context, :window, window)
   end
 
   step "the turn's work is shown folded, with up to {int} of its items loaded",
@@ -173,6 +158,60 @@ defmodule HalC2.Steps.Timeline.ScrollingAndLinks do
     assert "tool-600" in work
     # The rest is there to load.
     assert is_binary(context.history["cursor"])
+
+    # On the stream: the newest calls, in full, and how many of the turn's are not there.
+    assert tools(context.window) == Enum.map((600 - most + 1)..600, &"tool-#{&1}")
+    assert %{"run" => "run-2", "items" => 450} = context.window["cut"]
+    context
+  end
+
+  # --- earlier turns of a thread an agent started --------------------------------------------
+
+  @calls 400
+
+  step "a long thread was started by an agent with no user turn and has earlier messages and work rows",
+       context do
+    context =
+      context
+      |> World.create_thread("Nightly audit")
+      |> World.numbered_run("Nightly audit", 1, "completed", %{})
+      |> Map.put(:current, "Nightly audit")
+
+    id = World.thread_id(context, "Nightly audit")
+    at = HalC2.Orchestration.Entities.now()
+
+    # The agent says something after every hundredth call.
+    work =
+      for n <- 1..@calls, entity <- [tool(id, "run-1", n) | note(id, "run-1", n, at)], do: entity
+
+    {:ok, _} = HalC2.Streams.commit(id, :thread, work)
+    context
+  end
+
+  step "the user clicks {string} from the initial snapshot", context do
+    {window, client} = open_window(context, @window)
+    # The initial snapshot starts inside the one turn there is.
+    assert length(tools(window)) < @calls
+    assert %{"run" => "run-1"} = window["cut"]
+
+    # One click, which a client answers with a page after another until the turn starts.
+    {pages, _client} = earlier_pages(client, window, [])
+    Map.merge(context, %{window: window, pages: pages})
+  end
+
+  step "the MC resolves the cursor against the unfolded rows and returns the adjacent earlier page without dropping middle messages",
+       context do
+    # From the oldest page to the snapshot, every row once and in its place.
+    parts = Enum.reverse([context.window | context.pages])
+    assert length(parts) > 2
+    assert Enum.flat_map(parts, &tools/1) == Enum.map(1..@calls, &"tool-#{&1}")
+
+    for kind <- ["message", "turn-item"] do
+      notes = for part <- parts, %{"id" => "note-" <> n} <- entities(part, kind), do: n
+      assert notes == ["100", "200", "300", "400"]
+    end
+
+    for page <- context.pages, do: assert(length(entities(page, "turn-item")) <= @window)
     context
   end
 
@@ -251,8 +290,75 @@ defmodule HalC2.Steps.Timeline.ScrollingAndLinks do
     |> World.add_item(thread, "turn-item:user:#{id}", "user_message", run, %{"messageId" => id})
   end
 
-  defp opened(context, kind),
-    do: for([^kind, _id, entity] <- context.history["rows"], do: entity)
+  defp opened(context, kind), do: entities(context.history, kind)
+
+  defp entities(%{"rows" => rows}, kind), do: for([^kind, _id, entity] <- rows, do: entity)
+
+  defp tools(part), do: for(%{"id" => "tool-" <> _ = id} <- entities(part, "turn-item"), do: id)
+
+  defp tool(thread_id, run, n) do
+    at = HalC2.Orchestration.Entities.now()
+
+    item = %{
+      "id" => "tool-#{n}",
+      "threadId" => thread_id,
+      "runId" => run,
+      "type" => "command_execution",
+      "status" => "completed",
+      "ordinal" => 1_000_000 + n,
+      "startedAt" => at,
+      "completedAt" => at,
+      "updatedAt" => at
+    }
+
+    {"turn-item", item["id"], %{"s" => item}}
+  end
+
+  defp note(thread_id, run, n, at) when rem(n, 100) == 0 do
+    id = "note-#{n}"
+    text = "Checked #{n}."
+    message = Map.put(message(thread_id, id, text, at), "runId", run)
+    {_, _, %{"s" => item}} = tool(thread_id, run, n)
+    said = %{"id" => id, "type" => "assistant_message", "messageId" => id, "text" => text}
+    [{"message", id, %{"s" => message}}, {"turn-item", id, %{"s" => Map.merge(item, said)}}]
+  end
+
+  defp note(_thread_id, _run, _n, _at), do: []
+
+  # Opens the current thread's stream with a window of `items` that may start inside a turn:
+  # the snapshot, as one frame, and the client that follows it.
+  defp open_window(context, items) do
+    id = World.thread_id(context, World.current(context))
+
+    client =
+      HalC2.Test.WsClient.send_json(TestMc.connect(context.mc), %{
+        "t" => "sub",
+        "id" => 1,
+        "shape" => %{"type" => "stream", "mc" => Atom.to_string(node()), "stream" => id},
+        "offset" => nil,
+        "window" => %{"items" => items, "partial" => true}
+      })
+
+    {window, client} = whole(client, "snapshot", [])
+    {_live, client} = TestMc.await(client, &(&1["id"] == 1 and &1["t"] == "live"), 5_000)
+    {window, client}
+  end
+
+  # The pages before `part`, newest first, until nothing of the thread is left.
+  defp earlier_pages(client, %{"floor" => nil}, pages), do: {pages, client}
+
+  defp earlier_pages(client, _part, pages) do
+    more = %{"t" => "more", "id" => 1, "items" => @window}
+    {page, client} = client |> HalC2.Test.WsClient.send_json(more) |> whole("page", [])
+    earlier_pages(client, page, pages ++ [page])
+  end
+
+  # A snapshot or a page, its parts put together.
+  defp whole(client, type, rows) do
+    {frame, client} = TestMc.await(client, &(&1["id"] == 1 and &1["t"] == type), 5_000)
+    rows = rows ++ frame["rows"]
+    if frame["done"], do: {%{frame | "rows" => rows}, client}, else: whole(client, type, rows)
+  end
 
   defp message(thread_id, id, text, at) do
     %{

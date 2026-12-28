@@ -52,9 +52,25 @@ export type TimelineRow =
       readonly hiddenRows: ReadonlyArray<FoldableRow>;
       /** The last context compaction folded away, which the folded turn still says, once. */
       readonly compacted?: string;
+      /** Items of the turn that are not loaded; they come before the hidden rows. */
+      readonly missing: number;
+    }
+  | {
+      /** Where a turn that still runs is loaded from, with how much of it is not. */
+      readonly kind: "missing";
+      readonly id: string;
+      readonly createdAt: string;
+      readonly missing: number;
     };
 
 type LatestTurn = OrchestrationThread["latestTurn"];
+
+/** The turn the loaded history starts inside: its last items are loaded, `missing` are not. */
+export interface PartialTurn {
+  readonly turnId: string;
+  readonly missing: number;
+  readonly startedAt: string | null;
+}
 
 /**
  * An agent extension's notification (the MC marks it `origin: "extension"`): it stands
@@ -188,6 +204,7 @@ interface TurnFold {
   readonly hiddenIds: ReadonlySet<string>;
   readonly hiddenRows: ReadonlyArray<FoldableRow>;
   readonly compacted?: string;
+  readonly missing: number;
 }
 
 /**
@@ -197,6 +214,7 @@ interface TurnFold {
 function deriveTurnFolds(
   ordered: ReadonlyArray<OrderedItem>,
   latestTurn: LatestTurn,
+  partial: PartialTurn | null,
 ): Map<string, TurnFold> {
   const terminalIds = terminalAssistantMessageIds(ordered);
   const unsettled = unsettledTurnId(latestTurn);
@@ -245,7 +263,8 @@ function deriveTurnFolds(
         !isStandaloneNotice(item.entry) &&
         !isWorkingSubagent(item.entry),
     );
-    if (hidden.length === 0) continue;
+    const missing = partial?.turnId === turnId ? partial : null;
+    if (hidden.length === 0 && !missing) continue;
     const first = group.items[0];
     const last = group.items.at(-1);
     if (!first || !last) continue;
@@ -262,7 +281,8 @@ function deriveTurnFolds(
           ? // A turn stopped before it started has no duration.
             null
           : computeElapsedMs(
-              group.startBoundary ?? first.createdAt,
+              // The first item loaded of a turn is not always the first one it ran.
+              missing?.startedAt ?? group.startBoundary ?? first.createdAt,
               maxIso(terminalUpdatedAt, lastEnd),
             );
     const duration = elapsedMs !== null ? formatDuration(elapsedMs) : null;
@@ -291,6 +311,7 @@ function deriveTurnFolds(
       hiddenIds: new Set(hidden.map((item) => item.id)),
       hiddenRows: groupRows(hidden),
       ...(compacted ? { compacted } : {}),
+      missing: missing?.missing ?? 0,
     });
   }
   return folds;
@@ -305,6 +326,7 @@ export function deriveTimelineEntries(
   messages: ReadonlyArray<OrchestrationMessage>,
   activities: OrchestrationThread["activities"],
   latestTurn: LatestTurn = null,
+  partial: PartialTurn | null = null,
 ): TimelineRow[] {
   const ordered: OrderedItem[] = [
     ...messages.map((message): OrderedItem => ({
@@ -328,7 +350,12 @@ export function deriveTimelineEntries(
   const folds = deriveTurnFolds(
     ordered.filter((item) => !isCutOff(item.message)),
     latestTurn,
+    partial,
   );
+  const running =
+    partial && ![...folds.values()].some((fold) => fold.turnId === partial.turnId)
+      ? ordered.find((item) => item.turnId === partial.turnId && item.message?.role !== "user")
+      : undefined;
   const collapsed = new Set<string>();
   for (const fold of folds.values()) {
     for (const id of fold.hiddenIds) collapsed.add(id);
@@ -342,6 +369,14 @@ export function deriveTimelineEntries(
       index += 1;
       continue;
     }
+    if (partial && item === running) {
+      rows.push({
+        kind: "missing",
+        id: `missing:${partial.turnId}`,
+        createdAt: item.createdAt,
+        missing: partial.missing,
+      });
+    }
     const fold = folds.get(item.id);
     if (fold) {
       rows.push({
@@ -352,6 +387,7 @@ export function deriveTimelineEntries(
         label: fold.label,
         hiddenRows: fold.hiddenRows,
         ...(fold.compacted ? { compacted: fold.compacted } : {}),
+        missing: fold.missing,
       });
     }
     if (collapsed.has(item.id)) {
@@ -368,6 +404,7 @@ export function deriveTimelineEntries(
         hiddenRows: [
           { kind: "message", id: item.id, createdAt: item.createdAt, message: item.message },
         ],
+        missing: 0,
       });
       index += 1;
       continue;
