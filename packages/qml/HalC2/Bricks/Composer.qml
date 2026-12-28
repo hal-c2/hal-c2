@@ -241,10 +241,17 @@ Rectangle {
         else envModePicker.popup.open();
     }
 
+    // Text from elsewhere (a paste, dictation, a plugin) arrives with whatever
+    // line endings its source used. The editor stores what it is given, so a
+    // Windows CRLF would leave a stray carriage return inside the draft and a
+    // classic-Mac CR would read as one long line; both then reach the agent as
+    // written. Every ending becomes a newline on the way in, and the caret is
+    // counted from what was actually inserted.
     function insertText(text, target) {
         if (!ready || model.editorDisabled || (target !== undefined && target !== publishedTarget) || typeof text !== "string" || text.length === 0) {
             return false;
         }
+        text = text.replace(/\r\n?/g, "\n");
         const start = input.selectionStart;
         const end = input.selectionEnd;
         // Its own undo step: Qt merges an edit into the one before it only

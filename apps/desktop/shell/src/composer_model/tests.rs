@@ -249,6 +249,24 @@ fn paths_become_file_links() {
 }
 
 #[test]
+fn a_mentioned_name_is_not_read_as_markup() {
+    // `__init__.py` would otherwise reach the agent as a bold "init".
+    assert_eq!(
+        path_link("pkg/__init__.py"),
+        r"[\_\_init\_\_.py](pkg/__init__.py) "
+    );
+    assert_eq!(
+        path_link("src/*star*`tick`~x~.ts"),
+        r"[\*star\*\`tick\`\~x\~.ts](src/*star*%60tick%60~x~.ts) "
+    );
+    // A name Markdown reads as itself keeps its underscores bare.
+    assert_eq!(
+        path_link("src/my_module.py"),
+        "[my_module.py](src/my_module.py) "
+    );
+}
+
+#[test]
 fn scores_prefer_exact_then_prefix_then_boundary() {
     let score = |value: &str| {
         score_query_match(value, "mod", 0, 2, Some(4), Some(6), Some(100), BOUNDARIES)

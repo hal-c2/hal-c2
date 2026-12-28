@@ -27,6 +27,7 @@ mod composer_cutoff_prop;
 mod composer_folder_skills_parity_prop;
 mod composer_missing;
 mod composer_options_parity_prop;
+mod composer_paste_prop;
 mod composer_prop;
 mod composer_queue;
 mod composer_queue_actions_parity_prop;

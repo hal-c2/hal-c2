@@ -1713,15 +1713,37 @@ pub fn path_items(entries: &[(String, bool)]) -> Vec<Suggestion> {
         .collect()
 }
 
+/// A file name as a Markdown link label: the punctuation that would be read as
+/// markup is escaped, so `__init__.py` arrives as its own name instead of an
+/// emphasized `init`. An underscore between two alphanumerics is left alone:
+/// Markdown never emphasizes inside a word with `_`, and escaping every
+/// `my_module.py` would put backslashes in front of the user while they write.
+fn escape_link_label(label: &str) -> String {
+    let chars: Vec<char> = label.chars().collect();
+    let mut out = String::with_capacity(label.len());
+    for (i, &c) in chars.iter().enumerate() {
+        let intraword = i > 0
+            && chars[i - 1].is_alphanumeric()
+            && chars.get(i + 1).is_some_and(|n| n.is_alphanumeric());
+        let escape = match c {
+            '\\' | '[' | ']' | '*' | '`' | '~' => true,
+            '_' => !intraword,
+            _ => false,
+        };
+        if escape {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// A path as the prompt names it (serializeComposerFileLink): `[name](path)`
 /// with the path URI-encoded, and the trailing space the @ menu adds.
 pub fn path_link(path: &str) -> String {
     let name = path.split('/').rfind(|s| !s.is_empty()).unwrap_or("");
     let label = if name.is_empty() { path } else { name };
-    let label = label
-        .replace('\\', "\\\\")
-        .replace('[', "\\[")
-        .replace(']', "\\]");
+    let label = escape_link_label(label);
     // encodeURI, with ( ) # ? and \ escaped too.
     let mut destination = String::new();
     for byte in path.bytes() {
