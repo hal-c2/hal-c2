@@ -883,6 +883,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   >();
   /** Fewest ms between two fetches of one command's output while it prints. */
   const COMMAND_OUTPUT_MS = 100;
+  /** The command just opened, whose output is brought into view when it arrives. */
+  let openedCommand: string | null = null;
   /** Numbers the fetches, so a reply that is not for the newest one is dropped. */
   let commandSeq = 0;
 
@@ -942,6 +944,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           const parse = latest?.type === "dynamic_tool" ? parseToolResult : parseCommandOutput;
           now.output = parse(output);
           publishTimeline();
+          if (openedCommand === id) {
+            openedCommand = null;
+            revealOpened(id);
+          }
           syncCommand(id);
         },
         () => {
@@ -980,7 +986,21 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
     open.add(id);
     setView({ openCommands: open });
+    openedCommand = id;
     syncCommand(id);
+  };
+
+  /** Scrolls until what the call opened into is in view, unless its own row has left the view. */
+  const revealOpened = (id: string) => {
+    for (const { key, lines } of timeline?.items ?? []) {
+      const at = lines.findIndex((row) => row.opened?.id === id);
+      if (at < 0) continue;
+      const line = lines.slice(0, at).reduce((sum, row) => sum + (row.image?.rows ?? 1), 0);
+      const reveal = { key, line, through: line + lines[at]!.opened!.rows };
+      scrollSeq += 1;
+      state.set("timelineScroll", { seq: scrollSeq, to: null, by: 0, page: 0, reveal });
+      return;
+    }
   };
 
   const setView = (next: Partial<TimelineView>) => {

@@ -1654,7 +1654,7 @@ Feature: Tool calls and file changes
     Then the page reflows to fit the frame rather than running off its edges
   # Upstream #21968: a work row expanded near the composer while reading history kept its output
   # hidden under the composer.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Expanding a work row near the composer brings its output into view
     Given the user has scrolled up in the history of "t1"
     And a command's row sits just above the composer

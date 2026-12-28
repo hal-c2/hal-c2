@@ -243,6 +243,8 @@ export interface TimelineLine {
   readonly whole?: boolean;
   /** The request this row heads, when it waits for approval. */
   readonly approval?: string;
+  /** The opened call this row heads, and how many rows below it are what it opened into. */
+  readonly opened?: { readonly id: string; readonly rows: number };
 }
 
 /** An image attachment's inline preview, `columns` × `rows` cells, aspect kept. */
@@ -2490,7 +2492,8 @@ function threadRead(entry: WorkLogEntry, ctx: RowContext): TimelineLine[] | null
         payload: head!.payload,
       }
     : null;
-  return [line(text, "thread.open", { key: threadKey(threadId) }, right), ...returned];
+  const opens = line(text, "thread.open", { key: threadKey(threadId) }, right);
+  return [head!.opened ? { ...opens, opened: head!.opened } : opens, ...returned];
 }
 
 /**
@@ -2528,13 +2531,14 @@ function openedCallLines(
         : images.length > 0
           ? []
           : said("No output yet");
-  return [
-    head,
+  const below = [
     ...body.map((row) => line(row)),
     ...images.slice(0, SHOWN_IMAGES).flatMap((image) => attachmentLines(image, ctx.width - 4, ctx)),
     // The rest are marked where they would be, rather than fetched and drawn or left out.
     ...images.slice(SHOWN_IMAGES).flatMap(() => said("[image]").map((row) => line(row))),
   ];
+  const rows = below.reduce((sum, row) => sum + (row.image?.rows ?? 1), 0);
+  return [{ ...head, opened: { id, rows } }, ...below];
 }
 
 /** A search's per-file results that carry a count or snippet, as "file  preview". */
