@@ -23,6 +23,9 @@ const ICONS: Readonly<Record<string, string>> = {
   antigravity: "▲",
 };
 
+/** How a named model reads: its provider's mark and its name. */
+export const modelChip = ({ icon, name }: ModelMention): string => `${icon} ${name}`;
+
 /** The models that can be named: those a ready provider runs. */
 export function modelMentions(
   options: ReadonlyArray<ModelOption>,
@@ -67,25 +70,14 @@ export function matchModels(
   });
 }
 
-/** Finds the model a message names from `at` on: the longest that ends there. */
-export type FindModel = (text: string, at: number) => ModelMention | null;
-
-export function modelFinder(mentions: ReadonlyArray<ModelMention>): FindModel {
-  const longestFirst = [...mentions].sort((a, b) => b.token.length - a.token.length);
-  return (text, at) =>
-    longestFirst.find(
-      ({ token }) =>
-        text.startsWith(token, at) &&
-        // What runs on is another name: `claude-opus-5` in `claude-opus-5-5`.
-        !/^(?:[\p{L}\p{N}_/[-]|[.:@][\p{L}\p{N}])/u.test(text.slice(at + token.length)),
-    ) ?? null;
-}
+/** What may be a model's reference, by its shape; only one that is on offer is shown as one. */
+export const MODEL_REFERENCE = /(?<=^|[\s("'])model:[\w.-]+\/(?:[\w.:/@+-]*\w)(?:\[[\w.-]+\])?/u;
 
 /** The models `text` names, in order, each once. */
-export function modelsIn(text: string, find: FindModel): ReadonlyArray<ModelMention> {
-  const found = [...text.matchAll(/(?<=^|[\s(])model:/g)].flatMap(({ index }) => {
-    const mention = find(text, index);
-    return mention ? [mention] : [];
-  });
-  return [...new Map(found.map((mention) => [mention.token, mention])).values()];
+export function modelsIn(
+  text: string,
+  named: ReadonlyMap<string, ModelMention>,
+): ReadonlyArray<ModelMention> {
+  const tokens = text.match(new RegExp(MODEL_REFERENCE, "gu")) ?? [];
+  return [...new Set(tokens)].flatMap((token) => named.get(token) ?? []);
 }

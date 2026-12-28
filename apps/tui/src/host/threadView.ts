@@ -27,6 +27,7 @@ import type { ReviewDiff } from "../featureClient.ts";
 import { limitedRun } from "../limitedThread.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import type { Store, StoreState } from "../store.ts";
+import { printable } from "../controlCharacters.ts";
 import { type CommandOutput, parseCommandOutput, parseToolResult } from "../commandOutput.ts";
 import { clip, oneLine, wrapCells } from "../format.ts";
 import { relativeTime, resolveThreadStatus, THEME, visibleWokeAt, type Palette } from "../theme.ts";
@@ -127,6 +128,8 @@ export interface ThreadViewOptions {
   readonly cannotResume?: (instanceId: string) => boolean;
   /** What the provider of this instance is called. */
   readonly agentName?: (instanceId: string | null) => string | undefined;
+  /** What a model's reference in a message reads; null for one not on offer. */
+  readonly modelLabel?: (reference: string) => string | null;
   /** What "Edit from a message" asks of the composer (its draft, images and provider list). */
   readonly rewind?: () => Composer["rewind"] | undefined;
   /** The connection to the environment is lost: nothing can be sent. */
@@ -178,6 +181,8 @@ export interface ThreadView {
   readonly showReview: (review: DiffReview) => void;
   /** The user stopped this turn from this client. */
   readonly turnInterrupted: (turnId: string) => void;
+  /** The models on offer changed: a message that names one may read otherwise now. */
+  readonly modelsChanged: () => void;
   /** The answers begun and not sent, for the view that takes over when the client comes back here. */
   readonly answers: () => HeldAnswers;
   /** The keys were rebound: redraw the hints that name them. */
@@ -478,9 +483,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     readonly own: string | null;
     readonly label: (url: string) => string | null;
   } | null = null;
-  /** The thread links on screen: a rename of one of those redraws. */
+  /** The thread links and models named on screen: one that reads otherwise now redraws. */
   const linkedUrls = new Set<string>();
   const linkLabel = (url: string) => {
+    if (url.startsWith("model:")) return options.modelLabel?.(url) ?? null;
     const shell = store.getState().shell;
     const own = options.environmentId?.() ?? null;
     if (labelled?.shell !== shell || labelled.own !== own) {
@@ -647,7 +653,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       agentName: options.agentName?.(detail?.session?.providerInstanceId ?? null),
       linkLabels: (url) => {
         const label = linkLabel(url);
-        if (parseThreadLink(url)) linkedUrls.add(url);
+        if (url.startsWith("model:") || parseThreadLink(url)) linkedUrls.add(url);
         return label;
       },
       marked,
@@ -2762,6 +2768,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     },
     paneReplaced: () => diff.open || imageViewer !== null,
     showReview,
+    modelsChanged: () => {
+      if (rowFacts() !== shownRow) publishTimeline();
+    },
     turnInterrupted: (turnId) => {
       interruptedTurns.add(turnId);
     },

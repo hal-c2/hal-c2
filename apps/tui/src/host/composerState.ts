@@ -113,7 +113,13 @@ import {
   type ModelOptionState,
 } from "../models.ts";
 import { withoutFileLinks } from "../fileMentions.ts";
-import { matchModels, modelMentions } from "../modelMentions.ts";
+import {
+  matchModels,
+  modelChip,
+  modelMentions,
+  modelsIn,
+  type ModelMention,
+} from "../modelMentions.ts";
 import {
   newThreadValidationMessage,
   resolveInitialBranch,
@@ -266,6 +272,8 @@ export interface ComposerOptions {
   }) => void;
   /** A message began or stopped waiting for its files, or one of them moved on. */
   readonly onUploads?: () => void;
+  /** The models a message can name changed. */
+  readonly onModels?: () => void;
   /** Attachment chips carry an 8×3 preview (the terminal draws inline images). */
   readonly inlineImages?: boolean;
   readonly palette?: Palette;
@@ -413,6 +421,8 @@ export interface TuiComposerState {
   readonly caption: StyledText;
   /** Files referenced with "@", as chips (a click removes one, and its `@path` from the text). */
   readonly references: ReadonlyArray<{ readonly path: string; readonly label: string }>;
+  /** Models the text names, as chips (a click removes one, and its reference from the text). */
+  readonly models: ReadonlyArray<{ readonly token: string; readonly label: string }>;
   /** Context chips (terminal output, diff notes): a click removes one before sending. */
   readonly contexts: ReadonlyArray<{
     readonly id: string;
@@ -743,6 +753,8 @@ export interface Composer {
   readonly cannotResume: (instanceId: string) => boolean;
   /** What the provider of this instance is called; undefined for one this client does not know. */
   readonly agentName: (instanceId: string | null) => string | undefined;
+  /** The model a message's reference (`model:claude/opus`) names, by icon and name; null for none. */
+  readonly modelLabel: (reference: string) => string | null;
   /** What "Edit from here" asks of the composer. */
   readonly rewind: {
     /** The thread's provider cannot forget what came after the rewind point. */
@@ -1170,6 +1182,11 @@ export function createComposer(options: ComposerOptions): Composer {
   let settings: ServerSettings = DEFAULT_SERVER_SETTINGS;
   // Every configured provider (signed out and disabled ones too), for the composer's notice.
   let providers: ReadonlyArray<ServerProvider> = [];
+  let named = {
+    options: modelOptions,
+    providers,
+    byToken: new Map<string, ModelMention>() as ReadonlyMap<string, ModelMention>,
+  };
   /**
    * Each instance and folder whose own skills and commands were asked for:
    * whether the read is still out, whether the MC kept what it read, and
@@ -1227,6 +1244,18 @@ export function createComposer(options: ComposerOptions): Composer {
     (
       withUsageLimitsCommands(provider ? [provider] : [], usageSources)[0]?.slashCommands ?? []
     ).filter((command) => command.name.toLowerCase() !== FRESH_COMMAND.name);
+  /** The models a message can name, by what it holds; read again when one of the lists changes. */
+  const namedModels = () => {
+    if (named.options !== modelOptions || named.providers !== providers) {
+      const mentions = modelMentions(modelOptions, providers);
+      named = {
+        options: modelOptions,
+        providers,
+        byToken: new Map(mentions.map((mention) => [mention.token, mention])),
+      };
+    }
+    return named.byToken;
+  };
   /** The provider behind the model the next turn runs on. */
   const activeProvider = () =>
     providers.find((candidate) => candidate.instanceId === activeModel()?.instanceId);
@@ -1851,6 +1880,10 @@ export function createComposer(options: ComposerOptions): Composer {
       path,
       label: clip(`@${path}`, 28),
     }));
+    const models = modelsIn(draft.text, namedModels()).map((model) => ({
+      token: model.token,
+      label: modelChip(model),
+    }));
     const contexts = (draft.contexts ?? []).map((record) => ({
       id: record.contextId as string,
       kind: record.kind as string,
@@ -1918,7 +1951,8 @@ export function createComposer(options: ComposerOptions): Composer {
         (fallback ? fallback.lines.length + 1 : 0) +
         limitLines.length +
         (freshNotice ? 1 : 0),
-      references: references.length + contexts.length + citations.length > 0 ? 1 : 0,
+      references:
+        references.length + models.length + contexts.length + citations.length > 0 ? 1 : 0,
     };
     const chromeRows =
       4 +
@@ -1983,6 +2017,7 @@ export function createComposer(options: ComposerOptions): Composer {
               : chunk(placeholder, { fg: palette.dim }),
           ),
       references,
+      models,
       contexts,
       citations,
       visibleAttachments: attachments.slice(0, visibleCount),
@@ -2443,9 +2478,14 @@ export function createComposer(options: ComposerOptions): Composer {
   let lastChrome = 0;
   let lastSelect = "";
   let lastPickerRows = 0;
+  let shownModels = named;
   const publish = () => {
     uploads.sync();
     const composer = composerState();
+    if (named !== shownModels) {
+      shownModels = named;
+      options.onModels?.();
+    }
     // Previews compare by size: stringifying their bytes on every keystroke is costly.
     const composerJson = JSON.stringify(composer, (_key, value: unknown) =>
       value instanceof Uint8Array ? value.byteLength : value,
@@ -5137,10 +5177,10 @@ export function createComposer(options: ComposerOptions): Composer {
           ...(asking && "@agent".includes(query.toLowerCase())
             ? [{ label: "@agent", description: "Ask an agent about this page", value: "@agent" }]
             : []),
-          ...matchModels(mentionable(), query).map(({ token, name, provider, icon }) => ({
-            label: `${icon} ${name}`,
-            description: provider,
-            value: token,
+          ...matchModels(mentionable(), query).map((model) => ({
+            label: modelChip(model),
+            description: model.provider,
+            value: model.token,
           })),
         ],
         onChoose: (value) =>
@@ -5281,12 +5321,21 @@ export function createComposer(options: ComposerOptions): Composer {
     });
   };
 
-  /** Drop a reference chip and its `@path` from the text (the last one without a path). */
-  const removeReference = (path: unknown) => {
+  /**
+   * Drop a file's or a model's chip and what names it in the text (the last one, files
+   * first, without a `path` or a `token`).
+   */
+  const removeReference = (payload: unknown) => {
     setDraft(target(), (draft) => {
-      const shown = referencesIn(draft);
-      const gone = typeof path === "string" ? path : shown.at(-1);
-      if (gone === undefined) return draft;
+      const path = field(payload, "path");
+      const token = field(payload, "token");
+      const gone = typeof path === "string" ? path : token ? undefined : referencesIn(draft).at(-1);
+      if (gone === undefined) {
+        const model =
+          typeof token === "string" ? token : modelsIn(draft.text, namedModels()).at(-1)?.token;
+        if (model === undefined) return draft;
+        return { ...draft, text: draft.text.replace(`${model} `, "").replace(model, "") };
+      }
       return {
         ...draft,
         references: (draft.references ?? []).filter((candidate) => candidate !== gone),
@@ -5473,7 +5522,7 @@ export function createComposer(options: ComposerOptions): Composer {
         return true;
       }
       case "composer.reference.remove":
-        removeReference(field(payload, "path"));
+        removeReference(payload);
         return true;
       case "composer.context.remove": {
         const id = field(payload, "id");
@@ -5922,6 +5971,10 @@ export function createComposer(options: ComposerOptions): Composer {
       const provider = providers.find((candidate) => candidate.instanceId === instanceId);
       return provider && providerName(provider);
     },
+    modelLabel: (reference) => {
+      const model = namedModels().get(reference);
+      return model ? modelChip(model) : null;
+    },
     cannotResume: (instanceId) =>
       providers.some(
         (provider) => provider.instanceId === instanceId && provider.resumesStoppedTurns === false,
@@ -6002,7 +6055,9 @@ export function createComposer(options: ComposerOptions): Composer {
         canTakeBack: uploads
           .outgoing()
           .some(({ lane, sending: gone }) => lane === detail?.id && !gone),
-        referenceCount: referencesIn(draftFor(target())).length,
+        referenceCount:
+          referencesIn(draftFor(target())).length +
+          modelsIn(draftFor(target()).text, namedModels()).length,
       };
     },
   };

@@ -621,6 +621,7 @@ export function createHost(options: HostOptions): Host {
     paneReplacedChanged: () => publishLayout(),
     onQuestionChange: () => composer?.sync(),
     agentName: (instanceId) => composer?.agentName(instanceId),
+    modelLabel: (reference) => composer?.modelLabel(reference) ?? null,
     cannotResume: (instanceId) => composer?.cannotResume(instanceId) ?? false,
     rewind: () => composer?.rewind,
     giveBack: (threadId, text, records, files) =>
@@ -1509,6 +1510,7 @@ export function createHost(options: HostOptions): Host {
     },
     ask: (spec) => ask.ask(spec),
     onUploads: () => threadView.uploadsChanged(),
+    onModels: () => threadView.modelsChanged(),
     startsFresh,
     inlineImages: (options.inlineImages ?? null) !== null,
     env: options.env ?? { VISUAL: process.env.VISUAL, EDITOR: process.env.EDITOR },
