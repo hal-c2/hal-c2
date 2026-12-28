@@ -89,7 +89,7 @@ Feature: Worktrees and setup scripts
 
   # Upstream #23241: a base picked before the branch had loaded stayed at "main" (or a stale
   # branch); until the user edits it, the base now follows the branch the checkout is on.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: An untouched worktree base follows the branch once it loads
     Given the user is choosing a new worktree before the checkout's branch has loaded
     When the checkout's branch loads as "release/stable"

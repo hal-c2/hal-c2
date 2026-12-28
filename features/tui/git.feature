@@ -242,7 +242,7 @@ Feature: Source control from the terminal
     Then the worktree is listed
     And removing it deletes the worktree and keeps the branch
 
-  @backlog @tui
+  @tui
   Scenario: Worktrees match the same project across environments
     Given "shop" is open on two environments
     Then worktrees on both are listed under the one project
