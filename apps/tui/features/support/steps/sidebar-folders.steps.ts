@@ -172,6 +172,8 @@ step(
 step(
   "the user chooses {string} from the folder for {string}",
   async (ctx: World, action: string, project: string) => {
+    // A thread of the other project is open, so only the folder can say which one is meant.
+    await selectThread(ctx, "Fix cart");
     const at = await findOnScreen(ctx, `▾ ${project}`);
     if (!at) throw new Error(`no folder for "${project}" on screen:\n${await snapshot(ctx)}`);
     await rightClick(ctx, { x: at.x + 2, y: at.y });
