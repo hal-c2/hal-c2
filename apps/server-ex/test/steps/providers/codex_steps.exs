@@ -184,6 +184,25 @@ defmodule HalC2.Steps.Providers.Codex do
     context
   end
 
+  step "the approval says it allows Codex to use the network until the turn ends", context do
+    context = Map.put(context, :request, World.await_request(context, @thread))
+    asked = await_item(context, &(&1["type"] == "approval_request"))
+    assert asked["reason"] == "Approving allows this until the turn ends:\n- use the network"
+    context
+  end
+
+  step "approving it lets Codex use the network in that turn and in no later one", context do
+    {_, runtime} = World.codex_runtime(context, @thread)
+    respond(context, "accept")
+    World.await_runs(context, @thread, ["completed"])
+    turn = %{"turnId" => runtime.turn.native_turn_id}
+
+    assert {:ok, %{"turn" => ["network"], "session" => []}} =
+             HalC2.JsonRpc.Connection.call(runtime.conn, "test/granted", turn, 10_000)
+
+    context
+  end
+
   step "Codex asked to run a command", context do
     context =
       context

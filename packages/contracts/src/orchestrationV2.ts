@@ -1368,7 +1368,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     appName: Schema.optional(Schema.String),
     /** Approval choices advertised by the provider (#8058). */
     options: Schema.optional(Schema.Array(ProviderApprovalOption)),
-    /** The provider's own reason for asking, when it says more than the prompt. */
+    /** What the prompt leaves out: the provider's reason for asking, or what approving allows. */
     reason: Schema.optional(Schema.String),
     /** The unified diff of the edit being asked about, when it is known and short. */
     diff: Schema.optional(Schema.String),
@@ -2185,7 +2185,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     appName: Schema.optional(Schema.String),
     /** Approval choices advertised by the provider (#8058). */
     options: Schema.optional(Schema.Array(ProviderApprovalOption)),
-    /** The provider's own reason for asking, when it says more than the prompt. */
+    /** What the prompt leaves out: the provider's reason for asking, or what approving allows. */
     reason: Schema.optional(Schema.String),
     /** The unified diff of the edit being asked about, when it is known and short. */
     diff: Schema.optional(Schema.String),
