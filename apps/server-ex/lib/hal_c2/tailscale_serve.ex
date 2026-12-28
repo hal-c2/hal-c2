@@ -166,6 +166,18 @@ defmodule HalC2.TailscaleServe do
   @spec status() :: {:ok, term} | {:error, :timed_out | :too_large} | :error
   def status, do: run(["status", "--json"])
 
+  @doc """
+  Whether Tailscale answers SSH on this machine itself, with no SSH server. Its status does
+  not say, and `tailscale down` leaves the setting on.
+  """
+  @spec ssh?() :: boolean
+  def ssh? do
+    case run(["debug", "prefs"]) do
+      {:ok, %{"RunSSH" => true} = prefs} -> prefs["WantRunning"] != false
+      _ -> false
+    end
+  end
+
   defp timed_out(what),
     do:
       "The Tailscale check timed out: `tailscale #{what}` did not answer within #{timeout()} ms. Is tailscaled stuck? Try `tailscale #{what}`."

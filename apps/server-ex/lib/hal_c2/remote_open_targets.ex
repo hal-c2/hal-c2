@@ -4,7 +4,8 @@ defmodule HalC2.RemoteOpenTargets do
   open a workspace in its own editor over SSH, most reachable first: the tailnet name
   works from anywhere on the tailnet, `<hostname>.local` only on the same LAN. Whether a
   name resolves from the client's machine only the client can find out; with no SSH
-  server listening here none can work, so none are named.
+  server listening here none can work, so none are named. One that listens on the
+  machine's tailnet address alone, or Tailscale's own, is reached by the tailnet name only.
   """
 
   @ssh_port 22
@@ -23,13 +24,35 @@ defmodule HalC2.RemoteOpenTargets do
   end
 
   defp resolve do
-    if listening?(), do: tailnet() ++ mdns(), else: []
+    cond do
+      # sshd can be bound to one address family only.
+      listening?(["127.0.0.1", "::1"]) -> tailnet() ++ mdns()
+      tailnet_ssh?() -> tailnet()
+      true -> []
+    end
   end
 
-  # sshd can be bound to one address family only.
-  defp listening? do
+  # A daemon that was taken down still tells the machine's name and addresses.
+  defp tailnet_ssh? do
+    case HalC2.TailscaleServe.status() do
+      {:ok, %{"BackendState" => state}} when state != "Running" -> false
+      {:ok, %{"Self" => %{"TailscaleIPs" => [_ | _] = ips}}} -> listening?(ips) or ssh?()
+      {:ok, _} -> ssh?()
+      _ -> false
+    end
+  end
+
+  defp ssh?, do: HalC2.TailscaleServe.ssh?()
+
+  defp listening?(addresses) do
     port = Application.get_env(:hal_c2, :remote_open_ssh_port, @ssh_port)
-    Enum.any?([{127, 0, 0, 1}, {0, 0, 0, 0, 0, 0, 0, 1}], &answers?(&1, port))
+
+    Enum.any?(addresses, fn address ->
+      case :inet.parse_strict_address(to_charlist(address)) do
+        {:ok, ip} -> answers?(ip, port)
+        _ -> false
+      end
+    end)
   end
 
   defp answers?(address, port) do
