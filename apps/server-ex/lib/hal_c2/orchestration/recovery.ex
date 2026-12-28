@@ -619,7 +619,7 @@ defmodule HalC2.Orchestration.Recovery do
                   state,
                   "turn-item",
                   item["id"],
-                  &Map.merge(&1, %{
+                  &Map.merge(NativeSubagent.drop_command(&1), %{
                     "status" => "interrupted",
                     "completedAt" => at,
                     "updatedAt" => at,

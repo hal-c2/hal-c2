@@ -5,12 +5,13 @@ defmodule HalC2.CodexCatalogPropTest do
   (`$CODEX_HOME/models_cache.json`, pingdotgg/t3code#18200): the account gains or
   loses the Ultrafast tier, another Codex client on the machine rewrites the cache
   with or without it, the user signs in with ChatGPT or an API key under another Codex
-  config, and the MC checks Codex or reads what it last found.
+  config, or Codex does not say which login it has, and the MC checks Codex or reads what
+  it last found.
 
   The promise: a check for a ChatGPT account lists Ultrafast exactly when the account is
   entitled to it at that check, whatever another client last wrote to the cache (an API
   key gets the cache as it is); the model offers its cyber access programs unless the
-  login is an API key and the config turns them off or cannot be read, by default the one
+  login is or may be an API key and the config turns them off or cannot be read, by default the one
   the config says; a turn sends the picked program or that default, and none without the
   choice; and between checks the MC shows and sends what its last check found.
 
@@ -98,7 +99,7 @@ defmodule HalC2.CodexCatalogPropTest do
     ultrafast = if state.login == "chatgpt", do: state.entitled, else: state.cached
 
     case state do
-      %{login: "apiKey", config: config} when config in [:off, :unread] ->
+      %{login: login, config: config} when login != "chatgpt" and config in [:off, :unread] ->
         {ultrafast, :none, {nil, nil}}
 
       %{config: config} ->
@@ -114,7 +115,8 @@ defmodule HalC2.CodexCatalogPropTest do
       {2, {:call, __MODULE__, :entitle, [boolean()]}},
       {2, {:call, __MODULE__, :other_client, [boolean()]}},
       {4,
-       {:call, __MODULE__, :sign_in, [oneof(["chatgpt", "apiKey"]), oneof(Map.keys(@configs))]}},
+       {:call, __MODULE__, :sign_in,
+        [oneof(["chatgpt", "apiKey", "unnamed", "unread"]), oneof(Map.keys(@configs))]}},
       {4, {:call, __MODULE__, :check, []}},
       {1, {:call, __MODULE__, :read, []}}
     ])

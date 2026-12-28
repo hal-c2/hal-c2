@@ -161,7 +161,55 @@ defmodule HalC2.Orchestration.CodexRewindTest do
       assert [%{"numTurns" => 1}] = asked(context, "thread/rollback")
       assert {_thread, ["one"]} = held(id)
     end
+
+    # Codex lost the conversation, so going on with the turn hands it the thread, which is
+    # a message as any other.
+    test "drops the message that handed it the thread when it had to go on in a new one",
+         context do
+      id = thread(context, @by_count)
+      send_message(id, "one", %{})
+      run = stopped(id)
+      lose_conversations(context, id)
+      send_message(id, "", %{"resumedRunId" => run})
+      assert [%{thread: old}, %{thread: old}, %{thread: new}] = native_turns(id)
+      assert new != old
+      refute is_map_key(List.last(provider_turns(id)), "noInput")
+      send_message(id, "two", %{})
+
+      assert {:ok, _} = rewind(id, 0)
+
+      assert [%{"numTurns" => 2}] = asked(context, "thread/rollback")
+      assert {^new, []} = held(id)
+    end
+
+    # An MC from before `noInput` counts the resumed turn's message, which would drop one
+    # the user kept: `givenHistory`, which it knows, has it leave the conversation instead.
+    test "marks a turn it was sent nothing for so that an older MC does not count it",
+         context do
+      id = thread(context, @by_count)
+      run = stopped(id)
+      send_message(id, "", %{"resumedRunId" => run})
+      send_message(id, "two", %{})
+
+      assert [first, %{"givenHistory" => true, "noInput" => true}, last] = provider_turns(id)
+
+      for turn <- [first, last],
+          key <- ~w(givenHistory noInput),
+          do: refute(is_map_key(turn, key))
+    end
   end
+
+  # The app-server stops and Codex's saved conversations are gone.
+  defp lose_conversations(%{dir: dir}, id) do
+    [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, id)
+    ref = Process.monitor(pid)
+    :ok = DynamicSupervisor.terminate_child(HalC2.Codex.Supervisor, pid)
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}
+    File.rm_rf!(Path.join([dir, "codex", "sessions"]))
+  end
+
+  defp provider_turns(id),
+    do: id |> current() |> StreamState.list("provider-turn") |> Enum.sort_by(& &1["ordinal"])
 
   # The run of a message Codex was working on when the user pressed Stop.
   defp stopped(id) do

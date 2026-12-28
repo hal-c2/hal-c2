@@ -387,9 +387,13 @@ defmodule HalC2.Orchestration.NativeSubagent do
     sub
   end
 
-  @doc "Shows what the running subagent is doing now, on its entity and its turn item."
+  @doc """
+  Shows what the running subagent is doing now, on its entity and its turn item. A command
+  can hold a call of `request_secret`: its value stays out (`HalC2.SecretInput`).
+  """
   def progress(sub, text, opts \\ []) do
     at = Entities.now()
+    text = HalC2.SecretInput.hide_text(text)
     put = &Map.merge(&1, %{"progress" => text, "updatedAt" => at})
 
     HalC2.Streams.transact(sub.thread, :thread, fn state ->

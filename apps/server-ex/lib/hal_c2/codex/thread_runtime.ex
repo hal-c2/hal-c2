@@ -1716,6 +1716,15 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp resend_stop(state), do: state
 
+  # What a rewind past the provider turn must know of what Codex was sent for `turn`
+  # (`HalC2.Orchestration.Rollback`): the thread's history went in as Codex's own, or it had
+  # nothing to say (`noInput`). An MC from before `noInput` would count the latter's message
+  # and drop one the user kept, so it finds what makes it leave the native thread instead.
+  defp sent(%{given_history: true}), do: %{"givenHistory" => true}
+
+  defp sent(turn),
+    do: if(codex_input(turn) == [], do: %{"givenHistory" => true, "noInput" => true}, else: %{})
+
   # The run is Codex's turn `native_turn` from here.
   defp native_turn_started(state, turn, native_turn) do
     at = Entities.now()
@@ -1744,7 +1753,7 @@ defmodule HalC2.Codex.ThreadRuntime do
           state
           |> provider_turn(ids, native_turn, turn.run_ordinal, at)
           |> Map.merge(turn_tokens(state, stream, native_turn, false))
-          |> Map.merge(if turn[:given_history], do: %{"givenHistory" => true}, else: %{})
+          |> Map.merge(sent(turn))
         ),
         Orchestration.upsert(
           stream,
@@ -2504,7 +2513,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   # it reads as in front of a message; the conversation goes in as Codex marks what it is
   # to trust no further than a document, as it holds what other agents and tools said.
   # Only a native thread that has run nothing takes it (`:unused`), since a rewind of Codex
-  # cannot take it back out (`givenHistory` on the provider turn). What a conversation
+  # cannot take it back out (`givenHistory` on the provider turn, `sent/1`). What a conversation
   # already going missed stays ahead of the message, as does all of it on a Codex from
   # before `thread/inject_items` (0.121), and what a resume with nothing else to say is
   # handed (`Handoff.bare_resume?/1`).

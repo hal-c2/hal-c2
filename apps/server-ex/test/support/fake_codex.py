@@ -1219,8 +1219,12 @@ for line in sys.stdin:
     # fails once while the FAKE_CODEX_CONSUME_FAIL file exists.
     elif method == "account/read":
         kind = os.environ.get("FAKE_CODEX_ACCOUNT", "chatgpt")
+        # "unnamed" is an account without its type, "unread" one Codex cannot read.
+        if kind == "unread":
+            send({"id": mid, "error": {"code": -32603, "message": "account is unavailable"}})
+            continue
         # FAKE_CODEX_PLAN is the planType the account reports (default "pro").
-        account = None if kind == "none" else {"type": kind, "email": "me@example.com", "planType": os.environ.get("FAKE_CODEX_PLAN", "pro")}
+        account = None if kind == "none" else {"type": None if kind == "unnamed" else kind, "email": "me@example.com", "planType": os.environ.get("FAKE_CODEX_PLAN", "pro")}
         send({"id": mid, "result": {"account": account, "requiresOpenaiAuth": True}})
     # FAKE_CODEX_RESET_CREDITS sets how many reset credits are banked (default two);
     # FAKE_CODEX_CONSUME_OUTCOME is what a redemption answers (default "reset").

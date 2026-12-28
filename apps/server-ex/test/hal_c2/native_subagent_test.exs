@@ -326,6 +326,28 @@ defmodule HalC2.Orchestration.NativeSubagentTest do
     end
   end
 
+  test "a pasted secret in what a subagent does now stays out of the thread" do
+    ids = %{
+      thread: "p",
+      run: "r1",
+      root_node: "node:root:r1",
+      provider_thread: "pt",
+      driver: "codex"
+    }
+
+    sub = NativeSubagent.start(ids, "agent-1", %{"prompt" => "Pair the phone"})
+    script = ~s|node -e 'request_secret({pastedSecret: "pair-7421"})'|
+
+    for opts <- [[], [thinking: true]] do
+      NativeSubagent.progress(sub, script, opts)
+      assert [{_, shown}, {_, shown}] = progress(sub)
+      assert shown =~ "request_secret"
+
+      for id <- ["p", sub.child],
+          do: refute(inspect(HalC2.Streams.state(id), limit: :infinity) =~ "pair-7421")
+    end
+  end
+
   # Review of #1398 (Copilot): the try read which run drives the subagent, then settled
   # the work in its thread in a transaction of its own. The run that resumed it, and
   # the command it started in its thread, landed between the two, and the try failed

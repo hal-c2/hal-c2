@@ -607,7 +607,8 @@ defmodule HalC2.Codex.Provider do
 
   # What decides the Cyber Access choice of the models that have one: whether Codex's
   # config turns Daybreak on (`:unknown` when it could not be read), and whether this login
-  # is one without the programs: an API key where the config turns them off, or may.
+  # may be one without the programs: an API key where the config turns them off, or may. A
+  # login Codex does not name, or that could not be read, may be one too.
   defp cyber_access_config(conn, models, config, deadline) do
     off? = config == nil or config["features"]["api_key_cyber_access_programs"] == false
 
@@ -615,12 +616,15 @@ defmodule HalC2.Codex.Provider do
       daybreak: if(config, do: config["daybreak"] == true, else: :unknown),
       unavailable:
         off? and Enum.any?(models, &cyber_access/1) and
-          match?(
-            {:ok, %{"account" => %{"type" => "apiKey"}}},
-            safe_call(conn, "account/read", %{}, remaining(deadline))
-          )
+          not other_login?(safe_call(conn, "account/read", %{}, remaining(deadline)))
     }
   end
+
+  # Whether `account/read` answered with a login that is not an API key.
+  defp other_login?({:ok, %{"account" => %{"type" => type}}}) when is_binary(type),
+    do: type != "apiKey"
+
+  defp other_login?(_read), do: false
 
   defp safe_call(conn, method, params, timeout) do
     Connection.call(conn, method, params, timeout)
@@ -1001,28 +1005,43 @@ defmodule HalC2.Codex.Provider do
   # The instance's own list (its account's models and configured tier); an instance
   # not checked yet shows the built-in instance's, else the defaults. Codex lists only
   # the models it knows, never asking a proxy, so one a plugin's proxy serves besides
-  # (`HalC2.Plugins.ProviderRoutes.put_models/2`) follows them.
+  # (`HalC2.Plugins.ProviderRoutes.put_models/2`) follows them. What this machine's login
+  # may use says nothing of a proxy's, so an instance a plugin sends elsewhere offers no
+  # cyber access programs, however its models came here.
   defp entry_models(id) do
     listed = listed_models(id) || :persistent_term.get(@key, @default_models)
     known = MapSet.new(listed, & &1["slug"])
+    routed = HalC2.Plugins.ProviderRoutes.models(id)
+    routed? = routed != nil or HalC2.Plugins.ProviderRoutes.get(id) != nil
 
     served =
       for %{"slug" => slug} = model <-
-            (HalC2.Plugins.ProviderRoutes.models(id) || %{})["models"] || [],
+            (routed || %{})["models"] || [],
           not MapSet.member?(known, current_slug(slug)) do
-        descriptors =
-          for {id, descriptor} <- Enum.sort(fallback_descriptors(slug)),
-              id != "cyberAccessProgram",
-              do: descriptor
-
-        Map.put(
+        without_cyber_access(
           model,
-          "capabilities",
-          if(descriptors != [], do: %{"optionDescriptors" => descriptors})
+          for({_id, descriptor} <- Enum.sort(fallback_descriptors(slug)), do: descriptor)
         )
       end
 
-    listed ++ served
+    if routed?,
+      do:
+        Enum.map(
+          listed,
+          &without_cyber_access(&1, get_in(&1, ["capabilities", "optionDescriptors"]) || [])
+        ) ++ served,
+      else: listed
+  end
+
+  # `model` with those of its options `descriptors` a proxy's turns can have.
+  defp without_cyber_access(model, descriptors) do
+    kept = Enum.reject(descriptors, &(&1["id"] == "cyberAccessProgram"))
+
+    Map.put(
+      model,
+      "capabilities",
+      if(kept != [], do: %{"optionDescriptors" => kept})
+    )
   end
 
   defp models_key("codex"), do: @key
