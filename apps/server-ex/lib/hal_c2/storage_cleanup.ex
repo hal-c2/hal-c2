@@ -1982,8 +1982,9 @@ defmodule HalC2.StorageCleanup do
   end
 
   # Tests pause a sweep at a stage: `:sweeping` the worktrees root, `:measuring` or
-  # `:removing` a worktree, `:branch` its branch (before the last look at who is on it), `:deleting` an old file (before its rule is read again):
-  # `{module, function, args}`, called with the stage and the path.
+  # `:removing` a worktree, `:branch` its branch (before the last look at who is on it),
+  # `:deleting` an old file (before its rule is read again): `{module, function, args}`,
+  # called with the stage and the path.
   defp hook(stage, path) do
     case Application.get_env(:hal_c2, :storage_cleanup_hook) do
       {m, f, a} -> apply(m, f, a ++ [stage, path])
