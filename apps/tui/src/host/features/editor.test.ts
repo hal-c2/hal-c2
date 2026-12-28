@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import * as NodeFSP from "node:fs/promises";
 
 import type { TuiFileText } from "../../connection.ts";
+import { LINKED_READ_ONLY } from "../openedFile.ts";
 import { createEditorFeature } from "./editor.ts";
 import type { FeatureKit } from "./kit.ts";
 
@@ -61,14 +62,17 @@ describe("opening a cited file", () => {
     expect(several.last).toBe("Could not read plan.md.");
   });
 
-  it("takes one beside the workspace, or named in full, from where it is", async () => {
-    for (const [path, read] of [
-      ["../notes/plan.md", "/notes/plan.md"],
-      ["/repo/docs/plan.md", "docs/plan.md"],
-    ]) {
-      const { asked, opened } = await follow(() => text("plan"), undefined, path);
-      expect([...new Set(asked)]).toEqual([read!]);
-      expect(opened).toEqual(["plan"]);
+  it("takes one named in full from where it is, for writing only in the project", async () => {
+    for (const [path, read, writable] of [
+      ["/repo/docs/plan.md", "docs/plan.md", true],
+      ["/two/docs/plan.md", "/two/docs/plan.md", true],
+      ["../notes/plan.md", "/notes/plan.md", false],
+      ["/two/../notes/plan.md", "/notes/plan.md", false],
+    ] as const) {
+      const { asked, last, opened } = await follow(() => text("plan"), undefined, path);
+      expect([...new Set(asked)]).toEqual([read]);
+      expect(opened).toEqual(writable ? ["plan"] : []);
+      if (!writable) expect(last).toBe(LINKED_READ_ONLY);
     }
   });
 

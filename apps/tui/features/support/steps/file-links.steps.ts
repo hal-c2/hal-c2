@@ -218,8 +218,9 @@ step("{string} in the thread's workspace opens", async (ctx: LinkedWorld, path: 
 step("the link opens as written", async (ctx: LinkedWorld) => {
   expect(viewer(ctx)).toMatchObject({
     path: "index.ts",
-    message: `failed to read file: there is no ${ROOT}/index.ts here. Several files here end in index.ts.`,
+    message: `failed to read file: there is no ${ROOT}/index.ts here (looked up in ${ROOT}). Several files here end in index.ts.`,
   });
+  await resize(ctx, 200, 40);
   expect(await snapshot(ctx)).toContain("Several files here end in index.ts.");
 });
 
@@ -294,9 +295,9 @@ step(
   async (ctx: LinkedWorld, machine: string) => {
     await clickText(ctx, "the page after");
     await settleUi(ctx);
-    const message = `failed to read file: there is no ${ROOT}/shots/after.png on ${machine}.`;
+    const message = `failed to read file: there is no ${ROOT}/shots/after.png on ${machine} (looked up in ${ROOT}).`;
     expect(viewer(ctx)).toMatchObject({ path: "shots/after.png", message });
-    expect(await snapshot(ctx)).toContain(`on ${machine}.`);
+    expect(await snapshot(ctx)).toContain(`on ${machine}`);
   },
 );
 

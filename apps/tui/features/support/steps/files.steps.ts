@@ -32,6 +32,8 @@ export interface FilesWorld extends World {
   listedPaths?: string[];
   listError?: string;
   readErrors?: Record<string, string>;
+  /** Of `readErrors`, those the MC gave about the file itself, not its platform's. */
+  judged?: Set<string>;
   /** Files larger than the MC reads whole: `files` holds the first 1 MB it sends. */
   truncated?: Set<string>;
   /** Stands in for the user's editor once a step sets it. */
@@ -79,7 +81,10 @@ export async function openOnWorkspace(ctx: FilesWorld, workspaceRoot: string, na
     },
     readFile: async (_cwd, path) => {
       const error = ctx.readErrors?.[path];
-      if (error) throw new Error(error);
+      if (error) {
+        const failure = ctx.judged?.has(path) ? "binary_file" : "operation_failed";
+        throw Object.assign(new Error(error), { failure });
+      }
       const contents = ctx.files![path];
       return contents === undefined
         ? null
@@ -128,7 +133,7 @@ export async function openFile(ctx: FilesWorld, path: string) {
     const row = files(ctx).rows.find((candidate) => candidate.path === folder);
     if (!row) continue; // compacted into a deeper folder row
     await selectRow(ctx, folder);
-    if (row.text.includes("▸ " + segments[depth - 1])) await pressKey(ctx, "Enter");
+    if (row.text.slice(2).includes("▸")) await pressKey(ctx, "Enter");
   }
   await selectRow(ctx, path);
   await pressKey(ctx, "Enter");
@@ -167,6 +172,7 @@ step("the environment cannot list {string}", (ctx: FilesWorld) => {
 step("{string} cannot be read", (ctx: FilesWorld, path: string) => {
   ctx.files = { ...(ctx.files ?? DEFAULT_FILES()), [path]: "" };
   (ctx.readErrors ??= {})[path] = "not a text file";
+  (ctx.judged ??= new Set()).add(path);
 });
 step("reading {string} fails", (ctx: FilesWorld, path: string) => {
   ctx.files ??= DEFAULT_FILES();
@@ -278,6 +284,8 @@ step("the browser shows the error", listingFailed);
 step("the user is told the files could not be listed", listingFailed);
 
 step("the workspace listing uses backslash separators", async (ctx: FilesWorld) => {
+  // Only on Windows is a backslash no part of a name.
+  await openOnWorkspace(ctx, "C:\\Users\\sam\\shop");
   ctx.listedPaths = ["src\\app.ts", "src\\lib\\cart.ts", "README.md", "src/index.ts"];
   await browse(ctx);
 });
@@ -327,7 +335,7 @@ step("the user is reading {string} in the file browser", openFile);
 
 async function shownWithColouring(ctx: World, path: string) {
   const lines = (await settle(ctx)).split("\n");
-  const header = lines.findIndex((line) => line.includes(`file · ${path}`));
+  const header = lines.findIndex((line) => line.includes(`shop · ${path}`));
   expect(header).toBeGreaterThanOrEqual(0);
   expect(lines[header + 1]).toContain("export const line1: number = 1;");
   expect(files(ctx).viewer).toMatchObject({ path, status: "ready", filetype: "typescript" });

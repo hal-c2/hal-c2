@@ -64,6 +64,7 @@ import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import type { EditPrompt } from "./promptLists.ts";
 import type { PromptStashStore } from "./promptStash.ts";
 import { memoryUsageView, type UsageViewStore } from "./usageViewSetting.ts";
+import type { PreferredEditorStore } from "./preferredEditorSetting.ts";
 import { memoryTimestampFormat, type TimestampFormatStore } from "./timestampFormatSetting.ts";
 import {
   EFFORT_DISPLAY_LABELS,
@@ -238,6 +239,8 @@ export interface HostOptions {
   readonly colourTheme?: ColourThemeStore;
   /** Where this device keeps the view the usage page was last set to (default: this run only). */
   readonly usageView?: UsageViewStore;
+  /** Where this device keeps the editor files open in (default: this run only). */
+  readonly preferredEditor?: PreferredEditorStore;
   /** Where this device keeps the Space pane's expanded project sections (default: this run only). */
   readonly projectSections?: MutedThreadsStore;
   /**
@@ -1188,6 +1191,14 @@ export function createHost(options: HostOptions): Host {
       const id = machineOf(filesProject) ?? machines[0]?.id;
       return machines.find((machine) => machine.id === id)?.label || null;
     },
+    project: () =>
+      store.getState().shell?.projects.find((project) => project.id === filesProject)?.title ??
+      null,
+    drawsImages: (options.inlineImages ?? null) !== null,
+    ...(options.cellPixels ? { cellPixels: options.cellPixels } : {}),
+    ...(options.decodeImage ? { decodeImage: options.decodeImage } : {}),
+    ...(options.preferredEditor ? { preferredEditor: options.preferredEditor } : {}),
+    menu: (spec) => composer!.pick(spec),
     height: () => layout.panesRows,
     width: () => layout.chatWidth,
     setOpen: (open) => {

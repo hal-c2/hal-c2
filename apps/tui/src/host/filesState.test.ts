@@ -169,15 +169,21 @@ describe("opening a file an agent names", () => {
   it("says why it cannot be read", async () => {
     const { files, state } = viewerOf((path) => {
       if (path === "gone.ts") return null;
-      throw new Error("'src/v1.2' is not a file.");
+      throw path === "locked.ts"
+        ? Object.assign(new Error("eacces"), { failure: "operation_failed" })
+        : Object.assign(new Error("'src/v1.2' is not a file."), { failure: "path_not_file" });
     });
     const said = async (path: string) => {
       files.dispatch("files.view", { path });
       await files.settled();
       return state()!.viewer!.message;
     };
-    expect(await said("gone.ts")).toBe("failed to read file: there is no /w/gone.ts here.");
+    expect(await said("gone.ts")).toBe(
+      "failed to read file: there is no /w/gone.ts here (looked up in /w).",
+    );
     expect(await said("src/v1.2")).toBe("failed to read file: 'src/v1.2' is not a file.");
+    // What the MC's platform said is no help.
+    expect(await said("locked.ts")).toBe("failed to read file: locked.ts (looked up in /w).");
   });
 });
 
