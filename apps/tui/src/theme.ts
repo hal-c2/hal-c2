@@ -244,7 +244,8 @@ const lasting = (status: ThreadStatus, since: string | null | undefined): Thread
 
 /**
  * The status as a row words it: with how long it has lasted where that is known ("Working 26s").
- * Seconds under a minute, then whole minutes, so a long run redraws the list once a minute.
+ * Seconds under a minute, then whole minutes, so a long run redraws the list once a minute; a
+ * pull request can be waited on for days, which read as days and hours.
  */
 export function threadStatusText(status: ThreadStatus, nowMs: number): string {
   const since = status.since === undefined ? Number.NaN : Date.parse(status.since);
@@ -253,9 +254,20 @@ export function threadStatusText(status: ThreadStatus, nowMs: number): string {
   if (seconds < 60) return `${status.label} ${seconds}s`;
   const minutes = Math.floor(seconds / 60);
   const hours = Math.floor(minutes / 60);
-  return [status.label, hours > 0 && `${hours}h`, minutes % 60 > 0 && `${minutes % 60}m`]
-    .filter(Boolean)
-    .join(" ");
+  const days = Math.floor(hours / 24);
+  const units =
+    days > 0
+      ? ([
+          [days, "d"],
+          [hours % 24, "h"],
+        ] as const)
+      : ([
+          [hours, "h"],
+          [minutes % 60, "m"],
+        ] as const);
+  return [status.label, ...units.filter(([count]) => count > 0).map((unit) => unit.join(""))].join(
+    " ",
+  );
 }
 
 /** When `threadStatusText` next says something else, or null for a status with no time. */
@@ -263,7 +275,7 @@ export function threadStatusChangesAt(status: ThreadStatus, nowMs: number): numb
   const since = status.since === undefined ? Number.NaN : Date.parse(status.since);
   if (!Number.isFinite(since) || !Number.isFinite(nowMs)) return null;
   const elapsed = Math.max(0, nowMs - since);
-  const step = elapsed < 60_000 ? 1_000 : 60_000;
+  const step = elapsed < 60_000 ? 1_000 : elapsed < 86_400_000 ? 60_000 : 3_600_000;
   return nowMs - (elapsed % step) + step;
 }
 

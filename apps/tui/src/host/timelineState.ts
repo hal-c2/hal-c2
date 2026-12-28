@@ -841,7 +841,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
   };
 }
 
-/** Earlier turns' work beside a running turn, which is what Stop stops meanwhile. */
+/** Background work as a list of what each piece is: a monitor, and all of it beside a running turn. */
 const listedWork = (
   tasks: ReadonlyArray<PendingBackgroundWorkTask>,
   palette: Palette,
@@ -862,9 +862,12 @@ const listedWork = (
   ),
 ];
 
+const COMMAND_TASKS = new Set(["command_execution", "local_bash", "command"]);
+
 /**
- * What a finished turn left running, with the Stop that ends it. "◌" (what waits, as a starting
- * thread) is for work the agent goes on from; a dev server it left behind is only running.
+ * What a finished turn left running, with the Stop that ends it: what the agent goes on from
+ * reads "Waiting on", a command it left behind "Running: <command>", and anything else (a
+ * monitor) is listed as background work, for it is no command.
  */
 function workLeftRunning(
   tasks: ReadonlyArray<PendingBackgroundWorkTask>,
@@ -873,29 +876,35 @@ function workLeftRunning(
   const awaited = holdingBackgroundWork(tasks);
   const named = (task: PendingBackgroundWorkTask) =>
     task.description ?? task.taskType ?? "background work";
+  const left = tasks.filter((task) => !awaited.includes(task));
+  const isCommand = (task: PendingBackgroundWorkTask) => COMMAND_TASKS.has(task.taskType ?? "");
+  const others = left.filter((task) => !isCommand(task));
   const rows = [
     ...(awaited.length === 0
       ? []
       : [
-          styled(
-            chunk("◌ ", { fg: palette.accent }),
-            chunk(
-              awaited.length === 1
-                ? "Waiting on background task"
-                : `Waiting on ${awaited.length} background tasks`,
-              { fg: palette.text },
+          line(
+            styled(
+              chunk("◌ ", { fg: palette.accent }),
+              chunk(
+                awaited.length === 1
+                  ? "Waiting on background task"
+                  : `Waiting on ${awaited.length} background tasks`,
+                { fg: palette.text },
+              ),
+              chunk(` · ${awaited.map(named).join(", ")}`, { fg: palette.dim }),
             ),
-            chunk(` · ${awaited.map(named).join(", ")}`, { fg: palette.dim }),
           ),
         ]),
-    ...tasks
-      .filter((task) => !awaited.includes(task))
-      .map((task) => styled(chunk(`● Running: ${named(task)}`, { fg: palette.dim }))),
+    ...left
+      .filter(isCommand)
+      .map((task) => line(styled(chunk(`● Running: ${named(task)}`, { fg: palette.dim })))),
+    ...(others.length === 0 ? [] : listedWork(others, palette)),
   ];
   return rows.map((row, index) =>
     index > 0
-      ? line(row)
-      : line(row, null, null, {
+      ? row
+      : line(row.text, null, null, {
           action: "composer.interrupt",
           payload: null,
           text: styled(chunk("■ Stop", { fg: palette.error })),

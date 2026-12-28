@@ -31,7 +31,7 @@ describe("how long a status has lasted", () => {
   );
   const after = (seconds: number) => Date.parse(start) + seconds * 1000;
 
-  it("counts seconds, then whole minutes, then hours", () => {
+  it("counts seconds, then whole minutes, then hours, then days", () => {
     for (const [seconds, text] of [
       [-5, "Working 0s"],
       [26, "Working 26s"],
@@ -39,6 +39,9 @@ describe("how long a status has lasted", () => {
       [119, "Working 1m"],
       [3600, "Working 1h"],
       [3900, "Working 1h 5m"],
+      [86_399, "Working 23h 59m"],
+      [86_400, "Working 1d"],
+      [3 * 86_400 + 4 * 3600 + 300, "Working 3d 4h"],
     ] as const) {
       expect(threadStatusText(working, after(seconds))).toBe(text);
     }
@@ -48,6 +51,8 @@ describe("how long a status has lasted", () => {
     expect(threadStatusChangesAt(working, after(26.4))).toBe(after(27));
     expect(threadStatusChangesAt(working, after(59.5))).toBe(after(60));
     expect(threadStatusChangesAt(working, after(90))).toBe(after(120));
+    expect(threadStatusChangesAt(working, after(86_390))).toBe(after(86_400));
+    expect(threadStatusChangesAt(working, after(86_500))).toBe(after(90_000));
     const idle = resolveThreadStatus(tshell({ workingSince: start }));
     expect(threadStatusText(idle, after(26))).toBe(idle.label);
     expect(threadStatusChangesAt(idle, after(26))).toBeNull();
