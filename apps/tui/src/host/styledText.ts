@@ -24,6 +24,7 @@ export interface ChunkStyle {
   readonly fg?: RGBA;
   readonly bg?: RGBA;
   readonly bold?: boolean;
+  readonly dim?: boolean;
   readonly italic?: boolean;
   readonly underline?: boolean;
   readonly strikethrough?: boolean;
@@ -33,6 +34,7 @@ export interface ChunkStyle {
 export function chunk(text: string, style: ChunkStyle = {}): TextChunk {
   const attributes =
     (style.bold ? TextAttributes.BOLD : 0) |
+    (style.dim ? TextAttributes.DIM : 0) |
     (style.italic ? TextAttributes.ITALIC : 0) |
     (style.underline ? TextAttributes.UNDERLINE : 0) |
     (style.strikethrough ? TextAttributes.STRIKETHROUGH : 0);

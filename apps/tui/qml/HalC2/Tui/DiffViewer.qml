@@ -2,7 +2,8 @@ import OpenTUI
 
 // A thread's changes (Shell.state.diff): all changes or one turn, one section
 // per file with its language. Open in the host's "diff" mode: ↑/↓ change the
-// scope, s switches split and stacked, PgUp/PgDn scroll, Esc closes.
+// scope, s switches split and stacked, Tab goes to the next file and Enter (or a
+// click on its name) folds it, PgUp/PgDn scroll, Esc closes.
 Rectangle {
     id: viewer
     objectName: "diffViewer"
@@ -79,11 +80,22 @@ Rectangle {
                     marginBottom: 1
                     Item {
                         flexDirection: "row"
-                        Text { text: modelData.path; font.bold: true }
+                        onMouseDown: Shell.dispatch("diff.toggleFile", { path: modelData.path })
+                        Text {
+                            flexShrink: 0
+                            text: modelData.folded ? "▸ " : "▾ "
+                            color: modelData.current ? Theme.colors.accent : Theme.colors.dim
+                        }
+                        Text {
+                            text: modelData.path
+                            color: modelData.current ? Theme.colors.accent : Theme.colors.text
+                            font.bold: true
+                        }
                         Text { text: modelData.label; color: Theme.colors.dim }
                     }
                     Diff {
                         objectName: "diffBody-" + modelData.path
+                        visible: !modelData.folded
                         text: modelData.body
                         filetype: modelData.filetype
                         view: viewer.diff.view
