@@ -55,6 +55,54 @@ const latestTurn = (over: Record<string, unknown>): OrchestrationThread["latestT
   over as unknown as OrchestrationThread["latestTurn"];
 
 describe("deriveTimelineEntries", () => {
+  describe("Given a settled turn that ran a subagent and compacted its context", () => {
+    const itemActivity = (id: string, second: number, turnItem: Record<string, unknown>) => ({
+      ...toolActivity(id, `2026-06-19T00:00:0${second}.000Z`, "t1"),
+      payload: { itemType: "dynamic_tool_call", title: String(turnItem.label), turnItem },
+    });
+    const rows = (subagentStatus: string) =>
+      deriveTimelineEntries(
+        [
+          message("u1", "user", "2026-06-19T00:00:00.000Z", { turnId: "t1" }),
+          message("a1", "assistant", "2026-06-19T00:00:09.000Z", { turnId: "t1" }),
+        ],
+        [
+          toolActivity("w1", "2026-06-19T00:00:01.000Z", "t1"),
+          itemActivity("w2", 2, { type: "compaction", label: "Compacted" }),
+          toolActivity("w3", "2026-06-19T00:00:03.000Z", "t1"),
+          itemActivity("w4", 4, { type: "subagent", label: "Reader", status: subagentStatus }),
+        ] as OrchestrationThreadActivity[],
+        latestTurn({
+          turnId: "t1",
+          state: "completed",
+          startedAt: "2026-06-19T00:00:00.000Z",
+          completedAt: "2026-06-19T00:00:09.000Z",
+        }),
+      );
+    const fold = (status: string) => {
+      const row = rows(status).find((entry) => entry.kind === "turn-fold");
+      return row?.kind === "turn-fold" ? row : null;
+    };
+
+    it("then the compaction stands alone among the calls, and the folded turn says it", () => {
+      expect(
+        fold("completed")?.hiddenRows.map((row) =>
+          row.kind === "work" ? row.groupedEntries.map((entry) => entry.id) : row.kind,
+        ),
+      ).toEqual([["w1"], ["w2"], ["w3", "w4"]]);
+      expect(fold("completed")?.compacted).toBeTruthy();
+    });
+
+    it("then a subagent still at work stays outside the fold until it ends", () => {
+      const outside = (status: string) =>
+        rows(status).some(
+          (row) => row.kind === "work" && row.groupedEntries.some((entry) => entry.id === "w4"),
+        );
+      expect(["pending", "running", "waiting"].map(outside)).toEqual([true, true, true]);
+      expect(["completed", "failed", "cancelled"].map(outside)).toEqual([false, false, false]);
+    });
+  });
+
   it("Given messages and tool activities, then they interleave in chronological order", () => {
     const rows = deriveTimelineEntries(
       [

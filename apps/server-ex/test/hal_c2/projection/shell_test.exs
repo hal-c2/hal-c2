@@ -244,6 +244,25 @@ defmodule HalC2.Projection.ShellTest do
            }
   end
 
+  test "a pending request for a secret says so, without what it asks for" do
+    request = %{
+      "id" => "secret",
+      "kind" => "user_input",
+      "status" => "pending",
+      "createdAt" => "2026-09-01T10:00:00.000Z",
+      "secret" => %{"label" => "Deploy token", "reason" => "To deploy"}
+    }
+
+    shell = Shell.thread_shell(state([{"thread", @thread}, {"runtime-request", request}]))
+
+    assert shell["pendingRuntimeRequest"] == %{
+             "id" => "secret",
+             "kind" => "user_input",
+             "createdAt" => "2026-09-01T10:00:00.000Z",
+             "secret" => true
+           }
+  end
+
   test "only an active proposed plan is actionable" do
     plan = fn status ->
       {"plan", %{"id" => "plan-#{status}", "kind" => "proposed_plan", "status" => status}}

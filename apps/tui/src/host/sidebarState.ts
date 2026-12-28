@@ -1,4 +1,4 @@
-import { canSnooze, snoozeWakeLabel } from "@hal-c2/client-runtime/state/thread-settled";
+import { snoozeWakeLabel } from "@hal-c2/client-runtime/state/thread-settled";
 import type {
   ShellSidebarDraft,
   ShellSidebarProject,
@@ -20,7 +20,12 @@ import {
   inScope,
 } from "../sidebar.logic.ts";
 import { clip, clipMiddle, padClip } from "../format.ts";
-import { isOwnThread, projectLabel, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
+import {
+  isOwnThread,
+  mayBeSnoozed,
+  projectLabel,
+  type TuiThreadShell,
+} from "../orchestrationV2Adapter.ts";
 import {
   ansi,
   relativeTime,
@@ -267,7 +272,7 @@ function toSidebarThread(
         : null,
     wokeAt: visibleWokeAt(thread, now),
     canSettle,
-    canSnooze: thread.childRequest === undefined && canSnooze(thread, { now }),
+    canSnooze: mayBeSnoozed(thread, now),
     section: row.section,
     ...(row.folder === undefined ? {} : { folder: projectKey(row.folder) }),
     projectName: row.projectTitle,
