@@ -3542,6 +3542,11 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
     message: Schema.String,
     detail: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
+    /**
+     * What went wrong in full, for a client to open from the short `message`. The MC
+     * sends it in its `rpc.error` detail for a command its own storage failed.
+     */
+    explanation: Schema.optional(Schema.String),
   },
 ) {}
 

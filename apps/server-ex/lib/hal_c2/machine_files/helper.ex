@@ -40,7 +40,7 @@ defmodule HalC2.MachineFiles.Helper do
     ]
 
     Enum.find(candidates, &(is_binary(&1) and File.regular?(&1))) ||
-      System.find_executable(@name)
+      HalC2.Executable.find(@name)
   end
 
   @doc "Starts the helper mounting at `root`: `{:ok, port, os_pid}`."
@@ -139,7 +139,7 @@ defmodule HalC2.MachineFiles.Helper do
   defp unescape(field),
     do: Regex.replace(~r/\\([0-7]{3})/, field, fn _, oct -> <<String.to_integer(oct, 8)>> end)
 
-  defp fusermount, do: System.find_executable("fusermount3")
+  defp fusermount, do: HalC2.Executable.find("fusermount3")
 
   defp fusermount(args) do
     case fusermount() do

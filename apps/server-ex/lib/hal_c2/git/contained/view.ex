@@ -234,7 +234,7 @@ defmodule HalC2.Git.Contained.View do
   # one the MC writes.
   # sobelow_skip ["Traversal.FileModule"]
   defp lfs_hook(hooks, common) do
-    if File.dir?(Path.join(common, "lfs")) and System.find_executable("git-lfs") do
+    if File.dir?(Path.join(common, "lfs")) and HalC2.Executable.find("git-lfs") do
       file = Path.join(hooks, "pre-push")
       File.write!(file, "#!/bin/sh\nexec git lfs pre-push \"$@\"\n")
       File.chmod!(file, 0o700)

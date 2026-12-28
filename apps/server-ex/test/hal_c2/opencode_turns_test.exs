@@ -325,6 +325,73 @@ defmodule HalC2.Acp.OpencodeTurnsTest do
     end
   end
 
+  describe "a goal OpenCode reports" do
+    setup %{fake: fake} do
+      configure(fake, [%{"update" => goal("active")}, %{"text" => "On it."}])
+      send_message("m1", "/goal Ship it")
+      await(fn -> ended?(1) end)
+    end
+
+    test "shows in the thread, and changes and goes with OpenCode's between turns" do
+      assert shown_goal() == %{"objective" => "Ship it", "status" => "active"}
+      {pid, %{conn: conn, session_id: session}} = runtime()
+
+      for {reported, shown} <- [
+            {"paused", "paused"},
+            {"complete", "complete"},
+            # A state this MC has no name for is no work under way.
+            {"a later state", "paused"}
+          ] do
+        deliver(pid, conn, session, goal(reported))
+        assert shown_goal()["status"] == shown
+      end
+
+      deliver(pid, conn, session, goal(nil))
+      assert shown_goal() == nil
+    end
+
+    # OpenCode reports its goal each round, with what its reviewer counted.
+    test "is written only when what shows of it changes" do
+      {pid, %{conn: conn, session_id: session}} = runtime()
+      before = HalC2.Streams.state(@tid)
+      deliver(pid, conn, session, put_in(goal("active"), ["_meta", "opencode/goal", "rounds"], 7))
+      assert HalC2.Streams.state(@tid) == before
+    end
+
+    test "is not a child session's" do
+      child(%{"type" => "update", "update" => goal("paused")})
+      assert shown_goal()["status"] == "active"
+    end
+
+    test "stays with its session: a new one in its place has none", %{fake: fake} do
+      {pid, _} = runtime()
+      GenServer.stop(pid)
+
+      File.write!(
+        Path.join(fake, "config.json"),
+        JSON.encode!(%{
+          "version" => "2.4.5",
+          "resumeError" => %{"code" => -32603, "message" => "gone"},
+          "turns" => [%{"match" => "", "steps" => [%{"text" => "Afresh."}]}]
+        })
+      )
+
+      send_message("m2")
+      await(fn -> ended?(2) end)
+      assert shown_goal() == nil
+    end
+  end
+
+  defp shown_goal do
+    [%{} = thread] =
+      @tid
+      |> HalC2.Streams.state()
+      |> StreamState.list("provider-thread")
+      |> Enum.filter(&(&1["ownerNodeId"] == nil))
+
+    thread["goal"]
+  end
+
   defp stopped_turn(fake, version) do
     turns = [
       %{"match" => "go", "steps" => [%{"update" => retrying(1)}, %{"waitCancel" => true}]},
@@ -376,6 +443,23 @@ defmodule HalC2.Acp.OpencodeTurnsTest do
         }
       }
     }
+
+  defp goal(nil), do: goal_update(nil)
+
+  defp goal(status) do
+    goal_update(%{
+      "id" => "goal-1",
+      "objective" => "Ship it",
+      "status" => status,
+      "rounds" => 0,
+      "maxRounds" => 50,
+      "boot" => "boot-1",
+      "updatedAt" => 1_790_000_000_000
+    })
+  end
+
+  defp goal_update(goal),
+    do: %{"sessionUpdate" => "session_info_update", "_meta" => %{"opencode/goal" => goal}}
 
   defp text(text),
     do: %{

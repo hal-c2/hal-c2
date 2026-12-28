@@ -369,7 +369,7 @@ defmodule HalC2.Subprocess.Durable do
         do: Path.join(dir, "err"),
         else: "/dev/null"
 
-    sh = System.find_executable("sh")
+    sh = HalC2.Executable.find("sh")
     scope_killer = if scope, do: Scopes.watcher_killer(), else: ""
 
     shim_argv = [

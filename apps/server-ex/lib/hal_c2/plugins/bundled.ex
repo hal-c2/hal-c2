@@ -326,11 +326,11 @@ defmodule HalC2.Plugins.Bundled.AcpAgent do
   configured instance is listed as unavailable, and its threads refuse a new
   turn naming it.
 
-  It does not implement `await_background/3` (`hal_c2_background_wait` answers
-  unsupported for every ACP agent), so their background commands and monitors
-  never hold a thread Working or block settlement; only their subagents do.
-  The work still counts in `runningBackgroundTasks` for idle release and
-  recovery.
+  Only OpenCode 2's commands can be marked with `await_background/3`
+  (`hal_c2_background_wait` answers unsupported for every other ACP agent), so
+  the background commands and monitors of the rest never hold a thread Working
+  or block settlement; only their subagents do. The work still counts in
+  `runningBackgroundTasks` for idle release and recovery.
 
       use HalC2.Plugins.Bundled.AcpAgent, id: "cursor", runtime: HalC2.Acp.ThreadRuntime
   """

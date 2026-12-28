@@ -1,5 +1,6 @@
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
 import { providerEntries, referenceText, secretSourceRows } from "./providerEntries.ts";
+import { providerUpdates } from "./providerUpdates.ts";
 import {
   hasInstance,
   instanceOf,
@@ -11,7 +12,15 @@ import {
   withoutInstance,
   withoutSetting,
 } from "./providerInstance.ts";
-import { changeSettings, errorText, isWebLink, type Machine, readSettings } from "./shared.ts";
+import { effectiveScopes } from "./secrets.ts";
+import {
+  changeSettings,
+  errorText,
+  isWebLink,
+  type Machine,
+  plural,
+  readSettings,
+} from "./shared.ts";
 
 // Settings → Providers: each provider instance this MC offers, and the form its
 // plugin manifest declares for it (`instanceSettings` on the provider entry, the
@@ -393,14 +402,87 @@ export function providersSection(host: SectionHost): SettingsSection {
     );
   };
 
+  /** False once the MC has said this session may not update providers. */
+  let mayUpdate = true;
+  /** The updates of every machine's providers, under the list of this one's. */
+  const updates = providerUpdates(host, () => mayUpdate);
+  /** Counts the reads of the machines: only the latest one asked says which to cover. */
+  let covering = 0;
+  const coverMachines = () => {
+    const asked = ++covering;
+    return host.track(
+      host.machines().then((machines) => {
+        if (asked !== covering || !host.isOpen()) return;
+        updates.cover(machines);
+        host.refresh();
+      }),
+    );
+  };
+  /** Not tracked: a slow MC can take minutes to say (`readSession`), and checks an update itself. */
+  const readScopes = () => {
+    mayUpdate = true;
+    client.getSessionScopes?.().then(
+      (scopes) => {
+        mayUpdate = scopes === null || effectiveScopes(scopes).has("providers:manage");
+        host.refresh();
+      },
+      () => {},
+    );
+  };
+  /** Has every machine check its providers again, for their versions too. */
+  const checkAll = () => {
+    host.status("Checking every machine's providers…");
+    void host.track(
+      updates.read({ check: true }).then((failed) => {
+        if (failed === 0) host.status("Checked every machine's providers.", "success");
+        else host.status(`${plural(failed, "machine")} could not check its providers.`, "error");
+      }),
+    );
+  };
+  /** The list's own actions, and what can be updated on which machine. */
+  const updateRows = (): SectionItem[] => {
+    const summary = updates.summary();
+    return [
+      { kind: "blank" },
+      {
+        kind: "row",
+        id: "refresh-all",
+        label: "Refresh",
+        value: "check every machine's providers again",
+        run: checkAll,
+      },
+      ...(summary === null
+        ? []
+        : [
+            {
+              kind: "row" as const,
+              id: "update-all",
+              label: "Update all",
+              value: summary,
+              tone: "accent" as const,
+              run: updates.updateAll,
+            },
+          ]),
+      { kind: "blank" },
+      { kind: "heading", text: "Updates" },
+      ...updates.rows(),
+    ];
+  };
+
+  /** How often the MC has pushed the entries: a read asked before a push is older than it. */
+  let pushes = 0;
   const load = () => {
     const asked = ++generation;
+    const pushed = pushes;
     loading = true;
     return host.track(
       Promise.all([client.getServerConfig(), readSettings(client, LOCAL)]).then(
         ([config, document]) => {
           if (asked !== generation) return;
-          providers = [...((config.providers as unknown as WireProvider[] | undefined) ?? [])];
+          if (pushed === pushes) {
+            providers = [...((config.providers as unknown as WireProvider[] | undefined) ?? [])];
+            updates.told(providers);
+          }
           const environment = object((config as unknown as Json).environment);
           secretRefs = object(environment.capabilities).secretReferences === true;
           settings = document.settings;
@@ -707,18 +789,24 @@ export function providersSection(host: SectionHost): SettingsSection {
       // Availability changes as the MC reads secrets, and the settings as other clients
       // save theirs: follow both while the page is open.
       const stopProviders = client.subscribeProviders?.((next) => {
+        pushes += 1;
         providers = [...(next as unknown as WireProvider[])];
-        host.refresh();
+        updates.told(providers);
       });
       const stopSettings = client.subscribeServerSettings?.(() => void load());
       stopFollowing = () => {
         stopProviders?.();
         stopSettings?.();
       };
+      updates.open();
+      readScopes();
+      void coverMachines();
       void load();
     },
+    machinesChanged: () => void coverMachines(),
     close: () => {
       leaveProvider();
+      updates.close();
       stopFollowing?.();
       stopFollowing = null;
       generation += 1;
@@ -768,6 +856,8 @@ export function providersSection(host: SectionHost): SettingsSection {
             items.push(unavailableNote(entry, 2));
           }
         }
+        // Under the list, never before it: the page selects its first row when it opens.
+        if (!loading || providers.length > 0) items.push(...updateRows());
         return { title: "providers", items };
       }
       const instance = instanceOf(settings, provider.instanceId, provider.driver);

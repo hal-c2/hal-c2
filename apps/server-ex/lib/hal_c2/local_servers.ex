@@ -550,7 +550,7 @@ defmodule HalC2.LocalServers do
   defp list(program, args) do
     timeout = Application.get_env(:hal_c2, :local_servers_listing_ms, @listing_timeout)
 
-    with path when is_binary(path) <- System.find_executable(program),
+    with path when is_binary(path) <- HalC2.Executable.find(program),
          do: Command.run(path, args, timeout: timeout)
   end
 

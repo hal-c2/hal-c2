@@ -72,6 +72,7 @@ interface SessionWorld extends SettingsWorld, ReconnectWorld {
 
 const APP_VERSION = "1.4.0";
 const UPDATE_ROW = "This machine 1.3.0 → 1.4.0 · Update server";
+const UPDATE_ENDED = "1.4.0 cannot run on this machine.";
 const UNDESCRIBED =
   "This environment did not describe your session within 60 seconds. It is asked again every 30 seconds while this page is open.";
 const REFUSED =
@@ -135,10 +136,11 @@ step(
   "the environment takes {int} seconds to describe the user's session",
   (ctx: SessionWorld, seconds: number) => {
     serverBehind(ctx);
-    mc(ctx).on("server.updateServer", (payload) => ({
-      targetVersion: payload.targetVersion,
-      method: "boot-service",
-    }));
+    // The update ends at once, with the machine still behind: one under way would be waited
+    // for, and not offered again to the page this scenario opens next.
+    mc(ctx).on("server.updateServer", () => {
+      throw new Error(UPDATE_ENDED);
+    });
     ctx.sessionClock = new StepClock();
     ctx.sessionTakesMs = seconds * 1000;
     mc(ctx).session.timers = ctx.sessionClock;
@@ -188,6 +190,7 @@ step("settings stay changeable once the session arrives", async (ctx: SessionWor
   await expectChangeable(ctx, "once the session arrived");
   await chooseRow(ctx, "This machine");
   expect(mc(ctx).callsTo("server.updateServer")).toHaveLength(1);
+  expect(await paneWords(ctx)).toContain(`This machine update failed: ${UPDATE_ENDED}`);
 });
 
 step(

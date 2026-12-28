@@ -494,7 +494,7 @@ defmodule HalC2.ProviderUpdates do
   # live under the same prefix). Asked in the background, at most hourly.
   defp macport(path) do
     beside = Path.join(Path.dirname(path), "port")
-    port = if File.regular?(beside), do: beside, else: System.find_executable("port")
+    port = if File.regular?(beside), do: beside, else: HalC2.Executable.find("port")
     prefix = port && HalC2.Paths.canonical(port |> Path.dirname() |> Path.dirname())
     real = HalC2.Paths.canonical(path)
 
@@ -579,7 +579,7 @@ defmodule HalC2.ProviderUpdates do
   # it said; answers it, or nil.
   # sobelow_skip ["CI.System"]
   defp read_choco do
-    with choco when is_binary(choco) <- System.find_executable("choco"),
+    with choco when is_binary(choco) <- HalC2.Executable.find("choco"),
          task =
            Task.async(fn ->
              System.cmd(choco, ["search", "claude-code", "--exact", "--limit-output"],
@@ -1167,13 +1167,9 @@ defmodule HalC2.ProviderUpdates do
 
   # The program `name` is with `env`, whose PATH stands in for the MC's, or nil.
   defp on_path(name, env) do
-    with {_, path} <- List.keyfind(env, "PATH", 0),
-         found when is_list(found) <-
-           :os.find_executable(String.to_charlist(name), String.to_charlist(path)) do
-      to_string(found)
-    else
-      nil -> System.find_executable(name)
-      false -> nil
+    case List.keyfind(env, "PATH", 0) do
+      {_, path} -> HalC2.Executable.find(name, path)
+      nil -> HalC2.Executable.find(name)
     end
   end
 
@@ -1805,7 +1801,7 @@ defmodule HalC2.ProviderUpdates do
 
   # The CLI itself, past an Omarchy dispatcher: what an installer put there.
   defp installed(instance, command) do
-    path = System.find_executable(command)
+    path = HalC2.Executable.find(command)
     path && HalC2.ProviderCli.target(instance, path)
   end
 
@@ -1909,7 +1905,7 @@ defmodule HalC2.ProviderUpdates do
   # is (`:npm_registry_url` stands in for it in tests), and the whole answer must arrive
   # within four seconds (`:npm_registry_timeout`), not just its headers.
   defp lookup_latest(package, update) do
-    case System.find_executable("npm") do
+    case HalC2.Executable.find("npm") do
       nil -> registry_latest(package)
       npm -> npm_latest(npm, package, update)
     end

@@ -10,7 +10,7 @@ import { step } from "../../steps.ts";
 import { addProject, env, ui } from "../environment.ts";
 import { projectsMc } from "../projectsWorld.ts";
 import { chooseCommand, sidebar } from "../threadUi.ts";
-import { chooseRow, fillField, pageText, sectionState } from "../settingsWorld.ts";
+import { chooseRow, fillField, listedProjects, pageText, sectionState } from "../settingsWorld.ts";
 import { pressKey, settle, type World } from "../world.ts";
 
 const status = (ctx: World) => ctx.host!.state.get("status") as { kind: string; text: string };
@@ -170,3 +170,62 @@ step("no files are deleted on either machine", async (ctx: World) => {
     expect(call.args).toHaveLength(1);
   }
 });
+
+// --- One environment's projects (settings/scopes-and-inheritance.feature) ------------------
+
+step(
+  "the user has environments {string} and {string}",
+  (ctx: World, first: string, second: string) => {
+    env(ctx).machines = [first, second].map((label) => ({
+      id: `env-${label}`,
+      label,
+      online: true,
+      projectOrganization: true,
+    }));
+  },
+);
+
+step("the project {string} has a checkout on each environment", (ctx: World, title: string) => {
+  for (const machine of env(ctx).machines) addProject(ctx, title, machine.label);
+  projectsMc(ctx);
+});
+
+step(
+  "only {string} is checked out on the selected environment {string}",
+  async (ctx: World, title: string, label: string) => {
+    const { projects } = env(ctx);
+    const rest = projects.filter((project) => project.machine !== label);
+    projects.splice(0, projects.length, ...rest);
+    addProject(ctx, title, label);
+    await ui(ctx);
+    await chooseCommand(ctx, "Projects");
+    await settle(ctx);
+    // Every machine's, until the user picks one.
+    expect(pageText(ctx)).toMatch(/Machine\s+All machines/);
+    expect(listedProjects(ctx)).toHaveLength(2);
+    for (let turn = 0; turn < 3 && !pageText(ctx).match(`Machine\\s+${label}`); turn += 1) {
+      await chooseRow(ctx, "Machine");
+    }
+    expect(pageText(ctx)).toMatch(new RegExp(`Machine\\s+${label}`));
+    ctx.host!.dispatch("section.close");
+    await settle(ctx);
+  },
+);
+
+step("the user opens Projects in settings", async (ctx: World) => {
+  await chooseCommand(ctx, "Projects");
+  await settle(ctx);
+});
+
+step(
+  "opening {string} keeps {string} selected",
+  async (ctx: World, title: string, label: string) => {
+    await chooseRow(ctx, `${title} · ${label}`);
+    expect(sectionState(ctx).title).toBe(`project · ${title} · ${label}`);
+    await pressKey(ctx, "Escape");
+    await settle(ctx);
+    expect(sectionState(ctx).title).toBe("projects");
+    expect(pageText(ctx)).toMatch(new RegExp(`Machine\\s+${label}`));
+    expect(listedProjects(ctx)).toEqual([`${title} · ${label}`]);
+  },
+);

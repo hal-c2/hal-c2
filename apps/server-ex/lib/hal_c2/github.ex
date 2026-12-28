@@ -64,7 +64,7 @@ defmodule HalC2.GitHub do
 
   defp signed_in(cwd, args, opts, pin) do
     ask? = opts[:signed_in] && pin == nil && not Keyword.has_key?(opts, :saved)
-    path = System.find_executable(Application.get_env(:hal_c2, :gh_command, "gh"))
+    path = HalC2.Executable.find(Application.get_env(:hal_c2, :gh_command, "gh"))
 
     cond do
       host = ask? && EnvTokens.signed_out("gh", args) ->

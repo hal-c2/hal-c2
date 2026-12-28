@@ -6,7 +6,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
 
   alias Exqlite.Sqlite3
   alias HalC2.Paths
-  alias HalC2.Test.{Launch, Mc, SingleFile, Storage, WsClient}
+  alias HalC2.Test.{ForeignMc, HeldMigrations, Launch, Mc, PeerEnv, SingleFile, Storage, WsClient}
   alias HalC2.Test.Mc.World
 
   # Boot configuration is read the way an MC boots: `config/config.exs` for the
@@ -459,6 +459,114 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   """
   def boot_damaged(%{damaged: %{home: home}} = context),
     do: Map.put(context, :damaged_boot, HalC2.Test.OwnVm.boot(home))
+
+  # --- a store that has to migrate ---------------------------------------------------------
+
+  # A migration is as slow as the scenario likes: each says which it is before it runs, and
+  # waits there for the step to let it on (`HalC2.Test.HeldMigrations`).
+
+  step "an existing database has several slow pending schema migrations at startup", context do
+    thread = "migrated"
+    patch = {"thread", thread, %{"s" => %{"id" => thread, "title" => "Migrated"}}}
+    {:ok, _} = HalC2.Store.append([{:thread, thread, [patch]}])
+    Mc.stop(context.mc)
+
+    :ok =
+      ForeignMc.sql(context.mc.store, [
+        "DROP INDEX events_shell",
+        "DROP INDEX messages_typed"
+      ])
+
+    :ok = ForeignMc.older(context.mc.store)
+    pending = HalC2.Store.pending_migrations(context.mc.store)
+    assert length(pending) == 3
+    Map.put(context, :pending_migrations, pending)
+  end
+
+  step "the MC starts and clients probe its environment endpoint before migrations finish",
+       context do
+    booting = boot_held(context)
+    {store, line} = HeldMigrations.next()
+
+    # The first migration is held until a later step, so whatever answers does so before
+    # any has run.
+    probe = Mc.request(context.mc, :get, "/.well-known/hal-c2/environment")
+    Map.merge(context, %{booting: booting, held: {store, line}, probe: probe})
+  end
+
+  step "the MC responds promptly with HTTP 503 and a Retry-After header instead of hanging",
+       context do
+    assert {503, headers, ""} = context.probe
+    assert {_, seconds} = List.keyfind(headers, "retry-after", 0)
+    assert String.to_integer(seconds) in 1..60
+
+    # Only the probe is answered: everyone else finds what a stopped MC gives them.
+    for path <- ["/", "/ws", "/api/auth/session"] do
+      {:ok, socket} =
+        :gen_tcp.connect({127, 0, 0, 1}, context.mc.port, [:binary, active: false])
+
+      :ok = :gen_tcp.send(socket, "GET #{path} HTTP/1.1\r\nhost: mc\r\n\r\n")
+      assert {:error, _closed} = :gen_tcp.recv(socket, 0, HalC2.Test.Wait.ms())
+    end
+
+    context
+  end
+
+  step "each migration logs its \"N of M\" progress and commits on its own so a restart resumes at the next migration",
+       context do
+    %{mc: mc, booting: booting, pending_migrations: [first, second, third]} = context
+    {store, line} = context.held
+    assert line == "store migration 1 of 3: #{first}"
+    HeldMigrations.go(store)
+    assert {^store, line} = HeldMigrations.next()
+    assert line == "store migration 2 of 3: #{second}"
+
+    # The machine goes down here: one migration is in, two are not.
+    true = Node.monitor(booting, true)
+    catch_error(:erpc.call(booting, :erlang, :halt, [1, [flush: false]]))
+    assert_receive {:nodedown, ^booting}, HalC2.Test.Wait.ms()
+    assert HalC2.Store.pending_migrations(mc.store) == [second, third]
+
+    peer = boot_held(context)
+    assert {store, line} = HeldMigrations.next()
+    assert line == "store migration 1 of 2: #{second}"
+    HeldMigrations.go(store)
+    assert {^store, line} = HeldMigrations.next()
+    assert line == "store migration 2 of 2: #{third}"
+    assert {503, _, ""} = Mc.request(mc, :get, "/.well-known/hal-c2/environment")
+    HeldMigrations.go(store)
+
+    # Then it is up, at the same address, with what it had.
+    assert_receive {:booted, ^peer, :ok}, HalC2.Test.Wait.ms()
+    assert {200, _, descriptor} = Mc.request(mc, :get, "/.well-known/hal-c2/environment")
+    assert descriptor["environmentId"] == mc.environment
+    assert HalC2.Store.pending_migrations(mc.store) == []
+
+    assert HalC2.Store.streams_present(mc.store, ["migrated"]) == MapSet.new(["migrated"])
+    context
+  end
+
+  # Starts the MC again on the scenario's home and address, in a VM of its own, with each of
+  # its migrations held. `{:booted, peer, :ok}` once it is up.
+  defp boot_held(%{mc: mc}) do
+    test = self()
+    peer = Mc.peer_vm(stoppable: true)
+    call = &:erpc.call(peer, &1, &2, &3)
+    :ok = HeldMigrations.hold(call)
+
+    spawn(fn ->
+      booted =
+        try do
+          PeerEnv.start_mc(call, start_mc: true, home: mc.home, port: mc.port)
+        catch
+          kind, reason -> {kind, reason}
+        end
+
+      send(test, {:booted, peer, booted})
+    end)
+
+    peer
+  end
 
   # --- the runtime record -----------------------------------------------------------------
 

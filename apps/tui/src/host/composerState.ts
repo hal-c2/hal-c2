@@ -13,6 +13,7 @@ import {
   type ModelSelection,
   type OrchestrationThread,
   ProjectId,
+  PROVIDER_DISPLAY_NAMES,
   type ProviderInteractionMode,
   type RuntimeMode,
   type ServerProvider,
@@ -2115,7 +2116,10 @@ export function createComposer(options: ComposerOptions): Composer {
   };
 
   const providerName = (provider: ServerProvider) =>
-    provider.displayName ?? provider.driver ?? provider.instanceId;
+    provider.displayName ??
+    PROVIDER_DISPLAY_NAMES[provider.driver] ??
+    provider.driver ??
+    provider.instanceId;
   /** The account a selection runs on, as the user knows it. */
   const providerLabel = (model: ModelSelection): string => {
     const provider = providers.find((candidate) => candidate.instanceId === model.instanceId);
@@ -4517,7 +4521,10 @@ export function createComposer(options: ComposerOptions): Composer {
     store.setStatus("Stopping background work…");
     void track(
       client.interrupt(threadId).then(
-        () => store.setStatus("Asked the background work to stop.", "success"),
+        (asked) =>
+          asked
+            ? store.setStatus("Asked the background work to stop.", "success")
+            : store.setStatus("The background work had already ended.", "info"),
         (error: unknown) =>
           store.setStatus(`Failed to stop background work. ${errorText(error)}`, "error"),
       ),
