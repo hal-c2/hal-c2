@@ -210,25 +210,45 @@ function selectAsWritten(text: TextBufferRenderable, shown: () => TimelineRun | 
   };
 }
 
+// The press each renderer is following, dropped by the next one.
+const followed = new WeakMap<
+  CliRenderer,
+  { readonly pressed: Selection; readonly letGo: (selection: Selection) => void }
+>();
+
 /**
- * Follows a press on a run's text until the button is let go: `copy` with the text when it
- * selected some, by dragging or as the second press on a word, and `click` when it stayed where
- * it was. A press that begins no selection, as with another button, clicks at once.
+ * Follows a press on a run's text until the button is let go: `click` when it stayed where it
+ * was, and `copy` with the text when it selected some, by dragging or, where a click does nothing
+ * (`acts`), as the second press on a word. A press that begins no selection, as with another
+ * button or as one the terminal reported twice, clicks at once.
  */
-function followPress(renderer: CliRenderer, click: () => void, copy: (text: string) => void) {
+function followPress(
+  renderer: CliRenderer,
+  acts: boolean,
+  click: () => void,
+  copy: (text: string) => void,
+) {
+  const before = followed.get(renderer);
+  if (before) renderer.off("selection", before.letGo);
+  followed.delete(renderer);
   const pressed = renderer.getSelection();
-  if (!pressed?.isDragging) return click();
+  // A press while the button is down clears the selection, so its end is never told.
+  if (!pressed?.isDragging || before?.pressed === pressed) return click();
   const { behavior, focus } = pressed;
-  renderer.once("selection", (selection: Selection) => {
+  const letGo = (selection: Selection) => {
+    followed.delete(renderer);
+    if (selection !== pressed) return;
     const stayed = selection.focus.x === focus.x && selection.focus.y === focus.y;
-    if (stayed && behavior === "cell") return click();
+    if (stayed && (acts || behavior === "cell")) return click();
     selection.updateSelectedRenderables(
       selection.selectedRenderables.filter((text) => runTexts.has(text)),
     );
     const text = selection.getSelectedText();
     if (text.trim() !== "") copy(text);
     else if (stayed) click();
-  });
+  };
+  followed.set(renderer, { pressed, letGo });
+  renderer.once("selection", letGo);
 }
 
 /**
@@ -273,7 +293,7 @@ export function timelineText(Text: new (engine: QmlEngine, typeName: string) => 
           copy: (text: string) => void,
         ) => {
           const place = at(mouse);
-          followPress(text.ctx as CliRenderer, () => click(place), copy);
+          followPress(text.ctx as CliRenderer, !!place?.action, () => click(place), copy);
         },
       );
     }

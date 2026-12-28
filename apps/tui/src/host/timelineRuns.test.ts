@@ -235,7 +235,7 @@ describe("selecting text", () => {
     expect(selectedInRun(run!, 0, drawn.indexOf("const"))).toBe("naïve 日本 text");
   });
 
-  async function shown() {
+  async function shown(drawnLines = lines) {
     const events: unknown[] = [];
     const app = await testQml(
       `import OpenTUI
@@ -245,7 +245,7 @@ describe("selecting text", () => {
          run: TimelineText.runs(lines, 20)[0]
          onMouseDown: (mouse) => body.press(mouse, (place) => events.push(place?.action ?? null), (text) => events.push({ text }))
        }`,
-      { width: 20, height: 5, types: drawnTypes, context: { lines, events } },
+      { width: 20, height: 5, types: drawnTypes, context: { lines: drawnLines, events } },
     );
     apps.push(app);
     await app.renderOnce();
@@ -277,6 +277,23 @@ describe("selecting text", () => {
     events.length = 0;
     await app.mockMouse.pressDown(3, 2, 2);
     expect(events).toEqual(["copy"]);
+  });
+
+  it("clicks once more, and copies nothing, for a second press on a line that acts", async () => {
+    const { app, events } = await shown([line("Show full message", { action: "show" })]);
+    await app.mockMouse.doubleClick(6, 0);
+    expect(events).toEqual(["show", "show"]);
+  });
+
+  it("clicks for a press reported twice, and leaves nothing for the next one", async () => {
+    const { app, events } = await shown();
+    await app.mockMouse.pressDown(3, 2);
+    await app.mockMouse.pressDown(3, 2);
+    expect(events).toEqual(["copy"]);
+    await app.mockMouse.release(3, 2);
+    events.length = 0;
+    await app.mockMouse.drag(0, 3, 3, 3);
+    expect(events).toEqual([{ text: "last" }]);
   });
 
   it("still clicks when the reply grows before the button is let go", async () => {

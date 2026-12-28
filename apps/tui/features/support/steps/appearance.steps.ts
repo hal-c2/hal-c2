@@ -431,7 +431,7 @@ step("the user drags across text in the timeline", async (ctx: MouseWorld & Thre
   const at = await findOnScreen(ctx, "quick brown fox");
   if (!at) throw new Error(`the message is not on screen:\n${await snapshot(ctx)}`);
   ctx.dispatchedBefore = ctx.dispatched!.length;
-  await ctx.app!.mockMouse.drag(at.x, at.y, at.x + "quick brown fox".length, at.y);
+  await ctx.app!.mockMouse.drag(at.x, at.y, at.x + "quick brown fox".length - 1, at.y);
   await settleWorld(ctx);
 });
 
