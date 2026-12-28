@@ -713,7 +713,7 @@ defmodule HalC2Plugins.CodeReview do
       # timer (`@start_ms`).
       runs: %{},
       # The process closing down each review's last run that gave no report, by the
-      # review's key, until its next run takes it to wait for (`close/3`).
+      # review's key, while it does: its next run waits for it (`close/3`).
       closers: %{},
       # The threads of the reviews that ran when the plugin last stopped, while they
       # run: the end of such a one's turn may never be heard here (`resume/1`).
@@ -2677,6 +2677,13 @@ defmodule HalC2Plugins.CodeReview do
   def handle_info({:EXIT, _pid, {:start_failed, key, thread_id, message}}, state),
     do: {:noreply, start_failed(state, key, thread_id, message, :approved)}
 
+  # A run's closing that ended leaves nothing for the review's next run to wait for. By
+  # its pid, as the next run may have ended, and be closing, by now.
+  def handle_info({:EXIT, pid, _reason}, state) do
+    closers = Map.reject(state.closers, fn {_key, closer} -> closer == pid end)
+    {:noreply, %{state | closers: closers}}
+  end
+
   # A run past its deadline is stopped and its review failed; the exit above clears up
   # after it. A run that began already, or ended, has nothing left to stop.
   def handle_info({:start_deadline, thread_id}, state) do
@@ -3796,7 +3803,7 @@ defmodule HalC2Plugins.CodeReview do
         })
 
       settings = state.settings
-      {closer, closers} = Map.pop(state.closers, review["key"])
+      closer = state.closers[review["key"]]
 
       pid =
         spawn_link(fn ->
@@ -3806,7 +3813,7 @@ defmodule HalC2Plugins.CodeReview do
 
       timer = Process.send_after(self(), {:start_deadline, thread_id}, @start_ms)
       run = %{review: review, timer: timer, checking_out: false}
-      state = %{state | runs: Map.put(state.runs, pid, run), closers: closers}
+      state = %{state | runs: Map.put(state.runs, pid, run)}
       put(state, review)
     end)
   end

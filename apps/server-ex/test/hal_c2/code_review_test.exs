@@ -5578,6 +5578,8 @@ defmodule HalC2.CodeReviewTest do
         turn_ended(order, new, "completed", nil)
         assert %{"status" => "failed", "threadId" => ^new, "error" => error} = review()
         assert error =~ "The agent finished without reporting its findings."
+        # Nothing is kept of a run that is closed down.
+        assert plugin_state().closers == %{}
 
         # Asked for again, it has its second try again.
         %{"threadId" => asked} = start_review()
@@ -5649,6 +5651,36 @@ defmodule HalC2.CodeReviewTest do
     assert log =~
              "The agent of the review of acme/api#1 ended (completed) without its report, " <>
                "in thread #{thread_id}. Its MCP servers: \"weather: ready\"."
+  end
+
+  # The run before may still be closing down (`close/3`), whatever became of the first
+  # run to wait for it.
+  test "every run of a review waits until the one before it is closed down" do
+    closer = spawn(fn -> receive do: (:closed -> :ok) end)
+
+    :sys.replace_state(@server, fn state ->
+      Process.link(closer)
+      %{state | closers: %{@key => closer}}
+    end)
+
+    waits = {@server, :await_down, 1}
+    :erlang.trace(Process.whereis(@server), true, [:call, :set_on_spawn])
+    :erlang.trace_pattern(waits, true, [:local])
+    on_exit(fn -> :erlang.trace_pattern(waits, false, [:local]) end)
+
+    start = %{"repository" => "acme/api", "number" => 1}
+    {:ok, _} = call("start", start)
+    assert_receive {:trace, first, :call, {_, :await_down, [^closer]}}, Wait.ms()
+    {:ok, _} = call("stop", %{"key" => @key})
+    {:ok, _} = call("start", start)
+    assert_receive {:trace, second, :call, {_, :await_down, [^closer]}}, Wait.ms()
+    assert first != second
+
+    send(closer, :closed)
+    settle()
+    assert %{"status" => "running", "checkout" => checkout} = review()
+    assert File.dir?(checkout)
+    assert plugin_state().closers == %{}
   end
 
   # #3756: a limit that lifted while the plugin was away holds nothing back any more.

@@ -3829,6 +3829,10 @@ defmodule HalC2.CodeReviewPropTest do
 
     {view, listed} =
       if pid do
+        # Settled, no run is closing down, so none is kept for a next run to wait for.
+        %{closers: closers} = :sys.get_state(pid)
+        if closers != %{}, do: problem("code-review keeps ended closers: #{inspect(closers)}")
+
         snapshot = GenServer.call(@server, :snapshot)
         if text = snapshot["problem"], do: problem("code-review reports: #{said(text)}")
 
