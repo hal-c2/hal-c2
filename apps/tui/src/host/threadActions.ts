@@ -17,7 +17,7 @@ import { clip } from "../format.ts";
 import { limitedRun } from "../limitedThread.ts";
 import type { Row } from "../sidebar.logic.ts";
 import { type TuiThreadShell } from "../orchestrationV2Adapter.ts";
-import { organizeProjects, projectScopes } from "./projectCheckouts.ts";
+import { organizeProjects, type ProjectPinning, projectScopes } from "./projectCheckouts.ts";
 import { type Store } from "../store.ts";
 import { isUnseen, THEME, visibleWokeAt } from "../theme.ts";
 import { workspacePreparationFailed } from "../workspacePreparation.ts";
@@ -58,7 +58,8 @@ export type TuiContextMenuRow =
 export interface TuiContextMenuState {
   readonly requestId: string;
   readonly surfaceId: "sidebar";
-  readonly threadKey: string;
+  /** The thread it acts on; null for the menu of a project's folder. */
+  readonly threadKey: string | null;
   readonly x: number;
   readonly y: number;
   readonly width: number;
@@ -114,6 +115,10 @@ export interface ThreadActionsContext {
   /** The open thread's conversation is on screen, so text can be found in it. */
   readonly canFind: () => boolean;
   readonly find: () => void;
+  /** Pins a project or takes its pin off; null where that is not kept. */
+  readonly pinning: ProjectPinning;
+  /** Any host action, for what a project folder's menu starts. */
+  readonly dispatch: (action: string, payload: unknown) => void;
 }
 
 /** A second menu where the first was (snooze times): its items and what choosing does. */
@@ -222,7 +227,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
   };
 
   const showMenu = (
-    thread: TuiThreadShell,
+    thread: TuiThreadShell | null,
     items: ReadonlyArray<ContextMenuItem>,
     at: { x: number; y: number },
     choose: ((id: string) => void) | null,
@@ -234,7 +239,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     menu = {
       requestId: `thread-menu-${menuRequests}`,
       surfaceId: "sidebar",
-      threadKey: threadKey(thread.id),
+      threadKey: thread && threadKey(thread.id),
       ...box,
       items,
       selectedIndex: firstContextMenuIndex(items),
@@ -277,6 +282,29 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     });
     menuAt = { x, y, threadId: thread.id };
     showMenu(thread, items, menuAt, null);
+  };
+
+  /** The menu of a project's folder, `projectId` its first checkout. */
+  const openFolderMenu = (projectId: string, at: { x: number; y: number }) => {
+    const project = store.getState().shell?.projects.find(({ id }) => id === projectId);
+    if (!project) return;
+    const pin = ctx.pinning(projectId);
+    showMenu(
+      null,
+      [
+        { id: "new-thread", label: "New thread" },
+        { id: "copy-path", label: "Copy path" },
+        ...(pin ? [{ id: "pin", label: pin.label }] : []),
+        { id: "settings", label: "Project settings" },
+      ],
+      at,
+      (id) => {
+        if (id === "new-thread") ctx.dispatch("thread.new", { projectKey: projectKey(projectId) });
+        else if (id === "copy-path") copy(project.workspaceRoot, "Path");
+        else if (id === "pin") pin?.run();
+        else ctx.dispatch("section.open", { id: "projects", projectId });
+      },
+    );
   };
 
   /** A second menu for `thread` (in the first one's place, or mid-screen from the palette). */
@@ -625,6 +653,12 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         openMenu(thread, x, y);
         return true;
       }
+      case "project.folder.menu": {
+        const key = field(payload, "key");
+        const at = { x: Number(field(payload, "x") ?? 0), y: Number(field(payload, "y") ?? 0) };
+        if (typeof key === "string") openFolderMenu(idFromKey(key), at);
+        return true;
+      }
       case "thread.title.menu": {
         const { selection } = store.getState();
         const thread = selection?.kind === "thread" ? shellThread(selection.id) : null;
@@ -656,14 +690,16 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         if (requestId !== undefined && requestId !== menu.requestId) return true;
         const id = field(payload, "id");
         const item = menu.items.find((candidate) => candidate.id === id);
-        const thread = shellThread(idFromKey(menu.threadKey));
+        const thread = menu.threadKey === null ? null : shellThread(idFromKey(menu.threadKey));
         if (id !== null && (!item || item.disabled || item.header)) return true;
         const choose = menuChoose;
+        const menuOfThread = menu.threadKey !== null;
         closeMenu();
         ctx.setMode(ctx.restingMode());
-        if (!item || !thread) return true;
+        // A menu whose thread is gone does nothing; a folder's has none.
+        if (!item || (menuOfThread && !thread)) return true;
         if (choose) choose(item.id);
-        else runMenuAction(thread, item.id as ThreadContextMenuAction);
+        else if (thread) runMenuAction(thread, item.id as ThreadContextMenuAction);
         return true;
       }
       case "thread.rename": {

@@ -416,6 +416,11 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         description: "Thread list: next / previous · back to the prompt",
         chords: ["j", "k", "up", "down", "escape"],
       },
+      {
+        keys: "←/→ · m",
+        description: "Thread list by project: close / open a folder · its menu",
+        chords: ["left", "right", "m"],
+      },
     ],
   },
 ];
@@ -735,7 +740,16 @@ export const KEYMAP_LAYERS = {
    * "list" section overrides it). Its actions are the list's own names; one
    * chord per entry so a `"j": null` override frees just that key.
    */
-  list: { j: "next", down: "next", k: "previous", up: "previous", escape: "leave" },
+  list: {
+    j: "next",
+    down: "next",
+    k: "previous",
+    up: "previous",
+    left: "out",
+    right: "in",
+    m: "menu",
+    escape: "leave",
+  },
 } satisfies Record<string, KeymapLayer>;
 
 /** Every chord the layers bind, split into single chords ("up, k" → "up", "k"). */

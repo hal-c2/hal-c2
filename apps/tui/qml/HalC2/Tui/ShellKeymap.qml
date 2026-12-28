@@ -75,7 +75,7 @@ Item {
         priority: 1
         enabled: keys.mode === "list"
         bindings: keys.layers.list
-        readonly property var hostActions: ({ next: "thread.next", previous: "thread.previous", leave: "sidebar.list.blur" })
+        readonly property var hostActions: ({ next: "sidebar.list.next", previous: "sidebar.list.previous", out: "sidebar.list.out", "in": "sidebar.list.in", menu: "sidebar.list.menu", leave: "sidebar.list.blur" })
         onActivated: (action, event) => keys.run(hostActions[action] ?? action, event, action)
     }
     Keymap { objectName: "globalKeymap"; enabled: keys.mode !== "terminal"; bindings: keys.layers.global; onActivated: (action, event) => keys.run(action, event) }

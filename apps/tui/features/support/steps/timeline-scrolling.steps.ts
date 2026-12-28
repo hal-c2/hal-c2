@@ -12,6 +12,7 @@ import {
   hostState,
   latestTurn,
   message,
+  numberedLines,
   openThread,
   plain,
   recorded,
@@ -161,7 +162,10 @@ step("the user has scrolled away from the end while the agent writes", async (ct
 });
 
 step("the view stays on that message while the reply grows", async (ctx: ScrollWorld) => {
+  const height = () => Number(timelineView(ctx).get("contentHeight"));
+  const before = height();
   await writeReply(ctx, `${ctx.reply}\n\nThen it is added to the total.`);
+  expect(height()).toBeGreaterThan(before);
   expect(offset(ctx)).toBe(ctx.offset!);
 });
 
@@ -392,6 +396,31 @@ step("the user has paged back to an older window of a long thread", async (ctx: 
   const older = hostState(ctx, "timeline");
   expect(older.windowEnd).toBeLessThan(older.rowCount);
 });
+
+step("the agent has answered with {int} lines", async (ctx: ScrollWorld, count: number) => {
+  ctx.reply = numberedLines(count);
+  await updateThread(ctx, () => ({ messages: [message("m-long", "assistant", ctx.reply!, 1)] }));
+});
+
+step("the thread is shown", render);
+
+step("the reply's {word} line is on screen", async (ctx: ScrollWorld, which: string) => {
+  const line = ctx.reply!.split("  \n").at(which === "first" ? 0 : -1)!;
+  expect(await snapshot(ctx)).toContain(line);
+});
+
+step("the user goes to the start of the thread", async (ctx: ScrollWorld) => {
+  await pressKey(ctx, "Ctrl+Home");
+  await render(ctx);
+});
+
+step(
+  "the agent is writing a reply that has {int} lines so far",
+  async (ctx: ScrollWorld, count: number) => {
+    await writeReply(ctx, numberedLines(count));
+    expect(await snapshot(ctx)).toContain(`Line ${count} of ${count}.`);
+  },
+);
 
 step("the user presses Ctrl+End", async (ctx: ScrollWorld) => {
   await pressKey(ctx, "Ctrl+End");

@@ -1,0 +1,242 @@
+import { afterEach, describe, expect, it } from "bun:test";
+
+import { TextRenderable, type Renderable } from "@opentui/core";
+import { testQml, type QmlTestApp } from "opentui-qml/testing";
+
+import { thread } from "../../features/support/fakeClient.ts";
+import {
+  message,
+  numberedLines,
+  openThread,
+  plan,
+  updateThread,
+  type ThreadWorld,
+} from "../../features/support/threadWorld.ts";
+import { findObject, resize, snapshot } from "../../features/support/world.ts";
+import { drawnTypes } from "./drawnTypes.ts";
+import { chunk, plainText, styled } from "./styledText.ts";
+import { placeInRun, RUN_LINES, runText, timelineRuns } from "./timelineRuns.ts";
+import type { TimelineLine } from "./timelineState.ts";
+
+type Line = Pick<TimelineLine, "text"> & Partial<TimelineLine>;
+
+const text = (value: string) => styled(chunk(value));
+const line = (value: string, extra: Partial<TimelineLine> = {}): Line => ({
+  text: text(value),
+  ...extra,
+});
+const part = (value: string, action = "") => ({
+  text: text(value),
+  action,
+  payload: null,
+});
+const image = { id: "a1", columns: 4, rows: 2, source: null } as unknown as TimelineLine["image"];
+const linesOf = (lines: ReadonlyArray<Line>, width = 20) =>
+  timelineRuns(lines, width).map((run) => plainText(runText(run)).split("\n"));
+
+describe("timelineRuns", () => {
+  it("fills runs from the first line on, so lines added change only the last one", () => {
+    const lines = Array.from({ length: RUN_LINES * 2 + 5 }, (_, i) => line(`${i}`));
+    expect(timelineRuns(lines, 20).map((run) => run.lines.length)).toEqual([
+      RUN_LINES,
+      RUN_LINES,
+      5,
+    ]);
+    const more = timelineRuns([...lines, line("next")], 20);
+    expect(more.slice(0, 2)).toEqual(timelineRuns(lines, 20).slice(0, 2));
+    expect(timelineRuns([], 20)).toEqual([]);
+  });
+
+  it("gives an image a run of its own", () => {
+    const runs = timelineRuns([line("a"), line("", { image }), line("b"), line("c")], 20);
+    expect(runs.map((run) => [run.image, run.lines.length])).toEqual([
+      [null, 1],
+      [image, 1],
+      [null, 2],
+    ]);
+  });
+
+  it("puts a line's right part at the edge, and beside the text when it has no room", () => {
+    const right = part("Copy", "copy");
+    expect(linesOf([line("sh", { right }), line("日本", { right }), line("end")])).toEqual([
+      ["sh              Copy", "日本            Copy", "end"],
+    ]);
+    for (const wide of ["seventeen letters", "a\ttab", "two\nrows"]) {
+      const runs = timelineRuns([line("a"), line(wide, { right }), line("b")], 20);
+      expect(runs.map((run) => run.right)).toEqual([null, right, null]);
+      expect(plainText(runText(runs[1]!))).toBe(wide);
+    }
+    // One that does nothing is not shown.
+    expect(linesOf([line("sh", { right: part("Copy") })])).toEqual([["sh"]]);
+  });
+});
+
+describe("placeInRun", () => {
+  const lines = [
+    line("Read a.ts", { action: "open", payload: 1 }),
+    line("two\nrows", { action: "both", payload: 2 }),
+    line("", { parts: [part("日本", "first"), part(" · "), part("more", "last")] }),
+    line("sh", { pan: "block", right: part("Copy", "copy") }),
+  ];
+  const [run] = timelineRuns(lines, 20);
+  const actionAt = (row: number, column: number) => placeInRun(run!, row, column)?.action;
+
+  it("finds the line, also below one that holds a line break", () => {
+    expect(placeInRun(run!, 0, 3)).toEqual({ action: "open", payload: 1, pan: null });
+    expect([actionAt(1, 0), actionAt(2, 0)]).toEqual(["both", "both"]);
+    expect(placeInRun(run!, 5, 0)).toBeNull();
+  });
+
+  it("finds the part of a line by the cells before it", () => {
+    expect([0, 3, 4, 6, 7, 10, 11].map((column) => actionAt(3, column))).toEqual([
+      "first",
+      "first",
+      "",
+      "",
+      "last",
+      "last",
+      null,
+    ]);
+  });
+
+  it("finds the right part at the edge, and the block to pan all along the row", () => {
+    expect([1, 15, 16, 19].map((column) => actionAt(4, column))).toEqual([
+      null,
+      null,
+      "copy",
+      "copy",
+    ]);
+    expect(placeInRun(run!, 4, 8)?.pan).toBe("block");
+  });
+});
+
+const apps: QmlTestApp[] = [];
+const worlds: ThreadWorld[] = [];
+afterEach(async () => {
+  for (const app of apps.splice(0)) app.destroy();
+  for (const world of worlds.splice(0)) {
+    for (const clean of world.cleanups.toReversed()) await clean();
+  }
+});
+
+describe("TimelineText", () => {
+  it("knows what a click hit on a wrapped row", async () => {
+    const hits: unknown[] = [];
+    const app = await testQml(
+      `import OpenTUI
+       Item {
+         width: 12; height: 8; flexDirection: "column"
+         TimelineText {
+           width: 12; wrapMode: "word"; run: TimelineText.runs(lines, 12)[0]
+           onMouseDown: (mouse) => hit(this.at(mouse))
+         }
+       }`,
+      {
+        width: 12,
+        height: 8,
+        types: drawnTypes,
+        context: {
+          hit: (place: { action: string } | null) => hits.push(place?.action),
+          lines: [
+            line("one two three four", { action: "wrapped" }),
+            line("", { parts: [part("aaaa aaaa ", "a"), part("bbbb bbbb", "b")] }),
+          ],
+        },
+      },
+    );
+    apps.push(app);
+    await app.renderOnce();
+    expect(app.warnings).toEqual([]);
+    expect(
+      app
+        .captureCharFrame()
+        .split("\n")
+        .slice(0, 4)
+        .map((row) => row.trimEnd()),
+    ).toEqual(["one two", "three four", "aaaa aaaa", "bbbb bbbb"]);
+    for (const row of [0, 1, 2, 3]) await app.click(1, row);
+    expect(hits).toEqual(["wrapped", "wrapped", "a", "b"]);
+  });
+});
+
+describe("a thread of 20,000 lines", () => {
+  const COUNT = 20_000;
+  // The whole screen's; there is native room for some 60,000.
+  const FEW = 1_000;
+
+  async function open(detail: object) {
+    const ctx = { tags: [], cleanups: [], columns: 100, rows: 40 } as unknown as ThreadWorld;
+    worlds.push(ctx);
+    await openThread(ctx, { ...thread(), ...detail } as never);
+    expect(ctx.app!.warnings).toEqual([]);
+    return ctx;
+  }
+  const reply = (text: string) => ({ messages: [message("m", "assistant", text, 1)] });
+
+  /** The texts drawn, on screen or not: each holds native buffers and is laid out every frame. */
+  const texts = (ctx: ThreadWorld) => {
+    const of = (parent: Renderable): TextRenderable[] =>
+      (parent.getChildren() as Renderable[]).flatMap((child) => [
+        ...(child instanceof TextRenderable ? [child] : []),
+        ...of(child),
+      ]);
+    return of(ctx.app!.renderer.root);
+  };
+  const number = (ctx: ThreadWorld, name: string) => Number(findObject(ctx, "timeline").get(name));
+  const atEnd = (ctx: ThreadWorld) =>
+    number(ctx, "contentHeight") - number(ctx, "layoutHeight") - number(ctx, "contentY") <= 1;
+
+  it("draws a reply in few texts, with all its rows at every width", async () => {
+    const ctx = await open(reply(numberedLines(COUNT, { 9: "word ".repeat(30) })));
+    expect(texts(ctx).length).toBeLessThan(FEW);
+    const wide = number(ctx, "contentHeight");
+    expect(wide).toBeGreaterThan(COUNT);
+    expect(await snapshot(ctx)).toContain(`Line ${COUNT} of ${COUNT}.`);
+
+    await resize(ctx, 50);
+    await snapshot(ctx);
+    expect(await snapshot(ctx)).toContain(`Line ${COUNT} of ${COUNT}.`);
+    expect(number(ctx, "contentHeight")).toBeGreaterThan(wide);
+    expect(atEnd(ctx)).toBe(true);
+    expect(texts(ctx).length).toBeLessThan(FEW);
+  });
+
+  it("draws every line of its code blocks, whose copy buttons sit on the text's rows", async () => {
+    const block = (i: number) => `Step ${i}:\n\n\`\`\`sh\necho ${i}\n\`\`\``;
+    const steps = COUNT / 5;
+    const ctx = await open(reply(Array.from({ length: steps }, (_, i) => block(i)).join("\n\n")));
+    expect(texts(ctx).length).toBeLessThan(FEW);
+    // A step is its sentence, the block's label, its line, and the space between.
+    expect(number(ctx, "contentHeight")).toBeGreaterThan(steps * 3);
+    expect(await snapshot(ctx)).toContain(`echo ${steps - 1}`);
+  });
+
+  it("draws a message the user sent, and a plan, in few texts", async () => {
+    const sent = await open({ messages: [message("m", "user", numberedLines(COUNT), 1)] });
+    sent.host!.dispatch("timeline.message.toggle", { id: "m" });
+    await snapshot(sent);
+    await snapshot(sent);
+    expect(number(sent, "contentHeight")).toBeGreaterThan(COUNT);
+    expect(texts(sent).length).toBeLessThan(FEW);
+
+    const planned = await open({
+      messages: [],
+      proposedPlans: [plan("p", `# Plan\n\n${numberedLines(COUNT)}`, 5)],
+    });
+    expect(number(planned, "contentHeight")).toBeGreaterThan(COUNT);
+    expect(texts(planned).length).toBeLessThan(FEW);
+  });
+
+  it("sets only the last text again when more is written, and stays at the end", async () => {
+    const ctx = await open(reply(numberedLines(COUNT)));
+    const full = texts(ctx).filter((text) => text.plainText.split("\n").length === RUN_LINES);
+    expect(full.length).toBe(COUNT / RUN_LINES);
+    const held = full.map((text) => text.content);
+    await updateThread(ctx, () => reply(`${numberedLines(COUNT)}\n\nAnd one more.`));
+    expect(await snapshot(ctx)).toContain("And one more.");
+    expect(atEnd(ctx)).toBe(true);
+    const drawn = new Set(texts(ctx));
+    const kept = full.filter((text, i) => drawn.has(text) && text.content === held[i]);
+    expect(kept.length).toBe(full.length);
+  });
+});

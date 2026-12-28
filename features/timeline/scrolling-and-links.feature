@@ -134,6 +134,22 @@ Feature: Moving through a thread and following links
     Then the newest rows are shown at the end
     And "Scroll to end" is no longer offered
 
+  # A line once took eight of the terminal's 65,000 text buffers, so a reply broke off after some
+  # 8,000 lines and every line slowed each frame.
+  @tui @priority-high
+  Scenario: A very long reply is read from its last line to its first
+    Given the agent has answered with 20000 lines
+    When the thread is shown
+    Then the reply's last line is on screen
+    When the user goes to the start of the thread
+    Then the reply's first line is on screen
+
+  @tui @priority-high
+  Scenario: A very long reply that grows does not move the line being read
+    Given the agent is writing a reply that has 20000 lines so far
+    When the user scrolls up to an earlier message
+    Then the view stays on that message while the reply grows
+
   @tui @priority-high
   Scenario: A thread whose rows mount over several turns still opens at its end
     When the user opens another thread whose rows arrive in two turns

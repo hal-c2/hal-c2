@@ -137,7 +137,7 @@ export function wrappedRow(
   return Math.max(0, row);
 }
 
-/** Null when a timeline of many thousand lines holds every native buffer there is. */
+/** Null when no native text buffer is left to measure in. */
 function wrap(text: string, width: number): LineInfo | null {
   let buffer: TextBuffer | null = null;
   let view: TextBufferView | null = null;
