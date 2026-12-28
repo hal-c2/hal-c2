@@ -28,6 +28,7 @@ import {
 } from "../../features/support/threadWorld.ts";
 import { chooseCommand } from "../../features/support/threadUi.ts";
 import { findObject, pressKey, settle, typeText } from "../../features/support/world.ts";
+import { CONTINUE_PROMPT } from "../limitedThread.ts";
 import { threadKey } from "./sidebarState.ts";
 
 const worlds: UploadWorld[] = [];
@@ -211,6 +212,77 @@ describe("a message that waits for its file", () => {
     expect(callsTo(ctx, "approve")).toEqual([]);
     expect([composer(ctx).text, names(ctx)]).toEqual(["review this", ["design.pdf"]]);
     expect(composer(ctx).notice).toContain("Wait for attachments to finish uploading");
+  });
+});
+
+describe("a message and the resume of a limited thread", () => {
+  /** Thread t1, stopped on a usage limit. */
+  async function startLimited(): Promise<UploadWorld> {
+    const ctx = await start();
+    const [first] = shell().threads;
+    const limited = {
+      ...first!,
+      lastErrorClass: "usage_limit",
+      latestTurn: {
+        turnId: "run-limit",
+        state: "error",
+        requestedAt: "2099-01-01T11:00:00.000Z",
+        startedAt: "2099-01-01T11:00:00.000Z",
+        completedAt: "2099-01-01T12:00:00.000Z",
+        assistantMessageId: null,
+      },
+      session: { status: "error", lastError: "You've hit your usage limit" },
+    };
+    ctx.fake!.emitShell(shell([limited] as never));
+    await settle(ctx);
+    return ctx;
+  }
+  const resume = async (ctx: UploadWorld) => {
+    ctx.host!.dispatch("composer.run.resume", { threadId: "t1", runId: "run-limit" });
+    await settle(ctx);
+  };
+
+  it("goes on from the limit with the message that waits, not with a resume before it", async () => {
+    const ctx = await startLimited();
+    await attachByPath(ctx, "design.pdf");
+    await send(ctx, "review this");
+    await resume(ctx);
+    expect(sent(ctx)).toEqual([]);
+    expect(status(ctx)).toBe("The message waiting for this thread goes on from the limit.");
+    await endUpload(ctx, done("pending-a"));
+    expect(sent(ctx)).toEqual([["t1", "review this", ["pending-a"]]]);
+  });
+
+  it("can be resumed once the message that waited is taken back", async () => {
+    const ctx = await startLimited();
+    await attachByPath(ctx, "design.pdf");
+    await send(ctx, "review this");
+    await chooseCommand(ctx, "Take back the message being sent");
+    await settle(ctx);
+    await resume(ctx);
+    expect(sent(ctx)).toEqual([["t1", CONTINUE_PROMPT, []]]);
+  });
+
+  it("does not send a message past a resume on its way", async () => {
+    const ctx = await startLimited();
+    const answer = Promise.withResolvers<undefined>();
+    ctx.fake!.override("sendReply", () => answer.promise);
+    await attachByPath(ctx, "design.pdf");
+    ctx.held! += 1;
+    await resume(ctx);
+    await send(ctx, "review this");
+    await endUpload(ctx, done("pending-a"));
+    expect(sent(ctx)).toEqual([["t1", CONTINUE_PROMPT, []]]);
+    expect([composer(ctx).text, names(ctx)]).toEqual(["review this", ["design.pdf"]]);
+    ctx.held! -= 1;
+    answer.resolve(undefined);
+    await settle(ctx);
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(sent(ctx)).toEqual([
+      ["t1", CONTINUE_PROMPT, []],
+      ["t1", "review this", ["pending-a"]],
+    ]);
   });
 });
 
