@@ -34,13 +34,12 @@ const twoQuestions = (): OrchestrationThread =>
     ],
   }) as unknown as OrchestrationThread;
 
-describe("a long question", () => {
-  it("takes eight rows at most and says it was cut", () => {
-    const asked = twoQuestions();
-    const question = Array.from({ length: 20 }, (_, row) => `Point ${row + 1}`).join("\n");
+describe("a question's text", () => {
+  /** The rows `question` is drawn on. */
+  const rowsOf = (question: string) => {
     const fake = fakeClient({
       detail: {
-        ...asked,
+        ...twoQuestions(),
         activities: [questionRequest("req-1", [{ id: "q1", question, options: ["Yes"] }], 1)],
       } as never,
     });
@@ -51,10 +50,28 @@ describe("a long question", () => {
       now: () => "2026-07-14T00:00:00.000Z",
     });
     fake.connect();
-    const rows = (host.state.get("userInput") as { questionLine: string }).questionLine.split("\n");
+    return (host.state.get("userInput") as { questionLine: string }).questionLine.split("\n");
+  };
+
+  it("takes eight rows at most and says it was cut", () => {
+    const rows = rowsOf(Array.from({ length: 20 }, (_, row) => `Point ${row + 1}`).join("\n"));
     expect(rows).toHaveLength(8);
     expect(rows[0]).toBe("Point 1");
     expect(rows[7]).toBe("Point 8 …");
+  });
+
+  it("turns the right-to-left words of a question that reads left to right", () => {
+    expect(rowsOf("Which label should the button have, שלום עולם or `Save`?")).toEqual([
+      "Which label should the button have, םלוע םולש or `Save`?",
+    ]);
+  });
+
+  it("is cut at the end it is read to", () => {
+    const rows = rowsOf(Array.from({ length: 20 }, () => "שלום עולם").join("\n"));
+    expect(rows).toHaveLength(8);
+    expect(rows[0]!.trimStart()).toBe("םלוע םולש");
+    expect(rows[7]!.trimStart()).toBe("… םלוע םולש");
+    expect(rows[7]!.length).toBe(rows[0]!.length);
   });
 });
 

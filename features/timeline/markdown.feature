@@ -161,7 +161,7 @@ Feature: Formatted messages
   # Upstream #22777: Arabic and Hebrew read and line up right to left. Each block takes the
   # direction of most of its words, each word voting by its first letter, inline code not voting
   # and a tie going to the first word, so a few English terms do not flip a line.
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Each block of a reply reads in the direction of most of its words
     When the agent answers with the <block> "<text>"
     Then the <block> reads <direction>, its bullets, numbers or rule on that side
@@ -175,14 +175,14 @@ Feature: Formatted messages
   # Upstream #26095: a mostly Arabic paragraph with one long English sentence had more English
   # words and read left to right. Each sentence now votes by its words, and the block goes the way
   # most of its sentences do; "index.ts" or "v1.2" do not end a sentence.
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A paragraph of mostly right-to-left sentences reads right to left
     When the agent answers with a paragraph of three Arabic sentences and one long English sentence
     And the paragraph has more English words than Arabic ones
     Then the paragraph reads right to left
 
   # Upstream #22777: Arabic and Hebrew text reads and navigates right to left, with code kept left to right.
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Code inside right-to-left text stays left to right
     When the agent answers in Arabic with "fetch()" in inline code and a code block after it
     Then "fetch()" and the code block read left to right
@@ -196,19 +196,23 @@ Feature: Formatted messages
 
   # Upstream #24050: the same word-majority rule now covers what sits around a message, and code
   # and links in a message or question do not vote.
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Right-to-left text around a message reads right to left
     When the user writes <text> in Hebrew
     Then <shown> reads right to left and lines up on the right
 
     Examples:
-      | text                                 | shown                                                 |
-      | a comment on a cited passage         | the comment box, the citation chip and its popover    |
-      | a comment on a diff line             | the comment box and the saved comment                 |
-      | a message with images and files      | the message, its images and file rows starting on the right |
+      | text                            | shown                                                       |
+      | a message with images and files | the message, its images and file rows starting on the right |
+
+    @backlog
+    Examples:
+      | text                         | shown                                              |
+      | a comment on a cited passage | the comment box, the citation chip and its popover |
+      | a comment on a diff line     | the comment box and the saved comment              |
 
   # Upstream #24050
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A question set reads in the direction of most of its text
     Given the agent asks two questions in Hebrew, with options holding a code block and "Node.js"
     Then each header, option label and description reads in its own direction
@@ -280,7 +284,7 @@ Feature: Formatted messages
     Then the clipboard holds "apps/server-ex"
   # Upstream #26639: a double-click on inline code selected only up to a hyphen.
   # Upstream #36936: reversed #26639 so a double-click selects a word within inline code.
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A double-click inside inline code selects one word
     Given the agent answers "Run `git status` again."
     When the user double-clicks "status" in the reply
@@ -313,8 +317,8 @@ Feature: Formatted messages
       | Markdown |
       | CSV      |
 
-  # Passes today; upstream #26449 removed the collapsed mode, see the backlog scenario below.
-  @shared
+  # Upstream #26449 removed the collapsed mode, and the TUI has none; see the scenario below.
+  @desktop @mobile
   Scenario: Table cells can be collapsed and expanded
     Given the agent's reply has a table with a long cell
     When the user collapses the table cells
@@ -332,7 +336,7 @@ Feature: Formatted messages
 
   # Upstream #20878: an expanded table kept its full width, so wrapped columns ran out of view.
   # Upstream #26449: every table opens this way, whatever the word wrap setting and the width.
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A wide table fits the conversation with its cells wrapped
     Given the agent's reply has a table wider than the conversation, with long prose cells
     When the user looks at the reply
@@ -341,7 +345,7 @@ Feature: Formatted messages
 
   # Upstream #26449: tables have no collapsed mode any more; every table wraps its cells and
   # fits the conversation. This replaces "Table cells can be collapsed and expanded".
-  @shared @backlog @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A table offers no collapsed mode
     Given the agent's reply has a table with a long cell
     When the user looks at the reply
@@ -349,7 +353,7 @@ Feature: Formatted messages
     And the table offers no way to collapse its cells
 
   # Upstream #26449: a short link label such as "#9514" is not broken inside a narrow column.
-  @shared @backlog @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A short link in a narrow table column stays whole
     Given the agent's reply has a table whose narrow column links "#9514"
     When the user looks at the reply
@@ -547,7 +551,7 @@ Feature: Formatted messages
 
   # Upstream #29355: the phone turned "<br>" in a table cell into a space, so items ran together,
   # and copying lost the breaks.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A line break in a table cell is kept and copied back as "<br>"
     Given the agent's reply has a table cell "Apples<br>Pears"
     When the user looks at the reply
@@ -683,7 +687,7 @@ Feature: Formatted messages
     And following the chip opens "outputs/report.xlsx" at line 7
 
   # Upstream #26871: a full stop after a file chip could wrap onto the next line by itself.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Punctuation after a file chip stays on the chip's line
     Given the agent's reply ends a sentence with a file chip followed by a full stop
     When the chip reaches the end of a line
@@ -705,14 +709,14 @@ Feature: Formatted messages
       | "notes #2/plan?.md"               |
 
   # Upstream #25802: a relative link with non-ASCII folder or file names was a web link.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A relative link in any script is a file chip
     When the agent's reply holds "[exam](pastexam/線性代數/考試.pdf)"
     Then it is shown as a file chip for "pastexam/線性代數/考試.pdf", not as a web link
 
   # Upstream #28637: route file names from Next.js, SvelteKit and TanStack Router, and npm scope
   # folders, were not file links unless written with "./".
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: A relative link with routing punctuation is a file chip
     When the agent's reply holds "[<name>](<path>)"
     Then it is shown as a file chip for "<path>", not as a web link
@@ -726,7 +730,7 @@ Feature: Formatted messages
       | index.ts              | node_modules/@scope/pkg/index.ts         |
 
   # Upstream #28637: a bare name with "@" stays an address, not a file.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A bare e-mail address as a link target is not a file chip
     When the agent's reply holds "[write](me@example.com)"
     Then it is not shown as a file chip
@@ -749,7 +753,7 @@ Feature: Formatted messages
 
   # Upstream #29755: copying a selection dropped blank lines inside a code block in a list item or
   # quote, and after a fence written inside a longer fence.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario Outline: A copied code block keeps its blank lines when it sits <where>
     Given a reply holds a Python code block with two blank lines before "def main():", <where>
     When the user selects the reply and copies it
@@ -1187,16 +1191,21 @@ Feature: Formatted messages
 
   # Upstream #21353: on the phone, documents the agent shares open in the viewer; tables open
   # as tables.
-  @backlog @shared
+  @shared
   Scenario Outline: A file the agent shares opens in the file viewer
     Given the agent's reply links to "<file>" in the workspace
     When the user opens it
     Then "<file>" opens in the file viewer <shown>
 
+    @backlog-desktop @backlog-mobile
+    Examples:
+      | file          | shown              |
+      | data/q3.csv   | as a table         |
+
+    @backlog
     Examples:
       | file          | shown              |
       | docs/spec.pdf | as a document      |
-      | data/q3.csv   | as a table         |
 
   @desktop @backlog
   Scenario Outline: A file chip's menu offers what its file can do
@@ -1972,7 +1981,7 @@ Feature: Formatted messages
     Then the leading digit of each single-digit list marker is fully visible without clipping
   # Upstream #27781: external link labels containing inline code, bold or emphasis overflowed table
   # cells and narrow layouts instead of wrapping.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Formatted link labels wrap inside table cells
     Given an agent reply contains a Markdown table cell with a link whose label is inline code or bold text wider than the column
     When the reply is rendered

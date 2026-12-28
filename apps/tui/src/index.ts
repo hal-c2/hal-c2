@@ -14,6 +14,7 @@ import { createEnvironments } from "./environments.ts";
 import { detectInlineImageTransport, inlineImageProtocol } from "./terminalGraphics.ts";
 import { createHost, type KeptText } from "./host/host.ts";
 import { drawnTypes } from "./host/drawnTypes.ts";
+import { setTerminalReorders, terminalReorders } from "./host/textDirection.ts";
 import { fileMutedThreads, MUTED_THREADS_FILE } from "./host/mutedThreads.ts";
 import { filePromptStash } from "./host/promptStash.ts";
 import { fileTimestampFormat, TIMESTAMP_FORMAT_FILE } from "./host/timestampFormatSetting.ts";
@@ -182,6 +183,7 @@ async function main(): Promise<void> {
   // background colour) shows through instead of OpenTUI's opaque default. Mouse
   // motion stays disabled so terminal drag-selection works, while clicks and wheel
   // reporting remain enabled explicitly in the shared renderer configuration.
+  setTerminalReorders(terminalReorders(process.env));
   const inlineImages = detectInlineImageTransport();
   const renderer = await createCliRenderer(tuiRendererConfig());
 

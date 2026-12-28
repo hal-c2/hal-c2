@@ -16,7 +16,7 @@ Rectangle {
     flexDirection: "column"
     flexShrink: 0
     width: Shell.state.timeline.width
-    alignSelf: "center"
+    alignSelf: Shell.state.timeline.align
     border.width: 1
     border.style: "rounded"
     border.color: Theme.colors.error
