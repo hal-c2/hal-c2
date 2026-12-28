@@ -355,10 +355,12 @@ export function fakeSettingsMc(): FakeSettingsMc {
         };
       },
       // Nothing at once: the host reads the settings with `getServerConfig`, which steps fake.
-      subscribeServerSettings: (onSettings) => {
+      subscribeServerSettings: (onSettings, onProviders) => {
         settingsWatchers.add(onSettings);
+        if (onProviders) providerWatchers.set(onProviders, undefined);
         return () => {
           settingsWatchers.delete(onSettings);
+          if (onProviders) providerWatchers.delete(onProviders);
         };
       },
       // Nothing at once either: the page reads its first list with `getServerConfig`.

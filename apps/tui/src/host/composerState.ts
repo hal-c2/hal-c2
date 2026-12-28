@@ -90,12 +90,13 @@ import { sentByOther } from "../sentByOthers.ts";
 import {
   defaultModelSlug,
   effortReadout,
-  flattenModelOptions,
   fallbackModelSlug,
   modelOptionStates,
   isModelFavorite,
   isModelHidden,
+  flattenModelOptions,
   modelPickerRows,
+  modelsBehindUpdates,
   modelSelectionForOption,
   nextPick,
   ownChangeAhead,
@@ -287,6 +288,8 @@ export interface ComposerOptions {
   readonly onUploads?: () => void;
   /** The models a message can name changed. */
   readonly onModels?: () => void;
+  /** Opens the settings of one provider. */
+  readonly openProvider: (instanceId: string) => void;
   /** Attachment chips carry an 8×3 preview (the terminal draws inline images). */
   readonly inlineImages?: boolean;
   readonly palette?: Palette;
@@ -1197,6 +1200,10 @@ export function createComposer(options: ComposerOptions): Composer {
   let settings: ServerSettings = DEFAULT_SERVER_SETTINGS;
   // Every configured provider (signed out and disabled ones too), for the composer's notice.
   let providers: ReadonlyArray<ServerProvider> = [];
+  /** The MC has pushed its providers: they are newer than any `listModels` or config read. */
+  let providersPushed = false;
+  /** Whether the MC checks for new models alone; an older one would read every provider again. */
+  let catalogRefresh = false;
   let named = {
     options: modelOptions,
     providers,
@@ -1213,6 +1220,12 @@ export function createComposer(options: ComposerOptions): Composer {
   >();
   /** The accounts the MC's usage hubs report, as its config last said. */
   let usageSources: UsageLimitSourceSnapshots = [];
+  const readConfig = (config: Awaited<ReturnType<typeof client.getServerConfig>>) => {
+    settings = config.settings;
+    if (!providersPushed) providers = config.providers ?? [];
+    usageSources = config.usageLimitSources ?? [];
+    catalogRefresh = config.environment?.capabilities?.modelCatalogRefresh === true;
+  };
   /** "/usage-limits" was asked in this thread: the driver whose limits show above the prompt. */
   let limitsShown: { readonly key: string; readonly driver: ServerProvider["driver"] } | null =
     null;
@@ -2643,9 +2656,9 @@ export function createComposer(options: ComposerOptions): Composer {
   const loadModels = () =>
     track(
       client.listModels().then((models) => {
-        modelOptions = models;
+        if (!providersPushed) modelOptions = models;
         publish();
-        return models;
+        return modelOptions;
       }),
     );
 
@@ -2672,8 +2685,22 @@ export function createComposer(options: ComposerOptions): Composer {
       value: JSON.stringify({ instanceId: option.instanceId, model: option.model }),
     };
   };
+  /** What an update of its provider brings: choosing one goes to that provider's settings. */
+  const behindUpdateRows = (needle: string): SelectOption[] =>
+    modelsBehindUpdates(providers)
+      .filter(({ label, providerLabel }) =>
+        [label, providerLabel].some((text) => text.toLowerCase().includes(needle)),
+      )
+      .map(({ instanceId, label, providerLabel, minVersion }) => ({
+        label,
+        description: `update ${providerLabel} to v${minVersion} or newer to use it · opens its settings`,
+        value: JSON.stringify({ updateOf: instanceId, label }),
+      }));
   const modelPickerOptions = (models: ReadonlyArray<ModelOption>): SelectOption[] => {
     const needle = modelQuery.trim().toLowerCase();
+    return [...offeredModelRows(models, needle), ...behindUpdateRows(needle)];
+  };
+  const offeredModelRows = (models: ReadonlyArray<ModelOption>, needle: string): SelectOption[] => {
     if (needle !== "") {
       return models
         .filter((option) =>
@@ -2786,9 +2813,25 @@ export function createComposer(options: ComposerOptions): Composer {
     return true;
   };
 
+  /**
+   * Has the MC look for models published since it last did. What it finds arrives as any other
+   * change of its providers does, and the open picker lists it.
+   */
+  const checkForNewModels = () => {
+    if (!catalogRefresh) return;
+    // A check that fails leaves the models that are listed.
+    void track(
+      client.mcCall("server.refreshProviders", { modelCatalogOnly: true }).then(
+        () => {},
+        () => {},
+      ),
+    );
+  };
+
   const openModelPicker = () => {
     if (toggles("model")) return;
     if (!newDraft && !openPage() && !selectedDetail()) return;
+    checkForNewModels();
     const selection = activeModel();
     modelQuery = "";
     openPicker({
@@ -2817,7 +2860,7 @@ export function createComposer(options: ComposerOptions): Composer {
           : -1;
         updatePicker("model", (current) => ({
           ...current,
-          status: models.length > 0 ? "ready" : "empty",
+          status: options.length > 0 ? "ready" : "empty",
           options,
           index: Math.max(0, at),
         }));
@@ -5513,10 +5556,16 @@ export function createComposer(options: ComposerOptions): Composer {
     const { value } = option;
     // The model picker's "Show more" row stays open on itself.
     if (current.kind === "model") {
-      const { legacy, hiddenModels } = JSON.parse(value) as {
+      const { legacy, hiddenModels, updateOf } = JSON.parse(value) as {
         legacy?: string;
         hiddenModels?: boolean;
+        updateOf?: string;
       };
+      if (updateOf !== undefined) {
+        closePicker();
+        options.openProvider(updateOf);
+        return;
+      }
       if (legacy !== undefined) {
         toggleLegacyModels(legacy);
         return;
@@ -5827,19 +5876,30 @@ export function createComposer(options: ComposerOptions): Composer {
         stepEffort(-1);
         return true;
       case "composer.providers.reload":
-        void loadModels().catch(() => {});
+        void loadModels().then(
+          () => refreshModelPicker(),
+          () => {},
+        );
         void track(
           client.getServerConfig().then(
             (config) => {
-              settings = config.settings;
-              providers = config.providers ?? [];
-              usageSources = config.usageLimitSources ?? [];
+              readConfig(config);
               refreshModelPicker();
               publish();
             },
             () => {},
           ),
         );
+        return true;
+      // The MC pushed its providers: the models, the open picker and the notice follow.
+      case "composer.providers.changed":
+        if (Array.isArray(payload)) {
+          providers = payload as ReadonlyArray<ServerProvider>;
+          providersPushed = true;
+          modelOptions = flattenModelOptions(providers);
+          refreshModelPicker();
+          publish();
+        }
         return true;
       // The MC pushed new settings: the defaults and the sandbox chip follow.
       case "composer.settings.changed":
@@ -5943,9 +6003,7 @@ export function createComposer(options: ComposerOptions): Composer {
   void track(
     client.getServerConfig().then(
       (config) => {
-        settings = config.settings;
-        providers = config.providers ?? [];
-        usageSources = config.usageLimitSources ?? [];
+        readConfig(config);
         publish();
       },
       () => {},

@@ -782,9 +782,10 @@ export function providersSection(host: SectionHost): SettingsSection {
         payload: { id: "providers" },
       },
     ],
-    open: () => {
+    open: (payload) => {
       leaveProvider();
-      openId = null;
+      const asked = object(payload).instanceId;
+      openId = typeof asked === "string" ? asked : null;
       stopFollowing?.();
       // Availability changes as the MC reads secrets, and the settings as other clients
       // save theirs: follow both while the page is open.
