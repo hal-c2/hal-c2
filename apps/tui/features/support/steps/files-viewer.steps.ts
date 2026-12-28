@@ -452,7 +452,7 @@ step(
   async (ctx: ViewerWorld & FilesWorld, path: string) => {
     servesWrites(ctx);
     // As a link to it in the conversation opens it.
-    ctx.host!.dispatch("files.view", { path });
+    ctx.host!.dispatch("files.view", { path, linked: true });
     await settle(ctx);
     expect(viewer(ctx)).toMatchObject({ path, status: "ready" });
     await pressKey(ctx, "i");

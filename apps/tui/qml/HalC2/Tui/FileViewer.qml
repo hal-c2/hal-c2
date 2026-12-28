@@ -19,14 +19,31 @@ Rectangle {
     color: Theme.colors.bg
     paddingX: 1
 
-    Text {
-        objectName: "fileViewerHeader"
+    Item {
+        flexDirection: "row"
         flexShrink: 0
-        wrapMode: "none"
-        truncate: true
-        text: viewer.files.title
-        color: Theme.colors.accent
-        Span { text: viewer.files.hint; color: Theme.colors.dim }
+        height: 1
+
+        // The project in the path leads to its files.
+        Text {
+            objectName: "fileViewerProject"
+            visible: viewer.files.project !== ""
+            flexShrink: 0
+            wrapMode: "none"
+            text: viewer.files.project
+            color: Theme.colors.accent
+            onMouseDown: Shell.dispatch("files.project")
+        }
+        Text {
+            objectName: "fileViewerHeader"
+            flexGrow: 1
+            flexShrink: 1
+            wrapMode: "none"
+            truncate: true
+            text: viewer.files.title.slice(viewer.files.project.length)
+            color: Theme.colors.accent
+            Span { text: viewer.files.hint; color: Theme.colors.dim }
+        }
     }
 
     Text {
@@ -47,8 +64,27 @@ Rectangle {
         overflow: "hidden"
         Repeater {
             model: viewer.file !== null && viewer.file.rendered !== null ? viewer.file.rendered : []
-            delegate: Text { height: 1; flexShrink: 0; wrapMode: "none"; text: modelData }
+            delegate: Text {
+                height: 1
+                flexShrink: 0
+                wrapMode: "none"
+                text: modelData
+                // A file the document links to opens in its place.
+                onMouseDown: (mouse) => Shell.dispatch("files.follow", { row: index, column: mouse.x })
+            }
         }
+    }
+
+    Image {
+        objectName: "fileViewerImage"
+        readonly property var image: viewer.file ? viewer.file.image : null
+        visible: image !== null
+        flexShrink: 0
+        width: image ? image.columns : 0
+        height: image ? image.rows : 0
+        fit: "fill"
+        protocol: Shell.state.graphics.protocol
+        source: image ? image.source : null
     }
 
     // The editor (`i`): what is typed is saved once the typing pauses, and on Esc.
@@ -92,7 +128,7 @@ Rectangle {
 
     Code {
         objectName: "fileViewerCode"
-        visible: viewer.file !== null && viewer.file.message === "" && viewer.file.rendered === null && !viewer.file.editing
+        visible: viewer.file !== null && viewer.file.message === "" && viewer.file.rendered === null && viewer.file.image === null && !viewer.file.editing
         flexGrow: 1
         flexShrink: 1
         flexBasis: 0

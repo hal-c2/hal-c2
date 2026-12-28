@@ -333,11 +333,11 @@ describe("providers settings", () => {
       models: [],
     };
     fake.settings.on("hal-c2.readSettings", () => ({ settings: {}, version: 1 }));
-    (fake.client as { getServerConfig: unknown }).getServerConfig = async () => ({
+    fake.override("getServerConfig", (async () => ({
       settings: {},
       providers: [signedIn],
       environment: { environmentId: "here", label: "Here", capabilities: {} },
-    });
+    })) as never);
     streams[0]!.push(waiting);
     streams[0]!.push({ instanceId: "codex", phase: "succeeded", flowId: null, message: "Done." });
     await host.settled();
@@ -412,11 +412,11 @@ describe("providers settings", () => {
     await host.settled();
     streams[0]!.push(waiting);
     await host.settled();
-    (fake.client as { getServerConfig: unknown }).getServerConfig = async () => ({
+    fake.override("getServerConfig", (async () => ({
       settings: {},
       providers: [{ instanceId: "codex", driver: "codex", auth: { status: "authenticated" } }],
       environment: { environmentId: "here", label: "Here", capabilities: {} },
-    });
+    })) as never);
     host.dispatch("section.activate", { id: "use-codex-cli" });
     await host.settled();
     expect(JSON.stringify(document.settings)).not.toContain('"existing"');
@@ -597,9 +597,9 @@ describe("providers settings", () => {
           .then(() => act("section.input.submit", { text: "ENDPOINT" }))
           .then(() => act("section.input.submit", { text: "https://example.test" })),
         readBack.arrived.then(() => {
-          (fake.client as { getServerConfig: unknown }).getServerConfig = async () => {
+          fake.override("getServerConfig", async () => {
             throw new Error("connection lost");
-          };
+          });
           readBack.release();
         }),
       ]);

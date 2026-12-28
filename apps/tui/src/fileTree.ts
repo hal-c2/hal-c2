@@ -39,12 +39,17 @@ function emptyDir(name: string, path: string): MutableDir {
   return { name, path, dirs: new Map(), files: [] };
 }
 
-/** Build a directory tree (dirs first, then files; alpha within each) from changed files. */
-export function buildFileTree(files: ReadonlyArray<TreeFileInput>): ReadonlyArray<TreeNode> {
+/**
+ * Build a directory tree (dirs first, then files; alpha within each) from changed files.
+ * With `posix`, a backslash is a character of a name, as it is on Linux and macOS.
+ */
+export function buildFileTree(
+  files: ReadonlyArray<TreeFileInput>,
+  { posix = false }: { readonly posix?: boolean } = {},
+): ReadonlyArray<TreeNode> {
   const root = emptyDir("", "");
   for (const file of files) {
-    const segments = file.path
-      .replaceAll("\\", "/")
+    const segments = (posix ? file.path : file.path.replaceAll("\\", "/"))
       .split("/")
       .filter((s) => s.length > 0);
     if (segments.length === 0) continue;
