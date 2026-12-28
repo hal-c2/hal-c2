@@ -852,7 +852,7 @@ Feature: The HAL-C2 MCP server agents receive
 
   # Upstream #31653: a masked text field still handed the secret to screen readers.
   # Upstream #29825: Android offered password manager logins in the field.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario Outline: A secret typed into a card <stays>
     Given an agent asks for a secret
     When the user types the secret into the card

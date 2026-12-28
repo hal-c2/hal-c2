@@ -227,12 +227,14 @@ export function fakeClient({
   approve = async () => {},
   setInteractionMode,
   renameThread = async () => {},
+  moveThreadToCheckout = async () => {},
   setLimitRecovery = async () => {},
   archiveThread = async () => {},
   unarchiveThread = async () => {},
   deleteThread = async () => {},
   settleThread = async () => {},
   unsettleThread = async () => {},
+  restoreThreadPlace = async () => {},
   setThreadAutoSettle = async () => {},
   snoozeThread = async () => {},
   unsnoozeThread = async () => {},
@@ -312,12 +314,14 @@ export function fakeClient({
   readonly approve?: TuiClient["approve"];
   readonly setInteractionMode?: TuiClient["setInteractionMode"];
   readonly renameThread?: TuiClient["renameThread"];
+  readonly moveThreadToCheckout?: TuiClient["moveThreadToCheckout"];
   readonly setLimitRecovery?: TuiClient["setLimitRecovery"];
   readonly archiveThread?: TuiClient["archiveThread"];
   readonly unarchiveThread?: TuiClient["unarchiveThread"];
   readonly deleteThread?: TuiClient["deleteThread"];
   readonly settleThread?: TuiClient["settleThread"];
   readonly unsettleThread?: TuiClient["unsettleThread"];
+  readonly restoreThreadPlace?: TuiClient["restoreThreadPlace"];
   readonly setThreadAutoSettle?: TuiClient["setThreadAutoSettle"];
   readonly snoozeThread?: TuiClient["snoozeThread"];
   readonly unsnoozeThread?: TuiClient["unsnoozeThread"];
@@ -677,12 +681,14 @@ export function fakeClient({
     forceStop: async () => {},
     resumeRun: async () => {},
     renameThread,
+    moveThreadToCheckout,
     setLimitRecovery,
     archiveThread,
     unarchiveThread,
     deleteThread,
     settleThread,
     unsettleThread,
+    restoreThreadPlace,
     setThreadAutoSettle,
     snoozeThread,
     unsnoozeThread,

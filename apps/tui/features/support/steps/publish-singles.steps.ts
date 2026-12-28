@@ -10,7 +10,7 @@ import { env } from "../environment.ts";
 import { project, shell } from "../fakeClient.ts";
 import { focusPanel, gitState, ready, setCheckout, settle, vcsStatus } from "../gitWorld.ts";
 import { palette } from "../threadUi.ts";
-import { pressKey, type World } from "../world.ts";
+import { pressKey, typeText, type World } from "../world.ts";
 import { select } from "./controls.steps.ts";
 import { answer, command, pick, serveProviders } from "./slice-repository.steps.ts";
 
@@ -47,7 +47,8 @@ const offersToPublish = async (ctx: World) => {
   return titles.includes("Publish repository…");
 };
 
-step("the user publishes {string} to GitHub over SSH", async (ctx: World, name: string) => {
+/** The open thread's project has no remote, and GitHub is signed in. */
+async function unpublished(ctx: World): Promise<void> {
   setCheckout(
     ctx,
     vcsStatus({ refName: "main", isDefaultRef: true, hasPrimaryRemote: false, hasUpstream: false }),
@@ -58,6 +59,10 @@ step("the user publishes {string} to GitHub over SSH", async (ctx: World, name: 
   ctx.fake!.emitShell(projects(false));
   serveProviders(ctx);
   await settle(ctx);
+}
+
+step("the user publishes {string} to GitHub over SSH", async (ctx: World, name: string) => {
+  await unpublished(ctx);
   expect(await offersToPublish(ctx)).toBe(true);
   expect(gitState(ctx).actions.map((action) => action.label)).toContain("Publish repository");
   expect(await removal(ctx, name)).toBe(`remove ${name}? its files on disk are kept`);
@@ -110,3 +115,30 @@ step(
     expect(await removal(ctx, name)).toBe(`remove ${name} everywhere? its files on disk are kept`);
   },
 );
+
+// An input method hands the terminal the text it settled on; the Enter that accepts a candidate
+// may come along with it. At worst that Enter takes the path to the questions before publishing.
+step("the user is composing a repository path with an input method", async (ctx: World) => {
+  await unpublished(ctx);
+  await command(ctx, "Publish repository…");
+  await typeText(ctx, "acme/");
+});
+
+step("the user presses Enter to accept a candidate", async (ctx: World) => {
+  await typeText(ctx, "ノート");
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+});
+
+step("the path is updated and publishing waits for a separate confirmation", async (ctx: World) => {
+  const published = () => ctx.fake!.calls.filter(({ method }) => method === "publishRepository");
+  expect(select(ctx)).toMatchObject({ title: "publish acme/ノート" });
+  expect(await settle(ctx)).toContain("publish acme/ノート");
+  expect(published()).toEqual([]);
+  await pick(ctx, "Private");
+  expect(published()).toEqual([]);
+  await pick(ctx, "SSH");
+  expect(published()).toMatchObject([
+    { args: [{ repository: "acme/ノート", visibility: "private", protocol: "ssh" }, "p1"] },
+  ]);
+});

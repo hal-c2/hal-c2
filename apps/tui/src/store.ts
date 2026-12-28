@@ -186,6 +186,8 @@ export interface Store {
       readonly featureBranch?: boolean;
       /** Commit only these paths, as the status lists them; absent commits every change. */
       readonly filePaths?: ReadonlyArray<string>;
+      /** The action failed with nothing committed (a hook said no, say). */
+      readonly onNotCommitted?: () => void;
     },
   ) => void;
   /** Pull the selected thread's worktree from upstream. */
@@ -580,7 +582,10 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       state = { ...state, snoozeOptions };
     },
     runGitAction: (action, commitMessage, runOptions = {}) => {
-      if (state.gitBusy) return;
+      if (state.gitBusy) {
+        runOptions.onNotCommitted?.();
+        return;
+      }
       const message = commitMessage?.trim();
       if (gitActionNeedsCommitMessage(action) && !message && !runOptions.generateMessage) {
         set({ status: "Commit needs a message.", statusKind: "warning" });
@@ -588,6 +593,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       }
       const cwd = currentCwd();
       if (!cwd) {
+        runOptions.onNotCommitted?.();
         set({ status: "No worktree for git actions.", statusKind: "warning" });
         return;
       }
@@ -650,6 +656,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
         .catch((error: unknown) => {
           // The phase it stopped in stays with the error.
           const phase = state.gitProgress?.phase;
+          if (phase !== "push" && phase !== "pr") runOptions.onNotCommitted?.();
           const reason = error instanceof Error ? error.message : String(error);
           set({
             gitBusy: false,

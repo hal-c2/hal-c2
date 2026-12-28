@@ -318,6 +318,37 @@ describe("V2 environment commands", () => {
     }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
   );
 
+  it.effect("asks for a fresh session only when the message is to start one", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [] });
+      const send = (id: string, freshSession?: boolean) =>
+        startThreadTurn({
+          commandId: CommandId.make(id),
+          threadId: v2ThreadId,
+          message: {
+            messageId: MessageId.make(`message-${id}`),
+            role: "user",
+            text: "Start over",
+            attachments: [],
+          },
+          ...(freshSession === undefined ? {} : { freshSession }),
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+      yield* send("fresh", true);
+      yield* send("plain");
+
+      expect(commands[0]).toMatchObject({
+        type: "message.dispatch",
+        freshSession: true,
+        deliveryIntent: "auto",
+      });
+      expect(commands[1]).not.toHaveProperty("freshSession");
+    }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
+  );
+
   it.effect("sends a selection base only with the model it was picked against", () =>
     Effect.gen(function* () {
       const commands: OrchestrationV2Command[] = [];
