@@ -158,7 +158,9 @@ MC what is on screen (`clientActivity.ts`, `server.reportClientActivity` for
 the open thread and its checkout), renewed every 30 seconds.
 
 `composer.childRequest` (null when there is none) says that a subagent of the
-open thread waits on the user; its button opens that subagent (`thread.open`).
+open thread waits on the user. A question is named there and its button opens it
+in `userInput` (`userInput.reopen`), answered on the subagent's thread; for
+anything else the button opens that subagent (`thread.open`).
 
 `composer.fallback` (null when there is none) says that a new thread starts on
 its project's fallback model, as the project row's `newThreadFallback` tells it.
@@ -217,6 +219,8 @@ A timeline line with `image` is an attachment preview (`columns` × `rows`
 cells, encoded `source`); its link line reads the URL, "resolving link…" or
 "link unavailable". Previews that failed (network error, over the byte limit)
 and unavailable links are retried when the thread is shown again.
+A line with `tiles` holds the images of a message without words, side by side,
+each cropped into its `columns` × `rows` box; `source` is null while one loads.
 `imageViewer` (null when closed) is one preview fitted inside the terminal
 with its aspect kept; the timeline stays mounted under it, so closing returns
 to the same scroll position.

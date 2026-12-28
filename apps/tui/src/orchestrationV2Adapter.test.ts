@@ -13,6 +13,7 @@ import {
 import * as DateTime from "effect/DateTime";
 
 import {
+  awaitedSubagentsOf,
   continueWorkingSince,
   presentTuiShell,
   compactsRun,
@@ -332,6 +333,46 @@ describe("orchestration V2 TUI presentation", () => {
     });
     // One recorded before the MC named the worker has no link.
     expect(notice({})?.payload).not.toHaveProperty("childThreadId");
+  });
+
+  describe("a message of only attachments", () => {
+    const PROMPT =
+      "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]";
+    const image = { type: "image", id: "a1", name: "a.png", mimeType: "image/png", sizeBytes: 1 };
+    const sent = (text: string, attachments: ReadonlyArray<unknown> = [image]) => {
+      const [message] = presentTuiThread({
+        ...projection(),
+        messages: [
+          {
+            id: "user-message",
+            threadId,
+            runId: null,
+            nodeId: null,
+            role: "user",
+            text,
+            attachments,
+            streaming: false,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      } as never).messages;
+      return [message!.text, drawnMessageText(message!)];
+    };
+
+    it("has no words, also when it was imported with the agent's prompt as its text", () => {
+      expect(sent("")).toEqual(["", ""]);
+      expect(sent(PROMPT)).toEqual(["", ""]);
+    });
+
+    it("keeps the effort it was sent with, undrawn", () => {
+      expect(sent(`Ultrathink:\n${PROMPT}`)).toEqual(["Ultrathink:\n", ""]);
+    });
+
+    it("keeps the same words where the user wrote them", () => {
+      expect(sent(PROMPT, [])).toEqual([PROMPT, PROMPT]);
+      expect(sent(`Why does it say ${PROMPT}?`)[0]).toContain(PROMPT);
+    });
   });
 
   describe("text that holds escape sequences", () => {
@@ -684,6 +725,49 @@ describe("orchestration V2 TUI presentation", () => {
     expect(result.latestTurn).toMatchObject({ turnId: "run-ran", state: "error" });
   });
 
+  it("leaves out what the runs of an earlier rewind said and planned", () => {
+    const run = (id: string, ordinal: number, status: string) => ({
+      id: RunId.make(id),
+      threadId,
+      ordinal,
+      status,
+      requestedAt: now,
+      startedAt: now,
+      completedAt: now,
+      queuePosition: null,
+    });
+    const message = (runId: string | null) => ({
+      id: `m-${runId}`,
+      threadId,
+      runId: runId === null ? null : RunId.make(runId),
+      nodeId: null,
+      role: "user",
+      text: "Go",
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const plan = (runId: string) => ({
+      id: `plan-${runId}`,
+      kind: "proposed_plan",
+      runId: RunId.make(runId),
+      markdown: "# Plan",
+      status: "active",
+    });
+    const result = presentTuiThread({
+      ...projection(),
+      runs: [run("kept", 1, "completed"), run("rewound", 2, "rolled_back")],
+      messages: [message(null), message("kept"), message("rewound")],
+      plans: [plan("kept"), plan("rewound")],
+    } as never);
+
+    expect(result.messages.map((entry) => entry.id as string)).toEqual(["m-null", "m-kept"]);
+    expect(result.proposedPlans.map((entry) => entry.id as string)).toEqual(["plan-kept"]);
+  });
+
   it("offers to skip the compaction on a queued message only while the active run is a bare /compact", () => {
     const base = projection();
     const run = (id: string, fields: Record<string, unknown>) => ({
@@ -841,6 +925,28 @@ describe("orchestration V2 TUI presentation", () => {
       unresponsive: true,
     });
     expect(stopOf("interrupted", "2026-08-11T10:00:15.000Z")).toBeUndefined();
+  });
+
+  it("waits for the subagents at the end of the running turn, not for ones it works beside", () => {
+    const run = (status: string) => ({ id: "run-1", status });
+    const agent = (id: string, status = "running", runId = "run-1") => ({
+      type: "subagent",
+      subagentId: id,
+      status,
+      runId,
+    });
+    const command = { type: "command_execution", status: "running", runId: "run-1" };
+    const awaited = (turnItems: object[], status = "running", subagents: object[] = []) =>
+      awaitedSubagentsOf({ runs: [run(status)], turnItems, subagents } as never);
+
+    expect(awaited([command, agent("a"), agent("b", "completed"), agent("c", "waiting")])).toBe(2);
+    expect(awaited([agent("a"), command])).toBe(0);
+    expect(awaited([agent("a", "completed")])).toBe(0);
+    expect(awaited([agent("a")], "completed")).toBe(0);
+    expect(awaited([agent("old", "running", "run-0")])).toBe(0);
+    const wake = (completionWake: string) => [{ id: "a", completionWake }];
+    expect(awaited([agent("a")], "running", wake("always"))).toBe(0);
+    expect(awaited([agent("a")], "running", wake("settled_only"))).toBe(1);
   });
 
   describe("a notice's actions", () => {

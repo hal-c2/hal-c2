@@ -142,6 +142,10 @@ const DYNAMIC: Record<string, string> = {
   "Conversation.qml": "timeline.showEnd",
   // A click selects a worker, a second opens it: the arrows and Enter.
   "AgentsPanel.qml": "agents.open",
+  // A subagent's question; its approval is "Open the subagent's request", driven below.
+  "Composer.qml": "userInput.reopen",
+  // The wheel over the conversation runs nothing of its own.
+  "Timeline.qml": "timeline.pageUp",
 };
 
 const boundActions = new Set(

@@ -1,7 +1,7 @@
 // features/timeline/scrolling-and-links.feature on the terminal client: a long
 // thread read through the real timeline view (a scroll view over the host's
 // rows), its scroll offset read back from the QML object.
-import { expect } from "bun:test";
+import { expect, setSystemTime } from "bun:test";
 import type { OrchestrationThread } from "@hal-c2/contracts";
 
 import { step } from "../../steps.ts";
@@ -146,6 +146,51 @@ step("nothing new is written", async (ctx: ScrollWorld) => {
 
 step("the view does not move", (ctx: ScrollWorld) => {
   expect(offset(ctx)).toBe(ctx.offset!);
+});
+
+step("the timeline is following a streaming reply", async (ctx: ScrollWorld) => {
+  const cell = "a long description of what this part of the cart costs";
+  await writeReply(ctx, `| item | why |\n| --- | --- |\n| cart | ${cell} |\n| tax | ${cell} |`);
+  expect(atEnd(ctx)).toBe(true);
+});
+
+/** One wheel event over the row that shows `text`. */
+async function wheelOver(ctx: ScrollWorld, text: string, direction: "up" | "right") {
+  const y = (await snapshot(ctx)).split("\n").findIndex((row) => row.includes(text));
+  expect(y).toBeGreaterThanOrEqual(0);
+  await ctx.app!.mockMouse.scroll(50, y, direction);
+  await settle();
+}
+
+step(
+  "the user scrolls horizontally across a table with a slight upward drift",
+  async (ctx: ScrollWorld) => {
+    // The clock stands still over the swipe, so its events are as close as a trackpad's.
+    setSystemTime(new Date());
+    try {
+      for (const direction of ["right", "right", "up", "right", "up", "right"] as const)
+        await wheelOver(ctx, "tax", direction);
+    } finally {
+      setSystemTime();
+    }
+  },
+);
+
+step("the timeline keeps following new text", async (ctx: ScrollWorld) => {
+  expect(atEnd(ctx)).toBe(true);
+  await writeReply(ctx, `${ctx.reply}\n\nThe totals are checked.`);
+  expect(await snapshot(ctx)).toContain("The totals are checked.");
+  expect(atEnd(ctx)).toBe(true);
+  const end = offset(ctx);
+  // Once the swipe is over, the wheel scrolls the timeline again.
+  setSystemTime(new Date(Date.now() + 1_000));
+  try {
+    await wheelOver(ctx, "tax", "up");
+  } finally {
+    setSystemTime();
+  }
+  await snapshot(ctx);
+  expect(offset(ctx)).toBeLessThan(end);
 });
 
 // --- scrolling away --------------------------------------------------------------------
