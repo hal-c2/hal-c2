@@ -506,14 +506,14 @@ Feature: ACP registry agents
     Then the task list shows no steps
 
   # Upstream #19958: ACP turns recorded no token usage; only agents proven to report it per turn do.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Token usage an ACP agent reports for its turn is recorded with the turn
     Given the GLM agent from the registry reports the tokens each prompt used
     When a turn on it completes having used 2432 input and 180 output tokens
     Then the turn's token usage is 2432 input and 180 output tokens
 
   # Upstream #19958: an agent not known to report per-turn usage is not guessed at.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An ACP agent not known to report per-turn usage records none
     Given "acme" is not known to report the tokens each prompt used
     When a turn on "acme" completes
@@ -1446,7 +1446,6 @@ Feature: ACP registry agents
     When "acme" asks the client for 20 lines of a workspace file starting at line 100
     Then it receives lines 100 to 119
 
-  @backlog
   Scenario: A file an agent writes through the client is created with its folders
     Given the thread lets "acme" edit files
     When "acme" writes a workspace file in a folder that does not exist yet
@@ -1468,7 +1467,6 @@ Feature: ACP registry agents
       | gives full access           | run a command                            | allowed                |
       | asks before acting          | edit a file                              | put to the user        |
 
-  @backlog
   Scenario: A link that points outside the workspace does not let an agent write there
     Given the thread lets "acme" edit only the workspace
     And the workspace holds a link to a folder outside it
@@ -1982,7 +1980,6 @@ Feature: ACP registry agents
       | enabled    | Checking ACP Registry agent readiness...     |
       | turned off | ACP Registry is disabled in HAL-C2 settings. |
 
-  @backlog
   Scenario: A registry agent whose install cannot be looked up says why
     Given looking up how "acme" is installed fails with the reason "registry unreadable"
     When the MC checks "acme"
@@ -2883,14 +2880,14 @@ Feature: ACP registry agents
     Then the call still shows as complete
 
   # Upstream #35862: root tool content replacements replace streamed output.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A full ACP tool result replaces streamed content
     Given a tool in the root session streamed partial output
     When the agent replaces its content with the final result
     Then only the final result appears as output
 
   # Upstream #35862: root tool content replacements replace streamed output.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A streamed ACP diff preserves preceding text
     When an ACP tool streams text followed by a patch
     Then the output includes the text followed by the patch
@@ -2933,7 +2930,7 @@ Feature: ACP registry agents
     Then the next session uses that model for the same conversation
 
   # Upstream #35869: v2 tool updates clear nulled fields and replace raw input.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: An ACP v1 null name preserves the tool's identity
     When an ACP v1 agent sends a null name while updating a named tool call
     Then the call keeps its original name

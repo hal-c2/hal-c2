@@ -10,7 +10,7 @@ mod TURNS is
   protecting BOOL .
   protecting NAT .
 
-  sorts Rid Rids Tgt St Ghost Ph Slot Tm Why Item Conf Sys .
+  sorts Rid Rids Tgt St Ghost Ph Slot Ask Tm Why Item Conf Sys .
   subsort Rid < Rids .
   subsort Rid < Tgt .
   subsort St < Ghost .
@@ -56,13 +56,15 @@ mod TURNS is
   op next : -> Item [ctor] .
 
   --- The thread's provider runtime: no process, idle, inside its start_turn call for
-  --- a run (begin_turn/2 of HalC2.Codex.ThreadRuntime), or driving a turn, asked to
-  --- interrupt it or not. Its mailbox: start_turn calls, in the order they came (a
-  --- start that gave up waiting is ahead of any it let start), and an interrupt call
-  --- with the run it is pinned to.
+  --- a run (begin_turn/2 of HalC2.Codex.ThreadRuntime), or driving a turn. Its
+  --- mailbox: start_turn calls, in the order they came (a start that gave up waiting is
+  --- ahead of any it let start), and an interrupt call with the run it is pinned to.
   ops none idle : -> Slot [ctor] .
   op begun : Rid -> Slot [ctor] .
-  op turn : Rid Bool -> Slot [ctor] .
+  op turn : Rid Ask -> Slot [ctor] .
+  --- Who asked for the turn to stop: no one, the user, the runtime itself (a provider
+  --- retry past its window), or the runtime and then the user. Codex may not act on it.
+  ops no user own both : -> Ask [ctor] .
   op rt : Slot -> Item [ctor] .
   op mbox : Rids -> Item [ctor] .
   op icall : Tgt -> Item [ctor] .
@@ -117,7 +119,8 @@ mod TURNS is
   vars L L' : Rids .
   vars S S' : St .
   vars G G' : Ghost .
-  vars H B I : Bool .
+  vars H B : Bool .
+  var I : Ask .
   var X : Slot .
   var T : Tm .
   var P : Ph .
@@ -329,21 +332,50 @@ mod TURNS is
   --- it then ignores.
   rl [started] : { rt(begun(R)) C } => { answered(R, started(R, C)) } .
   op started : Rid Conf -> Conf .
-  ceq started(R, run(R, S, H, G) C) = rt(turn(R, false)) claim(R) set(R, running, run(R, S, H, G) release(R, C))
+  ceq started(R, run(R, S, H, G) C) = rt(turn(R, no)) claim(R) set(R, running, run(R, S, H, G) release(R, C))
     if on(S) .
   eq started(R, C) = rt(idle) release(R, C) [owise] .
 
-  --- turn/completed: end_turn/3, TurnWriter.finish/3. A completed turn's work goes on;
-  --- an interrupted one ends it.
-  rl [finish] :
-    { rt(turn(R, I)) C }
-    => { rt(idle) finish(R, if I then interrupted else completed fi, if I then halt(C) else C fi) } .
+  --- turn/completed of a turn no one stopped: end_turn/3, TurnWriter.finish/3. Its work
+  --- goes on.
+  rl [finish] : { rt(turn(R, no)) C } => { rt(idle) finish(R, completed, C) } .
+
+  --- Codex goes on with a turn, asked to stop it or not, for as long as it likes. Without
+  --- this step a turn that only Codex can end would have no path on which it never does.
+  rl [go-on] : rt(turn(R, I)) => rt(turn(R, I)) .
+
+  --- turn/completed of a turn asked to stop: Codex acted on the stop. It may never: a
+  --- user's stop has no other end but Force stop. An ended turn's work ends with it.
+  crl [stop-answered] : { rt(turn(R, I)) C } => { rt(idle) finish(R, stopEnd(I), stopWork(I, C)) }
+    if I =/= no .
+  --- A turn stopped at its retry deadline fails with the retry's failure, whoever stops
+  --- it after (retry_ending/3).
+  op stopEnd : Ask -> St .
+  eq stopEnd(user) = interrupted .
+  eq stopEnd(I) = failed [owise] .
+  op stopWork : Ask Conf -> Conf .
+  eq stopWork(own, C) = unwork(C) .
+  eq stopWork(I, C) = halt(C) [owise] .
+
+  --- {:interrupt_deadline, _}: Codex answered the runtime's own stop and has not ended
+  --- the turn, which ends here, left over. Once a user's stop is on record, before the
+  --- runtime hears of it too, the deadline ends nothing.
+  crl [deadline] : { rt(turn(R, own)) C } => { rt(idle) finish(R, failed, unwork(C)) }
+    if not requested?(R, C) .
+  op requested? : Rid Conf -> Bool .
+  eq requested?(R, icall(R) C) = true .
+  eq requested?(R, icall(any) C) = true .
+  eq requested?(R, C) = false [owise] .
 
   --- handle_call({:interrupt, run}): turn/interrupt to the turn it drives if that is
   --- the pinned run's, or the interrupt is not pinned; no running turn else, and
   --- for a turn it drives for another run, which began after the client read.
-  rl [interrupted] : rt(turn(R, I)) icall(R) => rt(turn(R, true)) .
-  rl [interrupted] : rt(turn(R, I)) icall(any) => rt(turn(R, true)) .
+  rl [interrupted] : rt(turn(R, I)) icall(R) => rt(turn(R, asked(I))) .
+  rl [interrupted] : rt(turn(R, I)) icall(any) => rt(turn(R, asked(I))) .
+  op asked : Ask -> Ask .
+  eq asked(no) = user .
+  eq asked(user) = user .
+  eq asked(I) = both [owise] .
   crl [stale-pin] : rt(turn(R', I)) icall(R) => rt(turn(R', I)) undriven(R) if R =/= R' .
   crl [no-turn] : { rt(idle) icall(Y) C } => { rt(idle) undriven(Y) C } if not working?(C) .
 
@@ -370,6 +402,13 @@ mod TURNS is
     if X =/= none /\ not refused?(Y, C) .
 
   rl [interrupt-undriven] : { undriven(Y) C } => { stopRun(Y, C) } .
+
+  --- run.force-stop, which the clients offer once a user's stop went unanswered: the
+  --- run's end is set first (TurnWatch.ending/2), then its runtime is killed, so the
+  --- `:DOWN` TurnWatch hears changes nothing, and TurnWriter.abandon/5 ends the run.
+  crl [force-stop] : { rt(turn(R, I)) run(R, S, H, G) C }
+    => { abandon(R, interrupted, die(crashed, rt(turn(R, I)) run(R, S, H, G) C)) }
+    if (I == user or I == both) /\ on(S) .
 
   --- thread.delete: deleted_thread/2 and archived_queue/2, then stop_runtimes/1 ------
 
@@ -448,8 +487,13 @@ mod TURNS is
   --- The app-server exits under a turn: the runtime ends it as failed.
   rl [exit] : { rt(turn(R, I)) faults(s F) C } => { rt(idle) finish(R, failed, unwork(C)) faults(F) } .
 
+  --- TurnWriter.retry_deadline/2: the provider keeps retrying a request past the turn's
+  --- retry window, so the runtime stops the turn itself. One already stopping keeps its
+  --- own stop.
+  rl [retry-out] : rt(turn(R, no)) faults(s F) => rt(turn(R, own)) faults(F) .
+
   --- The turn completes leaving work running past its end.
-  crl [background] : { rt(turn(R, false)) C } => { rt(idle) finish(R, completed, work(R) C) }
+  crl [background] : { rt(turn(R, no)) C } => { rt(idle) finish(R, completed, work(R) C) }
     if not working?(C) .
 
   --- The MC stops and starts again.
@@ -517,7 +561,10 @@ mod TURNS-PROPS is
 
   --- Run R is active; R is queued and not held.
   ops active waiting : Rid -> Prop [ctor] .
+  --- The active run waits on a user's stop: for Codex to act on it, or for Force stop.
+  op stopping : -> Prop [ctor] .
   var R : Rid .
+  var I : Ask .
   var S : St .
   var H : Bool .
   vars G G' : Ghost .
@@ -526,4 +573,7 @@ mod TURNS-PROPS is
   eq { C } |= active(R) = false [owise] .
   eq { run(R, queued, false, G) C } |= waiting(R) = true .
   eq { C } |= waiting(R) = false [owise] .
+  ceq { rt(turn(R, I)) run(R, S, H, G) C } |= stopping = true
+    if on(S) /\ (I == user or I == both) .
+  eq { C } |= stopping = false [owise] .
 endm

@@ -15,6 +15,8 @@ defmodule HalC2.NativeSubagentSettlePropTest do
     that hear turns hear each of them once, ended, as its parent turn's: a call cut
     short is still a use; the provider's own late report of a call's end
     (`NativeSubagent.item/5`) is heard only for a call still running;
+  - the command a Codex subagent runs (`NativeSubagent.progress/3`) shows on it and on its
+    row for as long as each reads as running, whatever ended it;
   - a subagent resumed keeps the spans it worked before, in order and apart, so the
     turns between them are none of its (`HalC2.Plugins.Host.history/3`).
   """
@@ -72,9 +74,10 @@ defmodule HalC2.NativeSubagentSettlePropTest do
   # --- model ----------------------------------------------------------------------
 
   # subagents: n -> {the thread it runs under, its status}; items: tool call id ->
-  # {thread, status}; rows: n -> {the thread showing subagent n's row, its status}. A
+  # {thread, status}; rows: n -> {the thread showing subagent n's row, its status};
+  # commands: n -> the command subagent n said it runs, since it last started. A
   # subagent's own thread is "child-n".
-  def initial_state, do: %{subagents: %{}, items: %{}, rows: %{}}
+  def initial_state, do: %{subagents: %{}, items: %{}, rows: %{}, commands: %{}}
 
   def command(state) do
     threads = [@thread | Enum.map(Map.keys(state.subagents), &child/1)]
@@ -91,7 +94,10 @@ defmodule HalC2.NativeSubagentSettlePropTest do
             {3,
              {:call, __MODULE__, :tool, [oneof(Map.keys(state.subagents)), map_size(state.items)]}},
             {1, {:call, __MODULE__, :finish, [oneof(Map.keys(state.subagents))]}},
-            {1, {:call, __MODULE__, :resume, [oneof(Map.keys(state.subagents))]}}
+            {1, {:call, __MODULE__, :resume, [oneof(Map.keys(state.subagents))]}},
+            {2,
+             {:call, __MODULE__, :runs,
+              [oneof(Map.keys(state.subagents)), oneof(["cargo test", "ls"])]}}
           ]
         ) ++
         if(state.items == %{},
@@ -113,6 +119,10 @@ defmodule HalC2.NativeSubagentSettlePropTest do
 
   def precondition(state, {:call, _, :resume, [n]}),
     do: match?({_, status} when status != "running", state.subagents[n])
+
+  # A Codex subagent is of the thread itself: its row runs as long as it does.
+  def precondition(state, {:call, _, :runs, [n, _]}),
+    do: match?({_, "running"}, state.subagents[n]) and match?({_, "running"}, state.rows[n])
 
   def precondition(state, {:call, _, :end_tool, [id]}), do: Map.has_key?(state.items, id)
   def precondition(_state, _call), do: true
@@ -139,7 +149,11 @@ defmodule HalC2.NativeSubagentSettlePropTest do
     state
     |> update_in([:subagents, n], fn {under, _} -> {under, "running"} end)
     |> update_in([:rows, n], fn {under, _} -> {under, "running"} end)
+    |> Map.update!(:commands, &Map.delete(&1, n))
   end
+
+  def next_state(state, _result, {:call, _, :runs, [n, text]}),
+    do: put_in(state.commands[n], text)
 
   def next_state(state, _result, {:call, _, :end_tool, [id]}),
     do: update_in(state.items[id], fn {thread, _} -> {thread, "completed"} end)
@@ -148,42 +162,45 @@ defmodule HalC2.NativeSubagentSettlePropTest do
     ended = ended(state)
 
     %{
-      subagents:
-        Map.new(state.subagents, fn
-          {n, {under, "running"}} ->
-            {n, {under, if(n in ended, do: "interrupted", else: "running")}}
+      state
+      | subagents:
+          Map.new(state.subagents, fn
+            {n, {under, "running"}} ->
+              {n, {under, if(n in ended, do: "interrupted", else: "running")}}
 
-          other ->
-            other
-        end),
-      items: settle(state.items, threads(ended), "interrupted"),
-      rows: settle(state.rows, [@thread | threads(ended)], "interrupted")
+            other ->
+              other
+          end),
+        items: settle(state.items, threads(ended), "interrupted"),
+        rows: settle(state.rows, [@thread | threads(ended)], "interrupted")
     }
   end
 
   def next_state(state, _result, _call), do: state
 
-  def postcondition(state, {:call, _, :restart, _}, seen) do
+  def postcondition(state, {:call, _, :restart, _}, {seen, shown}) do
     after_restart = next_state(state, nil, {:call, __MODULE__, :restart, []})
 
-    seen ==
-      %{
-        subagents: Map.new(after_restart.subagents, fn {n, {_, status}} -> {n, status} end),
-        items: Map.new(after_restart.items, fn {id, {_, status}} -> {id, status} end),
-        rows: Map.new(after_restart.rows, fn {n, {_, status}} -> {n, status} end)
-      }
+    shown == shown(after_restart) and
+      seen ==
+        %{
+          subagents: Map.new(after_restart.subagents, fn {n, {_, status}} -> {n, status} end),
+          items: Map.new(after_restart.items, fn {id, {_, status}} -> {id, status} end),
+          rows: Map.new(after_restart.rows, fn {n, {_, status}} -> {n, status} end)
+        }
   end
 
   # Heard once each, ended, as the parent turn's: the calls its thread had running, and
   # the rows of the subagents it had started still shown running there.
-  def postcondition(state, {:call, _, :finish, [n]}, heard) do
+  def postcondition(state, {:call, _, :finish, [n]} = call, {heard, shown}) do
     {under, _} = state.subagents[n]
 
     running =
       for({id, {thread, "running"}} <- state.items, thread == child(n), do: id) ++
         for {m, {thread, "running"}} <- state.rows, thread == child(n), do: row(m)
 
-    Enum.sort(Enum.map(heard, & &1["itemId"])) == Enum.sort(running) and
+    shown == shown(next_state(state, nil, call)) and
+      Enum.sort(Enum.map(heard, & &1["itemId"])) == Enum.sort(running) and
       Enum.all?(heard, fn item ->
         match?(
           %{
@@ -224,7 +241,18 @@ defmodule HalC2.NativeSubagentSettlePropTest do
     end
   end
 
+  def postcondition(state, {:call, _, :runs, _} = call, shown),
+    do: shown == shown(next_state(state, nil, call))
+
   def postcondition(_state, _call, _result), do: true
+
+  # The commands the running subagents show, and those the running rows show.
+  defp shown(state) do
+    for kind <- [:subagents, :rows], into: %{} do
+      {kind,
+       for({n, {_, "running"}} <- state[kind], text = state.commands[n], into: %{}, do: {n, text})}
+    end
+  end
 
   # The subagents the settle reaches: running, under the thread or under a subagent it
   # reaches (a thread is settled for the subagents it ends).
@@ -267,6 +295,7 @@ defmodule HalC2.NativeSubagentSettlePropTest do
          "threadId" => under,
          "runId" => "r1",
          "origin" => "provider_native",
+         "driver" => "codex",
          "status" => "running",
          "childThreadId" => child(n),
          "nativeTaskRef" => %{"nativeId" => "native-#{n}"},
@@ -278,6 +307,8 @@ defmodule HalC2.NativeSubagentSettlePropTest do
        %{
          "id" => row(n),
          "type" => "subagent",
+         "origin" => "provider_native",
+         "driver" => "codex",
          "status" => "running",
          "ordinal" => 1000 + n
        }}
@@ -292,10 +323,40 @@ defmodule HalC2.NativeSubagentSettlePropTest do
          %{"id" => item(i), "type" => "command_execution", "status" => "running", "ordinal" => i}}
       ])
 
-  # Subagent `n` ends, as the provider's runtime ends it; returns what plugins heard.
+  # Subagent `n` runs a command; returns the commands shown.
+  def runs(n, text) do
+    NativeSubagent.progress(handle(n), text)
+    commands_shown()
+  end
+
+  # Subagent `n` ends, as the provider's runtime ends it; returns what plugins heard and
+  # the commands shown.
   def finish(n) do
     NativeSubagent.finish(handle(n), "completed", "Done")
-    heard([])
+    {heard([]), commands_shown()}
+  end
+
+  # The command each subagent and each row shows, also on ones that ended.
+  defp commands_shown do
+    states = Enum.map(streams(), &stream/1)
+
+    %{
+      subagents:
+        for(
+          state <- states,
+          %{"id" => "subagent-" <> n, "progress" => text} <- StreamState.list(state, "subagent"),
+          into: %{},
+          do: {String.to_integer(n), text}
+        ),
+      rows:
+        for(
+          state <- states,
+          %{"id" => "turn-item:subagent:subagent-" <> n, "progress" => text} <-
+            StreamState.list(state, "turn-item"),
+          into: %{},
+          do: {String.to_integer(n), text}
+        )
+    }
   end
 
   # The handle the provider's runtime holds for subagent `n`.
@@ -351,12 +412,12 @@ defmodule HalC2.NativeSubagentSettlePropTest do
   end
 
   # The MC restarts and settles the thread; returns every subagent's and tool call's
-  # status.
+  # status, and the commands shown.
   def restart do
     Recovery.settle(@thread)
     states = Enum.map(streams(), &stream/1)
 
-    %{
+    seen = %{
       subagents:
         for(
           state <- states,
@@ -381,6 +442,8 @@ defmodule HalC2.NativeSubagentSettlePropTest do
           do: {String.to_integer(n), status}
         )
     }
+
+    {seen, commands_shown()}
   end
 
   # --- helpers --------------------------------------------------------------------

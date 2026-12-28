@@ -1,6 +1,6 @@
-// mc/orchestration/runs.feature, Stop and Force stop (upstream #27252, #28520), and
-// providers/opencode.feature's unanswered OpenCode 2 Stop (upstream #34840), as the
-// terminal client shows them: Esc sends the Stop (`run.interrupt`), the thread says
+// mc/orchestration/runs.feature, Stop and Force stop (upstream #27252, #28520), and the
+// unanswered Stops of providers/opencode.feature (OpenCode 2, upstream #34840) and
+// providers/codex.feature (upstream #36331), as the terminal client shows them: Esc sends the Stop (`run.interrupt`), the thread says
 // "Stopping" while the MC's `run_interrupt_request` waits on a run that still works,
 // "Agent not responding to Stop" once the MC marks it `unresponsiveAt`, and ^X x (or the
 // palette) sends `run.force-stop`. The MC's side is the projection it streams (turnWorld.ts).
@@ -204,5 +204,28 @@ step(
     await settleRun(ctx, "interrupted", 30);
     expect(presented(ctx).latestTurn?.state).toBe("interrupted");
     expect(working(ctx)).toBeNull();
+  },
+);
+
+// providers/codex.feature (upstream #36331): a Codex that took the Stop and never ends the
+// turn is any agent that does not answer one.
+
+step("Codex acknowledges Stop but never reports that the turn ended", async (ctx: TurnWorld) => {
+  await turns(ctx);
+  await startRun(ctx, 30);
+  await pressStop(ctx);
+  expect(await workingRow(ctx)).not.toContain("Force stop");
+});
+
+step("the stop deadline expires", (ctx: TurnWorld) => mcGivesUp(ctx, currentRun(ctx)));
+
+step(
+  "the thread offers Force stop without reporting the turn as stopped",
+  async (ctx: TurnWorld) => {
+    await expectForceStopOffered(ctx);
+    expect(presented(ctx).latestTurn?.state).toBe("running");
+    expect(timelineText(ctx).join("\n")).not.toContain("Stopped by user");
+    await runPaletteCommand(ctx, "Force stop");
+    expect(recorded(ctx, "forceStop")).toEqual([["t1", currentRun(ctx)]]);
   },
 );
