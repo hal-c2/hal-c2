@@ -1,3 +1,4 @@
+import { lostUnanswered } from "@hal-c2/client-runtime/rpc";
 import { compareSemverVersions, parseSemver } from "@hal-c2/shared/semver";
 
 import type { TuiClient } from "../../connection.ts";
@@ -18,6 +19,12 @@ export { providerOutcome } from "./providerUpdates.ts";
 
 /** How long after the MC failed to describe the session an open page asks again. */
 export const SESSION_RETRY_MS = 30_000;
+
+/**
+ * How long a machine whose update lost its connection may still tell its old version before the
+ * update is said to have failed: the update may go on there with nobody waiting for it.
+ */
+export const LOST_UPDATE_MS = 5 * 60_000;
 
 const SERVER_UPDATE_SCOPES = ["access:write", "terminal:operate"] as const;
 
@@ -237,13 +244,20 @@ export function createUpdateNotice(ctx: {
 
 type Outcome =
   | { readonly kind: "running" }
-  /** The server took the update; `from` is the version it still tells until it is back. */
+  /**
+   * The server took the update, or the connection was lost before it said; `from` is the
+   * version it still tells until it is back.
+   */
   | {
       readonly kind: "restarting";
       readonly from: string | null;
       readonly target: string;
       /** It went away since, so it is back once it is online again. */
       readonly left: boolean;
+      /** Nothing came of the call, so being back on `from` does not end the update yet. */
+      readonly lost: boolean;
+      /** Why it counts as failed, until the machine tells another version after all. */
+      readonly failure?: string;
     }
   | { readonly kind: "done"; readonly text: string; readonly ok: boolean };
 
@@ -350,7 +364,39 @@ export function updatesSection(
   /** An update the machine took that is not over: it has yet to come back on its new version. */
   const awaited = (machine: Machine) => {
     const outcome = serverOutcomes.get(machine.id);
-    return outcome?.kind === "restarting" && !(outcome.left && machine.online) ? outcome : null;
+    if (outcome?.kind !== "restarting") return null;
+    return outcome.lost || !(outcome.left && machine.online) ? outcome : null;
+  };
+
+  /** The machines that are away, and the waits (`LOST_UPDATE_MS`) of those that are not. */
+  const away = new Set<string>();
+  const waits = new Map<string, () => void>();
+  /** Gives a machine whose update lost its connection so long to tell its new version. */
+  const awaitVersion = ({ id, label }: Machine) => {
+    const outcome = serverOutcomes.get(id);
+    if (outcome?.kind !== "restarting" || !outcome.lost || away.has(id) || waits.has(id)) return;
+    const callOff = options.after(LOST_UPDATE_MS, () => {
+      waits.delete(id);
+      const failure = `${label} update failed: it is still on ${outcome.from ?? "its old version"}.`;
+      serverOutcomes.set(id, { ...outcome, left: true, lost: false, failure });
+      host.status(failure, "error");
+      host.refresh();
+    });
+    waits.set(id, callOff);
+  };
+  const callOffWait = (id: string) => {
+    waits.get(id)?.();
+    waits.delete(id);
+  };
+  /** Whether the machine is there, as its connection or the cluster says. */
+  const seen = (machine: Machine, online: boolean) => {
+    if (online) {
+      away.delete(machine.id);
+      awaitVersion(machine);
+    } else {
+      away.add(machine.id);
+      callOffWait(machine.id);
+    }
   };
 
   /**
@@ -360,11 +406,14 @@ export function updatesSection(
    */
   const settleUpdates = (list: ReadonlyArray<Machine>) => {
     for (const machine of list) {
+      if (machine.local) awaitVersion(machine);
+      else seen(machine, machine.online);
       const outcome = serverOutcomes.get(machine.id);
       if (outcome?.kind !== "restarting") continue;
       if (!machine.online) serverOutcomes.set(machine.id, { ...outcome, left: true });
       else if (machine.version !== null && machine.version !== outcome.from) {
         const text = `${machine.label} was updated and reconnected on ${machine.version}.`;
+        callOffWait(machine.id);
         serverOutcomes.set(machine.id, { kind: "done", ok: true, text });
         machines = machines.map((known) => (known.id === machine.id ? machine : known));
         host.status(text, "success");
@@ -382,6 +431,8 @@ export function updatesSection(
   const followConnection = () => {
     let dropped = false;
     stopFollowingConnection = client.subscribeConnection((phase) => {
+      const here = machines.find((machine) => machine.local);
+      if (here) seen(here, phase === "connected");
       if (phase === "reconnecting") dropped = true;
       if (phase !== "connected" || !dropped) return;
       dropped = false;
@@ -440,6 +491,7 @@ export function updatesSection(
             from: machine.version,
             target,
             left: false,
+            lost: false,
           });
           settleUpdates(await host.machines().catch(() => []));
           if (serverOutcomes.get(machine.id)?.kind === "restarting") {
@@ -448,6 +500,23 @@ export function updatesSection(
           host.refresh();
         },
         (cause: unknown) => {
+          // The machine goes on with an update nobody waits for, and restarts at its end: only
+          // the version it tells once it is back says how that went.
+          if (lostUnanswered(cause)) {
+            serverOutcomes.set(machine.id, {
+              kind: "restarting",
+              from: machine.version,
+              target: appVersion,
+              left: false,
+              lost: true,
+            });
+            if (host.isOpen()) awaitVersion(machine);
+            host.status(
+              `The connection to ${machine.label} was lost during its update. Waiting for it to come back on ${appVersion}.`,
+            );
+            host.refresh();
+            return;
+          }
           const text = `${machine.label} update failed: ${errorText(cause)}`;
           serverOutcomes.set(machine.id, { kind: "done", ok: false, text });
           host.status(text, "error");
@@ -482,11 +551,12 @@ export function updatesSection(
     const version = machine.version ?? "unknown version";
     const items: SectionItem[] = [];
     if (!machine.online) {
+      const waiting = awaited(machine);
       items.push({
         kind: "row",
         id: `server-${machine.id}`,
         label: machine.label,
-        value: "offline",
+        value: `offline${waiting?.lost ? ` · Waiting for it to come back on ${waiting.target}…` : ""}`,
       });
     } else if (!behind(machine)) {
       items.push({
@@ -510,7 +580,11 @@ export function updatesSection(
         ...(outcome?.kind === "running"
           ? { value: `${base} · Updating…` }
           : restarting !== null
-            ? { value: `${version} → ${restarting.target} · Restarting…` }
+            ? {
+                value: restarting.lost
+                  ? `${version} · Waiting for it to come back on ${restarting.target}…`
+                  : `${version} → ${restarting.target} · Restarting…`,
+              }
             : path === "unknown"
               ? { value: `${base} · Checking how it updates…` }
               : path === "command"
@@ -563,6 +637,9 @@ export function updatesSection(
         tone: outcome.ok ? "success" : "error",
       });
     }
+    if (outcome?.kind === "restarting" && outcome.failure !== undefined && machine.online) {
+      items.push({ kind: "note", indent: 2, text: outcome.failure, tone: "error" });
+    }
     return items;
   };
 
@@ -585,7 +662,15 @@ export function updatesSection(
       machines = [];
       sessionScopes = null;
       sessionFailure = null;
-      serverOutcomes.clear();
+      // An update that is not over stays: this page saw none of what the machine did meanwhile,
+      // so one that was restarting is waited for as if its connection was lost.
+      for (const [id, outcome] of serverOutcomes) {
+        if (outcome.kind === "done" || (outcome.kind === "restarting" && outcome.failure)) {
+          serverOutcomes.delete(id);
+        } else if (outcome.kind === "restarting") {
+          serverOutcomes.set(id, { ...outcome, lost: true });
+        }
+      }
       providers.open();
       stopFollowingProviders?.();
       stopFollowingProviders = client.subscribeProviders?.((next) =>
@@ -603,6 +688,8 @@ export function updatesSection(
       callOffRetry = null;
       stopFollowingConnection?.();
       stopFollowingConnection = null;
+      for (const id of [...waits.keys()]) callOffWait(id);
+      away.clear();
       stopFollowingProviders?.();
       stopFollowingProviders = undefined;
       providers.close();

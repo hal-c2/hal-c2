@@ -848,7 +848,8 @@ export function providersSection(host: SectionHost): SettingsSection {
             items.push(unavailableNote(entry, 2));
           }
         }
-        items.push(...updateRows());
+        // Under the list, never before it: the page selects its first row when it opens.
+        if (!loading || providers.length > 0) items.push(...updateRows());
         return { title: "providers", items };
       }
       const instance = instanceOf(settings, provider.instanceId, provider.driver);
