@@ -5,6 +5,7 @@ import { expect, spyOn } from "bun:test";
 import * as NodePath from "node:path";
 import { getTreeSitterClient, TextAttributes, type RGBA } from "@opentui/core";
 
+import { chipFile } from "../../../src/host/styledText.ts";
 import { RUN_LINES, type TimelineRun } from "../../../src/host/timelineRuns.ts";
 import { setColourTheme, THEME } from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
@@ -17,7 +18,15 @@ import {
   serveMermaid,
 } from "../fakeMermaid.ts";
 import { expectSource, type MermaidWorld } from "./mermaid.steps.ts";
-import { findObject, pressKey, settle as settleUi, snapshot, type World } from "../world.ts";
+import { cellAt, rectOf, textAt } from "../design.ts";
+import {
+  findObject,
+  pressKey,
+  resize,
+  settle as settleUi,
+  snapshot,
+  type World,
+} from "../world.ts";
 import { findBar, findText, markedMatch, type FindWorld } from "../threadSearch.ts";
 import { chooseCommand } from "../threadUi.ts";
 import {
@@ -58,6 +67,8 @@ interface MarkdownWorld extends TurnWorld, MermaidWorld {
   reads?: { allowed: number; wake: Array<() => void> };
   /** The reads seen when the code block was first shown coloured. */
   readsWhenColoured?: number;
+  /** A reply with code inside another block, and that code. */
+  code?: { code: string; reply: string };
   /** What `$EDITOR` was run with, and the name of the file it was given. */
   edited?: Array<{ args: ReadonlyArray<string>; file: string }>;
 }
@@ -439,6 +450,44 @@ step("its code was not read again", (ctx: MarkdownWorld) => {
   expect(ctx.codeReads!.length).toBe(ctx.readsWhenColoured!);
 });
 
+// --- selecting -------------------------------------------------------------------------
+
+step("the agent answers {string}", (ctx: MarkdownWorld, text: string) => answer(ctx, text));
+
+async function doubleClick(ctx: MarkdownWorld, word: string) {
+  const at = await textAt(ctx, word);
+  await ctx.app!.mockMouse.doubleClick(at.x + 1, at.y);
+  await settleUi(ctx);
+}
+
+/** The selected text, which the screen shows in other colours than the words beside it. */
+async function expectSelected(ctx: MarkdownWorld, word: string, beside: string) {
+  const { renderer } = ctx.app!;
+  expect(renderer.getSelection()?.getSelectedText()).toBe(word);
+  const colours = async (text: string) => {
+    const at = await textAt(ctx, text);
+    const { fg, bg, attributes } = (await cellAt(ctx, at.x, at.y)).span;
+    return [...fg.toInts(), ...bg.toInts(), attributes];
+  };
+  expect(await colours(word)).not.toEqual(await colours(beside));
+}
+
+step("the user double-clicks {string} in the reply", async (ctx: MarkdownWorld, word: string) =>
+  doubleClick(ctx, word),
+);
+
+step("only {string} is selected", (ctx: MarkdownWorld, word: string) =>
+  expectSelected(ctx, word, "git"),
+);
+
+step(
+  "a double-click on {string} still selects only that word",
+  async (ctx: MarkdownWorld, word: string) => {
+    await doubleClick(ctx, word);
+    await expectSelected(ctx, word, "Run");
+  },
+);
+
 // --- tables ----------------------------------------------------------------------------
 
 step("the agent's reply has a table", async (ctx: MarkdownWorld) => {
@@ -472,29 +521,194 @@ step("the agent's reply has a table with a long cell", async (ctx: MarkdownWorld
   );
 });
 
-step(
-  /^the user (collapses|expands) the table cells$/,
-  async (ctx: MarkdownWorld, change: string) => {
-    await clickText(ctx, change === "collapses" ? "Collapse cells" : "Expand cells");
-  },
-);
-
-step(/^the long cell (stays on one line|wraps)$/, async (ctx: MarkdownWorld, how: string) => {
+step("the long cell wraps", async (ctx: MarkdownWorld) => {
   // The header row, then the one body row on as many lines as its long cell takes.
   const body = tableRows(ctx).slice(1);
   const screen = await snapshot(ctx);
   const cells = body.map((line) => line.split("│")[2]!.trim());
-  const drawn = cells.filter((cell) => screen.includes(cell)).length;
-  if (how === "wraps") {
-    expect(body.length).toBeGreaterThan(1);
-    // Nothing of the cell is lost: its lines read as the whole text.
-    expect(cells.join(" ")).toBe("per line, then once more ".repeat(8).trim());
-    expect(drawn).toBe(body.length);
-  } else {
-    expect(body).toHaveLength(1);
-    expect(drawn).toBe(1);
-    expect(screen).not.toContain("⇱ Collapse cells");
+  expect(body.length).toBeGreaterThan(1);
+  // Nothing of the cell is lost: its lines read as the whole text.
+  expect(cells.join(" ")).toBe("per line, then once more ".repeat(8).trim());
+  expect(cells.filter((cell) => screen.includes(cell))).toHaveLength(body.length);
+});
+
+step("the table offers no way to collapse its cells", async (ctx: MarkdownWorld) => {
+  // What the table offers is the row under it, and nothing on it folds the cells.
+  const screen = await snapshot(ctx);
+  const offered = screen.split("\n").find((row) => row.includes("⧉ Markdown"))!;
+  expect(offered).toMatch(/│ +⧉ Markdown · ⧉ CSV +│/);
+  expect(screen.toLowerCase()).not.toContain("collapse");
+});
+
+const PROSE_HEAD = ["Finding", "What the reviewer saw first", "What was done about it afterwards"];
+const PROSE_CELLS = [
+  "Rounding",
+  "totals were rounded once per line and then once more for the whole cart, so cents went missing",
+  "the cart is rounded once at the end and every stored total was worked out again from its lines",
+];
+const tableOf = (...rows: string[][]) =>
+  [rows[0]!, rows[0]!.map(() => "---"), ...rows.slice(1)]
+    .map((cells) => `| ${cells.join(" | ")} |`)
+    .join("\n");
+/** Column `at` of the drawn table's rows, a cell of the table to each entry, blank lines dropped. */
+const column = (rows: string[], at: number) =>
+  rows.map((row) => row.split("│")[at + 1]!.trim()).filter((text) => text !== "");
+
+step(
+  "the agent's reply has a table wider than the conversation, with long prose cells",
+  async (ctx: MarkdownWorld) => {
+    await answer(ctx, tableOf(PROSE_HEAD, PROSE_CELLS));
+    expect(PROSE_CELLS.join("").length).toBeGreaterThan(rectOf(ctx, "conversationPane").width);
+  },
+);
+
+step(
+  "every column fits in the conversation's width, headings wrapping with the cells at word boundaries",
+  async (ctx: MarkdownWorld) => {
+    const pane = rectOf(ctx, "conversationPane");
+    const screen = (await snapshot(ctx)).split("\n");
+    const lines = linesOf(reply(ctx)).filter((line) => /^[┌│├└]/.test(line));
+    const divider = lines.findIndex((line) => line.startsWith("├"));
+    const head = lines.slice(1, divider);
+    const body = lines.slice(divider + 1, -1);
+    // The whole table is on screen inside the pane, its right edge too.
+    for (const line of lines) {
+      const row = screen.find((text) => text.includes(line));
+      expect(row).toBeDefined();
+      expect(row!.indexOf(line) + line.length).toBeLessThan(pane.x + pane.width);
+    }
+    expect(head.length).toBeGreaterThan(1);
+    // No word is cut: each column's lines, joined by the spaces they broke at, are its text.
+    for (const at of [0, 1, 2]) {
+      expect(column(head, at).join(" ")).toBe(PROSE_HEAD[at]!);
+      expect(column(body, at).join(" ")).toBe(PROSE_CELLS[at]!);
+    }
+    expect(screen.join("\n")).not.toContain("›");
+    // Nor does the scrollbar cover its edge, or push the text aside, once the conversation is
+    // long enough to scroll.
+    const height = screen.length - 1;
+    const left = rectOf(ctx, "timelineColumn").x;
+    await resize(ctx, ctx.columns ?? 100, 20);
+    await settleUi(ctx);
+    expect(await snapshot(ctx)).toContain(lines.at(-1)!);
+    expect(rectOf(ctx, "timelineColumn").x).toBe(left);
+    await resize(ctx, ctx.columns ?? 100, height);
+  },
+);
+
+step("only a word too long to break still needs scrolling sideways", async (ctx: MarkdownWorld) => {
+  const word = `https://ci.example.com/${"run-".repeat(40)}end`;
+  await setItem(ctx, "reply", { text: tableOf(PROSE_HEAD, [word, ...PROSE_CELLS.slice(1)]) });
+  await settleUi(ctx);
+  const first = await snapshot(ctx);
+  expect(first).toContain("https://ci.example.com/run-");
+  expect(first).not.toContain("run-end");
+  expect(first).toContain("›");
+  // The keys slide it on to the word's end and the columns after it.
+  let panned = first;
+  for (let guard = 0; guard < 60 && panned.includes("›"); guard += 1) {
+    await pressKey(ctx, "alt+right");
+    await settleUi(ctx);
+    panned = await snapshot(ctx);
   }
+  expect(panned).toContain("run-end");
+  expect(panned).toContain("stored total");
+  expect(panned).not.toContain("https://ci.example.com");
+  // The wheel over it goes back to the start.
+  for (let guard = 0; guard < 60 && (await snapshot(ctx)).includes("‹"); guard += 1) {
+    const rows = (await snapshot(ctx)).split("\n");
+    const y = rows.findIndex((row) => row.includes("‹"));
+    await ctx.app!.mockMouse.scroll(50, y, "left");
+    await settleUi(ctx);
+  }
+  expect(await snapshot(ctx)).toContain("https://ci.example.com/run-");
+});
+
+step(
+  "the agent's reply has a table whose narrow column links {string}",
+  async (ctx: MarkdownWorld, label: string) => {
+    // Twelve columns: an equal share of the conversation is less than the label.
+    const checks = Array.from({ length: 10 }, (_, at) => `${at + 1}`);
+    await answer(
+      ctx,
+      tableOf(
+        ["PR", ...checks, "Why"],
+        [`[${label}](https://example.com/pull/9514)`, ...checks.map(() => "ok"), PROSE_CELLS[1]!],
+      ),
+    );
+  },
+);
+
+step("{string} is shown on one line", async (ctx: MarkdownWorld, label: string) => {
+  const rows = tableRows(ctx);
+  expect(column(rows, 0)).toEqual(["PR", label]);
+  const row = rows.find((line) => line.includes(label))!;
+  expect((row.length - 13) / 12).toBeLessThan(label.length);
+  expect(await snapshot(ctx)).toContain(label);
+  const link = reply(ctx).lines.flatMap((line) => line.text.chunks);
+  expect(link.filter((part) => part.link).map((part) => part.text)).toEqual([label]);
+});
+
+const LABELS = ["cart rounding totals kept per line", "every stored total worked out again"];
+
+step(
+  "an agent reply contains a Markdown table cell with a link whose label is inline code or bold text wider than the column",
+  async (ctx: MarkdownWorld) => {
+    const url = "https://example.com/rounding";
+    const cells = [`[\`${LABELS[0]}\`](${url})`, `[**${LABELS[1]}**](${url})`, "next to it"];
+    await answer(ctx, tableOf(["Code", "Bold", "Notes", "More"], [...cells, "and more"]));
+  },
+);
+
+step("the reply is rendered", async (ctx: MarkdownWorld) => {
+  await settleUi(ctx);
+});
+
+step(
+  "the link label wraps inside its cell without overflowing into the neighbouring column",
+  async (ctx: MarkdownWorld) => {
+    const [head, ...body] = tableRows(ctx);
+    const screen = await snapshot(ctx);
+    const borders = (row: string) => [...row.matchAll(/│/g)].map((match) => match.index);
+    for (const row of body) {
+      expect(borders(row)).toEqual(borders(head!));
+      expect(screen).toContain(row.trim());
+    }
+    LABELS.forEach((label, at) => {
+      expect(column(body, at).length).toBeGreaterThan(1);
+      expect(column(body, at).join(" ")).toBe(label);
+    });
+    expect(column(body, 2).join(" ")).toBe("next to it");
+    // Every line of a label still opens the link.
+    const linked = reply(ctx).lines.flatMap((line) => line.text.chunks.filter((part) => part.link));
+    const words = linked
+      .map((part) => part.text)
+      .join(" ")
+      .split(/\s+/);
+    expect(words.sort()).toEqual(LABELS.join(" ").split(" ").sort());
+  },
+);
+
+step(/^the agent's reply has a table cell "(.+)"$/, async (ctx: MarkdownWorld, cell: string) => {
+  await answer(ctx, tableOf(["Fruit", "Tag"], [cell, "`a<br>b`"]));
+});
+
+step(
+  "the cell shows {string} and {string} on separate lines",
+  async (ctx: MarkdownWorld, first: string, second: string) => {
+    const body = tableRows(ctx).slice(1);
+    expect(column(body, 0)).toEqual([first, second]);
+    // In code it is text, not a line break.
+    expect(column(body, 1)).toEqual(["a<br>b"]);
+    const screen = (await snapshot(ctx)).split("\n");
+    const at = screen.findIndex((row) => row.includes(first));
+    expect(screen[at]).not.toContain(second);
+    expect(screen[at + 1]).toContain(second);
+  },
+);
+
+step("the cell reads {string}", (ctx: MarkdownWorld, cell: string) => {
+  expect(ctx.clipboard).toEqual([tableOf(["Fruit", "Tag"], [cell, "`a<br>b`"])]);
 });
 
 // --- untrusted text --------------------------------------------------------------------
@@ -743,11 +957,14 @@ step(
 // --- bare addresses, lists and tables under text (backlog hookup) ---------------------
 
 /** The reply's link chunks: their shown text and where they point. */
+/** The reply's links, one to a file with the path its chip opens. */
 const linksOf = (ctx: MarkdownWorld) =>
   reply(ctx)
     .lines.flatMap((line) => line.text.chunks)
-    .filter((part) => part.link)
-    .map((part) => ({ text: part.text, url: part.link!.url }));
+    .flatMap((part) => {
+      const url = part.link?.url ?? chipFile(part)?.path;
+      return url === undefined ? [] : [{ text: part.text, url }];
+    });
 
 step("the agent answers with {string}", async (ctx: MarkdownWorld, text: string) => {
   await answer(ctx, text);
@@ -1035,5 +1252,55 @@ step(
       { text: "the totals", url: REFERENCED },
       { text: "the same page", url: REFERENCED },
     ]);
+  },
+);
+
+// --- code inside other blocks ------------------------------------------------------------
+
+const MAIN = ["import sys", "x = 1  ", "", "", "def main():", "    return x"];
+const inside = (margin: string, code: ReadonlyArray<string>) =>
+  code.map((row) => (row === "" ? margin.trimEnd() : margin + row));
+/** The code's lines, and the reply that holds them. */
+const PLACES: Record<string, { code: string[]; reply: string[] }> = {
+  "right under a numbered list item": {
+    code: MAIN,
+    reply: ["10. Add it:", ...inside("    ", ["```python", ...MAIN, "```"]), "11. Run it."],
+  },
+  "in a loose list item": {
+    code: MAIN,
+    reply: ["1. Add it:", "", ...inside("   ", ["```python", ...MAIN, "```"]), "", "2. Run it."],
+  },
+  "in a quote": {
+    code: MAIN,
+    reply: ["> Add it:", ...inside("> ", ["```python", ...MAIN, "```"]), "> and run it."],
+  },
+  "after a fence written inside it, in a longer fence": {
+    code: ["```sh", "python app.py", "```", ...MAIN],
+    reply: ["````python", "```sh", "python app.py", "```", ...MAIN, "````", "Run it."],
+  },
+};
+
+step(
+  /^a reply holds a Python code block with two blank lines before "def main\(\):", (.+)$/,
+  async (ctx: MarkdownWorld, where: string) => {
+    const { code, reply } = PLACES[where]!;
+    ctx.code = { code: code.join("\n"), reply: reply.join("\n") };
+    await answer(ctx, ctx.code.reply);
+  },
+);
+
+// The terminal client copies a reply by its button, and the code in it by a click on it.
+step("the user selects the reply and copies it", async (ctx: MarkdownWorld) => {
+  await clickText(ctx, "⧉ Copy");
+  await clickText(ctx, "def main():");
+});
+
+step(
+  "the copied code keeps both blank lines and its trailing spaces",
+  async (ctx: MarkdownWorld) => {
+    expect(ctx.clipboard).toEqual([ctx.code!.reply, ctx.code!.code]);
+    // What follows the code is no part of it.
+    expect(codeLines(ctx)).toHaveLength(ctx.code!.code.split("\n").length);
+    expect(await snapshot(ctx)).toMatch(/run it\./i);
   },
 );

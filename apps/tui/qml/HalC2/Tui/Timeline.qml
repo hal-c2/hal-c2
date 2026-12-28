@@ -172,7 +172,7 @@ ScrollView {
         objectName: "timelineColumn"
         flexDirection: "column"
         flexShrink: 0
-        alignSelf: "center"
+        alignSelf: scroller.timeline.align
         width: scroller.timeline.width
 
         // A sideways swipe across a table or code block drifts a row up or down now and then.
@@ -267,7 +267,7 @@ ScrollView {
 
             Text { text: planCard.plan ? planCard.plan.title : "" }
             KeyedRepeater {
-                model: TimelineText.runs((planCard.plan ? planCard.plan.lines : []).map(text => ({ text })), scroller.timeline.width - 4)
+                model: TimelineText.runs(planCard.plan ? planCard.plan.lines : [], scroller.timeline.width - 4)
                 delegate: TimelineLine { run: modelData }
             }
             Text {

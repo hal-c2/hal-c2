@@ -750,6 +750,8 @@ export type TuiConnectionPhase = "connecting" | "connected" | "reconnecting";
 export interface TuiFileText {
   readonly contents: string;
   readonly truncated: boolean;
+  /** Where it is: its path in the workspace, or the whole one when it is outside (`~/` written out). */
+  readonly path?: string;
 }
 
 /**
@@ -2111,7 +2113,11 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       runtime
         .runPromise(
           request(WS_METHODS.projectsReadFile, { cwd, relativePath }).pipe(
-            Effect.map((r): TuiFileText => ({ contents: r.contents, truncated: r.truncated })),
+            Effect.map((r): TuiFileText => ({
+              contents: r.contents,
+              truncated: r.truncated,
+              path: r.relativePath,
+            })),
           ),
         )
         .catch((error: unknown) => {

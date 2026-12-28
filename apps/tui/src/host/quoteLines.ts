@@ -2,7 +2,8 @@ import { ASSISTANT_CITATION_CONTEXT_LENGTH, type AssistantCitation } from "@hal-
 
 import { oneLine, plainLines, wrapCells } from "../format.ts";
 import type { Palette } from "../theme.ts";
-import { chunk, styled, wrapChunks, type StyledText } from "./styledText.ts";
+import { chunk, styled, wrapChunks, type MarkdownLine, type StyledText } from "./styledText.ts";
+import { proseChunks, readsRtl } from "./textDirection.ts";
 
 // A quote in a sent message: the passage in the words around it, and the user's comment under
 // it. What does not fit is read in the opened quote.
@@ -36,11 +37,12 @@ export function quoteWidth(citation: AssistantCitation): number {
   );
 }
 
+/** The rows of a quote; the passage and the comment each read in their own direction. */
 export function quoteLines(
   citation: AssistantCitation,
   width: number,
   palette: Palette,
-): StyledText[] {
+): MarkdownLine[] {
   const { before, passage, after, comment } = parts(citation);
   const room = Math.max(1, width - INDENT.length);
   const dim = { fg: palette.dim };
@@ -50,14 +52,22 @@ export function quoteLines(
   );
   const said = comment === "" ? [] : wrapCells(comment, room, COMMENT_ROWS);
   const more = styled(chunk(`${INDENT}…`, dim));
+  const reading = (words: string, rows: StyledText[]) => {
+    const rtl = readsRtl(proseChunks(words));
+    return rows.map((text) => ({ text, rtl }));
+  };
   return [
-    ...quoted
-      .slice(0, PASSAGE_ROWS)
-      .map((row, index) => styled(chunk(index === 0 ? MARK : INDENT, dim), ...row)),
-    ...(quoted.length > PASSAGE_ROWS ? [more] : []),
-    ...said
-      .slice(0, COMMENT_ROWS)
-      .map((row) => styled(chunk(INDENT), chunk(row, { fg: palette.text }))),
-    ...(said.length > COMMENT_ROWS ? [more] : []),
+    ...reading(citation.text, [
+      ...quoted
+        .slice(0, PASSAGE_ROWS)
+        .map((row, index) => styled(chunk(index === 0 ? MARK : INDENT, dim), ...row)),
+      ...(quoted.length > PASSAGE_ROWS ? [more] : []),
+    ]),
+    ...reading(comment, [
+      ...said
+        .slice(0, COMMENT_ROWS)
+        .map((row) => styled(chunk(INDENT), chunk(row, { fg: palette.text }))),
+      ...(said.length > COMMENT_ROWS ? [more] : []),
+    ]),
   ];
 }
