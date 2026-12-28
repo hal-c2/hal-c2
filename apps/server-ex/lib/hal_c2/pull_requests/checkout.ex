@@ -196,12 +196,21 @@ defmodule HalC2.PullRequests.Checkout do
     |> String.replace(~r{#{Regex.escape(from)}(?=(?:\.git)?/*$)}i, fn _ -> to end)
   end
 
-  # Whether the server a pull request's address names is not the checkout's. Of a GitHub one
-  # the port counts too, unless the remote is SSH and does not say it.
+  # Whether the server a pull request's address names is not the checkout's. Its hostname
+  # has to be the checkout's, through whatever `Host` alias an SSH remote is written with.
+  # The port counts only beside an http(s) remote, which says the web one: a link naming a
+  # port of its own is then that server's, never the checkout on another port (#4263), and
+  # on GitHub the port is part of the server a token is saved for. An SSH remote says
+  # nothing of the web port, so beside one the hostname alone decides; a link that names no
+  # port is the checkout's either way.
   defp elsewhere?(name, server, %{host: host, kind: kind}, url) do
-    if kind == "github" and not ssh?(url),
-      do: server != host,
-      else: name != ssh_hostname(host, url)
+    cond do
+      kind == "github" and not ssh?(url) -> server != host
+      name != ssh_hostname(host, url) -> true
+      ssh?(url) -> false
+      server == name -> false
+      true -> server != PullRequests.web_server(url)
+    end
   end
 
   # The host an SSH remote really reaches: `github-work` of `git@github-work:acme/web.git`
@@ -1116,11 +1125,20 @@ defmodule HalC2.PullRequests.Checkout do
   end
 
   # `lookup/3` of a repository on the checkout's own `host`: gh looks one named without its
-  # server up on the one it goes to by default.
+  # server up on the one it goes to by default, which is github.com unless the machine says
+  # otherwise — so an Enterprise server's repository is named with it, port or no port
+  # (#4263).
   defp look_up(cwd, host, repository) do
-    name = if ported?(host), do: "#{host.host}/#{repository}", else: repository
+    name = if own_server?(host), do: "#{host.host}/#{repository}", else: repository
     lookup(cwd, host.kind, name)
   end
+
+  # Whether `host`, the checkout's own, is a GitHub server of its own rather than the
+  # public one.
+  defp own_server?(%{kind: "github", host: host}) when is_binary(host),
+    do: RepositoryKey.host_name(host) != "github.com"
+
+  defp own_server?(_host), do: false
 
   # Whether `host`, the checkout's own, is a GitHub server on a port of its own.
   defp ported?(host), do: host.kind == "github" and String.contains?(host.host || "", ":")

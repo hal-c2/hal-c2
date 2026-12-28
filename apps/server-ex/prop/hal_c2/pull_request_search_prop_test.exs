@@ -1,16 +1,18 @@
 defmodule HalC2.PullRequestSearchPropTest do
   @moduledoc """
   A state machine over `HalC2.PullRequests.list/1` searching by part of a word: a GitHub
-  repository whose few pull requests are updated, some at one instant, and turn to being
-  found by GitHub's own search or missed by it; the list read without words, which is what
-  the MC remembers; and searches paged to their end, with pull requests updated between
-  their pages. Every pull request's title holds the word as typed. The model checks what
-  a search promises (`features/source-control/pull-request-list.feature`):
+  repository whose few pull requests are updated, some at one instant, some into its search
+  index alone while its listing still shows the update before, and turn to being found by
+  its search or missed by it; the list read without words, which is what the MC remembers;
+  and searches paged to their end, with pull requests updated, and the list read again,
+  between their pages. Every pull request's title holds the word as typed. The model checks
+  what a search promises (`features/source-control/pull-request-list.feature`):
 
   - no pull request is listed twice, though it was updated since it was remembered;
   - one GitHub's search finds is listed, unless it was updated between the pages;
   - one the MC remembers is listed, whether GitHub finds it or not, and whether it was
-    updated between the pages or not;
+    updated between the pages or not, unless the list was read again between them, which
+    replaces what the MC remembers under the search's feet;
   - nothing else is.
   """
 
@@ -97,13 +99,16 @@ defmodule HalC2.PullRequestSearchPropTest do
 
   # --- model ----------------------------------------------------------------------
 
-  # rows: `%{number => {the instant it was last updated, GitHub's search finds it?}}`;
-  # remembered: `{when the list was read, its numbers}`.
+  # rows: `%{number => {the instant it was last updated, GitHub's search finds it?, the
+  # instant its listing shows, which its search index can be ahead of}}`;
+  # remembered: `{when the list was read, its numbers}`. Each starts with an update its
+  # search index has and its listing has not, which is how a search can answer for a pull
+  # request the list the MC remembers still shows further down (#4272).
   def initial_state,
     do: %{
       now: 0,
-      instant: Enum.count(@numbers),
-      rows: Map.new(@numbers, &{&1, {&1, rem(&1, 3) != 0}}),
+      instant: 2 * Enum.count(@numbers),
+      rows: Map.new(@numbers, &{&1, {&1 + Enum.count(@numbers), rem(&1, 3) != 0, &1}}),
       remembered: nil
     }
 
@@ -117,16 +122,24 @@ defmodule HalC2.PullRequestSearchPropTest do
   end
 
   # Pull requests updated one after another, enough at once to push the remembered ones a
-  # page down: each at an instant of its own, or at that of the update before.
+  # page down: each at an instant of its own, or at that of the update before, and each
+  # shown by GitHub's listing too, or reaching its search index alone for now.
   defp updates,
     do:
       resize(
         6,
-        non_empty(list({oneof(Enum.to_list(@numbers)), frequency([{3, true}, {1, false}])}))
+        non_empty(
+          list(
+            {oneof(Enum.to_list(@numbers)), frequency([{3, true}, {1, false}]),
+             frequency([{3, :listed}, {1, :searched}])}
+          )
+        )
       )
 
-  # The pull request updated after a page is read, if one is.
-  defp between, do: frequency([{2, nil}, {1, oneof(Enum.to_list(@numbers))}])
+  # What happens after a page is read, if anything: a pull request updated, or the list
+  # read without words again, which replaces what the MC remembers mid-search (#4272).
+  defp between,
+    do: frequency([{2, nil}, {1, oneof(Enum.to_list(@numbers))}, {1, :read}])
 
   # The state a listing was generated with is the one it runs in, or its rows are not.
   def precondition(state, {:call, _, name, [given | _]}) when name in [:read, :search],
@@ -135,48 +148,77 @@ defmodule HalC2.PullRequestSearchPropTest do
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :update, [updates]}),
-    do: Enum.reduce(updates, state, fn {n, new?}, state -> updated(state, n, new?) end)
+    do:
+      Enum.reduce(updates, state, fn {n, new?, where}, state ->
+        updated(state, n, new?, where)
+      end)
 
   def next_state(state, _result, {:call, _, :turn, [n]}),
-    do: update_in(state.rows[n], fn {at, found?} -> {at, not found?} end)
+    do: update_in(state.rows[n], fn {at, found?, listed} -> {at, not found?, listed} end)
 
-  def next_state(state, _result, {:call, _, :read, [_]}) do
-    now = state.now + @later
-    %{state | now: now, remembered: {now, state |> newest() |> Enum.take(@limit)}}
-  end
+  def next_state(state, _result, {:call, _, :read, [_]}),
+    do: remember(%{state | now: state.now + @later})
 
-  def next_state(state, _result, {:call, _, :search, [_, updates]}) do
-    updates
-    |> Enum.reject(&is_nil/1)
-    |> Enum.reduce(%{state | now: state.now + @later}, &updated(&2, &1, true))
-  end
+  def next_state(state, _result, {:call, _, :search, [_, between]}),
+    do: Enum.reduce(between, %{state | now: state.now + @later}, &stepped(&2, &1))
 
-  # Updated at an instant of its own, or at that of the last update.
-  defp updated(state, n, new?) do
+  # One thing that happens between two pages of a search, or after its last.
+  defp stepped(state, nil), do: state
+  defp stepped(state, :read), do: remember(%{state | now: state.now + @later})
+  defp stepped(state, n), do: updated(state, n, true)
+
+  # The list read without words is what the MC goes on remembering of the repository.
+  defp remember(state),
+    do: %{state | remembered: {state.now, state |> newest() |> Enum.take(@limit)}}
+
+  # Updated at an instant of its own, or at that of the last update. `:searched` leaves
+  # GitHub's listing showing the instant before, as its search index runs ahead of it.
+  defp updated(state, n, new?, where \\ :listed) do
     instant = if new?, do: state.instant + 1, else: state.instant
-    put_in(%{state | instant: instant}.rows[n], {instant, elem(state.rows[n], 1)})
+    {_at, found?, listed} = state.rows[n]
+    listed = if where == :listed, do: instant, else: listed
+    put_in(%{state | instant: instant}.rows[n], {instant, found?, listed})
   end
 
-  # As GitHub lists them: the last updated first, and of one instant the newest.
-  defp newest(state), do: Enum.sort_by(@numbers, &{elem(state.rows[&1], 0), &1}, :desc)
+  # As GitHub lists them: the last updated first, and of one instant the newest. Its
+  # listing goes by the instant it shows, its search by the one it has indexed.
+  defp newest(state), do: ordered(state, &elem(&1, 2))
+  defp indexed(state), do: ordered(state, &elem(&1, 0))
+  defp ordered(state, instant), do: Enum.sort_by(@numbers, &{instant.(state.rows[&1]), &1}, :desc)
 
   def postcondition(state, {:call, _, :read, [_]}, listed),
     do: listed == state |> newest() |> Enum.take(@limit)
 
-  def postcondition(state, {:call, _, :search, [_, updates]}, listed) do
-    found = for {n, {_, true}} <- state.rows, do: n
+  def postcondition(state, {:call, _, :search, [_, between]}, listed) do
+    found = for {n, {_, true, _}} <- state.rows, do: n
+    updates = Enum.reject(between, &(&1 in [nil, :read]))
+    opened = %{state | now: state.now + @later}
+    remembered = remembered_by(opened)
 
-    remembered =
-      case state.remembered do
-        {at, numbers} when state.now + @later - at <= @remembered -> numbers
-        _ -> []
-      end
+    # Each list the MC remembered while the search was paging. A read between two pages
+    # replaces the one before it, so a pull request remembered when the search started
+    # need not survive to the page that would have listed it, and one remembered only
+    # from that read on may be listed.
+    all =
+      between
+      |> Enum.reduce({opened, remembered}, fn step, {state, all} ->
+        state = stepped(state, step)
+        {state, all ++ remembered_by(state)}
+      end)
+      |> elem(1)
 
-    listed == Enum.uniq(listed) and listed -- (found ++ remembered) == [] and
-      remembered -- listed == [] and (found -- updates) -- listed == []
+    listed == Enum.uniq(listed) and listed -- (found ++ all) == [] and
+      (:read in between or remembered -- listed == []) and
+      (found -- updates) -- listed == []
   end
 
   def postcondition(_state, _call, _result), do: true
+
+  # The pull requests of the list the MC remembers, while it still remembers it.
+  defp remembered_by(%{now: now, remembered: {at, numbers}}) when now - at <= @remembered,
+    do: numbers
+
+  defp remembered_by(_state), do: []
 
   # --- commands -------------------------------------------------------------------
 
@@ -190,24 +232,43 @@ defmodule HalC2.PullRequestSearchPropTest do
     listed
   end
 
-  def search(state, updates) do
+  def search(state, between) do
     github(state)
-    clock(state.now + @later)
-    search_on(state, updates, %{})
+    now = state.now + @later
+    clock(now)
+    search_on(state, between, %{}, now)
   end
 
-  # Each page asks from the cursors of the one before, on GitHub as it is by then.
-  defp search_on(state, updates, cursors) do
+  # Each page asks from the cursors of the one before, on GitHub as it is by then. What is
+  # left over once the listing ends still happens, so the model and the run agree on it.
+  defp search_on(state, between, cursors, now) do
     {listed, next} = page(Map.put(cursors, "query", "toa"))
 
     if next == %{} do
+      Enum.reduce(between, {state, now}, fn step, {state, now} -> between(state, step, now) end)
       listed
     else
-      {n, updates} = List.pop_at(updates, 0)
-      state = if n, do: updated(state, n, true), else: state
-      if n, do: github(state)
-      listed ++ search_on(state, updates, %{"cursors" => next})
+      {step, between} = List.pop_at(between, 0)
+      {state, now} = between(state, step, now)
+      listed ++ search_on(state, between, %{"cursors" => next}, now)
     end
+  end
+
+  # Nothing, the list read without words, which the MC remembers anew, or a pull request
+  # updated.
+  defp between(state, nil, now), do: {state, now}
+
+  defp between(state, :read, now) do
+    now = now + @later
+    clock(now)
+    page(%{})
+    {state, now}
+  end
+
+  defp between(state, n, now) do
+    state = updated(state, n, true)
+    github(state)
+    {state, now}
   end
 
   defp page(input) do
@@ -222,8 +283,8 @@ defmodule HalC2.PullRequestSearchPropTest do
   # GitHub's answers with the pull requests of `state`. A page after the first asks for
   # those updated up to where the one before ended, whoever was updated then.
   defp github(state) do
-    rows = for n <- newest(state), do: {n, elem(state.rows[n], 0), elem(state.rows[n], 1)}
-    found = for {n, at, true} <- rows, do: {n, at}
+    listed = for n <- newest(state), do: {n, elem(state.rows[n], 2)}
+    found = for n <- indexed(state), {at, true, _} <- [state.rows[n]], do: {n, at}
 
     after_page =
       for instant <- 1..state.instant do
@@ -234,7 +295,7 @@ defmodule HalC2.PullRequestSearchPropTest do
         }
       end
 
-    all = for {n, at, _} <- rows, do: pull(n, at)
+    all = for {n, at} <- listed, do: pull(n, at)
 
     rules =
       after_page ++
