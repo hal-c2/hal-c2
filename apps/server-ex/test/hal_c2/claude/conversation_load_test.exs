@@ -117,8 +117,11 @@ defmodule HalC2.Claude.ConversationLoadTest do
     # The tracer itself is never traced, so `fun` runs in a process of its own.
     task =
       Task.async(fn ->
-        receive do: (:go -> :ok)
-        fun.()
+        receive do
+          :go -> fun.()
+        after
+          5_000 -> exit(:never_traced)
+        end
       end)
 
     1 = :trace.process(session, task.pid, true, [:call])
