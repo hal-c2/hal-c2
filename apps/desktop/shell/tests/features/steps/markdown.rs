@@ -1856,10 +1856,10 @@ pub fn register(steps: &mut Steps) {
         |world, c, _| {
             answer(
                 world,
-                &format!("The shot: ![shot]({0}) and [the file]({0}).", c[0]),
+                &format!("The shot: ![palette]({0}) and [the file]({0}).", c[0]),
             )?;
             world.part::<Seen>().links = vec![
-                ("The shot: shot".into(), String::new()),
+                ("palette".into(), c[0].clone()),
                 ("the file".into(), c[0].clone()),
             ];
             Ok(())
