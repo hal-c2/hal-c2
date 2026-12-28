@@ -86,7 +86,7 @@ step("the paragraph reads right to left", async (ctx: DirectionWorld) => {
 step(
   "the agent answers in Arabic with {string} in inline code and a code block after it",
   (ctx: DirectionWorld, code: string) =>
-    answer(ctx, `استخدم \`${code}\` لجلب البيانات\n\n\`\`\`ts\nconst r = fetch("م");\n\`\`\``),
+    answer(ctx, `استخدم \`${code}\` لجلب البيانات\n\n\`\`\`ts\nconst r = fetch("سلام", 2);\n\`\`\``),
 );
 
 step(
@@ -97,7 +97,7 @@ step(
     expect(prose!.trim()).toBe(`${backToFront("لجلب البيانات")} ${code} ${backToFront("استخدم")}`);
     const source = block.find((row) => row.includes("const r"))!;
     onTheLeft(source);
-    expect(source).toContain('const r = fetch("م");');
+    expect(source).toContain(`const r = fetch("${backToFront("سلام")}", 2);`);
   },
 );
 

@@ -93,10 +93,28 @@ const MIRRORED = new Map(
   ]),
 );
 
+const isBar = (text: string) => /^[\u2500-\u257f]$/.test(text);
+
+/**
+ * What stays where it is in text that reads left to right: a bar, as of a quote or a drawing, and
+ * a quotation mark, so a string in code keeps its place before the numbers and strings after it.
+ * A mark with right-to-left letters on both sides belongs to their text.
+ */
+function holdsPlace(cells: ReadonlyArray<Cell>, at: number): boolean {
+  const { text } = cells[at]!;
+  if (!/^["'`]$/.test(text)) return isBar(text);
+  const besideRtl = (step: 1 | -1) => {
+    let i = at + step;
+    while (cells[i] && isSpace(cells[i]!)) i += step;
+    return hasRtl(cells[i]?.text ?? "");
+  };
+  return !(besideRtl(-1) && besideRtl(1));
+}
+
 /** Sets the levels of `cells`, a stretch of text whose own direction is `base` (even: left to right). */
 function setLevels(cells: ReadonlyArray<Cell>, base: number): void {
   const own: Bidi = base % 2 === 1 ? "R" : "L";
-  const types = cells.map((cell) => cell.type);
+  const types = cells.map((cell, i) => (own === "L" && holdsPlace(cells, i) ? "L" : cell.type));
   // Numbers: in Arabic they are its own, and the marks inside or beside them belong to them.
   let strong: Bidi = own;
   types.forEach((type, i) => {
@@ -161,12 +179,7 @@ function setLevels(cells: ReadonlyArray<Cell>, base: number): void {
 
 const graphemes = new Intl.Segmenter();
 
-const isBar = (text: string) => /^[\u2500-\u257f]$/.test(text);
-
-/**
- * A line's characters with their levels; code and links are set as one, inside the text around
- * them. Bars, as of a quote or a drawing, stay where they are in a line that reads left to right.
- */
+/** A line's characters with their levels; code and links are set as one, inside the text around them. */
 function cellsOf(parts: ReadonlyArray<TextChunk>, rtl: boolean): Cell[] {
   const line: Cell[] = [];
   const outer: Cell[] = [];
@@ -178,7 +191,7 @@ function cellsOf(parts: ReadonlyArray<TextChunk>, rtl: boolean): Cell[] {
       ({ segment }) => ({
         text: segment,
         style: part,
-        type: !rtl && isBar(segment) ? "L" : bidiOf(segment),
+        type: bidiOf(segment),
         level: 0,
       }),
     );

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 
 import { THEME } from "../theme.ts";
-import { chunk, inlineMarkdown, plainText, styled } from "./styledText.ts";
+import { chunk, inlineMarkdown, markdownBlockLines, plainText, styled } from "./styledText.ts";
 import {
   drawnLabel,
   readsRtl,
@@ -99,6 +99,37 @@ describe("right-to-left text on a terminal's row", () => {
     setTerminalReorders(true);
     expect(rows("אבג", 6, true)).toEqual(["   אבג"]);
     expect(reorderedRows({ chunks: parts("say אבג") }, 40, false)).toBeNull();
+  });
+});
+
+describe("right-to-left words in a code block", () => {
+  afterEach(() => setTerminalReorders(false));
+
+  const drawn = (code: string) => {
+    const line = markdownBlockLines(`\`\`\`js\n${code}\n\`\`\``, THEME).find(
+      ({ text }) => plainText(text) === code,
+    )!;
+    // What copying gives, whatever is drawn.
+    expect(line.code?.source).toBe(code);
+    const rows = reorderedRows(line.text, 60, line.rtl ?? false) ?? [line.text.chunks];
+    return rows.map((row) => plainText(styled(...row))).join("\n");
+  };
+
+  it.each([
+    ['x = "שלום" + y', 'x = "םולש" + y'],
+    ['x = "שלום" + 1', 'x = "םולש" + 1'],
+    ['f("שלום", "עולם", 2)', 'f("םולש", "םלוע", 2)'],
+    ["f('שלום עולם', `אבג`)", "f('םלוע םולש', `גבא`)"],
+    // A quote inside the text itself, as in an acronym, goes with its words.
+    ['// אמר "שלום" לי, צה"ל', '// ל"הצ ,יל "םולש" רמא'],
+  ])("%s", (code, visual) => {
+    expect(drawn(code)).toBe(visual);
+    setTerminalReorders(true);
+    expect(drawn(code)).toBe(code);
+  });
+
+  it("holds for inline code in a sentence that reads right to left", () => {
+    expect(rows('אבג `f("שלום", 2)` דהו', 40, true)[0]!.trimStart()).toBe('והד f("םולש", 2) גבא');
   });
 });
 
