@@ -23,6 +23,9 @@ config :logger, level: :warning
 # name a fake.
 config :hal_c2, editor_systemctl: false
 
+# Nor do they ask this machine's file manager to show a file.
+config :hal_c2, editor_gdbus: false
+
 # Text generation never reaches a real model; tests that need it set a fake.
 config :hal_c2,
   text_claude_command: "hal-c2-test-no-claude",
@@ -45,6 +48,10 @@ config :hal_c2, provider_cli_mise: false
 # Triage never fetches HAL-C2's source from GitHub; tests that fetch point this at a
 # local repository.
 config :hal_c2, triage_source_url: "hal-c2-test-no-triage-source"
+
+# No Expo credential of this machine's is ever sent to Expo; tests that sign in point this
+# at a fake.
+config :hal_c2, expo_graphql_url: "http://127.0.0.1:9/graphql"
 
 # Provider update checks never reach the npm registry.
 config :hal_c2, provider_update_checks: false

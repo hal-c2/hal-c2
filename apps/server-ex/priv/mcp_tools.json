@@ -819,7 +819,7 @@
   },
   {
     "name": "preview_evaluate",
-    "description": "Evaluate JavaScript in the tab selected by tabId, or this agent session's current tab when omitted. Returns {value} with a serializable result up to 64 KB; the expression may mutate page state.",
+    "description": "Evaluate JavaScript in the tab selected by tabId, or this agent session's current tab when omitted. Returns {value} with a serializable result up to 64 KB; the expression may mutate page state. It can also call tools the page itself offers (WebMCP, navigator.modelContext): call one that changes something when the user asked for that change, otherwise only those that read.",
     "inputSchema": {
       "type": "object",
       "properties": {

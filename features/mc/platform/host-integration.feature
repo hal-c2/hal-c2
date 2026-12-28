@@ -358,6 +358,14 @@ Feature: The MC working with its host machine
     When a client reveals a file in the file manager
     Then the host's file manager shows the folder that holds the file
 
+  # Upstream #14044: revealing a file on Linux selects it in the file manager.
+  @mc
+  Scenario: On Linux a file manager that can select files shows the file selected
+    Given a Linux host with a display whose file manager can select files
+    When a client reveals a file in the file manager
+    Then the Linux file manager shows the file selected in its folder
+    And a file manager that cannot select files shows the folder that holds the file
+
   # The file manager only ever shows folders. A workspace path is something an agent or a
   # cloned repository controls, and handing a file to the host's opener runs whatever its
   # type maps to: a shortcut, a script, an app.

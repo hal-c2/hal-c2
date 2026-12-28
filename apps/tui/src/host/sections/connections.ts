@@ -3,10 +3,13 @@ import type { AuthAccessStreamEvent, AuthClientSession, AuthPairingLink } from "
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
 import { errorText, plural } from "./shared.ts";
 
-const clientLabel = (session: AuthClientSession): string =>
-  session.client.label ||
-  [session.client.browser, session.client.os].filter(Boolean).join(" on ") ||
-  session.subject;
+/** A client's own label, else what the MC knows it runs on ("mobile on Android"). */
+const clientLabel = ({ client, subject }: AuthClientSession): string =>
+  client.label ||
+  [client.deviceType === "unknown" ? "" : client.deviceType, client.os]
+    .filter(Boolean)
+    .join(" on ") ||
+  subject;
 
 /** The access list after one stream event. */
 export function applyAccessEvent(

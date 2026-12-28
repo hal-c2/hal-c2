@@ -286,7 +286,7 @@ Feature: Launching a thread with its first message
 
   # Upstream #30721: a quoted "~/…" project path was read beneath the current folder, so a thread
   # could start in the project the user happened to be in.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A home-relative project path on the command line names the project in the home folder
     Given the projects "shop" at "/home/sam/shop" and "My Project" at "/home/sam/My Project"
     And the operator is in "/home/sam/shop"
@@ -393,7 +393,7 @@ Feature: Launching a thread with its first message
 
   # Upstream #30898: CLI thread commands in --json mode printed migration or startup log warnings
   # to stdout ahead of the JSON payload, breaking scripted JSON callers.
-  @backlog @mc
+  @mc
   Scenario: CLI thread commands in --json mode keep non-error log warnings out of stdout
     Given the local database or runtime would normally emit an info or warning log during startup
     When a user or script runs a CLI thread command with "--json"

@@ -1252,6 +1252,7 @@ defmodule HalC2.Orchestration.Delegation do
       linked =
         Orchestration.dispatch(
           link
+          |> HalC2.PullRequests.Wakes.handed_over()
           |> Map.take(
             ~w(host repository number url source heard snapshot stack notify notifyPassing pushedAt)
           )
@@ -1485,6 +1486,18 @@ defmodule HalC2.Orchestration.Delegation do
     not working?(runs) and owed(child) == []
   end
 
+  # Whether `child` is left with nothing but a queue held for the user: a stop, a
+  # restart or a usage limit held what was queued and nothing starts it again until
+  # the user resumes or cancels it. The same state `held_queue/1` tells the caller
+  # about, so `task_status` agrees with the notice instead of saying the task works
+  # on (upstream #36529). A usage limit's own reset resumes the queue by itself and
+  # is read before this, as `waiting_for_usage_limit`.
+  defp held_only?(child) do
+    # `settled?/1` discounts the held runs, so a queue it calls settled is a held one.
+    Enum.any?(StreamState.list(child, "run"), &(&1["status"] == "queued")) and
+      settled?(child) and not ContinuationRetry.waiting?(child)
+  end
+
   # The child's owed background work, as its sidebar row shows it, read from its stream.
   # A task of its own whose result is still to reach it (a `pending` delivery) is
   # owed too: the child is not done until the wake about it has run.
@@ -1592,7 +1605,7 @@ defmodule HalC2.Orchestration.Delegation do
   # settled at the next boot (`reconcile/2`).
   defp start(thread, run, spec) do
     hook(:starting, thread["id"])
-    child_id = HalC2.Environment.uuid4()
+    child_id = child_thread_id()
     task_id = spec["taskId"] || "node:subagent:" <> HalC2.Environment.uuid4()
     selection = spec["modelSelection"]
 
@@ -1621,6 +1634,15 @@ defmodule HalC2.Orchestration.Delegation do
       :ok -> launch(thread, spec, task_id, child_id, title, workspace)
     end
   end
+
+  # A subagent thread's id: a prefix naming what the thread is and a short random
+  # tail, the same length however deep delegation nests. Upstream #34877 built it
+  # from the parent thread's id and the task id, which grew past 100 characters down
+  # a chain of delegations and broke the agent's citations of it. Threads started
+  # before keep the ids they have: a task is found by the `childThreadId` recorded
+  # with it, whatever shape that id is (`follow_up_task/5`, `reconcile/2`).
+  defp child_thread_id,
+    do: "thread:subagent:" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
 
   defp launch(thread, spec, task_id, child_id, title, workspace) do
     selection = spec["modelSelection"]
@@ -2909,6 +2931,8 @@ defmodule HalC2.Orchestration.Delegation do
           task["status"] in @terminal -> "result_available"
           preparing -> "preparing"
           resumes_at -> "waiting_for_usage_limit"
+          # Nothing starts a held queue but the user (`held_only?/1`).
+          held_only?(child) -> "idle"
           pending -> "working"
           owed(child) != [] -> "waiting_for_children"
           true -> "working"

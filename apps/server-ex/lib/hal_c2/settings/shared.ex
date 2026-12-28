@@ -31,14 +31,14 @@ defmodule HalC2.Settings.Shared do
                sidebarAutoSettleAfterDays sidebarAutoSettleOnMerge
                sidebarAutoSettleKeepPullRequests snoozeOptions snoozeLimitedThreads
                autoResumeLimitedThreads sourceControlWritingStyle pullRequestMergeMethod
-               usagePriceOverrides idleCompaction)
+               usagePriceOverrides usageModelAliases idleCompaction)
   @units ["keybindings" | @document]
 
   alias HalC2.Settings.SnoozeOptions
 
-  # The keys `HalC2.ProviderSecrets.seal/2` and `HalC2.SourceControl.HostTokens.seal/2`
-  # take secrets out of. None of them may ever be shared.
-  @sealed ~w(providers providerInstances sourceControlHosts)
+  # The keys `HalC2.ProviderSecrets.seal/2`, `HalC2.SourceControl.HostTokens.seal/1` and
+  # `HalC2.Devices.HostTokens.seal/1` take secrets out of. None of them may ever be shared.
+  @sealed ~w(providers providerInstances sourceControlHosts easDeviceHosts simlockDeviceHosts)
   for key <- @sealed, key in @units, do: raise("#{key} holds secrets and cannot be shared")
 
   @doc "Every shared unit: the settings keys and `\"keybindings\"`."

@@ -1951,25 +1951,10 @@ function searchCounts(item: Readonly<Record<string, unknown>> | undefined): stri
     .map((result) => `${result.fileName}  ${result.preview}`);
 }
 
-/**
- * The images a tool call returned: the MC saves each as an attachment of the thread
- * and lists it in the call's output as `{ type: "image", id, mimeType }`.
- */
+/** The images a tool call returned, which the MC saves as attachments of the thread. */
 function toolImages(item: Readonly<Record<string, unknown>> | undefined): ImageAttachment[] {
-  if (item?.type !== "dynamic_tool" || !Array.isArray(item.output)) return [];
-  const images: ImageAttachment[] = [];
-  for (const part of item.output as unknown[]) {
-    const { type, id, mimeType } = (part ?? {}) as Record<string, unknown>;
-    if (type !== "image" || typeof id !== "string") continue;
-    const extension = typeof mimeType === "string" ? mimeType.split("/")[1] : undefined;
-    images.push({
-      type: "image",
-      id,
-      name: `image-${images.length + 1}.${extension ?? "png"}`,
-      sizeBytes: 0,
-    });
-  }
-  return images;
+  if (item?.type !== "dynamic_tool" || !Array.isArray(item.attachments)) return [];
+  return (item.attachments as ImageAttachment[]).filter((file) => file.type === "image");
 }
 
 // A tool call that returned images opens into them, under the call (a click toggles).

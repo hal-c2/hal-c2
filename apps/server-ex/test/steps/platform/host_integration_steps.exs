@@ -789,6 +789,44 @@ defmodule HalC2.Steps.Platform.HostIntegration do
     |> open(%{"cwd" => file, "editor" => "file-manager", "reveal" => true})
   end
 
+  step "a Linux host with a display whose file manager can select files", context do
+    World.put_app_env(:editor_gdbus, "gdbus")
+    context |> with_display() |> install_script("gdbus", report("gdbus"))
+  end
+
+  step "the Linux file manager shows the file selected in its folder", context do
+    assert {:ok, nil} = context.reply
+    {conn, argv} = launched(context)
+    :gen_tcp.close(conn)
+    assert ["gdbus", "call", "--session" | call] = argv
+    assert "org.freedesktop.FileManager1.ShowItems" in call
+    assert [~s(["file://) <> uri] = Enum.take(call, -1)
+    assert uri |> String.trim_trailing(~s("])) |> URI.decode() == context.target
+    # Nothing opened its folder as well.
+    assert :gen_tcp.accept(context.launches, 0) == {:error, :timeout}
+    context
+  end
+
+  step "a file manager that cannot select files shows the folder that holds the file", context do
+    context =
+      context
+      |> install_script("gdbus", "exit 1")
+      |> open(%{"cwd" => context.target, "editor" => "file-manager", "reveal" => true})
+
+    assert {:ok, nil} = context.reply
+    assert launched_and_released(context) == ["xdg-open", Path.dirname(context.target)]
+    context
+  end
+
+  # A script that tells this test its arguments, as `install/2`'s program does, and exits.
+  defp report(name) do
+    """
+    exec 3<>/dev/tcp/127.0.0.1/$HAL_C2_TEST_LAUNCH_PORT
+    printf '%s\\x1f' #{sh(name)} "$@" >&3
+    printf '\\n' >&3
+    """
+  end
+
   step "Finder shows the file selected in its folder", context do
     assert {:ok, nil} = context.reply
     {conn, argv} = launched(context)
