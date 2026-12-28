@@ -485,8 +485,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const sections = createDiffSections();
   /** The section the diff's fold key acts on, by key; the first one shown until the user moves. */
   let diffFile: string | null = null;
-  /** The section to scroll to; the count tells a second request for the same one. */
-  let diffReveal: { readonly key: string; readonly count: number } = { key: "", count: 0 };
+  /** How often a link's place was found: tells the viewer a second request for the same one. */
+  let diffReveals = 0;
   let diffRequest = 0;
   let alerts: ReadonlyArray<ThreadAlert> = [];
   let alertSeq = 0;
@@ -2209,6 +2209,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     };
     const count = files.length + unshown.length;
     const current = files.some((file) => file.key === diffFile) ? diffFile : files[0]?.key;
+    // None while the link's section is not shown: the viewer then stops looking for it.
+    const sought = files.find((file) => file.key === diff.place?.key)?.key ?? "";
     const status: DiffStatus =
       diff.status === "ready" && count === 0 && notice === "" ? "empty" : diff.status;
     state.set("diff", {
@@ -2240,7 +2242,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       })),
       unshownMore:
         unshown.length > UNSHOWN_FILES_CAP ? `+${unshown.length - UNSHOWN_FILES_CAP} more` : "",
-      reveal: diffReveal,
+      reveal: { key: sought, count: diffReveals },
       files: files.map((file) => ({
         key: file.key,
         path: file.path,
@@ -2331,7 +2333,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     if (place.key === null) return;
     foldedFiles = new Set([...foldedFiles].filter((key) => key !== place.key));
     diffFile = place.key;
-    diffReveal = { key: place.key, count: diffReveal.count + 1 };
+    diffReveals += 1;
   };
 
   const openDiff = (turnCount: number | null, path: string | null) => {

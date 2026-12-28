@@ -48,10 +48,14 @@ Rectangle {
         flexShrink: 1
         flexBasis: 0
 
-        // A link's file or line comes into view once it is laid out: rows mount over a few
-        // frames, so it is looked for again until the content's height held for a full turn.
+        // A link's file or line comes into view once it is laid out, over a few frames: it is
+        // looked for again when a section or the content changes height, until that held for a
+        // full turn. Never on a timer alone, which a file that is gone would keep running.
         property bool seeking: false
         property real seekingHeight: -1
+        // Empty once the diff it was for is closed or replaced: the search ends with it.
+        readonly property string sought: viewer.diff.reveal.key
+        onSoughtChanged: if (sought === "") seeking = false
         readonly property int revealed: viewer.diff.reveal.count
         onRevealedChanged: {
             seeking = true
@@ -61,16 +65,14 @@ Rectangle {
         onContentHeightChanged: if (seeking) Qt.callLater(seek)
         function seek() {
             if (!seeking) return
-            const key = viewer.diff.reveal.key
             let file = null
             for (let i = 0; i < files.children.length; i++)
-                if (files.children[i].objectName === "diffFile-" + key) file = files.children[i]
-            if (file && file.layoutHeight > 0) {
-                const line = file.markedRow()
-                // The line sits under a few of those before it; a file starts at the top.
-                scrollBy(file.y + (line < 0 ? 0 : line - Math.floor(layoutHeight / 3)) - contentY)
-            }
-            if (file && contentHeight === seekingHeight) {
+                if (files.children[i].objectName === "diffFile-" + sought) file = files.children[i]
+            if (!file || file.layoutHeight <= 0) return
+            const line = file.markedRow()
+            // The line sits under a few of those before it; a file starts at the top.
+            scrollBy(file.y + (line < 0 ? 0 : line - Math.floor(layoutHeight / 3)) - contentY)
+            if (contentHeight === seekingHeight) {
                 seeking = false
                 return
             }
@@ -107,6 +109,7 @@ Rectangle {
                 model: viewer.diff.files
                 delegate: Item {
                     objectName: "diffFile-" + modelData.key
+                    onLayoutHeightChanged: if (body.seeking) Qt.callLater(body.seek)
                     /** The row, from this section's top, of the line a link named; -1 for none. */
                     function markedRow() {
                         const row = code.markedRow()
