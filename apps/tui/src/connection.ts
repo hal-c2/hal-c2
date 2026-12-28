@@ -802,10 +802,14 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly subscribeShell: (
     onSnapshot: (snapshot: OrchestrationShellSnapshot) => void,
   ) => () => void;
-  /** Live detail (messages, session, activities) for one thread. */
+  /**
+   * Live detail (messages, session, activities) for one thread: the one on screen, or with
+   * `beside` one that is read while another is on screen.
+   */
   readonly subscribeThread: (
     threadId: ThreadId,
     onThread: (thread: OrchestrationThread, page: TuiThreadPage) => void,
+    options?: { readonly beside?: boolean },
   ) => () => void;
   /**
    * Reads settled threads the shell left out (`TuiShellSnapshot.settledLeftOut`) into it: the

@@ -357,9 +357,9 @@ export function makeClusterClient(
         shellListeners.delete(onSnapshot);
       };
     },
-    subscribeThread: (threadId, onThread) => {
+    subscribeThread: (threadId, onThread, options) => {
       const client = clientForThread(threadId);
-      viewedThread = threadId;
+      if (!options?.beside) viewedThread = threadId;
       let last: Parameters<typeof onThread> | null = null;
       const tell = () => {
         if (last === null) return;

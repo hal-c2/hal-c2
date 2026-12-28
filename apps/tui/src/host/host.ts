@@ -1472,6 +1472,7 @@ export function createHost(options: HostOptions): Host {
       return chord === null ? null : chordHint(chord);
     },
     question: () => threadView.question(),
+    childQuestion: () => threadView.childQuestion(),
     declineApprovals: () => threadView.declineApprovals(),
     inlineImages: (options.inlineImages ?? null) !== null,
     env: options.env ?? { VISUAL: process.env.VISUAL, EDITOR: process.env.EDITOR },
@@ -2256,6 +2257,7 @@ export function createHost(options: HostOptions): Host {
     copyToClipboard: options.copyToClipboard,
     offline: () => offline(),
     now,
+    timestampFormat: () => timestampFormat,
     canMove: move.available,
     move: move.start,
     resume: (thread) => void composer!.dispatch("composer.run.resume", { threadId: thread.id }),

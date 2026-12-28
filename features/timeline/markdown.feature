@@ -2053,7 +2053,7 @@ Feature: Formatted messages
     Then the code is visible before the user turns wrapping on
 
   # Upstream #35859: preserve single tildes in sent user messages.
-  @backlog-tui @shared @priority-high
+  @shared @priority-high
   Scenario: Single tildes survive in sent paths
     When the user sends "compare ~/one with ~/two"
     Then both paths keep their literal tildes in the message and in thread search
@@ -2077,7 +2077,7 @@ Feature: Formatted messages
     Then the link is not offered as a file on drive D
 
   # Upstream #28103: preserve literal ampersands in citation Markdown paths.
-  @backlog @plugin-codex @shared @priority-high
+  @backlog-desktop @backlog-mobile @plugin-codex @shared @priority-high
   Scenario: Copied Codex citations preserve literal ampersands
     When the user copies a Codex citation for "a&copy;.txt" as Markdown and opens the copied link
     Then it points to "a&copy;.txt" with the original line number
@@ -2097,7 +2097,7 @@ Feature: Formatted messages
     Then the complete outer address opens unchanged
 
   # Upstream #36304: reference links resolve across folded text and artifacts.
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: Reference links resolve across folded text and artifacts
     Given a reply defines a reference after a fold and an artifact
     When the user expands the reply

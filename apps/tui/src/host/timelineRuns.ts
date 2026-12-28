@@ -21,6 +21,8 @@ export interface TimelineRun {
   readonly width: number;
   /** Drawn in place of the text: the run is that one line. */
   readonly image: TimelineLine["image"];
+  /** Images side by side in place of the text: the run is that one line. */
+  readonly tiles: NonNullable<TimelineLine["tiles"]> | null;
   /** Drawn beside the text, which wraps next to it: the run is that one line. */
   readonly right: Part | null;
 }
@@ -38,7 +40,7 @@ function gapBefore(line: DrawnLine, right: Part, width: number): number | null {
 }
 
 /**
- * `lines` as runs for a box `width` cells wide. Only an image, and a line with too little room
+ * `lines` as runs for a box `width` cells wide. Only images, and a line with too little room
  * for its right part, are a run of their own.
  */
 export function timelineRuns(
@@ -49,16 +51,17 @@ export function timelineRuns(
   let open: DrawnLine[] | null = null;
   for (const line of lines) {
     const image = line.image ?? null;
+    const tiles = line.tiles ?? null;
     const right = rightOf(line);
     const beside = right !== null && gapBefore(line, right, width) === null ? right : null;
-    if (image !== null || beside !== null) {
-      runs.push({ lines: [line], width, image, right: beside });
+    if (image !== null || tiles !== null || beside !== null) {
+      runs.push({ lines: [line], width, image, tiles, right: beside });
       open = null;
     } else if (open !== null && open.length < RUN_LINES) {
       open.push(line);
     } else {
       open = [line];
-      runs.push({ lines: open, width, image: null, right: null });
+      runs.push({ lines: open, width, image: null, tiles: null, right: null });
     }
   }
   return runs;

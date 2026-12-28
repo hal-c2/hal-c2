@@ -475,7 +475,7 @@ step("the action runs once, after the click has been handled", async (ctx: Mouse
 // --- inline images ---
 
 // A 160×80 PNG: twice as wide as it is tall, so a stretched preview shows.
-const PNG = Uint8Array.from(
+export const PNG = Uint8Array.from(
   atob(
     "iVBORw0KGgoAAAANSUhEUgAAAKAAAABQCAIAAAARP+ljAAAAlUlEQVR42u3RQQ0AAAjEsJODRCQiCxO8SJMpWFM9elwsACzAAizAAizAAgxYgAVYgAVYgAUYsAALsAALsAALsAADFmABFmABFmABBizAAizAAizAAgxYgAVYgAVYgAVYgAELsAALsAALsAADFmABFmABFmABBuwCYAEWYAEWYAEWYMACLMACLMACLMCABViABViAddUCiP1UGxK/LD4AAAAASUVORK5CYII=",
   ),
