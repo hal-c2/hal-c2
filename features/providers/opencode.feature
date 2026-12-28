@@ -1691,7 +1691,7 @@ Feature: OpenCode
     And the unsupported saved "medium" variant is dropped instead of failing the turn
 
   # Upstream #35893: /goal clear with no goal set finishes as a no-op.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Clearing or pausing an absent OpenCode goal succeeds
     Given OpenCode has no goal set
     When the user sends "/goal clear" or "/goal pause"

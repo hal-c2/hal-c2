@@ -388,9 +388,13 @@ defmodule HalC2.Orchestration.NativeSubagent do
     sub
   end
 
-  @doc "Shows what the running subagent is doing now, on its entity and its turn item."
+  @doc """
+  Shows what the running subagent is doing now, on its entity and its turn item. A command
+  can hold a call of `request_secret`: its value stays out (`HalC2.SecretInput`).
+  """
   def progress(sub, text, opts \\ []) do
     at = Entities.now()
+    text = HalC2.SecretInput.hide_text(text)
     put = &Map.merge(&1, %{"progress" => text, "updatedAt" => at})
 
     HalC2.Streams.transact(sub.thread, :thread, fn state ->
@@ -412,6 +416,16 @@ defmodule HalC2.Orchestration.NativeSubagent do
         }),
       else: sub
   end
+
+  @doc """
+  A provider subagent, or its turn item, `entity` as it stands once it ended: without the
+  command it was running, which is what a Codex subagent's `progress/3` holds. Another
+  provider's sums up the work, and stays with one that ended without an answer.
+  """
+  def drop_command(%{"origin" => "provider_native", "driver" => "codex"} = entity),
+    do: Map.delete(entity, "progress")
+
+  def drop_command(entity), do: entity
 
   @doc """
   Writes the subagent's own work into its child thread, for a provider that reports
@@ -609,7 +623,7 @@ defmodule HalC2.Orchestration.NativeSubagent do
     HalC2.Streams.transact(sub.thread, :thread, fn state ->
       {[
          Orchestration.upsert(state, "subagent", sub.id, fn task ->
-           Map.merge(task, %{
+           Map.merge(drop_command(task), %{
              "status" => status,
              "result" => result,
              "completedAt" => at,
@@ -620,7 +634,7 @@ defmodule HalC2.Orchestration.NativeSubagent do
          Orchestration.upsert(state, "turn-item", sub.item, fn item ->
            item = if opts[:cut_off], do: Orchestration.Recovery.cut_off(item), else: item
 
-           Map.merge(item, %{
+           Map.merge(drop_command(item), %{
              "status" => status,
              "result" => result,
              "completedAt" => at,
@@ -723,6 +737,7 @@ defmodule HalC2.Orchestration.NativeSubagent do
         for item <- StreamState.list(state, "turn-item"),
             item["status"] in @open and (only == nil or item["id"] in only) do
           item
+          |> drop_command()
           |> Map.merge(%{"status" => status, "completedAt" => at, "updatedAt" => at})
           |> then(
             &if(Map.has_key?(&1, "streaming"), do: Map.put(&1, "streaming", false), else: &1)
