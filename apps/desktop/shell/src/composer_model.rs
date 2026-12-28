@@ -1713,15 +1713,50 @@ pub fn path_items(entries: &[(String, bool)]) -> Vec<Suggestion> {
         .collect()
 }
 
+/// A file name as a Markdown link label: the punctuation that would be read as
+/// markup is escaped, so `__init__.py` arrives as its own name instead of an
+/// emphasized `init`. Underscores are judged one whole run at a time, the way
+/// Markdown reads them: a run with a word character directly on both sides
+/// (`my_module.py`, `report__final__v2.py`) emphasizes nothing and is left
+/// alone, so a user is not shown backslashes through their own file names.
+/// Any other run is escaped, however long it is.
+fn escape_link_label(label: &str) -> String {
+    let chars: Vec<char> = label.chars().collect();
+    let mut out = String::with_capacity(label.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '_' {
+            let run = i;
+            while chars.get(i) == Some(&'_') {
+                i += 1;
+            }
+            let inside_a_word = run > 0
+                && chars[run - 1].is_alphanumeric()
+                && chars.get(i).is_some_and(|n| n.is_alphanumeric());
+            for _ in run..i {
+                if !inside_a_word {
+                    out.push('\\');
+                }
+                out.push('_');
+            }
+            continue;
+        }
+        if matches!(c, '\\' | '[' | ']' | '*' | '`' | '~') {
+            out.push('\\');
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
 /// A path as the prompt names it (serializeComposerFileLink): `[name](path)`
 /// with the path URI-encoded, and the trailing space the @ menu adds.
 pub fn path_link(path: &str) -> String {
     let name = path.split('/').rfind(|s| !s.is_empty()).unwrap_or("");
     let label = if name.is_empty() { path } else { name };
-    let label = label
-        .replace('\\', "\\\\")
-        .replace('[', "\\[")
-        .replace(']', "\\]");
+    let label = escape_link_label(label);
     // encodeURI, with ( ) # ? and \ escaped too.
     let mut destination = String::new();
     for byte in path.bytes() {

@@ -86,6 +86,8 @@ fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
 #[test]
 fn markers_are_dimmed_and_the_text_between_is_not() {
     assert_eq!(marked("a **b** c"), ["**", "**"]);
+    assert_eq!(marked("__init__.py"), ["__", "__"]);
+    assert_eq!(marked("a**b**c"), ["**", "**"]);
     assert_eq!(marked("`code` and `more`"), ["`", "`", "`", "`"]);
     assert_eq!(marked("~~gone~~"), ["~~", "~~"]);
     assert_eq!(marked("*it* and _it_"), ["*", "*"]);
@@ -156,6 +158,11 @@ fn with_no_marker_colour_the_markers_are_the_text_s() {
 #[test]
 fn what_is_not_formatting_has_no_markers() {
     assert!(marked("2 * 3 * 4").is_empty());
+    // Markdown reads `__` only outside a word, so a pasted path or link keeps
+    // its underscores (#36363).
+    assert!(marked("src/report__final__v2.py").is_empty());
+    assert!(marked("https://example.com/report__final__v2.pdf").is_empty());
+    assert!(marked("a__b__c").is_empty());
     assert!(marked("snake_case_name").is_empty());
     assert!(marked("** not bold **").is_empty());
     assert!(marked("#nospace").is_empty());

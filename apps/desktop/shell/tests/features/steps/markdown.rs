@@ -109,7 +109,7 @@ fn messages(world: &World, brick: Brick, user: bool) -> Vec<ObjectId> {
 
 /// The timeline of the open thread (Threads.timeline, as ThreadView shows
 /// it); it records the links the user activates.
-fn timeline_brick(world: &mut World) -> Outcome<Brick> {
+pub(crate) fn timeline_brick(world: &mut World) -> Outcome<Brick> {
     if world.part::<brick::Shown>().0.is_none() {
         // A phone's conversation is as wide as the phone, and shows its
         // messages' actions without a pointer over them (HalC2.Mobile).
@@ -181,7 +181,7 @@ fn one(world: &World, scope: ObjectId, name: &str) -> Outcome<ObjectId> {
 }
 
 /// A rich text segment's text, with its line separators as line breaks.
-fn plain(world: &World, edit: ObjectId) -> Outcome<String> {
+pub(crate) fn plain(world: &World, edit: ObjectId) -> Outcome<String> {
     let length = int_of(world, edit, "length");
     match world
         .engine()
@@ -221,13 +221,13 @@ fn drawn_range(raw: &str, needle: &str) -> Option<(usize, usize)> {
 }
 
 /// Drawn text as the reader means it.
-fn readable(text: &str) -> String {
+pub(crate) fn readable(text: &str) -> String {
     text.replace('\u{2060}', "").replace('\u{a0}', " ")
 }
 
 /// The link under the middle of `needle` in a rich text segment, and the
 /// point the user would click in the window.
-fn link_at(
+pub(crate) fn link_at(
     world: &World,
     brick: Brick,
     edit: ObjectId,
@@ -263,6 +263,26 @@ fn link_at(
     );
     let point = brick.at(world, edit, x / width, y / height)?;
     Ok((link, point))
+}
+
+/// The timeline over the thread, with the prose of the user's last message
+/// in it. A step that had another brick on screen (the composer) gives the
+/// window over to the timeline here, as looking at the conversation does.
+pub(crate) fn last_user_message(world: &mut World) -> Outcome<(Brick, ObjectId)> {
+    world.part::<brick::Shown>().0 = None;
+    let brick = timeline_brick(world)?;
+    let prose = move |w: &World| -> Option<ObjectId> {
+        let users = messages(w, brick, true);
+        within(w, *users.last()?, "markdownProse").first().copied()
+    };
+    world.wait_for_with(
+        |w| prose(w).is_some(),
+        |_| "the user's message to be shown".into(),
+    )?;
+    let Some(edit) = prose(world) else {
+        fail!("the message went away");
+    };
+    Ok((brick, edit))
 }
 
 /// A message's words as it draws them, its paragraphs a line apart.

@@ -1320,7 +1320,7 @@ Feature: Referencing files, skills, commands and context
     Then no link drag starts and the thread title is not inserted as extra text
 
   # Upstream #31593: file mentions of __init__.py keep their name as the label.
-  @backlog @shared @priority-high
+  @shared @backlog-mobile @backlog-tui @priority-high
   Scenario: Markdown punctuation stays literal in a file mention
     Given the draft mentions "pkg/__init__.py"
     When the user sends it
