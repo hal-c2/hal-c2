@@ -144,7 +144,9 @@ step("nothing is saved while the user types", (ctx: SettingsWorld) => {
 step("the user leaves the field", async (ctx: SettingsWorld) => {
   // Another client changed the same settings while the user typed: that stays.
   const document = documentOf(ctx);
-  document.settings.backgroundActivity.overrides.pauseWhenOnBattery = true;
+  const theirs = structuredClone(document.settings);
+  theirs.backgroundActivity.overrides.pauseWhenOnBattery = true;
+  document.settings = theirs;
   document.version += 1;
   await pressKey(ctx, "Enter");
   await settle(ctx);
