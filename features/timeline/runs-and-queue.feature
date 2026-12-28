@@ -232,14 +232,20 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #27383: titles, search, the minimap, a queued edit and prompt links still used the
   # prompt the agent receives for a message of only images.
-  @backlog @shared @mobile
+  @shared @mobile
   Scenario Outline: The prompt for a message of only images is not taken for the user's words
     Given the user sent "cart.png" with no text
     Then <place> does not use the prompt the agent received for it
 
+    @backlog-desktop @backlog-mobile
+    Examples:
+      | place                        |
+      | the thread's generated title |
+
+    # The terminal client has none of these yet.
+    @backlog
     Examples:
       | place                                 |
-      | the thread's generated title          |
       | the thread's regenerated title        |
       | a search across threads               |
       | the timeline's overview               |
@@ -893,13 +899,13 @@ Feature: Runs, interruptions and the queue
     Then its elapsed time reads "1m", not "60s"
 
   # Upstream #21499: a turn blocked only in a thread wait looked busy (its label is upstream #21500).
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A turn that only waits on another thread says so
     Given a thread's agent waits for the thread "Add search" to finish
     And nothing else in the turn is running
     Then the thread shows it is waiting on another thread, not working
 
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A turn that waits on another thread and runs a command reads as working
     Given a thread's agent waits for the thread "Add search" to finish
     And the agent also runs a command

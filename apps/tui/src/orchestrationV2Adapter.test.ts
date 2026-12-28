@@ -239,6 +239,7 @@ describe("orchestration V2 TUI presentation", () => {
       childRequest: { threadId: "asks", kind: "input" },
     });
     expect(question.pendingUserInputAt).toBeUndefined();
+    expect(question.openRequests).toBeUndefined();
     expect(mayBeSnoozed(question, "2026-07-15T12:00:00.000Z")).toBe(true);
     const secret = present(
       child("asks", threadId, "user_input"),
@@ -249,6 +250,7 @@ describe("orchestration V2 TUI presentation", () => {
       hasPendingUserInput: true,
       pendingUserInputAt: DateTime.formatIso(now),
       childRequest: { threadId: "signs-in", kind: "secret" },
+      openRequests: [{ id: "ask-signs-in", kind: "secret" }],
     });
     expect(mayBeSnoozed(secret, "2026-07-15T12:00:00.000Z")).toBe(false);
     // Two that name each other have no thread above them; nothing is asked on anyone's behalf.

@@ -76,6 +76,11 @@ export interface TuiMachine {
   readonly freshSessions?: boolean;
 }
 
+export interface OpenRequest {
+  readonly id: string;
+  readonly kind: ChildRequestKind;
+}
+
 export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "snoozedAt"> &
   Pick<OrchestrationV2ThreadShell, "lineage"> & {
     // Always present (null when unset) so client-runtime's snooze helpers accept it.
@@ -109,6 +114,12 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly lastVisitedAt?: string | null;
     /** When the work it is doing began; see `continueWorkingSince` for work that wakes it. */
     readonly workingSince?: string | null;
+    /** All it waits on the user for, newest first, then what its subagents do; absent for none. */
+    readonly openRequests?: ReadonlyArray<OpenRequest>;
+    /** Its latest run was a wake, not something the user wrote. */
+    readonly latestRunAutomatic?: boolean;
+    /** A monitor its agent set still runs, and wakes it with each line. */
+    readonly monitored?: boolean;
     /** It waits on a secret, which only the user can give. */
     readonly hasPendingSecret?: boolean;
     /** What a delegated subagent, at any depth, asks: its thread has no row to say it on. */
@@ -245,7 +256,25 @@ export function waitsOnBackground(
   return !(thread.status === "failed" && thread.lastErrorClass === "usage_limit");
 }
 
+/** A provider's token refresh is a client's to answer, so it is not among them. */
+const openRequestsOf = (thread: OrchestrationV2ThreadShell): ReadonlyArray<OpenRequest> =>
+  (thread.pendingRuntimeRequests ?? [thread.pendingRuntimeRequest]).flatMap((request) =>
+    request === null || request.kind === "auth_refresh"
+      ? []
+      : [
+          {
+            id: request.id,
+            kind: request.secret
+              ? ("secret" as const)
+              : request.kind === "user_input"
+                ? ("input" as const)
+                : ("approval" as const),
+          },
+        ],
+  );
+
 export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiThreadShell {
+  const openRequests = openRequestsOf(thread);
   const startingAs = startingState(thread.activityRunStatus ?? thread.status);
   return {
     id: thread.id,
@@ -294,6 +323,11 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
       thread.pendingRuntimeRequest.kind !== "user_input" &&
       thread.pendingRuntimeRequest.kind !== "auth_refresh",
     hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input",
+    ...(openRequests.length === 0 ? {} : { openRequests }),
+    ...(thread.latestRunAutomatic ? { latestRunAutomatic: true } : {}),
+    ...((thread.runningBackgroundTasks ?? []).some((task) => task.taskType === "monitor")
+      ? { monitored: true }
+      : {}),
     ...(thread.pendingRuntimeRequest?.secret ? { hasPendingSecret: true } : {}),
     ...(thread.pendingRuntimeRequest?.kind === "user_input"
       ? { pendingUserInputAt: iso(thread.pendingRuntimeRequest.createdAt) }
@@ -396,6 +430,7 @@ function withChildRequests(threads: ReadonlyArray<TuiThreadShell>): ReadonlyArra
   if (asking.length === 0) return threads;
   const byId = new Map(threads.map((thread) => [thread.id as string, thread]));
   const requests = new Map<string, TuiThreadShell>();
+  const asked = new Map<string, ReadonlyArray<OpenRequest>>();
   const kindOf = (child: TuiThreadShell): ChildRequestKind =>
     child.hasPendingApprovals ? "approval" : child.hasPendingSecret ? "secret" : "input";
   const first: ReadonlyArray<ChildRequestKind> = ["approval", "secret", "input"];
@@ -407,13 +442,20 @@ function withChildRequests(threads: ReadonlyArray<TuiThreadShell>): ReadonlyArra
       owner = byId.get(owner.lineage.parentThreadId ?? "");
     }
     if (!owner || isSubagentThread(owner)) continue;
+    // A question of its own is its starter's agent's to answer.
+    const ofUser = (child.openRequests ?? []).filter(({ kind }) => kind !== "input");
+    if (ofUser.length > 0) asked.set(owner.id, [...(asked.get(owner.id) ?? []), ...ofUser]);
     const known = requests.get(owner.id);
     if (!known || first.indexOf(kindOf(child)) < first.indexOf(kindOf(known))) {
       requests.set(owner.id, child);
     }
   }
-  return threads.map((thread) => {
-    const child = requests.get(thread.id);
+  return threads.map((row) => {
+    const child = requests.get(row.id);
+    const ofChildren = asked.get(row.id);
+    const thread = ofChildren
+      ? { ...row, openRequests: [...(row.openRequests ?? []), ...ofChildren] }
+      : row;
     if (!child || thread.hasPendingApprovals || thread.hasPendingUserInput) return thread;
     const kind = kindOf(child);
     return {

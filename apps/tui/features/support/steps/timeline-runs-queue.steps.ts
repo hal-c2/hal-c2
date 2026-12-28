@@ -269,6 +269,29 @@ async function openForImages(ctx: WordlessWorld, images: string, ultrathink: boo
   };
 }
 
+// The MC names the thread from the title and first message a client gives it.
+step(
+  "the thread's generated title does not use the prompt the agent received for it",
+  async (ctx: WordlessWorld) => {
+    ctx.loadImages!();
+    await pressKey(ctx, "Ctrl+N");
+    for (const name of ctx.sent!.names) {
+      ctx.fake!.workspaceFiles.set(name, PNG);
+      ctx.host!.dispatch("composer.attach", { path: name });
+    }
+    await settleWorld(ctx);
+    await pressKey(ctx, "Enter");
+    await settleWorld(ctx);
+    expect(callsTo(ctx, "createThread").map(({ args }) => args[0])).toEqual([
+      expect.objectContaining({
+        title: "Image attachment",
+        firstMessage: "",
+        attachments: [expect.objectContaining({ name: "cart.png" })],
+      }),
+    ]);
+  },
+);
+
 /** The images asked for to paste, which name their thread; drawing them in the timeline does not. */
 const readForPaste = (ctx: WordlessWorld) =>
   callsTo(ctx, "getAttachmentUrl").flatMap(({ args }) => (args.length === 3 ? [args] : []));

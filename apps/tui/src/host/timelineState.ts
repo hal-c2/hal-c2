@@ -959,6 +959,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
             palette,
             keyName,
             input.agentName,
+            input.waitingOnBackground === true,
           ),
         }
       : null,
@@ -1216,7 +1217,8 @@ function backgroundCommand(
 /**
  * The working row: the turn's time, or "Stopping" from the user's Stop until the turn really
  * ends (upstream #27252 `presentRunStop`), saying so once the agent left the Stop unanswered.
- * A turn with nothing left but its subagents names them, and one the agent has shown nothing of
+ * A turn with nothing left but its subagents names them, one that only waits on another thread
+ * (the MC holds a running turn for nothing else) says so, and one the agent has shown nothing of
  * says what it waits on: the workspace, the provider, or the agent's first thought.
  */
 function workingText(
@@ -1225,6 +1227,7 @@ function workingText(
   palette: Palette,
   keyName: KeyNameOf,
   agentName: string | undefined,
+  waitsOnThread: boolean,
 ): StyledText {
   if (stop?.unresponsive) {
     return styled(
@@ -1245,15 +1248,17 @@ function workingText(
   const named = awaitedSubagents === 1 ? "a subagent" : `${awaitedSubagents} subagents`;
   const doing = awaitedSubagents
     ? `Waiting on ${named}`
-    : startingAs === "preparing"
-      ? AGENT_STATES.preparing.word
-      : opening === "thinking"
-        ? "Thinking"
-        : opening
-          ? ["Starting", opening === "startingProvider" ? agentName : null]
-              .filter(Boolean)
-              .join(" ")
-          : null;
+    : waitsOnThread
+      ? "Waiting on another thread"
+      : startingAs === "preparing"
+        ? AGENT_STATES.preparing.word
+        : opening === "thinking"
+          ? "Thinking"
+          : opening
+            ? ["Starting", opening === "startingProvider" ? agentName : null]
+                .filter(Boolean)
+                .join(" ")
+            : null;
   if (doing) {
     const time = elapsed === null ? "" : ` · ${formatWorkingTimer(elapsed)}`;
     return styled(
