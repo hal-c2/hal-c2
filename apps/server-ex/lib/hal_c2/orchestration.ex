@@ -3923,6 +3923,8 @@ defmodule HalC2.Orchestration do
       "createdBy" => input["createdBy"] || "user",
       "creationSource" => input["creationSource"] || "web",
       "modelSelection" => input["modelSelection"],
+      # The mode the launch named: the thread's may change while its workspace is prepared.
+      "interactionMode" => input["interactionMode"],
       "contextChecked" => true
     })
   end
@@ -7242,7 +7244,8 @@ defmodule HalC2.Orchestration do
 
             # A deleted thread's sessions stop before the thread goes.
             changes =
-              deleted_thread(type, state, at) ++ [change | archived_queue(type, state, at)]
+              deleted_thread(type, state, at) ++
+                [change | archived_queue(type, state, at)] ++ picked_after(type, state, fields)
 
             changes = Enum.reject(changes, &is_nil/1)
             extra = link_reply(type, command, thread, changes, at)
@@ -8268,11 +8271,15 @@ defmodule HalC2.Orchestration do
   defp decide_message(state, thread_id, command) do
     thread = StreamState.get(state, "thread")[thread_id]
     runs = StreamState.list(state, "run")
-    command = late_delivery(runs, command)
+    command = runs |> late_delivery(command) |> continued_mode(state)
 
     cond do
       thread == nil ->
         {[], {:error, "unknown thread #{thread_id}"}}
+
+      # A client that does not know a mode cannot read a run that names it.
+      command["interactionMode"] not in [nil, "default", "plan"] ->
+        {[], {:error, "#{inspect(command["interactionMode"])} is not an interaction mode."}}
 
       # A client retrying a send after a reconnect repeats its message id, possibly
       # while the first send is still in flight. A message the thread already has
@@ -8484,6 +8491,37 @@ defmodule HalC2.Orchestration do
 
   defp continuation_refusal(_state, _command), do: nil
 
+  # What goes on from a stopped run works in the mode that run did, unless the command
+  # names one: the run's own, or the thread's where it had none (`picked_after/3`).
+  defp continued_mode(command, state) do
+    run_id = command["resumedRunId"] || command["usageLimitContinuationOfRunId"]
+    run = is_binary(run_id) && StreamState.fetch(state, "run", run_id)
+
+    if run && command["interactionMode"] == nil,
+      do: Entities.in_run(command, run),
+      else: command
+  end
+
+  # A mode the user picks once a run is over is for what goes on from it too, so the run
+  # no longer keeps its own. One picked while it works is for the messages after it.
+  defp picked_after("thread.interaction-mode.set", state, fields) do
+    with true <- is_map_key(fields, "interactionMode"),
+         %{"interactionMode" => _, "status" => status, "id" => id} <- newest_begun(state),
+         true <- status not in @active_statuses,
+         do: [upsert(state, "run", id, &Map.delete(&1, "interactionMode"))],
+         else: (_ -> [])
+  end
+
+  defp picked_after(_type, _state, _fields), do: []
+
+  # The newest run the thread began still, however far that got.
+  defp newest_begun(state) do
+    state
+    |> StreamState.list("run")
+    |> Enum.reject(&(&1["status"] in ~w(queued cancelled rolled_back)))
+    |> Enum.max_by(& &1["ordinal"], fn -> %{} end)
+  end
+
   # A Resume of a turn the provider took, which says nothing: a request that was never
   # sent has text, a file or context of its own.
   defp goes_on?(command) do
@@ -8500,11 +8538,7 @@ defmodule HalC2.Orchestration do
     run = StreamState.get(state, "run")[run_id]
     instance = run["providerInstanceId"] || "codex"
 
-    newest =
-      state
-      |> StreamState.list("run")
-      |> Enum.reject(&(&1["status"] in ~w(queued cancelled rolled_back)))
-      |> Enum.max_by(& &1["ordinal"], fn -> %{} end)
+    newest = newest_begun(state)
 
     saved =
       get_in(StreamState.get(state, "provider-thread"), [
@@ -9010,6 +9044,12 @@ defmodule HalC2.Orchestration do
       else: %{"selectionPicked" => is_map(command["modelSelection"])}
   end
 
+  # The mode `command` was sent in, for its run to keep; nothing when it names none.
+  defp sent_in(%{"interactionMode" => mode}) when is_binary(mode),
+    do: %{"interactionMode" => mode}
+
+  defp sent_in(_command), do: %{}
+
   # A message for later: its run waits in the queue, with the message itself. A
   # restart puts it first and asks for the active run to be interrupted.
   defp queue_run(state, thread, runs, command, restart_of) do
@@ -9050,6 +9090,7 @@ defmodule HalC2.Orchestration do
       |> Map.put("status", "queued")
       |> then(&if(held, do: Map.put(&1, "queueHeld", true), else: &1))
       |> Map.merge(queued_pick(command))
+      |> Map.merge(sent_in(command))
 
     message =
       Entities.message(ids, message_id, "user", command["text"] || "", false, at)
@@ -9610,7 +9651,9 @@ defmodule HalC2.Orchestration do
               create(
                 "run",
                 ids.run,
-                Map.merge(Entities.run(ids, ordinal, selection, at), sent_tokens)
+                Entities.run(ids, ordinal, selection, at)
+                |> Map.merge(sent_tokens)
+                |> Map.merge(sent_in(command))
               )
           ),
           create("run-attempt", ids.attempt, Entities.attempt(ids)),
@@ -9707,7 +9750,8 @@ defmodule HalC2.Orchestration do
       # How assistant text is written as it streams (`TurnWriter.flush/2`).
       streaming_mode:
         HalC2.Settings.for_project(thread["projectId"])["responseStreamingMode"] || "paragraph",
-      interaction_mode: thread["interactionMode"] || "default",
+      interaction_mode:
+        Entities.in_run(thread, queued || sent_in(command))["interactionMode"] || "default",
       attachments: attachments,
       # A Resume of a turn the provider took (`Handoff.bare_resume?/1`).
       resume: goes_on?(command),

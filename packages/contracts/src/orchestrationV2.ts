@@ -516,6 +516,12 @@ export const OrchestrationV2Run = Schema.Struct({
    */
   selectionPicked: Schema.optional(Schema.Boolean),
   /**
+   * The mode the run's message was sent in, which the run keeps from the queue to its
+   * end whatever the thread's mode becomes. Absent when its message named none: the run
+   * then takes the thread's mode as it starts.
+   */
+  interactionMode: Schema.optional(ProviderInteractionMode),
+  /**
    * The run started a fresh session: its agent was given nothing from before it, and clients
    * draw a "New session" divider above it. A queued run says nothing yet; its message's
    * `freshSession` does.
@@ -2943,6 +2949,12 @@ export const OrchestrationV2Command = Schema.Union([
     modelSelection: Schema.optional(ModelSelection),
     /** The thread's selectionRevision the user's choice was made against (selection-stale when moved past). */
     selectionBase: Schema.optional(NonNegativeInt),
+    /**
+     * The mode the message's own run works in, however long it waits. The thread's mode
+     * stays as it is. Left out, the run takes the thread's mode as it starts; a steer joins
+     * the running turn in that turn's mode.
+     */
+    interactionMode: Schema.optional(ProviderInteractionMode),
     sourcePlanRef: Schema.optional(Schema.Struct({ threadId: ThreadId, planId: PlanId })),
     restartContinuationOfRunId: Schema.optional(RunId),
     usageLimitContinuationOfRunId: Schema.optional(RunId),
