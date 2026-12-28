@@ -46,6 +46,9 @@ defmodule HalC2.WorkspaceLease do
   @doc "The folders held now, as their leases see them (real paths)."
   def held, do: GenServer.call(__MODULE__, :held)
 
+  @doc "Whether exactly `path` is held now."
+  def held?(path), do: GenServer.whereis(__MODULE__) != nil and key(path) in held()
+
   # Real paths, so a folder reached through a link is the folder it links to.
   defp key({:repository, _} = repository), do: repository
   defp key({:archive, _} = archive), do: archive

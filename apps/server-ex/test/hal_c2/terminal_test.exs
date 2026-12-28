@@ -341,15 +341,45 @@ defmodule HalC2.TerminalTest do
       assert [{"dev", ^shell}] = Terminal.stopping_on_settle("thread-1")
 
       # Not the shell it was asked about.
-      :ok = Terminal.close_shell(dev, make_ref())
+      :ok = Terminal.close_launch(dev, make_ref())
       assert [{"dev", ^shell}] = Terminal.stopping_on_settle("thread-1")
-      :ok = Terminal.close_shell(dev, shell)
+      :ok = Terminal.close_launch(dev, shell)
       assert Terminal.stopping_on_settle("thread-1") == []
-      assert Terminal.close_shell(dev, shell) == :ok
+      assert Terminal.close_launch(dev, shell) == :ok
 
       {:ok, _} = Terminal.open(dev)
       {:ok, _} = Terminal.open(%{dev | "stopOnSettle" => false})
       assert Terminal.stopping_on_settle("thread-1") == []
+
+      # Attaching to it says so as well.
+      {:ok, _} = Terminal.restart(dev)
+      assert [{"dev", _}] = Terminal.stopping_on_settle("thread-1")
+      {:ok, _} = Terminal.attach(Map.delete(dev, "stopOnSettle"), self())
+      assert [{"dev", _}] = Terminal.stopping_on_settle("thread-1")
+      {:ok, _} = Terminal.attach(%{dev | "stopOnSettle" => false}, self())
+      assert Terminal.stopping_on_settle("thread-1") == []
+    end
+
+    test "a shell started again in a terminal is not closed for the one before it",
+         %{input: input} do
+      {:ok, _, first} = Terminal.attach_if(input, self(), fn -> true end)
+      {:ok, _} = Terminal.restart(input)
+
+      for what <- [:shell, :all], do: :ok = Terminal.close_launch(input, first, what)
+      assert Terminal.running("thread-1") == [input["terminalId"]]
+    end
+
+    # A hot reload that left `code_change/3` out for a terminal.
+    test "a terminal from before the settle marks starts a shell and is asked about it",
+         %{input: input} do
+      {:ok, _} = Terminal.open(input)
+      [{pid, _}] = Registry.lookup(Terminal.Registry, {"thread-1", input["terminalId"]})
+      :sys.replace_state(pid, &Map.drop(&1, [:launch, :stop_on_settle]))
+
+      assert Terminal.stopping_on_settle("thread-1") == []
+      assert Terminal.close_launch(input, make_ref(), :all) == :ok
+      {:ok, _} = Terminal.restart(Map.put(input, "stopOnSettle", true))
+      assert [_] = Terminal.stopping_on_settle("thread-1")
     end
 
     test "a terminal of the MC's own opens only while it is wanted and its folder is there",
@@ -360,7 +390,16 @@ defmodule HalC2.TerminalTest do
       refute File.exists?(gone["cwd"])
       assert Terminal.list(%{"threadId" => "thread-1"}) == {:ok, %{"terminalIds" => []}}
 
-      assert {:ok, %{"status" => "running"}} = Terminal.attach_if(input, self(), fn -> true end)
+      # The terminal itself asks, with nothing left to do but start the shell.
+      wanted? = fn ->
+        [{pid, _}] = Registry.lookup(Terminal.Registry, {"thread-1", input["terminalId"]})
+        pid == self()
+      end
+
+      assert {:ok, %{"status" => "running"}, _} = Terminal.attach_if(input, self(), wanted?)
+      # One that is open already is not the MC's own to use.
+      assert Terminal.attach_if(input, self(), fn -> true end) == :unwanted
+      assert Terminal.running("thread-1") == [input["terminalId"]]
     end
 
     # A read used to adopt the older layout's log by its name alone, so `thread:x`

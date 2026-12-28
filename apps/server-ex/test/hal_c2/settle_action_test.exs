@@ -10,6 +10,7 @@ defmodule HalC2.SettleActionTest do
   alias HalC2.Orchestration.SettleAction
   alias HalC2.Terminal
   alias HalC2.Test.FakeServer
+  alias HalC2.WorkspaceLease
 
   @moduletag :tmp_dir
   @id "thread-1"
@@ -167,9 +168,96 @@ defmodule HalC2.SettleActionTest do
        %{repo: repo, worktree: worktree, ran: ran} do
     project(repo, "echo ran >> '#{ran}'")
     thread(worktree, @id, %{"settledAt" => "2026-01-02T00:00:00.000Z"})
-    for _ <- 1..4, do: SettleAction.run(@id, fn -> true end)
+    for _ <- 1..4, do: SettleAction.run(@id, "2026-01-02T00:00:00.000Z", fn -> true end)
     drain()
     assert runs(ran) == 1
+  end
+
+  test "a thread settled again before its action started runs it once, for the last settle",
+       %{repo: repo, worktree: worktree, ran: ran} do
+    project(repo, "echo ran >> '#{ran}'")
+    thread(worktree)
+
+    WorkspaceLease.with_lease({:settle_action, @id}, fn ->
+      organize("thread.settle")
+      organize("thread.unsettle")
+      organize("thread.settle")
+    end)
+
+    drain()
+    assert runs(ran) == 1
+  end
+
+  test "it does not run in a worktree another thread took while it waited to start",
+       %{repo: repo, worktree: worktree, ran: ran} do
+    project(repo, "echo ran >> '#{ran}'")
+    thread(worktree)
+
+    # Its terminal waits for the folder, and then asks whether it is still the thread's own.
+    WorkspaceLease.with_lease(worktree, fn ->
+      :erlang.trace(Process.whereis(WorkspaceLease), true, [:receive])
+      organize("thread.settle")
+
+      assert_receive {:trace, _, :receive, {:"$gen_call", _, {:acquire, folder}}}
+                     when is_binary(folder),
+                     HalC2.Test.Wait.ms()
+
+      thread(worktree, "other")
+    end)
+
+    drain()
+    assert runs(ran) == 0
+    assert Terminal.saved_scrollback(@id) == []
+  end
+
+  test "it does not run while what says that it ran cannot be saved",
+       %{repo: repo, worktree: worktree, ran: ran} do
+    project(repo, "echo ran >> '#{ran}'")
+    thread(worktree)
+    # Where the scrollback goes, there is a file.
+    File.mkdir_p!(HalC2.Paths.state_dir())
+    File.write!(Path.join(HalC2.Paths.state_dir(), "terminals"), "")
+
+    assert capture_log(&settle/0) =~ "that it ran could not be saved"
+    assert runs(ran) == 0
+  end
+
+  test "the next settle ends an action that still runs, unless the user took its terminal",
+       %{repo: repo, worktree: worktree, ran: ran, tmp_dir: dir} do
+    up = Path.join(dir, "up")
+    {_, 0} = System.cmd("mkfifo", [up])
+    project(repo, "echo ran >> '#{ran}'; echo > '#{up}'; read _")
+    thread(worktree)
+
+    # The terminal of the action a settle starts, once its script runs.
+    settled = fn ->
+      before = Terminal.running(@id)
+      organize("thread.settle")
+      {_, 0} = System.cmd("cat", [up])
+      [id] = Terminal.running(@id) -- before
+      organize("thread.unsettle")
+      id
+    end
+
+    capture_log(fn ->
+      first = settled.()
+      second = settled.()
+      assert Terminal.running(@id) == [second]
+      refute second == first
+
+      # The shell it is restarted with is the user's.
+      taken = %{"threadId" => @id, "terminalId" => second, "cwd" => worktree}
+      {:ok, _} = Terminal.restart(taken)
+      drain()
+      assert Terminal.running(@id) == [second]
+
+      third = settled.()
+      assert Enum.sort(Terminal.running(@id)) == Enum.sort([second, third])
+      Terminal.close(%{"threadId" => @id})
+      drain()
+    end)
+
+    assert runs(ran) == 3
   end
 
   test "a thread unsettled before its terminal started runs nothing",
@@ -178,7 +266,7 @@ defmodule HalC2.SettleActionTest do
     thread(worktree)
 
     # The action waits for this lease, on its way to its terminal.
-    HalC2.WorkspaceLease.with_lease({:settle_action, @id}, fn ->
+    WorkspaceLease.with_lease({:settle_action, @id}, fn ->
       organize("thread.settle")
       organize("thread.unsettle")
     end)
@@ -213,7 +301,15 @@ defmodule HalC2.SettleActionTest do
     thread(worktree, "sub", %{"settledAt" => nil})
     assert {:run, _, _} = SettleAction.script(row(@id))
 
-    # Another thread at work in it keeps it as it is, until that one is done too.
+    # Another thread at work in it keeps it as it is, until that one is done too, by
+    # whatever path it has the folder.
+    link = Path.join(Path.dirname(worktree), "link")
+    File.ln_s!(worktree, link)
+    thread(link, "linked")
+    assert SettleAction.script(row(@id)) == :none
+    organize("thread.archive", "linked")
+    row("linked")
+
     other = thread(worktree, "other")
     assert SettleAction.script(row(@id)) == :none
     assert SettleAction.script(other) == :none

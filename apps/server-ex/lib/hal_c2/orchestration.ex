@@ -1091,7 +1091,7 @@ defmodule HalC2.Orchestration do
       end)
 
     with :ok <- result do
-      release_settled(thread_id)
+      thread_settled(thread_id)
       {:ok, %{"sequence" => sequence(thread_id)}}
     end
   end
@@ -1229,7 +1229,7 @@ defmodule HalC2.Orchestration do
         release_session(thread_id, "Thread archived.")
       end
 
-      if type == "thread.settle", do: release_settled(thread_id)
+      if type == "thread.settle", do: thread_settled(thread_id)
 
       if type == "thread.runtime-mode.set",
         do: runtime_mode_changed(thread_id, command["runtimeMode"])
@@ -2377,16 +2377,14 @@ defmodule HalC2.Orchestration do
   # Settled means done with the thread: its live session stops, ending the background
   # work it left (a monitor, a dev server, subagents), as archiving's does. A thread
   # with no runtime left has nothing to stop, only work a dead one left listed.
-  # The project's settle action runs after that, so it finds no agent at work.
-  defp release_settled(thread_id) do
+  # A message that took the thread up again since it settled at `at` keeps its session.
+  defp release_settled(thread_id, at) do
     if runtime_pids(thread_id) != [] do
-      release_session(thread_id, "Thread settled.")
+      release_session(thread_id, "Thread settled.", &(settled_at(&1, thread_id) != at))
     else
       drop_left_statuses(thread_id)
       if end_left_work(thread_id), do: HalC2.Orchestration.Delegation.work_ended(thread_id)
     end
-
-    thread_settled(thread_id)
   end
 
   # A Pi drops the statuses it shows as it lets the thread go, and one too busy to go
@@ -6706,28 +6704,40 @@ defmodule HalC2.Orchestration do
   defp archive_lease(_type, _thread_id, fun), do: fun.()
 
   @doc """
-  What follows a thread being settled, whichever way it was: its idle terminals close
-  (`HalC2.Terminal.close_idle/2`), and its project's actions for it stop and run
-  (`HalC2.Orchestration.SettleAction`). Does nothing for one that is not settled, and
-  unsettling it before they close keeps them. With `at`, only if it was settled then: a
-  turn that ends in a thread settled before is no reason to close what the user opened in
-  it since.
+  What follows a thread being settled, whichever way it was: its agent's session stops,
+  then its idle terminals close (`HalC2.Terminal.close_idle/2`), and its project's actions
+  for it stop and run (`HalC2.Orchestration.SettleAction`), which find no agent at work.
+  Does nothing for one that is not settled, and all of it is for this settlement: once the
+  thread is unsettled, settled again since or not, what has not closed or run yet stays as
+  it is. With `at`, only if it was settled then: a turn that ends in a thread settled
+  before is no reason to close what the user opened in it since.
   """
   @spec thread_settled(String.t(), String.t() | nil) :: :ok
   def thread_settled(thread_id, at \\ nil) do
-    settled? = fn -> settled?(thread_id, at) end
-    HalC2.Terminal.close_idle(thread_id, settled?)
-    HalC2.Orchestration.SettleAction.run(thread_id, settled?)
+    settled = settled_at(thread_id)
+
+    if settled != nil and at in [nil, settled] do
+      release_settled(thread_id, settled)
+      settled? = fn -> settled_at(thread_id) == settled end
+      HalC2.Terminal.close_idle(thread_id, settled?)
+      HalC2.Orchestration.SettleAction.run(thread_id, settled, settled?)
+    end
+
+    :ok
   end
 
-  # A thread that can't be read is not known to be settled.
-  defp settled?(thread_id, at) do
-    thread = StreamState.get(HalC2.Streams.state(thread_id), "thread")[thread_id]
-
-    is_map(thread) and thread["settledOverride"] == "settled" and
-      (at == nil or thread["settledAt"] == at)
+  # When the thread settled, nil unless it is. One that can't be read is not known to be.
+  defp settled_at(thread_id) do
+    settled_at(HalC2.Streams.state(thread_id), thread_id)
   catch
-    :exit, _ -> false
+    :exit, _ -> nil
+  end
+
+  defp settled_at(state, thread_id) do
+    case StreamState.get(state, "thread")[thread_id] do
+      %{"settledOverride" => "settled", "settledAt" => at} -> at
+      _ -> nil
+    end
   end
 
   defp archived_at(thread_id) do

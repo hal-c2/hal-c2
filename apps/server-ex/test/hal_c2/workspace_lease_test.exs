@@ -55,6 +55,19 @@ defmodule HalC2.WorkspaceLeaseTest do
     let_go(waiter)
   end
 
+  test "one is asked about by itself, and is free without the server", %{dir: dir} do
+    refute WorkspaceLease.held?({:settle_action, "t1"})
+
+    WorkspaceLease.with_lease({:settle_action, "t1"}, fn ->
+      assert WorkspaceLease.held?({:settle_action, "t1"})
+      refute WorkspaceLease.held?({:settle_action, "t2"})
+      refute WorkspaceLease.held?(dir)
+    end)
+
+    stop_supervised!(WorkspaceLease)
+    refute WorkspaceLease.held?({:settle_action, "t1"})
+  end
+
   # A process inside `with_lease/2` for `path` until let go, once the server has its ask.
   defp ask(path) do
     test = self()

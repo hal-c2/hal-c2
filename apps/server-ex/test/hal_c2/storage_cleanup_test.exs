@@ -1514,7 +1514,16 @@ defmodule HalC2.StorageCleanupTest do
     settings(%{"worktreeUnchanged" => true, "worktreeSettledAfterDays" => 0})
     assert kept(path) == "Settled moments ago"
 
+    # However long the action takes to get to its terminal: here it is not one the project
+    # still has.
     save.(false)
+    start_supervised!(HalC2.WorkspaceLease)
+
+    HalC2.WorkspaceLease.with_lease({:settle_action, "th-1"}, fn ->
+      :ok = HalC2.StorageCleanup.sweep()
+      assert kept(path) == "Settled moments ago"
+    end)
+
     :ok = HalC2.StorageCleanup.sweep()
     refute File.exists?(path)
   end

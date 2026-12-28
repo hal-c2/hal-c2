@@ -146,7 +146,6 @@ defmodule HalC2.SettingsTest do
     assert JSON.decode!(File.read!(path)) == Map.put(current, "other", true)
   end
 
-  # The secret goes from the store; the file the user edited or removed stays theirs.
   test "a client that makes a second default action run on settle takes it from the first" do
     action = &%{"id" => &1, "name" => &1, "command" => "x", "runOnSettle" => true}
     {:ok, _} = put(%{"defaultProjectScripts" => [action.("a")]})
@@ -157,6 +156,20 @@ defmodule HalC2.SettingsTest do
              for(script <- settings["defaultProjectScripts"], do: script["runOnSettle"])
   end
 
+  # What was chosen is told from what the client had, not from what the file has by now.
+  test "a client's choice of settle action wins over one the file got meanwhile", %{path: path} do
+    action = &%{"id" => &1, "name" => &1, "command" => "x", "runOnSettle" => &2}
+    {:ok, _} = put(%{"defaultProjectScripts" => [action.("a", true), action.("b", false)]})
+    edited = %{"defaultProjectScripts" => [action.("a", false), action.("b", true)]}
+    File.write!(path, JSON.encode!(edited))
+
+    {:ok, _} = put(%{"defaultProjectScripts" => [action.("a", true), action.("b", true)]})
+
+    assert %{"defaultProjectScripts" => [%{"runOnSettle" => false}, %{"runOnSettle" => true}]} =
+             JSON.decode!(File.read!(path))
+  end
+
+  # The secret goes from the store; the file the user edited or removed stays theirs.
   describe "secrets taken out by hand are forgotten, not written about," do
     setup %{tmp_dir: dir} do
       {:ok, _} =

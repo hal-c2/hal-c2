@@ -24,32 +24,62 @@ defmodule HalC2.ProjectScripts do
 
   def one_on_settle(scripts, _saved), do: scripts
 
-  @doc "The same for each list of actions in a settings document that replaces `saved`."
+  @doc """
+  The actions `settings` give project `id`, whose row carries the actions `own`, as the
+  clients resolve them (`resolveProjectScripts`): the project's list in settings, else the
+  environment's defaults once the legacy fields are folded. Before that, the legacy
+  `projectScriptOverrides` map an older version left (null there meant the defaults; what
+  is not null is carried over as the MC starts, `HalC2.Settings.CarryOver`), else the ones
+  its row carries, else the defaults. TS clients write that map back too, with
+  `projectSettingsFolded`: it only repeats the overrides there, so a project they lack was
+  reset.
+  """
+  def saved(settings, id, own \\ []) do
+    defaults = settings["defaultProjectScripts"] || []
+    legacy = map(settings["projectScriptOverrides"])
+    scripts = map(map(settings["projectSettingsOverrides"])[id])["defaultProjectScripts"]
+
+    cond do
+      is_list(scripts) ->
+        scripts
+
+      settings["projectSettingsFolded"] == true ->
+        defaults
+
+      is_map_key(legacy, id) and not is_map_key(settings, "projectSettingsFolded") ->
+        legacy[id] || defaults
+
+      true ->
+        if own == [], do: defaults, else: own
+    end
+  end
+
+  defp map(value), do: if(is_map(value), do: value, else: %{})
+
+  @doc """
+  The same for each list of actions in a settings document that replaces `saved`. A
+  project's first list of its own replaces the one it had from elsewhere (`saved/3`).
+  """
   def one_on_settle_in_settings(settings, saved) do
-    settings = in_entry(settings, saved)
+    saved = map(saved)
+    settings = in_entry(settings, saved["defaultProjectScripts"])
 
     case settings["projectSettingsOverrides"] do
       %{} = projects ->
-        before = saved["projectSettingsOverrides"]
-        before = if is_map(before), do: before, else: %{}
+        projects =
+          Map.new(projects, fn {id, entry} -> {id, in_entry(entry, saved(saved, id))} end)
 
-        Map.put(
-          settings,
-          "projectSettingsOverrides",
-          Map.new(projects, fn {id, entry} -> {id, in_entry(entry, before[id])} end)
-        )
+        Map.put(settings, "projectSettingsOverrides", projects)
 
       _ ->
         settings
     end
   end
 
-  defp in_entry(%{"defaultProjectScripts" => scripts} = entry, saved) do
-    before = if is_map(saved), do: saved["defaultProjectScripts"]
-    Map.put(entry, "defaultProjectScripts", one_on_settle(scripts, before))
-  end
+  defp in_entry(%{"defaultProjectScripts" => scripts} = entry, before),
+    do: Map.put(entry, "defaultProjectScripts", one_on_settle(scripts, before))
 
-  defp in_entry(entry, _saved), do: entry
+  defp in_entry(entry, _before), do: entry
 
   @doc "Whether an action opted in to run when a thread of its project settles."
   def on_settle?(script), do: is_map(script) and script["runOnSettle"] == true

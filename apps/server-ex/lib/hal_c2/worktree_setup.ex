@@ -1461,35 +1461,9 @@ defmodule HalC2.WorktreeSetup do
   defp called("runOnSettle"), do: "settle action"
   defp called(_setup), do: "setup script"
 
-  # The project's actions as the clients resolve them (`resolveProjectScripts`): its own
-  # list in settings, else the environment's defaults once the legacy fields are folded.
-  # Before that, the legacy `projectScriptOverrides` map an older version left (null there
-  # meant the defaults; what is not null is carried over as the MC starts,
-  # `HalC2.Settings.CarryOver`), else the scripts its row carries, else the defaults. TS
-  # clients write that map back too, with `projectSettingsFolded`: it only repeats the
-  # overrides there, so a project they lack was reset.
   defp saved_scripts(project) do
     {settings, _} = HalC2.Settings.get()
-    id = project["id"]
-    defaults = settings["defaultProjectScripts"] || []
-    legacy = settings["projectScriptOverrides"] || %{}
-    own = project["scripts"] || []
-
-    cond do
-      is_list(
-        scripts = get_in(settings, ["projectSettingsOverrides", id, "defaultProjectScripts"])
-      ) ->
-        scripts
-
-      settings["projectSettingsFolded"] == true ->
-        defaults
-
-      is_map_key(legacy, id) and not is_map_key(settings, "projectSettingsFolded") ->
-        legacy[id] || defaults
-
-      true ->
-        if own == [], do: defaults, else: own
-    end
+    HalC2.ProjectScripts.saved(settings, project["id"], project["scripts"] || [])
   end
 
   @doc """
@@ -1700,7 +1674,8 @@ defmodule HalC2.WorktreeSetup do
     end
   end
 
-  # Reads the terminal from the wrapper's first line to its last or the terminal's end,
+  # Reads the terminal from the wrapper's first line to its last or the end of the shell
+  # (another one started in the terminal too, told as `restarted` or a new `snapshot`),
   # which leaves no exit status, keeping the last lines as the stage's tail. Without that
   # first line by the deadline, nothing is running and nothing will end: `:not_started`.
   # Until then the tail is what the shell's startup prints, the line it is still writing
@@ -1736,7 +1711,8 @@ defmodule HalC2.WorktreeSetup do
             collect(key, script, false, rest, next, set)
         end
 
-      {:hal_c2_terminal, ^key, %{"type" => type}} when type in ~w(exited closed) ->
+      {:hal_c2_terminal, ^key, %{"type" => type}}
+      when type in ~w(exited closed restarted snapshot) ->
         {nil, tail}
 
       {:hal_c2_terminal, ^key, _event} ->

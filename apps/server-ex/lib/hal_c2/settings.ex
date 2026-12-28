@@ -1458,6 +1458,8 @@ defmodule HalC2.Settings do
       settings
       |> HalC2.Plugins.Host.seal_records(state.settings, writer == :client)
       |> carry_over(base, disk)
+      # What the client chose is told from what it had, whatever the file holds by now.
+      |> HalC2.ProjectScripts.one_on_settle_in_settings(state.settings)
     end
 
     handle_call({:update, save}, from, state)
@@ -1709,7 +1711,7 @@ defmodule HalC2.Settings do
 
     case disk(state, file) do
       {:ok, disk} ->
-        settings = HalC2.ProjectScripts.one_on_settle_in_settings(settings.(disk), state.settings)
+        settings = HalC2.ProjectScripts.one_on_settle_in_settings(settings.(disk), disk)
         state = save(%{state | stamp: text_stamp(file)}, settings, :save)
         {:reply, {:ok, state.version}, state}
 

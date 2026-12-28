@@ -51,4 +51,42 @@ defmodule HalC2.ProjectScriptsTest do
 
     assert ProjectScripts.one_on_settle_in_settings(%{}, nil) == %{}
   end
+
+  # The clients copy the inherited list into the override with the new choice made in it.
+  test "a project's first list of its own is compared with the one it had from elsewhere" do
+    own = %{"projectSettingsOverrides" => %{"p1" => %{"defaultProjectScripts" => both()}}}
+
+    chosen = fn saved ->
+      kept = ProjectScripts.one_on_settle_in_settings(own, saved)
+      on(kept["projectSettingsOverrides"]["p1"]["defaultProjectScripts"])
+    end
+
+    assert chosen.(%{"defaultProjectScripts" => [action("a")]}) == ["b"]
+    assert chosen.(%{"projectScriptOverrides" => %{"p1" => [action("a")]}}) == ["b"]
+    # Its own empty list had none of them.
+    empty = %{"projectSettingsOverrides" => %{"p1" => %{"defaultProjectScripts" => []}}}
+    assert chosen.(Map.put(empty, "defaultProjectScripts", [action("a")])) == ["a"]
+  end
+
+  defp both, do: [action("a"), action("b")]
+
+  test "which actions settings give a project" do
+    [own, defaults, legacy, row] = for id <- ~w(own defaults legacy row), do: [action(id)]
+    ids = fn settings -> Enum.map(ProjectScripts.saved(settings, "p1", row), & &1["id"]) end
+    base = %{"defaultProjectScripts" => defaults}
+    older = Map.put(base, "projectScriptOverrides", %{"p1" => legacy})
+    set = &Map.put(&1, "projectSettingsOverrides", %{"p1" => %{"defaultProjectScripts" => &2}})
+
+    assert ids.(set.(older, own)) == ["own"]
+    assert ids.(set.(older, [])) == []
+    assert ids.(older) == ["legacy"]
+    assert ids.(put_in(older["projectScriptOverrides"]["p1"], nil)) == ["defaults"]
+    assert ids.(Map.put(older, "projectSettingsFolded", true)) == ["defaults"]
+    assert ids.(Map.put(older, "projectSettingsFolded", false)) == ["row"]
+    assert ids.(base) == ["row"]
+    assert ProjectScripts.saved(base, "p1") == defaults
+    # A file edited by hand can hold anything.
+    broken = %{"projectSettingsOverrides" => %{"p1" => 1}, "projectScriptOverrides" => []}
+    assert ProjectScripts.saved(broken, "p1") == []
+  end
 end

@@ -41,6 +41,7 @@ defmodule HalC2.StorageCleanup do
 
   alias HalC2.Git
   alias HalC2.Orchestration.LimitRecovery
+  alias HalC2.Orchestration.SettleAction
   alias HalC2.Projection.PullRequests
   alias HalC2.RepositoryKey
   alias HalC2.SourceControl.RemoteHost
@@ -960,14 +961,18 @@ defmodule HalC2.StorageCleanup do
   end
 
   # A thread that settles by itself counts as settled since its last activity, long before
-  # its action opens its terminal: that one gets its time from when the row was written.
+  # its action opens its terminal: that one gets its time from when the row was written,
+  # and as long as the action takes to get there.
   defp settle_action_due?(group, now) do
-    Enum.any?(group, fn thread ->
-      thread["settledAt"] != nil and
-        now - (millis(thread["updatedAt"]) || 0) < @settle_grace_ms and
-        match?({:run, _, _}, HalC2.Orchestration.SettleAction.script(thread))
-    end)
+    settle_action_pending?(group) or
+      Enum.any?(group, fn thread ->
+        thread["settledAt"] != nil and
+          now - (millis(thread["updatedAt"]) || 0) < @settle_grace_ms and
+          match?({:run, _, _}, SettleAction.script(thread))
+      end)
   end
+
+  defp settle_action_pending?(group), do: Enum.any?(group, &SettleAction.pending?(&1["id"]))
 
   # When `thread` counts as settled, in ms, or nil. A subagent's thread settles with the
   # thread that started it and stays settled when that one is active again
@@ -1773,6 +1778,10 @@ defmodule HalC2.StorageCleanup do
     cond do
       holds_project?([path, real_or_self(path)], Map.values(projects)) ->
         "Contains a project checkout"
+
+      # Asked before the terminals: once it lets go, its terminal is open.
+      settle_action_pending?(latest) ->
+        "Settled moments ago"
 
       reason = busy(path) ->
         reason
