@@ -61,6 +61,7 @@ import { createComposer, type KeptDrafts } from "./composerState.ts";
 import type { LocalFile } from "./uploads.ts";
 import { detailCommands } from "./detailCommands.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
+import type { PromptStashStore } from "./promptStash.ts";
 import { memoryUsageView, type UsageViewStore } from "./usageViewSetting.ts";
 import { memoryTimestampFormat, type TimestampFormatStore } from "./timestampFormatSetting.ts";
 import {
@@ -247,6 +248,8 @@ export interface HostOptions {
   readonly dismissedUpdates?: MutedThreadsStore;
   /** Where this device keeps the fallback model notices it dismissed (default: this run only). */
   readonly dismissedFallbacks?: MutedThreadsStore;
+  /** The prompts this device set aside; without it nothing can be stashed. */
+  readonly promptStash?: PromptStashStore;
   /** Sees every action dispatched, from QML, keymaps or the palette (tests, debugging). */
   readonly trace?: (action: string, payload: unknown) => void;
   /** Run `run` after `ms`, returning its cancel (default: setTimeout); tests fire it by hand. */
@@ -349,6 +352,7 @@ const DECLINABLE_ACTIONS = new Set([
   "git.log.dismiss",
   "composer.history.previous",
   "composer.history.next",
+  "composer.stash",
   "approval.approve",
   "approval.decline",
   "approval.reply",
@@ -1530,6 +1534,7 @@ export function createHost(options: HostOptions): Host {
     environmentId: () => environmentId,
     timestampFormat: () => timestampFormat,
     ...(options.dismissedFallbacks ? { dismissedFallbacks: options.dismissedFallbacks } : {}),
+    ...(options.promptStash ? { promptStash: options.promptStash } : {}),
     onRowsChange: (rows) => {
       editorRows = rows;
       publishLayout();

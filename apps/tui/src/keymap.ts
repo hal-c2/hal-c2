@@ -196,6 +196,12 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         description: "Always allow a request this session / cancel it",
         chords: ["ctrl+s", "ctrl+x"],
       },
+      {
+        keys: "^S",
+        description: "Stash the prompt for later / list the stash when it is empty",
+        chords: ["ctrl+s"],
+        mode: "global",
+      },
       { keys: "^U", description: "Reopen a pending question", chords: ["ctrl+u"] },
       {
         keys: "Space",
@@ -502,6 +508,8 @@ export const KEYMAP_LAYERS = {
     "ctrl+p": "composer.focus",
     f1: "help.open",
     "ctrl+x": "leader.open",
+    // As ^X: ^S answers an approval that can be allowed for the session (COMPOSE), else it stashes.
+    "ctrl+s": "composer.stash",
     // Plugin pages are tabs beside the threads (the web's mod+alt+[ and ], which
     // a terminal reads as escape sequences).
     "ctrl+pagedown": "tabs.next",

@@ -162,6 +162,12 @@ Stashes containing uploaded files must be restored in their original environment
 Those files are retained for 24 hours. After an upload expires, restore the prompt
 and use **Attach again** or remove the missing file before sending.
 
+In the terminal client, press `Ctrl+S` to stash the prompt, and again with an empty prompt to
+choose one to restore. The command palette also restores a stashed prompt into a draft you have
+started, and deletes one. Every terminal client on the same computer shares these prompts, apart
+from the desktop's. Files that are not images are read again from where they were, so keep them
+there until you restore the prompt.
+
 ## Vim keys
 
 On desktop, turn on **Vim keys in the composer** in Settings › General. `Esc` leaves insert

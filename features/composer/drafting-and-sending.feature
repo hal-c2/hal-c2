@@ -344,7 +344,7 @@ Feature: Drafting and sending a message
     And pressing Mod+Shift+Enter instead starts a new thread in the background
 
   # Upstream #31880: reopened composer drafts keep quote spacing and show the caret.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A reopened draft keeps quote spacing
     Given a comment follows a quote without a blank line
     When the user leaves the thread and returns

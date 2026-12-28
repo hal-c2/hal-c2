@@ -162,6 +162,7 @@ import {
 import { createFallbackDismissals, spentDefaultKey } from "./fallbackDismissals.ts";
 import { composerSurfaceWidth, type TuiMode } from "./layoutState.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
+import { createPromptStash, type PromptStashStore, type StashPrompt } from "./promptStash.ts";
 import { answerInTime, SendUnanswered } from "./sendDeadline.ts";
 import { idFromKey, projectKey, threadKey } from "./sidebarState.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
@@ -222,6 +223,8 @@ export interface ComposerOptions {
   readonly after?: (ms: number, run: () => void) => () => void;
   /** Where this device keeps the fallback notices it dismissed (default: this run only). */
   readonly dismissedFallbacks?: MutedThreadsStore;
+  /** The prompts this device set aside; without it nothing can be stashed. */
+  readonly promptStash?: PromptStashStore;
   /** The connection to the environment is lost: nothing can be sent. */
   readonly offline?: () => boolean;
   /** The thread's MC can start a fresh session in it: "/clear" is offered there. */
@@ -4905,10 +4908,52 @@ export function createComposer(options: ComposerOptions): Composer {
   };
 
   /** An image still being read would miss a message sent now: the draft waits for it. */
-  const waitsForImage = (): boolean => {
+  const waitsForImage = (verb = "Send"): boolean => {
     const key = target();
     if (![...imageLoads].some((load) => load.key === key)) return false;
-    store.setStatus("Still adding an image. Send again once it is attached.", "info");
+    store.setStatus(`Still adding an image. ${verb} again once it is attached.`, "info");
+    return true;
+  };
+
+  const promptStash =
+    options.promptStash &&
+    createPromptStash({
+      store: options.promptStash,
+      status: store.setStatus,
+      pick: (request) => void pick({ ...request, returnMode: options.mode() }),
+      nowMs: options.nowMs ?? Date.now,
+      environmentId: () => options.environmentId?.() ?? null,
+      decode,
+      key: () => keyName("composer.stash"),
+    });
+  /** Declined where the keys are not the prompt's own, or it answers an approval or a question. */
+  const stash = (does: "stash" | "restore" | "delete"): boolean => {
+    const key = target();
+    const detail = newDraft || openPage() ? null : selectedDetail();
+    if (
+      !promptStash ||
+      !key ||
+      !["compose", "newThread", "pagePrompt"].includes(options.mode()) ||
+      (detail && derivePendingApprovals(detail.activities).length > 0) ||
+      (!newDraft && !openPage() && options.question?.())
+    )
+      return false;
+    if (waitsForImage(does === "restore" ? "Restore" : "Stash")) return true;
+    if (draftFor(key).editing) {
+      store.setStatus("Save the queued message first, or press Esc to leave it as it was.", "info");
+      return true;
+    }
+    const prompt: StashPrompt = {
+      draft: () => draftFor(key),
+      set: (update) => {
+        setDraft(key, update);
+        if (key === target()) options.onTextCompleted?.(draftFor(key).text);
+      },
+      hold: () => startImageLoad(key).end,
+      page: openPage() !== null,
+    };
+    if (does !== "stash" || !promptStash.stash(prompt))
+      promptStash.open(prompt, does !== "delete", (work) => void track(work));
     return true;
   };
 
@@ -5562,6 +5607,12 @@ export function createComposer(options: ComposerOptions): Composer {
       case "composer.interrupt":
         interrupt();
         return true;
+      case "composer.stash":
+        return stash("stash");
+      case "composer.stash.menu":
+        return stash("restore");
+      case "composer.stash.delete":
+        return stash("delete");
       case "composer.queue.resume":
         resumeQueue();
         return true;

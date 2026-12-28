@@ -1128,7 +1128,7 @@ Feature: Editing the draft
     But cancelling an edit of an older quote keeps the quote and its comment
 
   # Upstream #19450: a comment written under a quote is sent as its own paragraph.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A comment under a quote is sent apart from the quote
     Given the composer holds a quote from the agent's reply
     When the user types a comment on the line under it and sends the message
@@ -1149,7 +1149,7 @@ Feature: Editing the draft
     Then only the last action is undone
 
   # Upstream #18466: undo after a thread switch put a deleted chip from the other draft back.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Undo does not reach into another thread's draft
     Given the user deleted a file chip from the draft of "Alpha"
     When the user switches to "Beta" and undoes
@@ -1237,7 +1237,7 @@ Feature: Editing the draft
     Then the composer renders them with the same ligatures used in sent messages
   # Upstream #27280: pasting text with Windows CRLF or bare CR line endings collapsed blank lines
   # and landed the caret before the pasted text.
-  @shared @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-mobile @priority-high
   Scenario Outline: Pasting text with <ending> line endings keeps blank lines and puts the caret at the end
     Given the composer is empty
     When the user pastes text containing "<ending>" line endings and a blank line between two paragraphs
@@ -1283,28 +1283,28 @@ Feature: Editing the draft
     And the user can scroll through every stashed entry and restore the last one
 
   # Upstream #36574: a stale tab no longer erases finalized stashed images.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A stale window cannot erase a finished stash image
     Given another window saw a stashed prompt before its image finished saving
     When that window saves a stash change after the image is ready
     Then restoring the prompt after a restart still brings back its image
 
   # Upstream #36574: a stale tab no longer erases finalized stashed images.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A failed stash image save remains recoverable in the original window
     Given the final save of a stashed image failed
     When another window writes the pending stash entry
     Then the original window can still restore the image
 
   # Upstream #28308: stashing waits for pasted images to finish compressing.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Stashing waits for a pasted image to finish compressing
     Given a draft has text and a pasted image still being compressed
     When the user tries to stash it
     Then the draft stays intact and the user is asked to stash again after compression
 
   # Upstream #36285: a new line after closed formatting starts plain.
-  @shared @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-mobile @priority-high
   Scenario: A new line after closed formatting starts plain
     Given the user just closed inline code or bold text
     When the user presses Shift+Return and types more text
@@ -1318,7 +1318,7 @@ Feature: Editing the draft
     Then the keyboard stays hidden
 
   # Upstream #36363: pasted links and paths keep literal underscores.
-  @shared @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-mobile @priority-high
   Scenario: Pasted links and paths keep literal underscores
     Given the user pastes a URL and path containing paired underscores
     When the user reopens the draft

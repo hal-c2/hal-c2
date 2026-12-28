@@ -15,6 +15,7 @@ import { detectInlineImageTransport, inlineImageProtocol } from "./terminalGraph
 import { createHost, type KeptText } from "./host/host.ts";
 import { drawnTypes } from "./host/drawnTypes.ts";
 import { fileMutedThreads, MUTED_THREADS_FILE } from "./host/mutedThreads.ts";
+import { filePromptStash } from "./host/promptStash.ts";
 import { fileTimestampFormat, TIMESTAMP_FORMAT_FILE } from "./host/timestampFormatSetting.ts";
 import { fileUsageView, USAGE_VIEW_FILE } from "./host/usageViewSetting.ts";
 import { COLOUR_THEME_FILE, fileColourTheme } from "./host/colourThemeSetting.ts";
@@ -30,7 +31,7 @@ import {
   resetKeymapFile,
   saveKeymapRebind,
 } from "./host/userConfig.ts";
-import { resolveShellConfigDir } from "./shellConfigDir.ts";
+import { resolvePromptStashDir, resolveShellConfigDir } from "./shellConfigDir.ts";
 import {
   connectRemoteMc,
   credentialsPath,
@@ -142,6 +143,11 @@ async function main(): Promise<void> {
   // Read the user's keymap and plugin locations before connecting or taking over
   // the terminal, so a broken keymap.json stops here with a readable error.
   const configDir = resolveShellConfigDir({
+    env: process.env,
+    homeDir: NodeOS.homedir(),
+    platform: hostPlatform,
+  });
+  const stashDir = resolvePromptStashDir({
     env: process.env,
     homeDir: NodeOS.homedir(),
     platform: hostPlatform,
@@ -275,6 +281,7 @@ async function main(): Promise<void> {
       appVersion: resolveAppVersion(process.env, bundledAppVersion),
       dismissedUpdates: fileMutedThreads(NodePath.join(configDir, "dismissed-updates.json")),
       dismissedFallbacks: fileMutedThreads(NodePath.join(configDir, "dismissed-fallbacks.json")),
+      promptStash: filePromptStash(stashDir),
       // Plugins turned off, and where downloaded ones came from, are this device's too.
       pluginStore: filePluginStore(NodePath.join(configDir, PLUGIN_RECORDS_FILE)),
       pluginDir: NodePath.join(configDir, PLUGINS_DIR),
