@@ -26,6 +26,7 @@ import type { ReviewDiff } from "../featureClient.ts";
 import { limitedRun } from "../limitedThread.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import type { Store, StoreState } from "../store.ts";
+import { printable } from "../controlCharacters.ts";
 import { type CommandOutput, parseCommandOutput, parseToolResult } from "../commandOutput.ts";
 import { clip, oneLine, wrapCells } from "../format.ts";
 import { relativeTime, resolveThreadStatus, THEME, visibleWokeAt, type Palette } from "../theme.ts";
