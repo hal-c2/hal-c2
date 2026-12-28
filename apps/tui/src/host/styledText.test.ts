@@ -16,6 +16,7 @@ import {
   plainText,
   sliceChunks,
   styled,
+  withLinkLabels,
   wrapChunks,
 } from "./styledText.ts";
 
@@ -713,6 +714,16 @@ describe("what a reply's blocks say", () => {
     expect(first()).toBe(drawn);
     palette.accent = THEME.error;
     expect(first()).not.toBe(drawn);
+  });
+
+  it("draws a paragraph that names a model by the name the model has now", () => {
+    const shown = (name: string) =>
+      withLinkLabels(
+        () => name,
+        () => plainText(markdownBlockLines("Ask model:codex/gpt-5.5 again", THEME, 60)[0]!.text),
+      );
+    expect(shown("GPT-5.5")).toBe("Ask GPT-5.5 again");
+    expect(shown("GPT-5.5 Pro")).toBe("Ask GPT-5.5 Pro again");
   });
 });
 

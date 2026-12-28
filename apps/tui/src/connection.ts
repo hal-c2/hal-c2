@@ -1104,6 +1104,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     threadId: ThreadId,
     itemId: string,
   ) => Promise<{ readonly output: string; readonly running: boolean }>;
+  /** The unified diff of what one tool call changed, for a file change that says `hasDiff`. */
+  readonly getFileChangeDiff: (threadId: ThreadId, itemId: string) => Promise<string>;
   /** Find text in one thread: the whole thread is searched on the MC, not only what is loaded. */
   readonly searchThread: (
     input: OrchestrationV2SearchThreadInput,
@@ -1169,6 +1171,15 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     cwd: string,
     query: string,
   ) => Promise<{ readonly paths: ReadonlyArray<string>; readonly truncated: boolean }>;
+  /**
+   * The files and folders of a workspace that best match `query`, best first (the most
+   * recently changed without one), `limit` at most. Rejects when they cannot be searched.
+   */
+  readonly searchEntries: (
+    cwd: string,
+    query: string,
+    limit: number,
+  ) => Promise<ReadonlyArray<ProjectEntry>>;
   /**
    * Read a workspace file's text, or null when there is no such file; any other
    * failure rejects with why. `truncated`: the file is larger than the MC reads
@@ -1983,6 +1994,14 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         }),
       ),
 
+    getFileChangeDiff: (threadId, itemId) =>
+      runtime.runPromise(
+        request(ORCHESTRATION_V2_WS_METHODS.getFileChangeDiff, {
+          threadId,
+          itemId: itemId as never,
+        }).pipe(Effect.map((result) => result.diff)),
+      ),
+
     listModels: () =>
       runtime.runPromise(
         request(WS_METHODS.serverGetConfig, {}).pipe(
@@ -2105,6 +2124,13 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
             paths: entries.map((entry) => entry.path),
             truncated,
           })),
+        ),
+      ),
+
+    searchEntries: (cwd, query, limit) =>
+      runtime.runPromise(
+        request(WS_METHODS.projectsSearchEntries, { cwd, query, limit }).pipe(
+          Effect.map((r) => r.entries),
         ),
       ),
 

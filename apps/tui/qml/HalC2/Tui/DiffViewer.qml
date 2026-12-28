@@ -3,7 +3,8 @@ import OpenTUI
 // A thread's changes (Shell.state.diff): all changes or one turn, one section
 // per file with its language. Open in the host's "diff" mode: ↑/↓ change the
 // scope, s switches split and stacked, Tab goes to the next file and Enter (or a
-// click on its name) folds it, PgUp/PgDn scroll, Esc closes.
+// click on its row) folds it, PgUp/PgDn scroll, Esc closes. In a tool call's diff
+// o (or a click on the name) opens the file.
 Rectangle {
     id: viewer
     objectName: "diffViewer"
@@ -80,9 +81,9 @@ Rectangle {
                     marginBottom: 1
                     Item {
                         flexDirection: "row"
-                        onMouseDown: Shell.dispatch("diff.toggleFile", { path: modelData.path })
                         Text {
                             flexShrink: 0
+                            onMouseDown: Shell.dispatch("diff.toggleFile", { path: modelData.path })
                             text: modelData.folded ? "▸ " : "▾ "
                             color: modelData.current ? Theme.colors.accent : Theme.colors.dim
                         }
@@ -90,8 +91,17 @@ Rectangle {
                             text: modelData.path
                             color: modelData.current ? Theme.colors.accent : Theme.colors.text
                             font.bold: true
+                            onMouseDown: {
+                                if (modelData.openPath === null) Shell.dispatch("diff.toggleFile", { path: modelData.path });
+                                else Shell.dispatch("diff.openFile", { path: modelData.path });
+                            }
                         }
-                        Text { text: modelData.label; color: Theme.colors.dim }
+                        Text {
+                            flexGrow: 1
+                            onMouseDown: Shell.dispatch("diff.toggleFile", { path: modelData.path })
+                            text: modelData.label
+                            color: Theme.colors.dim
+                        }
                     }
                     Diff {
                         objectName: "diffBody-" + modelData.path

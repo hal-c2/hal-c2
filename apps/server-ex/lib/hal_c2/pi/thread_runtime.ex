@@ -60,7 +60,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   alias HalC2.ProviderEnding
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, Entities, ToolImages, UnreadSteers}
+  alias HalC2.Orchestration.{AppliedModel, Entities, FileDiff, ToolImages, UnreadSteers}
   alias HalC2.Pi.{AsyncSubagents, ExtensionStatus}
 
   @state_version 14
@@ -2844,7 +2844,19 @@ defmodule HalC2.Pi.ThreadRuntime do
           |> then(&if(is_integer(exit_code), do: Map.put(&1, "exitCode", exit_code), else: &1))
 
         :file ->
-          Map.put(entity, "diffStr", output)
+          # Pi's edit gives the change as a patch beside what it says; its write gives none.
+          patch = get_in(event, ["result", "details", "patch"])
+          diff = FileDiff.fields([FileDiff.patch(patch, %{path: entity["fileName"]})])
+
+          Map.merge(
+            entity,
+            FileDiff.ended(
+              status,
+              output,
+              if(status == "completed", do: diff),
+              entity["fileName"]
+            )
+          )
 
         _ ->
           entity

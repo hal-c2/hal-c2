@@ -30,7 +30,7 @@ import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
 import type { CommandOutput } from "../commandOutput.ts";
 import { interactionModeLabel } from "../controls.ts";
-import { clip, oneLine, plainLines, wrapCells } from "../format.ts";
+import { clip, wrapCells } from "../format.ts";
 import { readThreadId } from "../halC2Tools.ts";
 import { runnableShellCommand } from "../shellRun.ts";
 import {
@@ -101,6 +101,7 @@ import {
 } from "./styledText.ts";
 import { drawnLabel, proseChunks, readsRtl } from "./textDirection.ts";
 import { inItsLanguage, outputRows } from "./outputRows.ts";
+import { quoteLines, quoteWidth } from "./quoteLines.ts";
 import { findMatch, wrappedRow } from "./findText.ts";
 import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
 
@@ -1520,9 +1521,7 @@ function pushFoldable(
   const rawBody =
     sent.words.trim().length > 0 ? sent.words : sent.citations.length > 0 || wordless ? "" : "…";
   const body = linkifyTimelineUrls(rawBody);
-  const quotes = sent.citations.map((citation) =>
-    oneLine(plainLines(citation.comment?.trim() || citation.text)).trim(),
-  );
+  const quotes = sent.citations;
   // Images draw (when the terminal can) and files list; a kind this build does not know is
   // listed by its name alone, with nothing to open.
   const images: Array<ImageAttachment | FileAttachment> = [
@@ -1585,14 +1584,15 @@ function pushFoldable(
           waiting ? Bun.stringWidth(waiting) + queuedControlsWidth(queued!) : 0,
           marker && !waiting ? Bun.stringWidth(marker) : 0,
           outgoing ? Bun.stringWidth(`${outgoing.note} · ${TAKE_BACK}`) : 0,
-          // `❝ “…”`
-          ...quotes.map((quote) => Bun.stringWidth(quote) + 4),
+          ...quotes.map(quoteWidth),
         ) + 4,
       ),
     );
     const innerWidth = Math.max(1, bubbleWidth - 4);
     // What stands around right-to-left words stands on their side.
-    const written = [body, ...quotes].filter((text) => text !== "").join("\n");
+    const written = [body, ...quotes.map(({ text }) => text)]
+      .filter((text) => text !== "")
+      .join("\n");
     const rtl = readsRtl(proseChunks(written));
     const beside = (lines: TimelineLine[]) => (rtl ? lines.map((one) => ({ ...one, rtl })) : lines);
     const drawBody = () =>
@@ -1604,14 +1604,12 @@ function pushFoldable(
     // Images sent without words stand on their own, with no bubble behind them.
     const onlyImages =
       body === "" && quotes.length === 0 && images.every(({ type }) => type === "image");
-    const quoteLines = quotes.map((quote, index) => ({
-      rtl: readsRtl(proseChunks(quote)),
-      ...line(
-        styled(chunk(`❝ “${clip(quote, Math.max(1, innerWidth - 4))}”`, { fg: palette.dim })),
-        "citation.open",
-        { messageId: message.id, index },
-      ),
-    }));
+    const quoted = quotes.flatMap((quote, index) =>
+      quoteLines(quote, innerWidth, palette).map(({ text, rtl }) => ({
+        ...line(text, "citation.open", { messageId: message.id, index }),
+        ...(rtl && { rtl }),
+      })),
+    );
     const imageLines = onlyImages
       ? wordlessImageLines(images, maxBubble, ctx)
       : beside(
@@ -1630,7 +1628,7 @@ function pushFoldable(
         : []),
       ...(byHalC2 ? [line(styled(chunk(byHalC2, { fg: palette.dim })))] : []),
       ...imageLines,
-      ...(imageLines.length > 0 && !onlyImages && rawBody + quotes !== ""
+      ...(imageLines.length > 0 && !onlyImages && rawBody.length + quotes.length > 0
         ? [line(styled(chunk("")))]
         : []),
     ];
@@ -1663,7 +1661,7 @@ function pushFoldable(
         [
           ...head,
           ...shown,
-          ...quoteLines,
+          ...quoted,
           ...(canCollapse
             ? [
                 line(styled(chunk(toggle, { fg: palette.dim })), "timeline.message.toggle", {
@@ -2357,7 +2355,7 @@ function approvalLines(
 }
 
 // A subagent's row opens the thread it works in.
-// A file change's row opens its diff.
+// A file change's row opens its diff, a failed one's too when the MC keeps what it meant to change.
 // A command's or a tool call's row opens into what it returned, below the call and muted.
 // A failed call whose detail does not fit beside its label gives the detail whole, wrapped, below it.
 function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
@@ -2370,9 +2368,12 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       ...answered.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.text })))),
     ];
   const wrapped = errorDetailRows(entry, ctx);
+  const diffItem = opensDiff(entry) ? ("diff.item" as const) : null;
   if (wrapped)
     return [
-      line(toolRow(entry, ctx, { label: workLogLabel(entry), preview: null })),
+      line(toolRow(entry, ctx, { label: workLogLabel(entry), preview: null }), diffItem, {
+        id: entry.id,
+      }),
       ...wrapped.map((row) =>
         line(
           styled(
@@ -2397,7 +2398,7 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   const read = threadRead(entry, ctx);
   if (read) return read;
   const changes = fileChanges(entry);
-  if (entry.diff && changes.length > 1) {
+  if (diffItem && changes.length > 1) {
     // One patch to several files: a row for each, all opening the patch's diff.
     return changes.map((change) =>
       line(
@@ -2407,12 +2408,12 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
             ? `from ${workspaceRelative(change.oldPath, ctx.workspaceRoot)}`
             : null,
         }),
-        "diff.item",
+        diffItem,
         { id: entry.id },
       ),
     );
   }
-  if (entry.diff) return [line(text, "diff.item", { id: entry.id })];
+  if (diffItem) return [line(text, diffItem, { id: entry.id })];
   const item = entry.item;
   const counts = searchCounts(item);
   if (counts.length > 0) {
@@ -2428,6 +2429,13 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   }
   return item ? openedCallLines(item, text, ctx) : [line(text)];
 }
+
+/**
+ * Whether a file change's row opens the diff viewer: on the diff the MC keeps for the call, or,
+ * once it is done without one (an empty new file), on the word that there is none.
+ */
+const opensDiff = ({ item }: WorkLogEntry): boolean =>
+  item?.type === "file_change" && (item.hasDiff === true || item.status === "completed");
 
 /**
  * A call that read another thread, named by that thread's title now: its row opens the thread,
@@ -2525,14 +2533,18 @@ const ERROR_DETAIL_ROWS = 40;
 const isTitledNotice = (entry: WorkLogEntry) =>
   entry.item?.type === "system_notice" && typeof entry.item.title === "string";
 
+/** A file change that failed, with the provider's reason: as an error, it is there to be read whole. */
+const isFailedChange = (entry: WorkLogEntry) =>
+  entry.item?.type === "file_change" && typeof entry.item.failure === "string";
+
 /**
- * The rows of an error's or a titled notice's detail when the row's own line would clip it;
+ * The rows of an error's, a failed change's or a titled notice's detail when the row's own line would clip it;
  * null when it fits.
  */
 function errorDetailRows(entry: WorkLogEntry, ctx: RowContext): string[] | null {
   const detail = entry.detail?.trim();
-  if (entry.tone !== "error" && !isTitledNotice(entry)) return null;
-  if (!detail || entry.command || entry.childThreadId || entry.diff) return null;
+  if (entry.tone !== "error" && !isTitledNotice(entry) && !isFailedChange(entry)) return null;
+  if (!detail || entry.command || entry.childThreadId) return null;
   const fits =
     !detail.includes("\n") &&
     Bun.stringWidth(detail) <=

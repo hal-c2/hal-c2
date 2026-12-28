@@ -547,6 +547,8 @@ export function makeClusterClient(
       clientForThread(threadId).getFullThreadDiff(threadId, toTurnCount),
     getCommandOutput: (threadId, ...rest) =>
       clientForThread(threadId).getCommandOutput(threadId, ...rest),
+    getFileChangeDiff: (threadId, itemId) =>
+      clientForThread(threadId).getFileChangeDiff(threadId, itemId),
     searchThread: (input) => clientForThread(input.threadId).searchThread(input),
     listPreviews: (threadId) => clientForThread(threadId).listPreviews(threadId),
     openPreview: (threadId, url) => clientForThread(threadId).openPreview(threadId, url),
@@ -675,6 +677,7 @@ export function makeClusterClient(
     switchRef: (cwd, refName) => clientForPath(cwd).switchRef(cwd, refName),
     listEntries: (cwd) => clientForPath(cwd).listEntries(cwd),
     searchFiles: (cwd, query) => clientForPath(cwd).searchFiles(cwd, query),
+    searchEntries: (cwd, query, limit) => clientForPath(cwd).searchEntries(cwd, query, limit),
     readFile: (cwd, relativePath) => clientForPath(cwd).readFile(cwd, relativePath),
     // Saved where it was read: by the workspace, also for a full path outside it.
     writeFile: (cwd, relativePath, contents) =>

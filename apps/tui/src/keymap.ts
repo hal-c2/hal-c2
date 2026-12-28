@@ -292,7 +292,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       {
         keys: "s · i · o",
         description:
-          "File: rendered / source, edit, open in the environment's editor · i: Settings imports agent sessions, Spaces a Markdown file",
+          "File: rendered / source, edit, open in the environment's editor · o: opens the file a tool call's diff names · i: Settings imports agent sessions, Spaces a Markdown file",
         chords: ["s", "i", "o"],
       },
       {
@@ -573,7 +573,7 @@ export const KEYMAP_LAYERS = {
   select: {
     up: "select.previous",
     down: "select.next",
-    return: "select.confirm",
+    "return, tab": "select.confirm",
     escape: "select.close",
     pageup: "select.detail.pageUp",
     pagedown: "select.detail.pageDown",
@@ -605,6 +605,7 @@ export const KEYMAP_LAYERS = {
     pageup: "diff.scrollUp",
     pagedown: "diff.scrollDown",
     s: "diff.toggleView",
+    o: "diff.openFile",
     r: "diff.refresh",
     c: "context.diffNote",
     "escape, ctrl+p": "diff.close",

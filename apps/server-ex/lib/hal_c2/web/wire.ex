@@ -2,7 +2,9 @@ defmodule HalC2.Web.Wire do
   @moduledoc """
   Thread entities as they go to clients. The MC keeps the whole of a command's
   output, a file change's diff, and a handoff's history, but clients never show
-  them, so they stay off the socket. A failed command keeps the fact that it failed.
+  them, so they stay off the socket. A failed command keeps the fact that it failed, and
+  a file change says with `hasDiff` that its diff can be asked for
+  (`HalC2.Orchestration.FileDiff.diff?/1`, `orchestration.getFileChangeDiff`).
   A provider-defined tool's output goes as the ids its result named and whether it
   failed (`compact_output/1`), which is all the clients' tool summaries read of it.
   The images of a Codex tool call stored before calls had `attachments` are among its
@@ -23,7 +25,9 @@ defmodule HalC2.Web.Wire do
   rules starts over.
   """
 
-  @version 8
+  alias HalC2.Orchestration.FileDiff
+
+  @version 9
   @max_detail 32_768
   @truncated "\n… output truncated for transport"
   @cut_keys ~w(prompt progress result)
@@ -31,7 +35,7 @@ defmodule HalC2.Web.Wire do
   @max_files 200
   @dropped %{
     "command_execution" => ~w(output),
-    "file_change" => ~w(diffStr oldStr newStr)
+    "file_change" => ~w(diffStr oldStr newStr output)
   }
 
   @doc "Changes whenever what `entity/2` or `patch/4` leave out or add does."
@@ -197,7 +201,7 @@ defmodule HalC2.Web.Wire do
   end
 
   defp turn_item_type(%{"type" => "file_change"} = item),
-    do: Map.drop(item, @dropped["file_change"])
+    do: item |> Map.drop(@dropped["file_change"]) |> has_diff(item["diffStr"])
 
   defp turn_item_type(%{"type" => "subagent"} = item) do
     Enum.reduce(@cut_keys, item, fn key, item ->
@@ -222,13 +226,11 @@ defmodule HalC2.Web.Wire do
   defp turn_item_type(%{"type" => "checkpoint"} = item), do: changed_files(item)
   defp turn_item_type(item), do: item
 
-  defp turn_item_patch(type, patch, _was) when is_map_key(@dropped, type) do
-    patch = drop(patch, @dropped[type])
+  defp turn_item_patch("command_execution", patch, _was),
+    do: patch |> drop(@dropped["command_execution"]) |> failed_patch()
 
-    if type == "command_execution",
-      do: failed_patch(patch),
-      else: patch
-  end
+  defp turn_item_patch("file_change", patch, _was),
+    do: patch |> drop(@dropped["file_change"]) |> has_diff_patch(patch)
 
   # Appends are measured against the set they follow as stored, before it is cut:
   # a set past the limit leaves nothing to append to, and its cut form (which fits
@@ -417,6 +419,23 @@ defmodule HalC2.Web.Wire do
     do: set(patch, "outputIndicatesFailure", true)
 
   defp failed_patch(patch), do: patch
+
+  defp has_diff(item, diff),
+    do: if(FileDiff.diff?(diff), do: Map.put(item, "hasDiff", true), else: item)
+
+  # An append to a stored diff leaves it one. Only one that is a diff by itself, as it
+  # grows an empty text, says something new.
+  defp has_diff_patch(patch, stored) do
+    set = Map.get(stored, "s", %{})
+    grown = get_in(stored, ["a", "diffStr"]) || ""
+
+    cond do
+      FileDiff.diff?((set["diffStr"] || "") <> grown) -> set(patch, "hasDiff", true)
+      "diffStr" in Map.get(stored, "u", []) -> unset(patch, "hasDiff")
+      is_map_key(set, "diffStr") and not is_map_key(set, "type") -> unset(patch, "hasDiff")
+      true -> patch
+    end
+  end
 
   defp handoff(handoff),
     do: handoff |> Map.drop(~w(history delivery)) |> Map.put("summaryText", "")
