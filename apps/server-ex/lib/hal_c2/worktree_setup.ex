@@ -1130,10 +1130,11 @@ defmodule HalC2.WorktreeSetup do
 
   defp source(from, [ref], ref), do: from
 
+  # `*` may stand for nothing, as in the rule a pull request's checkout adds.
   defp source(from, [before, rest], ref) do
     middle = byte_size(ref) - byte_size(before) - byte_size(rest)
 
-    if middle > 0 and String.starts_with?(ref, before) and String.ends_with?(ref, rest),
+    if middle >= 0 and String.starts_with?(ref, before) and String.ends_with?(ref, rest),
       do: String.replace(from, "*", binary_part(ref, byte_size(before), middle))
   end
 

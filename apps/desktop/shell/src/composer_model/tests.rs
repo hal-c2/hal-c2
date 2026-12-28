@@ -221,14 +221,14 @@ fn the_skill_menu_lists_invocable_skills_by_query() {
         ..Trigger::default()
     };
     let items = skill_items(Some(&codex), &all);
-    assert_eq!(labels(&items), ["Deploy", "Lint Fix"]);
+    assert_eq!(labels(&items), ["deploy", "lint-fix"]);
     assert_eq!(items[0].description, "Ship it");
     assert_eq!(items[0].replacement, "$deploy ");
     let query = Trigger {
         query: "fix".into(),
         ..all.clone()
     };
-    assert_eq!(labels(&skill_items(Some(&codex), &query)), ["Lint Fix"]);
+    assert_eq!(labels(&skill_items(Some(&codex), &query)), ["lint-fix"]);
     assert!(skill_items(None, &all).is_empty());
 }
 

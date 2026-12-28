@@ -54,6 +54,7 @@ defmodule HalC2.PullRequests.Sync do
 
   alias HalC2.Orchestration
   alias HalC2.Projection.PullRequests, as: Links
+  alias HalC2.PullRequests.Refreshes
 
   @interval 60_000
   # Refused reads in a row that end a pull request's watch, as upstream's (#29450).
@@ -112,6 +113,8 @@ defmodule HalC2.PullRequests.Sync do
     :ok = HalC2.Shell.subscribe(self())
     interval = Keyword.get(opts, :interval, @interval)
     if interval, do: send(self(), :tick)
+    # The links may have changed while no sync ran to tell of it (`relinked/2`).
+    Refreshes.bump()
 
     {:ok,
      %{
@@ -125,7 +128,8 @@ defmodule HalC2.PullRequests.Sync do
        missed: %{},
        absent: MapSet.new(),
        refusals: %{},
-       told: %{}
+       told: %{},
+       linked: for(row <- threads(), said = linked(row), into: %{}, do: {row["id"], said})
      }}
   end
 
@@ -133,10 +137,13 @@ defmodule HalC2.PullRequests.Sync do
   # kept `unsynced` by pull request, not by link, starts the count over (`sweep/2`) and
   # reads the unsynced links once more when their rows next change. What one kept by pull
   # request, not by pull request and project (`group/1`), is no group a sweep finds and is
-  # forgotten there, as at a restart.
+  # forgotten there, as at a restart. One without `linked` has the clients read once more
+  # for each thread with links, when its row next changes.
   @impl true
-  def code_change(_old_vsn, state, _extra),
-    do: {:ok, Map.merge(%{refusals: %{}, missed: %{}, absent: MapSet.new(), told: %{}}, state)}
+  def code_change(_old_vsn, state, _extra) do
+    new = %{refusals: %{}, missed: %{}, absent: MapSet.new(), told: %{}, linked: %{}}
+    {:ok, Map.merge(new, state)}
+  end
 
   @impl true
   def handle_call(:sweep, _from, state), do: {:reply, :ok, sweep(state, nil), :hibernate}
@@ -192,10 +199,39 @@ defmodule HalC2.PullRequests.Sync do
       end
 
     {state, found} = found_since(%{state | unsynced: unsynced}, rows)
+    state = relinked(state, rows)
     {:noreply, request_keys(state, Enum.uniq(found ++ keys)), :hibernate}
   end
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  # Clients that show how many threads work on a pull request read again when a thread's
+  # links change, or what `pullRequests.linkedThreads` says of the thread; not when only
+  # what a link shows of its pull request does.
+  defp relinked(state, rows) do
+    linked =
+      for {id, {"thread", row}} <- rows, reduce: state.linked do
+        linked ->
+          case linked(row) do
+            nil -> Map.delete(linked, id)
+            said -> Map.put(linked, id, said)
+          end
+      end
+
+    if linked != state.linked, do: Refreshes.bump()
+    %{state | linked: linked}
+  end
+
+  # A digest of the above for thread `row`, nil for one that is linked to nothing.
+  defp linked(row) do
+    links = if here?(row), do: Links.visible(row["pullRequests"] || []), else: []
+
+    if links != [] or (here?(row) and omits?(row)) do
+      omitted = {row["pullRequestsOmitted"], row["pullRequestsOmittedId"]}
+      said = {row["title"], row["projectId"], row["archivedAt"], settled?(row), omitted}
+      :erlang.phash2({said, links |> Enum.map(&Links.key/1) |> Enum.sort()})
+    end
+  end
 
   # The groups of the links that show another state than a read saw of their pull request
   # (`seen/1`).
@@ -395,7 +431,8 @@ defmodule HalC2.PullRequests.Sync do
 
   defp carried(row), do: Enum.map(row["pullRequests"] || [], &Links.key/1)
 
-  defp unsettled?(row), do: row["settledOverride"] != "settled" and row["settledAt"] == nil
+  @doc "Whether thread `row` is settled, by the user or on its own."
+  def settled?(row), do: row["settledOverride"] == "settled" or row["settledAt"] != nil
 
   # `only` is nil for every due link, else the set of groups to read.
   defp sweep(state, only),
@@ -524,7 +561,7 @@ defmodule HalC2.PullRequests.Sync do
   defp due?(state, key, entries, now) do
     snapshots = Enum.map(entries, fn {_row, link} -> link["snapshot"] end)
     last = state.last_synced[key]
-    live = for {row, link} <- entries, unsettled?(row), do: link["snapshot"]
+    live = for {row, link} <- entries, not settled?(row), do: link["snapshot"]
 
     cond do
       MapSet.member?(state.requested, key) or MapSet.member?(state.retry_stacks, key) ->

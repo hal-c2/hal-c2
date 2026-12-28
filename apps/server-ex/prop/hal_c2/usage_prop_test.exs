@@ -22,7 +22,11 @@ defmodule HalC2.UsagePropTest do
   request holding more or less of its usage, a Codex response in several rollouts, and a
   Grok turn whose session was copied, however they are spread over transcripts, and
   whichever of those were archived, deleted after a scan or saved before a restart. Grok
-  turns of a resumed process, which have an earlier turn's prompt id, count too.
+  turns of a resumed process, which have an earlier turn's prompt id, count too. What a
+  provisional request gets, at any point between scans and restarts, is the last scan's
+  totals, each source it read marked as refreshing, or a scan's when there was none.
+  Whatever periods scans have covered, a saved answer for one of them holds each day as the
+  last scan that read it found it.
 
   Each request carries the tier it ran under, a request written only as its own record
   included when a later total takes it in.
@@ -642,6 +646,7 @@ defmodule HalC2.UsagePropTest do
               gone: MapSet.new(),
               archives: %{},
               made: %{},
+              exact: nil,
               wrong: nil
             }
 
@@ -661,8 +666,9 @@ defmodule HalC2.UsagePropTest do
   # `:write` puts request `n` of a provider in one of its three transcripts, with `part`
   # of its usage for Claude, and for Grok in the process that began at `part`; `:copy`
   # puts all of one transcript behind another; `:archive` compresses or moves a rollout;
-  # `:delete` takes a transcript, archived or not, away once a scan has read it; `:upgrade` gives the running
-  # server a new version of its code.
+  # `:delete` takes a transcript, archived or not, away once a scan has read it;
+  # `:upgrade` gives the running server a new version of its code; `:provisional` asks for
+  # the last saved totals.
   defp history do
     provider = oneof(["claude", "codex", "grok"])
     file = integer(1, 3)
@@ -676,6 +682,7 @@ defmodule HalC2.UsagePropTest do
           {2, {:archive, file, oneof([:compressed, :moved])}},
           {2, {:delete, provider, file}},
           {2, {:scan}},
+          {3, {:provisional}},
           {1, {:restart}},
           {1, {:upgrade}}
         ])
@@ -759,41 +766,70 @@ defmodule HalC2.UsagePropTest do
     s
   end
 
-  defp spread({:scan}, s) do
+  defp spread({:provisional}, s) do
+    asked = usage_summary(s, %{"provisional" => true})
+    read? = s.exact && Enum.any?(s.exact["sources"], &(&1["status"] != "missing"))
+
+    case asked do
+      {:ok, saved} when read? ->
+        expected =
+          Map.update!(s.exact, "sources", fn sources ->
+            for source <- sources do
+              if source["status"] == "missing",
+                do: source,
+                else: Map.put(source, "refreshing", true)
+            end
+          end)
+
+        if saved == expected, do: s, else: %{s | wrong: {:provisional, saved, expected}}
+
+      # With nothing saved it is a scan's answer.
+      _ ->
+        scanned(asked, s)
+    end
+  end
+
+  defp spread({:scan}, s), do: s |> usage_summary(%{}) |> scanned(s)
+
+  defp usage_summary(s, asked) do
     day = @t0 |> DateTime.from_unix!(:millisecond) |> DateTime.to_date() |> Date.to_iso8601()
     grok = [%{"name" => "GROK_HOME", "value" => Path.join(s.home, "grok")}]
 
-    summary =
-      HalC2.Usage.summary(%{"sinceDay" => day, "untilDay" => day, "timeZone" => "UTC"}, %{
+    HalC2.Usage.summary(
+      Map.merge(%{"sinceDay" => day, "untilDay" => day, "timeZone" => "UTC"}, asked),
+      %{
         "providers" => %{
           "codex" => %{"homePath" => Path.join(s.home, "codex")},
           "claudeAgent" => %{"homePath" => Path.join(s.home, "claude")}
         },
         "providerInstances" => %{"grok" => %{"driver" => "grok", "environment" => grok}}
-      })
-
-    with {:ok, %{"buckets" => buckets}} <- summary do
-      counted =
-        Map.new(buckets, fn %{"totals" => t} = b ->
-          tokens = {t["uncachedInputTokens"], t["cachedInputTokens"], t["outputTokens"]}
-          {b["provider"], {b["records"], tokens}}
-        end)
-
-      expected =
-        s.made
-        |> Enum.group_by(fn {id, _} -> elem(id, 0) end, &elem(&1, 1))
-        |> Map.new(fn {provider, used} ->
-          {provider,
-           {length(used),
-            Enum.zip_reduce(Enum.map(used, &Tuple.to_list/1), [], &(&2 ++ [Enum.sum(&1)]))
-            |> List.to_tuple()}}
-        end)
-
-      if counted == expected, do: s, else: %{s | wrong: {counted, expected}}
-    else
-      other -> %{s | wrong: other}
-    end
+      }
+    )
   end
+
+  defp scanned({:ok, %{"buckets" => buckets, "sources" => sources} = summary}, s) do
+    counted =
+      Map.new(buckets, fn %{"totals" => t} = b ->
+        tokens = {t["uncachedInputTokens"], t["cachedInputTokens"], t["outputTokens"]}
+        {b["provider"], {b["records"], tokens}}
+      end)
+
+    expected =
+      s.made
+      |> Enum.group_by(fn {id, _} -> elem(id, 0) end, &elem(&1, 1))
+      |> Map.new(fn {provider, used} ->
+        {provider,
+         {length(used),
+          Enum.zip_reduce(Enum.map(used, &Tuple.to_list/1), [], &(&2 ++ [Enum.sum(&1)]))
+          |> List.to_tuple()}}
+      end)
+
+    if counted == expected and not Enum.any?(sources, & &1["refreshing"]),
+      do: %{s | exact: summary},
+      else: %{s | wrong: {counted, expected, sources}}
+  end
+
+  defp scanned(other, s), do: %{s | wrong: other}
 
   # A transcript that is archived or gone is not written to again.
   defp append(s, key, bytes, made) do
@@ -879,6 +915,100 @@ defmodule HalC2.UsagePropTest do
       }
     })
   end
+
+  # --- saved totals ---------------------------------------------------------------------------
+
+  property "a saved answer holds each day as the last scan that read it found it",
+    numtests: HalC2.Prop.numtests(200) do
+    # A scan reads the days from `from` on, each used `n` tokens by then, under one of two
+    # filters; `asked` is what is asked for after every one of them.
+    period = {integer(0, 20), integer(0, 12)}
+    scan = {period, oneof([nil, %{"exclude" => [%{"model" => "m"}]}])}
+
+    forall {scans, asked} <- {resize(12, non_empty(list(scan))), period} do
+      trap_exit do
+        HalC2.Prop.explain(
+          fn ->
+            HalC2.Prop.scratch_home("usage-saved")
+
+            {_held, wrong} =
+              scans
+              |> Enum.with_index(1)
+              |> Enum.reduce({%{}, nil}, fn {{period, filter}, n}, {held, wrong} ->
+                HalC2.Usage.Saved.put(saved_window(period, filter), %{}, saved_summary(period, n))
+                held = Map.put(held, filter, joined(held[filter], period, n))
+
+                wrong =
+                  wrong ||
+                    Enum.find_value([nil, filter], fn filter ->
+                      got = HalC2.Usage.Saved.answer(saved_window(asked, filter), %{})
+                      expected = saved_days(held[filter], asked)
+                      if saved_days(got) != expected, do: {n, filter, got, expected}
+                    end)
+
+                {held, wrong}
+              end)
+
+            HalC2.Prop.stop_services()
+
+            (wrong == nil)
+            |> when_fail(IO.puts("Scans: #{inspect(scans)}\nWrong: #{inspect(wrong)}"))
+          end,
+          fn -> {scans, asked} end
+        )
+      end
+    end
+  end
+
+  # The days a filter's scans have covered without a gap, each with the scan that last read
+  # it: one that touches none of them starts over.
+  defp joined(held, {from, more}, n) do
+    read = Map.new(from..(from + more), &{&1, n})
+
+    if held && Enum.any?(read, fn {day, _} -> held[day] end),
+      do: Map.merge(held, read),
+      else: read
+  end
+
+  defp saved_days(nil, _asked), do: nil
+
+  defp saved_days(held, {from, more}),
+    do: if(held[from], do: Map.take(held, Enum.to_list(from..(from + more))))
+
+  defp saved_days(nil), do: nil
+
+  defp saved_days(%{"buckets" => buckets, "sources" => [%{"refreshing" => true}]}) do
+    for %{"day" => day, "records" => n} <- buckets, into: %{} do
+      {Date.diff(Date.from_iso8601!(day), ~D[2026-08-01]), n}
+    end
+  end
+
+  defp saved_window({from, more}, filter),
+    do: %{
+      zone: "UTC",
+      since: saved_day(from),
+      until: saved_day(from + more),
+      hours: nil,
+      filter: filter
+    }
+
+  defp saved_summary({from, more}, n),
+    do: %{
+      "buckets" =>
+        for(
+          day <- from..(from + more),
+          do: %{"day" => saved_day(day), "provider" => "claude", "records" => n, "sessions" => 1}
+        ),
+      "sources" => [
+        %{
+          "fingerprint" => %{"provider" => "claude"},
+          "status" => "ok",
+          "distinctSessions" => 1
+        }
+      ]
+    }
+
+  defp saved_day(n), do: ~D[2026-08-01] |> Date.add(n) |> Date.to_iso8601()
 
   # --- plugin accounts --------------------------------------------------------------------------
 

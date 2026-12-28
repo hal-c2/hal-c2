@@ -252,6 +252,10 @@ its choices with `list_pull_request_subscriptions`. Checks that pass without hav
 unless the agent asks for that, for example because you told it to wait for green. Unsubscribing keeps the pull request linked, so it
 still shows and still settles the thread; what the thread was not subscribed to is not told later.
 
+A merge or a close ends these messages for a pull request, until it is reopened. So do ten in a row that
+bring nothing but comments, and a host that keeps refusing access. The last message says why, and the
+agent can subscribe again.
+
 While the checks of a pull request it is woken for still run, a thread whose agent is done stays in
 Working and does not settle by itself. Stop ends that wait, and the wakes until the thread's next run.
 News for a thread that stopped on its provider's usage limit is told once the limit resets.

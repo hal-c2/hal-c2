@@ -10,6 +10,7 @@ defmodule HalC2.AcpPermissionsPropTest do
     mode did (upstream #34474);
   - it is an option of the decision's kind when the agent offers one, and a
     cancellation when it does not;
+  - what full access approves by itself is the lasting choice when the agent offers one;
   - the user is asked exactly when the access mode is not full access;
   - a terminal is created under full access, after an approved execute in that turn, and
     after one the user approved for the session, and otherwise never: the agent is told
@@ -105,10 +106,10 @@ defmodule HalC2.AcpPermissionsPropTest do
   def next_state(state, _result, {:call, _, :set_access, [mode]}), do: %{state | access: mode}
 
   def postcondition(state, {:call, _, :turn, [_, kind, options, decision]}, {asked, report}) do
-    decision = if state.access == "full-access", do: "accept", else: decision
+    decision = if state.access == "full-access", do: "acceptForSession", else: decision
     answer = report["answer"]["outcome"]
     chosen = Enum.find(options, &(&1["optionId"] == answer["optionId"]))
-    offered = Enum.filter(options, &(&1["kind"] in kinds(decision) and not bypass?(&1)))
+    offered = offered(options, decision)
 
     picked_right =
       case offered do
@@ -130,8 +131,18 @@ defmodule HalC2.AcpPermissionsPropTest do
   defp created?(%{"terminalId" => id}), do: is_binary(id)
   defp created?(_answer), do: false
 
+  # The options that answer the decision: those of the kind it means first, if any is offered.
+  defp offered(options, decision) do
+    options = Enum.reject(options, &bypass?/1)
+
+    Enum.find_value(kinds(decision), [], fn kind ->
+      with [] <- Enum.filter(options, &(&1["kind"] == kind)), do: nil
+    end)
+  end
+
   defp kinds("decline"), do: ["reject_once", "reject_always"]
-  defp kinds(_accept), do: ["allow_once", "allow_always"]
+  defp kinds("accept"), do: ["allow_once", "allow_always"]
+  defp kinds("acceptForSession"), do: ["allow_always", "allow_once"]
 
   defp bypass?(option), do: option["optionId"] =~ ~r/bypass/i
 

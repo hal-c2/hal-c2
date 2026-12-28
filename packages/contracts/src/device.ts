@@ -89,7 +89,7 @@ export type DeviceToolVersions = typeof DeviceToolVersions.Type;
 
 export const DeviceHostSummary = Schema.Struct({
   id: DeviceHostId,
-  kind: Schema.Literals(["local", "ssh"]),
+  kind: Schema.Literals(["local", "ssh", "simlock"]),
   label: TrimmedNonEmptyString,
   platforms: Schema.Array(DevicePlatformAvailability),
   tools: Schema.optional(DeviceToolVersions),
@@ -131,7 +131,11 @@ export const DeviceServiceState = Schema.Struct({
   supportsHostRetry: Schema.optional(Schema.Boolean),
   supportsToolUpdate: Schema.optional(Schema.Boolean),
   supportsToolInspection: Schema.optional(Schema.Boolean),
+  /** Set by an MC that can have Simlock pools; whether they are on is a setting. */
+  supportsSimlockHosts: Schema.optional(Schema.Boolean),
   hosts: Schema.Array(DeviceHostSummary),
+  /** Kept apart from `hosts`, whose kinds clients from before Simlock pools decode. */
+  simlockHosts: Schema.optional(Schema.Array(DeviceHostSummary)),
   hostStatus: DeviceHostStatus,
   hostStatusDetail: Schema.optional(Schema.String),
   hostStatuses: Schema.Record(
@@ -360,6 +364,56 @@ export type DeviceActionType = DeviceActionInput["type"];
 export const DeviceDetailInput = Schema.Struct(DeviceTarget);
 export type DeviceDetailInput = typeof DeviceDetailInput.Type;
 
+export const DeviceEasAccountInput = Schema.Struct({
+  /** A saved EAS Simulator host, whose token is checked when no new one is given. */
+  hostId: Schema.optional(DeviceHostId),
+  accessToken: Schema.optional(TrimmedNonEmptyString),
+});
+export type DeviceEasAccountInput = typeof DeviceEasAccountInput.Type;
+
+export const DeviceEasAccount = Schema.Struct({
+  signedInAs: Schema.String,
+  credentialSource: Schema.Literals(["settings", "env", "eas-login"]),
+  apps: Schema.Array(Schema.Struct({ id: Schema.String, fullName: Schema.String })),
+});
+export type DeviceEasAccount = typeof DeviceEasAccount.Type;
+
+export const DeviceSimlockIdentityInput = Schema.Struct({
+  /** Without one, the gateway this machine's agent-device points at. */
+  gatewayUrl: Schema.optional(TrimmedNonEmptyString),
+  /** A saved Simlock pool, whose token is checked when no new one is given. */
+  hostId: Schema.optional(DeviceHostId),
+  agentToken: Schema.optional(TrimmedNonEmptyString),
+});
+export type DeviceSimlockIdentityInput = typeof DeviceSimlockIdentityInput.Type;
+
+export const DeviceSimlockIdentity = Schema.Struct({
+  gatewayUrl: Schema.String,
+  /** The label the gateway gave the token. */
+  signedInAs: Schema.String,
+  /** `env`: this machine's own agent-device token, used because it is for this gateway. */
+  tokenSource: Schema.Literals(["entered", "settings", "env"]),
+});
+export type DeviceSimlockIdentity = typeof DeviceSimlockIdentity.Type;
+
+export class DeviceEasAccountError extends Schema.TaggedError<DeviceEasAccountError>()(
+  "DeviceEasAccountError",
+  { reason: Schema.String },
+) {
+  override get message(): string {
+    return this.reason;
+  }
+}
+
+export class DeviceSimlockIdentityError extends Schema.TaggedError<DeviceSimlockIdentityError>()(
+  "DeviceSimlockIdentityError",
+  { reason: Schema.String },
+) {
+  override get message(): string {
+    return this.reason;
+  }
+}
+
 export class DeviceHostUnavailableError extends Schema.TaggedError<DeviceHostUnavailableError>()(
   "DeviceHostUnavailableError",
   {
@@ -464,6 +518,8 @@ export const DeviceError = Schema.Union([
   DeviceBootError,
   DeviceOperationError,
   DeviceActionUnavailableError,
+  DeviceEasAccountError,
+  DeviceSimlockIdentityError,
 ]);
 export type DeviceError = typeof DeviceError.Type;
 

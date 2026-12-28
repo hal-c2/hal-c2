@@ -1101,6 +1101,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   def handle_info({:EXIT, conn, reason}, %{conn: conn} = state) do
+    session_ended(state, :failed)
     state = %{state | conn: nil}
 
     # A turn left running went with the app-server.
@@ -1230,6 +1231,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       when is_binary(line) do
     Process.unlink(conn)
     stop_conn(conn)
+    session_ended(state, :failed)
     state = %{state | conn: nil, native_thread_id: nil, compacted: false}
 
     state =
@@ -3655,7 +3657,7 @@ defmodule HalC2.Codex.ThreadRuntime do
               native,
               "dynamic_tool",
               if(item["status"] == "failed", do: "failed", else: "completed"),
-              tool_fields(item)
+              item |> tool_fields() |> store_images(item, entry.sub.child)
             )
           )
 
@@ -6044,7 +6046,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     fields =
       item
       |> tool_fields()
-      |> HalC2.Codex.ToolImages.store(state.thread_id, item)
+      |> store_images(item, state.thread_id)
 
     status = if item["status"] == "failed", do: "failed", else: "completed"
 
@@ -6061,6 +6063,12 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp complete_item(state, _item), do: state
+
+  # The images a tool call returned, saved with the thread that shows the call.
+  defp store_images(fields, item, thread_id) do
+    blocks = item["contentItems"] || get_in(item, ["result", "content"])
+    HalC2.Orchestration.ToolImages.store(fields, blocks, thread_id)
+  end
 
   defp image_started(
          %{turn: %{native_turn_id: turn_id}} = state,

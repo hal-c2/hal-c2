@@ -7,6 +7,11 @@ defmodule HalC2.Vcs.CheckoutLock do
   never lands on, or pushes, a branch another client switched to meanwhile (upstream
   #24473). A checkout is its worktree root: two paths into one share it.
 
+  What a repository's checkouts share, its branches and remotes, has a queue of its own
+  (`repository/3`): a pull request's checkout picks a branch no one has, fetches into it
+  and records whose it is, and the next one there, from whichever worktree, picks after.
+  An operation that needs both takes its checkout first.
+
   A holder or waiter that dies leaves the queue. A restart of this server forgets the
   queue: its waiters' calls exit, and only what comes after is ordered. Without this
   server running (a test that starts only part of an MC) the work runs at once.
@@ -29,8 +34,12 @@ defmodule HalC2.Vcs.CheckoutLock do
   Runs `fun` once the checkout at `cwd` is this caller's, and returns what it returns.
   `op` names the operation in receipts. A caller already holding the checkout runs it at once.
   """
-  def run(cwd, op, fun) do
-    key = key(cwd)
+  def run(cwd, op, fun), do: hold(key(cwd), op, fun)
+
+  @doc "`run/3` for the repository `cwd` is a checkout of, all of its worktrees together."
+  def repository(cwd, op, fun), do: hold(repository_key(cwd), op, fun)
+
+  defp hold(key, op, fun) do
     held = Process.get(__MODULE__, MapSet.new())
     server = GenServer.whereis(__MODULE__)
 
@@ -57,7 +66,15 @@ defmodule HalC2.Vcs.CheckoutLock do
     end
   end
 
-  @doc "Each checkout's queue, holder first, as `[{op, pid}]`: for tests and diagnostics."
+  @doc "The repository `cwd` is in: the git directory its worktrees share, else the expanded path."
+  def repository_key(cwd) do
+    case Git.ok(cwd, ~w(rev-parse --path-format=absolute --git-common-dir)) do
+      {:ok, dir} when dir != "" -> Git.path(dir)
+      _ -> Path.expand(cwd)
+    end
+  end
+
+  @doc "Each checkout's and repository's queue, holder first, as `[{op, pid}]`: for tests and diagnostics."
   def queues, do: GenServer.call(__MODULE__, :queues)
 
   # --- server ---------------------------------------------------------------------------
@@ -102,7 +119,7 @@ defmodule HalC2.Vcs.CheckoutLock do
 
   def handle_info(_other, queues), do: {:noreply, queues}
 
-  # Takes the entry `match?` finds out of `key`'s queue; when it held the checkout, the
+  # Takes the entry `match?` finds out of `key`'s queue; when it was the holder, the
   # next in line gets it.
   defp leave(queues, key, match?) do
     case Enum.split_with(Map.get(queues, key, []), match?) do

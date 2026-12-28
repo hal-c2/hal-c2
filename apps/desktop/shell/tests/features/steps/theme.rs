@@ -162,19 +162,19 @@ fn save_custom(world: &mut World, theme: Value) -> Outcome {
     world.pump()
 }
 
-fn choose(world: &mut World, id: &str) -> Outcome {
+pub(super) fn choose(world: &mut World, id: &str) -> Outcome {
     let chosen = themes(world, |t, e| t.choose(e, id))?;
     expect!(chosen, "{}", device_error(world));
     world.pump()
 }
 
-fn choose_half(world: &mut World, appearance: &str, id: &str) -> Outcome {
+pub(super) fn choose_half(world: &mut World, appearance: &str, id: &str) -> Outcome {
     let chosen = themes(world, |t, e| t.choose_half(e, appearance, id))?;
     expect!(chosen, "{}", device_error(world));
     world.pump()
 }
 
-fn set_mode(world: &mut World, word: &str) -> Outcome {
+pub(super) fn set_mode(world: &mut World, word: &str) -> Outcome {
     let mode = mode_of(word)?;
     let set = themes(world, |t, e| t.set_mode(e, mode))?;
     expect!(set, "{}", device_error(world));

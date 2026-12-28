@@ -730,15 +730,8 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
         %{"mimeType" => "text/html;profile=mcp-app", "text" => "<p>chart</p>"}
       ])
 
-    tool =
-      HalC2.Codex.ToolImages.store(
-        %{
-          "output" => [
-            %{"type" => "image", "data" => Base.encode64("plot!"), "mimeType" => "image/png"}
-          ]
-        },
-        thread_id
-      )
+    plot = %{"type" => "image", "data" => Base.encode64("plot!"), "mimeType" => "image/png"}
+    tool = HalC2.Orchestration.ToolImages.store(%{"output" => [plot]}, [plot], thread_id)
 
     {:ok, [answer]} =
       HalC2.Attachments.claim(thread_id, [upload("file", "notes.txt", "text/plain", "answer!")])
