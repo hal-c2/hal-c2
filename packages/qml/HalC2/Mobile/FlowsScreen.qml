@@ -510,12 +510,9 @@ Item {
             color: Qt.rgba(0, 0, 0, 0.5)
         }
 
-        // The shell's back is blocked while a modal sheet is open: this one's
-        // back closes it.
-        Shortcut {
-            sequences: ["Back"]
-            enabled: inspector.opened
-            onActivated: inspector.close()
+        SystemBack {
+            active: inspector.opened
+            onInvoked: inspector.close()
         }
 
         contentItem: NodeInspector {

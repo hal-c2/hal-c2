@@ -289,6 +289,21 @@ Feature: Touch gestures on a phone
     When the user swipes from the leading edge of the screen
     Then the home screen shows
 
+  # Android hands Back to the app, never as a key, and leaves the app when nothing in it takes it.
+  @mobile @priority-high
+  Scenario Outline: Back closes a thread's menu before it leaves the screen under it
+    Given a thread is shown in <screen>
+    When the user long presses a thread there
+    And the user presses the phone's Back
+    Then the thread's menu is gone and the screen under it is as it was
+    When the user presses the phone's Back again
+    Then <next>
+
+    Examples:
+      | screen               | next                       |
+      | the thread list      | the phone leaves the app   |
+      | the archived threads | the list of settings shows |
+
   @backlog @mobile
   Scenario: A thread chosen while the back swipe is still finishing opens
     Given the user is swiping back from a thread to the home screen

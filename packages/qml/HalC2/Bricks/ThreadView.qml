@@ -31,6 +31,11 @@ Item {
     property bool hasAgentsTab: true
     // The notice under the conversation in a word or two, for a narrow layout.
     property alias briefNotice: settledNotice.brief
+    // Why the conversation may not be current, in its working line
+    // (Timeline.standing), for a layout with no other place for it.
+    property alias standing: timeline.standing
+    property alias standingRetry: timeline.standingRetry
+    signal standingActivated
     readonly property var route: Shell.state.route ?? null
     readonly property bool draft: route !== null && route.kind === "draft"
     // The user scrolled a thread's conversation away from its latest output (the composer rests then).
@@ -242,6 +247,7 @@ Item {
         model: view.model
         sending: view.sending
         showStatus: false
+        onStandingActivated: view.standingActivated()
         find: view.find
         onFindReading: (query, entryId, occurrence) => Shell.dispatch("threadFind.reading", {
                 query: query,

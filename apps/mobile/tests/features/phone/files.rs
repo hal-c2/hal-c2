@@ -135,7 +135,7 @@ pub fn register(steps: &mut Steps) {
         })?;
         let thread = world.state("route")["threadKey"].clone();
         world.part::<Over>().0 = thread;
-        world.back()
+        world.back().map(drop)
     });
     steps.step(
         "the thread is on screen again, and its files can be opened again",
