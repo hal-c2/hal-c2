@@ -220,6 +220,16 @@ defmodule HalC2.ProviderEnding do
   end
 
   @doc """
+  `reason` without what the program that ended printed (`HalC2.JsonRpc.Connection`'s
+  `"stderr"`), for the log of a provider whose output may hold prompts and credentials.
+  """
+  @spec unprinted(term) :: term
+  def unprinted(%{"stderr" => _} = error), do: Map.delete(error, "stderr")
+  def unprinted({:exited, status, _stderr}), do: {:exited, status, ""}
+  def unprinted({kind, reason}), do: {kind, unprinted(reason)}
+  def unprinted(reason), do: reason
+
+  @doc """
   Logs that the session of `driver` on the thread ended for `reason` without the MC asking:
   a warning when it took a turn with it, whose failure points at the server's log. An MC
   that is stopping ends its sessions itself, and logs none.
