@@ -1395,6 +1395,28 @@ fn call_of(world: &World, id: &str) -> Outcome<Json> {
     fail!("no call {id} is shown; {}", describe(world))
 }
 
+/// Opens the work groups holding back older calls, as the user clicks
+/// "+N previous tool calls": a group draws only its newest call.
+fn show_hidden_calls(world: &mut World) -> Outcome {
+    let rows = read(world, |t| t.row_count())?;
+    for row in 0..rows {
+        let hidden = role(world, row, "hiddenCount").as_u64().unwrap_or(0);
+        if text(&role(world, row, "kind")) != "work"
+            || hidden == 0
+            || role(world, row, "expanded") == json!(true)
+        {
+            continue;
+        }
+        let id = text(&role(world, row, "rowId"));
+        let timeline = timeline_object(world)?;
+        world
+            .engine()
+            .invoke_by_name(timeline, "toggle", &[Value::from(id.as_str())])
+            .map_err(|e| crate::harness::Failure(format!("toggle: {e:?}")))?;
+    }
+    world.sync()
+}
+
 /// A Claude skill call reads by the skill it ran, and expanding it shows
 /// only the arguments (features/providers/claude.feature).
 fn register_skills(steps: &mut Steps) {
@@ -1420,6 +1442,7 @@ fn register_skills(steps: &mut Steps) {
     });
 
     steps.step("the row reads \"Skill: <name>\"", |world, _, _| {
+        show_hidden_calls(world)?;
         let brick = timeline_brick(world)?;
         let shown = shown(world, brick);
         let with_args = world.part::<Skills>().with_args.clone();
