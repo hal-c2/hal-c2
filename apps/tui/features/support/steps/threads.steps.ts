@@ -507,7 +507,6 @@ step(
 
 step("the thread list is filtered by {string}", async (ctx: World, query: string) => {
   await filterBy(ctx, query);
-  await pressKey(ctx, "Enter");
 });
 
 step("the user clears the filter", async (ctx: World) => {

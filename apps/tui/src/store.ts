@@ -27,7 +27,7 @@ import {
 } from "./sidebar.logic.ts";
 import { memoryProjectFilter, type ProjectFilterStore } from "./host/projectFilterSetting.ts";
 import { sigil } from "./linkNames.ts";
-import { continueWorkingSince } from "./orchestrationV2Adapter.ts";
+import { continueWorkingSince, isOwnThread } from "./orchestrationV2Adapter.ts";
 
 // The TUI's source of truth lives in this external store, read by the QML shell
 // host, at a scale that fits a single-environment terminal client.
@@ -187,7 +187,7 @@ export const soleProjectScope = (state: Pick<StoreState, "projectScopeIds">): st
 
 /** What the status row says after a shell snapshot, until something else is said. */
 export const shellSummary = (shell: OrchestrationShellSnapshot): string =>
-  `${shell.projects.length} project(s) · ${shell.threads.length} thread(s)`;
+  `${shell.projects.length} project(s) · ${shell.threads.filter(isOwnThread).length} thread(s)`;
 
 export function createStore(client: TuiClient, options: StoreOptions = {}): Store {
   const now = options.now ?? (() => new Date().toISOString());

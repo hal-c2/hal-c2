@@ -326,6 +326,12 @@ export const isSubagentThread = (thread: {
   readonly lineage?: TuiThreadShell["lineage"] | undefined;
 }): boolean => thread.lineage?.relationshipToParent === "subagent";
 
+/** Whether the sidebar counts and lists this thread as one of the user's own. */
+export const isOwnThread = (thread: {
+  readonly archivedAt?: string | null | undefined;
+  readonly lineage?: TuiThreadShell["lineage"] | undefined;
+}): boolean => thread.archivedAt == null && !isSubagentThread(thread);
+
 /**
  * A delegated subagent's thread has no row, so what it asks the user shows on the nearest
  * thread that has one. The thread's own request comes first, and an approval before a question.

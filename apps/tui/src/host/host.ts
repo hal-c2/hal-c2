@@ -1654,6 +1654,8 @@ export function createHost(options: HostOptions): Host {
         sections!.close();
         setMode("compose");
         store.select({ kind: "thread", id: idFromKey(key) });
+        // A search is over once it found the thread; the list scrolls to it.
+        if (store.getState().filter !== "") store.setFilter("");
         return true;
       }
       case "thread.next":
@@ -1717,9 +1719,16 @@ export function createHost(options: HostOptions): Host {
         store.setFilter(typeof query === "string" ? query : "");
         return true;
       }
-      case "sidebar.filter.commit":
+      case "sidebar.filter.commit": {
+        const { filter, selection } = store.getState();
+        const result =
+          filter !== "" &&
+          rowsNow().find((row) => row.kind === "thread" && row.id === selection?.id);
+        // Enter opens the result the selection is on; a filter that found nothing stays.
+        if (result) return dispatch("thread.open", { key: threadKey(result.id) });
         setMode(restingMode());
         return true;
+      }
       case "sidebar.filter.cancel":
         store.setFilter("");
         setMode(restingMode());

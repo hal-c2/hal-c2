@@ -78,7 +78,11 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       { keys: "^C", description: "Quit", chords: ["ctrl+c"] },
       { keys: "^K", description: "Command palette", chords: ["ctrl+k"] },
       { keys: "^N", description: "New thread", chords: ["ctrl+n"] },
-      { keys: "^F", description: "Filter threads", chords: ["ctrl+f"] },
+      {
+        keys: "^F",
+        description: "Filter threads: ↑/↓ choose, Enter opens, Esc clears",
+        chords: ["ctrl+f"],
+      },
       { keys: "^L", description: "Toggle source-control panel", chords: ["ctrl+l"] },
       { keys: "F1", description: "Keys for what has focus", chords: ["f1"] },
       {
@@ -687,6 +691,8 @@ export const KEYMAP_LAYERS = {
     escape: "project.add.back",
   },
   filter: {
+    up: "thread.previous",
+    down: "thread.next",
     return: "sidebar.filter.commit",
     escape: "sidebar.filter.cancel",
   },
