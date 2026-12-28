@@ -360,11 +360,7 @@ defmodule HalC2.Steps.Preview.Remote do
   # :continue`), so the scenario can stop the MC and still clean up after it:
   # `{controller, mc}`. `options` are more of `:peer.start/1`'s.
   defp start_peer(context, options \\ %{}) do
-    unless :erlang.is_alive() do
-      {_, 0} = System.cmd("epmd", ["-daemon"])
-      name = :"hal_c2_features#{System.unique_integer([:positive])}@127.0.0.1"
-      {:ok, _} = :net_kernel.start(name, %{name_domain: :longnames})
-    end
+    Mc.distribute()
 
     {:ok, peer, name} =
       %{
