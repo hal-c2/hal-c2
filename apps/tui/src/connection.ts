@@ -254,11 +254,12 @@ export function connectionWasLost(error: unknown): boolean {
     if (cause.name === "EnvironmentRpcUnavailableError") return true;
     if (saysLost(cause.message)) return true;
     // The request for an upload address keeps only the text of what went wrong.
-    if (cause instanceof AttachmentUploadSigningKeyError && saysLost(cause.cause)) return true;
+    if (isUploadAddressError(cause) && saysLost(cause.cause)) return true;
   }
   return false;
 }
 
+const isUploadAddressError = Schema.is(AttachmentUploadSigningKeyError);
 const saysLost = (said: unknown) => said === "disconnected" || said === "not connected";
 
 /**
@@ -266,7 +267,7 @@ const saysLost = (said: unknown) => said === "disconnected" || said === "not con
  * talks of a signing key, whatever the MC said (`cause`).
  */
 function uploadAddressError(error: unknown): unknown {
-  if (!(error instanceof AttachmentUploadSigningKeyError)) return error;
+  if (!isUploadAddressError(error)) return error;
   const said = error.cause instanceof Error ? error.cause.message : error.cause;
   return typeof said === "string" && said ? new Error(said, { cause: error }) : error;
 }
