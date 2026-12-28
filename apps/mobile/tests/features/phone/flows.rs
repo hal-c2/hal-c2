@@ -809,7 +809,7 @@ pub fn register(steps: &mut Steps) {
         if !ours(world) {
             return world.with::<Navigation, _>(|n, engine| n.back(engine));
         }
-        world.back()
+        world.back().map(drop)
     });
 
     // --- The outline ---
