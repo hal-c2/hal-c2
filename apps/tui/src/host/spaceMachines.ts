@@ -11,6 +11,8 @@ export type SpaceClient = Pick<
 
 type Place = Omit<MachineOfKey, "client"> & { readonly client: SpaceClient };
 
+const FILE_WON = "The deck's file had changed, and the deck took the file: this edit was not made.";
+
 /** How long after a machine that is listed as there did not answer it is asked again. */
 const RETRY_MS = 2000;
 
@@ -27,7 +29,8 @@ export interface SpaceMachines {
   readonly sameMachine: (one: string, other: string) => boolean;
   /**
    * Asks the machine that has the Space or project `payload` names, or for a payload naming
-   * neither the one `near` is on.
+   * neither the one `near` is on. An edit a deck's file won over was not made, so it rejects
+   * as a refused one does, and what was typed is kept. An older MC does not tell of one.
    */
   readonly call: <T>(method: string, payload: unknown, near?: string | null) => Promise<T>;
   /**
@@ -93,7 +96,10 @@ export function createSpaceMachines(
     call: async <T>(method: string, payload: unknown, near: string | null = null) => {
       const { at, input } = route(payload, near);
       try {
-        return await at.client.mcCall<T>(method, input);
+        const reply = await at.client.mcCall<T>(method, input);
+        const { fileWon } = (reply ?? {}) as { readonly fileWon?: boolean };
+        if (fileWon) throw new Error(FILE_WON);
+        return reply;
       } catch (error) {
         if (at.machine && /MC unavailable/.test(error instanceof Error ? error.message : "")) {
           throw new Error(`${at.machine.label} cannot be reached.`, { cause: error });

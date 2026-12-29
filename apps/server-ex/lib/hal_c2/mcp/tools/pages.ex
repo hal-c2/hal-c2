@@ -149,12 +149,12 @@ defmodule HalC2.Mcp.Tools.Pages do
 
     s
     |> Space.insert_slide(d, spec, Map.get(args, "afterSlideId", :last), author(caller))
-    |> slide()
+    |> edited("slide")
   end
 
   def run("hal_c2_deck_slide_update", %{"spaceId" => s, "slideId" => id} = args, caller) do
     fields = Map.take(args, ~w(title body imageId))
-    s |> Space.update_slide(id, fields, author(caller)) |> slide()
+    s |> Space.update_slide(id, fields, author(caller)) |> edited("slide")
   end
 
   def run(
@@ -162,14 +162,10 @@ defmodule HalC2.Mcp.Tools.Pages do
         %{"spaceId" => s, "slideId" => id, "afterSlideId" => after_id},
         caller
       ),
-      do: s |> Space.move_slide(id, after_id, author(caller)) |> slide()
+      do: s |> Space.move_slide(id, after_id, author(caller)) |> edited("slide")
 
-  def run("hal_c2_deck_slide_delete", %{"spaceId" => s, "slideId" => id}, caller) do
-    with {:ok, id} <- Space.delete_slide(s, id, author(caller)) do
-      {:ok, %{"slideId" => id}}
-    end
-    |> reply()
-  end
+  def run("hal_c2_deck_slide_delete", %{"spaceId" => s, "slideId" => id}, caller),
+    do: s |> Space.delete_slide(id, author(caller)) |> edited("slideId")
 
   def run(name, _args, _caller),
     do: {:error, "invalid_request", "#{name} is missing a required argument."}
@@ -335,7 +331,17 @@ defmodule HalC2.Mcp.Tools.Pages do
 
   defp ref(space, deck), do: %{"spaceId" => space, "deckId" => deck["id"]}
 
-  defp slide(result), do: with({:ok, slide} <- result, do: {:ok, %{"slide" => slide}}) |> reply()
+  # An edit of a deck. One the deck's file won over is nowhere: a deck keeps no versions.
+  defp edited({:ok, result, :file_won}, key) do
+    note =
+      "The deck is a project file that had changed, and the file won: this edit was not made. " <>
+        "Read the deck again before you edit it."
+
+    {:ok, %{key => result, "fileWon" => true, "note" => note}}
+  end
+
+  defp edited({:ok, result}, key), do: {:ok, %{key => result}}
+  defp edited(refused, _key), do: reply(refused)
 
   defp block(result, caller, space) do
     with {:ok, block} <- result do

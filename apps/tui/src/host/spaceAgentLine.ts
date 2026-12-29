@@ -4,7 +4,7 @@
 import type { SpaceDeckAgent, SpacePageAgent } from "@hal-c2/contracts";
 import { replaceComposerContextReferences } from "@hal-c2/shared/composerContextReferences";
 
-import { clip, oneLine } from "../format.ts";
+import { clip, oneLine, plainLines } from "../format.ts";
 import type { ChildRequestKind, TuiThreadShell } from "../orchestrationV2Adapter.ts";
 
 /** The most of an agent's request and error the page repeats; its thread has them whole. */
@@ -57,7 +57,8 @@ const errorText = (error: string | null | undefined): string =>
 /** What was asked, on one line: a thread it mentions is named, without its link. */
 const requestText = (request: string): string => {
   const named = replaceComposerContextReferences(request, ({ label }) => `“${label}”`);
-  return clip(oneLine(named), REQUEST_MOST);
+  // Made plain first: a carriage return is a line break too.
+  return clip(oneLine(plainLines(named)), REQUEST_MOST);
 };
 
 /** Whether the agent has not ended yet, so that nobody else can be asked. */

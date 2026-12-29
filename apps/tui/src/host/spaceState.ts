@@ -80,7 +80,6 @@ import { createCodeColours, type CodeColours } from "./codeColours.ts";
 import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.ts";
 import { listItems, markdownFrame, type SpaceListItem } from "./spaceMarkdown.ts";
 import { ALERTS, blockVerbs, type SpaceBlockVerb } from "./spaceBlockMenu.ts";
-import { createSpaceDeckSaves } from "./spaceDeckSaves.ts";
 import type { SpaceDraftStore } from "./spaceDraftStore.ts";
 import {
   createSpaceEdits,
@@ -700,12 +699,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const machine = () => options.machineId?.() ?? null;
   const draftStore = options.drafts && machines.drafts(options.drafts, machine);
   const edits = createSpaceEdits({
-    call: (_machine, method, payload) => {
-      const { spaceId: of, slideId } = payload as { spaceId: string; slideId?: string };
-      const deck = of === spaceId ? slideById(slideId)?.deckId : undefined;
-      const write = () => call<{ slide: SpaceSlide }>(method, payload);
-      return deck === undefined ? write() : deckSaves.save(of, deck, write);
-    },
+    call: (_machine, method, payload) => call(method, payload),
     stored: (id, of) => (of === spaceId ? partById(id) : undefined),
     things: (typed) => {
       if (spaceId !== typed.spaceId || !space.ready) return undefined;
@@ -735,14 +729,6 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const deckById = (id: string | null) => decks().find((deck) => deck.id === id);
   /** Whether the Space still has the page or deck, in its trash or not. */
   const isKept = (id: string) => pageById(id) !== undefined || deckById(id) !== undefined;
-  const deckSaves = createSpaceDeckSaves((of, id) =>
-    of !== spaceId || !space.ready
-      ? null
-      : {
-          deck: deckById(id),
-          slide: slideById,
-        },
-  );
   const slidesOf = (id: string | null): SpaceSlide[] =>
     (entitiesOf(space, "slide") as unknown as SpaceSlide[])
       .filter((slide) => slide.deckId === id)
@@ -1315,7 +1301,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         ? noteRows(
             "file:conflict",
             deck
-              ? `The file changed under an edit (${clockText(file.conflictAt)}), and the deck took the file. A deck has no history: what you typed here stays below as not saved.`
+              ? `The file changed under an edit (${clockText(file.conflictAt)}), and the deck took the file. A deck has no history: all that is left of an edit is text marked “not saved” below.`
               : `The file changed under your edit (${clockText(file.conflictAt)}): what you typed is a version in the page's history · h`,
             palette.warning,
           )
@@ -1982,7 +1968,6 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       stream: spaceStreamId,
       frame: (frame) => {
         space = foldStreamEntities(space, frame);
-        deckSaves.changed();
         onSpaceChanged();
       },
       failed: (message) => {
@@ -2909,7 +2894,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const before = selected[view];
     selectKey(key);
     if (selected[view] !== key) return;
-    if ((view === "images" || view === "pages") && before === key) activate();
+    if (view === "images" || view === "pages") {
+      if (before === key) activate();
+      return;
+    }
     if (view === "deck" && before === key && selectedSlide()?.imageId) {
       slideImages.see(selectedSlide());
     }
@@ -3077,17 +3065,14 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const asked = generation;
     const near = id === spaceId && slidesOf(deck).some((slide) => slide.id === blockId);
     const after = near ? blockId : null;
-    const input = {
+    const result = await call<{ slide: SpaceSlide }>(WS_METHODS.spaceSlideInsert, {
       spaceId: id,
       deckId: deck,
       title: "",
       body: "",
       [part]: typed.text,
       ...(after === null ? {} : { afterSlideId: after }),
-    };
-    const result = await deckSaves.save(id, deck, () =>
-      call<{ slide: SpaceSlide }>(WS_METHODS.spaceSlideInsert, input),
-    );
+    });
     if (asked === generation && deckId === deck) {
       selected.deck = `slide:${result.slide.id}`;
       publish();

@@ -1520,6 +1520,8 @@ export function createComposer(options: ComposerOptions): Composer {
 
   /** Edited queued messages being saved: their files stay until the MC has answered. */
   const savingEdits = new Set<DraftContent>();
+  /** Asks from pages on their way: they name their files, whatever the draft holds by now. */
+  const asking = new Set<{ readonly content: DraftContent; readonly place: string }>();
   /** Every file still wanted, and the machine whose MC is to have it (null: not known yet). */
   const heldFiles = () => {
     const held: Array<{ file: DraftFile; place: string | null }> = [];
@@ -1545,6 +1547,7 @@ export function createComposer(options: ComposerOptions): Composer {
       hold(content, itsProject ? machineOf(itsProject) : null);
     }
     for (const edit of savingEdits) hold(edit, null);
+    for (const { content, place } of asking) hold(content, place);
     // A message that waits goes to the machine its thread is on by then.
     for (const { lane, content } of uploads.outgoing())
       hold(content, sentThread(lane) ? null : (threadMachine(lane) ?? ""));
@@ -4810,7 +4813,10 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     // A file's `@path` goes as it was typed, for plain words are written on the page.
     const sent = { ...contentOf(submitted), references: [] };
-    const { text, attachments, context } = messageOf(sent, uploaded, pagePlace(page));
+    const place = pagePlace(page);
+    const { text, attachments, context } = messageOf(sent, uploaded, place);
+    const ask = { content: sent, place };
+    asking.add(ask);
     sendFailures.delete(key);
     resumeRefusals.delete(key);
     replyPending = true;
@@ -4835,11 +4841,15 @@ export function createComposer(options: ComposerOptions): Composer {
         .then((refused) => {
           replyPending = false;
           if (refused !== null) {
+            // The files are the draft's alone again: one taken off it meanwhile can go.
+            asking.delete(ask);
+            uploads.sync();
             sendFailures.set(key, refused);
             publish();
             return;
           }
           uploads.taken(submitted.files ?? []);
+          asking.delete(ask);
           // Clear only what was sent; text typed while sending stays.
           setDraft(key, (current) => withoutSent(current, submitted));
         }),

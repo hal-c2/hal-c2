@@ -26,6 +26,8 @@ async function setup(machineId: string | null = null) {
   const statuses: string[] = [];
   const asked: PagePrompt[] = [];
   let refusal: string | null = null;
+  // A test that wants the ask to be on its way for a while answers it itself.
+  let answering: Promise<string | null> | null = null;
   let open: ComposerPage | null = {
     on: "page",
     key: "page:s1:p1",
@@ -39,7 +41,7 @@ async function setup(machineId: string | null = null) {
     chooseKind: () => null,
     submit: async (prompt) => {
       asked.push(prompt);
-      return refusal;
+      return answering ?? refusal;
     },
     stop: () => {},
     leave: () => {},
@@ -116,6 +118,11 @@ async function setup(machineId: string | null = null) {
     refuse: (why: string | null) => {
       refusal = why;
     },
+    answerLater: () => {
+      const answer = Promise.withResolvers<string | null>();
+      answering = answer.promise;
+      return answer;
+    },
     leave: () => {
       open = null;
     },
@@ -140,6 +147,28 @@ describe("a file in a page's prompt", () => {
     expect(t.prompt().text).toBe("");
     expect(t.prompt().attachments).toHaveLength(0);
     expect(t.discarded).toEqual([]);
+  });
+
+  test("taken off while its ask is on its way stays there until the MC answers", async () => {
+    const ways = { removed: "composer.attachment.remove", "Esc pressed": "composer.escape" };
+    for (const [way, action] of Object.entries(ways)) {
+      for (const refused of [null, "An agent is already working on this page."]) {
+        const t = await setup();
+        await t.attach();
+        t.uploading[0]!.resolve("pending-1");
+        await settle();
+        const answer = t.answerLater();
+        await t.send();
+        t.composer.dispatch(action, {});
+        await settle();
+        expect(t.prompt().attachments).toHaveLength(0);
+        expect([way, t.discarded]).toEqual([way, []]);
+        answer.resolve(refused);
+        await settle();
+        // Taken with the ask, or nobody's: only then does the MC let go of it.
+        expect([way, t.discarded]).toEqual([way, refused === null ? [] : ["pending-1"]]);
+      }
+    }
   });
 
   test("goes to the machine the page is on", async () => {

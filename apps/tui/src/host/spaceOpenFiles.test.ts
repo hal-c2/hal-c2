@@ -257,6 +257,48 @@ describe("a project's section", () => {
     expect(t.here.sent("space.files.open")).toHaveLength(1);
   });
 
+  test("the click that opens a deck does nothing in the deck", async () => {
+    const t = await setup();
+    const own = { ...deck(), id: "d2", spaceId: "s1", title: "Own", file: null };
+    const pictured = { ...slide("One"), deckId: "d2", imageId: "i1" };
+    t.here.tell(
+      [
+        ["page", "g1", entity("g1", { title: "Plan", parentPageId: null, trashedAt: null })],
+        ["deck", "d2", own],
+        ["slide", "sl1", pictured],
+        ["image", "i1", { ...image(), file: null }],
+      ],
+      "space:s1",
+    );
+    // It was open before, on the slide its image is on.
+    t.press("deck:d2");
+    expect(t.selected()).toBe("slide:sl1");
+    t.dispatch("space.back");
+    t.dispatch("space.press", { key: "deck:d2" });
+    expect(t.view().view).toBe("deck");
+    expect(t.here.fetched).toEqual([]);
+  });
+
+  test("nor does the click that opens a page unfold what is on it", async () => {
+    const t = await setup();
+    const block = (id: string, kind: string, order: string) =>
+      entity(id, { pageId: "g1", kind, text: "More", marker: "<details>", order, checked: false });
+    t.here.tell(
+      [
+        ["page", "g1", entity("g1", { title: "Plan", parentPageId: null, trashedAt: null })],
+        ["block", "b1", block("b1", "details", "a")],
+        ["block", "b2", block("b2", "paragraph", "b")],
+        ["block", "b3", block("b3", "details_end", "c")],
+      ],
+      "space:s1",
+    );
+    t.press("page:g1");
+    t.dispatch("space.back");
+    t.dispatch("space.press", { key: "page:g1" });
+    expect(t.view().view).toBe("page");
+    expect(t.texts("block")).toEqual(["▸ More"]);
+  });
+
   test("a name with control characters reaches the screen without them", async () => {
     const t = await setup();
     const path = "a\u001b]52;c;eA==\u0007\nb.md";
@@ -449,66 +491,112 @@ describe("a scan", () => {
 });
 
 describe("editing a deck that is a file", () => {
-  const typing = async () => {
+  const WON = "The deck's file had changed, and the deck took the file: this edit was not made.";
+  /** The deck open, its MC answering each edit as `answers` says. */
+  const opened = async (answers: Record<string, (payload: any) => unknown>) => {
     const t = await setup();
-    t.here.answers["space.slide.update"] = ({ title }) => ({ slide: slide(title, later) });
+    Object.assign(t.here.answers, answers);
     await t.open("p1", LAUNCH);
     t.here.tell([
       ["deck", "d1", deck()],
       ["slide", "sl1", slide("Launch")],
     ]);
     t.dispatch("space.select", { key: "slide:sl1" });
+    return t;
+  };
+  const retitle = async (t: Awaited<ReturnType<typeof setup>>) => {
     t.dispatch("space.edit");
     t.asks.at(-1)!.onSubmit("My title");
     await settle();
-    return t;
   };
+  const updated =
+    (fields: object = {}) =>
+    ({ title }: { title: string }) => ({ slide: slide(title, later), ...fields });
 
-  test("what the file won over stays as text that was not saved, and can be saved again", async () => {
-    const t = await typing();
+  test("words the file won over stay, whatever the deck says of itself since", async () => {
+    const reply = Promise.withResolvers<unknown>();
+    const t = await opened({ "space.slide.update": () => reply.promise });
+    await retitle(t);
+    // Another Space is open when the answer comes, and an edit after it cleared the conflict.
+    t.dispatch("space.back");
+    reply.resolve(updated({ fileWon: true })({ title: "My title" }));
+    await settle();
+    expect(t.statuses.at(-1)).toBe(WON);
+    await t.open("p1", LAUNCH);
+    t.here.tell([
+      ["deck", "d1", deck({ hash: "three" })],
+      ["slide", "sl1", slide("From the file", later)],
+    ]);
+    expect(t.texts("slide")).toEqual(["1. From the file"]);
+    expect(t.texts("draft")[0]).toEndWith("My title");
+    t.here.answers["space.slide.update"] = updated();
+    t.dispatch("space.select", { key: t.view().rows.find((row) => row.kind === "draft")!.key });
+    await retitle(t);
+    expect(t.here.sent("space.slide.update")).toHaveLength(2);
     expect(t.texts("draft")).toEqual([]);
+  });
+
+  test("so do those of a new slide", async () => {
+    const t = await opened({
+      "space.slide.insert": ({ title }) => ({
+        slide: { ...slide(title), id: "sl2" },
+        fileWon: true,
+      }),
+    });
+    t.dispatch("space.new");
+    t.asks.at(-1)!.onSubmit("Mine");
+    await settle();
+    expect(t.statuses.at(-1)).toBe(WON);
+    expect(t.texts("draft")[0]).toEndWith("Mine");
+  });
+
+  test("a new slide that was made is done with, though it was deleted since", async () => {
+    const t = await opened({
+      "space.slide.insert": ({ title }) => ({ slide: { ...slide(title), id: "sl2" } }),
+    });
+    t.dispatch("space.new");
+    t.asks.at(-1)!.onSubmit("Mine");
+    await settle();
+    expect(t.controller.settled()).resolves.toBeUndefined();
+    t.dispatch("space.back");
+    await t.open("p1", LAUNCH);
+    t.here.tell([["deck", "d1", deck()]]);
+    expect(t.texts("draft")).toEqual([]);
+  });
+
+  test("a move or a deletion the file won over is said", async () => {
+    const t = await opened({
+      "space.slide.delete": () => ({ slideId: "sl1", fileWon: true }),
+      "space.slide.move": () => ({ slide: slide("Launch"), fileWon: true }),
+    });
+    t.dispatch("space.delete");
+    await settle();
+    expect(t.statuses.at(-1)).toBe(WON);
+    t.statuses.length = 0;
+    t.dispatch("space.move");
+    t.menus.at(-1)!.onChoose("");
+    await settle();
+    expect(t.statuses.at(-1)).toBe(WON);
+  });
+
+  test("an answer that says nothing of the file, as an older MC's, is an edit that was made", async () => {
+    const t = await opened({ "space.slide.update": updated() });
+    await retitle(t);
     t.here.tell([
       ["deck", "d1", deck({ conflictAt: later })],
       ["slide", "sl1", slide("From the file", later)],
     ]);
-    await settle();
-    expect(t.statuses.at(-1)).toStartWith("The file changed under your edit");
-    expect(t.texts("slide")).toEqual(["1. From the file"]);
-    expect(t.texts("draft")[0]).toEndWith("My title");
-    const notes = t.view().rows.filter((row) => row.kind === "label");
-    expect(notes.map((row) => row.text.trim()).join(" ")).toContain("A deck has no history");
-    t.dispatch("space.select", { key: t.view().rows.find((row) => row.kind === "draft")!.key });
-    t.dispatch("space.edit");
-    t.asks.at(-1)!.onSubmit("My title");
-    await settle();
-    expect(t.here.sent("space.slide.update")).toHaveLength(2);
-  });
-
-  test("one that reached the file leaves nothing behind", async () => {
-    const t = await typing();
-    t.here.tell([
-      ["deck", "d1", deck({ hash: "two" })],
-      ["slide", "sl1", slide("My title", later)],
-    ]);
-    await settle();
     expect(t.texts("draft")).toEqual([]);
-    expect(t.texts("slide")).toEqual(["1. My title"]);
+    expect(t.statuses).not.toContain(WON);
   });
 
   test("one the MC refuses is kept as well", async () => {
-    const t = await setup();
-    t.here.answers["space.slide.update"] = () => {
-      throw new Error("slides/launch.md could not be written.");
-    };
-    await t.open("p1", LAUNCH);
-    t.here.tell([
-      ["deck", "d1", deck()],
-      ["slide", "sl1", slide("Launch")],
-    ]);
-    t.dispatch("space.select", { key: "slide:sl1" });
-    t.dispatch("space.edit");
-    t.asks.at(-1)!.onSubmit("My title");
-    await settle();
+    const t = await opened({
+      "space.slide.update": () => {
+        throw new Error("slides/launch.md could not be written.");
+      },
+    });
+    await retitle(t);
     expect(t.statuses.at(-1)).toBe("slides/launch.md could not be written.");
     expect(t.texts("draft")[0]).toEndWith("My title");
   });

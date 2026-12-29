@@ -208,7 +208,7 @@ defmodule HalC2.Space.Rpc do
     do: deck(Space.create_deck_from_page(s, p))
 
   defp call("deck.rename", %{"spaceId" => s, "deckId" => d, "title" => title}),
-    do: deck(Space.rename_deck(s, d, title))
+    do: s |> Space.rename_deck(d, title) |> edited("deck")
 
   defp call("deck.trash", %{"spaceId" => s, "deckId" => d}), do: deck(Space.trash_deck(s, d))
   defp call("deck.restore", %{"spaceId" => s, "deckId" => d}), do: deck(Space.restore_deck(s, d))
@@ -226,17 +226,17 @@ defmodule HalC2.Space.Rpc do
 
   defp call("slide.insert", %{"spaceId" => s, "deckId" => d} = i) do
     spec = Map.take(i, ~w(title body imageId))
-    slide(Space.insert_slide(s, d, spec, Map.get(i, "afterSlideId", :last)))
+    s |> Space.insert_slide(d, spec, Map.get(i, "afterSlideId", :last)) |> edited("slide")
   end
 
   defp call("slide.update", %{"spaceId" => s, "slideId" => id} = i),
-    do: slide(Space.update_slide(s, id, Map.take(i, ~w(title body imageId))))
+    do: s |> Space.update_slide(id, Map.take(i, ~w(title body imageId))) |> edited("slide")
 
   defp call("slide.move", %{"spaceId" => s, "slideId" => id} = i),
-    do: slide(Space.move_slide(s, id, Map.get(i, "afterSlideId", :last)))
+    do: s |> Space.move_slide(id, Map.get(i, "afterSlideId", :last)) |> edited("slide")
 
   defp call("slide.delete", %{"spaceId" => s, "slideId" => id}),
-    do: with({:ok, id} <- Space.delete_slide(s, id), do: {:ok, %{"slideId" => id}})
+    do: s |> Space.delete_slide(id) |> edited("slideId")
 
   defp call("image.add", %{"spaceId" => s, "attachmentId" => a, "name" => name}),
     do: image(Space.add_image(s, a, name))
@@ -301,7 +301,12 @@ defmodule HalC2.Space.Rpc do
   defp block(result), do: with({:ok, block} <- result, do: {:ok, %{"block" => block}})
   defp comment(result), do: with({:ok, comment} <- result, do: {:ok, %{"comment" => comment}})
   defp deck(result), do: with({:ok, deck} <- result, do: {:ok, %{"deck" => deck}})
-  defp slide(result), do: with({:ok, slide} <- result, do: {:ok, %{"slide" => slide}})
+
+  # An edit of a deck, with whether the deck's file won over it.
+  defp edited({:ok, result, :file_won}, key), do: {:ok, %{key => result, "fileWon" => true}}
+  defp edited({:ok, result}, key), do: {:ok, %{key => result}}
+  defp edited(refused, _key), do: refused
+
   defp image(result), do: with({:ok, image} <- result, do: {:ok, %{"image" => image}})
 
   @reasons %{
