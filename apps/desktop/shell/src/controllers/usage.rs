@@ -988,7 +988,8 @@ impl Usage {
             .collect();
         scanning.sort();
         for id in scanning {
-            // What is held is exact, and stays until the new figures land.
+            // What is held stays until the exact figures land; only where
+            // nothing is are the saved ones worth asking for.
             let exact = compatible(&self.answers[&id].summary);
             let ask = Ask {
                 generation,
