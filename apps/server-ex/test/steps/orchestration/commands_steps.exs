@@ -399,11 +399,82 @@ defmodule HalC2.Steps.Orchestration.Commands do
   end
 
   step "the full explanation can be opened from the thread's error", context do
-    {:error, message, %{"explanation" => explanation}} = context.reply
+    {:error, message, %{"explanation" => explanation, "_tag" => tag}} = context.reply
+    assert tag == "OrchestrationV2DispatchCommandError"
     assert explanation =~ message
     assert explanation =~ context.database_said
     assert explanation =~ HalC2.Store.home_path()
     context
+  end
+
+  # What each command acts on is made while the disk still has room.
+  step ~r/^the user (?<action>snoozes the thread|stops the turn|answers an approval|reorders the queued messages|steers with a queued message) in "(?<thread>[^"]+)"$/,
+       %{args: [action, thread]} = context do
+    full = Application.fetch_env!(:hal_c2, :store_hook)
+    Application.delete_env(:hal_c2, :store_hook)
+    {context, command} = disk_command(action, context, thread)
+    Application.put_env(:hal_c2, :store_hook, full)
+
+    before = World.entities(context, thread, "run")
+    context = answer(context, Map.put(command, "threadId", World.thread_id(context, thread)))
+    assert World.entities(context, thread, "run") == before
+    context
+  end
+
+  step "the user is told to free disk space and try again", context do
+    assert {:error, message, detail} = context.reply
+    assert message =~ "On the machine running the MC, free disk space and try again."
+    refute message =~ context.database_said
+    # The contract's error, which is how a client finds the explanation in it.
+    assert %{"_tag" => "OrchestrationV2DispatchCommandError", "commandId" => id} = detail
+    assert is_binary(id) and is_binary(detail["commandType"])
+    assert detail["explanation"] =~ context.database_said
+    context
+  end
+
+  defp disk_command("snoozes the thread", context, _thread),
+    do: {context, %{"type" => "thread.snooze", "snoozedUntil" => World.iso_from_now(3_600_000)}}
+
+  defp disk_command("stops the turn", context, thread) do
+    context = World.running_turn(context, thread)
+
+    {context, %{"type" => "run.interrupt", "runId" => context.running, "stopDelegated" => true}}
+  end
+
+  defp disk_command("answers an approval", context, thread) do
+    context =
+      World.request_from_agent(Map.put(context, :thread, thread), "approve run: npm test")
+
+    {context,
+     %{
+       "type" => "runtime-request.respond",
+       "requestId" => context.request_id,
+       "decision" => "accept"
+     }}
+  end
+
+  defp disk_command("reorders the queued messages", context, thread) do
+    context = two_queued(context, thread)
+    [first, second] = context.queued
+    {context, %{"type" => "queued-run.reorder", "runId" => second, "beforeRunId" => first}}
+  end
+
+  defp disk_command("steers with a queued message", context, thread) do
+    context = two_queued(context, thread)
+
+    {context,
+     %{
+       "type" => "queued-message.promote-to-steer",
+       "queuedRunId" => hd(context.queued),
+       "targetRunId" => context.running
+     }}
+  end
+
+  defp two_queued(context, thread) do
+    context
+    |> World.running_turn(thread)
+    |> World.queue_message(thread, "First")
+    |> World.queue_message(thread, "Second")
   end
 
   # --- a side effect that keeps failing -----------------------------------------------

@@ -308,8 +308,12 @@ defmodule HalC2.Orchestration do
       {:error, %{"code" => code} = error} when code in @coded ->
         {:error, Map.put(error, "message", HalC2.Orchestration.UserFacingErrors.message(error))}
 
-      {:error, %{"explanation" => _}} = told ->
-        told
+      {:error, %{"explanation" => _} = told} ->
+        {:error,
+         store_refusal(told, "OrchestrationV2DispatchCommandError", %{
+           "commandId" => command["commandId"],
+           "commandType" => command["type"]
+         })}
 
       {:error, error} ->
         {:error, HalC2.Orchestration.UserFacingErrors.message(error)}
@@ -331,9 +335,19 @@ defmodule HalC2.Orchestration do
         told ->
           require Logger
           Logger.error(Exception.format(kind, reason, __STACKTRACE__))
-          {:error, told}
+
+          {:error,
+           store_refusal(told, "OrchestrationV2ThreadLaunchError", %{
+             "commandId" => input["commandId"],
+             "projectId" => input["projectId"]
+           })}
       end
   end
+
+  # What the user is `told` of a failure of the MC's storage, as the contract error `tag`
+  # with its `fields`, which is how a client finds the explanation.
+  defp store_refusal(told, tag, fields),
+    do: fields |> Map.put("_tag", tag) |> Map.merge(told)
 
   # The id of a `message.dispatch` a client sends when it is one only the MC mints,
   # else nil.
@@ -2813,6 +2827,9 @@ defmodule HalC2.Orchestration do
         {:error, message} when is_binary(message) ->
           if message =~ ~r/^no pending /i, do: {:cont, refused}, else: {:halt, {:error, message}}
 
+        {:error, %{"explanation" => _}} = told ->
+          {:halt, told}
+
         _ ->
           {:cont, refused}
       end
@@ -3987,7 +4004,7 @@ defmodule HalC2.Orchestration do
                 workspace_fields(strategy)
                 |> then(&if(titling, do: Map.put(&1, "titleRegeneration", titling), else: &1))
 
-              change = upsert(state, "thread", thread_id, &Map.merge(&1, fields))
+              change = upsert(state, "thread", thread_id, &Entities.with_title(&1, fields))
               with_first_run(state, thread_id, change, :reused, in_worktree)
             else
               {[],
@@ -3997,7 +4014,12 @@ defmodule HalC2.Orchestration do
 
           _ when titling != nil ->
             change =
-              upsert(state, "thread", thread_id, &Map.put(&1, "titleRegeneration", titling))
+              upsert(
+                state,
+                "thread",
+                thread_id,
+                &Entities.with_title(&1, %{"titleRegeneration" => titling})
+              )
 
             {[change], {:ok, :resumed, nil}}
 
@@ -4212,8 +4234,9 @@ defmodule HalC2.Orchestration do
   # `attachments`, or, regenerating, from its user and assistant messages and
   # its `previous` title. The thread keeps its title until a new one arrives;
   # generation that fails or keeps the title clears the thread's in-flight
-  # mark (`titleRegeneration`). Both land only while `request` is still the
-  # mark's, so a rename or a newer request made meanwhile wins. It is an effect
+  # mark (`titleRegeneration`), and one that failed names its request in
+  # `titleFailed` until the next title or request for one. All land only while
+  # `request` is still the mark's, so a rename or a newer request made meanwhile wins. It is an effect
   # on its own lane, so it neither waits for nor delays the thread's provider
   # work; a first title that fails is retried by the effect worker, a
   # regeneration is tried once.
@@ -4267,12 +4290,13 @@ defmodule HalC2.Orchestration do
       {:ok, %{"title" => title}} when title != "New thread" ->
         if previous != nil and String.trim(title) == String.trim(previous),
           do: title_settled(thread_id, args),
-          else: title_settled(thread_id, args, title)
+          else: title_settled(thread_id, args, %{"title" => title})
 
         :ok
 
+      # The writer answered, with nothing that can be a title.
       {:ok, _} ->
-        title_settled(thread_id, args)
+        title_settled(thread_id, args, %{"failed" => true})
         :ok
 
       failure ->
@@ -4283,37 +4307,38 @@ defmodule HalC2.Orchestration do
         else
           require Logger
           Logger.warning(message)
-          title_settled(thread_id, args)
+          title_settled(thread_id, args, %{"failed" => true})
           {:error, message}
         end
     end
   end
 
-  # Lands `title`, or with none clears the mark, only while the effect's request
-  # is the thread's in-flight one. An effect enqueued by a release that did not
-  # carry its request lands as it did then, unguarded.
-  defp title_settled(thread_id, args, title \\ nil)
+  # Clears the mark, only while the effect's request is the thread's in-flight one, and
+  # lands what came of it: a `title`, that it `failed`, or nothing when the title was
+  # kept. An effect enqueued by a release that did not carry its request lands as it
+  # did then, unguarded, with no request to say failed.
+  defp title_settled(thread_id, args, outcome \\ %{})
 
-  defp title_settled(thread_id, %{"requestId" => request}, title),
+  defp title_settled(thread_id, %{"requestId" => request}, outcome),
     do:
       dispatch(
-        %{
+        Map.merge(outcome, %{
           "type" => "thread.title.regeneration.complete",
           "threadId" => thread_id,
           "requestId" => request
-        }
-        |> then(&if(title, do: Map.put(&1, "title", title), else: &1))
+        })
       )
 
-  defp title_settled(thread_id, _args, title),
+  defp title_settled(thread_id, _args, outcome),
     do:
       dispatch(
-        %{
+        outcome
+        |> Map.take(["title"])
+        |> Map.merge(%{
           "type" => "thread.metadata.update",
           "threadId" => thread_id,
           "regenerateTitle" => false
-        }
-        |> then(&if(title, do: Map.put(&1, "title", title), else: &1))
+        })
       )
 
   defp regenerate_title(thread_id) do
@@ -5193,7 +5218,9 @@ defmodule HalC2.Orchestration do
   the runtime looked it up, however it stopped (released as idle, crashed), answers
   `gone`, as one the lookup did not find would; one that is only slow still exits the
   caller. Only the exit of a `GenServer.call` reads as a stopped session, which covers
-  every built-in runtime; a runtime that exits any other way still exits the caller.
+  every built-in runtime; a runtime that exits any other way still exits the caller. One
+  that stopped because the MC's storage failed it answers `{:error, told}`, what the user
+  is told of that (`HalC2.StoreFailure`), since `gone` would hide what they can clear up.
 
   "Stopped" is not an explicit refusal: a session that took the call's work (an
   answer sent to the provider) and then died before replying reads the same as one
@@ -5212,8 +5239,14 @@ defmodule HalC2.Orchestration do
     call.()
   catch
     :exit, {why, {GenServer, :call, _}} when why != :timeout ->
-      log_unexpected_stop(why)
-      gone
+      case HalC2.StoreFailure.told(why) do
+        nil ->
+          log_unexpected_stop(why)
+          gone
+
+        told ->
+          {:error, told}
+      end
   end
 
   # An exit outside the ways a session stops is some other server's failure read as
@@ -5402,7 +5435,12 @@ defmodule HalC2.Orchestration do
         "startedAt" => Entities.now()
       }
 
-      upsert(state, "thread", thread_id, &Map.put(&1, "titleRegeneration", mark))
+      upsert(
+        state,
+        "thread",
+        thread_id,
+        &Entities.with_title(&1, %{"titleRegeneration" => mark})
+      )
     end
   end
 
@@ -7127,7 +7165,13 @@ defmodule HalC2.Orchestration do
        do:
          command
          |> Map.take(~w(title))
-         |> Map.merge(%{"titleRegeneration" => nil, "updatedAt" => at}),
+         |> Map.merge(%{"titleRegeneration" => nil, "updatedAt" => at})
+         |> Map.merge(
+           if(command["failed"] == true,
+             do: %{"titleFailed" => Map.take(command, ["requestId"])},
+             else: %{}
+           )
+         ),
        else: %{}
   end
 
@@ -7570,7 +7614,7 @@ defmodule HalC2.Orchestration do
           fields ->
             change =
               state
-              |> upsert("thread", thread_id, &Map.merge(&1, fields))
+              |> upsert("thread", thread_id, &Entities.with_title(&1, fields))
               |> quiet_read_state(type)
 
             # A deleted thread's sessions stop before the thread goes.
@@ -8866,7 +8910,7 @@ defmodule HalC2.Orchestration do
     with true <- is_map_key(fields, "interactionMode"),
          %{"interactionMode" => _, "status" => status, "id" => id} <- newest_begun(state),
          true <- status not in @active_statuses,
-         do: [upsert(state, "run", id, &Map.delete(&1, "interactionMode"))],
+         do: [upsert(state, "run", id, &Entities.modeless/1)],
          else: (_ -> [])
   end
 
@@ -9397,6 +9441,20 @@ defmodule HalC2.Orchestration do
     do: %{"interactionMode" => mode}
 
   defp sent_in(_command), do: %{}
+
+  # The mode a run begins in, for it to keep whatever the thread is switched to: the one its
+  # message was sent in (`sent`, the run in the queue or `sent_in/1`), else the thread's.
+  # `interactionModeFromThread` tells the second, for a run that has to begin again
+  # (`HalC2.Orchestration.Recovery`).
+  defp begun_in(%{"interactionMode" => mode}, _thread) when is_binary(mode),
+    do: %{"interactionMode" => mode}
+
+  defp begun_in(_sent, thread) do
+    %{
+      "interactionMode" => thread["interactionMode"] || "default",
+      "interactionModeFromThread" => true
+    }
+  end
 
   # A message for later: its run waits in the queue, with the message itself. A
   # restart puts it first and asks for the active run to be interrupted.
@@ -9994,6 +10052,7 @@ defmodule HalC2.Orchestration do
                   |> Map.drop(["requestedAt"])
                   |> Map.put("queueHeld", false)
                   |> Map.merge(sent_tokens)
+                  |> Map.merge(begun_in(queued, thread))
                 )
               ),
             else:
@@ -10002,7 +10061,7 @@ defmodule HalC2.Orchestration do
                 ids.run,
                 Entities.run(ids, ordinal, selection, at)
                 |> Map.merge(sent_tokens)
-                |> Map.merge(sent_in(command))
+                |> Map.merge(begun_in(sent_in(command), thread))
               )
           ),
           create("run-attempt", ids.attempt, Entities.attempt(ids)),

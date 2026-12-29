@@ -1245,14 +1245,18 @@ defmodule HalC2.Orchestration.Recovery do
       message["creationSource"] != "server" and HalC2.Search.typed?(message, thread)
   end
 
-  defp requeue(run),
-    do:
-      Map.merge(run, %{
-        "status" => "queued",
-        "queuePosition" => 0,
-        "queueHeld" => false,
-        "activeAttemptId" => nil
-      })
+  # It begins anew when it leaves the queue: in the thread's mode then, unless its message
+  # named one.
+  defp requeue(run) do
+    run = if run["interactionModeFromThread"] == true, do: Entities.modeless(run), else: run
+
+    Map.merge(run, %{
+      "status" => "queued",
+      "queuePosition" => 0,
+      "queueHeld" => false,
+      "activeAttemptId" => nil
+    })
+  end
 
   # Runs whose provider turn ended but whose checkpoint the MC stopped capturing. The
   # capture runs again at boot (`HalC2.Orchestration.Effects`) and completes the run,

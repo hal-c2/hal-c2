@@ -842,6 +842,11 @@ defmodule HalC2.Shell do
         peer != node(),
         do: cast(peer, {:peer_environment, node(), descriptor})
 
+    if :ets.lookup(@mcs, node()) != [{node(), descriptor}] do
+      :ets.insert(@mcs, {node(), descriptor})
+      notify({:environment, node(), descriptor})
+    end
+
     {:noreply, state}
   end
 

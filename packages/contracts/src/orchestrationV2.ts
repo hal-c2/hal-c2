@@ -456,6 +456,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
       }),
     ),
   ),
+  /** The request whose title could not be made; absent once a title is asked for or set again. */
+  titleFailed: Schema.optional(Schema.Struct({ requestId: CommandId })),
   /** Absent while its agent uses no resource a lot, and from older MCs. */
   heavyUse: Schema.optional(OrchestrationV2HeavyUse),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -552,11 +554,13 @@ export const OrchestrationV2Run = Schema.Struct({
   selectionPicked: Schema.optional(Schema.Boolean),
   /**
    * The mode the run's message was sent in, which the run keeps from the queue to its
-   * end whatever the thread's mode becomes. Absent when its message named none: the run
-   * then takes the thread's mode as it starts. A mode the user picks once the run is over
+   * end whatever the thread's mode becomes. A run whose message named none has none until it
+   * starts, and then keeps the thread's as it did. A mode the user picks once the run is over
    * removes it, as that is what a Resume of the run works in.
    */
   interactionMode: Schema.optional(ProviderInteractionMode),
+  /** True when `interactionMode` is the thread's as the run started, its message having named none. */
+  interactionModeFromThread: Schema.optional(Schema.Boolean),
   /**
    * The run started a fresh session: its agent was given nothing from before it, and clients
    * draw a "New session" divider above it. A queued run says nothing yet; its message's
@@ -1940,6 +1944,12 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   /** True when the latest run was an automatic wake (the agent resuming on its own); omitted otherwise. */
   latestRunAutomatic: Schema.optional(Schema.Boolean),
   /**
+   * What started the latest run when the user did not: `monitor`, `background_command`,
+   * `background_task`, `delegated_task`, `pull_request`, `scheduled_task`, `usage_limit` or
+   * `restart`; omitted otherwise. A string, so a client reads a kind it does not know as some wake.
+   */
+  latestRunWokenBy: Schema.optional(Schema.String),
+  /**
    * True while a task the thread delegated has not ended, its result has not reached the thread,
    * or the thread's goal waits for one (`goalWaits`); omitted otherwise.
    */
@@ -2036,6 +2046,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
       }),
     ),
   ),
+  /** As `OrchestrationV2AppThread.titleFailed`. */
+  titleFailed: Schema.optional(Schema.Struct({ requestId: CommandId })),
   /** An MC is moving the thread to this machine of its cluster (`HalC2.ThreadMove`). */
   moving: Schema.optional(Schema.NullOr(OrchestrationV2ThreadMoveTarget)),
   /**
@@ -3582,7 +3594,8 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
     cause: Schema.optional(Schema.Defect()),
     /**
      * What went wrong in full, for a client to open from the short `message`. The MC
-     * sends it in its `rpc.error` detail for a command its own storage failed.
+     * sends it in its `rpc.error` detail, which carries this error's `_tag`, for a
+     * command its own storage failed.
      */
     explanation: Schema.optional(Schema.String),
   },
@@ -3612,6 +3625,8 @@ export class OrchestrationV2ThreadLaunchError extends Schema.TaggedError<Orchest
     projectId: ProjectId,
     message: Schema.String,
     cause: Schema.optional(Schema.Defect()),
+    /** As `OrchestrationV2DispatchCommandError`'s. */
+    explanation: Schema.optional(Schema.String),
   },
 ) {}
 

@@ -105,6 +105,8 @@ defmodule HalC2.Environment do
         "sourceControlHostTokens" => true,
         # `server.refreshProviders` knows `modelCatalogOnly`.
         "modelCatalogRefresh" => true,
+        # `server.refreshProviders` knows `latestVersionsOnly`.
+        "providerVersionCheck" => true,
         # `review.getBranchCommits`, `getCommitDiff` and `getCommitLink` (`HalC2.Review`).
         "commitDiffs" => true
       }
@@ -117,8 +119,9 @@ defmodule HalC2.Environment do
         method -> put_in(base, ["capabilities", "serverSelfUpdate"], method)
       end
 
-    # The desktop app that started this MC updates when asked (`HalC2.DesktopUpdate`).
-    if HalC2.Upgrade.capability() == "desktop-managed",
+    # The desktop app that started this MC updates when asked, where it can and the
+    # machine's policy lets it.
+    if HalC2.Upgrade.capability() == "desktop-managed" and HalC2.DesktopUpdate.installs?(),
       do: put_in(base, ["capabilities", "desktopAppUpdate"], true),
       else: base
   end
@@ -140,7 +143,24 @@ defmodule HalC2.Environment do
   checked (`HalC2.ModelManifest.check/1`), and providers are read again only when it
   changed, as they are on a schedule. It answers no providers: a changed list reaches
   every client as any other change does.
+
+  `latestVersionsOnly` is a client's check for updates: the newest release of every
+  provider is read again, whatever was read within the hour, and no provider is probed.
+  It answers once they are read. Checks asked for while one runs share it, and its answer.
   """
+  def refresh_providers(%{"latestVersionsOnly" => true}) do
+    read = fn ->
+      HalC2.ProviderUpdates.reread_latest()
+      HalC2.Settings.notify_providers()
+      {:ok, %{"providers" => providers()}}
+    end
+
+    case HalC2.SkillScans.run(:latest_versions, read) do
+      {:stopped, _detail} -> {:error, "Could not check for provider updates."}
+      answer -> answer
+    end
+  end
+
   def refresh_providers(%{"modelCatalogOnly" => true}) do
     read_changed(HalC2.ModelManifest.check(&HalC2.ProviderUpdates.reread_latest/0))
     {:ok, %{"providers" => []}}
