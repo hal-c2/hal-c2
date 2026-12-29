@@ -13,6 +13,7 @@ defmodule HalC2.Orchestration.Fork do
   modes and the model the command names over its source's.
   """
 
+  alias HalC2.ManagedPolicy.Limits
   alias HalC2.{Orchestration, Patch, StreamState}
   alias HalC2.Orchestration.{Entities, Handoff, Rollback, SideChat}
 
@@ -121,9 +122,14 @@ defmodule HalC2.Orchestration.Fork do
 
   defp beside(source, thread, command) do
     selection = command["modelSelection"]
+    mode = command["runtimeMode"] || thread["runtimeMode"]
 
     cond do
       message = SideChat.refusal(source, thread) ->
+        {:error, message}
+
+      # The mode it copies is left to the user, as in `thread.runtime-mode.set`.
+      message = mode != thread["runtimeMode"] && Limits.mode_refusal(mode) ->
         {:error, message}
 
       # The history goes with it as it does when a thread switches to another provider.

@@ -5,7 +5,7 @@ defmodule HalC2.SideChatTest do
 
   alias HalC2.Orchestration.SideChat
   alias HalC2.{Shell, StreamState}
-  alias HalC2.Test.Mc
+  alias HalC2.Test.{Mc, Policy}
   alias HalC2.Test.Mc.World
 
   @moduletag :tmp_dir
@@ -214,6 +214,30 @@ defmodule HalC2.SideChatTest do
       })
 
       assert refused.("D", @thread) =~ "A subagent's thread cannot have a side chat."
+    end
+
+    test "in a mode above what the machine's policy allows, unless its thread has it", %{
+      context: context
+    } do
+      context =
+        World.launch_on(context, @thread, "codex", "hello", %{"runtimeMode" => "auto"})
+
+      World.await_runs(context, @thread, ["completed"])
+      limits = %{"maxRuntimeMode" => "approval-required"}
+      Policy.deploy(context.mc.home, Policy.document(%{}, %{"limits" => limits}))
+      assert HalC2.ManagedPolicy.load() == :ok
+
+      assert {:error, "Acme limits threads to Supervised."} =
+               fork(context, "A", %{"sideChat" => true, "runtimeMode" => "full-access"})
+
+      context =
+        context
+        |> side_chat("Same")
+        |> side_chat("Named", %{"runtimeMode" => "auto"})
+        |> side_chat("Lower", %{"runtimeMode" => "approval-required"})
+
+      for {title, mode} <- [Same: "auto", Named: "auto", Lower: "approval-required"],
+          do: assert(World.thread(context, "#{title}")["runtimeMode"] == mode)
     end
   end
 
