@@ -415,23 +415,31 @@ defmodule HalC2.SideChatPropTest do
        }}
     ]
 
-  defp said(thread, run) do
-    length = if run.size == :long, do: 3_000, else: 1
+  # What was asked, and what was answered: a long turn says more than a digest holds.
+  defp said(thread, %{size: :long} = run) do
+    text = String.duplicate("x", 3_000)
 
     [
-      {"message", "m#{run.n}",
+      message(thread, run, "m#{run.n}", "user", "w#{run.n} " <> text)
+      | for(n <- 1..5, do: message(thread, run, "a#{run.n}-#{n}", "assistant", text))
+    ]
+  end
+
+  defp said(thread, run), do: [message(thread, run, "m#{run.n}", "user", "w#{run.n} x")]
+
+  defp message(thread, run, id, role, text),
+    do:
+      {"message", id,
        %{
          "s" => %{
-           "id" => "m#{run.n}",
+           "id" => id,
            "threadId" => thread,
            "runId" => "r#{run.n}",
-           "role" => "user",
-           "text" => "w#{run.n} " <> String.duplicate("x", length),
+           "role" => role,
+           "text" => text,
            "createdAt" => at(run.n)
          }
        }}
-    ]
-  end
 
   defp acted(_thread, %{acts?: false}), do: []
 
