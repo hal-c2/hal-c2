@@ -29,6 +29,49 @@ defmodule HalC2.Claude.IdleCompactionTest do
     end
   end
 
+  describe "a compaction the MC started" do
+    alias HalC2.Projection.Shell
+
+    @run %{"id" => "r1", "ordinal" => 1, "status" => "completed", "startedAt" => "t"}
+
+    defp compaction(id, status),
+      do:
+        %{@run | "id" => "r2", "ordinal" => 2, "status" => status}
+        |> Map.put("userMessageId", id)
+
+    test "is not the thread's latest run, unless it failed" do
+      for id <- ["idle-compact:r1", "idle-compact:return:m2"],
+          status <- ~w(starting running completed interrupted) do
+        assert Shell.latest_run([@run, compaction(id, status)])["id"] == "r1"
+      end
+
+      assert Shell.latest_run([@run, compaction("idle-compact:r1", "failed")])["id"] == "r2"
+      assert Shell.latest_run([@run, compaction("m2", "completed")])["id"] == "r2"
+    end
+
+    test "is told as the thread at rest, which only the MC's own row says it is not" do
+      kept = %{
+        "id" => "t1",
+        "status" => "completed",
+        "quietActivity" => true,
+        "activeRunId" => "r2",
+        "activityRunStatus" => "running",
+        "activityRunStartedAt" => "t"
+      }
+
+      assert Shell.shown(kept) == %{
+               "id" => "t1",
+               "status" => "completed",
+               "activeRunId" => nil,
+               "activityRunStatus" => nil,
+               "activityRunStartedAt" => nil
+             }
+
+      working = Map.delete(kept, "quietActivity")
+      assert Shell.shown(working) == working
+    end
+  end
+
   describe "clients that know only the switch" do
     test "read the switch beside the choice" do
       assert %{"idleCompaction" => "beforeCacheExpires", "compactIdleThreads" => true} =
