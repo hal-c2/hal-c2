@@ -762,7 +762,7 @@ Feature: Usage
 
   # Upstream #35423: Claude 1-hour ephemeral cache writes were priced at the 5-minute cache write
   # rate instead of the 1-hour rate when the model's pricing table includes a 1-hour rate.
-  @mc @plugin-claude @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @plugin-claude @shared @backlog-desktop @backlog-mobile
   Scenario: Claude 1-hour cache writes are priced at the 1-hour rate
     Given a Claude transcript records 400,000 five-minute cache-write tokens and 600,000 one-hour cache-write tokens
     And the model has a distinct 1-hour cache-write rate
@@ -788,14 +788,14 @@ Feature: Usage
     And current totals replace them when the scan finishes
 
   # Upstream #36367: a repeated Codex usage snapshot adds no second charge.
-  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile
   Scenario: A repeated Codex usage snapshot adds no second charge
     Given Codex repeats an earlier cumulative total after newer usage records
     When the user checks the usage report
     Then the repeated snapshot adds no tokens and later increases count only once
 
   # Upstream #36727: keep default-home history after the default account moves.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Moving the default account keeps earlier usage
     Given the provider's default home contains usage history
     When the user changes the default account to use another home
