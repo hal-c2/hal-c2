@@ -2454,20 +2454,19 @@ defmodule HalC2.Acp.ThreadRuntime do
   # provider that cannot compact. Which Kiro this is, only its launch tells.
   defp can_compact(state, turn) do
     if kiro_compacts?(state, turn) and not Kiro.compacts?(state.capabilities),
-      do: {:refused, compact(turn, []), state},
+      do: {:refused, compact_refusal(turn), state},
       else: :ok
   end
 
   defp kiro_compacts?(state, turn),
     do:
       registry?(%{state | turn: turn}) and Kiro.agent?(state.agent_id, state.capabilities) and
-        compact(turn, []) != nil
+        compact_refusal(turn) != nil
 
-  # The failure of the turn's message when it is a bare `/compact` and the provider can do
-  # `capabilities`, else nil.
-  defp compact(turn, capabilities) do
+  # How a bare `/compact` fails on a provider that cannot compact; nil for any other message.
+  defp compact_refusal(turn) do
     message = %{"text" => turn.text, "attachments" => Map.get(turn, :attachments, [])}
-    HalC2.Orchestration.Compact.unsupported(message, capabilities)
+    HalC2.Orchestration.Compact.unsupported(message, [])
   end
 
   # The agent the turn was to go on with can turn out to have ended at any call that leads
