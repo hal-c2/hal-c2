@@ -1163,13 +1163,13 @@ defmodule HalC2.Terminal do
 
   defp put_size(state, _pid, _cols, _rows), do: state
 
-  # A client that left no longer holds the terminal small.
   # A client left: its size no longer counts, and another answers the program.
   defp gone(state, pid) do
     answers = state |> Map.get(:answers, %{}) |> Answers.leave(pid)
     state |> Map.put(:answers, answers) |> drop_size(pid)
   end
 
+  # A client that left no longer holds the terminal small.
   defp drop_size(state, pid) do
     sizes = Map.get(state, :sizes, %{})
 
