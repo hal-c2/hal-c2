@@ -27,6 +27,7 @@ export {
   setThreadRuntimeMode,
   settleThread,
   snoozeThread,
+  startSideChat,
   startThreadTurn,
   stopThreadSession,
   stopSubagent,

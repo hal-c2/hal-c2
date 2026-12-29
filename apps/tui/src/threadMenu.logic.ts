@@ -17,6 +17,8 @@ export type ThreadContextMenuAction =
   | "rename"
   | "regenerate-title"
   | "merge-back"
+  | "side-chat-back"
+  | "side-chat-close"
   | "relatives"
   | "details"
   | "copy-path"
@@ -35,6 +37,16 @@ export const DETAILS_MENU_LABEL = "Thread details…";
 export const MERGE_BACK_LABEL = "Merge back into its source…";
 export const RELATIVES_LABEL = "Linked threads…";
 export const AUTO_SETTLE_MENU_LABEL = "Auto-settle behavior…";
+
+/** What a side chat can do besides being closed: it has no place of its own in the list. */
+const OF_SIDE_CHAT: ReadonlySet<ThreadContextMenuAction> = new Set([
+  "rename",
+  "copy-path",
+  "copy-thread",
+  "copy-thread-id",
+  "copy-thread-link",
+  "delete",
+]);
 
 /** What the menu does without asking the thread's machine. */
 export const NEEDS_NO_MACHINE: ReadonlySet<ThreadContextMenuAction> = new Set([
@@ -70,6 +82,8 @@ export function buildThreadContextMenuItems(input: {
   readonly regenerateTitle?: "offered" | "making" | null;
   /** The thread is a fork, so what it did can go to the thread it came from. */
   readonly isFork?: boolean;
+  /** The thread is a side chat, and whether its answer can go to its thread now. */
+  readonly sideChat?: { readonly canBringBack: boolean } | null;
   /** Other threads are linked to it: its source, forks, side chats or subagents. */
   readonly hasRelatives?: boolean;
   /** The menu is the open thread's title's, so it can find text in the thread. */
@@ -147,11 +161,18 @@ export function buildThreadContextMenuItems(input: {
       : []),
     { id: "delete", label: "Delete", destructive: true },
   ];
+  const own: typeof items = input.sideChat
+    ? [
+        { id: "side-chat-back", label: "Bring back", disabled: !input.sideChat.canBringBack },
+        { id: "side-chat-close", label: "Close side chat" },
+        ...items.filter(({ id }) => OF_SIDE_CHAT.has(id)),
+      ]
+    : items;
   const offered = input.offline
-    ? items
+    ? own
         .filter(({ id }) => NEEDS_NO_MACHINE.has(id))
         .map((item) => ({ ...item, separatorBefore: false }))
-    : items;
+    : own;
   if (!input.canFind) return offered;
   const [first, ...rest] = offered;
   return [

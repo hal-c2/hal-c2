@@ -725,3 +725,46 @@ describe("settled threads the shell left out", () => {
     expect(asks()).toEqual([]);
   });
 });
+
+describe("a side chat", () => {
+  const plan = { id: "plan", projectId: "p1", updatedAt: "2020-01-01T00:00:00.000Z" };
+  const lineage = { parentThreadId: "plan", relationshipToParent: "fork", sideChat: true };
+  const aside = { ...plan, id: "aside", title: "Why clamp?", lineage };
+  const other = { ...plan, id: "other", updatedAt: "2020-01-02T00:00:00.000Z" };
+  const open = () => {
+    const f = fakeClient();
+    const store = createStore(f.client);
+    store.start();
+    f.pushShell(shell([{ id: "p1", title: "P1" }], [other, plan, aside]));
+    store.select({ kind: "thread", id: "aside" });
+    return { ...f, store, selected: () => store.getState().selection?.id };
+  };
+
+  it("stays open through the list's updates, and leaves the user in its thread once it is gone", () => {
+    const { pushShell, selected } = open();
+    pushShell(shell([{ id: "p1", title: "P1" }], [other, plan, aside]));
+    expect(selected()).toBe("aside");
+    pushShell(shell([{ id: "p1", title: "P1" }], [other, plan]));
+    expect(selected()).toBe("plan");
+  });
+
+  it("steps to the threads around its own in the list", () => {
+    const { store, selected } = open();
+    store.moveThreadSelection(-1);
+    expect(selected()).toBe("other");
+  });
+
+  it("has on its row what its thread says of it, for as long as the list says nothing", () => {
+    const { store, pushShell, pushThread } = open();
+    const read = { id: "aside", title: "Clamp", runtimeMode: "approval-required" };
+    pushThread(read as unknown as OrchestrationThread, null);
+    const row = () => store.getState().shell!.threads.find(({ id }) => id === "aside");
+    expect(row()).toMatchObject({ title: "Clamp", runtimeMode: "approval-required" });
+    pushShell(shell([{ id: "p1", title: "P1" }], [other, plan, aside]));
+    expect(row()).toMatchObject({ title: "Clamp", runtimeMode: "approval-required" });
+    // The next word of a reply changes nothing the row shows, so the list is not drawn again.
+    const { shell: before } = store.getState();
+    pushThread({ ...read, messages: [{}] } as unknown as OrchestrationThread, null);
+    expect(store.getState().shell).toBe(before);
+  });
+});

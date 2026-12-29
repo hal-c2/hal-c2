@@ -18,6 +18,8 @@ import {
   presentTuiShell,
   compactsRun,
   drawnMessageText,
+  isOwnThread,
+  isSideChat,
   mayBeSnoozed,
   presentTuiThread,
   waitsOnBackground,
@@ -1486,5 +1488,82 @@ describe("a question's activity", () => {
     expect(detail.activities.map((entry) => [entry.kind, entry.payload])).toEqual([
       ["user-input.resolved", expect.objectContaining({ requestStatus: "cancelled" })],
     ]);
+  });
+});
+
+describe("side chats", () => {
+  const ask = (id: string, kind: string) => ({ id, kind, createdAt: now });
+  const chat = (id: string, ...asks: ReadonlyArray<ReturnType<typeof ask>>) => ({
+    threadId: ThreadId.make(id),
+    title: `About ${id}`,
+    createdAt: now,
+    pendingRuntimeRequests: asks,
+  });
+  const rows = (...sideChats: ReadonlyArray<ReturnType<typeof chat>>) =>
+    presentTuiShell({
+      snapshotSequence: 1,
+      projects: [project],
+      threads: [shell({ sideChats } as never)],
+      archivedThreads: [],
+    } as never).threads;
+
+  it("are rows of their own, though the MC only names them on their thread's", () => {
+    const [thread, quiet, asking] = rows(chat("a"), chat("b", ask("q", "user_input")));
+    expect([thread!.id, quiet!.id, asking!.id] as string[]).toEqual(["thread-1", "a", "b"]);
+    expect([quiet!, asking!].map(isSideChat)).toEqual([true, true]);
+    expect([thread!, quiet!, asking!].filter(isOwnThread)).toEqual([thread!]);
+    expect(asking).toMatchObject({ hasPendingUserInput: true, openRequests: [{ kind: "input" }] });
+  });
+
+  it("say on their thread's row what they ask, an approval first, and leave it as it is itself", () => {
+    const [thread] = rows(
+      chat("a", ask("q", "user_input")),
+      chat("b", ask("r", "command_execution")),
+    );
+    expect(thread).toMatchObject({
+      sideChatRequest: { threadId: "b", kind: "approval" },
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+    });
+    expect(thread!.openRequests).toBeUndefined();
+  });
+
+  const run = (ordinal: number, status: string, over = {}) => ({
+    id: `run-${ordinal}`,
+    ordinal,
+    status,
+    startedAt: now,
+    completedAt: now,
+    requestedAt: now,
+    ...over,
+  });
+  const read = (runs: ReadonlyArray<object>, over = {}) => {
+    const base = projection();
+    return presentTuiThread({
+      ...base,
+      thread: { ...base.thread, ...over },
+      runs,
+    } as never) as TuiThreadExtras;
+  };
+
+  it("count the runs that are their own, not the ones they were made with", () => {
+    const side = {
+      lineage: { parentThreadId: threadId, relationshipToParent: "fork", sideChat: true },
+      forkedFrom: { type: "run", threadId, runId: "run-2" },
+    };
+    const made = [run(1, "completed"), run(2, "completed")];
+    expect(read(made, side).ownRuns).toBe(0);
+    expect(read([...made, run(3, "queued", { startedAt: null })], side).ownRuns).toBe(1);
+    expect(read([run(1, "running")], { ...side, forkedFrom: null }).ownRuns).toBe(1);
+    expect(read(made).ownRuns).toBeUndefined();
+  });
+
+  it("know a worktree that is still missing by the runs since the last one that started", () => {
+    const waits = (ordinal: number, status: string) =>
+      run(ordinal, status, { startedAt: null, workspacePreparation: { type: "worktree" } });
+    expect(read([waits(1, "preparing")]).awaitsWorktree).toBe(true);
+    expect(read([waits(1, "failed"), run(2, "completed")]).awaitsWorktree).toBeUndefined();
+    expect(read([run(1, "completed"), waits(2, "failed")]).awaitsWorktree).toBe(true);
+    expect(read([waits(1, "failed")], { worktreePath: "/t" }).awaitsWorktree).toBeUndefined();
   });
 });
