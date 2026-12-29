@@ -1167,7 +1167,7 @@ impl World {
         let mut unanswered = (0..calls)
             .filter(|&i| self.hub.mc.is_pending(i) && self.hub.mc.calls.borrow()[i].1 == method);
         let index = if newest {
-            unanswered.last()
+            unanswered.next_back()
         } else {
             unanswered.next()
         };
