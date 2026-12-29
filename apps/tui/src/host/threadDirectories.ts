@@ -50,23 +50,38 @@ export function directoriesTotal({ directories, totalBytes, measuring }: ThreadD
     : `Its directories take ${least ?? "a size that could not be read"}`;
 }
 
-/** The items of a thread's details: what its directories take, then each to copy its path. */
+/**
+ * The items of a thread's details: the machine it runs on when that is another one, then what
+ * its directories take and each to copy its path, if that machine `saysDirectories`.
+ */
 export const detailItems = (
-  title: string,
+  thread: {
+    readonly title: string;
+    /** Its icon and name; null on this machine. */
+    readonly machine: string | null;
+    readonly saysDirectories: boolean;
+  },
   answer: ThreadDirectoriesResult | null,
   failure: string | null,
 ): ReadonlyArray<ContextMenuItem> => [
-  { id: "header", label: `Details of ${clip(title, 32)}`, header: true },
-  {
-    id: "total",
-    label:
-      failure !== null
-        ? `Could not read its directories: ${pathLine(printable(failure))}`
-        : answer === null
-          ? "Reading its directories…"
-          : directoriesTotal(answer),
-    header: true,
-  },
+  { id: "header", label: `Details of ${clip(thread.title, 32)}`, header: true },
+  ...(thread.machine === null
+    ? []
+    : [{ id: "machine", label: `Runs on ${thread.machine}`, header: true }]),
+  ...(thread.saysDirectories
+    ? [
+        {
+          id: "total",
+          label:
+            failure !== null
+              ? `Could not read its directories: ${pathLine(printable(failure))}`
+              : answer === null
+                ? "Reading its directories…"
+                : directoriesTotal(answer),
+          header: true,
+        },
+      ]
+    : []),
   ...(answer?.directories ?? []).map((directory, index) => ({
     id: `${directory.kind}:${directory.path}`,
     label: `${directorySize(directory)} · ${pathLine(directory.kind)} · ${pathLine(directory.path)}`,

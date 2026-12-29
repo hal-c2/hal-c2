@@ -21,7 +21,12 @@ import type { ImageDecoder } from "../composerAttachments.ts";
 import type { Environments } from "../environments.ts";
 import { resolveSidebarListViewport } from "../layout.ts";
 import { limitedRun } from "../limitedThread.ts";
-import { buildRows, nextSidebarRefreshAt, SIDEBAR_SETTLED_SECTION_ID } from "../sidebar.logic.ts";
+import {
+  buildRows,
+  isCard,
+  nextSidebarRefreshAt,
+  SIDEBAR_SETTLED_SECTION_ID,
+} from "../sidebar.logic.ts";
 import {
   chordHint,
   effectiveChord,
@@ -89,6 +94,7 @@ import { createFilesController, type TuiFilesState } from "./filesState.ts";
 import { createCodeColours } from "./codeColours.ts";
 import { hostPluginOff } from "./hostPlugins.ts";
 import { createMachineFacts } from "./machineFacts.ts";
+import { createWorktreeStates } from "./worktreeStates.ts";
 import { createMermaidDiagrams } from "./mermaidDiagrams.ts";
 import { threadWait } from "./spaceAgentLine.ts";
 import { openFileTitle } from "./spaceFileKinds.ts";
@@ -582,6 +588,7 @@ export function createHost(given: HostOptions): Host {
     machines,
     openStorage: () => dispatch("section.open", { id: "storage" }),
   });
+  const worktreeStates = createWorktreeStates(client, () => publishSidebar(false));
   const machineReads = new Set<Promise<unknown>>();
   const followMachines = () => {
     const read = machines.read().catch(() => undefined);
@@ -853,6 +860,7 @@ export function createHost(given: HostOptions): Host {
       scrollTop,
       followSelection: follow,
       markOf: pluginParts.markOf,
+      worktreeState: worktreeStates.stateOf,
       ...(box.width > 0 ? { width: box.width } : {}),
     });
     scrollTop = sidebar.scrollTop;
@@ -867,6 +875,14 @@ export function createHost(given: HostOptions): Host {
       refreshInMs:
         due === null ? 0 : Math.max(1, Math.ceil(Math.min(due - Date.parse(at), ...rowsDue))),
     } satisfies TuiClockState);
+    // Last: one that is known already publishes the list again at once.
+    worktreeStates.follow(
+      onScreen.flatMap((row) =>
+        row.kind === "thread" && isCard(row.thread) && row.thread.worktree
+          ? [row.thread.worktree]
+          : [],
+      ),
+    );
   };
   const publishPage = () => {
     const next = store.getState();
@@ -2850,6 +2866,7 @@ export function createHost(given: HostOptions): Host {
       cancelDropNotice?.();
       unsubscribeCluster();
       machineFacts.dispose();
+      worktreeStates.follow([]);
       unsubscribe();
       terminal.dispose();
       space.dispose();

@@ -1277,7 +1277,7 @@ Feature: The thread list
   # Upstream #34878: after a thread's worktree folder was deleted, its sidebar row still displayed
   # its saved branch name and worktree icon; missing worktrees now clear branch and icon while a
   # real detached-HEAD repository keeps its worktree status.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A thread whose worktree folder was deleted drops its branch label and worktree icon
     Given a thread points at a worktree folder that has been deleted from disk
     When the sidebar refreshes the thread's branch status

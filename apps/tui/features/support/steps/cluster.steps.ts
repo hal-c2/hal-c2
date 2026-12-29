@@ -9,10 +9,26 @@ import type { OrchestrationShellSnapshot, TuiClient } from "../../../src/connect
 import { LOCAL_ONLY_HINT } from "../../../src/host/clusterState.ts";
 import type { TuiClusterState } from "../../../src/host/clusterState.ts";
 import type { TuiSettingsState } from "../../../src/host/settingsState.ts";
+import { THEME } from "../../../src/theme.ts";
+import { cellAt, expectColour, textAt } from "../design.ts";
 import { fakeClient, project, shell, thread, type FakeCluster } from "../fakeClient.ts";
 import { vcsStatus } from "../gitWorld.ts";
 import { chooseRow, fillField } from "../settingsWorld.ts";
-import { chooseCommand, selectThread, sidebar } from "../threadUi.ts";
+import {
+  chooseCommand,
+  chooseMenuItem,
+  contextMenu,
+  listedRow,
+  listedTitles,
+  openMenu,
+  openWorking,
+  palette,
+  rename,
+  rowLineYs,
+  selectThread,
+  sidebar,
+  statusText,
+} from "../threadUi.ts";
 import { runPaletteCommand, select } from "./controls.steps.ts";
 import { openPullRequest } from "./pull-request-actions.steps.ts";
 import { answer, pick, serveProviders } from "./slice-repository.steps.ts";
@@ -679,4 +695,193 @@ step("the terminal says to open a thread of the searched project", (ctx: World) 
 step("no file is read", (ctx: TwoMachinesWorld) => {
   expect(asked(ctx.fake!, "readFile")).toEqual([]);
   expect(asked(ctx.there!, "readFile")).toEqual([]);
+});
+
+interface AwayWorld extends TwoMachinesWorld {
+  /** The offline machine's id in the cluster and its label. */
+  away?: { readonly id: string; readonly label: string };
+}
+
+const AWAY_THREADS = ["Ship the api", "Tidy the docs"];
+const UNREACHED = "Work on site";
+
+step(
+  "this machine is clustered with {string}, which is offline",
+  (ctx: AwayWorld, label: string) => {
+    const at = (title: string, id: string, status: string, more = {}) => ({
+      id,
+      projectId: "p1",
+      title,
+      updatedAt: "2026-07-13T00:00:00.000Z",
+      session: { status },
+      latestTurn: null,
+      ...more,
+    });
+    const settledAt = "2026-07-13T00:00:00.000Z";
+    const theirs = shell(
+      [
+        // Running when the machine went away: nothing says it still is.
+        at(AWAY_THREADS[0]!, "away-1", "running"),
+        at(AWAY_THREADS[1]!, "away-2", "idle", { settledOverride: "settled", settledAt }),
+      ] as never,
+      [{ ...project, title: "api", workspaceRoot: "/home/sam/api" }] as never,
+    );
+    ctx.away = member(label, false);
+    ctx.there = fakeClient({ shellSnapshot: theirs });
+    const home = useClient(ctx, {
+      shellSnapshot: shell(
+        [at(UNREACHED, "local-1", "idle")] as never,
+        [{ ...project, title: "site", workspaceRoot: "/home/sam/site" }] as never,
+      ),
+    });
+    home.cluster.members = [member(label, false)];
+    home.cluster.heard = { [ctx.away.id]: theirs };
+    ctx.hostClient = makeClusterClient(home.client, () => ctx.there!.client);
+  },
+);
+
+step("the terminal starts", async (ctx: AwayWorld) => {
+  await boot(ctx);
+  ctx.fake!.connect();
+  await settle(ctx);
+});
+
+/** The lines of `title`'s row as drawn, joined. */
+const drawnRow = async (ctx: World, title: string) => {
+  const lines = (await settle(ctx)).split("\n");
+  return rowLineYs(ctx, title)
+    .map((y) => lines[y]!)
+    .join("\n");
+};
+
+step("the threads on {string} are listed as unavailable", async (ctx: AwayWorld, label: string) => {
+  // The settled shelf is folded until the user opens it.
+  await settle(ctx);
+  const shelf = sidebar(ctx).rows.find(
+    (row) => row.kind === "section" && row.section === "settled",
+  );
+  if (shelf?.kind === "section" && !shelf.expanded)
+    ctx.host!.dispatch("sidebar.section.toggle", { section: "settled" });
+  await settle(ctx);
+  expect(listedTitles(ctx).toSorted()).toEqual([...AWAY_THREADS, UNREACHED].toSorted());
+  for (const title of AWAY_THREADS) {
+    expect(await drawnRow(ctx, title)).toContain("offline");
+    const { x, y } = await textAt(ctx, title);
+    expectColour((await cellAt(ctx, x, y)).span.fg, THEME.dim);
+    expect(listedRow(ctx, title)!.thread).toMatchObject({ canSettle: false, canSnooze: false });
+  }
+  expect(await drawnRow(ctx, AWAY_THREADS[0]!)).toContain(label);
+  expect(await drawnRow(ctx, UNREACHED)).not.toContain("offline");
+  // Nothing on that machine is known to run.
+  expect(sidebar(ctx).rows.some((row) => row.kind === "section" && row.section === "working")).toBe(
+    false,
+  );
+  // Opened, it says why there is no conversation.
+  await selectThread(ctx, AWAY_THREADS[0]!);
+  const screen = await settle(ctx);
+  expect(screen).toContain(`${label} is offline. The conversation shows once it is back.`);
+  expect(screen).toMatch(new RegExp(`${label} is offline +│`));
+  // Opening it is no failure.
+  expect(statusLine(ctx).kind).not.toBe("error");
+});
+
+step("actions that need {string} are unavailable", async (ctx: AwayWorld, label: string) => {
+  const there = ctx.there!;
+  const [title] = AWAY_THREADS as [string];
+  const menu = await openMenu(ctx, title);
+  expect(menu.items.map((item) => item.label)).toEqual([
+    "Copy path",
+    "Copy thread",
+    "Copy thread ID",
+    "Copy thread link",
+  ]);
+  await chooseMenuItem(ctx, "Copy thread ID");
+  expect(ctx.clipboard?.at(-1)).toBe("away-1");
+
+  await pressKey(ctx, "Ctrl+K");
+  await settle(ctx);
+  const offered = palette(ctx).commands.map((command) => command.title);
+  expect(offered).toContain("Copy thread link");
+  for (const refused of ["Rename thread", "Delete thread", "Settle thread", "Stop session"])
+    expect(offered).not.toContain(refused);
+  await pressKey(ctx, "Escape");
+
+  // What still reaches for it, such as a key the user bound, is told which machine is away.
+  const { key } = listedRow(ctx, title)!;
+  for (const action of ["rename", "delete", "settle", "snooze", "archive", "move", "stop"]) {
+    ctx.host!.dispatch("status.dismiss");
+    ctx.host!.dispatch(`thread.${action}`, { key });
+    await settle(ctx);
+    expect(statusText(ctx), action).toContain(`${label} is offline.`);
+    expect(ctx.host!.state.get("overlay"), action).toBeNull();
+  }
+  const asked = (id: string) =>
+    [...ctx.fake!.calls, ...there.calls].filter((call) => call.args[0] === id);
+  expect(asked("away-1")).toEqual([]);
+
+  // Back in reach it is the same row, and it can be asked again.
+  ctx.fake!.cluster.members = [member(label, true)];
+  ctx.fake!.emitCluster();
+  there.connect();
+  await settle(ctx);
+  expect(listedTitles(ctx).toSorted()).toEqual([...AWAY_THREADS, UNREACHED].toSorted());
+  await openWorking(ctx);
+  expect(await drawnRow(ctx, title)).not.toContain("offline");
+  await rename(ctx, title, "Ship the api v2");
+  expect(asked("away-1").map((call) => [call.method, call.args[1]])).toEqual([
+    ["renameThread", "Ship the api v2"],
+  ]);
+  expect(there.calls.map((call) => call.method)).toContain("renameThread");
+});
+
+// --- The machine of a thread, in its details (connections/environments.feature) ---
+
+const REMOTE = "studio";
+
+/** The MC of a machine ("" is this one) says what it runs on, and what else its config holds. */
+const saysItRunsOn = (ctx: World, environmentId: string, machine: string, more = {}) => {
+  const { settings } = ctx.fake!;
+  const environment = { platform: { machine }, capabilities: {} };
+  settings.configs.set(environmentId, { environment, ...more } as never);
+  settings.emitConfig(environmentId);
+};
+
+step("a thread's project lives on one remote machine", async (ctx: TwoMachinesWorld) => {
+  await twoMachines(ctx, ["site", REMOTE, "api"], "p1", (title) => `/home/sam/${title}`, true);
+  saysItRunsOn(ctx, "", "desktop");
+  saysItRunsOn(ctx, `env-${REMOTE}`, "laptop");
+});
+
+/** The lines of the open details, as drawn under their title. */
+const detailLines = (ctx: World) =>
+  contextMenu(ctx)!.rows.flatMap((row) => (row.kind === "item" ? [row.label.trim()] : []));
+
+step("the user opens the thread details", async (ctx: World) => {
+  // From the thread's menu; Escape is the way back.
+  await openMenu(ctx, workOn("api"));
+  await chooseMenuItem(ctx, "Thread details…");
+  expect(detailLines(ctx)).toHaveLength(2);
+  await pressKey(ctx, "Escape");
+  await settle(ctx);
+  expect(contextMenu(ctx)).toBeNull();
+  // And from the palette, for the open thread.
+  await selectThread(ctx, workOn("api"));
+  await chooseCommand(ctx, "Thread details");
+  await settle(ctx);
+});
+
+step("the panel shows that machine's name and icon", async (ctx: TwoMachinesWorld) => {
+  expect(detailLines(ctx)).toEqual([`Details of ${workOn("api")}`, `Runs on ▱ ${REMOTE}`]);
+  expect(await settle(ctx)).toContain(`Runs on ▱ ${REMOTE}`);
+  await pressKey(ctx, "Escape");
+
+  // The icon the user picked for the machine comes before the one of its hardware.
+  saysItRunsOn(ctx, `env-${REMOTE}`, "laptop", { settings: { environmentIcon: "cloud" } });
+  await chooseCommand(ctx, "Thread details");
+  expect(await settle(ctx)).toContain(`Runs on ☁ ${REMOTE}`);
+  await pressKey(ctx, "Escape");
+
+  // A thread of this machine has no other to name.
+  const menu = await openMenu(ctx, workOn("site"));
+  expect(menu.items.map((item) => item.label)).not.toContain("Thread details…");
 });

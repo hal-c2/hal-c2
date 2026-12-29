@@ -1,4 +1,8 @@
-import { ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from "@hal-c2/contracts";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2ShellSnapshot,
+  WS_METHODS,
+} from "@hal-c2/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
@@ -192,6 +196,27 @@ export const mcMembers: Stream.Stream<void, never, EnvironmentSupervisor> = Stre
     );
   }),
 );
+
+/**
+ * What the MC last heard of another machine's shell (`RpcSession.peerShell`), across the
+ * environment's connections. Never on a server that is not an MC.
+ */
+export const peerShell = (
+  environmentId: string,
+): Stream.Stream<OrchestrationV2ShellSnapshot, never, EnvironmentSupervisor> =>
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const supervisor = yield* EnvironmentSupervisor;
+      return SubscriptionRef.changes(supervisor.session).pipe(
+        Stream.switchMap(
+          Option.match({
+            onNone: () => Stream.empty,
+            onSome: (session) => session.peerShell?.(environmentId) ?? Stream.empty,
+          }),
+        ),
+      );
+    }),
+  );
 
 /**
  * The frames of one of the MC's entity streams (`spaces`, `space:<id>`). Follows the

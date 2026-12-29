@@ -4,10 +4,22 @@
 // timeline/plans-and-subagents.feature: going to a fork that the list leaves out, and back.
 import { expect } from "bun:test";
 
+import { threadKey } from "../../../src/host/sidebarState.ts";
+import { AUTO_SETTLE_MENU_LABEL } from "../../../src/threadMenu.logic.ts";
 import { step } from "../../steps.ts";
-import { addThread, change, env, flush, threadNamed, ui, type EnvThread } from "../environment.ts";
+import {
+  addThread,
+  autoSettleSweep,
+  change,
+  env,
+  flush,
+  threadNamed,
+  ui,
+  type EnvThread,
+} from "../environment.ts";
 import { thread as baseThread } from "../fakeClient.ts";
 import {
+  chooseMenuItem,
   clickText,
   contextMenu,
   fromMenu,
@@ -15,10 +27,12 @@ import {
   openMenu,
   selectThread,
   statusText,
+  threadRows,
 } from "../threadUi.ts";
 import { linesOf, shownItems } from "../turnWorld.ts";
 import { pressKey, snapshot, type World } from "../world.ts";
 import { chooseInPicker, runPaletteCommand } from "./controls.steps.ts";
+import { restart } from "./project-filter.steps.ts";
 
 interface LineageWorld extends World {
   refusal?: string;
@@ -150,6 +164,83 @@ step("the title uses the conversation up to the fork point", async (ctx: Lineage
   expect(listedRow(ctx, made)).toBeDefined();
   expect(listedRow(ctx, "Plan billing")).toBeDefined();
   expect(statusText(ctx)).toBe(`Title is now “${made}”.`);
+});
+
+// --- a fork of a thread with a place and settings of its own ----------------------------------
+
+const COPY = "Plan billing fork";
+
+/** What the panes say of the parent of the thread `id`, opened. */
+async function parentShown(ctx: World, id: string) {
+  ctx.fake!.emitThread({ ...baseThread(), id: id as never });
+  ctx.host!.dispatch("thread.open", { key: threadKey(id) });
+  await flush(ctx);
+  ctx.host!.dispatch("agents.show", null);
+  await flush(ctx);
+  return {
+    panel: (ctx.host!.state.get("agents") as { parent: string | null }).parent,
+    screen: (await snapshot(ctx)).includes("↳ Quarterly review"),
+  };
+}
+
+/** The checked one of a thread's two auto-settle settings, as its menu shows them. */
+async function autoSettleSetting(ctx: World, title: string) {
+  await openMenu(ctx, title);
+  await chooseMenuItem(ctx, AUTO_SETTLE_MENU_LABEL);
+  const checked = contextMenu(ctx)!.items.filter((item) => item.label.startsWith("✓"));
+  await pressKey(ctx, "Escape");
+  return checked.map((item) => item.label.slice(2));
+}
+
+step(
+  "{string} is pinned, never auto-settles and was started as another thread's subagent",
+  async (ctx: LineageWorld, title: string) => {
+    const at = "2026-07-02T00:00:00.000Z";
+    const { id } = addThread(ctx, "Quarterly review", { activeOrderKey: "a1" });
+    const source = addThread(ctx, title, {
+      pinnedAt: at,
+      activeOrderKey: "a0",
+      autoSettleDisabledAt: at,
+      lineage: { rootThreadId: id, parentThreadId: id, relationshipToParent: "subagent" },
+    });
+    // The Background's client has no settings of its threads: this one is the environment's.
+    await restart(ctx);
+    expect(await parentShown(ctx, source.id)).toEqual({ panel: "Quarterly review", screen: true });
+  },
+);
+
+step("a client forks {string}", async (ctx: LineageWorld, title: string) => {
+  // The row the MC lists for a fork (`Commands.Thread.fork`): its own place, its source's root.
+  change(ctx, () => {
+    const source = threadNamed(ctx, title);
+    const { rootThreadId } = source.lineage!;
+    forkOf(ctx, `${title} fork`, source).lineage!.rootThreadId = rootThreadId;
+  });
+  await flush(ctx);
+});
+
+step("the fork is not pinned and is at the top of Active", async (ctx: LineageWorld) => {
+  const active = threadRows(ctx).filter(({ thread }) => thread.section === "active");
+  expect(active.map(({ thread }) => [thread.title, thread.pinned])).toEqual([
+    [COPY, false],
+    ["Plan billing", true],
+    ["Quarterly review", false],
+  ]);
+});
+
+step("the fork settles on its own like any new thread", async (ctx: LineageWorld) => {
+  expect(await autoSettleSetting(ctx, COPY)).toEqual(["Enabled"]);
+  autoSettleSweep(ctx);
+  await flush(ctx);
+  expect(listedRow(ctx, COPY)?.thread.section).toBe("settled");
+  expect(threadNamed(ctx, COPY).settledOverride).toBe("settled");
+});
+
+step("the fork is not listed as a subagent of any thread", async (ctx: LineageWorld) => {
+  expect(await parentShown(ctx, threadNamed(ctx, COPY).id)).toEqual({
+    panel: null,
+    screen: false,
+  });
 });
 
 step(

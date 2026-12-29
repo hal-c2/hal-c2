@@ -29,6 +29,15 @@ test("a new title is offered where the machine makes them, and not twice at once
   expect(offer(null)).toBeUndefined();
 });
 
+test("a thread whose machine is away offers only what needs no machine", () => {
+  const more = { offline: true, hasDetails: true, canMove: true, canSnooze: true, isFork: true };
+  const ids = (input: Partial<Input>) => items("Force stop", input).map((item) => item.id);
+  expect(ids(more)).toEqual(["copy-path", "copy-thread", "copy-thread-id", "copy-thread-link"]);
+  expect(items(null, more).some((item) => item.separatorBefore)).toBe(false);
+  expect(ids({ ...more, canFind: true })[0]).toBe("find");
+  expect(ids({ ...more, offline: false })).toContain("delete");
+});
+
 test("only a fork can be merged back into its source", () => {
   const ids = (isFork: boolean) => items(null, { isFork }).map((item) => item.id);
   expect(ids(true)).toContain("merge-back");

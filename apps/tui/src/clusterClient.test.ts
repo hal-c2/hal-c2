@@ -25,6 +25,7 @@ const shell = (
 function machine(name: string, status?: () => ClusterStatus) {
   let onShell: ((snapshot: OrchestrationShellSnapshot) => void) | null = null;
   let onPhase: ((phase: TuiConnectionPhase) => void) | null = null;
+  const onPeers = new Map<string, (snapshot: OrchestrationShellSnapshot) => void>();
   const calls: string[] = [];
   const threadSubs = new Set<string>();
   const onThreads = new Map<string, (thread: Row) => void>();
@@ -38,6 +39,13 @@ function machine(name: string, status?: () => ClusterStatus) {
       return () => {
         onShell = null;
       };
+    },
+    subscribePeerShell: (
+      environmentId: string,
+      callback: (snapshot: OrchestrationShellSnapshot) => void,
+    ) => {
+      onPeers.set(environmentId, callback);
+      return () => onPeers.delete(environmentId);
     },
     subscribeConnection: (callback: typeof onPhase) => {
       onPhase = callback;
@@ -243,6 +251,9 @@ function machine(name: string, status?: () => ClusterStatus) {
     local,
     capabilities,
     pushShell: (snapshot: OrchestrationShellSnapshot) => onShell?.(snapshot),
+    /** What this machine's MC last heard of `environmentId`. */
+    pushPeer: (environmentId: string, snapshot: OrchestrationShellSnapshot) =>
+      onPeers.get(environmentId)?.(snapshot),
     pushThread: (thread: Row) => onThreads.get(thread.id)?.(thread),
     onTerminals,
     pushTerminals: (event: unknown) => {
@@ -326,6 +337,7 @@ const HOME_ON_PURPOSE: Partial<Record<keyof TuiClient, string>> = {
   subscribeConnection: PAIRED_MC,
   retryNow: PAIRED_MC,
   subscribeCluster: PAIRED_MC,
+  subscribePeerShell: PAIRED_MC,
   clusterInvite: PAIRED_MC,
   clusterUpdate: PAIRED_MC,
   readSettings: PAIRED_MC,
@@ -1114,17 +1126,20 @@ describe("makeClusterClient", () => {
     });
 
     it.each([
-      ["was never reachable", "env-server", "server"],
-      ["has left the cluster", "env-desktop", "desktop"],
+      ["was never reachable", "env-server", "server is offline."],
+      [
+        "has left the cluster",
+        "env-desktop",
+        "This project's MC cannot be reached: desktop has left the cluster.",
+      ],
     ])(
       "Given a machine that %s, when its project is asked for, then the call says so and this machine is not asked",
-      async (_why, machineId, label) => {
+      async (_why, machineId, reason) => {
         const { laptop, desktop, client, setStatus } = await withProjects();
         setStatus(cluster([member("env-server", "server", false)]));
         await client.clusterStatus();
         desktop.calls.length = 0;
         const theirs = `${machineId}:p1` as Ref["projectId"];
-        const reason = `This project's MC cannot be reached: ${label} has left the cluster.`;
 
         await expect(client.updateProject(theirs, { title: "Shop" })).rejects.toThrow(reason);
         await expect(client.deleteProject(theirs)).rejects.toThrow(reason);
@@ -1196,6 +1211,75 @@ describe("makeClusterClient", () => {
       null,
     ]);
     expect([...desktop.threadSubs]).toEqual(["beta"]);
+  });
+
+  type ThreadId = Parameters<TuiClient["subscribeThread"]>[0];
+  const offlineRows = (snapshot: OrchestrationShellSnapshot) =>
+    snapshot.threads.map((thread) => `${thread.id}@${thread.machine}${thread.offline ? "!" : ""}`);
+
+  it("Given a member that is offline from the start, when it connects, then its threads are listed all along and only asked for from then on", async () => {
+    const { laptop, desktop, client, connected, last, setStatus } = await clustered();
+    laptop.pushShell(shell([], [{ id: "alpha" }]));
+    desktop.pushShell(shell([], []));
+    laptop.pushPeer("env-server", shell([{ id: "p1" }], [{ id: "gamma", projectId: "p1" }]));
+
+    expect(offlineRows(last())).toEqual(["alpha@laptop", "gamma@server!"]);
+    expect(last().threads[1]!.projectId).toBe("env-server:p1" as never);
+    expect(client.peekThread("gamma" as ThreadId)).toBeNull();
+    const until = "2026-12-30T00:00:00.000Z";
+    await expect(client.snoozeThread("gamma" as ThreadId, until)).rejects.toThrow(
+      "server is offline.",
+    );
+    expect(laptop.calls.filter((call) => call.startsWith("snooze"))).toEqual([]);
+
+    setStatus(cluster([member("env-server", "server", true)]));
+    await client.clusterStatus();
+    expect(connected).toEqual(["env-desktop", "env-server"]);
+    // Its own list has not come yet: what was heard of it stands, once.
+    expect(offlineRows(last())).toEqual(["alpha@laptop", "gamma@server"]);
+    await client.snoozeThread("gamma" as ThreadId, until);
+    expect(desktop.calls).toContain(`snoozeThread gamma ${until}`);
+
+    // The machine's own list replaces it, and nothing heard later does.
+    desktop.pushShell(shell([], [{ id: "delta" }]));
+    laptop.pushPeer("env-server", shell([], [{ id: "gamma" }]));
+    expect(offlineRows(last())).toEqual(["alpha@laptop", "delta@server"]);
+  });
+
+  it("Given a member that goes offline, when its thread is acted on, then it is refused by the machine's name while the thread stays readable", async () => {
+    const { laptop, desktop, client, last, setStatus } = await clustered();
+    laptop.pushShell(shell([], []));
+    desktop.pushShell(shell([], [{ id: "beta" }]));
+    const read: string[] = [];
+    client.subscribeThread("beta" as ThreadId, (thread) => read.push(thread.id));
+    desktop.calls.length = 0;
+
+    setStatus(cluster([member("env-desktop", "desktop", false)]));
+    await client.clusterStatus();
+    desktop.pushThread({ id: "beta" });
+
+    expect(offlineRows(last())).toEqual(["beta@desktop!"]);
+    expect(read).toEqual(["beta"]);
+    await expect(client.interrupt("beta" as ThreadId)).rejects.toThrow("desktop is offline.");
+    expect([laptop.calls, desktop.calls].flat()).not.toContain("interrupt beta");
+
+    setStatus(cluster([member("env-desktop", "desktop", true)]));
+    await client.clusterStatus();
+    await client.interrupt("beta" as ThreadId);
+    expect(offlineRows(last())).toEqual(["beta@desktop"]);
+    expect(desktop.calls).toContain("interrupt beta");
+  });
+
+  it("Given a thread that moved off a machine before it was heard of again, when both list it, then the machine in reach has it", async () => {
+    const { laptop, desktop, client, last } = await clustered();
+    laptop.pushShell(shell([], []));
+    laptop.pushPeer("env-server", shell([], [{ id: "beta" }]));
+    expect(offlineRows(last())).toEqual(["beta@server!"]);
+    desktop.pushShell(shell([], [{ id: "beta" }]));
+
+    expect(offlineRows(last())).toEqual(["beta@desktop"]);
+    await client.interrupt("beta" as ThreadId);
+    expect(desktop.calls).toContain("interrupt beta");
   });
 
   it("Given a member that left the cluster, when the cluster is read again, then its rows and its client go", async () => {

@@ -1,4 +1,9 @@
-import type { LowDrive, ServerConfig } from "@hal-c2/contracts";
+import {
+  type EnvironmentMachineKind,
+  type LowDrive,
+  resolveEnvironmentMachineKind,
+  type ServerConfig,
+} from "@hal-c2/contracts";
 import type { ShellNotification } from "@hal-c2/contracts/shell";
 
 import type { TuiClient } from "../connection.ts";
@@ -14,6 +19,8 @@ export interface MachineFacts {
   }>;
   /** How the machine describes itself; undefined while it has not said. */
   readonly environment: (machine: Machine) => ServerConfig["environment"] | undefined;
+  /** What to draw it as: the user's pick, else what it runs on; a server while it has not said. */
+  readonly kind: (machine: Machine | null) => EnvironmentMachineKind;
   /** Whether a machine's server can do `capability`; false while it has not said. */
   readonly can: (machine: Machine, capability: string) => boolean;
   /** Whether a machine lists the plugin and does not run it; false while it has not said. */
@@ -48,7 +55,7 @@ export function createMachineFacts(options: {
   const followers = new Set<() => void>();
   const changed = () => followers.forEach((follower) => follower());
   let machines: ReadonlyArray<Machine> = [];
-  const said = new Map<string, Pick<ServerConfig, "lowDrives" | "environment">>();
+  const said = new Map<string, Pick<ServerConfig, "lowDrives" | "environment" | "settings">>();
   const following = new Map<string, () => void>();
   /** The plugins each machine has and does not run, by machine. */
   const pluginsOff = new Map<string, ReadonlySet<string>>();
@@ -114,6 +121,7 @@ export function createMachineFacts(options: {
   return {
     lowDrives,
     environment: (machine) => said.get(machine.id)?.environment,
+    kind: (machine) => resolveEnvironmentMachineKind((machine && said.get(machine.id)) ?? null),
     can: (machine, capability) =>
       (said.get(machine.id)?.environment?.capabilities as Record<string, unknown> | undefined)?.[
         capability

@@ -136,6 +136,34 @@ describe("ShellRows", () => {
     expect(held.have()).toEqual({});
   });
 
+  it("gives the rows of the MC that serves an environment, until it is removed", () => {
+    const held = new ShellRows();
+    const peer = (environmentId: string) => {
+      const found = held.peer(environmentId);
+      return found && [found.mc, ...ids(found.rows)];
+    };
+    held.answer(
+      [
+        { mc: MC, environment: { environmentId: "env-a" }, epoch: "e1", rev: 3 },
+        { mc: OTHER, environment: { environmentId: "env-b" }, epoch: "f1", rev: 9 },
+      ],
+      [row(MC, "t1"), row(OTHER, "t2")],
+    );
+    expect(peer("env-b")).toEqual([OTHER, `${OTHER}/t2`]);
+    expect(peer("env-c")).toBeNull();
+
+    // Rows sent whole again do not lose which environment they are of.
+    held.changed(OTHER, [["t3", "thread", thread("t3")]], true, { epoch: "f2", rev: 1 });
+    expect(peer("env-b")).toEqual([OTHER, `${OTHER}/t3`]);
+    // One that joins later says what it serves apart from its rows.
+    held.serves("hal_c2@c", { environmentId: "env-c" });
+    expect(peer("env-c")).toEqual(["hal_c2@c"]);
+
+    held.forget(OTHER);
+    expect(peer("env-b")).toBeNull();
+    expect(peer("env-a")).toEqual([MC, `${MC}/t1`]);
+  });
+
   it("brings an MC to the [epoch, rev] of its changed rows", () => {
     const held = new ShellRows();
     held.answer([{ mc: MC, epoch: "e1", rev: 3 }], [row(MC, "t1")]);
