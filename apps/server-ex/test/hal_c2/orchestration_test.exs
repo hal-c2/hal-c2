@@ -3850,6 +3850,8 @@ defmodule HalC2.OrchestrationTest do
 
       :ok = await_turn_item(thread_id, "turn-item:user:m2")
       HalC2.Orchestration.TurnWriter.abandon(thread_id, active["id"], "interrupted", nil)
+      # The runtime waits on the held steer, so it can't answer the archive's release.
+      HalC2.Test.Env.put_app(:release_timeout_ms, 0)
       {:ok, _} = Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => thread_id})
       [{runtime, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id)
       Process.exit(runtime, :kill)
