@@ -57,6 +57,23 @@ defmodule HalC2.Steps.Threads.SideChats do
     context |> talked(thread) |> open(@side) |> ask(@side, "write aside.txt")
   end
 
+  # One of a thread at work, whose finished turns its agent then hears as a transcript: the
+  # rows of `features/mc/orchestration` on what such a transcript holds.
+  step "the user asks a question in a side chat of {string}", %{args: [thread]} = context do
+    World.post_message(context, thread, "wait here")
+    World.await_running(context, thread)
+    context = context |> Map.put(:parent, thread) |> open(@side) |> ask(@side, @question)
+
+    Map.merge(context, %{
+      prompt: prompt(context),
+      answering: @side,
+      start_run: fn context ->
+        assert %{"status" => "completed"} = World.latest_run(context, @side)
+        context
+      end
+    })
+  end
+
   # --- what it knows of its thread ------------------------------------------------------
 
   step "the agent is still working in {string} after an earlier run finished",
