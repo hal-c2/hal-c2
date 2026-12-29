@@ -804,7 +804,10 @@ defmodule HalC2.Space do
     # Refused first: reaching for the address can publish the MC over Tailscale.
     with {:ok, _} <- transact(space_id, &{[], Sites.fetch(&1, subject)}),
          {:ok, reached} <- reached(where),
-         do: publish(space_id, subject, reached, move: where["tailscale"] == true)
+         do:
+           Sites.publishing(fn ->
+             publish(space_id, subject, reached, move: where["tailscale"] == true)
+           end)
   end
 
   defp publish(space_id, subject, reached, move) do

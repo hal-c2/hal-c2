@@ -752,6 +752,13 @@ describe("orchestration V2 contracts", () => {
       "settled_only",
     );
     expect(() => decode({ ...appOwnedSubagent, completionWake: "sometimes" })).toThrow();
+
+    // Where the task's thread works is unknown until its worktree is made.
+    expect(decode(appOwnedSubagent).checkout).toBeUndefined();
+    const worktree = { worktreePath: "/work/other", branch: "task/a" };
+    expect(decode({ ...appOwnedSubagent, checkout: worktree }).checkout).toEqual(worktree);
+    const root = { worktreePath: null, branch: null };
+    expect(decode({ ...appOwnedSubagent, checkout: root }).checkout).toEqual(root);
   });
 
   it("decodes thread projections with an ordered turn item rendering stream", () => {

@@ -4314,13 +4314,13 @@ export function createComposer(options: ComposerOptions): Composer {
     return (named && oneLine(plainLines(named.label)).trim()) || "another machine";
   };
 
-  /** What the agent gets of the referenced threads its MC cannot read. */
+  /** What the agent gets of the referenced threads on other machines, which it reads there. */
   const elsewhereNotice = (threads: ReturnType<typeof threadsElsewhere>): string | null => {
     const [first, ...more] = threads;
     if (!first) return null;
     return more.length === 0
-      ? `“${first.label}” is on ${machineLabel(first.environmentId)}: the agent gets its title and link, not its history.`
-      : `${threads.length} threads are on other machines: the agent gets their titles and links, not their history.`;
+      ? `“${first.label}” is on ${machineLabel(first.environmentId)}: the agent gets its title and link, and reads its history there.`
+      : `${threads.length} threads are on other machines: the agent gets their titles and links, and reads their history there.`;
   };
 
   /** The machine, unless it is this environment. */

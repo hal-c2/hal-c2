@@ -15,7 +15,8 @@ defmodule HalC2.WorkspaceLease do
   that thread take their turns on (`HalC2.Orchestration`), `{:settle_action, thread_id}`,
   which starts what runs as that thread settles once (`HalC2.Orchestration.SettleAction`), and
   `{:device, thread_id, host, device}`, which opening and closing a device in a thread
-  take their turns on (`HalC2.Devices`).
+  take their turns on (`HalC2.Devices`), and `:site_pictures`, held from copying a site's
+  pictures until the site names them (`HalC2.Space.Sites`).
   """
 
   use GenServer
@@ -50,6 +51,7 @@ defmodule HalC2.WorkspaceLease do
   def held?(path), do: GenServer.whereis(__MODULE__) != nil and key(path) in held()
 
   # Real paths, so a folder reached through a link is the folder it links to.
+  defp key(:site_pictures), do: :site_pictures
   defp key({:repository, _} = repository), do: repository
   defp key({:archive, _} = archive), do: archive
   defp key({:settle_action, _} = action), do: action

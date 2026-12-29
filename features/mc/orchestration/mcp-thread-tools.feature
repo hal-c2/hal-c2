@@ -42,6 +42,7 @@
 #     hal_c2_thread_configuration, hal_c2_thread_organize, hal_c2_thread_transfers,
 #     hal_c2_thread_send_attachments, hal_c2_attachment_prepare_upload, hal_c2_attachment_discard,
 #     orchestrator_capabilities)
+#   apps/server-ex/lib/hal_c2/mcp/tools/elsewhere.ex (hal_c2_thread_read on another machine)
 #   apps/server-ex/lib/hal_c2/mcp/tools/cleanup.ex (hal_c2_worktree_cleanup_preview,
 #     hal_c2_worktree_cleanup_run)
 #   V2 commands issued: message.dispatch (start_immediately, steer_active, restart_active,
@@ -117,6 +118,22 @@ Feature: Agents working with threads through MCP tools
     When another agent reads "t2"
     Then "check the tests" names "caller" as the thread that sent it
     And messages the user typed name no sending thread
+
+  # A prompt can mention a thread of the cluster's other machines (composer/context-references).
+  @mc
+  Scenario: An agent reads a thread on another machine of the cluster
+    Given a cluster of two MCs
+    And the second MC has a thread "Deploy the API" where the user said "Roll it out on Friday"
+    When the agent of "caller" reads the second MC's "Deploy the API"
+    Then it receives "Roll it out on Friday" as a message of the user
+    And the answer says the thread is on the second MC, and links to it there
+
+  @mc
+  Scenario: A thread on a machine that is offline is not said to be missing
+    Given the cluster also holds a machine "Studio" that is offline
+    And "Studio" had a thread "Deploy the API" when it was last seen
+    When the agent of "caller" reads "Studio"'s "Deploy the API"
+    Then it is told "Studio" can't be reached, not that the thread doesn't exist
 
   @mc
   Scenario: Reading a rolled-back thread marks the messages it no longer shows
