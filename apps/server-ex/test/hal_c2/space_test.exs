@@ -6,7 +6,7 @@ defmodule HalC2.SpaceTest do
   use ExUnit.Case
 
   alias HalC2.{Space, Streams}
-  alias HalC2.Space.{Blocks, Decks, ImageFile, Images, Markdown, Order, PageAgent}
+  alias HalC2.Space.{Blocks, Decks, ImageFile, Images, Markdown, Order, PageAgent, Sites}
 
   # A one-pixel PNG, as a client sends an image inline.
   @image %{
@@ -1409,6 +1409,69 @@ defmodule HalC2.SpaceTest do
       refute get_site("/sites/#{space}/#{site["id"]}").resp_body =~ "<img"
     end
 
+    defp aged(file) do
+      File.touch!(file, System.os_time(:second) - 7200)
+      file
+    end
+
+    test "that a stop left behind are removed, and nothing else is", ctx do
+      %{space: space, page: page} = ctx
+      {:ok, site} = Space.publish_page(space, page, @where)
+      assert [%{"id" => id}] = site["pictures"]
+      named = aged(ImageFile.kept(id))
+
+      write = fn name ->
+        file = Path.join(HalC2.Attachments.dir(), name)
+        File.write!(file, @png)
+        file
+      end
+
+      left = aged(write.("space_site_#{HalC2.Environment.uuid4()}.image"))
+      fresh = write.("space_site_#{HalC2.Environment.uuid4()}.image")
+      others = for name <- ["space_site_mine.image", "notes.image"], do: aged(write.(name))
+
+      # A Space whose log lost a row may have named it.
+      lost = fn seqs -> fn state -> put_in(state.stream.damaged, seqs) end end
+      server = HalC2.Streams.ensure("space:" <> space)
+      :sys.replace_state(server, lost.([1]))
+      assert :ok = Sites.remove_leftovers()
+      assert File.exists?(left)
+      :sys.replace_state(server, lost.([]))
+
+      assert :ok = Sites.remove_leftovers()
+      refute File.exists?(left)
+      assert Enum.all?([named, fresh | others], &File.exists?/1)
+    end
+
+    test "are copied and named in one turn, which a removal of leftovers waits for", ctx do
+      %{space: space, page: page} = ctx
+      start_supervised!(HalC2.WorkspaceLease)
+      test = self()
+
+      removal =
+        Task.async(fn ->
+          HalC2.WorkspaceLease.with_lease(:site_pictures, fn ->
+            send(test, :held)
+            receive do: (:go -> kept())
+          end)
+        end)
+
+      assert_receive :held
+      publish = Task.async(fn -> Space.publish_page(space, page, @where) end)
+      await_waiter()
+      send(removal.pid, :go)
+      assert Task.await(removal) == []
+      assert {:ok, %{"pictures" => [%{"id" => id}]}} = Task.await(publish)
+      assert kept() == [ImageFile.kept(id)]
+    end
+
+    defp await_waiter do
+      case :sys.get_state(HalC2.WorkspaceLease) do
+        %{waiting: [_]} -> :ok
+        _ -> await_waiter()
+      end
+    end
+
     test "are reached only by their own site's link", ctx do
       %{space: space, page: page, image: image} = ctx
       {:ok, site} = Space.publish_page(space, page, @where)
@@ -1489,7 +1552,7 @@ defmodule HalC2.SpaceTest do
 
       unpublish =
         Task.async(fn ->
-          Streams.transact(stream, :space, &HalC2.Space.Sites.unpublish(&1, {:page, page}))
+          Streams.transact(stream, :space, &Sites.unpublish(&1, {:page, page}))
         end)
 
       asked.(unpublish)

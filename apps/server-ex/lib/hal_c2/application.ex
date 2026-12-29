@@ -291,6 +291,10 @@ defmodule HalC2.Application do
       Supervisor.child_spec({Task, &HalC2.Projects.drop_deleted_overrides/0},
         id: :drop_deleted_overrides
       ),
+      # Pictures a publish cut off by a stop copied, and no site shows.
+      Supervisor.child_spec({Task, &HalC2.Space.Sites.remove_leftovers/0},
+        id: :site_leftovers
+      ),
       # Projects that ask for it are brought up to date.
       Supervisor.child_spec({Task, &HalC2.Projects.auto_pull/0}, id: :auto_pull),
       # Checkpoints an older version made lose this MC's own files.
