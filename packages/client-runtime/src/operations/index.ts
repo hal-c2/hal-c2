@@ -15,6 +15,7 @@ export {
   linkThreadPullRequest,
   unlinkThreadPullRequest,
   markThreadUnread,
+  mergeThreadBack,
   reorderActiveThread,
   respondToThreadApproval,
   resumeThreadQueue,

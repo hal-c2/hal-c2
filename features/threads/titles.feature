@@ -301,7 +301,7 @@ Feature: Thread titles
     Then a single summary toast reports "Failed to regenerate 2 of 2 thread titles"
 
   # Upstream #36637: regenerate titles on fresh run forks.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A new fork can regenerate its title from inherited conversation
     Given a fork has inherited messages and no follow-up yet
     When the user regenerates its title

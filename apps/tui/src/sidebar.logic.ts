@@ -1,3 +1,5 @@
+import type { SidebarProjectSortOrder } from "@hal-c2/contracts";
+
 import {
   isOwnThread,
   projectLabel,
@@ -90,6 +92,21 @@ export function isWorking(thread: OrchestrationThreadShell): boolean {
   return key === "working" || key === "waiting" || key === "connecting";
 }
 
+/** The name the MC gives a new worktree's branch until it is renamed (`t3` is what T3 Code gave). */
+const TEMPORARY_BRANCH = /^(?:hal-c2|t3)[/-]([0-9a-f]{8}(?:-[0-9a-f-]{27})?)$/;
+
+/**
+ * Whether the searched word names the branch. Every temporary branch begins alike, so one is
+ * found by the hex after that beginning only, with or without the beginning typed before it.
+ */
+export function onBranch(branch: string | null, word: string): boolean {
+  const name = branch?.toLowerCase() ?? "";
+  const hex = TEMPORARY_BRANCH.exec(name)?.[1];
+  if (hex === undefined) return name.includes(word);
+  const typed = word.replace(/^(?:hal-c2|t3)[/-]/, "");
+  return typed !== "" && hex.startsWith(typed);
+}
+
 /** The desktop's order of pinned threads: the user's own, then the rest with the newest first. */
 function pinnedOrder(left: OrchestrationThreadShell, right: OrchestrationThreadShell): number {
   const [a, b] = [left.pinOrderKey, right.pinOrderKey];
@@ -104,16 +121,46 @@ function pinnedOrder(left: OrchestrationThreadShell, right: OrchestrationThreadS
  * messages the user typed leaves the latest message of any kind.
  */
 function workingOrder(left: OrchestrationThreadShell, right: OrchestrationThreadShell): number {
-  const sent = (thread: OrchestrationThreadShell) =>
-    Math.max(
-      timestampMs(thread.createdAt),
-      timestampMs(
-        thread.latestUserAuthoredMessageAt === undefined
-          ? thread.latestUserMessageAt
-          : thread.latestUserAuthoredMessageAt,
-      ),
-    );
-  return sent(right) - sent(left) || left.id.localeCompare(right.id);
+  return lastTyped(right) - lastTyped(left) || left.id.localeCompare(right.id);
+}
+
+const lastTyped = (thread: OrchestrationThreadShell) =>
+  Math.max(
+    timestampMs(thread.createdAt),
+    timestampMs(
+      thread.latestUserAuthoredMessageAt === undefined
+        ? thread.latestUserMessageAt
+        : thread.latestUserAuthoredMessageAt,
+    ),
+  );
+
+/**
+ * The projects in the order the user chose for their folders, as the desktop sorts them: by
+ * the latest thread of the project on any machine, or by the project itself while it has
+ * none. A subagent's or an archived thread moves nothing, and "manual" is as they come.
+ */
+export function orderProjects(
+  { projects, threads }: Pick<OrchestrationShellSnapshot, "projects" | "threads">,
+  order: SidebarProjectSortOrder,
+): OrchestrationShellSnapshot["projects"] {
+  if (order === "manual") return projects;
+  const latest = new Map<string, number>();
+  for (const thread of threads) {
+    if (thread.archivedAt != null || !isOwnThread(thread)) continue;
+    const at = order === "created_at" ? timestampMs(thread.createdAt) : lastTyped(thread);
+    latest.set(thread.projectId, Math.max(latest.get(thread.projectId) ?? 0, at));
+  }
+  const groups = Map.groupBy(projects, (row) => row.repositoryIdentity?.canonicalKey || row.id);
+  return [...groups.values()]
+    .map((rows) => {
+      const busy = rows.flatMap(({ id }) => latest.get(id) ?? []);
+      const own = rows.map((row) =>
+        timestampMs(order === "created_at" ? row.createdAt : row.updatedAt),
+      );
+      return { rows, at: Math.max(...(busy.length > 0 ? busy : own)) };
+    })
+    .toSorted((a, b) => b.at - a.at || a.rows[0]!.title.localeCompare(b.rows[0]!.title))
+    .flatMap(({ rows }) => rows);
 }
 
 /** The desktop's order of active threads: the new ones, then those the user placed by hand. */
@@ -271,6 +318,7 @@ export function buildRows(
   isListed: (thread: OrchestrationThreadShell) => boolean = () => true,
   workingShelf = false,
   closedFolders: ReadonlySet<string> | null = null,
+  projectOrder: SidebarProjectSortOrder = "manual",
 ): Row[] {
   if (!shell) return [];
 
@@ -278,6 +326,7 @@ export function buildRows(
     shell.projects.map((project) => [project.id as string, projectLabel(project)] as const),
   );
   const needle = filter.trim().toLowerCase();
+  const words = needle.split(/\s+/);
   const visibleThreads = shell.threads.filter((thread) => {
     if (thread.archivedAt != null) return false;
     if (!isListed(thread)) return false;
@@ -285,9 +334,8 @@ export function buildRows(
     if (!inScope(projectScopeIds, thread.projectId)) return false;
     if (needle.length === 0) return true;
     const projectTitle = projectTitleById.get(thread.projectId as string) ?? thread.projectId;
-    return (
-      thread.title.toLowerCase().includes(needle) || projectTitle.toLowerCase().includes(needle)
-    );
+    const named = `${thread.title}\n${projectTitle}`.toLowerCase();
+    return words.every((word) => named.includes(word) || onBranch(thread.branch, word));
   });
 
   const pinned: OrchestrationThreadShell[] = [];
@@ -376,7 +424,8 @@ export function buildRows(
   } else {
     rows.push(...pinned.map((thread) => rowFor(thread, "active")));
     const byProject = Map.groupBy(active, (thread) => thread.projectId as string);
-    const folders = projectFolders(shell.projects, (id) => inScope(projectScopeIds, id));
+    const ordered = orderProjects(shell, projectOrder);
+    const folders = projectFolders(ordered, (id) => inScope(projectScopeIds, id));
     const known = new Set(folders.flatMap(({ projectIds }) => projectIds));
     // A thread whose project the MC does not list is not lost with it.
     for (const id of byProject.keys()) {

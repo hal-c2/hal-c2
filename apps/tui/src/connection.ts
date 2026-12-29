@@ -96,6 +96,7 @@ import {
   interruptThreadTurn,
   interruptibleThreadRun,
   markThreadUnread as markThreadUnreadOp,
+  mergeThreadBack as mergeThreadBackOp,
   respondToThreadApproval,
   pinThread,
   reorderActiveThread,
@@ -1241,6 +1242,13 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     selectionBase?: number,
   ) => Promise<number | undefined>;
   readonly renameThread: (threadId: ThreadId, title: string) => Promise<void>;
+  /**
+   * Have the MC make the thread's title anew. It answers at once; the thread's row carries
+   * `requestId` in `titleRegeneration` until the title is made, or kept.
+   */
+  readonly regenerateThreadTitle: (threadId: ThreadId, requestId: string) => Promise<void>;
+  /** Hand what a fork did up to `runId` to the thread it was forked from. */
+  readonly mergeThreadBack: (forkId: ThreadId, sourceId: ThreadId, runId: RunId) => Promise<void>;
   /** Have the thread work in another checkout: a worktree, or (null) the project's own folder. */
   readonly moveThreadToCheckout: (
     threadId: ThreadId,
@@ -2108,6 +2116,22 @@ export function makeTuiClient(
     renameThread: (threadId, title) =>
       runtime.runPromise(
         updateThreadMetadata({ threadId, title: TrimmedNonEmptyString.make(title) }).pipe(
+          Effect.asVoid,
+        ),
+      ),
+
+    regenerateThreadTitle: (threadId, requestId) =>
+      runtime.runPromise(
+        updateThreadMetadata({
+          threadId,
+          commandId: CommandId.make(requestId),
+          regenerateTitle: true,
+        }).pipe(Effect.asVoid),
+      ),
+
+    mergeThreadBack: (forkId, sourceId, runId) =>
+      runtime.runPromise(
+        mergeThreadBackOp({ sourceThreadId: forkId, targetThreadId: sourceId, runId }).pipe(
           Effect.asVoid,
         ),
       ),

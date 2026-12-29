@@ -646,6 +646,8 @@ interface NewDraft {
   readonly checkout?: DraftCheckout | undefined;
   /** Sent: its thread is being made, which takes as long as its worktree does. */
   readonly sending?: boolean;
+  /** The id its thread is being made under, once it is sent. */
+  readonly threadId?: string;
 }
 
 /**
@@ -794,6 +796,8 @@ export interface Composer {
     readonly projectId: string | null;
     /** The draft holds text or an image (an empty one is not listed in the sidebar). */
     readonly hasContent: boolean;
+    /** Set while it is being sent: the thread it becomes. */
+    readonly threadId: string | null;
   } | null;
   /** The new-thread drafts that are not the open one, for their sidebar rows. */
   readonly waitingDrafts: () => ReadonlyArray<{
@@ -4082,7 +4086,10 @@ export function createComposer(options: ComposerOptions): Composer {
     // user may open another draft or change a setting.
     const atSubmit = settings;
     const runtimeMode = draftRuntime(draft);
-    newDraft = { ...draft, sending: true };
+    // Asked again under it after a lost connection, the MC answers with the thread it made;
+    // the thread list knows by it that the draft has become a thread.
+    const threadId = draft.checkout?.threadId ?? NodeCrypto.randomUUID();
+    newDraft = { ...draft, sending: true, threadId };
     if (files.length === 0) creating += 1;
     // The user may have started another draft since: this one's answer leaves it alone.
     const stillShown = () => newDraft?.draftId === draft.draftId;
@@ -4102,9 +4109,6 @@ export function createComposer(options: ComposerOptions): Composer {
             instanceId: modelSelection.instanceId,
             place: client.placeThread,
           });
-    // Asked again under these after a lost connection, the MC answers with the thread it made.
-    const threadId =
-      draft.checkout?.threadId ?? (files.length > 0 ? NodeCrypto.randomUUID() : undefined);
     const ids =
       files.length > 0
         ? { messageId: NodeCrypto.randomUUID(), commandId: NodeCrypto.randomUUID() }
@@ -4114,7 +4118,7 @@ export function createComposer(options: ComposerOptions): Composer {
       // Placed in another checkout, the thread gets no more access than either allows.
       const there = elsewhere ? newThreadRuntime(placed.id, placed, atSubmit) : runtimeMode;
       return {
-        threadId: threadId as ThreadId | undefined,
+        threadId: threadId as ThreadId,
         ids,
         projectId: placed.id,
         projectCwd: placed.workspaceRoot,
@@ -6469,6 +6473,7 @@ export function createComposer(options: ComposerOptions): Composer {
             draftId: newDraft.draftId,
             projectId: newDraft.projectId,
             hasContent: drafts.has(NEW_TARGET),
+            threadId: (newDraft.sending && newDraft.threadId) || null,
           }
         : null,
     waitingDrafts: () =>
