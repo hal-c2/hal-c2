@@ -5,8 +5,13 @@ name: CI
 # calls them whole, scenarios included.
 #
 # Cheapest first: `changes` picks the jobs a commit needs, and nothing of the MC's starts
-# until mc_check has passed, so a formatting slip costs a minute, not every runner the
-# repository may use at once. A job that fails can be re-run alone.
+# until mc_check has passed, so a formatting slip costs a minute, not a runner per job. A
+# job that fails can be re-run alone.
+#
+# The organisation is on GitHub's Free plan, which runs 20 jobs at once over all its
+# repositories, 5 of them on macOS (https://docs.github.com/en/actions/reference/limits);
+# the rest wait. One pull request seldom fills that, but ten pushed together beside a main
+# check did, for half an hour (2026-12-29): weigh a wider matrix against it.
 #
 # A pull request runs only the quick tier (mc_check, unit tests, the TUI), and its
 # `CI result` is the one check main's ruleset requires. A merge to main runs only mc_check,
@@ -22,10 +27,9 @@ name: CI
 # On a pull request the first failure stops the run: each job ends with a step that, after a
 # failed step, cancels the whole run (`gh run cancel`), and a matrix fails fast. The failed job
 # keeps its conclusion, failure; the jobs it stops report cancelled, and `CI result` still
-# runs and fails on them. So no runner keeps working on a run already lost while the
-# organisation's two free runners have hundreds of jobs queued. A push to main, the main check, the
-# nightly run and a dispatch run every job to its end, so the `main-check` issue lists every
-# break.
+# runs and fails on them. So no runner keeps working on a run already lost while other jobs
+# wait for one of the 20. A push to main, the main check, the nightly run and a dispatch run
+# every job to its end, so the `main-check` issue lists every break.
 #
 # The MC jobs run with Mix's build lock off (MIX_OS_CONCURRENCY_LOCK): each runs one mix at a
 # time on its own machine, and before Elixir 1.21 a lock taken again can draw the TCP port it
@@ -177,7 +181,7 @@ jobs:
       - name: A stalled hub test run is ended and named
         run: python3 .github/scripts/stall-watch.test.py
 
-      - name: Every feature file runs in exactly one MC scenarios job
+      - name: Every feature file and every MC test chunk runs in exactly one job
         run: python3 .github/scripts/ci-changes.test.py
 
       # Fail fast (the header): on a pull request the run's other jobs stop and their
@@ -221,7 +225,7 @@ jobs:
         run: mix format --check-formatted
 
       # Formatting of the native helpers that no workspace's `cargo fmt` reaches (mermaid has its own
-      # check in the mc job; native/syntax is checked in desktop.yml).
+      # check in mc_helpers; native/syntax is checked in desktop.yml).
       - name: Check the native helpers are rustfmt-clean
         run: |
           for crate in machine-files pid-kill resource-monitor agent-microvm hyprland-snap-shot kde-snap-shot; do
@@ -340,6 +344,49 @@ jobs:
           RUN: ${{ github.run_id }}
           REPO: ${{ github.repository }}
 
+  # The native helpers' own tests, once: every MC tests job runs the helpers themselves.
+  mc_helpers:
+    name: MC native helpers
+    needs: [changes, mc_check]
+    if: needs.changes.outputs.unit == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
+    # Over the sum of the steps' own limits, so a step's fires first and keeps its log.
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      # The orphan reaper kills through it, and with `kill` without it (HalC2.Subprocess.Orphans).
+      - name: Test the pid-kill helper
+        timeout-minutes: 5
+        run: cargo test --locked --manifest-path native/pid-kill/Cargo.toml
+
+      # What a launch leaves behind. No guest boots, so it needs neither KVM nor the image.
+      - name: Test the agent microVM launcher
+        timeout-minutes: 5
+        run: cargo test --locked --manifest-path native/agent-microvm/Cargo.toml
+
+      - name: Test the Mermaid helper
+        timeout-minutes: 10
+        run: |
+          cargo fmt --check --manifest-path native/mermaid/Cargo.toml
+          cargo test --locked --manifest-path native/mermaid/Cargo.toml
+
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
   mc:
     name: MC tests
     needs: [changes, mc_check]
@@ -348,13 +395,26 @@ jobs:
     permissions:
       contents: read
       actions: write # the fail-fast step cancels the run
-    # The sum of the steps' own limits: the eight test chunks' 20 each, the build's 15, the
-    # three install steps' (fuse3, bubblewrap, ripgrep) 10 each, and 5 for checkout, setup
-    # and the helper builds. So a stalled download can't cancel a passing suite (at 15 one
+    # The sum of the steps' own limits: the two test chunks' 20 each, the build's 15, the
+    # three install steps' (fuse3, bubblewrap, ripgrep) and the helper builds' 10 each, and 5
+    # for checkout and setup. So a stalled download can't cancel a passing suite (at 15 one
     # was cancelled as it finished, #1494), and a step's own limit always fires first and
-    # keeps its log. The slowest recent whole suite took 892 s; each chunk ends by listing
-    # its slowest tests and modules.
-    timeout-minutes: 210
+    # keeps its log.
+    timeout-minutes: 100
+    # The suite is eight chunks of its test files (mc-test-chunk.sh), two to a job, paired by
+    # their times on 2026-12-29 (145, 497, 196, 225, 395, 320, 215 and 322 s, 2,315 in all)
+    # so that the jobs end together: pair them again when one job is the last by minutes.
+    # Four jobs, not eight: replayed over that day's runs with 20 jobs at once, more made
+    # the other jobs wait longer for a minute or two less here. ci-changes.test.py holds
+    # the pairs to every chunk once.
+    strategy:
+      fail-fast: ${{ github.event_name == 'pull_request' }}
+      matrix:
+        include:
+          - { first: 1, second: 2 }
+          - { first: 3, second: 5 }
+          - { first: 4, second: 8 }
+          - { first: 6, second: 7 }
     env:
       MIX_ENV: test
       MIX_OS_CONCURRENCY_LOCK: "0" # the header
@@ -404,81 +464,52 @@ jobs:
         timeout-minutes: 10
         run: '"$GITHUB_WORKSPACE"/.github/scripts/install-ripgrep.sh'
 
-      - name: Build the machine-files helper
-        run: |
-          cargo build --locked --release --manifest-path ../../native/machine-files/Cargo.toml
+      # What the tests run of native/, which mc_helpers tests: the folders of other machines
+      # (HalC2.MachineFiles), the orphan reaper's kill (HalC2.Subprocess.Orphans) and the
+      # diagrams (HalC2.Mermaid), whose tests skip without theirs. Building them takes over a
+      # minute, so the binaries are cached under all they are built from.
+      - name: Cache the native helpers
+        id: helpers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            native/machine-files/target/release/hal-c2-machine-files
+            native/pid-kill/target/release/hal-c2-pid-kill
+            native/mermaid/target/release/hal-c2-mermaid
+          key: mc-helpers-ubuntu-24.04-${{ hashFiles('native/machine-files/**', 'native/pid-kill/**', 'native/mermaid/**') }}
 
-      # The orphan reaper kills through it, and with `kill` without it (HalC2.Subprocess.Orphans).
-      - name: Test the pid-kill helper
+      - name: Build the native helpers
+        if: steps.helpers.outputs.cache-hit != 'true'
+        timeout-minutes: 10
         run: |
-          cargo test --locked --manifest-path ../../native/pid-kill/Cargo.toml
-          cargo build --locked --release --manifest-path ../../native/pid-kill/Cargo.toml
-
-      # What a launch leaves behind. No guest boots, so it needs neither KVM nor the image.
-      - name: Test the agent microVM launcher
-        run: cargo test --locked --manifest-path ../../native/agent-microvm/Cargo.toml
-
-      # HalC2.Mermaid draws with it; its tests skip without it.
-      - name: Test the Mermaid helper
-        run: |
-          cargo fmt --check --manifest-path ../../native/mermaid/Cargo.toml
-          cargo test --locked --manifest-path ../../native/mermaid/Cargo.toml
-          cargo build --locked --release --manifest-path ../../native/mermaid/Cargo.toml
+          for crate in machine-files pid-kill mermaid; do
+            cargo build --locked --release --manifest-path ../../native/$crate/Cargo.toml
+          done
 
       - name: Build
         id: build
         timeout-minutes: 15
         run: mix compile
 
-      # The suite runs as eight steps of a slice of the test files each, and each chunk
-      # runs after one fails: a runner lost mid-run (#2675) keeps the logs of the chunks
-      # before, and the chunk it died in names a few dozen files (mc-test-chunk.sh). Each
-      # step has its own limit, under the job's: a step that runs out fails with its log
-      # kept, where the job's limit throws the log away. The limit is 20 minutes, not 10:
-      # CodeReviewTest alone takes 8 to 11 (#2679). Each runs in a session and a
-      # memory-capped cgroup of its own, which say what a run that eats the runner's
-      # memory or signals its process group did, instead of taking the runner down
-      # (mc-capped.sh). Not `--slowest`: it turns on `--trace`, which runs one module at a
-      # time without timeouts.
-      - name: Test, chunk 1 of 8
+      # Each chunk is a step of its own, and the second runs after the first fails: a runner
+      # lost mid-run (#2675) keeps the log of the chunk before, and the chunk it died in names
+      # a few dozen files (mc-test-chunk.sh). Each step has its own limit, under the job's: a
+      # step that runs out fails with its log kept, where the job's limit throws the log away.
+      # The limit is 20 minutes, not 10: chunk 2, with CodeReviewTest's four minutes in it,
+      # has taken 12. Each runs in a session and a memory-capped cgroup of its own, which say
+      # what a run that eats the runner's memory or signals its process group did, instead of
+      # taking the runner down (mc-capped.sh). Each ends by listing its slowest tests and
+      # modules. Not `--slowest`: it turns on `--trace`, which runs one module at a time
+      # without timeouts.
+      - name: Test, chunk ${{ matrix.first }} of 8
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 20
-        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 1 8'
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh ${{ matrix.first }} 8'
 
-      - name: Test, chunk 2 of 8
+      - name: Test, chunk ${{ matrix.second }} of 8
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 20
-        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 2 8'
-
-      - name: Test, chunk 3 of 8
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 20
-        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 3 8'
-
-      - name: Test, chunk 4 of 8
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 20
-        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 4 8'
-
-      - name: Test, chunk 5 of 8
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 20
-        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 5 8'
-
-      - name: Test, chunk 6 of 8
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 20
-        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 6 8'
-
-      - name: Test, chunk 7 of 8
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 20
-        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 7 8'
-
-      - name: Test, chunk 8 of 8
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 20
-        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 8 8'
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh ${{ matrix.second }} 8'
 
       # Fail fast (the header): on a pull request the run's other jobs stop and their
       # runners go back to the queue. From the workspace, so it runs when checkout failed.
@@ -979,6 +1010,7 @@ jobs:
         ledger,
         mc_check,
         mc_audit,
+        mc_helpers,
         mc,
         mc_props,
         mc_proofs,

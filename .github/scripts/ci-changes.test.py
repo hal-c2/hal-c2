@@ -1,4 +1,5 @@
-"""ci-changes.sh runs every feature file in exactly one scenario job, a changed one's included."""
+"""ci-changes.sh runs every feature file in exactly one scenario job, a changed one's included,
+and ci.yml's MC tests jobs run every chunk of the unit tests once."""
 
 import json
 import os
@@ -80,6 +81,17 @@ class ScenarioGroups(unittest.TestCase):
                 selected[file] = group
         self.assertEqual(selected["providers/9router.feature"], "rest")
         self.assertEqual(selected["somewhere-new/deep/thing.feature"], "rest")
+
+
+class UnitChunks(unittest.TestCase):
+    def test_the_mc_tests_jobs_run_every_chunk_once(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = re.search(r"^  mc:\n(.*?)^  \S", workflow, re.M | re.S)[1]
+        pairs = re.findall(r"^ +- \{ first: (\d+), second: (\d+) \}$", job, re.M)
+        steps = re.findall(r"mc-test-chunk\.sh \$\{\{ matrix\.(\w+) \}\} (\d+)'", job)
+        self.assertEqual([name for name, _ in steps], ["first", "second"])
+        [of] = {int(of) for _, of in steps}
+        self.assertEqual(sorted(int(k) for pair in pairs for k in pair), list(range(1, of + 1)))
 
 
 if __name__ == "__main__":
