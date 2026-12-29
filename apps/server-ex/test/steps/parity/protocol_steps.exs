@@ -459,21 +459,21 @@ defmodule HalC2.Steps.Parity.Protocol do
 
   @adapter_script Path.expand("../../support/v3_unsupported_call.ts", __DIR__)
 
-  # A method the TypeScript client offers that the adapter does not carry.
-  step "a client calls a method the protocol 3 adapter does not carry", context do
+  # The adapter hands a plain call it does not know to the MC; a stream needs a shape of its own.
+  step "a client opens a subscription the protocol 3 adapter does not carry", context do
     {:ok, ticket, _} = ticket()
     url = "ws://127.0.0.1:#{context.mc.port}/ws?wsTicket=#{ticket}"
-    args = [@adapter_script, url, context.mc.environment, "provider.install.start"]
+    args = [@adapter_script, url, context.mc.environment, "subscribeTerminalEvents"]
     {out, status} = System.cmd("bun", args, stderr_to_stdout: true)
     assert status == 0, out
     line = out |> String.split("\n", trim: true) |> List.last()
     Map.put(context, :adapter, JSON.decode!(line))
   end
 
-  step "the call fails in the client saying the method is not served by protocol-3 environments yet",
+  step "it fails in the client saying the method is not served by protocol-3 environments yet",
        context do
     assert context.adapter["error"] ==
-             "provider.install.start is not served by protocol-3 environments yet"
+             "subscribeTerminalEvents is not served by protocol-3 environments yet"
 
     context
   end
