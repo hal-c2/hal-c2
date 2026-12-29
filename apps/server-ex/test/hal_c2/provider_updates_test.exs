@@ -1043,9 +1043,14 @@ defmodule HalC2.ProviderUpdatesTest do
     test "shares one read with those asked for meanwhile, and all answer with what it found",
          %{tmp_dir: dir, gate: gate} do
       checks = check(3)
-      HalC2.Test.HeldCommand.let_go(HalC2.Test.HeldCommand.await_held(gate))
+      held = HalC2.Test.HeldCommand.await_held(gate)
+      # Reading the list of providers is not what the checks are waiting on.
+      HalC2.Environment.providers()
+      assert %{latest_versions: %{waiters: [_, _, _]}} = :sys.get_state(HalC2.SkillScans)
+      HalC2.Test.HeldCommand.let_go(held)
 
-      for {:ok, %{"providers" => providers}} <- Task.await_many(checks, HalC2.Test.Wait.ms()) do
+      for answer <- Task.await_many(checks, HalC2.Test.Wait.ms()) do
+        assert {:ok, %{"providers" => providers}} = answer
         codex = Enum.find(providers, &(&1["instanceId"] == "codex"))
         assert codex["versionAdvisory"]["latestVersion"] == "9.9.10"
       end
