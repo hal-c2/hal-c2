@@ -24,36 +24,25 @@ fn on_screen(world: &World, object_name: &str) -> bool {
         .is_some_and(|item| world.flag(item, "visible"))
 }
 
-/// A request item of `kind` waiting on the runtime-request `id`, `status`.
-fn request(world: &mut World, kind: &str, status: &str, fields: Value) -> Outcome {
+/// An approval item with these `fields`, waiting on a live runtime request.
+fn request_approval(world: &mut World, fields: Value) -> Outcome {
     let id = format!("request-{}", world.mc.part::<FakeStreams>().ordinal + 1);
     stream::set(
         world,
         "runtime-request",
         &id,
-        json!({"id": id, "status": status, "responseCapability": {"type": "live"}}),
+        json!({"id": id, "status": "pending", "responseCapability": {"type": "live"}}),
     )?;
     world.sync()?;
     let mut item = fields;
     item["requestId"] = json!(id);
     item["status"] = json!("waiting");
-    stream::add_item(world, kind, item)?;
+    stream::add_item(world, "approval_request", item)?;
     world.sync()
 }
 
 pub fn register(steps: &mut Steps) {
-    steps.step(
-        "the client hears that an approval was resolved before it hears that it was asked",
-        |world, _, _| {
-            request(
-                world,
-                "approval_request",
-                "resolved",
-                json!({"requestKind": "command", "prompt": "npm test"}),
-            )
-        },
-    );
-    steps.step("the approval is not offered to the user", |world, _, _| {
+    steps.surface_step("the approval is not offered to the user", |world, _, _| {
         expect!(
             listed(world, "approvals").is_empty(),
             "the turn is {}",
@@ -86,12 +75,7 @@ pub fn register(steps: &mut Steps) {
     steps.surface_step(
         &format!("a thread recorded an approval of the native type {Q}"),
         |world, c, _| {
-            request(
-                world,
-                "approval_request",
-                "pending",
-                json!({"requestType": c[0], "prompt": "npm test"}),
-            )?;
+            request_approval(world, json!({"requestType": c[0], "prompt": "npm test"}))?;
             // The Background connected the phone without its screen, which
             // opens on the Background's thread.
             world.open()

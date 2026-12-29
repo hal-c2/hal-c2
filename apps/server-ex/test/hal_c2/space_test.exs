@@ -1274,6 +1274,211 @@ defmodule HalC2.SpaceTest do
     end
   end
 
+  describe "a site's pictures" do
+    @where %{"baseUrl" => "http://mc.test:1"}
+
+    defp kept, do: Path.wildcard(Path.join(HalC2.Attachments.dir(), "space_site_*"))
+
+    defp get_site(path) do
+      :get |> Plug.Test.conn(path) |> HalC2.Web.Router.call(HalC2.Web.Router.init([]))
+    end
+
+    setup %{space: space} do
+      {:ok, image} = Space.add_image(space, upload(), "cat.png")
+      page = page!(space, "Roadmap")
+      {:ok, _} = Space.insert_block(space, page, %{"kind" => "image", "imageId" => image["id"]})
+      %{image: image["id"], page: page}
+    end
+
+    test "are its own: an image trashed and deleted later still shows", ctx do
+      %{space: space, page: page, image: image} = ctx
+      {:ok, site} = Space.publish_page(space, page, @where)
+      assert [%{"id" => id, "imageId" => ^image, "width" => 3, "height" => 2}] = site["pictures"]
+
+      {:ok, _} = Space.trash_image(space, image)
+      assert %{"behind" => true} = Space.site(space, site["id"])
+      {:ok, _} = Space.restore_image(space, image)
+      assert %{"behind" => false} = Space.site(space, site["id"])
+      {:ok, _} = Space.trash_image(space, image)
+      {:ok, _} = Space.delete_image(space, image)
+
+      shown = get_site("/sites/#{space}/#{site["id"]}")
+      assert shown.resp_body =~ ~s(<img src="#{site["id"]}/#{id}" width="3" height="2")
+      picture = get_site("/sites/#{space}/#{site["id"]}/#{id}")
+      assert {picture.status, picture.resp_body} == {200, @png}
+      assert Plug.Conn.get_resp_header(picture, "content-type") == ["image/png"]
+      assert Plug.Conn.get_resp_header(picture, "x-content-type-options") == ["nosniff"]
+      assert Plug.Conn.get_resp_header(picture, "access-control-allow-origin") == []
+
+      # Published now, the image is its caption, and the picture is gone.
+      {:ok, again} = Space.publish_page(space, page, @where)
+      refute Map.has_key?(again, "pictures")
+      assert kept() == []
+      assert get_site("/sites/#{space}/#{site["id"]}/#{id}").status == 404
+      refute get_site("/sites/#{space}/#{site["id"]}").resp_body =~ "<img"
+    end
+
+    test "are reached only by their own site's link", ctx do
+      %{space: space, page: page, image: image} = ctx
+      {:ok, site} = Space.publish_page(space, page, @where)
+      {:ok, deck} = Space.create_deck(space, "Pitch")
+      {:ok, _} = Space.insert_slide(space, deck["id"], %{"title" => "One", "imageId" => image})
+      {:ok, other} = Space.publish_deck(space, deck["id"], @where)
+      assert [%{"id" => mine}] = site["pictures"]
+      assert [%{"id" => theirs}] = other["pictures"]
+      assert mine != theirs
+
+      for {token, id, status} <- [
+            {site["id"], mine, 200},
+            {other["id"], theirs, 200},
+            {site["id"], theirs, 404},
+            {other["id"], mine, 404},
+            {site["id"], image, 404},
+            {site["id"], "..%2Fspace_image_#{image}.image", 404},
+            {"nothing", mine, 404}
+          ],
+          do: assert(get_site("/sites/#{space}/#{token}/#{id}").status == status, id)
+    end
+
+    test "keep their addresses when published again with nothing changed", ctx do
+      %{space: space, page: page} = ctx
+      {:ok, site} = Space.publish_page(space, page, @where)
+      files = kept()
+      stream = Space.stream_id(space)
+      sequence = Streams.sequence(stream)
+
+      assert {:ok, ^site} = Space.publish_page(space, page, @where)
+      assert Streams.sequence(stream) == sequence
+      assert kept() == files
+
+      # Another picture on the page is one more copy, beside the one there was.
+      {:ok, other} = Space.add_image(space, upload(), "dog.png")
+      spec = %{"kind" => "image", "imageId" => other["id"]}
+      {:ok, _} = Space.insert_block(space, page, spec)
+      {:ok, more} = Space.publish_page(space, page, @where)
+      assert [had, _] = more["pictures"]
+      assert [had] == site["pictures"]
+      assert length(kept()) == 2
+    end
+
+    test "are copied again when the site came down while it was published again", ctx do
+      %{space: space, page: page} = ctx
+      {:ok, site} = Space.publish_page(space, page, @where)
+      [%{"id" => old}] = site["pictures"]
+      stream = Space.stream_id(space)
+      test = self()
+
+      # Holds the Space's stream, so that what is asked meanwhile waits in the order it came.
+      hold = fn ->
+        Task.async(fn ->
+          Streams.transact(stream, :space, fn _ ->
+            send(test, {:held, self()})
+            receive do: (:go -> {[], :ok})
+          end)
+        end)
+      end
+
+      asked = fn %Task{pid: pid} ->
+        assert_receive {:trace, _, :receive, {:"$gen_call", {^pid, _}, _}}, 5_000
+      end
+
+      first = hold.()
+      assert_receive {:held, server}, 5_000
+      :erlang.trace(server, true, [:receive])
+      publish = Task.async(fn -> Space.publish_page(space, page, @where) end)
+      asked.(publish)
+      second = hold.()
+      asked.(second)
+      send(server, :go)
+
+      # The publish has its go-ahead and asks for the state it copies the pictures from.
+      # The site comes down right after that, before what was copied can be published.
+      assert_receive {:held, ^server}, 5_000
+      asked.(publish)
+
+      unpublish =
+        Task.async(fn ->
+          Streams.transact(stream, :space, &HalC2.Space.Sites.unpublish(&1, {:page, page}))
+        end)
+
+      asked.(unpublish)
+      send(server, :go)
+      assert {:ok, new} = Task.await(publish)
+      :erlang.trace(server, false, [:receive])
+      Task.await_many([first, second, unpublish])
+
+      HalC2.Space.Sites.remove_pictures([old])
+      assert new["id"] != site["id"]
+      assert [%{"id" => id}] = new["pictures"]
+      assert kept() == [ImageFile.kept(id)]
+      assert {:ok, _, "image/png"} = Space.site_picture(space, new["id"], id)
+    end
+
+    test "copied for a site that is not published after all go, and no others", ctx do
+      %{space: space, page: page} = ctx
+      {:ok, _} = Space.publish_page(space, page, @where)
+      files = kept()
+      {:ok, other} = Space.add_image(space, upload(), "dog.png")
+      spec = %{"kind" => "image", "imageId" => other["id"]}
+      {:ok, _} = Space.insert_block(space, page, spec)
+
+      {:ok, state} = Space.state(space)
+      {:ok, taken} = HalC2.Space.Sites.take(state, {:page, page})
+      assert length(kept()) == 2
+      HalC2.Space.Sites.drop(taken)
+      assert kept() == files
+    end
+
+    test "go with the site, however it comes down", ctx do
+      %{space: space, page: page, image: image} = ctx
+      {:ok, _} = Space.publish_page(space, page, @where)
+      {:ok, _} = Space.publish_page(space, page, @where)
+      assert [_] = kept()
+      {:ok, _} = Space.unpublish_page(space, page)
+      assert kept() == []
+
+      {:ok, _} = Space.publish_page(space, page, @where)
+      {:ok, _} = Space.trash_page(space, page)
+      assert kept() == []
+      assert {:error, :trashed, _} = Space.publish_page(space, page, @where)
+      assert kept() == []
+
+      {:ok, deck} = Space.create_deck(space, "Pitch")
+      {:ok, _} = Space.insert_slide(space, deck["id"], %{"imageId" => image})
+      {:ok, _} = Space.publish_deck(space, deck["id"], @where)
+      assert [_] = kept()
+      {:ok, _} = Space.trash_deck(space, deck["id"])
+      assert kept() == []
+      assert File.exists?(ImageFile.existing(image))
+    end
+
+    test "an image by an outside address stays its caption", %{space: space} do
+      page = page!(space, "Links")
+      spec = %{"kind" => "image", "text" => "Far", "url" => "https://example.test/a.png"}
+      {:ok, _} = Space.insert_block(space, page, spec)
+      {:ok, site} = Space.publish_page(space, page, @where)
+      assert site["snapshot"]["blocks"] == [%{"kind" => "image", "text" => "Far"}]
+      refute Map.has_key?(site, "pictures")
+    end
+  end
+
+  describe "a slide's image" do
+    test "is a live one of the Space, and can be taken off", %{space: space} do
+      {:ok, image} = Space.add_image(space, upload(), "cat.png")
+      {:ok, deck} = Space.create_deck(space, "Pitch")
+      {:ok, slide} = Space.insert_slide(space, deck["id"], %{"title" => "One", "imageId" => nil})
+      refute Map.has_key?(slide, "imageId")
+      show = &Space.update_slide(space, slide["id"], %{"imageId" => &1})
+
+      assert {:error, :not_found, _} = show.("nothing")
+      assert {:ok, %{"imageId" => id, "title" => "One"}} = show.(image["id"])
+      assert id == image["id"]
+      assert {:ok, %{"imageId" => nil}} = show.(nil)
+      {:ok, _} = Space.trash_image(space, image["id"])
+      assert {:error, :trashed, _} = show.(image["id"])
+    end
+  end
+
   describe "a page copied into another Space" do
     setup do
       {:ok, other} = Space.create("Shared")

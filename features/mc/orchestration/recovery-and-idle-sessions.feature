@@ -230,7 +230,8 @@ Feature: Recovering from restarts and releasing idle sessions
   # here is one the child marked.
   @mc @priority-high
   Scenario Outline: A task whose child waited on work the restart stopped is not completed by it
-    Given thread "parent" has a running turn on "codex" in worktree "/work/p"
+    Given the project does not continue threads after an update
+    And thread "parent" has a running turn on "codex" in worktree "/work/p"
     And a task delegated to "t1" ended its turn to wait on <work>
     When the MC restarts
     Then the task delegated to "t1" ends "interrupted", not "completed"

@@ -112,6 +112,7 @@ mod scheduled_tasks;
 mod scripted_run;
 mod server_updates_parity_prop;
 mod settings;
+mod settings_arrival_prop;
 mod settings_routes_parity_prop;
 mod shell_examples;
 mod shell_layouts;

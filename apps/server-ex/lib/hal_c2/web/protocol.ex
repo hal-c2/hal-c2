@@ -152,7 +152,8 @@ defmodule HalC2.Web.Protocol do
       {"t": "terminal", "id", "event"}   (TerminalAttachStreamEvent)
       {"t": "terminals", "id", "event"}  (TerminalMetadataStreamEvent)
       {"t": "vcs", "id", "event"}        (VcsStatusStreamEvent)
-      {"t": "spacePresence", "id", "viewers"} (SpacePresenceStreamEvent)
+      {"t": "spacePresence", "id", "viewers"} (SpacePresenceStreamEvent; the client says
+        where it is on the page itself with the RPC space.presence.update)
       {"t": "gitAction", "id", "event"}  (GitActionProgressEvent)
       {"t": "providerAuth", "id", "state"} (ProviderAuthState)
       {"t": "providerInstall", "id", "state"} (ProviderInstallState)

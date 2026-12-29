@@ -104,7 +104,7 @@ Feature: Saving settings from the desktop
       Then the MC saved the change at version 0
 
     # Upstream #18406: changes made while the first snapshot loaded were lost.
-    @backlog @mc
+    @mc
     Scenario: A change made while a client loads its settings reaches it
       Given a client has asked for its settings and not yet received them
       When another client changes a setting

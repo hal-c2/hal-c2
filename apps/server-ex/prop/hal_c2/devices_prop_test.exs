@@ -110,6 +110,7 @@ defmodule HalC2.DevicesPropTest do
             {"PATH", bin <> ":" <> System.get_env("PATH", "")},
             {"ANDROID_HOME", sdk},
             {"ANDROID_SDK_ROOT", nil},
+            {"SERVE_EMU_FFMPEG", Path.join(@support, "fake_ffmpeg.sh")},
             {"FAKE_HUB_SIMULATORS", nil},
             {"FAKE_HUB_EMULATORS", nil},
             {"FAKE_HUB_EXIT_AT_START", nil},

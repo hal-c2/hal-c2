@@ -36,6 +36,27 @@ defmodule HalC2.SettingsTest do
     assert {^doc, _} = Settings.get()
   end
 
+  test "threads continue after restarts unless the user turned that off", %{path: path} do
+    off = %{"continueThreadsAfterServerUpdate" => false}
+    on = %{"continueThreadsAfterServerUpdate" => true}
+    assert Settings.continue_threads?("shop")
+
+    {:ok, _} = put(%{"projectSettingsOverrides" => %{"shop" => off}})
+    refute Settings.continue_threads?("shop")
+    assert Settings.continue_threads?("docs")
+
+    {:ok, _} = put(Map.put(off, "projectSettingsOverrides", %{"shop" => on}))
+    assert Settings.continue_threads?("shop")
+    refute Settings.continue_threads?("docs")
+
+    # A file that cannot be read may say off, and so may settings that are not there.
+    :ok = stop_supervised(Settings)
+    refute Settings.continue_threads?("shop")
+    File.write!(path, "{")
+    start_supervised!(Settings)
+    refute Settings.continue_threads?("shop")
+  end
+
   # A run that counts as far as the last one did must not take a write made on what that
   # one held: the server crashing alone (its heir keeps the table), and the MC restarting.
   for how <- [:crash, :restart] do
@@ -144,6 +165,42 @@ defmodule HalC2.SettingsTest do
 
     assert {:ok, _} = put(Map.put(document.("token"), "other", true))
     assert JSON.decode!(File.read!(path)) == Map.put(current, "other", true)
+  end
+
+  test "a client that makes a second default action run on settle takes it from the first" do
+    action = &%{"id" => &1, "name" => &1, "command" => "x", "runOnSettle" => true}
+    {:ok, _} = put(%{"defaultProjectScripts" => [action.("a")]})
+    {:ok, _} = put(%{"defaultProjectScripts" => [action.("a"), action.("b")]})
+    {settings, _} = Settings.get()
+
+    assert [false, true] =
+             for(script <- settings["defaultProjectScripts"], do: script["runOnSettle"])
+  end
+
+  # What was chosen is told from what the client had, not from what the file has by now.
+  test "a client's choice of settle action wins over one the file got meanwhile", %{path: path} do
+    action = &%{"id" => &1, "name" => &1, "command" => "x", "runOnSettle" => &2}
+    {:ok, _} = put(%{"defaultProjectScripts" => [action.("a", true), action.("b", false)]})
+    edited = %{"defaultProjectScripts" => [action.("a", false), action.("b", true)]}
+    File.write!(path, JSON.encode!(edited))
+
+    {:ok, _} = put(%{"defaultProjectScripts" => [action.("a", true), action.("b", true)]})
+
+    assert %{"defaultProjectScripts" => [%{"runOnSettle" => false}, %{"runOnSettle" => true}]} =
+             JSON.decode!(File.read!(path))
+  end
+
+  test "a settle action the MC saves wins over one the file got meanwhile", %{path: path} do
+    action = &%{"id" => &1, "name" => &1, "command" => "x", "runOnSettle" => &2}
+    {:ok, _} = put(%{"defaultProjectScripts" => [action.("a", false), action.("b", true)]})
+    edited = %{"defaultProjectScripts" => [action.("a", true), action.("b", false)]}
+    File.write!(path, JSON.encode!(edited))
+
+    chosen = [action.("a", true), action.("b", true)]
+    {:ok, _} = Settings.update(&Map.put(&1, "defaultProjectScripts", chosen))
+
+    assert %{"defaultProjectScripts" => [%{"runOnSettle" => false}, %{"runOnSettle" => true}]} =
+             JSON.decode!(File.read!(path))
   end
 
   # The secret goes from the store; the file the user edited or removed stays theirs.

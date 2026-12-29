@@ -26,13 +26,15 @@ describe("HalC2ProjectFile", () => {
         },
         { name: "Test", command: "pnpm test" },
         { name: "Setup", command: "pnpm i", runOnWorktreeCreate: true, async: false },
+        { name: "Teardown", command: "pnpm clean", runOnSettle: true, stopOnSettle: false },
       ],
     });
 
     expect(decoded.iconPath).toBe("assets/logo.svg");
-    expect(decoded.scripts).toHaveLength(3);
+    expect(decoded.scripts).toHaveLength(4);
     expect(decoded.scripts?.[1]).toEqual({ name: "Test", command: "pnpm test" });
     expect(decoded.scripts?.[2]?.async).toBe(false);
+    expect(decoded.scripts?.[3]).toMatchObject({ runOnSettle: true, stopOnSettle: false });
   });
 
   it("decodes an empty object and ignores unknown fields", () => {

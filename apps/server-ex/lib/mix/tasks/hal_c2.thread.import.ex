@@ -8,7 +8,8 @@ defmodule Mix.Tasks.HalC2.Thread.Import do
 
   Without `--project` the thread goes into the one project that is a checkout of the
   same repository. Nothing is written unless the whole file checks out, and an import
-  that fails part way removes the files it copied.
+  that fails part way removes the files it copied. A copy of the home's database from
+  before the import is kept beside it, in place of the one an earlier import kept.
 
   Stop the MC of the home first: the import refuses while one runs.
   """

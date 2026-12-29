@@ -784,6 +784,16 @@ export const ServerDirectEndpoint = Schema.Struct({
 });
 export type ServerDirectEndpoint = typeof ServerDirectEndpoint.Type;
 
+/** A time the server's machine was too busy for it to run at all. */
+export const ServerFreeze = Schema.Struct({
+  detectedAt: IsoDateTime,
+  durationMs: NonNegativeInt,
+  /** The machine's one-minute load, where the system says it. */
+  loadAverage: Schema.optionalKey(Schema.Number),
+  cpuCount: PositiveInt,
+});
+export type ServerFreeze = typeof ServerFreeze.Type;
+
 export const ServerConfig = Schema.Struct({
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
@@ -813,6 +823,11 @@ export const ServerConfig = Schema.Struct({
    * servers that predate the field.
    */
   lowDrives: Schema.optionalKey(Schema.Array(LowDrive)),
+  /**
+   * The server's last freeze of 5 seconds or more, for 5 minutes after it. A client tells
+   * its user of one once, by `detectedAt`. Absent when there was none.
+   */
+  lastFreeze: Schema.optionalKey(ServerFreeze),
   observability: ServerObservability,
   settings: ServerSettings,
   /** Whether shell subscriptions can emit an opt-in catch-up completion marker. */

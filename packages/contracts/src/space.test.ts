@@ -11,9 +11,13 @@ import {
   SpaceDeckAgent,
   SpaceDeckAskAgentInput,
   SpaceDeckCreateInput,
+  SpaceDeckSite,
   SpaceFilesListResult,
   SpacePageAskAgentInput,
   SpacePageScheduleSetInput,
+  SpacePresenceStreamEvent,
+  SpacePresenceUpdateInput,
+  SpaceSite,
   SpaceSlide,
   SpaceSlideMoveInput,
 } from "./space.ts";
@@ -31,6 +35,8 @@ const decodeSlideMove = Schema.decodeUnknownSync(SpaceSlideMoveInput);
 const decodeAsk = Schema.decodeUnknownSync(SpacePageAskAgentInput);
 const decodeInsert = Schema.decodeUnknownSync(SpaceBlockInsertInput);
 const decodeFiles = Schema.decodeUnknownSync(SpaceFilesListResult);
+const decodePresence = Schema.decodeUnknownSync(SpacePresenceStreamEvent);
+const decodePlace = Schema.decodeUnknownSync(SpacePresenceUpdateInput);
 const decodeScheduleSet = Schema.decodeUnknownSync(SpacePageScheduleSetInput);
 
 describe("Space contracts", () => {
@@ -102,6 +108,31 @@ describe("Space contracts", () => {
     );
   });
 
+  it("reads a site with pictures, and one from an MC that keeps none", () => {
+    const at = "2026-12-28T00:00:00.000Z";
+    const site = {
+      id: "t",
+      spaceId: "s",
+      url: "http://mc.test/sites/s/t",
+      localOnly: false,
+      publishedAt: at,
+      behind: false,
+    };
+    const block = { kind: "image", text: "The plan" };
+    const page = { ...site, pageId: "p", snapshot: { title: "Roadmap", blocks: [block] } };
+    expect(Schema.decodeUnknownSync(SpaceSite)(page)).not.toHaveProperty("pictures");
+
+    const picture = { id: "x", imageId: "i", mimeType: "image/png", width: 2, height: 2 };
+    const slide = { title: "One", body: "", imageId: "i" };
+    const deck = {
+      ...site,
+      deckId: "d",
+      snapshot: { title: "Pitch", slides: [slide] },
+      pictures: [picture],
+    };
+    expect(Schema.decodeUnknownSync(SpaceDeckSite)(deck)).toEqual(deck as never);
+  });
+
   it("asks an agent on a deck as on a page, and names the deck in what it says", () => {
     const ask = { spaceId: "s", deckId: "d", request: "tighten these" };
     expect(decodeDeckAsk(ask)).toEqual(ask as never);
@@ -153,6 +184,30 @@ describe("Space contracts", () => {
     expect(chosen.interactionMode).toBe("plan");
     expect(chosen.attachments).toHaveLength(1);
     expect(() => decodeAsk({ ...ask, interactionMode: "steer" })).toThrow();
+  });
+
+  it("reads who is on a page with and without where they are", () => {
+    const older = { viewers: [{ type: "user", devices: ["Phone"] }] };
+    expect(decodePresence(older)).toEqual(older);
+    const placed = {
+      viewers: [
+        {
+          type: "user",
+          devices: ["Laptop", "Phone"],
+          places: [
+            { device: "Laptop", blockId: "b1" },
+            { device: "Phone", blockId: "b2", typing: true },
+          ],
+        },
+      ],
+    };
+    expect(decodePresence(placed)).toEqual(placed);
+  });
+
+  it("tells being at no block (null) from not saying which", () => {
+    const at = { spaceId: "s", pageId: "p", blockId: null };
+    expect(decodePlace(at)).toEqual(at);
+    expect(() => decodePlace({ spaceId: "s", pageId: "p" })).toThrow();
   });
 
   it("keeps the files that are gone apart from those to open, and does without them", () => {

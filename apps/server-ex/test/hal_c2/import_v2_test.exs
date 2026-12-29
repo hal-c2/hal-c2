@@ -566,6 +566,72 @@ defmodule HalC2.Import.V2Test do
     end
   end
 
+  @tag :tmp_dir
+  # Upstream migration 046 did the same to that install's projection, not to its log.
+  test "only a thread the install's own sweep settled is settled at its last activity",
+       %{tmp_dir: dir} do
+    sweep = "2026-09-09T00:00:00.000Z"
+    last = "2026-09-01T10:00:00.000Z"
+    corrected = "2026-09-02T00:00:00.000Z"
+
+    cases = %{
+      "swept" => {"server", "server:auto-settle:1", sweep},
+      "by-user" => {"client", "c-1", sweep},
+      "by-server" => {"server", "server:other:1", sweep},
+      "corrected" => {"server", "server:auto-settle:2", corrected},
+      "unsaid" => {nil, nil, sweep}
+    }
+
+    events =
+      for {id, {_, _, settled_at}} <- cases,
+          {type, payload, at} <- [
+            {"thread.created", %{"projectId" => "p", "title" => "Work", "createdAt" => last},
+             last},
+            {"thread.message-sent",
+             %{
+               "messageId" => "m-" <> id,
+               "role" => "user",
+               "text" => "hi",
+               "createdAt" => last,
+               "updatedAt" => last
+             }, last},
+            {"thread.settled", %{"settledAt" => settled_at, "updatedAt" => sweep}, sweep}
+          ],
+          do: {"thread", id, type, Map.put(payload, "threadId", id), [at: at, version: 1]}
+
+    source = Path.join(dir, "node.sqlite")
+    write_node_log(source, events)
+    {:ok, db} = Sqlite3.open(source)
+    :ok = Sqlite3.execute(db, "ALTER TABLE orchestration_events ADD COLUMN actor_kind TEXT")
+    :ok = Sqlite3.execute(db, "ALTER TABLE orchestration_events ADD COLUMN command_id TEXT")
+
+    for {id, {actor, command, _}} <- cases, actor != nil do
+      :ok =
+        Sqlite3.execute(db, """
+        UPDATE orchestration_events SET actor_kind = '#{actor}', command_id = '#{command}'
+        WHERE stream_id = '#{id}'
+        """)
+    end
+
+    :ok = Sqlite3.close(db)
+    store = start_supervised!({HalC2.Store, path: Path.join(dir, "hal.sqlite"), name: nil})
+    {:ok, _} = HalC2.Import.V2.run(source, store)
+
+    settled =
+      for {id, _} <- cases, into: %{} do
+        state = HalC2.StreamState.load(HalC2.Store.path(store), id)
+        {id, HalC2.StreamState.get(state, "thread")[id]["settledAt"]}
+      end
+
+    assert settled == %{
+             "swept" => last,
+             "by-user" => sweep,
+             "by-server" => sweep,
+             "corrected" => corrected,
+             "unsaid" => sweep
+           }
+  end
+
   defp node_events do
     thread = %{"id" => "thread-1", "title" => "New thread", "projectId" => "project-1"}
     item = %{"id" => "item-1", "type" => "reasoning", "status" => "running", "text" => ""}
