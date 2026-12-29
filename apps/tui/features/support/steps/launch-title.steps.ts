@@ -8,7 +8,7 @@ import { buildThreadReplyTurn } from "../../../src/connection.ts";
 import { step } from "../../steps.ts";
 import { shell, thread } from "../fakeClient.ts";
 import { listedRow } from "../threadUi.ts";
-import { pressKey, settle, snapshot } from "../world.ts";
+import { pressKey, settle, snapshot, type World } from "../world.ts";
 import {
   callsTo,
   composer,
@@ -29,7 +29,7 @@ const row = (id: string, title: string) => {
 };
 
 /** `title` names the thread in the list and above its open conversation. */
-async function showsTitle(ctx: LaunchWorld, title: string): Promise<void> {
+export async function showsTitle(ctx: World, title: string): Promise<void> {
   await settle(ctx);
   expect(listedRow(ctx, title)).toBeDefined();
   // The open thread's title is the top line of its panel.

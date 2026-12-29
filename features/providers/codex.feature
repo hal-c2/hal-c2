@@ -1440,7 +1440,7 @@ Feature: Codex
     Then the image is shown under that reply
 
   # Upstream #19066: images saved on a Windows host did not load on other devices.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A Codex image saved on a Windows MC loads on every client
     Given the MC runs on Windows
     And Codex saved a generated image at "<path>"
