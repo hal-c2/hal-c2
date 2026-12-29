@@ -30,6 +30,8 @@ defmodule HalC2.ManagedPolicy.LimitsInUseTest do
         else: Application.delete_env(:hal_c2, :acp_commands)
     end)
 
+    # A Codex that failed another test's check makes no images.
+    HalC2.Codex.Provider.record_check("codex", nil)
     start_supervised!(HalC2.Settings)
 
     {:ok, _} =
