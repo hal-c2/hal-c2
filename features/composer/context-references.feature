@@ -1216,7 +1216,7 @@ Feature: Referencing files, skills, commands and context
     Then the file is offered as a suggestion
     And picking it inserts the whole path
   # Upstream #32471: once a worktree was removed its project's skills left the picker.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A thread whose worktree was removed still offers its project's skills
     Given the thread's worktree was removed
     When the user types "$" in the composer

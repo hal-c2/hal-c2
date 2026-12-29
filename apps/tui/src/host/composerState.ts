@@ -1959,6 +1959,19 @@ export function createComposer(options: ComposerOptions): Composer {
     );
   };
 
+  /**
+   * The folder whose skills and commands are offered. A worktree that was removed (the MC
+   * finds no checkout there) is made again from its project before the next turn, so its
+   * project's stand in for it.
+   */
+  const skillsCwd = () => {
+    const detail = newDraft || openPage() ? null : selectedDetail();
+    if (!detail?.worktreePath || store.getState().vcsStatus?.isRepo !== false) return composerCwd();
+    return (
+      projects().find((project) => project.id === detail.projectId)?.workspaceRoot ?? composerCwd()
+    );
+  };
+
   // ── Publishing ───────────────────────────────────────────────────────────
 
   const autoRows = (text: string) => {
@@ -5719,7 +5732,7 @@ export function createComposer(options: ComposerOptions): Composer {
     // providers no longer have them (it restarted). With nothing to offer
     // until the first read answers, the picker opens then, if the character is
     // still the last thing typed; otherwise it opens now on what there is.
-    const cwd = composerCwd();
+    const cwd = skillsCwd();
     const folder = entry && cwd ? `${entry.instanceId}\n${cwd}` : null;
     const asked = folder ? foldersAsked.get(folder) : undefined;
     if (
@@ -6557,7 +6570,7 @@ export function createComposer(options: ComposerOptions): Composer {
       const entry = activeProvider();
       return (
         entry !== undefined &&
-        (providerInFolder(entry, composerCwd()).skills ?? []).some(
+        (providerInFolder(entry, skillsCwd()).skills ?? []).some(
           (skill) => skill.enabled && skill.name === name,
         )
       );
