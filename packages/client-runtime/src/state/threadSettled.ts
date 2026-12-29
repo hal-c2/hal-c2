@@ -98,7 +98,7 @@ export interface ThreadSnoozeShell extends QueuedThreadShell {
   readonly snoozedAt?: string | null;
   readonly hasPendingApprovals: boolean;
   readonly hasPendingUserInput: boolean;
-  /** When the pending question was asked; without it the question counts as new. */
+  /** When the newest pending question was asked; without it the question counts as new. */
   readonly pendingUserInputAt?: string | null;
 }
 

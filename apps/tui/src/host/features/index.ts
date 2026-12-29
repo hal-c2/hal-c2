@@ -6,6 +6,7 @@ import type { PaletteCommand } from "../paletteState.ts";
 import type { TuiSettingsExtraGroup } from "../settingsState.ts";
 import { createAppearanceFeature } from "./appearance.ts";
 import { createArchiveFeature } from "./archive.ts";
+import { createAttachmentsFeature } from "./attachments.ts";
 import { createContextFeature } from "./context.ts";
 import { createConversationFeature } from "./conversation.ts";
 import { createEditorFeature, type EditorOptions } from "./editor.ts";
@@ -17,6 +18,7 @@ import { createPlansFeature, type PlansOptions } from "./plans.ts";
 import { createReachFeature } from "./reach.ts";
 import { createRepositoryFeature } from "./repository.ts";
 import { createScriptPreviewsFeature } from "./scriptPreviews.ts";
+import { createSecretCardFeature } from "./secretCard.ts";
 import { createServerFeature } from "./server.ts";
 import { createTokenEconomizerFeature } from "./tokenEconomizer.ts";
 import type { Feature, FeatureKit } from "./kit.ts";
@@ -55,13 +57,13 @@ export function createFeatures(
       return promise;
     },
   };
+  const downloadsDir = options.downloadsDir ?? NodePath.join(NodeOS.homedir(), "Downloads");
   const features: Feature[] = [
     createKeysFeature(kit, options),
     createArchiveFeature(kit),
     createConversationFeature(kit),
-    createPlansFeature(kit, {
-      downloadsDir: options.downloadsDir ?? NodePath.join(NodeOS.homedir(), "Downloads"),
-    }),
+    createPlansFeature(kit, { downloadsDir }),
+    createAttachmentsFeature(kit, { downloadsDir }),
     createServerFeature(kit),
     createWorkspaceFeature(kit),
     createScriptPreviewsFeature(kit),
@@ -73,6 +75,7 @@ export function createFeatures(
     createAppearanceFeature(kit, options.colourTheme ?? memoryColourTheme()),
     createContextFeature(kit),
     createReachFeature(kit),
+    createSecretCardFeature(kit),
     createEditorFeature(kit, {
       env: options.env ?? {},
       runEditor: options.runEditor ?? (() => Promise.reject(new Error("no editor runner"))),

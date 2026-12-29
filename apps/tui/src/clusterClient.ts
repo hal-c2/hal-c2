@@ -638,8 +638,12 @@ export function makeClusterClient(
         for (const machine of machines.values()) machine.stop();
       };
     },
-    // An attachment belongs to the thread on screen.
-    getAttachmentUrl: (attachmentId) => threadClient().getAttachmentUrl(attachmentId),
+    // An attachment belongs to the thread on screen, unless it is asked for by its own.
+    getAttachmentUrl: (attachmentId, file, ofThread) =>
+      (ofThread === undefined ? threadClient() : clientForThread(ofThread)).getAttachmentUrl(
+        attachmentId,
+        file,
+      ),
     getAttachmentImage: (attachmentId, resolvedUrl) =>
       threadClient().getAttachmentImage(attachmentId, resolvedUrl),
     viewProject: (projectId) => {
@@ -744,12 +748,16 @@ export function makeClusterClient(
  * cluster, each reached by its environment id over this MC's one connection.
  */
 export function connectTui(options: TuiOptions): TuiClient {
-  const runtime = buildTuiRuntime(options);
-  return makeClusterClient(makeTuiClient(runtime, options.origin), (environmentId) =>
-    makeTuiClient(
-      buildTuiRuntime({ ...options, environmentId, via: runtime }),
-      options.origin,
-      false,
-    ),
+  let at = options.origin;
+  const origin = () => at;
+  const runtime = buildTuiRuntime({
+    ...options,
+    onRoute: (route) => {
+      at = route.origin;
+      options.onRoute?.(route);
+    },
+  });
+  return makeClusterClient(makeTuiClient(runtime, origin), (environmentId) =>
+    makeTuiClient(buildTuiRuntime({ ...options, environmentId, via: runtime }), origin, false),
   );
 }

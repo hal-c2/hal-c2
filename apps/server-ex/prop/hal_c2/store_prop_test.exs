@@ -161,6 +161,14 @@ defmodule HalC2.StorePropTest do
              {:call, __MODULE__, :locked_put_snapshot,
               [stream_id(), integer(0, max(state.seq, 1)), json_value()]}},
             {1, {:call, __MODULE__, :locked_put_cold, [stream_id(), boolean()]}},
+            {3,
+             {:call, __MODULE__, :disk_refuses,
+              [
+                oneof([:full, :read_only]),
+                oneof([:put_meta, :delete_meta, :put_receipt, :reclaim, :append, :drop]),
+                meta_key(),
+                stream_id()
+              ]}},
             {1,
              {:call, __MODULE__, :locked_put_shell,
               [stream_id(), integer(0, max(state.seq, 1)), oneof(["thread", "project"]), entity()]}},
@@ -605,6 +613,14 @@ defmodule HalC2.StorePropTest do
   def postcondition(_state, {:call, _, :change_metas, _}, result),
     do: match?({:error, _}, result)
 
+  # Refused, by the store that was running, in the words the user is told more by. A
+  # stream the store does not know has no projections to drop.
+  def postcondition(state, {:call, _, :disk_refuses, [disk, write, _, id]}, {answer, same?}) do
+    if disk == :read_only and write == :drop and not known?(state, id),
+      do: same? and answer == {:error, :unknown_stream},
+      else: same? and match?({:error, _}, answer) and HalC2.StoreFailure.told(answer) != nil
+  end
+
   def postcondition(state, {:call, _, :metas, [prefix]}, result),
     do: result == Map.filter(state.meta, fn {key, _} -> String.starts_with?(key, prefix) end)
 
@@ -792,6 +808,54 @@ defmodule HalC2.StorePropTest do
   def locked_put_cold(id, reset?) do
     rows = [{"turn-item", "locked-i", "r0", 0, 1, %{"id" => "locked-i"}}]
     under_lock(fn -> Store.put_cold(Store, id, rows, reset?) end)
+  end
+
+  # A write while the disk takes no more, or takes no writes at all: what it answers,
+  # and whether the store that answered is still the one running. A full disk still
+  # takes a write that needs no new page, so there each write is too big for the file.
+  def disk_refuses(disk, write, key, id) do
+    store = Process.whereis(Store)
+    {on, off} = disk_pragmas(disk)
+    pragma(store, on)
+
+    try do
+      {refused_write(disk, write, key, id), Process.whereis(Store) == store}
+    after
+      if Process.whereis(Store) == store, do: pragma(store, off)
+    end
+  end
+
+  defp disk_pragmas(:full), do: {"max_page_count = 1", "max_page_count = 1073741823"}
+  defp disk_pragmas(:read_only), do: {"query_only = ON", "query_only = OFF"}
+
+  defp refused_write(:full, :put_receipt, key, _id),
+    do: Store.put_receipt(key <> "-receipt", oversized(), "provisional")
+
+  defp refused_write(:full, :append, _key, id) do
+    patch = %{"s" => %{"id" => "e1", "text" => oversized()}}
+    Store.append([{:thread, id, [{"thread", "e1", patch}]}])
+  end
+
+  defp refused_write(:full, _write, key, _id), do: Store.put_meta(key, oversized())
+  defp refused_write(:read_only, :put_meta, key, _id), do: Store.put_meta(key, "refused")
+  defp refused_write(:read_only, :delete_meta, key, _id), do: Store.delete_meta(key)
+  defp refused_write(:read_only, :reclaim, _key, _id), do: Store.reclaim(10)
+  defp refused_write(:read_only, :drop, _key, id), do: Store.drop_projections(id)
+
+  defp refused_write(:read_only, :put_receipt, key, _id),
+    do: Store.put_receipt(key, "refused", "provisional")
+
+  defp refused_write(:read_only, :append, _key, id),
+    do: Store.append([{:thread, id, [{"thread", "e1", %{"s" => %{"id" => "e1"}}}]}])
+
+  # Random, so that no compression makes it fit in the pages a model's few writes free.
+  defp oversized, do: Base.encode64(:crypto.strong_rand_bytes(3_000_000))
+
+  defp pragma(store, pragma) do
+    :sys.replace_state(store, fn state ->
+      :ok = Exqlite.Sqlite3.execute(state.db, "PRAGMA #{pragma}")
+      state
+    end)
   end
 
   def locked_put_shell(id, seq, kind, row),

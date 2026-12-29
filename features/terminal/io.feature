@@ -166,7 +166,7 @@ Feature: Terminal input and output
       And typing straight after the release lays out at the new width
 
     # Upstream #36380: clearing history preserves the running program's terminal modes.
-    @backlog-mc @backlog-desktop @backlog-mobile @mc @shared
+    @backlog-desktop @backlog-mobile @mc @shared
     Scenario: Clearing history preserves the running program's terminal modes
       Given a program uses the alternate screen and enhanced mouse and keyboard input
       When the user clears the terminal history

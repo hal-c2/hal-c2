@@ -55,7 +55,7 @@ defmodule HalC2.Checkpoint.OldSecrets do
   before, so the next start looks at the checkouts again.
   """
   @spec look_again() :: :ok
-  def look_again, do: Store.put_meta(@arrived, HalC2.Environment.uuid4())
+  def look_again, do: :ok = Store.put_meta(@arrived, HalC2.Environment.uuid4())
 
   defp checkouts do
     for dir <- Projects.roots(), top = top(dir), uniq: true, do: top

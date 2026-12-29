@@ -54,7 +54,7 @@ Feature: Pinning and arranging threads
 
   # Upstream #29602: pinning a settled thread never recorded its return, so unpinning it dropped it to
   # where it was created.
-  @backlog @mc @desktop @mobile
+  @mc @desktop @backlog-desktop @mobile @backlog-mobile
   Scenario: A settled thread that is pinned and unpinned is listed where it came back
     Given "Delta" was created before "Alpha" and is settled
     When the user pins "Delta" and later unpins it

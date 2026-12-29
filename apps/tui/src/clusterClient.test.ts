@@ -84,6 +84,8 @@ function machine(name: string, status?: () => ClusterStatus) {
       calls.push("getServerConfig");
       return Promise.resolve({ availableEditors: [], environment: { capabilities } });
     },
+    getAttachmentUrl: (id: string, file?: { readonly fileName: string }) =>
+      Promise.resolve(`https://${name}/${id}${file ? `?${file.fileName}` : ""}`),
     listRefs: (cwd: string) => {
       calls.push(`listRefs ${cwd}`);
       return Promise.resolve([]);
@@ -770,6 +772,20 @@ describe("makeClusterClient", () => {
       "listRefs /src/shop",
     ]);
     expect(laptop.calls).toEqual(["listRefs /src/shop"]);
+  });
+
+  it("Given an attachment of one name on two machines, when it is read, then its own thread's machine is asked", async () => {
+    const { laptop, desktop, client } = await clustered();
+    laptop.pushShell(shell([{ id: "p-laptop", workspaceRoot: "/src/site" }], [{ id: "alpha" }]));
+    desktop.pushShell(shell([{ id: "p-desktop", workspaceRoot: "/src/shop" }], [{ id: "beta" }]));
+    const file = { fileName: "notes.md", mimeType: "text/plain" };
+
+    client.subscribeThread("beta" as Parameters<TuiClient["subscribeThread"]>[0], () => {});
+    expect(await client.getAttachmentUrl("notes", file)).toBe("https://desktop/notes?notes.md");
+    client.subscribeThread("alpha" as Parameters<TuiClient["subscribeThread"]>[0], () => {});
+    expect(await client.getAttachmentUrl("notes", file)).toBe("https://laptop/notes?notes.md");
+    // One copied from the other thread is still that thread's.
+    expect(await client.getAttachmentUrl("notes", undefined, "beta")).toBe("https://desktop/notes");
   });
 
   describe("localPathFor", () => {

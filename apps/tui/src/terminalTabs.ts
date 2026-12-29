@@ -25,10 +25,14 @@ export function initialTabs(): ThreadTabs {
   return { ids: [DEFAULT_TERMINAL_ID], activeId: DEFAULT_TERMINAL_ID };
 }
 
-/** Append a fresh terminal and make it active (first one reuses the default id). */
-export function addTab(tabs: ThreadTabs | null): ThreadTabs {
+/**
+ * Append a fresh terminal and make it active (first one reuses the default id). `taken` are
+ * ids without a tab whose output the MC still keeps.
+ */
+export function addTab(tabs: ThreadTabs | null, taken: ReadonlyArray<string> = []): ThreadTabs {
   const ids = tabs?.ids ?? [];
-  const id = ids.length === 0 ? DEFAULT_TERMINAL_ID : nextTerminalId(ids);
+  const used = [...ids, ...taken];
+  const id = used.length === 0 ? DEFAULT_TERMINAL_ID : nextTerminalId(used);
   return { ids: [...ids, id], activeId: id };
 }
 

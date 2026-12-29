@@ -11,6 +11,8 @@ defmodule HalC2.Orchestration.TurnWriterTest do
     assert TurnWriter.split_ready("First\n\nSec") == {"First\n\n", "Sec"}
     assert TurnWriter.split_ready("Intro\n\n```ts\nx()\n\n") == {"Intro\n\n", "```ts\nx()\n\n"}
     assert TurnWriter.split_ready("```ts\nx()\n```\nrest") == {"```ts\nx()\n```\n", "rest"}
+    # A block right under a paragraph ends it.
+    assert TurnWriter.split_ready("Run:\n```sh\nls\n") == {"Run:\n", "```sh\nls\n"}
     # A no-break space is content, not a blank line.
     assert TurnWriter.split_ready("a\n \nb") == {"", "a\n \nb"}
   end
@@ -115,6 +117,81 @@ defmodule HalC2.Orchestration.TurnWriterTest do
 
       _ = TurnWriter.flush(state)
       assert text("i1")["text"] == "First\n\nSecond\n\nThi"
+    end
+
+    # Upstream #28221: the last paragraph before a pause stayed hidden until the next began.
+    test "a paused agent's last paragraph is written once, and goes on where it stopped" do
+      state = state("paragraph") |> TurnWriter.buffer("a", "text", "First\n\nSecond.")
+      state = TurnWriter.flush(state, :timer)
+      assert text("i1")["text"] == "First\n\n"
+
+      # Its next look is the throttle's, and one just before the pause is over shows nothing.
+      assert Process.read_timer(state.flush_timer) in 1..400
+      state = state |> later(700) |> TurnWriter.flush(:timer)
+      assert text("i1")["text"] == "First\n\n"
+      assert Process.read_timer(state.flush_timer) in 1..100
+
+      state = state |> later(100) |> TurnWriter.flush(:timer)
+      assert text("i1")["text"] == "First\n\nSecond."
+      # Nothing is held, so nothing ticks.
+      assert %{buffer: buffer, flush_timer: nil} = state
+      assert buffer == %{}
+
+      # It was not over: the rest is appended, held as any unfinished paragraph is.
+      state = state |> TurnWriter.buffer("a", "text", " More") |> later(700)
+      state = TurnWriter.flush(state, :timer)
+      assert text("i1")["text"] == "First\n\nSecond."
+      state = state |> TurnWriter.buffer("a", "text", ".\n\nThi") |> TurnWriter.flush(:timer)
+      assert text("i1")["text"] == "First\n\nSecond. More.\n\n"
+
+      state = TurnWriter.flush(state)
+      assert text("i1")["text"] == "First\n\nSecond. More.\n\nThi"
+      assert state.flush_timer == nil
+    end
+
+    test "a pause does not show a title or an open code block, and does not look again" do
+      for {pending, shown} <- [{"One.\n\n## Plan", "One.\n\n"}, {"\n\n```ts\nx()", "\n\n"}] do
+        before = text("i1")["text"]
+
+        state =
+          state("paragraph")
+          |> TurnWriter.buffer("a", "text", pending)
+          |> later(800)
+          |> TurnWriter.flush(:timer)
+
+        assert text("i1")["text"] == before <> shown
+        assert state.buffer != %{}
+        assert state.flush_timer == nil
+
+        # More text has it looked at again.
+        state = TurnWriter.buffer(state, "a", "text", "\n")
+        assert Process.cancel_timer(state.flush_timer)
+      end
+    end
+
+    test "a command that keeps printing does not hold back a paused paragraph" do
+      _ =
+        state("paragraph")
+        |> TurnWriter.buffer("a", "text", "Running it.")
+        |> later(800)
+        |> TurnWriter.buffer("c", "output", "1\n")
+        |> TurnWriter.flush(:timer)
+
+      assert text("i1")["text"] == "Running it."
+    end
+
+    test "a pause shows nothing in turn mode" do
+      state = state("turn") |> TurnWriter.buffer("a", "text", "One.\n\n") |> later(5_000)
+      state = TurnWriter.flush(state, :timer)
+      assert text("i1")["text"] == ""
+      assert state.flush_timer == nil
+    end
+
+    # `ms` pass: what the writer keeps of its clock is that much older.
+    defp later(state, ms) do
+      if state.flush_timer, do: Process.cancel_timer(state.flush_timer)
+      state = Map.update!(state, :heard_at, &Map.new(&1, fn {key, at} -> {key, at - ms} end))
+      if state[:text_at], do: Map.update!(state, :text_at, &(&1 - ms)), else: state
     end
 
     test "a running command keeps its last 64K and the thread none of it" do
@@ -464,6 +541,64 @@ defmodule HalC2.Orchestration.TurnWriterTest do
       assert provider_thread["nativeSinceRunOrdinal"] == 2
       refute Map.has_key?(provider_thread, "contextUsage")
       assert StreamState.get(stream, "run")["run-2"]["sentTokens"] > 3
+    end
+
+    # Upstream #28195: the thread did not say that its agent went on from a summary.
+    test "marks the message the new conversation starts with, in place of its model change" do
+      message = %{
+        "id" => "turn-item:user:m-2",
+        "runId" => "run-2",
+        "ordinal" => 4,
+        "type" => "user_message",
+        "selectionChange" => "High → Low"
+      }
+
+      planned = %{
+        "id" => "context-handoff:run-2",
+        "strategy" => "delta_since_target_last_seen",
+        "summaryText" => "a part"
+      }
+
+      {:ok, _} =
+        HalC2.Streams.commit("t1", :thread, [
+          {"turn-item", message["id"], %{"s" => message}},
+          {"context-handoff", planned["id"], %{"s" => planned}}
+        ])
+
+      fresh = %{thread: "t1", ordinal: 2, merged: nil, moved: nil, restart: nil, text: "next"}
+      ids = %{thread: "t1", run: "run-2", provider_thread: "pt", driver: "codex", message: "m-2"}
+
+      for turn <- [
+            %{ids: ids, text: "next", fresh: fresh},
+            %{ids: ids, text: "next", run_ordinal: 2, fork: %{carried: true, fallback: "history"}}
+          ] do
+        if turn[:fresh],
+          do: HalC2.Orchestration.Handoff.fresh_start(%{fresh_start: true}, turn),
+          else: HalC2.Orchestration.Handoff.not_carried(turn)
+
+        stream = HalC2.Streams.Server.state(HalC2.Streams.ensure("t1"))
+        items = StreamState.get(stream, "turn-item")
+        assert [mark] = for({_, %{"type" => "handoff"} = item} <- items, do: item)
+        assert %{"ordinal" => 4, "runId" => "run-2", "toProviderThreadId" => "pt"} = mark
+        assert mark["id"] < message["id"]
+        refute Map.has_key?(items[message["id"]], "selectionChange")
+
+        assert %{"strategy" => "full_thread_summary", "summaryText" => text} =
+                 StreamState.get(stream, "context-handoff")[mark["contextHandoffId"]]
+
+        assert text =~ "the first ask"
+
+        # The run is taken by its provider after it, as another model's.
+        for {"turn-item", _, patch} <- HalC2.Orchestration.run_taken(stream, "run-2"),
+            do: refute(is_map_key(patch["s"], "selectionChange"))
+
+        drop = [
+          {"turn-item", mark["id"], %{"d" => true}},
+          {"turn-item", message["id"], %{"s" => message}}
+        ]
+
+        {:ok, _} = HalC2.Streams.commit("t1", :thread, drop)
+      end
     end
 
     test "says a thread with nothing to hand over was handed nothing" do

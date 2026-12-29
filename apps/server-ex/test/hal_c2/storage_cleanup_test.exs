@@ -2014,6 +2014,7 @@ defmodule HalC2.StorageCleanupTest do
       git(repo, ~w(checkout -q hal-c2/t1))
 
       why = ~s(Could not make the worktree of "hal-c2/t1" again at #{path}.)
+      advice = "Restore the folder #{path}, then open the terminal again."
       input = terminal("t1", "a", path)
 
       ExUnit.CaptureLog.capture_log(fn ->
@@ -2027,7 +2028,8 @@ defmodule HalC2.StorageCleanupTest do
                     "_tag" => "TerminalCwdNotFoundError",
                     "cwd" => ^path,
                     "reason" => ^why,
-                    "message" => ^why
+                    "message" => ^why,
+                    "advice" => ^advice
                   }} = start.()
         end
       end)

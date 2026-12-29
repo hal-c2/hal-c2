@@ -156,6 +156,39 @@ defmodule HalC2.TerminalTest do
       assert History.value(History.reopen("\e(\\", 1_000)) == "\e(\\\e(B"
     end
 
+    test "clearing keeps the modes that hold, for a client that attaches afterwards" do
+      cleared = fn output -> History.new() |> History.append(output) |> History.clear() end
+
+      # vim, with the mouse, a hidden cursor and its own keyboard flags; what it drew and
+      # what it switched off again go.
+      vim =
+        "$ vim\r\n\e[?2004l\e[?1049h\e[?1003;1006h\e[?1003l\e[?1002h\e[>1u\e[2J~ a file\e[?25l"
+
+      assert History.value(cleared.(vim)) ==
+               "\e[?1049h\e[?1006h\e[?1002h\e[>1u\e[?25l"
+
+      assert cleared.(vim <> "\e[<u\e[?25h\e[?1002;1006l\e[?1049l$ ") |> History.value() == ""
+      assert cleared.(vim <> "\ec") |> History.value() == ""
+
+      # Cleared twice says it once, and what holds is part of the history's size.
+      twice = History.clear(cleared.(vim))
+      assert twice == cleared.(vim)
+      assert twice.bytes == byte_size(History.value(twice))
+
+      # Colours add up until they are reset; each is said once.
+      assert History.value(cleared.("\e[1mx\e[0;4mx\e[31mx\e[32mx\e[31mx")) ==
+               "\e[0;4m\e[32m\e[31m"
+    end
+
+    test "a sequence the clear cuts through is still whole afterwards" do
+      cut = fn before, rest ->
+        History.new() |> History.append(before) |> History.clear() |> History.append(rest)
+      end
+
+      assert History.value(cut.("a\e[?10", "49hb")) == "\e[?1049hb"
+      assert History.value(cut.("a\e]0;" <> String.duplicate("title", 9), "more\ab")) == "b"
+    end
+
     test "a full-screen program that died with its shell is left out" do
       shell = "$ vim\r\n"
       program = "\e[?1049h\e[?1h\e[2J~ a file"
@@ -590,7 +623,10 @@ defmodule HalC2.TerminalTest do
 
       {:ok, nil} = Terminal.clear(input)
       assert_receive {:hal_c2_terminal, {"thread-1", "term-1"}, %{"type" => "cleared"}}
-      assert {:ok, %{"history" => ""}} = Terminal.open(input)
+      # What the shell printed is gone; a mode its prompt holds (bracketed paste) stays.
+      assert {:ok, %{"history" => history}} = Terminal.open(input)
+      refute history =~ "hi-3"
+      refute history =~ "30 100"
 
       {:ok, nil} = Terminal.write(Map.put(input, "data", "exit 3\n"))
 
@@ -847,9 +883,41 @@ defmodule HalC2.TerminalTest do
       assert {:ok, %{"status" => "running"}} = Terminal.attach(resume, self())
     end
 
+    test "a program's question gets one answer from the clients that show it", %{input: input} do
+      {:ok, _} = Terminal.attach(input, self())
+      other = spawn_link(fn -> Process.sleep(:infinity) end)
+      {:ok, _} = Terminal.attach(Map.delete(input, "cwd"), other)
+      {:ok, nil} = Terminal.write(Map.put(input, "data", "stty -echo; echo rea''dy; cat -v\n"))
+      await_output("ready")
+
+      say = fn client, data ->
+        input = Map.merge(input, %{"data" => data, client: client})
+        assert {:ok, nil} = Terminal.write(input)
+      end
+
+      say.(self(), "\e[12;40R")
+      say.(other, "\e[12;40R")
+      # What the other types goes through, and so does an answer once the first has left.
+      say.(other, "typed\n")
+      assert await_output("typed") =~ ~r/(^|\n)\^\[\[12;40Rtyped/
+
+      Terminal.detach("thread-1", "term-1", self())
+      say.(other, "\e[13;1R")
+      say.(other, "left\n")
+      {:ok, _} = Terminal.attach(Map.delete(input, "cwd"), self())
+      say.(other, "end\n")
+      await_output("end")
+      assert {:ok, %{"history" => history}} = Terminal.open(input)
+      assert history =~ "^[[13;1Rleft"
+    end
+
     test "a missing cwd is a contract error", %{input: input} do
-      assert {:error, %{"_tag" => "TerminalCwdNotFoundError"}} =
+      assert {:error, %{"_tag" => "TerminalCwdNotFoundError"} = error} =
                Terminal.open(%{input | "cwd" => "/nope/not/here"})
+
+      # What is wrong, and beside it what to do about it.
+      assert error["message"] == "Terminal cwd does not exist: /nope/not/here"
+      assert error["advice"] == "Restore the folder /nope/not/here, then open the terminal again."
     end
 
     test "SHELL is one path, or a path and its flags when there is no such file", %{

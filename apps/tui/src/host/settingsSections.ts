@@ -128,7 +128,7 @@ export interface SectionHost {
   /** Close settings and open a thread, and its project where the sidebar is filtered to others. */
   readonly openThread: (threadId: string, projectId: string) => void;
   /** The address this terminal reached its MC at, when known. */
-  readonly origin?: string;
+  readonly origin?: string | undefined;
   readonly now: () => number;
   readonly store: Store;
   /** The keys as they are bound now, for the text that names one. */
@@ -420,7 +420,7 @@ export function createSettingsSections(ctx: {
   readonly pane: () => { readonly width: number; readonly rows: number };
   readonly copyToClipboard: ((text: string) => boolean) | undefined;
   readonly openThread: (threadId: string, projectId: string) => void;
-  readonly origin?: string;
+  readonly origin?: string | undefined;
   readonly now: () => number;
   readonly keyName: KeyNameOf;
   readonly publish: (state: TuiSettingsSectionState) => void;
@@ -567,7 +567,9 @@ export function createSettingsSections(ctx: {
     },
     copyToClipboard: (text) => ctx.copyToClipboard?.(text) === true,
     openThread: ctx.openThread,
-    ...(ctx.origin ? { origin: ctx.origin } : {}),
+    get origin() {
+      return ctx.origin;
+    },
     now: ctx.now,
     keyName: ctx.keyName,
   });

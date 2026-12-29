@@ -12,6 +12,54 @@ defmodule HalC2.Steps.Terminal.Reconnect do
     context |> attached(["default"]) |> print("default", text)
   end
 
+  # The program shows each line it was sent, then asks again.
+  step "a program in a terminal shared by two clients asks where the cursor is", context do
+    context = attached(context, ["default", "second", "reader"])
+
+    program =
+      ~S(stty -echo; while printf 'ask''ing\033[6n\n' && IFS= read -r said; do printf '<%s>\n' "$said" | cat -v; done)
+
+    context = Terminal.write(context, "default", program <> "\n")
+    {_, _, context} = Terminal.await_output(context, "reader", "asking\e[6n")
+    context
+  end
+
+  step "both clients answer it", context do
+    context |> answers("default", "\e[12;40R") |> answers("second", "\e[12;40R")
+  end
+
+  step "the program gets one answer", context do
+    was_sent(context, "^[[12;40R")
+  end
+
+  step "the client that answered leaves and the program asks again", context do
+    client = Mc.unsub(World.client(context, "default"), context.terminal_subs["default"])
+    client = WsClient.send_json(client, %{"t" => "ping"})
+    {_pong, client} = Mc.await(client, &(&1["t"] == "pong"), 5_000)
+
+    context
+    |> World.put_client("default", client)
+    |> Map.update!(:terminal_subs, &Map.delete(&1, "default"))
+  end
+
+  step "the other client's answer reaches the program", context do
+    context |> answers("second", "\e[13;1R") |> was_sent("^[[13;1R")
+  end
+
+  defp answers(context, name, reply) do
+    input = context |> attach_input() |> Map.put("data", reply)
+    {nil, context} = World.call!(context, "terminal.write", input, name)
+    context
+  end
+
+  # The line ends after the answers, so the program shows everything it was sent.
+  defp was_sent(context, shown) do
+    context = answers(context, "ctl", "\n")
+    {output, _, context} = Terminal.await_output(context, "reader", ~r/<.*>\r?\nasking/)
+    assert [[_, ^shown]] = Regex.scan(~r/<(.*)>/, output)
+    context
+  end
+
   step "a second client attaches to it", context do
     {snapshot, context} = Terminal.attach!(context, "second", attach_input(context))
     Map.put(context, :snapshot, snapshot)

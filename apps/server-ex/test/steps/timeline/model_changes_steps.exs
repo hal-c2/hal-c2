@@ -1,13 +1,13 @@
 defmodule HalC2.Steps.Timeline.ModelChanges do
   @moduledoc """
-  Steps for the scenario of `features/timeline/plans-and-subagents.feature` about a change
-  of model or effort between two messages: the MC writes the mark on the message's own
-  timeline item (`selectionChange`), which is read here as a client reads it.
+  Steps for the scenarios of `features/timeline/plans-and-subagents.feature` about a change
+  of model, effort or provider between two messages: the MC writes the first two on the
+  message's own timeline item (`selectionChange`) and the last as a `handoff` item, read
+  here as a client reads them.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
-  alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
   @thread "Model changes"
@@ -60,6 +60,38 @@ defmodule HalC2.Steps.Timeline.ModelChanges do
     context
   end
 
+  step "the thread's last message was sent with Claude", context do
+    context = World.providers(context)
+    context = World.launch_on(context, @thread, "claudeAgent", "hello")
+    World.await_runs(context, @thread, ["completed"])
+    context
+  end
+
+  step "the user sends the next message with Codex", context do
+    {reply, context} =
+      World.send_message(context, @thread, "hello again", %{
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}
+      })
+
+    assert {:ok, _} = reply
+    World.await_runs(context, @thread, ["completed", "completed"])
+    context
+  end
+
+  # Clients word a `handoff` item that stands as "Context handoff".
+  step "the timeline marks \"Context handoff\"", context do
+    assert [mark] = Enum.filter(items(context), &(&1["type"] == "handoff"))
+    assert %{"status" => "completed", "toProviderInstanceId" => "codex"} = mark
+    assert mark["fromProviderInstanceIds"] == ["claudeAgent"]
+    context
+  end
+
+  step "no model change is marked", context do
+    assert [%{"text" => "hello"}, %{"text" => "hello again"}] = messages = messages(context)
+    refute Enum.any?(messages, &Map.has_key?(&1, "selectionChange"))
+    context
+  end
+
   defp selection(model, effort) do
     %{
       "instanceId" => "claudeAgent",
@@ -68,25 +100,9 @@ defmodule HalC2.Steps.Timeline.ModelChanges do
     }
   end
 
-  # The user's messages in a snapshot of the thread, oldest first.
-  defp messages(context) do
-    thread = World.thread_id(context, @thread)
-    shape = %{"type" => "stream", "mc" => Atom.to_string(node()), "stream" => thread}
+  # The user's messages as a client is sent the thread, oldest first.
+  defp messages(context),
+    do: context |> items() |> Enum.filter(&(&1["type"] == "user_message"))
 
-    context.mc
-    |> Mc.connect()
-    |> Mc.sub(1, shape)
-    |> snapshot([])
-    |> Enum.flat_map(fn
-      ["turn-item", _, %{"type" => "user_message"} = item] -> [item]
-      _ -> []
-    end)
-    |> Enum.sort_by(& &1["ordinal"])
-  end
-
-  defp snapshot(client, rows) do
-    {frame, client} = Mc.await(client, &(&1["id"] == 1 and &1["t"] == "snapshot"))
-    rows = rows ++ frame["rows"]
-    if frame["done"], do: rows, else: snapshot(client, rows)
-  end
+  defp items(context), do: context |> World.timeline(@thread) |> elem(0)
 end

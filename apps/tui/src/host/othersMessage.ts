@@ -4,6 +4,7 @@ import { drawnMessageText } from "../orchestrationV2Adapter.ts";
 import { fitLabel, otherLabel, type OtherSender } from "../sentByOthers.ts";
 import type { Palette } from "../theme.ts";
 import type { AutomationTitles } from "./automationTitles.ts";
+import { onlyImages } from "./copiedImages.ts";
 import { chunk, plainText, styled } from "./styledText.ts";
 import type { TimelineLine } from "./timelineState.ts";
 
@@ -76,6 +77,13 @@ export function otherHeader(
   };
 }
 
+/** What copying one takes (`timeline.copy`): its text, or its images when it has nothing else. */
+export const copyOfMessage = (message: OrchestrationThread["messages"][number]) => {
+  const text = drawnMessageText(message);
+  const images = onlyImages(message, text);
+  return { key: `${message.id}:message`, text, images, label: "Message" };
+};
+
 /** What an opened one offers, under its text. */
 export function otherActions(
   message: OrchestrationThread["messages"][number],
@@ -84,8 +92,7 @@ export function otherActions(
   ctx: Names & { readonly palette: Palette; readonly copied: string | null },
 ): TimelineLine {
   const { palette } = ctx;
-  const key = `${message.id}:message`;
-  const copied = ctx.copied === key;
+  const copied = ctx.copied === copyOfMessage(message).key;
   const automation = openAutomation(sender, ctx);
   const offered = [
     ...(automation
@@ -103,7 +110,7 @@ export function otherActions(
     {
       label: copied ? "✓ Copied" : "⧉ Copy",
       action: "timeline.copy",
-      payload: { key, text: drawnMessageText(message), label: "Message" },
+      payload: copyOfMessage(message),
     },
     // A message still in the queue has no turn to go back to.
     ...(sender.kind === "automation" && !queued

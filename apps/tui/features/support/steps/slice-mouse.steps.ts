@@ -105,6 +105,8 @@ const KEY: Record<string, string> = {
   "composer.run.resume": "leader.run.r",
   "thread.heavy.stop": "leader.run.h",
   "agents.parent": "agents.parent",
+  // Tab goes to the request a click on its label shows.
+  "userInput.card.show": "userInput.nextQuestion",
   // Ctrl+PageDown / Ctrl+PageUp cycle the plugin page tabs.
   "pluginTabs.select": "tabs.next",
 };
@@ -119,6 +121,8 @@ const PALETTE: Record<string, string> = {
   "composer.optionsPicker.toggle": "composer.optionsPicker.toggle",
   "composer.reference.remove": "composer.reference.remove",
   "userInput.skill.remove": "userInput.skill.remove",
+  "userInput.signIn.open": "userInput.signIn.open",
+  "userInput.reference": "userInput.reference",
   "composer.context.remove": "composer.context.remove",
   "composer.citation.remove": "composer.citation.remove",
   "composer.fallback.useDefault": "composer.fallback.useDefault",
@@ -293,7 +297,13 @@ step("every action is still reachable from the keyboard", async (ctx: MouseWorld
   ctx.fake!.emitShell({
     ...current,
     threads: current.threads.map((row) =>
-      row.id === "t2" ? { ...row, hasPendingApprovals: true } : row,
+      row.id === "t2"
+        ? {
+            ...row,
+            hasPendingApprovals: true,
+            openRequests: [{ id: "r1", kind: "approval" }],
+          }
+        : row,
     ),
   } as never);
   await settle(ctx);

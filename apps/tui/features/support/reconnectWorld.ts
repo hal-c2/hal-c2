@@ -7,6 +7,7 @@ import type {
   SupervisorConnectionState,
 } from "@hal-c2/client-runtime/connection";
 import { ConnectionTransientError } from "@hal-c2/client-runtime/connection";
+import type { ServerDirectEndpoint } from "@hal-c2/contracts";
 import { RpcSessionFactory, type RpcSession } from "@hal-c2/client-runtime/rpc";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -14,6 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
+import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -26,17 +28,28 @@ import {
 } from "../../src/connection.ts";
 import type { World } from "./world.ts";
 
+/** The environment the harness's client is for: what its MC says it is. */
+export const RECONNECT_ENVIRONMENT = "reconnect-test";
+
 export interface ConnectionHarness {
   /** Socket URLs the supervisor connected with, in order. */
   readonly connects: string[];
+  /** The ones whose socket the supervisor let go of, in order. */
+  readonly closes: string[];
   /** Phases the client reported to the host, in order. */
   readonly phases: TuiConnectionPhase[];
   /** The supervisor's state now. */
   readonly state: () => SupervisorConnectionState;
   /** Resolves once the supervisor has connected `count` times and is connected now. */
   readonly connected: (count: number) => Promise<void>;
+  /** Resolves once the supervisor's state is in `phase`. */
+  readonly reached: (phase: SupervisorConnectionState["phase"]) => Promise<void>;
   /** The server side of the socket goes away. */
   readonly drop: () => Promise<void>;
+  /** The server sends its config again over the socket it has now. */
+  readonly report: () => void;
+  /** Socket URLs over which a command is still running. */
+  readonly running: Set<string>;
 }
 
 export interface ReconnectWorld extends World {
@@ -93,8 +106,20 @@ function waiter() {
 }
 
 export interface ConnectionSetup extends Partial<
-  Pick<TuiOptions, "mintSocketUrl" | "describe" | "reconnectDelay">
+  Pick<
+    TuiOptions,
+    | "origin"
+    | "bearerToken"
+    | "mintSocketUrl"
+    | "describe"
+    | "reconnectDelay"
+    | "routes"
+    | "onRoute"
+    | "onEndpoints"
+  >
 > {
+  /** The addresses the MC reports over a new session. */
+  readonly reports?: () => ServerDirectEndpoint[];
   /** What the supervisor runs on, such as a clock the scenario moves (`manualClock`). */
   readonly services?: Context.Context<never>;
 }
@@ -102,12 +127,16 @@ export interface ConnectionSetup extends Partial<
 /** Start the supervisor against the fakes; the fake client follows its phases. */
 export async function startConnection(
   ctx: ReconnectWorld,
-  { services, ...setup }: ConnectionSetup = {},
+  { services, reports, ...setup }: ConnectionSetup = {},
 ): Promise<ConnectionHarness> {
   const changed = waiter();
   const connects: string[] = [];
+  const closes: string[] = [];
   const phases: TuiConnectionPhase[] = [];
+  const running = new Set<string>();
   const drops: Array<Deferred.Deferred<never, ConnectionTransientError>> = [];
+  const configs: Array<Queue.Queue<unknown>> = [];
+  const snapshot = () => ({ type: "snapshot", config: { directEndpoints: reports?.() } });
   let tickets = 0;
   const mintSocketUrl = async () => `ws://127.0.0.1:1/ws?wsTicket=ticket-${++tickets}`;
 
@@ -117,9 +146,18 @@ export async function startConnection(
         connects.push(prepared.socketUrl);
         const closed = yield* Deferred.make<never, ConnectionTransientError>();
         drops.push(closed);
+        const config = yield* Queue.unbounded<unknown>();
+        configs.push(config);
         changed.notify();
-        // The supervisor only waits on `ready` and `closed`.
-        return { ready: Effect.void, closed: Deferred.await(closed) } as unknown as RpcSession;
+        yield* Effect.addFinalizer(() => Effect.sync(() => closes.push(prepared.socketUrl)));
+        // All the supervisor looks at: it reads the addresses in the config.
+        return {
+          ready: Effect.void,
+          closed: Deferred.await(closed),
+          busy: () => running.has(prepared.socketUrl),
+          subscribeServerConfig: () =>
+            Stream.concat(Stream.sync(snapshot), Stream.fromQueue(config)),
+        } as unknown as RpcSession;
       }),
   });
 
@@ -134,7 +172,7 @@ export async function startConnection(
     makeTuiSupervisor({
       origin: "http://127.0.0.1:1",
       bearerToken: "reconnect-test",
-      environmentId: "reconnect-test",
+      environmentId: RECONNECT_ENVIRONMENT,
       mintSocketUrl,
       reconnectDelay: 0,
       ...setup,
@@ -162,12 +200,20 @@ export async function startConnection(
 
   const connection: ConnectionHarness = {
     connects,
+    closes,
     phases,
     state: () => latest,
+    running,
+    report: () => {
+      Queue.offerUnsafe(configs.at(-1)!, snapshot());
+    },
     connected: async (count) => {
       await changed.until(() =>
         connects.length >= count && latest.phase === "connected" ? true : undefined,
       );
+    },
+    reached: async (phase) => {
+      await changed.until(() => (latest.phase === phase ? true : undefined));
     },
     drop: async () => {
       const current = drops.at(-1);

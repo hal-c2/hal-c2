@@ -92,8 +92,9 @@ function list(ctx: World, title: string) {
  * when it starts, which is a visit.
  */
 export async function lookElsewhere(ctx: World, ...titles: string[]) {
-  list(ctx, VIEWED);
+  change(ctx, () => list(ctx, VIEWED));
   await ui(ctx);
+  await flush(ctx);
   await selectThread(ctx, VIEWED);
   await showOpenThread(ctx, VIEWED);
   for (const title of titles) list(ctx, title);
@@ -146,7 +147,7 @@ step("a second later it reads {string}", async (ctx: StatusWorld, label: string)
 });
 
 /** The open thread's row, as HalC2.Projection.Shell makes it from the same runs. */
-async function syncRow(ctx: StatusWorld, fields: Fields = {}) {
+export async function syncRow(ctx: StatusWorld, fields: Fields = {}) {
   const fixture = await turns(ctx);
   const runs = fixture.runs.filter((run) => run.status !== "queued");
   const run = runs.at(-1)!;

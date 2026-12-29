@@ -7,14 +7,17 @@ import {
   splitCitations,
   writtenOut,
 } from "../../citation.ts";
+import { pathLine } from "../../controlCharacters.ts";
 import { enteredCheckouts } from "../../enteredCheckouts.ts";
 import { clip, oneLine, plainLines } from "../../format.ts";
 import { withoutFileLinks } from "../../fileMentions.ts";
 import { drawnMessageText } from "../../orchestrationV2Adapter.ts";
 import { parseThreadLink, type ThreadLink } from "../../threadLinks.ts";
+import { IMAGES_COPIED, onlyImages } from "../copiedImages.ts";
 import { threadKey } from "../sidebarState.ts";
 import { isImageFile } from "../fileImage.ts";
 import { linkedFile, type FileLink } from "../styledText.ts";
+import type { Selection } from "../../sidebar.logic.ts";
 import { shellSummary } from "../../store.ts";
 import type { TuiConnectionState, TuiPageState } from "../host.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
@@ -81,9 +84,13 @@ export function createConversationFeature(kit: FeatureKit): Feature {
     return message.role === "user" ? withoutFileLinks(writtenOut(text)).text : text;
   };
 
+  const imagesOf = (message: ReturnType<typeof messages>[number]) =>
+    onlyImages(message, copied(message));
+
   const copyMessage = () => {
+    const threadId = kit.store.getState().detail?.id;
     const recent = messages()
-      .filter((message) => message.text.trim() !== "")
+      .filter((message) => copied(message).trim() !== "" || imagesOf(message).length > 0)
       .toReversed();
     if (recent.length === 0) {
       kit.status("No message to copy.", "info");
@@ -93,16 +100,28 @@ export function createConversationFeature(kit: FeatureKit): Feature {
       title: "copy message",
       searchable: true,
       options: recent.map((message) => ({
-        label: clip(copied(message).trim().split("\n")[0]!, 120),
+        label: clip(
+          copied(message).trim().split("\n")[0] ||
+            imagesOf(message)
+              .map(({ name }) => pathLine(name))
+              .join(", "),
+          120,
+        ),
         description: message.role === "user" ? "you" : "agent",
         value: message.id as string,
       })),
       onChoose: (id) => {
         const message = messages().find((candidate) => candidate.id === id);
         if (!message) return;
-        const done = kit.copy(copied(message));
+        const images = imagesOf(message);
+        const done =
+          images.length > 0 ? kit.copyImages(threadId!, images) : kit.copy(copied(message));
         kit.status(
-          done ? "Message copied." : "This terminal has no clipboard access.",
+          done
+            ? images.length > 0
+              ? IMAGES_COPIED
+              : "Message copied."
+            : "This terminal has no clipboard access.",
           done ? "success" : "warning",
         );
       },
@@ -245,6 +264,31 @@ export function createConversationFeature(kit: FeatureKit): Feature {
     kit.status("Thread opened.", "success");
   };
 
+  /**
+   * A thread opened while nobody could say where it is: once its MC is back and says there is
+   * no such thread, the user is taken back to what they had open, unless they left it already.
+   */
+  const leaveIfMissing = async (link: ThreadLink, back: Selection | null) => {
+    const asking = new AbortController();
+    const mine = {
+      from: here(),
+      end: () => {
+        look = null;
+        asking.abort();
+      },
+    };
+    look = mine;
+    const found = await kit.client
+      .findThread(link.threadId as ThreadId, link.environmentId, asking.signal)
+      .catch(() => "unanswered" as const);
+    if (look !== mine) return;
+    mine.end();
+    // A draft begun meanwhile is somewhere else too.
+    if (found !== "missing" || here() !== mine.from) return;
+    kit.store.leaveMissing(back);
+    kit.status("Thread no longer available.", "warning");
+  };
+
   const openThreadLink = (url: string): boolean => {
     const link = parseThreadLink(url);
     if (!link) return false;
@@ -265,10 +309,13 @@ export function createConversationFeature(kit: FeatureKit): Feature {
           : `Thread on another machine: ${away.label} can't be reached from here.`,
         "warning",
       );
-    } else if ((kit.state.get("connection") as TuiConnectionState).state === "reconnecting")
+    } else if ((kit.state.get("connection") as TuiConnectionState).state === "reconnecting") {
       // Nobody can say where it is now: it opens with what is held of it, and loads later.
+      const back = kit.store.getState().selection;
       kit.dispatch("thread.open", { key: threadKey(link.threadId), unlisted: true });
-    else void kit.track(lookForThread(link));
+      // Not tracked: the answer is as far away as the connection.
+      void leaveIfMissing(link, back);
+    } else void kit.track(lookForThread(link));
     return true;
   };
 

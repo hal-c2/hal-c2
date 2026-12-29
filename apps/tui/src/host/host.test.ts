@@ -19,6 +19,7 @@ import {
   type TuiRuntime,
 } from "../connection.ts";
 import { LEADER_ACTIONS } from "../keymap.ts";
+import { REPORT_ANSWER_MS } from "./clientActivity.ts";
 import { createHost } from "./host.ts";
 
 const NOW = "2026-07-14T00:00:00.000Z";
@@ -247,7 +248,9 @@ describe("createHost", () => {
       emitThread(thread());
       host.dispatch("link.open", { url: "hal-c2://thread/env-other/t9" });
       expect(get("status")).toEqual({ kind: "busy", text: "Looking for the thread…" });
-      const waiting = () => timers.filter((timer) => !timer.cancelled);
+      // The report of what the user looks at waits for its own answer.
+      const waiting = () =>
+        timers.filter((timer) => !timer.cancelled && timer.ms !== REPORT_ANSWER_MS);
       expect(waiting()).toHaveLength(1);
       return { ...started, answer, waiting };
     };

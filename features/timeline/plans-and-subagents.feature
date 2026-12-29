@@ -787,7 +787,7 @@ Feature: Plans and subagents
 
   # Upstream #28995: a start that brings a context handoff is skipped, so a provider swap
   # never shows two rows.
-  @backlog @mc @shared @priority-low
+  @mc @shared @priority-low @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A change of provider is still marked as a context handoff only
     Given the thread's last message was sent with Claude
     When the user sends the next message with Codex

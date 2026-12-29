@@ -303,6 +303,8 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
       | undefined;
     /** An edit a refused write left on screen: not on disk, it goes only when the user lets it. */
     kept?: boolean;
+    /** A file sent in the thread, no file of the workspace: only read, by its name alone. */
+    sent?: boolean;
     /** The file as an image, or why it is not drawn as one. */
     image?: ImagePreview;
     note?: string;
@@ -324,13 +326,14 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
   const hostWritesRefused = new Set<string>();
   /** Why the viewer's file cannot be edited here, or null. */
   const readOnly = (file: NonNullable<typeof viewer>) => {
+    if (file.sent) return "A file sent in a message can't be edited here.";
     if (file.image || file.note !== undefined) return IMAGE_READ_ONLY;
     if (file.truncated) return TRUNCATED_READ_ONLY;
     return file.path.startsWith("/") && hostWritesRefused.has(cwd) ? HOST_WRITE_REFUSED : null;
   };
   /** The project's name in the open file's header. */
   const projectName = () => {
-    if (!viewer || outsideWorkspace(cwd, viewer.path)) return "";
+    if (!viewer || viewer.sent || outsideWorkspace(cwd, viewer.path)) return "";
     return clip(options.project?.() || NodePath.win32.basename(cwd), 24);
   };
   /** The open image, fitted to the pane. */
@@ -436,7 +439,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
       attach,
       cwd,
       title: viewer
-        ? `${project || "file"} · ${clip(pathLine(viewer.path), 40)}`
+        ? `${project || (viewer.sent ? "attachment" : "file")} · ${clip(pathLine(viewer.path), 40)}`
         : `files · ${clip(cwd, 40)}`,
       project,
       hint: viewer?.edit
@@ -483,8 +486,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
    * Open the browser, or with `onlyFile` just its viewer: the workspace is not listed then.
    * Not over an edit, which would be gone.
    */
-  const openBrowser = (forAttach = false, onlyFile = false) => {
-    const workspace = options.cwd();
+  const openBrowser = (forAttach = false, onlyFile = false, workspace = options.cwd()) => {
     if (workspace === null || holdsEdit()) return;
     const token = ++generation;
     open = true;
@@ -651,7 +653,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
 
   /** Open the file linked at `column` of the open document's drawn row `row`. */
   const followLink = (row: number, column: number) => {
-    if (!viewer) return;
+    if (!viewer || viewer.sent) return;
     const chunks = renderedLines()?.[viewer.top + row]?.chunks;
     const link = chunks ? fileAt(chunks, 0, column) : null;
     if (link) openLink(linkTarget(viewer.path, link), link.line);
@@ -660,7 +662,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
   /** Pick one of the files the open document links to, in its order, and open that. */
   const chooseLink = () => {
     const lines = renderedLines();
-    if (!viewer || !lines) return;
+    if (!viewer || viewer.sent || !lines) return;
     const links = new Map<string, { path: string; line: number | null }>();
     for (const part of lines.flatMap((line) => line.chunks)) {
       const link = chipFile(part);
@@ -901,6 +903,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
 
   const openInEditor = (editorId: string | undefined) => {
     if (!viewer) return;
+    if (viewer.sent) return options.status?.(readOnly(viewer)!, "warning");
     const editor = editorFor(editorId);
     if (!editor || !client.mcCall) {
       options.status?.("The environment has no editor to open files in.", "error");
@@ -1027,6 +1030,24 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
           );
           return true;
         }
+        case "files.document": {
+          // A file sent in the thread, fetched already: its text, or why there is none to show.
+          const [name, text, note] = ["name", "text", "note"].map((key) => field(payload, key));
+          if (typeof name !== "string" || holdsEdit()) return true;
+          openBrowser(false, true, options.cwd() ?? "");
+          viewGeneration += 1;
+          viewer = {
+            path: name,
+            sent: true,
+            status: "ready",
+            lines: typeof text === "string" ? text.split("\n") : [""],
+            top: 0,
+            truncated: field(payload, "truncated") === true,
+            ...(typeof note === "string" && { note }),
+          };
+          publish();
+          return true;
+        }
         case "files.project":
           // The project in the open file's path leads to its files.
           if (!open || !viewer || holdsEdit()) return true;
@@ -1107,7 +1128,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
     },
     target: () => {
       if (!open) return null;
-      if (viewer) return viewer.path;
+      if (viewer) return viewer.sent ? null : viewer.path;
       return flat().find((row) => row.path === selectedPath)?.kind === "file" ? selectedPath : null;
     },
     commands: () =>
@@ -1123,7 +1144,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
               ? [
                   // Also from a file outside the project, whose header names none.
                   { title: "Show the project's files", action: "files.project" },
-                  ...(options.menu && renderedLines() !== null
+                  ...(options.menu && !viewer.sent && renderedLines() !== null
                     ? [{ title: "Open a link in this file…", action: "files.links" }]
                     : []),
                   ...(renderedFileKind(viewer.path) === null
@@ -1140,7 +1161,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
                   ...(viewer.status === "ready" && !viewer.image && viewer.note === undefined
                     ? [{ title: "Copy file contents", action: "files.viewer.copy" }]
                     : []),
-                  ...editors.map((editor) => ({
+                  ...(viewer.sent ? [] : editors).map((editor) => ({
                     title: `Open file in ${editor.label}`,
                     action: "files.openInEditor",
                     payload: { editor: editor.id },

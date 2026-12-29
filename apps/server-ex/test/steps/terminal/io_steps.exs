@@ -137,6 +137,37 @@ defmodule HalC2.Steps.Terminal.Io do
 
   # Clients send keystrokes and a clear back to back; the write is acknowledged once
   # the shell has the keystrokes, and the clear follows without waiting for output.
+  # The alternate screen, SGR mouse reports, bracketed paste and the kitty keyboard, then
+  # what reaches the program's input, shown by `cat -v`.
+  @program_modes ["\e[?1049h", "\e[?1000h", "\e[?1006h", "\e[?2004h", "\e[>1u"]
+
+  step "a program uses the alternate screen and enhanced mouse and keyboard input", context do
+    context = running(context)
+    modes = @program_modes |> Enum.join() |> String.replace("\e", "\\033")
+    program = "printf #{sh(modes <> "drawn\\n")}; echo rea''dy; cat -v"
+    context = Terminal.write(context, "default", program <> "\n")
+    {_, _, context} = Terminal.await_output(context, "default", ~r/drawn\r?\nready\r?\n/)
+    context
+  end
+
+  step "the user clears the terminal history", context do
+    {nil, context} = World.call!(context, "terminal.clear", session(context), "ctl")
+    await_all(context, "cleared")
+  end
+
+  step "the program keeps its screen and receives input in the same modes", context do
+    # A client that attaches now draws from the history alone, and reports as asked.
+    {snapshot, context} = Terminal.attach!(context, "later", Map.delete(context.terminal, "cwd"))
+    refute snapshot["history"] =~ "drawn"
+    for mode <- @program_modes, do: assert(snapshot["history"] =~ mode)
+    refute snapshot["history"] =~ "\e[?1049l"
+
+    # The same program still runs, and the client's mouse report reaches it whole.
+    context = Terminal.write(context, "later", "\e[<0;3;4M\n")
+    {_, _, context} = Terminal.await_output(context, "later", ~r/\n\^\[\[<0;3;4M\r?\n/)
+    context
+  end
+
   step "a client writes a command and immediately clears the terminal", context do
     marker = Terminal.folder(context, "/work/app/ran-before-clear")
     write = Map.put(session(context), "data", "touch #{marker}\n")

@@ -31,7 +31,7 @@ defmodule HalC2.Terminal do
 
   alias HalC2.LocalServers.Stop
   alias HalC2.Subprocess.Scopes
-  alias HalC2.Terminal.{History, Hub}
+  alias HalC2.Terminal.{Answers, History, Hub}
 
   @registry HalC2.Terminal.Registry
   @supervisor HalC2.Terminal.Supervisor
@@ -155,7 +155,14 @@ defmodule HalC2.Terminal do
     :ok
   end
 
-  def write(%{"data" => data} = input), do: with_session(input, &call(&1, {:write, data}))
+  @doc """
+  `terminal.write`: what `client` (a socket, in the input's `:client`) types, or answers a
+  program that asks its terminal something. Several clients show one terminal and each may
+  answer; the program gets one answer (`HalC2.Terminal.Answers`). A writer that names no
+  client is written as given.
+  """
+  def write(%{"data" => data} = input),
+    do: with_session(input, &call(&1, {:write, data, input[:client]}))
 
   @doc """
   `terminal.resize`: the size `owner`'s view of the terminal has room for. A terminal
@@ -496,7 +503,8 @@ defmodule HalC2.Terminal do
          %{
            "_tag" => "TerminalCwdNotFoundError",
            "cwd" => cwd,
-           "message" => "Terminal cwd does not exist: #{cwd}"
+           "message" => "Terminal cwd does not exist: #{cwd}",
+           "advice" => "Restore the folder #{cwd}, then open the terminal again."
          }}
 
       {:error, reason} ->
@@ -558,6 +566,8 @@ defmodule HalC2.Terminal do
        # Each attached client's last reported size; a shared terminal is as large
        # as the smallest (`fit/2`).
        sizes: %{},
+       # Which client answers the program's questions (`HalC2.Terminal.Answers`).
+       answers: %{},
        # The pid of an attach in flight, told what the attach itself produces
        # as `:hal_c2_terminal_attach` (see `handle_call({:attach, …})`).
        attach_capture: nil,
@@ -648,11 +658,17 @@ defmodule HalC2.Terminal do
   def handle_call({:attach_running, input, subscriber, _refused}, from, state),
     do: handle_call({:attach, Map.delete(input, "cwd"), subscriber}, from, state)
 
-  def handle_call({:write, _data}, _from, %{os_pid: nil} = state),
+  def handle_call({:write, data}, from, state),
+    do: handle_call({:write, data, nil}, from, state)
+
+  def handle_call({:write, _data, _client}, _from, %{os_pid: nil} = state),
     do: {:reply, {:error, not_running_error(state)}, state}
 
-  def handle_call({:write, data}, _from, state) do
-    :ok = :exec.send(state.os_pid, data)
+  def handle_call({:write, data, client}, _from, state) do
+    now = System.monotonic_time(:millisecond)
+    {answers, data} = state |> Map.get(:answers, %{}) |> Answers.take(data, client, now)
+    state = Map.put(state, :answers, answers)
+    if data != "", do: :ok = :exec.send(state.os_pid, data)
     # Enter, or readline's Ctrl-O: the rest only edits the line, or is a client's
     # answer to the shell.
     {:reply, {:ok, nil}, if(data =~ ~r/[\r\n\x0F]/, do: given_work(state), else: state)}
@@ -683,7 +699,7 @@ defmodule HalC2.Terminal do
       state
       |> stop_shell()
       |> launch_context(input)
-      |> Map.update!(:history, &History.clear/1)
+      |> Map.put(:history, History.new())
       |> start_shell("restarted")
 
     {:reply, {:ok, snapshot(state)}, state}
@@ -725,7 +741,7 @@ defmodule HalC2.Terminal do
 
       {ref, subscribers} ->
         Process.demonitor(ref, [:flush])
-        {:noreply, %{state | subscribers: subscribers} |> drop_size(subscriber)}
+        {:noreply, %{state | subscribers: subscribers} |> gone(subscriber)}
     end
   end
 
@@ -767,7 +783,7 @@ defmodule HalC2.Terminal do
   def handle_info({:DOWN, ref, :process, pid, _}, state) do
     case state.subscribers do
       %{^pid => ^ref} ->
-        {:noreply, %{state | subscribers: Map.delete(state.subscribers, pid)} |> drop_size(pid)}
+        {:noreply, %{state | subscribers: Map.delete(state.subscribers, pid)} |> gone(pid)}
 
       _ ->
         {:noreply, state}
@@ -850,7 +866,8 @@ defmodule HalC2.Terminal do
   def handle_info(_other, state), do: {:noreply, state}
 
   # A terminal from before the attach capture, the client sizes, `close_idle/2` or
-  # `close_launch/3` has no field for them; without a `shell` the third leaves it open.
+  # `close_launch/3` has no field for them; without a `shell` the third leaves it open. The
+  # answers are read with a default instead, a suspend that timed out never getting here.
   @impl true
   def code_change(_old, state, _extra),
     do:
@@ -937,7 +954,7 @@ defmodule HalC2.Terminal do
           state
           |> stop_shell()
           |> launch_context(input)
-          |> Map.update!(:history, &History.clear/1)
+          |> Map.put(:history, History.new())
           |> schedule_persist()
 
         state.cwd == nil ->
@@ -1147,6 +1164,12 @@ defmodule HalC2.Terminal do
   defp put_size(state, _pid, _cols, _rows), do: state
 
   # A client that left no longer holds the terminal small.
+  # A client left: its size no longer counts, and another answers the program.
+  defp gone(state, pid) do
+    answers = state |> Map.get(:answers, %{}) |> Answers.leave(pid)
+    state |> Map.put(:answers, answers) |> drop_size(pid)
+  end
+
   defp drop_size(state, pid) do
     sizes = Map.get(state, :sizes, %{})
 

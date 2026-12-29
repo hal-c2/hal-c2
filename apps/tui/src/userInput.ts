@@ -19,6 +19,8 @@ export type UserInputQuestion = ContractUserInputQuestion & {
   readonly initialAnswer?: string;
   /** The answer is a secret: sent exactly as typed, and never put in a draft. */
   readonly secret?: boolean;
+  /** Where the user gets the secret, as the agent gave it. */
+  readonly signInUrl?: string;
 };
 
 export interface PendingUserInput {
@@ -70,6 +72,7 @@ function parseQuestions(payload: Record<string, unknown> | null): UserInputQuest
       ...(typeof record.initialAnswer === "string" ? { initialAnswer: record.initialAnswer } : {}),
       ...(optionsOnly ? { allowCustomAnswer: false } : {}),
       ...(record.secret === true ? { secret: true } : {}),
+      ...(typeof record.signInUrl === "string" ? { signInUrl: record.signInUrl } : {}),
     });
   }
   return questions.length > 0 ? questions : null;
