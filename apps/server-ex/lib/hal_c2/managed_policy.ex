@@ -94,15 +94,26 @@ defmodule HalC2.ManagedPolicy do
   """
   @spec load() :: :ok | {:error, String.t()}
   def load do
-    with {:ok, file} <- policy_file(),
-         {:ok, native} <- read_native(native()),
-         {:ok, found} <- only_one(file, native),
-         {:ok, policy} <- parse(found) do
+    with {:ok, policy} <- read() do
       if policy,
         do: HalC2.PersistentTerm.put(__MODULE__, policy),
         else: :persistent_term.erase(__MODULE__)
 
       :ok
+    end
+  end
+
+  @doc """
+  The machine's policy as it is now, nil without one, or why it cannot be enforced: for a
+  command that runs beside the MC, where `current/0` has none.
+  """
+  @spec read() :: {:ok, t | nil} | {:error, String.t()}
+  def read do
+    with {:ok, file} <- policy_file(),
+         {:ok, native} <- read_native(native()),
+         {:ok, found} <- only_one(file, native),
+         {:ok, policy} <- parse(found) do
+      {:ok, policy}
     else
       {:error, source, reason} ->
         {:error,

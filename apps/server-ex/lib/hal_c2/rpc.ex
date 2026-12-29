@@ -593,7 +593,7 @@ defmodule HalC2.Rpc do
     else
       {:error, :invalid_scope} -> {:error, "invalid pairing link scopes"}
       {:error, :busy} -> {:error, HalC2.Auth.describe(:busy)}
-      {:error, {:tailscale, message}} -> {:error, message}
+      {:error, {why, message}} when why in [:tailscale, :policy] -> {:error, message}
     end
   end
 

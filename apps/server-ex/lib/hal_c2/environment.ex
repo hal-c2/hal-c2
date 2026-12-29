@@ -114,7 +114,7 @@ defmodule HalC2.Environment do
       end
 
     # The desktop app that started this MC updates when asked (`HalC2.DesktopUpdate`).
-    if HalC2.DesktopUpdate.available?(),
+    if HalC2.Upgrade.capability() == "desktop-managed",
       do: put_in(base, ["capabilities", "desktopAppUpdate"], true),
       else: base
   end

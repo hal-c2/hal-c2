@@ -9,8 +9,9 @@ defmodule HalC2.Web.Entry do
     * `POST /mcp` serves MCP tool calls that may wait (`delegate_task` with
       `mode: "wait"`, `hal_c2_thread_wait`).
 
-  A request to `/mcp` that carries an Origin is refused here with 403. Everything
-  else goes straight to `HalC2.Web.Router`.
+  A request to `/mcp` that carries an Origin is refused here with 403, and so is every
+  request from another device where the machine's policy lets none connect
+  (`HalC2.Web.remote_refusal/1`). Everything else goes straight to `HalC2.Web.Router`.
   """
 
   @behaviour Plug
@@ -19,8 +20,15 @@ defmodule HalC2.Web.Entry do
   def init(opts), do: opts
 
   @impl true
-  def call(%Plug.Conn{path_info: ["api", "device-hub" | rest], method: method} = conn, _opts)
-      when method != "OPTIONS" do
+  def call(conn, opts) do
+    case HalC2.Web.remote_refusal(conn) do
+      nil -> route(conn, opts)
+      refusal -> Plug.Conn.send_resp(conn, 403, refusal)
+    end
+  end
+
+  defp route(%Plug.Conn{path_info: ["api", "device-hub" | rest], method: method} = conn, _opts)
+       when method != "OPTIONS" do
     conn
     |> Plug.Conn.merge_resp_headers(HalC2.Web.Router.cors_headers())
     |> HalC2.Devices.Proxy.serve(rest)
@@ -29,7 +37,7 @@ defmodule HalC2.Web.Entry do
   # The MCP transport serves no browser page: a request with an Origin (a preflight
   # too) is refused before credentials or CORS answer it, as the MCP spec asks, so a
   # page learns nothing of sign-in. Agents' MCP clients send none.
-  def call(%Plug.Conn{path_info: ["mcp"]} = conn, opts) do
+  defp route(%Plug.Conn{path_info: ["mcp"]} = conn, opts) do
     cond do
       Plug.Conn.get_req_header(conn, "origin") != [] ->
         conn
@@ -46,5 +54,5 @@ defmodule HalC2.Web.Entry do
     end
   end
 
-  def call(conn, opts), do: HalC2.Web.Router.call(conn, opts)
+  defp route(conn, opts), do: HalC2.Web.Router.call(conn, opts)
 end

@@ -38,6 +38,12 @@ defmodule HalC2.Auth do
   asked for, the session is refused and its sockets close, and `{:error, :revoke_waits}`
   says it is not saved yet. What is refused so is kept in ETS, so a crash of this server
   forgets no revoke; a stop of the MC does, which is why it is not answered as done.
+
+  Where the machine's policy lets no other device connect
+  (`HalC2.ManagedPolicy.Limits.remote_refusal/1`), no link or invite is made
+  (`{:error, {:policy, message}}`), and what was handed out before is revoked for good as
+  this server starts. Clients on this machine need none: they sign in with the MC's own
+  token (`HalC2.Web.token/0`) or the desktop app's.
   """
 
   use GenServer
@@ -46,6 +52,7 @@ defmodule HalC2.Auth do
 
   alias Exqlite.Sqlite3
   alias HalC2.Auth.Scopes
+  alias HalC2.ManagedPolicy.Limits
 
   @pairing_ttl :timer.minutes(5)
   @session_ttl :timer.hours(24 * 30)
@@ -796,6 +803,9 @@ defmodule HalC2.Auth do
         state.desktop != nil and :crypto.hash_equals(hash(token), state.desktop.hash) ->
           state.desktop.expires_at > now()
 
+        Limits.remote_refusal() != nil ->
+          false
+
         true ->
           :store
       end
@@ -864,7 +874,10 @@ defmodule HalC2.Auth do
   end
 
   defp create_link(input, scopes, from, state, kind \\ "pairing-link") do
+    refusal = Limits.remote_refusal()
+
     case link_ttl(input["ttlMs"]) do
+      _ttl when refusal != nil -> {:reply, {:error, {:policy, refusal}}, state}
       {:ok, ttl} -> {:noreply, ask(state, {:insert_link, input, scopes, ttl, kind}, from)}
       :error -> {:reply, {:error, :invalid_ttl}, state}
     end
@@ -1213,7 +1226,8 @@ defmodule HalC2.Auth do
 
     old = for [id] <- query(db, @old_dev_sessions, [state.dev[:id]]), do: id
     for id <- old, do: revoke_rows(db, "id = ?1", [id])
-    {:ok, removed_clients(old), old}
+    gone = old ++ unpair_devices(db)
+    {:ok, removed_clients(gone), gone}
   end
 
   defp perform(:connections, db, _at, state) do
@@ -1336,6 +1350,23 @@ defmodule HalC2.Auth do
     {{pairing, length(expired), now}, removed_clients(expired), expired}
   end
 
+  # Every session but the ones made on this machine, and every link and invite: only where
+  # the policy the MC started with lets no other device connect.
+  defp unpair_devices(db) do
+    if Limits.remote_refusal() do
+      exec(db, "DELETE FROM auth_pairing", [])
+      local = "subject IN ('desktop-bootstrap', 'reusable-dev-token')"
+      gone = revoke_rows(db, "subject IS NULL OR NOT #{local}", [])
+
+      if gone != [],
+        do: Logger.warning("The machine's managed policy unpaired #{length(gone)} clients.")
+
+      gone
+    else
+      []
+    end
+  end
+
   defp insert_pairing(
          db,
          label,
@@ -1378,6 +1409,10 @@ defmodule HalC2.Auth do
         if state.desktop.expires_at > now(),
           do: {:ok, @admin_scopes, "desktop-bootstrap", []},
           else: {:error, []}
+
+      # One written into the store from outside the MC.
+      Limits.remote_refusal() != nil ->
+        {:error, []}
 
       true ->
         # A credential bound to a device's key stays unused for anyone else.

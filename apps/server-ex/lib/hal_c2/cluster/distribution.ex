@@ -83,7 +83,7 @@ defmodule HalC2.Cluster.Distribution do
           File.write!(optfile, ssl_dist_conf(dir))
           Application.put_env(:kernel, :epmd_module, Epmd)
 
-          with ip when is_binary(ip) <- Application.get_env(:hal_c2, :cluster_listen),
+          with ip when is_binary(ip) <- listen_on(),
                {:ok, ip} <- :inet.parse_address(to_charlist(ip)),
                do: Application.put_env(:kernel, :inet_dist_use_interface, ip)
 
@@ -98,6 +98,12 @@ defmodule HalC2.Cluster.Distribution do
           _ -> {:off, :not_booted_for_clustering}
         end
     end
+  end
+
+  defp listen_on do
+    if HalC2.ManagedPolicy.Limits.remote_refusal(),
+      do: "127.0.0.1",
+      else: Application.get_env(:hal_c2, :cluster_listen)
   end
 
   # The port this MC last listened on. Members reach it at the addresses it reported,

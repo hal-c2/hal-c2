@@ -17,7 +17,9 @@ defmodule HalC2.ManagedPolicy.Limits do
         },
         "webhookTasks": false,
         "browserCookieImport": false,
-        "telemetry": false
+        "telemetry": false,
+        "clients": ["desktop"],
+        "updates": {"mode": "auto", "allowNightly": false}
       }
 
   The names are upstream's, so one policy file can serve both. A limit is added here only
@@ -45,19 +47,30 @@ defmodule HalC2.ManagedPolicy.Limits do
     "webhookTasks" => "webhook tasks"
   }
 
+  # `desktop` stands for every client on the MC's machine, the terminal one too. HAL-C2 has
+  # none in a browser, so `local-browser` lets in no other.
+  @clients ~w(desktop local-browser remote)
+  @update_modes ~w(auto off)
+
   @doc "`limits` as a policy holds them, or why this version cannot enforce them."
   @spec parse(term) :: {:ok, map} | {:error, String.t()}
   def parse(%{} = limits) do
     mode = Map.get(limits, "maxRuntimeMode", "full-access")
 
     with :ok <-
-           ManagedPolicy.known(limits, ~w(maxRuntimeMode providers) ++ switches(), "limits"),
+           ManagedPolicy.known(
+             limits,
+             ~w(maxRuntimeMode providers clients updates) ++ switches(),
+             "limits"
+           ),
          :ok <-
            ManagedPolicy.expect(
              mode in @modes,
              "limits.maxRuntimeMode must be one of #{Enum.join(@modes, ", ")}"
            ),
          :ok <- Enum.find_value(switches(), :ok, &unless_boolean(limits, &1)),
+         :ok <- clients(Map.get(limits, "clients", @clients)),
+         :ok <- updates(Map.get(limits, "updates", %{"mode" => "auto"})),
          {:ok, providers} <- Providers.parse(Map.get(limits, "providers", %{})) do
       # No limits at all are told from some: nothing is laid over the settings then.
       {:ok, if(providers == %{}, do: Map.delete(limits, "providers"), else: limits)}
@@ -72,6 +85,36 @@ defmodule HalC2.ManagedPolicy.Limits do
     if not is_boolean(Map.get(limits, switch, true)),
       do: {:error, "limits.#{switch} must be true or false"}
   end
+
+  # The MC cannot tell the desktop app from another program of the same user.
+  defp clients(clients) do
+    with :ok <-
+           ManagedPolicy.expect(
+             is_list(clients) and clients -- @clients == [],
+             "limits.clients must be a list of #{Enum.join(@clients, ", ")}"
+           ),
+         do:
+           ManagedPolicy.expect(
+             "desktop" in clients,
+             "limits.clients must have desktop, as this version cannot keep out the clients on this machine"
+           )
+  end
+
+  defp updates(%{} = updates) do
+    with :ok <- ManagedPolicy.known(updates, ~w(mode allowNightly), "limits.updates"),
+         :ok <-
+           ManagedPolicy.expect(
+             updates["mode"] in @update_modes,
+             "limits.updates.mode must be one of #{Enum.join(@update_modes, ", ")}"
+           ),
+         do:
+           ManagedPolicy.expect(
+             is_boolean(Map.get(updates, "allowNightly", true)),
+             "limits.updates.allowNightly must be true or false"
+           )
+  end
+
+  defp updates(_updates), do: {:error, "limits.updates must be an object"}
 
   @doc "The limits the MC started with; an MC updated in place under an older policy has none."
   @spec current() :: map
@@ -122,12 +165,43 @@ defmodule HalC2.ManagedPolicy.Limits do
       do: "#{ManagedPolicy.current().organization}'s policy does not allow #{@switches[switch]}."
   end
 
+  @doc """
+  Why no client but those on the MC's own machine may connect, or nil where `policy`, the
+  one the MC started with unless given, lets others.
+  """
+  @spec remote_refusal(ManagedPolicy.t() | nil) :: String.t() | nil
+  def remote_refusal(policy \\ ManagedPolicy.current()) do
+    clients = Map.get(policy || %{}, :limits, %{})["clients"]
+
+    if clients != nil and "remote" not in clients,
+      do: "#{policy.organization}'s policy does not allow connecting from other devices."
+  end
+
+  @doc """
+  Why HAL-C2 may not update to version `target`, or nil. Without a target, why it may not
+  update at all.
+  """
+  @spec update_refusal(String.t() | nil) :: String.t() | nil
+  def update_refusal(target \\ nil) do
+    updates = current()["updates"] || %{}
+    managed = fn -> "#{ManagedPolicy.current().organization} manages HAL-C2 updates." end
+
+    cond do
+      updates["mode"] == "off" -> managed.()
+      updates["allowNightly"] != false or not nightly?(target) -> nil
+      true -> managed.() <> " Only stable releases can be installed."
+    end
+  end
+
+  # `1.4.0-nightly.20260101.3`, as the desktop's `channel_of` tells them.
+  defp nightly?(target), do: is_binary(target) and target =~ "-nightly"
+
   @doc "What clients are told of the limits, or nil where the policy sets none."
   @spec summary(map) :: map | nil
   def summary(limits) do
     told =
       limits
-      |> Map.take(["maxRuntimeMode" | switches()])
+      |> Map.take(~w(maxRuntimeMode clients updates) ++ switches())
       |> Map.merge(Providers.summary(limits))
 
     if told != %{}, do: told
