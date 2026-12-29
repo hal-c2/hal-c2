@@ -351,7 +351,14 @@ defmodule HalC2.ManagedPolicy.Providers do
          {:ok, shared} <- keep_each(settings, "providers", &keep_shared(&1, &2, stored, limits)),
          {:ok, instances} <-
            keep_each(settings, "providerInstances", &keep_instance(&1, &2, stored, limits)),
-         do: {:ok, settings |> Map.merge(shared) |> Map.merge(instances)}
+         do: {:ok, settings |> Map.merge(shared) |> Map.merge(instances) |> none_added(stored)}
+  end
+
+  # A list that held nothing but the policy's entries is not in the user's document.
+  defp none_added(settings, stored) do
+    Map.reject(settings, fn {key, value} ->
+      key in ~w(providers providerInstances) and value == %{} and not is_map_key(stored, key)
+    end)
   end
 
   defp keep_each(settings, key, keep) do
