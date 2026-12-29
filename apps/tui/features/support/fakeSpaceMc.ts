@@ -217,7 +217,7 @@ function parseMarkdown(markdown: string): { title: string | null; blocks: Entity
     linkedPageId: null,
   });
   const paragraphLine = (line: string) =>
-    line.trim() !== "" && !/^(#{1,6}\s|>|```|\s*[-*]\s+\[[ xX]\])/.test(line);
+    line.trim() !== "" && !/^(#{1,6}\s|>|```|!\[[^\]]*\]\(\S+\)$|\s*[-*]\s+\[[ xX]\])/.test(line);
   let index = 0;
   while (index < lines.length) {
     const line = lines[index]!;
@@ -228,6 +228,9 @@ function parseMarkdown(markdown: string): { title: string | null; blocks: Entity
       index += 1;
     } else if ((match = /^#{2,6}\s+(.*)$/.exec(line))) {
       out.push(block("heading", match[1]!.trim()));
+      index += 1;
+    } else if ((match = /^!\[([^\]]*)\]\((\S+)\)$/.exec(line))) {
+      out.push({ ...block("image", match[1]!), url: match[2]! });
       index += 1;
     } else if ((match = /^\s*[-*]\s+\[([ xX])\]\s?(.*)$/.exec(line))) {
       out.push(block("checklist", match[2]!, match[1] !== " "));
@@ -1002,6 +1005,25 @@ export function fakeSpaceMc(options: {
       }
       spacesSections.set(input.projectId, entries);
       return { status: "written", entries };
+    },
+    // An image beside a page's file: only an image of the project, the same words for all else.
+    "assets.createUrl": ({ resource }) => {
+      const page = table(resource.spaceId, "page").get(resource.pageId);
+      const folder = page?.file?.path.split("/").slice(0, -1) ?? [];
+      const path: string[] = [];
+      for (const part of [...folder, ...String(resource.url).split("/")]) {
+        if (part === "..") path.pop();
+        else if (part !== ".") path.push(part);
+      }
+      const found = page?.file && filesOf(page.file.projectId).has(path.join("/"));
+      if (!found || !/\.(png|jpe?g|gif|webp)$/i.test(path.at(-1)!)) {
+        throw new FakeSpaceRefusal(
+          "AssetWorkspaceAssetNotFoundError",
+          "",
+          "There is no image to show there.",
+        );
+      }
+      return { relativeUrl: `/api/assets/signed/${path.join("/")}`, expiresAt: 0 };
     },
     "space.page.openFile": (input) => {
       const files = filesOf(input.projectId);

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ImagePreview } from "@hal-c2/opentui-image";
 
-import { createSpaceImageView, webImageUrl } from "./spaceImageView.ts";
+import { createSpaceImageView, pageImageAddress, webImageUrl } from "./spaceImageView.ts";
 
 const picture = (byte: number) =>
   ({ source: Uint8Array.of(byte), imageWidth: 80, imageHeight: 80 }) as unknown as ImagePreview;
@@ -10,6 +10,7 @@ function setup() {
   const loads = new Map<string, PromiseWithResolvers<ImagePreview | null>>();
   let changes = 0;
   const view = createSpaceImageView({
+    explain: (error) => (error as Error).message,
     load: (url) => {
       const load = Promise.withResolvers<ImagePreview | null>();
       loads.set(url, load);
@@ -38,6 +39,36 @@ describe("an image of a page", () => {
     ]) {
       expect(webImageUrl(url)).toBeNull();
     }
+  });
+
+  test("of a project file is asked of the MC only when it is an image beside the file", () => {
+    expect(pageImageAddress("https://example.com/a.svg", true)).toEqual({
+      web: "https://example.com/a.svg",
+    });
+    for (const url of ["a.png", "../img/a%20b.png?raw=1", "svg.png#x.svg"]) {
+      expect(pageImageAddress(url, true)).toEqual({ beside: url });
+      expect(pageImageAddress(url, false)).toHaveProperty("refused");
+    }
+    for (const url of ["a.svg", "a.SVG?x", "a.svgz#y", "/etc/a.png", "\\\\host\\a.png"]) {
+      expect(pageImageAddress(url, true)).toHaveProperty("refused");
+    }
+    for (const url of ["file:///etc/a.png", "data:image/png,x", "javascript:1"]) {
+      expect(pageImageAddress(url, true)).toHaveProperty("refused");
+    }
+  });
+
+  test("an address that is refused says why, and one that does not load says that", async () => {
+    const { view, loads } = setup();
+    view.show("A", async () => {
+      throw new Error("There is no image to show there.");
+    });
+    await settle();
+    expect(view.message()).toBe("There is no image to show there. · esc back");
+    view.show("B", async () => "b");
+    await settle();
+    loads.get("b")!.reject(new Error("HTTP 500 from somewhere"));
+    await settle();
+    expect(view.message()).toBe("This image could not be loaded · esc back");
   });
 
   test("a late reply never replaces the image asked for after it", async () => {
@@ -71,8 +102,8 @@ describe("an image of a page", () => {
     loads.get("a")!.resolve(null);
     await settle();
     expect(view.message()).toContain("could not be loaded");
-    view.show("B", () => Promise.reject(new Error("gone")));
+    view.show("B", () => Promise.reject(new Error("The MC went away.")));
     await settle();
-    expect(view.message()).toContain("could not be loaded");
+    expect(view.message()).toContain("The MC went away.");
   });
 });

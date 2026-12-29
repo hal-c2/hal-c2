@@ -31,8 +31,35 @@ export function webImageUrl(url: string): string | null {
   }
 }
 
+/**
+ * What an image's address in a page's Markdown leads to: the web, a file beside the page's own
+ * (`inFile`), which the MC finds and checks, or nothing this client can show, and why.
+ */
+export function pageImageAddress(
+  url: string,
+  inFile: boolean,
+): { readonly web: string } | { readonly beside: string } | { readonly refused: string } {
+  const web = webImageUrl(url);
+  if (web) return { web };
+  // Of the machine or of another scheme: never a file of the project, so nobody is asked.
+  if (!inFile || /^([a-z][a-z0-9+.-]*:|[/\\])/i.test(url)) {
+    return {
+      refused: inFile
+        ? "Only an image from the web or from the project can be shown here."
+        : "Only an image from the web can be shown here.",
+    };
+  }
+  // The MC serves no SVG, which can hold a script, and does not say that was the reason.
+  if (/\.svgz?$/i.test(url.split(/[?#]/, 1)[0]!)) {
+    return { refused: "An SVG image of the project cannot be shown here; open its file instead." };
+  }
+  return { beside: url };
+}
+
 /** One image of a page at a time, fetched only by `show`. */
 export function createSpaceImageView(options: {
+  /** Why an address could not be had, as the MC says it. */
+  readonly explain: (error: unknown) => string;
   readonly load: (url: string) => Promise<ImagePreview | null>;
   readonly cellPixels: () => CellPixels | null;
   readonly changed: () => void;
@@ -40,20 +67,27 @@ export function createSpaceImageView(options: {
   let asked = 0;
   let name = "";
   let image: ImagePreview | "loading" | "unavailable" = "loading";
+  let why = "";
   return {
     show: (called, url) => {
       asked += 1;
       const mine = asked;
       name = called;
       image = "loading";
-      const settle = (next: ImagePreview | null) => {
+      const settle = (next: ImagePreview | null, reason = "This image could not be loaded") => {
         if (mine !== asked) return;
         image = next ?? "unavailable";
+        why = reason;
         options.changed();
       };
-      url()
-        .then(options.load)
-        .then(settle, () => settle(null));
+      url().then(
+        (address) =>
+          options.load(address).then(
+            (loaded) => settle(loaded),
+            () => settle(null),
+          ),
+        (error: unknown) => settle(null, options.explain(error)),
+      );
     },
     close: () => {
       asked += 1;
@@ -61,11 +95,7 @@ export function createSpaceImageView(options: {
     },
     name: () => name,
     message: () =>
-      image === "loading"
-        ? "Loading image…"
-        : image === "unavailable"
-          ? "This image could not be loaded · esc back"
-          : "",
+      image === "loading" ? "Loading image…" : image === "unavailable" ? `${why} · esc back` : "",
     fitted: (columns, rows) => {
       if (typeof image === "string") return null;
       const cell = options.cellPixels() ?? FALLBACK_CELL_PIXELS;

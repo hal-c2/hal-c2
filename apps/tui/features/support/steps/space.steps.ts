@@ -4384,6 +4384,45 @@ step("nothing is fetched until the user asks to see it", async (ctx: SpaceWorld)
   expect(pane(ctx).view).toBe("page");
 });
 
+step("a page that is a project file holding an image beside it", (ctx: SpaceWorld) => {
+  ctx.hostOptions = { ...ctx.hostOptions, inlineImages: "direct", origin: "http://mc.test" };
+  change(ctx, () => addProject(ctx, "app"));
+  const project = projectId(ctx, "app");
+  const images = ["![A cat](cat.png)", "![A dog](../dog.png)", "![A plan](plan.svg)"];
+  mc(ctx).writeProjectFile(project, "docs/guide.md", `# Notes\n\n${images.join("\n\n")}\n`);
+  mc(ctx).writeProjectFile(project, "docs/cat.png", "a cat");
+  mc(ctx).run("space.page.openFile", { projectId: project, relativePath: "docs/guide.md" });
+});
+
+step("the image is shown from the project's files", async (ctx: SpaceWorld) => {
+  const fetched = () =>
+    recorded(ctx, "getAttachmentImage").map(([, url]) => new URL(String(url)).href);
+  ctx.fake!.override("getAttachmentImage", async () => {
+    return { source: new Uint8Array([1]), imageWidth: 80, imageHeight: 40 } as ImagePreview;
+  });
+  // Its place says which it is, and like any image of a page it is fetched once asked for.
+  expect(shownLines(ctx)[0]).toBe("[image: A cat] cat.png");
+  expect(fetched()).toEqual([]);
+  await selectRow(ctx, blockKey(ctx, "A cat"));
+  await press(ctx, "Enter");
+  await settle(ctx);
+  expect(fetched()).toEqual(["http://mc.test/api/assets/signed/docs/cat.png"]);
+  expect(findObject(ctx, "spaceImage").get("visible")).toBe(true);
+  await press(ctx, "Esc");
+  expect(pane(ctx).view).toBe("page");
+  // One that is not there, and one the MC serves nobody, say so.
+  await selectRow(ctx, blockKey(ctx, "A dog"));
+  await press(ctx, "Enter");
+  await settle(ctx);
+  expect(pane(ctx).message).toBe("There is no image to show there. · esc back");
+  await press(ctx, "Esc");
+  await selectRow(ctx, blockKey(ctx, "A plan"));
+  await press(ctx, "Enter");
+  expect(pane(ctx).view).toBe("page");
+  expect(status(ctx).text).toContain("An SVG image of the project cannot be shown here");
+  expect(fetched()).toHaveLength(1);
+});
+
 type CoEditWorld = SpaceWorld & {
   bothRead?: { id: string; text: string; revision: number };
   /** The agent makes the edit it last made once more, from what it read. */

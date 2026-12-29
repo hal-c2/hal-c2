@@ -87,7 +87,7 @@ import {
 } from "./spaceEdits.ts";
 import { escapesLines, type SpaceField } from "./spaceFields.ts";
 import { createGoneFiles, type GoneFile, goneFileKey, goneFileText } from "./spaceGoneFiles.ts";
-import { createSpaceImageView, type TuiSpaceImage, webImageUrl } from "./spaceImageView.ts";
+import { createSpaceImageView, pageImageAddress, type TuiSpaceImage } from "./spaceImageView.ts";
 import { indentSteps } from "./spaceListIndent.ts";
 import { createSpacePageCopy } from "./spacePageCopy.ts";
 import { pageSections, type SpaceSection } from "./spaceSections.ts";
@@ -532,6 +532,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   let imageFrom: "page" | "version" | "images" = "page";
   const imageView = createSpaceImageView({
     load: (url) => client.getAttachmentImage(url, url),
+    explain: (error) => oneLine(refusalText(error)),
     cellPixels: () => options.cellPixels?.() ?? null,
     changed: () => publish(),
   });
@@ -2096,18 +2097,21 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     publish();
   };
 
+  /** The address the MC signs for an image it keeps or finds. */
+  const signedAddress = async (resource: { readonly _tag: string } & Record<string, unknown>) => {
+    const { relativeUrl } = await call<{ relativeUrl: string }>(WS_METHODS.assetsCreateUrl, {
+      resource,
+    });
+    return new URL(relativeUrl, options.origin).href;
+  };
+
   const showSpaceImage = (image: SpaceImage | undefined) => {
     if (!image) {
       options.status("This image was deleted.", "info");
       return;
     }
     const resource = { _tag: "space-image", spaceId, imageId: image.id };
-    showImage(image.name, async () => {
-      const { relativeUrl } = await call<{ relativeUrl: string }>(WS_METHODS.assetsCreateUrl, {
-        resource,
-      });
-      return new URL(relativeUrl, options.origin).href;
-    });
+    showImage(image.name, () => signedAddress(resource));
   };
 
   const showBlockImage = (block: SpaceBlock) => {
@@ -2115,9 +2119,14 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       showSpaceImage(imageById(block.imageId));
       return;
     }
-    const url = webImageUrl(block.url);
-    if (url) showImage(block.text || block.url, async () => url);
-    else options.status("Only an image from the web can be shown here.", "info");
+    const address = pageImageAddress(block.url, Boolean(pageById(pageId)?.file));
+    const name = block.text || block.url;
+    if ("web" in address) showImage(name, async () => address.web);
+    else if ("refused" in address) options.status(address.refused, "info");
+    else {
+      const resource = { _tag: "space-page-image", spaceId, pageId, url: address.beside };
+      showImage(name, () => signedAddress(resource));
+    }
   };
 
   const showImages = () => {
