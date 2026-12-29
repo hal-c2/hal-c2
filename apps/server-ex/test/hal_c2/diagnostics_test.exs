@@ -133,6 +133,16 @@ defmodule HalC2.DiagnosticsTest do
              })
   end
 
+  test "a process is of the thread of the nearest program at or above it" do
+    rows =
+      for {pid, ppid} <- [{1, 0}, {2, 1}, {3, 2}, {4, 3}, {5, 2}, {6, 1}, {7, 6}],
+          do: %{pid: pid, ppid: ppid}
+
+    # 3 is a program of no thread, or one several share: nor is what it started t1's.
+    assert HalC2.Diagnostics.threads(rows, %{2 => "t1", 3 => nil, 7 => "t2"}) ==
+             %{1 => nil, 2 => "t1", 3 => nil, 4 => nil, 5 => "t1", 6 => nil, 7 => "t2"}
+  end
+
   test "the sampler's own ps is not listed as one of the MC's processes" do
     {:ok, %{"processes" => processes}} = HalC2.Diagnostics.processes()
     refute Enum.any?(processes, &String.contains?(&1["command"], " -axo pid="))

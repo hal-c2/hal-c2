@@ -4,7 +4,7 @@ defmodule HalC2.Steps.Platform.Diagnostics do
   import ExUnit.Assertions
 
   alias HalC2.Test.Mc
-  alias HalC2.Test.Mc.World
+  alias HalC2.Test.Mc.{Terminal, World}
   alias HalC2.Test.WsClient
 
   @hour 3_600_000
@@ -119,8 +119,8 @@ defmodule HalC2.Steps.Platform.Diagnostics do
     Map.put(context, :access_token, access)
   end
 
-  # A provider process speaking JSON-RPC, scripted in Python, logged for `thread`.
-  defp scripted_provider(context, script) do
+  # A provider process speaking JSON-RPC, scripted in Python, of `thread` if one is named.
+  defp scripted_provider(context, script, thread \\ nil) do
     path = Path.join(Mc.tmp_dir(context.mc, "provider"), "provider.py")
     File.write!(path, script)
 
@@ -128,7 +128,8 @@ defmodule HalC2.Steps.Platform.Diagnostics do
       HalC2.JsonRpc.Connection.start_link(
         cmd: ["python3", "-u", path],
         handler: self(),
-        log: "thread-logged"
+        log: "thread-logged",
+        durable: thread
       )
 
     # Linked to the scenario, the connection and its process end with it.
@@ -1949,21 +1950,73 @@ defmodule HalC2.Steps.Platform.Diagnostics do
   end
 
   step "the MC started a provider that started two helpers", context do
-    # The helpers read their stdin, so they end with the provider that holds it.
+    provider_with_helpers(context, nil)
+  end
+
+  # The helpers read their stdin, so they end with the provider that holds it.
+  defp provider_with_helpers(context, thread) do
     context =
-      scripted_provider(context, ~S"""
-      import json, subprocess, sys
-      helpers = [subprocess.Popen(["cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) for _ in range(2)]
-      sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "helpers", "params": {}}) + "\n")
-      sys.stdout.flush()
-      for line in sys.stdin:
-          pass
-      """)
+      scripted_provider(
+        context,
+        ~S"""
+        import json, subprocess, sys
+        helpers = [subprocess.Popen(["cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) for _ in range(2)]
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "helpers", "params": {}}) + "\n")
+        sys.stdout.flush()
+        for line in sys.stdin:
+            pass
+        """,
+        thread
+      )
 
     conn = context.conn
     assert_receive {:json_rpc, ^conn, {:notification, "helpers", _}}, 10_000
     Map.put(context, :helpers_parent, HalC2.JsonRpc.Connection.os_pid(conn))
   end
+
+  step "the agent of one thread started two helpers", context do
+    context = World.create_thread(context, "helped", "widgets")
+    provider_with_helpers(context, World.thread_id(context, "helped"))
+  end
+
+  step "a program runs in the terminal of another thread", context do
+    context = World.create_thread(context, "typed", "widgets")
+    input = %{"threadId" => World.thread_id(context, "typed"), "terminalId" => "term-1"}
+    {%{"pid" => shell}, context} = Terminal.open!(context, input)
+    {_, context} = Terminal.attach!(context, "default", input)
+    context = Terminal.write(context, "default", "sh -c 'echo running''_now; read _'\n")
+    {_, _, context} = Terminal.await_output(context, "default", "running_now")
+    Map.put(context, :typed_shell, shell)
+  end
+
+  step "the agent and its helpers are listed under its thread", context do
+    # The agent, and the two it started.
+    assert length(under(context, context.helpers_parent)) == 3
+    assert listed_threads(context, context.helpers_parent) == [World.thread_id(context, "helped")]
+    context
+  end
+
+  step "the terminal's shell and the program in it are listed under the other thread", context do
+    assert length(under(context, context.typed_shell)) >= 2
+    assert listed_threads(context, context.typed_shell) == [World.thread_id(context, "typed")]
+    context
+  end
+
+  step "the MC's own process is listed under no thread", context do
+    assert [%{"depth" => 0} = mc | _] = context.processes
+    refute Map.has_key?(mc, "threadId")
+    context
+  end
+
+  # The listed process `pid` and all those below it.
+  defp under(context, pid) do
+    process = Enum.find(context.processes, &(&1["pid"] == pid))
+    assert process, "#{pid} is not listed"
+    [process | Enum.flat_map(process["childPids"], &under(context, &1))]
+  end
+
+  defp listed_threads(context, pid),
+    do: context |> under(pid) |> Enum.map(& &1["threadId"]) |> Enum.uniq()
 
   step "each process is listed right after its parent, followed by that process's own children",
        context do
