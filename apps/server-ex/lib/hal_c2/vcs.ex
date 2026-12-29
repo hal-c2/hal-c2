@@ -264,6 +264,14 @@ defmodule HalC2.Vcs do
     end
   end
 
+  # Reading untracked files stops for good once 500 of them or 8 MB have been read (upstream
+  # #16771: counting thousands of untracked files pegged the CPU).
+  @untracked_budget {500, 8_000_000}
+
+  # Untracked files of more than this together are not read at all, and leave the Changes
+  # totals unknown (upstream #34916). A diff shows as many (`HalC2.Review`).
+  @untracked_max 256 * 1024 * 1024
+
   defp local_status(cwd, status, unchanged) do
     branch = parse_branch(status, cwd)
     changed = changed_paths(status)
@@ -280,13 +288,22 @@ defmodule HalC2.Vcs do
     # Untracked and binary files have no line counts but are still changes.
     untracked = MapSet.new(untracked_paths(status))
 
+    # The copy a `git rm --cached` left is untracked too, but has the counts of its deletion:
+    # it is not read, so it is no part of the budget or of the size.
+    uncounted = Enum.reject(changed, &Map.has_key?(stats, &1))
+
+    oversized? =
+      uncounted |> Enum.filter(&MapSet.member?(untracked, &1)) |> oversized?(root || cwd)
+
     # Reading untracked files is bounded (`@untracked_budget`): past it they count none.
     {others, _spent} =
-      changed
-      |> Enum.reject(&Map.has_key?(stats, &1))
-      |> Enum.map_reduce({0, 0}, fn path, budget ->
-        untracked_file(root || cwd, path, MapSet.member?(untracked, path), budget)
-      end)
+      Enum.map_reduce(
+        uncounted,
+        if(oversized?, do: @untracked_budget, else: {0, 0}),
+        fn path, budget ->
+          untracked_file(root || cwd, path, MapSet.member?(untracked, path), budget)
+        end
+      )
 
     files =
       (for({path, {ins, del, previous}} <- stats, do: file(path, ins, del, previous)) ++ others)
@@ -310,10 +327,16 @@ defmodule HalC2.Vcs do
       "defaultRefName" => default,
       "refName" => branch.head,
       "hasWorkingTreeChanges" => changed != [],
-      "workingTree" => working_tree,
-      "branchChanges" =>
-        branch_changes(cwd, {scope, unchanged}, branch.head, untracked, working_tree)
+      "workingTree" => working_tree
     }
+    |> Map.merge(
+      if oversized?,
+        do: %{"branchChangesUnavailable" => true},
+        else: %{
+          "branchChanges" =>
+            branch_changes(cwd, {scope, unchanged}, branch.head, untracked, working_tree)
+        }
+    )
     |> then(&if(merging?, do: Map.put(&1, "mergeInProgress", true), else: &1))
     |> then(&if(host, do: Map.put(&1, "sourceControlProvider", host), else: &1))
   end
@@ -386,14 +409,26 @@ defmodule HalC2.Vcs do
   defp file(path, ins, del, previous),
     do: file(path, ins, del, nil) |> Map.put("previousPath", previous)
 
+  # Whether the `untracked` files under `root` come to more than `@untracked_max` bytes. Read
+  # past the file server (`:raw`), as there may be thousands. A link is not followed.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp oversized?(untracked, root) do
+    Enum.reduce_while(untracked, 0, fn path, bytes ->
+      bytes =
+        with {:ok, info} <- :file.read_link_info(Path.join(root, path), [:raw]),
+             %{type: :regular, size: size} <- File.Stat.from_record(info),
+             do: bytes + size,
+             else: (_ -> bytes)
+
+      if bytes > @untracked_max, do: {:halt, :oversized}, else: {:cont, bytes}
+    end) == :oversized
+  end
+
   # An untracked text file counts its lines as all inserted; other changes without line
   # counts (binary, mode only) count none. Files past a megabyte are not read.
   # `path` is one git listed under the repository's top, and a link is never
-  # followed (`lstat`).
+  # followed (`lstat`). `budget` is the `{files, bytes}` spent of `@untracked_budget`.
   @untracked_read_limit 1_000_000
-  # A read stops for good once 500 files or 8 MB have been read (upstream #16771: counting
-  # thousands of untracked files pegged the CPU); `budget` is `{files, bytes}` spent.
-  @untracked_budget {500, 8_000_000}
   # sobelow_skip ["Traversal.FileModule"]
   defp untracked_file(cwd, path, true, {files, bytes} = budget) do
     {max_files, max_bytes} = @untracked_budget
@@ -1576,13 +1611,16 @@ defmodule HalC2.Vcs do
     unless own, do: release_worktree(cwd, lock)
 
     # Made by another process after the look for it.
-    unless error["detail"] =~ "a branch named '#{branch}' already exists",
-      do: delete_new_branch(cwd, branch, start)
+    unless branch_taken?(error, branch), do: delete_new_branch(cwd, branch, start)
 
     changed(cwd)
   end
 
   defp clear_cut_short(_result, _cwd, _own, _lock, _fresh, _branch), do: :ok
+
+  @doc "Whether `create_worktree/2` failed as the branch it was to make was there by then."
+  def branch_taken?(%{"detail" => detail}, branch),
+    do: detail =~ "a branch named '#{branch}' already exists"
 
   @doc """
   Deletes `branch`, which this MC made at the commit `start`, while it still points there:

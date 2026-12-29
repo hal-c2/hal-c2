@@ -121,6 +121,44 @@ defmodule HalC2.Steps.Space.Markdown do
     })
   end
 
+  step "the user has read the table of {string}", %{args: [title]} = context do
+    Map.put(context, :table_read, table(context, title))
+  end
+
+  step "another device adds a row above {string} in the table of {string}",
+       %{args: [row, title]} = context do
+    at = Enum.find_index(table(context, title)["table"]["rows"], &(hd(&1) == row))
+    edit_table(context, title, %{"type" => "insertRow", "at" => at})
+  end
+
+  step "the user changes the {string} of {string} to {string} in the table they read",
+       %{args: [column, row, text]} = context do
+    %{"id" => id, "revision" => revision, "table" => %{"rows" => [head | _] = rows}} =
+      context.table_read
+
+    payload = %{
+      "spaceId" => context.space,
+      "blockId" => id,
+      "baseRevision" => revision,
+      "edit" => %{
+        "type" => "setCell",
+        "row" => Enum.find_index(rows, &(hd(&1) == row)),
+        "column" => Enum.find_index(head, &(&1 == column)),
+        "text" => text
+      }
+    }
+
+    {reply, context} = World.call(context, "space.block.editTable", payload)
+    Map.put(context, :reply, reply)
+  end
+
+  step "the user is told the table changed since they read it", context do
+    assert {:error, "This table changed since revision" <> _, %{"reason" => "conflict"}} =
+             context.reply
+
+    context
+  end
+
   step "the user adds a row to the end of the table of {string}", %{args: [title]} = context do
     at = length(table(context, title)["table"]["rows"])
     edit_table(context, title, %{"type" => "insertRow", "at" => at})

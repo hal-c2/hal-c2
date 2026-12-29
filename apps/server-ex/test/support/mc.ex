@@ -1064,6 +1064,26 @@ defmodule HalC2.Test.Mc.World do
     end
   end
 
+  @doc """
+  Moves a project (`project/2`) to a copy of its folder, as a user who changes the folder
+  does, and returns the new one.
+  """
+  def move_project(context, title \\ nil) do
+    project = project(context, title)
+    moved = HalC2.Test.Mc.tmp_dir(context.mc, "moved")
+    File.cp_r!(project.root, moved)
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => project.id,
+        "workspaceRoot" => moved
+      })
+
+    await_row(project.id, &(&1["workspaceRoot"] == moved))
+    moved
+  end
+
   @doc "Creates an idle thread in `project` (a title, or nil for the only project)."
   def create_thread(context, title, project \\ nil, fields \\ %{}) do
     id = fields["threadId"] || "th-#{slug(title)}-#{System.unique_integer([:positive])}"

@@ -62,6 +62,9 @@ have, leaves the page saying the file is gone; the page keeps what it said, incl
 since, and follows the file again when it comes back. A file that comes back wins over those edits:
 the page says so, and they are versions in its history.
 
+To keep such a page, or any project file's page, apart from its file, make an ordinary page of it in
+one of your Spaces: `Shift+C` in the terminal. The file and its own page stay as they are.
+
 ## Pages from before
 
 A file opened as a page of one of your Spaces before this version stays there as an ordinary page

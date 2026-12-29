@@ -842,6 +842,12 @@ export const SpaceBlockEditTableInput = Schema.Struct({
   spaceId: SpaceId,
   blockId: SpaceBlockId,
   edit: SpaceTableEdit,
+  /**
+   * The block revision the edit's row and column were read from. Named, an edit of a
+   * table that changed since is refused as a `conflict`, for its rows and columns may be
+   * elsewhere. Left out, it edits the table as it is.
+   */
+  baseRevision: Schema.optional(NonNegativeInt),
 });
 export type SpaceBlockEditTableInput = typeof SpaceBlockEditTableInput.Type;
 

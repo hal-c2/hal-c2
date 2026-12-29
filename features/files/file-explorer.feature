@@ -161,7 +161,8 @@ Feature: Exploring project files
     Then "src", "src/lib" and "src/lib/deep" are returned as folders
 
   # Legacy: apps/server/src/workspace/WorkspaceSearchIndex.ts (scan timeout), WorkspaceEntries.ts
-  @mc @backlog
+  # Upstream gives up after the 15 seconds; the MC gives a big or slow disk 60 (`@scan_ms`).
+  @mc
   Scenario: A project too slow to scan answers with an error instead of waiting
     Given scanning the files of "shop" does not finish within 15 seconds
     When a client lists every entry of "shop"

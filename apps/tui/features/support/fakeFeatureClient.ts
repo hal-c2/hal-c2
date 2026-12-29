@@ -263,6 +263,7 @@ export function fakeFeatureClient(shell: FakeShellPort): {
     },
     linkedThreads: async () => ({ threads: [] }) as never,
     linkPullRequest: async () => {},
+    unlinkPullRequest: async () => {},
     watchPullRequest: async () => {},
     pullRequestDiff: async () => {
       const { diff } = server.pullRequestActions;

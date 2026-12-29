@@ -142,6 +142,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         description: "Jump to the Nth thread, from the terminal too",
         chords: ["alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9"],
       },
+      { keys: "Alt+C", description: "Copy the thread, or its pull request", chords: ["alt+c"] },
       { keys: "PgUp/PgDn", description: "Scroll the conversation", chords: ["pageup", "pagedown"] },
       {
         keys: "Enter/↓ · Shift+Enter/↑",
@@ -410,8 +411,14 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         chords: ["f"],
       },
       {
+        keys: "C · O",
+        description: "Spaces: make an ordinary page of this one in a Space · open it",
+        chords: ["shift+c", "shift+o"],
+      },
+      {
         keys: "A · s · o · z",
-        description: "Spaces: ask an agent about a page · stop it · open its thread · clear it",
+        description:
+          "Spaces: ask an agent about a page or a deck · stop it · open its thread · clear it",
         chords: ["shift+a", "s", "o", "z"],
       },
       {
@@ -517,6 +524,8 @@ const COMPOSE: KeymapLayer = {
   escape: "composer.escape",
   return: "composer.submit",
 };
+/** An open thread's prompt: what acts on the thread itself is not a new thread's. */
+const CONVERSATION: KeymapLayer = { ...COMPOSE, "alt+c": "thread.copyReference" };
 
 /**
  * The chords each mode binds: the one source of the client's keys (no brick
@@ -542,7 +551,7 @@ export const KEYMAP_LAYERS = {
     "ctrl+pagedown": "tabs.next",
     "ctrl+pageup": "tabs.previous",
   },
-  compose: COMPOSE,
+  compose: CONVERSATION,
   newThread: COMPOSE,
   // Over the prompt's own layers. The host declines both outside a list, and the keys go on to
   // what the prompt does with them.
@@ -655,6 +664,7 @@ export const KEYMAP_LAYERS = {
     "down, pagedown": "settings.scrollDown",
     "escape, ctrl+p": "settings.close",
     "ctrl+k": "palette.open",
+    "ctrl+n": "thread.new",
     r: "keymap.rebind.open",
     i: "settings.importSessions",
     e: "settings.environments",
@@ -670,6 +680,7 @@ export const KEYMAP_LAYERS = {
     escape: "section.back",
     "ctrl+p": "section.close",
     "ctrl+k": "palette.open",
+    "ctrl+n": "thread.new",
   },
   /** Spaces and their pages (`spaceState.ts`). */
   // A plugin page is shown: Esc goes back to the threads, ^K is the palette.
@@ -701,6 +712,8 @@ export const KEYMAP_LAYERS = {
     l: "space.link",
     u: "space.update",
     y: "space.export",
+    "shift+c": "space.copyPage",
+    "shift+o": "space.openMadePage",
     w: "space.copyBlock",
     ".": "space.blockMenu",
     tab: "space.indent",
@@ -1424,5 +1437,14 @@ export const KEYMAP_PARITY: ReadonlyArray<KeymapParityRow> = [
     hostAction: "thread.jump.1",
     chords: ["alt+1", "alt+9"],
     status: "aligned",
+  },
+  {
+    action: "copy thread",
+    webKeys: "Cmd/Ctrl+Shift+C",
+    // Terminals keep Ctrl+Shift+C for their own copy, or send it as ^C.
+    keys: "Alt+C",
+    hostAction: "thread.copyReference",
+    chords: ["alt+c"],
+    status: "divergent",
   },
 ];

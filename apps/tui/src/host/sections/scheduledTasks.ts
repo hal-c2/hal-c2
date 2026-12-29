@@ -6,11 +6,13 @@ import {
   type ScheduledTask,
   type ScheduledTaskThreadMode,
   type ScheduledTaskWebhookDelivery,
+  type ServerProvider,
   scheduledTaskThreadMode,
 } from "@hal-c2/contracts";
 
 import { RUNTIME_MODE_META } from "../../controls.ts";
 import type { ModelOption } from "../../models.ts";
+import { modelsInProject, providerSwitches } from "../../projectProviders.ts";
 import { organizeProjects } from "../projectCheckouts.ts";
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
 import {
@@ -530,7 +532,10 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   let projectScope: string | null = null;
   let editor: Editor | null = null;
   let picker: Picker | null = null;
-  let models: ModelOption[] = [];
+  let models: ReadonlyArray<ModelOption> = [];
+  let providers: ReadonlyArray<ServerProvider> = [];
+  /** This machine's settings as last read, for what each project has turned off. */
+  let settingsHere: object = {};
   /** A task to open once the list has loaded (a link to it), and whether it was gone. */
   let linkedTaskId: string | null = null;
   let linkMissing = false;
@@ -549,6 +554,11 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
     machines.find((m) => m.id === id)?.local === false ? id : undefined;
   const projects = () => host.store.getState().shell?.projects ?? [];
   const pickable = () => organizeProjects(projects()).pickable;
+  /** The projects a task made here can run in: this MC does not know another machine's. */
+  const pickableHere = () => {
+    const home = host.store.getState().shell?.machines?.[0]?.id;
+    return pickable().filter(({ machineId }) => machineId === undefined || machineId === home);
+  };
   /**
    * The merged shell names a project on this machine by its own id and one on another machine
    * `${machineId}:${projectId}`; a task carries its own MC's id.
@@ -824,27 +834,37 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   const load = () => {
     const asked = ++generation;
     void host.track(
-      Promise.all([host.machines(), client.listModels().catch(() => [])]).then(
-        ([nextMachines, nextModels]) => {
-          if (asked !== generation) return;
-          machines = nextMachines;
-          models = nextModels;
-          const machine = selected();
-          // Lives until the section closes, opens anew or another machine is listed.
-          follow(machine);
-          if (machine) readTasks(machine);
-          host.refresh();
-        },
-      ),
+      Promise.all([
+        host.machines(),
+        client.listModels().catch(() => []),
+        client.getServerConfig().catch(() => null),
+      ]).then(([nextMachines, nextModels, config]) => {
+        if (asked !== generation) return;
+        machines = nextMachines;
+        models = nextModels;
+        providers = config?.providers ?? [];
+        settingsHere = config?.settings ?? {};
+        const machine = selected();
+        // Lives until the section closes, opens anew or another machine is listed.
+        follow(machine);
+        if (machine) readTasks(machine);
+        host.refresh();
+      }),
     );
   };
+
+  /** What a task in the project can run on, without the providers it turned off. */
+  const modelsFor = (projectId: string) =>
+    modelsInProject(models, providers, providerSwitches(settingsHere, projectId));
 
   const defaultModel = (projectId: string): ModelSelection | null => {
     const project = projects().find((candidate) => candidate.id === projectId);
     const configured = (project as { defaultModelSelection?: ModelSelection | null } | undefined)
       ?.defaultModelSelection;
-    if (configured) return configured;
-    const first = models[0];
+    const offered = modelsFor(projectId);
+    const off = providerSwitches(settingsHere, projectId)[configured?.instanceId ?? ""] === false;
+    if (configured && !off) return configured;
+    const first = offered[0];
     return first ? ({ instanceId: first.instanceId, model: first.model } as ModelSelection) : null;
   };
 
@@ -882,7 +902,11 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
 
   const create = () => {
     const detail = host.store.getState().detail;
-    const projectId = String(projectScope ?? detail?.projectId ?? pickable()[0]?.id ?? "");
+    const offered = pickableHere();
+    const known = (id: string | null | undefined) => offered.find((project) => project.id === id);
+    const projectId = String(
+      (known(projectScope) ?? known(detail?.projectId) ?? offered[0])?.id ?? "",
+    );
     openEditor(newTaskDraft({ projectId, modelSelection: defaultModel(projectId) }), false);
   };
 
@@ -1229,7 +1253,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
                 title: "Project",
                 filter: null,
                 loading: false,
-                options: pickable().map((project) => ({
+                options: pickableHere().map((project) => ({
                   label: project.title,
                   run: () => {
                     change({
@@ -1254,7 +1278,8 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
         ? draft.modelSelection
         : (host.store.getState().shell?.threads.find((thread) => thread.id === bound)
             ?.modelSelection ?? null);
-    const modelOption = models.find(
+    const offered = modelsFor(draft.projectId);
+    const modelOption = [...offered, ...models].find(
       (option) => option.instanceId === model?.instanceId && option.model === model?.model,
     );
     items.push({
@@ -1275,7 +1300,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
                 title: "Model",
                 filter: null,
                 loading: false,
-                options: models.map((option) => ({
+                options: offered.map((option) => ({
                   label: `${option.providerLabel} · ${option.label}`,
                   run: () => {
                     // Keep the options (reasoning, …) when the model itself is unchanged.

@@ -1,3 +1,6 @@
+import { linkLabel } from "./fileMentions.ts";
+import { oneLine, plainLines } from "./format.ts";
+
 /** A `hal-c2://thread/<environment>/<thread>` link, as the desktop's `thread_link` writes it. */
 export interface ThreadLink {
   /** The environment the thread lived on when the link was made; "" for the old form without one. */
@@ -31,4 +34,19 @@ export function parseThreadLink(url: string): ThreadLink | null {
   if (parts.length === 1) return { environmentId: "", threadId: parts[0]! };
   if (parts.length === 2) return { environmentId: parts[0]!, threadId: parts[1]! };
   return null;
+}
+
+/** The link the desktop's reader opens a thread by. */
+export const threadLink = (environmentId: string, threadId: string): string =>
+  `hal-c2://thread/${environmentId}/${threadId}`;
+
+/** A thread as text that pastes back as one: its link, reading its title. */
+export const threadReference = (title: string, environmentId: string, threadId: string): string =>
+  `[${linkLabel(oneLine(plainLines(title)).trim()) || "Thread"}](${threadLink(environmentId, threadId)})`;
+
+/** The thread that `text` is a reference to and nothing else, or null. */
+export function parseThreadReference(text: string): ThreadLink | null {
+  const match = /^\[(?:\\.|[^\\\]])+\]\((hal-c2:\/\/[^\s()]+)\)$/u.exec(text.trim());
+  const link = match && parseThreadLink(match[1]!);
+  return link && link.environmentId !== "" ? link : null;
 }

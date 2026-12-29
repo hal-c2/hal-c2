@@ -9,10 +9,10 @@ import { addThread, change, env, ENVIRONMENT_ID, flush, threadNamed, ui } from "
 import { startFakeThreadMc, type FakeThreadMc, type ThreadRow } from "../fakeThreadMc.ts";
 import { thread } from "../fakeClient.ts";
 import { connectTo, threadRows } from "../streamSyncWorld.ts";
-import { timelineText } from "../threadWorld.ts";
+import { message, timelineText } from "../threadWorld.ts";
 import { chooseCommand, listedRow, selectThread, statusText } from "../threadUi.ts";
 import { addItem, startRun, type TurnWorld } from "../turnWorld.ts";
-import { pressKey, settle, typeText, type World } from "../world.ts";
+import { pressKey, settle, snapshot, typeText, type World } from "../world.ts";
 
 interface Served {
   readonly id: string;
@@ -146,6 +146,43 @@ step(
     await refuses(listed.id, archived);
   },
 );
+
+// --- Deleted ---------------------------------------------------------------------------------
+
+step(
+  "the timeline of {string} links to a thread that has been deleted",
+  async (ctx: OpenWorld & { linkWords?: string }, title: string) => {
+    const at = new Date(ctx.nowMs ?? 0).toISOString();
+    const rows = await rowsOf("gone", "Old work");
+    const deleted = rows.map(([kind, id, entity]): ThreadRow =>
+      kind === "thread" ? [kind, id, { ...entity, deletedAt: at }] : [kind, id, entity],
+    );
+    await serve(ctx, "gone", deleted);
+    const { id, projectId } = addThread(ctx, title);
+    await flush(ctx);
+    await selectThread(ctx, title);
+    ctx.linkWords = "the old plan";
+    // The link names no machine, so only asking the MC can tell that its thread is gone.
+    ctx.fake!.emitThread({
+      ...thread(),
+      id,
+      projectId,
+      title,
+      messages: [message("m-link", "assistant", "See [the old plan](hal-c2://thread/gone).", 5)],
+    } as never);
+    await settle(ctx);
+  },
+);
+step("{string} stays open", async (ctx: OpenWorld, title: string) => {
+  await ctx.host!.settled();
+  await settle(ctx);
+  expect(openThreadId(ctx)).toBe(threadNamed(ctx, title).id);
+  expect(timelineText(ctx).join("\n")).toContain("See the old plan");
+});
+step("the user is told the thread is no longer available", async (ctx: OpenWorld) => {
+  expect(statusText(ctx)).toBe("Thread no longer available.");
+  expect(await snapshot(ctx)).toContain("Thread no longer available.");
+});
 
 // --- Read before the MC made it -------------------------------------------------------------
 

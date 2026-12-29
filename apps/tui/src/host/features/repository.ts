@@ -814,6 +814,8 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
       description: "Open one that works on it, or start a new one.",
       value: "threads-on-it",
     });
+    const link = threads.linkOption(entry);
+    if (link) options.push(link);
     const watch = open ? threads.watchOption(entry) : null;
     if (watch) options.push(watch);
     const state = stateOf(detail);
@@ -822,6 +824,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
       options,
       onChoose: (value) => {
         if (value === "watch") return watch?.run();
+        if (value === "link") return link?.run();
         if (value === "threads-on-it") return threads.continueIn(entry, workspace);
         if (value === "code") {
           return kit.showDiff({

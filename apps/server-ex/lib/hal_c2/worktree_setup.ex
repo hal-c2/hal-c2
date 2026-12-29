@@ -19,6 +19,10 @@ defmodule HalC2.WorktreeSetup do
   without it. A crash of this server fails the runs it was preparing, as nothing would be
   left to release them. A message that waits for a worktree nobody makes any more is read
   from the thread's stream and shown as a failed setup to retry (`awaited/1`).
+
+  What a setup makes before its thread has the worktree is noted in the store first
+  (`note_claim/2`), so a setup cut short by the MC's end is cleared when the server starts
+  again, and by the thread's next setup (`clear_left/2`).
   """
 
   use GenServer
@@ -27,6 +31,7 @@ defmodule HalC2.WorktreeSetup do
 
   alias HalC2.Orchestration
   alias HalC2.Orchestration.AwaitedWorktree
+  alias HalC2.Store
 
   # A `submodules` stage joins after `checkout` when the worktree has submodules.
   @stages ~w(fetch checkout setup-script agent)
@@ -38,9 +43,14 @@ defmodule HalC2.WorktreeSetup do
   @error_max 1_000
   @partial_max 4_096
   @retention 30_000
+  # The claims of setups whose thread does not have its worktree yet, in the store's own
+  # table: they name folders of this machine, so they do not move with the thread.
+  @claims "worktree_setup:"
   # How long a shell's startup may take before the script has begun. A script that has
   # begun may take as long as it likes.
   @start_timeout 60_000
+  # A killed process is gone at once, unless it is in native code.
+  @killed_within 5_000
   # The escape sequences of ECMA-48: colours and cursor movement (CSI, whose parameters may
   # hold colons), titles and other strings, and the short ones (DEC's save and restore).
   # Then whatever control characters are left.
@@ -205,7 +215,22 @@ defmodule HalC2.WorktreeSetup do
   @impl true
   def init(nil) do
     Process.flag(:trap_exit, true)
-    {:ok, %{setups: %{}, watchers: %{}}}
+    {:ok, %{setups: %{}, watchers: %{}, sweeper: nil}, {:continue, :sweep}}
+  end
+
+  # Apart from the server, whose setups wait for it (`await_exit/1`): a branch a new setup
+  # makes is not one an earlier attempt left.
+  @impl true
+  def handle_continue(:sweep, state) do
+    sweeper =
+      if Process.whereis(Store) do
+        spawn_link(fn ->
+          for {@claims <> thread_id, _} <- Store.metas(Store.path(), @claims),
+              do: attempt(thread_id, fn -> clear_left(thread_id) end)
+        end)
+      end
+
+    {:noreply, %{state | sweeper: sweeper}}
   end
 
   @impl true
@@ -331,6 +356,8 @@ defmodule HalC2.WorktreeSetup do
     end
   end
 
+  def handle_call(:sweeper, _from, state), do: {:reply, state.sweeper, state}
+
   def handle_call({:naming, thread_id}, _from, state),
     do: {:reply, get_in(state.setups, [thread_id, :naming]), state}
 
@@ -381,6 +408,9 @@ defmodule HalC2.WorktreeSetup do
   end
 
   @impl true
+  def handle_info({:EXIT, sweeper, _reason}, %{sweeper: sweeper} = state),
+    do: {:noreply, %{state | sweeper: nil}}
+
   def handle_info({:EXIT, worker, reason}, state) do
     case Enum.find(state.setups, fn {_, setup} -> setup.worker == worker end) do
       {thread_id, setup} ->
@@ -491,6 +521,7 @@ defmodule HalC2.WorktreeSetup do
         {id, Map.put_new(setup, :awaited, false)}
       end)
 
+    state = Map.put_new(state, :sweeper, nil)
     {:ok, %{state | watchers: watchers, setups: setups}}
   end
 
@@ -707,10 +738,10 @@ defmodule HalC2.WorktreeSetup do
   defp stop(state, thread_id, setup, from) do
     if worker = setup.worker do
       Process.unlink(worker)
-      Process.exit(worker, :kill)
+      stop_process(worker)
     end
 
-    stop_naming(setup.naming)
+    stop_process(setup.naming)
     server = self()
 
     spawn_link(fn ->
@@ -770,6 +801,58 @@ defmodule HalC2.WorktreeSetup do
         "branch" => nil
       })
     end
+
+    forget_claim(thread_id)
+  end
+
+  @doc """
+  Stores a setup's `claim` (`claim/5`) in the repository `root` until its thread has the
+  worktree (`forget_claim/1`), for `clear_left/2` to find when this MC ends before.
+  """
+  def note_claim(thread_id, root, claim),
+    do: Store.put_meta(@claims <> thread_id, JSON.encode!(Map.put(claim, :root, root)))
+
+  @doc "The thread has the setup's worktree, or nothing of the setup is left."
+  def forget_claim(thread_id), do: Store.delete_meta(@claims <> thread_id)
+
+  @doc """
+  Takes away what a setup of `thread_id` that never ended left (`discard/1`), found by
+  the claim it stored. `recorded` is the thread's worktree: when it is the setup's, the
+  setup got that far and the worktree is only unlocked. A repository that is not there
+  now, on a drive not mounted, keeps the claim for the next time.
+  """
+  def clear_left(thread_id, recorded) do
+    with json when is_binary(json) <- Store.meta(Store.path(), @claims <> thread_id) do
+      %{"root" => root, "claimed" => path, "lock" => lock} = left = JSON.decode!(json)
+
+      if match?({:ok, _}, HalC2.Git.ok(root, ~w(rev-parse --git-dir))) do
+        HalC2.Git.stop_children(path)
+
+        if is_binary(recorded) and recorded in [path | HalC2.Vcs.locked_worktrees(root, lock)] do
+          HalC2.Vcs.release_worktree(root, lock)
+        else
+          discard(%{
+            snapshot: %{},
+            root: root,
+            claimed: path,
+            fresh: left["fresh"],
+            new_branch: left["new_branch"],
+            start: left["start"],
+            lock: lock,
+            renaming: nil
+          })
+        end
+
+        forget_claim(thread_id)
+      end
+    end
+
+    :ok
+  end
+
+  defp clear_left(thread_id) do
+    thread = HalC2.Streams.get(thread_id, "thread", thread_id)
+    clear_left(thread_id, thread["worktreePath"])
   end
 
   @doc """
@@ -795,6 +878,10 @@ defmodule HalC2.WorktreeSetup do
   git registered with the setup's lock is the setup's; a worktree another process
   registered in the claimed folder meanwhile stays, and its branch with it. A branch
   that was there before the setup stays, and so does one that has commits by now.
+
+  Git makes the branch before it registers the worktree, so the branch goes without one
+  too. One somebody else made since the claim, at the same commit and on no checkout, reads
+  the same and goes with it.
   """
   def discard(setup) do
     paths = own_worktrees(setup)
@@ -806,10 +893,10 @@ defmodule HalC2.WorktreeSetup do
         HalC2.Git.run(setup.root, ["worktree", "unlock", path])
         HalC2.Vcs.remove_worktree(%{"cwd" => setup.root, "path" => path, "force" => true})
       end
-
-      if branch = made_branch(setup),
-        do: HalC2.Vcs.delete_new_branch(setup.root, branch, setup.start)
     end
+
+    if branch = made_branch(setup),
+      do: HalC2.Vcs.delete_new_branch(setup.root, branch, setup.start)
 
     paths
   end
@@ -828,28 +915,23 @@ defmodule HalC2.WorktreeSetup do
   defp own_worktrees(%{root: root, lock: lock}), do: HalC2.Vcs.locked_worktrees(root, lock)
 
   # Gone when this returns, so nothing it would write lands after the cancel's own.
-  defp stop_naming(nil), do: :ok
+  defp stop_process(nil), do: :ok
 
-  defp stop_naming(naming) do
-    ref = Process.monitor(naming)
-    Process.exit(naming, :kill)
-
-    receive do
-      {:DOWN, ^ref, _, _, _} -> :ok
-    end
+  defp stop_process(pid) do
+    Process.exit(pid, :kill)
+    await_exit(pid, @killed_within)
   end
 
-  defp await_naming(nil), do: :ok
+  defp await_exit(pid, timeout \\ :infinity)
+  defp await_exit(nil, _timeout), do: :ok
 
-  # Past the text writer's own deadline and a minute for git the agent starts anyway, and
-  # the name changes under it.
-  defp await_naming(naming) do
-    ref = Process.monitor(naming)
+  defp await_exit(pid, timeout) do
+    ref = Process.monitor(pid)
 
     receive do
       {:DOWN, ^ref, _, _, _} -> :ok
     after
-      HalC2.TextGeneration.timeout() + 60_000 -> Process.demonitor(ref, [:flush])
+      timeout -> Process.demonitor(ref, [:flush])
     end
   end
 
@@ -860,6 +942,11 @@ defmodule HalC2.WorktreeSetup do
     set = fn fun -> GenServer.call(server, {:update, thread_id, fun}) end
     status = fn id, status, extra -> set.(&set_stage(&1, id, status, extra)) end
     Orchestration.progress_prepared(thread_id, run_id, "worktree")
+
+    # What an earlier attempt, of any thread, left when the MC ended: its branch may be the
+    # one asked for here.
+    await_exit(GenServer.call(server, :sweeper))
+    clear_left(thread_id)
 
     # A base or branch that git would read as an option never reaches git.
     for ref <- [strategy["baseRef"], strategy["branch"]],
@@ -931,7 +1018,9 @@ defmodule HalC2.WorktreeSetup do
       end
 
     lock = HalC2.Vcs.worktree_lock()
-    GenServer.call(server, {:claim, thread_id, claim(root, path, branch, start, lock)})
+    claim = claim(root, path, branch, start, lock)
+    note_claim(thread_id, root, claim)
+    GenServer.call(server, {:claim, thread_id, claim})
 
     {path, branch} =
       case HalC2.Vcs.create_worktree(
@@ -949,8 +1038,15 @@ defmodule HalC2.WorktreeSetup do
              timeout: :infinity,
              lock: lock
            ) do
-        {:ok, %{"worktree" => %{"path" => path, "refName" => branch}}} -> {path, branch}
-        {:error, error} -> fail("Could not create the worktree: #{message(error)}")
+        {:ok, %{"worktree" => %{"path" => path, "refName" => branch}}} ->
+          {path, branch}
+
+        {:error, error} ->
+          # Somebody else made it after the claim looked, so it is not this setup's.
+          if HalC2.Vcs.branch_taken?(error, branch),
+            do: GenServer.call(server, {:claim, thread_id, %{claim | new_branch: nil}})
+
+          fail("Could not create the worktree: #{message(error)}")
       end
 
     # The thread has it before the setup does: a retry goes on from the setup's worktree,
@@ -965,6 +1061,7 @@ defmodule HalC2.WorktreeSetup do
 
     set.(&Map.merge(&1, %{"worktreePath" => path, "branch" => branch}))
     HalC2.Vcs.release_worktree(root, lock)
+    forget_claim(thread_id)
 
     status.("checkout", "done", %{"percent" => 100})
     submodules(root, path, set, status)
@@ -1016,7 +1113,12 @@ defmodule HalC2.WorktreeSetup do
     # So does the branch's rename: an agent reads its branch as it starts, and would go on
     # with the temporary name (upstream #34781). Text generation's own deadline ends one
     # that hangs, and a cancel still stops the setup meanwhile.
-    await_naming(GenServer.call(server, {:naming, thread_id}))
+    # Past the text writer's own deadline and a minute for git the agent starts anyway, and
+    # the name changes under it.
+    await_exit(
+      GenServer.call(server, {:naming, thread_id}),
+      HalC2.TextGeneration.timeout() + 60_000
+    )
 
     GenServer.call(server, {:uncancellable, thread_id})
     status.("agent", "running", %{})

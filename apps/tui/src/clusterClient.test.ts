@@ -129,6 +129,10 @@ function machine(name: string, status?: () => ClusterStatus) {
       calls.push(`linkPullRequest ${threadId} ${link.number}`);
       return Promise.resolve();
     },
+    unlinkPullRequest: (threadId: string, link: { readonly number: number }) => {
+      calls.push(`unlinkPullRequest ${threadId} ${link.number}`);
+      return Promise.resolve();
+    },
     watchPullRequest: (threadId: string, link: { readonly number: number }, watching: boolean) => {
       calls.push(`watchPullRequest ${threadId} ${link.number} ${watching}`);
       return Promise.resolve();
@@ -844,6 +848,12 @@ describe("makeClusterClient", () => {
     await client.listRefs("/src/shop");
     expect(desktop.calls).toEqual(["createThread p1", "listRefs /src/shop"]);
 
+    // A folder of the same path on both: the project says whose providers and settings to read.
+    await client.getServerConfig("/src/shop", theirs!.id);
+    expect(desktop.calls.splice(2)).toEqual(["getServerConfig"]);
+    await client.getServerConfig("/src/shop", mine!.id);
+    expect(laptop.calls.splice(1)).toEqual(["getServerConfig"]);
+
     // The MC this terminal is paired with places a thread, and a move answers, in the machine's own ids.
     const placed = await client.placeThread({
       environmentId: "env-desktop",
@@ -917,12 +927,14 @@ describe("makeClusterClient", () => {
       expect(threads.map((thread) => thread.projectId as string)).toEqual([THEIRS]);
       await client.linkPullRequest(beta, link);
       await client.watchPullRequest(beta, link, false);
+      await client.unlinkPullRequest(beta, link);
 
       expect(desktop.calls).toEqual([
         "listPullRequests p1 all tax",
         "linkedThreads p1 42",
         "linkPullRequest beta 42",
         "watchPullRequest beta 42 false",
+        "unlinkPullRequest beta 42",
       ]);
       expect(laptop.calls).toEqual([]);
     });

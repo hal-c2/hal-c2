@@ -44,6 +44,7 @@ import {
 import {
   deleteProject,
   linkThreadPullRequest,
+  unlinkThreadPullRequest,
   updateProject,
   watchThreadPullRequest,
 } from "@hal-c2/client-runtime/operations";
@@ -155,6 +156,7 @@ export interface TuiFeatureClient {
   readonly linkedThreads: (ref: PullRequestRef) => Promise<PullRequestLinkedThreadsResult>;
   /** Links the pull request to the thread, whose news then wakes it (`thread.pull-request.link`). */
   readonly linkPullRequest: (threadId: ThreadId, link: PullRequestLinkTarget) => Promise<void>;
+  readonly unlinkPullRequest: (threadId: ThreadId, link: PullRequestLinkTarget) => Promise<void>;
   /** Starts or ends the watch on one already linked (`thread.pull-request-link.notify`). */
   readonly watchPullRequest: (
     threadId: ThreadId,
@@ -358,6 +360,10 @@ export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
           url,
           source: "manual",
         }).pipe(Effect.asVoid),
+      ),
+    unlinkPullRequest: (threadId, { host, repository, number }) =>
+      runtime.runPromise(
+        unlinkThreadPullRequest({ threadId, host, repository, number }).pipe(Effect.asVoid),
       ),
     watchPullRequest: (threadId, { host, repository, number }, watching) =>
       runtime.runPromise(

@@ -537,20 +537,20 @@ Feature: Settings scopes and inheritance
 
     # Upstream #17879. The provider switch on the Providers page used to change the whole
     # environment even with a project chosen.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: A provider switched off for a project stays on for the rest of the environment
       Given the user is editing settings for the project "hal-c2" on "Laptop"
       When the user turns the "Codex" provider off
       Then "Codex" is off for every checkout of "hal-c2" on "Laptop"
       And "Codex" stays on for the other projects on "Laptop"
 
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: A project's provider switch can be reset to the environment's value
       Given the project "hal-c2" turned "Codex" off while the environment has it on
       When the user resets the "Codex" switch for "hal-c2"
       Then "Codex" follows the environment's value for "hal-c2" again
 
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: Model pickers in a project leave out providers the project turned off
       Given the project "hal-c2" turned "Codex" off
       When the user picks a model for a thread in "hal-c2"
