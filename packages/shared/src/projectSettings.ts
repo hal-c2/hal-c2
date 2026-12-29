@@ -68,7 +68,8 @@ export interface LegacyProjectSettingsFields {
 /**
  * Apply one project's overrides on top of environment settings. A model
  * override whose provider is disabled on this environment falls back to the
- * environment value, the same guard the environment-level selection gets.
+ * environment value, the same guard the environment-level selection gets. So
+ * does a default model the user hid; `overrides` still names it.
  */
 export function resolveProjectSettings(
   settings: ServerSettings,
@@ -141,6 +142,32 @@ export function resolveProjectFileBackedSetting<K extends ProjectFileBackedSetti
     : { value: fromFile, source: "hal-c2.json" };
 }
 
+/** Whether the user hid the model `selection` names from this environment's lists. */
+const isHiddenModel = (
+  settings: Pick<ServerSettings, "providerModelPreferences">,
+  selection: ModelSelection | null | undefined,
+): boolean =>
+  selection != null &&
+  settings.providerModelPreferences?.[selection.instanceId]?.hiddenModels.includes(
+    selection.model,
+  ) === true;
+
+/**
+ * The model new threads in a project start on: its own, even on an account that is off (the
+ * caller falls back from that), unless the user hid it; else the environment's.
+ */
+export function projectDefaultModel(
+  settings: ServerSettings,
+  projectId: ProjectId | null,
+  project?: LegacyProjectSettingsFields | null,
+): ModelSelection | null {
+  const resolved = resolveProjectOverrides(settings, projectId, project);
+  const own = resolved.overrides.defaultModelSelection;
+  return (
+    (isHiddenModel(settings, own) ? null : own) ?? resolved.settings.defaultModelSelection ?? null
+  );
+}
+
 function resolveProjectOverrides(
   settings: ServerSettings,
   projectId: ProjectId | null,
@@ -180,6 +207,9 @@ function resolveProjectOverrides(
       value !== null &&
       !isModelSelectionProviderEnabled(settings, value as ModelSelection)
     ) {
+      continue;
+    }
+    if (key === "defaultModelSelection" && isHiddenModel(settings, value as ModelSelection)) {
       continue;
     }
     effective[key] = value;

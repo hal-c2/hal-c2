@@ -1109,7 +1109,7 @@ step(
 step(
   "{string} shows it updates every day at {string}",
   async (ctx: SpaceWorld, page: string, time) => {
-    expect(await updateRow(ctx, page, "when")).toStartWith(`${time} every day`);
+    expect(await updateRow(ctx, page, "when")).toStartWith(`Daily at ${time}`);
   },
 );
 step("{string} shows when it next runs", async (ctx: SpaceWorld, page: string) => {

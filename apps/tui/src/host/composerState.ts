@@ -26,7 +26,7 @@ import {
 } from "@hal-c2/contracts";
 import { selectionStaleRefusal, type SelectionStale } from "@hal-c2/client-runtime/operations";
 import { createModelSelection, modelSelectionsEqual } from "@hal-c2/shared/model";
-import { resolveProjectSettings } from "@hal-c2/shared/projectSettings";
+import { projectDefaultModel, resolveProjectSettings } from "@hal-c2/shared/projectSettings";
 import {
   collectLimitAccounts,
   collectLimitNotices,
@@ -1781,14 +1781,12 @@ export function createComposer(options: ComposerOptions): Composer {
   /**
    * The model new threads in a project start on: what the MC that owns the project
    * says, else the project's own, even on an account that is off (`runnable` falls
-   * back from it, keeping its options, upstream #23957), else the environment's.
+   * back from it, keeping its options, upstream #23957) but not one the user hid, else
+   * the environment's.
    */
   const newThreadModel = (projectId: string | null, project: ProjectRow | null | undefined) => {
     if (project?.newThreadModelSelection) return project.newThreadModelSelection;
-    const resolved = resolveProjectSettings(settings, projectId as never, project);
-    return (
-      resolved.overrides.defaultModelSelection ?? resolved.settings.defaultModelSelection ?? null
-    );
+    return projectDefaultModel(settings, projectId as never, project);
   };
   /** The access new threads in a project start with: the owning MC's word, else the settings here. */
   const newThreadRuntime = (

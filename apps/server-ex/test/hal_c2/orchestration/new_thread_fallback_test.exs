@@ -299,6 +299,17 @@ defmodule HalC2.Orchestration.NewThreadFallbackTest do
       %{ask: ask}
     end
 
+    test "runs on the MC's default while the project's own model is hidden", %{ask: ask} do
+      own = %{"id" => "p1", "title" => "p1", "defaultModelSelection" => @fallback}
+      Shell.put_row("p1", {"project", own})
+      :ok = Shell.sync()
+      assert ask.(%{}) == @fallback
+
+      %{"instanceId" => provider, "model" => model} = @fallback
+      put_settings(%{"providerModelPreferences" => %{provider => %{"hiddenModels" => [model]}}})
+      assert ask.(%{}) == @default
+    end
+
     test "runs on the fallback in the default's place, but not in a chosen or used model's",
          %{ask: ask} do
       assert ask.(%{}) == @default
