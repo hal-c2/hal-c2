@@ -12,7 +12,7 @@ defmodule HalC2.Space.Decks do
 
   alias HalC2.Orchestration.Entities
   alias HalC2.{Patch, Space, StreamState}
-  alias HalC2.Space.{Blocks, Markdown, Order, Pages}
+  alias HalC2.Space.{Blocks, Images, Markdown, Order, Pages}
 
   @doc "The deck `id`, or nil."
   def get(state, id), do: StreamState.get(state, "deck")[id]
@@ -177,10 +177,10 @@ defmodule HalC2.Space.Decks do
 
   # --- slides -------------------------------------------------------------------------
 
-  @doc "A new slide in a live deck from `spec` (`title`, `body`), after `after_id`."
+  @doc "A new slide in a live deck from `spec` (`title`, `body`, `imageId`), after `after_id`."
   def insert_slide(state, deck_id, spec, after_id, author) do
     with {:ok, _deck} <- fetch_live(state, deck_id),
-         {:ok, fields} <- text_fields(spec),
+         {:ok, fields} <- fields(state, spec),
          {:ok, low, high} <- place(state, deck_id, after_id, nil) do
       {[slide], _} = new_slides(deck_id, [fields], low, high, author)
       change = {"slide", slide["id"], Patch.diff(nil, slide)}
@@ -189,9 +189,18 @@ defmodule HalC2.Space.Decks do
     |> Pages.refused()
   end
 
-  @doc "Changes what `fields` gives of a slide's title and body."
+  @doc """
+  Changes what `fields` gives of a slide's title, body and `imageId`: the live image of the
+  Space it shows, nil to show none.
+  """
   def update_slide(state, id, fields, author) do
-    change_slide(state, id, author, fn _slide -> text_fields(fields) end)
+    change_slide(state, id, author, fn slide ->
+      # Taking off an image it has not got is no change.
+      fields =
+        if slide["imageId"], do: fields, else: Map.reject(fields, &(&1 == {"imageId", nil}))
+
+      fields(state, fields)
+    end)
   end
 
   def move_slide(state, id, after_id, author) do
@@ -250,6 +259,7 @@ defmodule HalC2.Space.Decks do
         "updatedAt" => at
       }
 
+      slide = if id = spec["imageId"], do: Map.put(slide, "imageId", id), else: slide
       {slide, order}
     end)
   end
@@ -282,13 +292,18 @@ defmodule HalC2.Space.Decks do
     |> Pages.refused()
   end
 
-  defp text_fields(fields) do
-    fields = Map.take(fields, ~w(title body))
+  defp fields(state, fields) do
+    texts = Map.take(fields, ~w(title body))
 
-    if Enum.all?(fields, fn {_, text} -> is_binary(text) end),
-      do: {:ok, fields},
+    if Enum.all?(texts, fn {_, text} -> is_binary(text) end),
+      do: with({:ok, image} <- image(state, fields), do: {:ok, Map.merge(texts, image)}),
       else: {:error, :invalid, "A slide's title and body are strings."}
   end
+
+  defp image(state, %{"imageId" => id}) when id != nil,
+    do: with({:ok, _} <- Images.fetch_live(state, id), do: {:ok, %{"imageId" => id}})
+
+  defp image(_state, fields), do: {:ok, Map.take(fields, ["imageId"])}
 
   # The order keys a slide placed `after_id` sits between, leaving out `moving`.
   defp place(state, deck_id, after_id, moving) do

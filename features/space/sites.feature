@@ -3,16 +3,17 @@
 #   https://chatgpt.com/features/space/ (sites)
 #   spaces-feature-bdd-tests branch, features/space/slides-sites-and-images.feature
 #     (the prototype; read for ideas only)
-#   packages/contracts/src/space.ts (space.page.publish, space.page.unpublish)
+#   packages/contracts/src/space.ts (space.page.publish, space.page.unpublish,
+#     space.deck.publish, space.deck.unpublish)
 #   apps/server-ex/lib/hal_c2/space/sites.ex
 #   apps/server-ex/lib/hal_c2/web.ex (the address a link is made from, as for pairing links)
 
-Feature: A page published as a site
-  The user publishes a page and gets a link. Anyone who can reach the MC's address opens
-  the link in an ordinary browser and reads the page as a plain HTML page, without pairing
-  or signing in. The site is a snapshot taken at publish time and the MC serves it itself.
-  The token in the link is the only access control and reaches that one page and nothing
-  else on the MC.
+Feature: A page or slide deck published as a site
+  The user publishes a page or a slide deck and gets a link. Anyone who can reach the
+  MC's address opens the link in an ordinary browser and reads it as a plain HTML page,
+  without pairing or signing in. The site is a snapshot taken at publish time, its images
+  included, and the MC serves it itself. The token in the link is the only access control
+  and reaches that one page or deck and nothing else on the MC.
 
   Background:
     Given a connected environment
@@ -310,19 +311,90 @@ Feature: A page published as a site
       Then the site link of the page "Roadmap" starts with "https://mc.tail1234.ts.net/sites/"
 
     @mc
-    Scenario: An image on a published page shows as its caption
-      Given the image "cat.png" in "Research"
-      And the user places the image "cat.png" on "Roadmap"
-      When the user publishes the page "Roadmap" as a site
-      And a browser with no pairing opens the site link of the page "Roadmap"
-      Then the browser reads "cat.png"
-
-    @mc
     Scenario: A chart on a published page shows as its words
       Given the page "Roadmap" has a chart of "May" 3
       When the user publishes the page "Roadmap" as a site
       And a browser with no pairing opens the site link of the page "Roadmap"
       Then the browser reads "a chart"
+
+  Rule: The page's images go into the site as they were
+
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    Scenario: A site shows the page's images
+      Given the page "Roadmap" has an image
+      When the user publishes the page "Roadmap" as a site
+      Then the browser shows the image
+
+    @mc
+    Scenario: A published image outlasts the one on the page
+      Given the page "Roadmap" has an image
+      And the page "Roadmap" is published as a site
+      When the user moves the image "cat.png" to the trash
+      And the user deletes the image "cat.png" for good
+      Then the page "Roadmap" shows its site is behind
+      And the browser shows the image
+
+    @mc
+    Scenario: Unpublishing a page takes its images along
+      Given the page "Roadmap" has an image
+      And the page "Roadmap" is published as a site
+      And the browser shows the image
+      When the user unpublishes the page "Roadmap"
+      Then the picture no longer opens and no copy of it is kept
+
+    @mc
+    Scenario: An image opens only under its own site
+      Given the page "Budget" reads "Quarterly numbers"
+      And the page "Budget" is published as a site
+      And the page "Roadmap" has an image
+      And the page "Roadmap" is published as a site
+      When the browser shows the image
+      Then that picture does not open under the site of the page "Budget"
+
+    @mc
+    Scenario: An image by an outside address shows as its caption
+      Given the page "Plan" imported from:
+        """
+        # Plan
+
+        ![A cat](https://cats.example/cat.png)
+        """
+      And the page "Plan" is published as a site
+      When a browser with no pairing opens the site link of the page "Plan"
+      Then the browser reads "A cat"
+      And the document has no image and names no other address
+
+  Rule: A slide deck is published as a page is
+
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    Scenario: The user publishes a slide deck
+      When the user publishes the deck "Kickoff" as a site
+      Then the browser steps through the slides
+
+    @mc
+    Scenario: Later edits of a deck stay private until the user publishes it again
+      Given the deck "Pitch" with the slides "One, Two"
+      And the user publishes the deck "Pitch" as a site
+      When the user changes the slide "Two" to "Second" reading "Secret plans"
+      Then the deck "Pitch" shows its site is behind
+      When a browser with no pairing opens the site link of the deck "Pitch"
+      Then the browser does not read "Secret plans"
+      When the user publishes the deck "Pitch" as a site
+      Then the deck "Pitch" shows its site is up to date under the same link
+      When a browser with no pairing opens the site link of the deck "Pitch"
+      Then the browser reads "Secret plans"
+
+    @mc
+    Scenario: The user unpublishes a deck and the link stops working
+      Given the user publishes the deck "Kickoff" as a site
+      When the user unpublishes the deck "Kickoff"
+      Then the site link of the deck "Kickoff" no longer opens
+
+    @mc
+    Scenario: Trashing a deck takes its site down
+      Given the user publishes the deck "Kickoff" as a site
+      When the user moves the deck "Kickoff" to the trash
+      Then the site link of the deck "Kickoff" no longer opens
 
   # Out of scope for the first version of sites.
   @backlog @mc @shared @priority-low
@@ -346,17 +418,6 @@ Feature: A page published as a site
   Scenario: A site has its own domain
     When the user gives the site of the page "Roadmap" the domain "roadmap.example.com"
     Then the browser reaches the site at that domain
-
-  @backlog @mc @shared
-  Scenario: The user publishes a slide deck
-    When the user publishes the deck "Kickoff" as a site
-    Then the browser steps through the slides
-
-  @backlog @mc @shared
-  Scenario: A site shows the page's images
-    Given the page "Roadmap" has an image
-    When the user publishes the page "Roadmap" as a site
-    Then the browser shows the image
 
   @backlog @mc @shared @priority-low
   Scenario: A site is hosted outside the MC

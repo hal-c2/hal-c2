@@ -392,9 +392,12 @@ import {
   SpaceDeckCreateFromPageInput,
   SpaceDeckCreateInput,
   SpaceDeckDeleteResult,
+  SpaceDeckPublishInput,
+  SpaceDeckPublishResult,
   SpaceDeckRef,
   SpaceDeckRenameInput,
   SpaceDeckResult,
+  SpaceDeckUnpublishResult,
   SpaceDeleteInput,
   SpaceDeleteResult,
   SpaceDeadLinksInput,
@@ -424,6 +427,8 @@ import {
   SpacePageRef,
   SpacePresenceStreamEvent,
   SpacePresenceSubscribeInput,
+  SpacePresenceUpdateInput,
+  SpacePresenceUpdateResult,
   SpacePageRenameInput,
   SpacePageResult,
   SpacePageScheduleSetEnabledInput,
@@ -725,6 +730,8 @@ export const WS_METHODS = {
   spaceDeckTrash: "space.deck.trash",
   spaceDeckRestore: "space.deck.restore",
   spaceDeckDelete: "space.deck.delete",
+  spaceDeckPublish: "space.deck.publish",
+  spaceDeckUnpublish: "space.deck.unpublish",
   spaceDeckAskAgent: "space.deck.askAgent",
   spaceDeckStopAgent: "space.deck.stopAgent",
   spaceDeckDismissAgent: "space.deck.dismissAgent",
@@ -738,6 +745,7 @@ export const WS_METHODS = {
   spaceImageRestore: "space.image.restore",
   spaceImageDelete: "space.image.delete",
   spaceImageProviders: "space.image.providers",
+  spacePresenceUpdate: "space.presence.update",
 
   // Flows: graphs of nodes (read through the `flows` and `flow:<id>` streams)
   flowNodeTypes: "flow.nodeTypes",
@@ -2499,6 +2507,18 @@ const WsSpaceDeckRenameRpc = Rpc.make(WS_METHODS.spaceDeckRename, {
   error: SpaceRpcError,
 });
 
+const WsSpaceDeckPublishRpc = Rpc.make(WS_METHODS.spaceDeckPublish, {
+  payload: SpaceDeckPublishInput,
+  success: SpaceDeckPublishResult,
+  error: SpaceRpcError,
+});
+
+const WsSpaceDeckUnpublishRpc = Rpc.make(WS_METHODS.spaceDeckUnpublish, {
+  payload: SpaceDeckRef,
+  success: SpaceDeckUnpublishResult,
+  error: SpaceRpcError,
+});
+
 const WsSpaceDeckTrashRpc = Rpc.make(WS_METHODS.spaceDeckTrash, {
   payload: SpaceDeckRef,
   success: SpaceDeckResult,
@@ -2593,6 +2613,12 @@ const WsSpaceImageProvidersRpc = Rpc.make(WS_METHODS.spaceImageProviders, {
   payload: Schema.Struct({}),
   success: SpaceImageProvidersResult,
   error: EnvironmentAuthorizationError,
+});
+
+const WsSpacePresenceUpdateRpc = Rpc.make(WS_METHODS.spacePresenceUpdate, {
+  payload: SpacePresenceUpdateInput,
+  success: SpacePresenceUpdateResult,
+  error: SpaceRpcError,
 });
 
 const FlowRpcError = Schema.Union([
@@ -2877,6 +2903,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsSpaceDeckCreateRpc,
   WsSpaceDeckCreateFromPageRpc,
   WsSpaceDeckRenameRpc,
+  WsSpaceDeckPublishRpc,
+  WsSpaceDeckUnpublishRpc,
   WsSpaceDeckTrashRpc,
   WsSpaceDeckRestoreRpc,
   WsSpaceDeckDeleteRpc,
@@ -2893,6 +2921,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSpaceImageRestoreRpc,
   WsSpaceImageDeleteRpc,
   WsSpaceImageProvidersRpc,
+  WsSpacePresenceUpdateRpc,
   WsFlowNodeTypesRpc,
   WsFlowCreateRpc,
   WsFlowRenameRpc,

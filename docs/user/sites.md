@@ -42,5 +42,8 @@ MC off the tailnet, see [Tailscale HTTPS](remote-access.md#tailscale-https).
 
 Text, headings, bulleted, numbered and checklist items at their depth, callouts and alerts,
 dividers, footnotes and collapsed sections, as a plain page. Links to other pages show as plain
-text, an image shows as its caption, not the picture (an image from the web is never fetched), and
-a chart shows as its words.
+text, and a chart shows as its words.
+
+Images from the Space or the page's project show as they were when you published. Replacing or
+deleting one later doesn't change the site until you publish again, and unpublishing removes the
+site's copies. An image from the web shows as its caption, as it is never fetched.
