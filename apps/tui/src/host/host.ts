@@ -33,7 +33,7 @@ import {
   reboundLayers,
   type KeyNameOf,
 } from "../keymap.ts";
-import { PROJECT_ACTION_RUN_PREFIX, projectActionKeymap } from "../projectActions.ts";
+import { PROJECT_ACTION_RUN_PREFIX } from "../projectActions.ts";
 import type { EditorCommand } from "../promptEditor.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import {
@@ -2547,8 +2547,6 @@ export function createHost(given: HostOptions): Host {
       publishSidebar();
       // Thread links name an environment: which one is ours changes how they read.
       threadView.sync(store.getState(), store.getState());
-      // The shortcuts the user gave project actions join the client's own chords.
-      state.set("projectActionKeys", projectActionKeymap(config.keybindings ?? []));
     },
     () => {
       // Defaults stay usable while disconnected or on an older server.

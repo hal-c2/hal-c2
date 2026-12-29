@@ -13,6 +13,7 @@ import {
   ExternalLauncherError,
   ExternalLauncherUnknownEditorError,
   FilesLocalPathError,
+  ForwardCompatibleArray,
   FilesystemBrowseError,
   GitCommandError,
   GitManagerError,
@@ -54,6 +55,7 @@ import {
   DiscoveredLocalServerList,
   PreviewError,
   ResourceTelemetrySnapshot,
+  SavedKeybindingRule,
   SpacePresenceStreamEvent,
   PreviewEvent,
   PreviewInvalidUrlError,
@@ -138,6 +140,7 @@ import { ThreadShapeFold, type ShapeEvent, type ShapeRow } from "./threadShape.t
 
 const decodeServerConfig = Schema.decodeUnknownSync(Schema.toCodecJson(ServerConfig));
 const decodeKeybindingRule = Schema.decodeUnknownOption(KeybindingRule);
+const decodeSavedRules = Schema.decodeUnknownSync(ForwardCompatibleArray(SavedKeybindingRule));
 const decodeLauncherError = Schema.decodeUnknownOption(ExternalLauncherError);
 
 /** An MC's keybinding rules, merged with the defaults and compiled. */
@@ -773,7 +776,11 @@ export function makeV3Session(input: {
               {
                 version: 1 as const,
                 type: "keybindingsUpdated" as const,
-                payload: { keybindings: resolveKeybindings(frame.rules), issues: [] },
+                payload: {
+                  keybindings: resolveKeybindings(frame.rules),
+                  keybindingRules: decodeSavedRules(frame.rules),
+                  issues: [],
+                },
               },
             ];
           if (frame.t === "config.providers")

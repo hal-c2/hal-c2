@@ -331,6 +331,7 @@ const HOME_ON_PURPOSE: Partial<Record<keyof TuiClient, string>> = {
   updateProvider: PAIRED_MC,
   getSessionScopes: PAIRED_MC,
   subscribeServerSettings: PAIRED_MC,
+  subscribeKeybindings: PAIRED_MC,
   subscribeEnvironmentThemes: PAIRED_MC,
   subscribeUsageLimits: PAIRED_MC,
   subscribeConfig: NAMES_ITS_MACHINE,

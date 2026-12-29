@@ -359,7 +359,6 @@ function installClient(ctx: World): void {
             threadVisitedTracking: environment.visitedTracking,
           },
         },
-        keybindings: environment.keybindings,
       }) as never,
     renameThread: (id, title) =>
       update(id, (thread) => {
@@ -470,6 +469,7 @@ function installClient(ctx: World): void {
       return thread.id as never;
     },
   });
+  fake.settings.resolvedKeybindings = environment.keybindings;
   fake.override("interrupt", async (id) => {
     await update(id, (thread) => {
       thread.session = { status: "ready" };

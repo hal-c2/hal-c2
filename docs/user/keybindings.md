@@ -118,6 +118,13 @@ The last rule whose key and condition both match wins, even if it belongs to a
 different command. Put a more specific rule after a general one when they share
 a shortcut.
 
+## In the terminal client
+
+The terminal client has its own default keys, and also uses the shortcuts you save
+here, with `mod` as Ctrl. Its `keymap.json`, which **Rebind a key…** in its command
+palette writes, goes before them. Its **Settings** page lists your saved
+shortcuts and says why one does not work there.
+
 ## Commands with special behavior
 
 `thread.stop` interrupts the running turn in the focused thread. It has no default

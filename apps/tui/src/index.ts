@@ -4,7 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-import { createCliRenderer, type KeyEvent } from "@opentui/core";
+import { CliRenderEvents, createCliRenderer, type KeyEvent } from "@opentui/core";
 import { installKittyClipboardExtension } from "@hal-c2/opentui-image";
 import { runShell, type ShellApp } from "opentui-qml";
 
@@ -14,6 +14,7 @@ import { createEnvironments, savedAddresses } from "./environments.ts";
 import { watchOuterColours } from "./terminalColours.ts";
 import { detectInlineImageTransport, inlineImageProtocol } from "./terminalGraphics.ts";
 import { createHost, type KeptText } from "./host/host.ts";
+import { rebindFile } from "./keymap.ts";
 import { drawnTypes } from "./host/drawnTypes.ts";
 import { setTerminalReorders, terminalReorders } from "./host/textDirection.ts";
 import { fileMutedThreads, MUTED_THREADS_FILE } from "./host/mutedThreads.ts";
@@ -234,6 +235,8 @@ async function main(): Promise<void> {
     thisMachineId,
     timeoutMs: REACH_TIMEOUT_MS,
   });
+  /** keymap.json as the client last wrote it: a key given in one environment holds in the next. */
+  let keymap = userConfig.keymap;
   /** What the user has not sent, by environment, for when the client comes back to it. */
   const kept = new Map<string, KeptText>();
 
@@ -276,15 +279,28 @@ async function main(): Promise<void> {
       onQuit: handleExit,
       log: appendLog,
       startupWarnings: configWarnings,
-      keymapOverrides: userConfig.keymap,
+      keymapOverrides: keymap,
       promptCursorToEnd: (text) => {
         if (shellRoot) movePromptCursorToEnd(shellRoot, text);
       },
       editAtPromptCursor: (edit) => shellRoot !== null && editAtPromptCursor(shellRoot, edit),
       pasteAtPromptCursor: (text) => (shellRoot ? pasteAtPromptCursor(shellRoot, text) : null),
       features: {
-        saveKeymap: (action, chord) => saveKeymapRebind(configDir, action, chord),
-        resetKeymap: () => resetKeymapFile(configDir),
+        saveKeymap: (action, chord) => {
+          keymap = rebindFile(keymap ?? {}, action, chord);
+          saveKeymapRebind(configDir, action, chord);
+        },
+        resetKeymap: () => {
+          const aside = resetKeymapFile(configDir);
+          keymap = undefined;
+          return aside;
+        },
+        // The kitty keyboard protocol; the terminal answers some time after the start.
+        tellsKeysApart: () => renderer.capabilities?.kitty_keyboard === true,
+        onKeyReporting: (changed) => {
+          renderer.on(CliRenderEvents.CAPABILITIES, changed);
+          return () => renderer.off(CliRenderEvents.CAPABILITIES, changed);
+        },
       },
       inlineImages,
       imageProtocol: inlineImageProtocol(process.env),
@@ -360,7 +376,7 @@ async function main(): Promise<void> {
         configDir,
         plugins: [...userConfig.plugins],
         pluginDirs: [...userConfig.pluginDirs],
-        ...(userConfig.keymap ? { keymap: userConfig.keymap } : {}),
+        ...(keymap ? { keymap } : {}),
         singletons: { Shell: host.Shell, Theme: host.Theme },
         types: drawnTypes,
         watch: process.env.HAL_C2_TUI_DEV === "1",

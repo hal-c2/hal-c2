@@ -193,7 +193,7 @@ Feature: Keymaps
     Then "vim-nav" is listed with the installed plugins
     And its bindings take effect
 
-  @backlog @desktop @tui
+  @desktop @tui @backlog-desktop
   Scenario: The TUI reads the MC's saved keybinding rules
     Given the user bound "ctrl+shift+n" to "thread.new" on the desktop app
     When the user connects the TUI to the same environment
