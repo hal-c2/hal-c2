@@ -63,7 +63,7 @@ Feature: An agent chooses which news of a pull request wakes it
     Then thread "fix" settles
 
   # The reverse state of an agent's subscription: the user sees and changes it too.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A linked pull request's menu shows and changes which news wakes its thread
     Given the agent of "fix" subscribed to "acme/shop#7" for "reviews"
     When the user opens the menu of "acme/shop#7" in the thread's pull requests

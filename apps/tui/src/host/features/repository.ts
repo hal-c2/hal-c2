@@ -17,7 +17,13 @@ import {
 import { resolveBranchSelectionTarget } from "@hal-c2/shared/git";
 import * as Option from "effect/Option";
 
-import { errorText, type Feature, type FeatureKit, type FeatureWorkspace } from "./kit.ts";
+import {
+  errorText,
+  payloadField,
+  type Feature,
+  type FeatureKit,
+  type FeatureWorkspace,
+} from "./kit.ts";
 import { printable } from "../../controlCharacters.ts";
 import { sigil } from "../../linkNames.ts";
 import { isWorking } from "../../timeline.ts";
@@ -26,8 +32,10 @@ import { checkoutsOf, type CheckoutRow } from "../projectCheckouts.ts";
 import { projectKey } from "../sidebarState.ts";
 import { linkedPullRequests, stateOf } from "./linkedPullRequests.ts";
 import { pullRequestList, refOf } from "./pullRequestList.ts";
+import { pullRequestNews } from "./pullRequestNews.ts";
 import { pullRequestThreads } from "./pullRequestThreads.ts";
 import { hasReviewThreads, reviewThreadsMenu } from "./reviewThreads.ts";
+import { threadPullRequests } from "./threadPullRequests.ts";
 
 const NEW = "__new__";
 
@@ -909,6 +917,8 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
   };
   const pullRequestActions = pullRequestList(kit, openPullRequest, reasonText);
   const threads = pullRequestThreads(kit, startThreadOn, reasonText);
+  const news = pullRequestNews(kit, threads);
+  const ofThread = threadPullRequests(kit, threads, news);
 
   // --- providers and publishing ------------------------------------------------
 
@@ -1027,11 +1037,15 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
   };
 
   return {
-    sync: linked.sync,
+    sync: () => {
+      linked.sync();
+      news.sync();
+    },
     commands: () => {
       if (cwd() === null) return [];
       const repo = isRepo();
       return [
+        ...ofThread.commands(),
         ...(repo
           ? [
               {
@@ -1092,8 +1106,13 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
         },
       ];
     },
-    dispatch: (action) => {
+    dispatch: (action, payload) => {
       switch (action) {
+        case "repo.threadPullRequests": {
+          const key = payloadField(payload, "key");
+          ofThread.open(typeof key === "string" ? key : undefined);
+          return true;
+        }
         case "repo.review":
           review();
           return true;

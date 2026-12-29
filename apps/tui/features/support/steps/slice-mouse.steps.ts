@@ -125,6 +125,7 @@ const PALETTE: Record<string, string> = {
   "composer.fallback.dismiss": "composer.fallback.dismiss",
   "citation.comment": "citation.comment",
   "project.add": "project.add",
+  "repo.threadPullRequests": "repo.threadPullRequests",
   "sidebar.scopePicker.toggle": "sidebar.scopePicker.toggle",
   "sidebar.section.toggle": "sidebar.section.toggle",
   "terminal.close": "terminal.close",
@@ -292,7 +293,13 @@ step("every action is still reachable from the keyboard", async (ctx: MouseWorld
   ctx.fake!.emitShell({
     ...current,
     threads: current.threads.map((row) =>
-      row.id === "t2" ? { ...row, hasPendingApprovals: true } : row,
+      row.id === "t2"
+        ? {
+            ...row,
+            hasPendingApprovals: true,
+            openRequests: [{ id: "r1", kind: "approval" }],
+          }
+        : row,
     ),
   } as never);
   await settle(ctx);

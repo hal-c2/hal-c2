@@ -7,6 +7,7 @@ import type { StatusKind, Store } from "../../store.ts";
 import type { MachineList } from "../sections/shared.ts";
 import type { AskSpec } from "../askState.ts";
 import type { PickRequest, PickUpdate } from "../composerState.ts";
+import type { CopiedImages } from "../copiedImages.ts";
 import type { DraftCitation } from "../draft.ts";
 import type { TuiMode } from "../layoutState.ts";
 import type { MachineFacts } from "../machineFacts.ts";
@@ -61,6 +62,8 @@ export interface FeatureKit {
   readonly attempt: (key: string) => (error: string) => void;
   /** Put text on the clipboard; false when the terminal cannot. */
   readonly copy: (text: string) => boolean;
+  /** Put a message's images on the clipboard, for a prompt to take back; false as `copy` is. */
+  readonly copyImages: CopiedImages["copyImages"];
   readonly workspace: () => FeatureWorkspace | null;
   /** The open terminal's screen as text, or null with none open. */
   readonly terminalText: () => string | null;

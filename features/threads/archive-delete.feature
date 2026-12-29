@@ -190,7 +190,7 @@ Feature: Archiving and deleting threads
     Then the thread and its worktree are deleted without a question
 
   # Upstream #23900: the worktree was counted as the subagent's and left behind.
-  @backlog @mc
+  @mc
   Scenario: Deleting a thread whose subagents shared its worktree removes the worktree
     Given "Old spike" and the subagents it started are the only threads using its worktree
     And the user chose to always remove orphaned worktrees
@@ -358,7 +358,7 @@ Feature: Archiving and deleting threads
     Then "Cart totals" opens
   # Upstream #34199: deleting threads skipped provider sessions that had failed, though such a
   # session can still hold a running provider and its MCP credentials.
-  @backlog @mc
+  @mc
   Scenario: Deleting a thread whose provider session failed lets go of the session
     Given thread "t1" has a provider session that failed but still holds a running provider
     When the project of "t1" is removed and its threads are deleted

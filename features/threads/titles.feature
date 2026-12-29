@@ -257,7 +257,7 @@ Feature: Thread titles
     Then the thread is first listed with the cited words and the start of the comment, cut short and ending in "..."
 
   # Upstream #33418: generated titles repeated the project's name, which the sidebar already shows.
-  @backlog @mc
+  @mc
   Scenario: A generated thread title leaves out the project's name
     Given the project "FireForge" has a thread about source mode and patches
     When the thread's title is generated
@@ -301,7 +301,7 @@ Feature: Thread titles
     Then a single summary toast reports "Failed to regenerate 2 of 2 thread titles"
 
   # Upstream #36637: regenerate titles on fresh run forks.
-  @mc @shared @backlog-mc @backlog-desktop @backlog-mobile
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A new fork can regenerate its title from inherited conversation
     Given a fork has inherited messages and no follow-up yet
     When the user regenerates its title

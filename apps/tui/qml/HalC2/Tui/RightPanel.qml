@@ -76,6 +76,7 @@ Rectangle {
             delegate: Text {
                 objectName: "linkedPullRequest"
                 wrapMode: "none"
+                onMouseDown: Shell.dispatch("repo.threadPullRequests", { key: modelData.key })
                 Link {
                     href: modelData.url
                     Span {
@@ -96,6 +97,7 @@ Rectangle {
             visible: panel.linked.more.length > 0
             text: panel.linked.more
             color: Theme.colors.dim
+            onMouseDown: Shell.dispatch("repo.threadPullRequests")
         }
     }
 

@@ -36,10 +36,18 @@ import {
   turns,
   type TurnWorld,
 } from "../turnWorld.ts";
-import { findObject, geometry, pressKey, settle as settleWorld, snapshot } from "../world.ts";
+import {
+  findObject,
+  geometry,
+  pasteText,
+  pressKey,
+  settle as settleWorld,
+  snapshot,
+} from "../world.ts";
 import { formatUpcomingTimestamp } from "../../../src/timestampFormat.ts";
 import { PNG } from "./appearance.steps.ts";
 import { callsTo, composer } from "./composer.steps.ts";
+import { chooseInPicker, runPaletteCommand, select } from "./controls.steps.ts";
 import { steerInto } from "./queue-steer.steps.ts";
 
 // --- How a message reached the agent -------------------------------------------------
@@ -248,7 +256,8 @@ async function openForImages(ctx: WordlessWorld, images: string, ultrathink: boo
   ctx.loadImages = loaded.resolve;
   ctx.hostOptions = { ...ctx.hostOptions, inlineImages: "direct", imageProtocol: "kitty" };
   await openSearchable(ctx, [], {
-    getAttachmentUrl: async (id) => address(id),
+    // What its machine gives out can be read, as pasting a copied image does.
+    getAttachmentUrl: async () => `data:image/png;base64,${Buffer.from(PNG).toString("base64")}`,
     getAttachmentImage: async () => {
       await loaded.promise;
       return decodeImage(PNG);
@@ -259,6 +268,61 @@ async function openForImages(ctx: WordlessWorld, images: string, ultrathink: boo
     prefix: ultrathink ? PREFIX : "",
   };
 }
+
+// The MC names the thread from the title and first message a client gives it.
+step(
+  "the thread's generated title does not use the prompt the agent received for it",
+  async (ctx: WordlessWorld) => {
+    ctx.loadImages!();
+    await pressKey(ctx, "Ctrl+N");
+    for (const name of ctx.sent!.names) {
+      ctx.fake!.workspaceFiles.set(name, PNG);
+      ctx.host!.dispatch("composer.attach", { path: name });
+    }
+    await settleWorld(ctx);
+    await pressKey(ctx, "Enter");
+    await settleWorld(ctx);
+    expect(callsTo(ctx, "createThread").map(({ args }) => args[0])).toEqual([
+      expect.objectContaining({
+        title: "Image attachment",
+        firstMessage: "",
+        attachments: [expect.objectContaining({ name: "cart.png" })],
+      }),
+    ]);
+  },
+);
+
+/** The images asked for to paste, which name their thread; drawing them in the timeline does not. */
+const readForPaste = (ctx: WordlessWorld) =>
+  callsTo(ctx, "getAttachmentUrl").flatMap(({ args }) => (args.length === 3 ? [args] : []));
+
+step("the user copies the message and pastes it into the composer", async (ctx: WordlessWorld) => {
+  ctx.loadImages!();
+  await runPaletteCommand(ctx, "Copy a message…");
+  // It has no words, the prompt the agent got for it included, so its images name it.
+  expect(select(ctx).options.map((option) => option.label)).toEqual(["cart.png"]);
+  await chooseInPicker(ctx, "cart.png");
+  expect(statusText(ctx)).toBe("Images copied: paste them in a prompt to attach them.");
+  // Nothing is read from its machine until it is pasted.
+  expect(readForPaste(ctx)).toEqual([]);
+  await pasteText(ctx, ctx.clipboard!.at(-1)!);
+});
+
+step("the composer attaches {string}", async (ctx: WordlessWorld, name: string) => {
+  const attached = () => composer(ctx).attachments.map((entry) => entry.name);
+  expect(attached()).toEqual([name]);
+  expect(composer(ctx).text).toBe("");
+  expect(readForPaste(ctx)).toEqual([[`att-${name}`, undefined, thread().id]]);
+  // Pasted again it is not there twice; once words are copied, the same text is only text.
+  const images = ctx.clipboard!.at(-1)!;
+  await pasteText(ctx, images);
+  expect(attached()).toEqual([name]);
+  await runPaletteCommand(ctx, "Copy thread link");
+  expect(ctx.clipboard!.at(-1)).not.toBe(images);
+  await pasteText(ctx, images);
+  expect(attached()).toEqual([name]);
+  expect(composer(ctx).text).toContain(images);
+});
 
 /** The boxes the message's images have on screen, loading or loaded, and nothing else in it. */
 async function imageBoxes(ctx: WordlessWorld, status: "loading" | "ready") {

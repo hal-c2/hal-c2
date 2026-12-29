@@ -377,10 +377,12 @@ defmodule HalC2.ProviderRoutesPropTest do
 
   # --- commands ---------------------------------------------------------------
 
+  # No code of its own: the routes are the plugin's by its permission, and compiling a
+  # module nobody calls at every enable took most of the property's time.
   def install(id, asks, version) do
     dir = Path.join(plugins_dir(), id)
     File.rm_rf!(dir)
-    File.mkdir_p!(Path.join(dir, "mc"))
+    File.mkdir_p!(dir)
     permissions = if asks, do: [@permission, "threads:read"], else: ["threads:read"]
 
     manifest = %{
@@ -393,14 +395,6 @@ defmodule HalC2.ProviderRoutesPropTest do
     }
 
     File.write!(Path.join(dir, "plugin.json"), JSON.encode!(manifest))
-
-    File.write!(Path.join(dir, "mc/prop.ex"), """
-    defmodule HalC2PluginProp.ProviderRoutes#{Macro.camelize(id)} do
-      @behaviour HalC2.Plugins.Extension
-      @impl true
-      def call(_method, _input, _context), do: {:ok, %{}}
-    end
-    """)
 
     Plugins.rescan()
     sync()

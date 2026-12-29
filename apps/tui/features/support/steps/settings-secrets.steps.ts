@@ -111,7 +111,7 @@ step("secret providers are turned on in this build", (ctx: SecretsWorld) => {
 });
 
 /** Walk the selection to the row with id `id`, with ↑/↓ as a user would, and press Enter. */
-async function chooseId(ctx: World, id: string): Promise<void> {
+export async function chooseId(ctx: World, id: string): Promise<void> {
   await settle(ctx);
   for (const key of ["Down", "Up"]) {
     for (let guard = 0; guard < 200; guard += 1) {
@@ -186,7 +186,7 @@ step("the user can edit or remove {string}", async (ctx: SecretsWorld, label: st
 });
 
 /** A 1Password provider named `label` in this machine's settings. */
-function seedProvider(ctx: SecretsWorld, label: string): void {
+export function seedProvider(ctx: SecretsWorld, label: string): void {
   const settings = documentOf(ctx).settings;
   settings.secretProviders = {
     ...settings.secretProviders,

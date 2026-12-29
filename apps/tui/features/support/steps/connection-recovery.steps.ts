@@ -29,7 +29,12 @@ import { startFakeMc } from "../fakeMc.ts";
 import { manualClock, onClock, type ManualClock } from "../manualClock.ts";
 import { manualInterval, type ManualInterval } from "../manualInterval.ts";
 import { presenceOverSession, type PresenceOverSession } from "../presenceOverSession.ts";
-import { startConnection, type ConnectionHarness, type ReconnectWorld } from "../reconnectWorld.ts";
+import {
+  RECONNECT_ENVIRONMENT,
+  startConnection,
+  type ConnectionHarness,
+  type ReconnectWorld,
+} from "../reconnectWorld.ts";
 import { pageText } from "../settingsWorld.ts";
 import { chooseCommand, listedTitles, palette, selectThread, statusText } from "../threadUi.ts";
 import { pressKey, settle, typeText, type World } from "../world.ts";
@@ -147,7 +152,10 @@ async function retrying(
     reconnectDelay: SECOND,
     describe: async () => {
       asked.descriptors++;
-      return { orchestrationProtocolVersion: then.protocol ?? 3 } as never;
+      return {
+        environmentId: RECONNECT_ENVIRONMENT,
+        orchestrationProtocolVersion: then.protocol ?? 3,
+      } as never;
     },
     mintSocketUrl: async () => {
       asked.tickets++;
@@ -176,15 +184,16 @@ step("the client retries", async (ctx: RecoveryWorld) => {
   for (const { clock, asked } of ctx.clients!) {
     for (let retry = 1; retry <= RETRIES; retry++) {
       await clock.waited(retry);
-      const { tickets } = asked;
-      expect(tickets).toBe(retry);
+      const before = { ...asked };
+      expect(before.tickets).toBe(retry);
       // Not a moment before the wait is over, and then at once.
       clock.advance(clock.waits.at(-1)! - 1);
       await turn();
-      expect(asked.tickets).toBe(tickets);
+      expect(asked).toEqual(before);
       clock.advance(1);
       await clock.waited(retry + 1);
-      expect(asked.tickets).toBe(tickets + 1);
+      // The address says who it is before it is asked for a ticket.
+      expect(asked).toEqual({ tickets: before.tickets + 1, descriptors: before.descriptors + 1 });
     }
   }
 });
@@ -212,16 +221,15 @@ step(
     });
     await revoked.clock.waited(1);
     revoked.clock.advance(MOST);
-    await turn();
-    expect(revoked.connection.state().phase).toBe("blocked");
-    const { tickets } = revoked.asked;
+    await revoked.connection.reached("blocked");
+    const asked = { ...revoked.asked };
     expect(revoked.connection.state().retryAt).toBeNull();
     expect(revoked.clock.sleeping()).toBe(0);
     for (let hour = 0; hour < 24; hour++) {
       revoked.clock.advance(3_600 * SECOND);
       await turn();
     }
-    expect(revoked.asked.tickets).toBe(tickets);
+    expect(revoked.asked).toEqual(asked);
     expect(revoked.connection.connects).toHaveLength(1);
 
     // ...and an MC that came back on another protocol is looked at, never signed in to.
@@ -412,7 +420,7 @@ step("the user is reading thread {string}", async (ctx: RecoveryWorld, id: strin
   const clock = (ctx.clock = manualClock(() => LUCK, CACHE_WAITS));
   const connect = (options: TuiOptions) =>
     makeClusterClient(
-      makeTuiClient(onClock(buildTuiRuntime(options), clock), options.origin),
+      makeTuiClient(onClock(buildTuiRuntime(options), clock), () => options.origin),
       () => {
         throw new Error("the MC has no cluster");
       },
@@ -638,9 +646,9 @@ step(
     const state = follow(ctx, HOME, undefined, LONG_WAIT, (options) =>
       connectTui({
         ...options,
-        mintSocketUrl: async () => {
+        mintSocketUrl: async (at) => {
           await new Promise<void>((resolve) => mints.push(resolve));
-          return options.mintSocketUrl();
+          return options.mintSocketUrl(at);
         },
       }),
     );

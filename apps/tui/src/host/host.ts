@@ -61,6 +61,7 @@ import { createClientActivity } from "./clientActivity.ts";
 import { withFreshRefs } from "./freshRefs.ts";
 import { createClusterController, NO_CLUSTER_STATE } from "./clusterState.ts";
 import { createComposer, type KeptDrafts } from "./composerState.ts";
+import { createCopiedImages } from "./copiedImages.ts";
 import type { LocalFile } from "./uploads.ts";
 import { detailCommands } from "./detailCommands.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
@@ -205,7 +206,7 @@ export interface HostOptions {
   /** Clock for snooze partitioning; tests pin it. */
   readonly now?: () => string;
   /** The address this client reached the MC at; a site link is made on it. */
-  readonly origin?: string;
+  readonly origin?: string | undefined;
   /** Put text on the system clipboard; false when the terminal cannot (OSC 52). */
   readonly copyToClipboard?: (text: string) => boolean;
   /** The colours of the user's own terminal, for what the theme leaves to it. */
@@ -426,7 +427,13 @@ const SHOWN_WITH_THE_THREADS = new Set([
   "rightPanel.open",
 ]);
 
-export function createHost(options: HostOptions): Host {
+export function createHost(given: HostOptions): Host {
+  const copiedImages = createCopiedImages(
+    given.client,
+    (text) => given.copyToClipboard?.(text) === true,
+  );
+  // Every copy goes this way, so that one of text lets go of the images copied before it.
+  const options: HostOptions = { ...given, copyToClipboard: copiedImages.copyText };
   const { log } = options;
   const client = forgettingDeletedThreads(
     withFreshRefs(leavingOutRemovedProjects(options.client)),
@@ -681,6 +688,7 @@ export function createHost(options: HostOptions): Host {
     outgoing: (threadId) => composer?.outgoing(threadId) ?? [],
     ownChangesSettled: (threadId) => composer?.ownChangesSettled(threadId) ?? Promise.resolve(),
     copyToClipboard: options.copyToClipboard,
+    copyImages: copiedImages.copyImages,
     mutedThreads: options.mutedThreads,
     answers: options.kept?.answers,
   });
@@ -1160,6 +1168,7 @@ export function createHost(options: HostOptions): Host {
       return workspace ? { threadId: workspace.threadId, cwd: workspace.cwd } : null;
     },
     now,
+    after: (ms, run) => after(ms, run),
   });
   const after =
     options.after ??
@@ -1341,7 +1350,9 @@ export function createHost(options: HostOptions): Host {
     copy: (text) => options.copyToClipboard?.(text) === true,
     drawsImages: (options.inlineImages ?? null) !== null,
     cellPixels: () => options.cellPixels?.() ?? null,
-    ...(options.origin ? { origin: options.origin } : {}),
+    get origin() {
+      return options.origin;
+    },
     readLocalText:
       options.readLocalText ??
       ((path) => NodeFSP.readFile(path.replace(/^~(?=$|\/)/, home), "utf8")),
@@ -1466,7 +1477,9 @@ export function createHost(options: HostOptions): Host {
       store.followProject(projectId);
       dispatch("thread.open", { key: threadKey(threadId) });
     },
-    ...(options.origin ? { origin: options.origin } : {}),
+    get origin() {
+      return options.origin;
+    },
     now: () => Date.parse(now()),
     publish: (next) => state.set("settingsSection", next),
     openChanged: () => publishLayout(),
@@ -1638,6 +1651,7 @@ export function createHost(options: HostOptions): Host {
     readLocalImage: options.readLocalImage ?? readLocalImageFile,
     openLocalFile: options.openLocalFile ?? openLocalFile,
     ...(options.promptCursorToEnd ? { onTextCompleted: options.promptCursorToEnd } : {}),
+    copiedImages: copiedImages.pasted,
     ...(options.pasteAtPromptCursor ? { pasteAtCursor: options.pasteAtPromptCursor } : {}),
     ...(options.editAtPromptCursor ? { editAtCursor: options.editAtPromptCursor } : {}),
     ...(options.decodeImage ? { decodeImage: options.decodeImage } : {}),
@@ -1666,7 +1680,15 @@ export function createHost(options: HostOptions): Host {
     state,
     viewport: () => popoverViewport(),
     mode: () => mode,
-    setMode: (next) => setMode(next === "compose" ? restingMode() : next),
+    // Closed over the settings page, the keys are that page's again.
+    setMode: (next) =>
+      setMode(
+        next !== "compose"
+          ? next
+          : settingsOpen && !sections?.isOpen()
+            ? "settings"
+            : restingMode(),
+      ),
     context: () => {
       const context = composer!.context();
       const detail = store.getState().detail;
@@ -2478,6 +2500,7 @@ export function createHost(options: HostOptions): Host {
       keyName,
       keymapOverrides: keymapOverrides,
       copy: (text) => options.copyToClipboard?.(text) === true,
+      copyImages: copiedImages.copyImages,
       workspace: () => {
         const workspace = selectedWorkspace();
         if (!workspace) return null;

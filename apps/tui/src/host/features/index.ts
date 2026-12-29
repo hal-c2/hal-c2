@@ -6,6 +6,7 @@ import type { PaletteCommand } from "../paletteState.ts";
 import type { TuiSettingsExtraGroup } from "../settingsState.ts";
 import { createAppearanceFeature } from "./appearance.ts";
 import { createArchiveFeature } from "./archive.ts";
+import { createAttachmentsFeature } from "./attachments.ts";
 import { createContextFeature } from "./context.ts";
 import { createConversationFeature } from "./conversation.ts";
 import { createEditorFeature, type EditorOptions } from "./editor.ts";
@@ -57,15 +58,15 @@ export function createFeatures(
       return promise;
     },
   };
+  const downloadsDir = options.downloadsDir ?? NodePath.join(NodeOS.homedir(), "Downloads");
   const features: Feature[] = [
     createKeysFeature(kit, options),
     createArchiveFeature(kit),
     createConversationFeature(kit),
     createThreadTitlesFeature(kit),
     createMergeBackFeature(kit),
-    createPlansFeature(kit, {
-      downloadsDir: options.downloadsDir ?? NodePath.join(NodeOS.homedir(), "Downloads"),
-    }),
+    createPlansFeature(kit, { downloadsDir }),
+    createAttachmentsFeature(kit, { downloadsDir }),
     createServerFeature(kit),
     createWorkspaceFeature(kit),
     createScriptPreviewsFeature(kit),

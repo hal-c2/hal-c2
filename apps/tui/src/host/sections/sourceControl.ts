@@ -2,6 +2,7 @@ import type { SourceControlDiscoveryResult } from "@hal-c2/contracts";
 
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
 import { errorText, optionValue } from "./shared.ts";
+import { sourceControlHosts } from "./sourceControlHosts.ts";
 
 /** How a tool reads in the list. */
 export type ToolState = "authenticated" | "needs setup" | "unavailable" | "available";
@@ -57,7 +58,8 @@ const TONE = {
 
 /**
  * Source control settings: the version-control and hosting tools the server
- * has, and whether each is signed in (`server.discoverSourceControl`).
+ * has, whether each is signed in (`server.discoverSourceControl`), and the tokens
+ * saved for hosts (`sourceControlHosts`).
  */
 export function sourceControlSection(host: SectionHost): SettingsSection {
   let discovery: SourceControlDiscoveryResult | null = null;
@@ -83,13 +85,17 @@ export function sourceControlSection(host: SectionHost): SettingsSection {
     );
   };
 
+  // A token saved or removed changes who the tools are signed in as.
+  const hosts = sourceControlHosts(host, scan);
+
   return {
     id: "sourceControl",
     commands: () => [
       {
         id: "section.sourceControl",
         title: "Source Control",
-        keywords: "settings git github gitlab hosting tools sign in",
+        keywords:
+          "settings git github gitlab bitbucket hosting tools sign in host token secret 1password",
         action: "section.open",
         payload: { id: "sourceControl" },
       },
@@ -98,11 +104,16 @@ export function sourceControlSection(host: SectionHost): SettingsSection {
       discovery = null;
       error = null;
       scan();
+      hosts.open();
     },
     close: () => {
       generation += 1;
+      hosts.close();
     },
+    back: hosts.back,
     page: () => {
+      const chosen = hosts.page();
+      if (chosen !== null) return { title: "source control", items: chosen };
       const items: SectionItem[] = [];
       if (error !== null) {
         items.push({ kind: "note", text: "Could not scan the server environment", tone: "error" });
@@ -129,6 +140,7 @@ export function sourceControlSection(host: SectionHost): SettingsSection {
       }
       items.push({ kind: "blank" });
       items.push({ kind: "row", id: "rescan", label: "Rescan Git and hosting tools", run: scan });
+      items.push({ kind: "blank" }, ...hosts.rows());
       return { title: "source control", items };
     },
   };

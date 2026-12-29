@@ -7,11 +7,31 @@ defmodule HalC2.MarkedSessionTurnStartTest do
   use ExUnit.Case, async: false
 
   alias HalC2.{Orchestration, StreamState}
-  alias HalC2.Orchestration.IdleSessions
+  alias HalC2.Orchestration.{Entities, IdleSessions}
 
   @moduletag :tmp_dir
   @fake_codex Path.expand("../support/fake_codex.py", __DIR__)
   @reason "Its secrets changed."
+
+  # A thread's session on Claude, as far as a release goes.
+  defmodule Guest do
+    use GenServer, restart: :temporary
+
+    def start_link(thread_id), do: GenServer.start_link(__MODULE__, thread_id)
+
+    @impl true
+    def init(thread_id) do
+      {:ok, _} = Registry.register(HalC2.Claude.Registry, thread_id, nil)
+      {:ok, thread_id}
+    end
+
+    # As the runtime does, it leaves the registry before it answers.
+    @impl true
+    def handle_call(:release, _from, thread_id) do
+      :ok = Registry.unregister(HalC2.Claude.Registry, thread_id)
+      {:stop, :normal, :ok, thread_id}
+    end
+  end
 
   setup %{tmp_dir: dir} do
     work = Path.join(dir, "work")
@@ -91,6 +111,47 @@ defmodule HalC2.MarkedSessionTurnStartTest do
     assert runtime(thread_id) == new
     assert ["completed", "running"] = statuses(current(thread_id))
 
+    File.write!(Path.join(gate, "g-m2"), "")
+    await_statuses(thread_id, ["completed", "completed"])
+  end
+
+  test "a marked session of another provider the next turn stops reads as stopped",
+       %{thread_id: thread_id, gate: gate} do
+    # A session on Claude, left with work of its own.
+    start_supervised!({Registry, keys: :unique, name: HalC2.Claude.Registry})
+    guest = start_supervised!({Guest, thread_id})
+    down = Process.monitor(guest)
+    id = Entities.provider_session_id("claudeAgent", thread_id)
+    session = %{"id" => id, "providerInstanceId" => "claudeAgent", "status" => "ready"}
+
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [{"provider-session", id, %{"s" => session}}])
+
+    {:ok, _} = send_message(thread_id, "m1")
+    await_statuses(thread_id, ["running"])
+    codex = runtime(thread_id)
+    assert Orchestration.release_instances(["claudeAgent"], @reason) == []
+
+    # The next message comes before what follows the turn's end has run.
+    tasks = Process.whereis(HalC2.Streams.Tasks)
+    Process.unregister(HalC2.Streams.Tasks)
+    on_exit(fn -> if Process.alive?(tasks), do: register(tasks) end)
+    File.write!(Path.join(gate, "g-m1"), "")
+    await_statuses(thread_id, ["completed"])
+
+    {:ok, _} = send_message(thread_id, "m2")
+    await_statuses(thread_id, ["completed", "running"])
+
+    assert_receive {:DOWN, ^down, :process, _, _}
+    sessions = StreamState.get(current(thread_id), "provider-session")
+    assert %{"status" => "stopped", "stopReason" => @reason} = sessions[id]
+
+    # The thread's own session, which nothing changed for, goes on.
+    assert runtime(thread_id) == codex
+    own = Entities.provider_session_id("codex", thread_id)
+    assert sessions[own]["status"] != "stopped"
+
+    register(tasks)
     File.write!(Path.join(gate, "g-m2"), "")
     await_statuses(thread_id, ["completed", "completed"])
   end

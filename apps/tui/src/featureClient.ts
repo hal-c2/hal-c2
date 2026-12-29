@@ -62,6 +62,12 @@ export type PullRequestLinkTarget = Pick<
   "host" | "repository" | "number" | "url"
 >;
 
+/** The kinds of news that wake a thread; `notifyPassing` adds checks that pass, not only fail. */
+export interface PullRequestNews {
+  readonly notify: NonNullable<ThreadPullRequestLink["notify"]>;
+  readonly notifyPassing: boolean;
+}
+
 /** A listing as the terminal needs it: rows, projects the MC could not read, and hosts it cannot reach. */
 export interface PullRequestListing {
   readonly entries: ReadonlyArray<PullRequestListEntry>;
@@ -157,11 +163,12 @@ export interface TuiFeatureClient {
   /** Links the pull request to the thread, whose news then wakes it (`thread.pull-request.link`). */
   readonly linkPullRequest: (threadId: ThreadId, link: PullRequestLinkTarget) => Promise<void>;
   readonly unlinkPullRequest: (threadId: ThreadId, link: PullRequestLinkTarget) => Promise<void>;
-  /** Starts or ends the watch on one already linked (`thread.pull-request-link.notify`). */
+  /** Chooses the news of a linked one that wakes the thread (`thread.pull-request-link.notify`). */
   readonly watchPullRequest: (
     threadId: ThreadId,
     link: PullRequestLinkTarget,
-    watching: boolean,
+    /** All of it, none of it, or what the user chose. */
+    news: boolean | PullRequestNews,
   ) => Promise<void>;
   /** One pull request with what its host and this viewer allow (`pullRequests.detail`). */
   readonly pullRequestDetail: (ref: PullRequestRef) => Promise<PullRequestDetail>;
@@ -365,14 +372,14 @@ export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
       runtime.runPromise(
         unlinkThreadPullRequest({ threadId, host, repository, number }).pipe(Effect.asVoid),
       ),
-    watchPullRequest: (threadId, { host, repository, number }, watching) =>
+    watchPullRequest: (threadId, { host, repository, number }, news) =>
       runtime.runPromise(
         watchThreadPullRequest({
           threadId,
           host,
           repository,
           number,
-          notify: watching ? null : [],
+          ...(typeof news === "boolean" ? { notify: news ? null : [] } : news),
         }).pipe(Effect.asVoid),
       ),
     pullRequestDetail: (ref) => runtime.runPromise(request(WS_METHODS.pullRequestsDetail, ref)),

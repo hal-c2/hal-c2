@@ -194,7 +194,7 @@ defmodule HalC2.CodeReviewPropTest do
          GIT_CONFIG_VALUE_1)
 
     previous_vars = Map.new(vars, &{&1, System.get_env(&1)})
-    apps = ~w(gh_command codex_command settings_check_ms home)a
+    apps = ~w(gh_command codex_command settings_check_ms home plugin_compile_cache)a
     previous_apps = Map.new(apps, &{&1, Application.fetch_env(:hal_c2, &1)})
 
     # Codex has a key only from its instance (`key/1`).
@@ -227,6 +227,8 @@ defmodule HalC2.CodeReviewPropTest do
     ])
 
     Application.put_env(:hal_c2, :settings_check_ms, nil)
+    # Every case loads the plugin afresh, whose source compiles once for the module.
+    Application.put_env(:hal_c2, :plugin_compile_cache, true)
     :persistent_term.put({__MODULE__, :fx}, %{dir: fx, shas: shas})
 
     on_exit(fn ->

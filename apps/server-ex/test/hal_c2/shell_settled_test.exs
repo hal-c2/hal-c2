@@ -197,6 +197,36 @@ defmodule HalC2.ShellSettledTest do
           do: assert(ids.(Shell.settled({:threads, asked})) == {~w(th-1 child), %{}})
     end
 
+    # Upstream #29000: a thread's relatives are read with it, and a deleted one says so.
+    test "a thread read by id brings its forks, deleted ones marked; a search does not" do
+      fork = fn id, parent, fields ->
+        lineage = %{"parentThreadId" => parent, "relationshipToParent" => "fork"}
+        {id, kind_row} = settled(id, "shop", 9, Map.put(fields, "lineage", lineage))
+        Shell.put_row(id, kind_row)
+      end
+
+      fork.("fork", "th-1", %{"title" => "Webhooks"})
+      fork.("gone", "th-1", %{"deletedAt" => iso(@now)})
+      fork.("fork-of-fork", "fork", %{})
+      {_, parent} = settled("th-1", "shop", 1, %{"title" => "Pricing"})
+      Shell.put_row("th-1", parent)
+      Shell.put_row("child", {"thread", subagent("completed")})
+      :ok = Shell.sync()
+      ids = fn rows -> rows |> Enum.map(&elem(&1, 1)) |> Enum.sort() end
+
+      {rows, _} = Shell.settled({:threads, ["th-1"]})
+      assert ids.(rows) == ~w(child fork gone th-1)
+      assert %{"gone" => %{"deletedAt" => deleted}} = Map.new(rows, &{elem(&1, 1), elem(&1, 3)})
+      assert deleted == iso(@now)
+      assert ids.(Shell.family("th-1")) == ids.(rows)
+
+      # A fork's own read brings what it was made from, not its siblings.
+      assert ids.(Shell.family("fork")) == ~w(fork fork-of-fork th-1)
+
+      {found, _} = Shell.settled({:search, "pricing"})
+      assert ids.(found) == ~w(child th-1)
+    end
+
     test "hal-c2.settledThreads answers with rows and both counts" do
       plugin = %{
         "plugin" => %{"id" => "code-review"},

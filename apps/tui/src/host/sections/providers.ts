@@ -14,14 +14,7 @@ import {
   withoutSetting,
 } from "./providerInstance.ts";
 import { effectiveScopes } from "./secrets.ts";
-import {
-  changeSettings,
-  errorText,
-  isWebLink,
-  type Machine,
-  plural,
-  readSettings,
-} from "./shared.ts";
+import { changeSettings, errorText, isWebLink, LOCAL, plural, readSettings } from "./shared.ts";
 
 // Settings → Providers: each provider instance this MC offers, and the form its
 // plugin manifest declares for it (`instanceSettings` on the provider entry, the
@@ -147,16 +140,6 @@ export function fieldValue(field: ProviderField, text: string): unknown {
   }
   return trimmed;
 }
-
-const LOCAL: Machine = {
-  id: "local",
-  label: "This machine",
-  local: true,
-  online: true,
-  version: null,
-  capabilities: null,
-  host: null,
-};
 
 /** What the list says about an instance: on or off, whether it is signed in, and a warning. */
 /** Why an instance cannot run now, under its row. */

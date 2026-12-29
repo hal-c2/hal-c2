@@ -1,12 +1,13 @@
 import type { PullRequestListEntry, ThreadId, ThreadPullRequestLink } from "@hal-c2/contracts";
 
 import { printable } from "../../controlCharacters.ts";
+import type { PullRequestLinkTarget } from "../../featureClient.ts";
 import { sigil } from "../../linkNames.ts";
 import type { TuiThreadShell } from "../../orchestrationV2Adapter.ts";
 import type { PickRequest } from "../composerState.ts";
 import { threadKey } from "../sidebarState.ts";
 import type { FeatureKit, FeatureWorkspace } from "./kit.ts";
-import { linkKey } from "./linkedPullRequests.ts";
+import { linkKey, type LinkKey } from "./linkedPullRequests.ts";
 import { refOf } from "./pullRequestList.ts";
 
 type Option = PickRequest["options"][number];
@@ -24,20 +25,34 @@ export function pullRequestThreads(
   startThreadOn: (workspace: FeatureWorkspace, projectId: string, reference: string) => void,
   reasonText: (error: unknown) => string,
 ) {
-  const nameOf = (entry: PullRequestListEntry) => `${sigil(entry.url)}${entry.number}`;
+  const nameOf = (entry: Pick<PullRequestLinkTarget, "url" | "number">) =>
+    `${sigil(entry.url)}${entry.number}`;
 
   const rowOf = (threadId: string) =>
     kit.store.getState().shell?.threads.find((thread) => thread.id === threadId);
 
-  const linkOf = (threadId: string, entry: PullRequestListEntry) => {
+  /** The pull requests the thread shows: not the layers of a stack the user took off it. */
+  const linksOf = (threadId: string) => {
     const { detail } = kit.store.getState();
     const links = (detail?.id === threadId ? detail : rowOf(threadId))?.pullRequests ?? [];
-    return links.find(
-      (link) => link.source !== "stack-dismissed" && linkKey(link) === linkKey(entry),
+    return links.filter((link) => link.source !== "stack-dismissed");
+  };
+
+  const linkOf = (threadId: string, entry: LinkKey) =>
+    linksOf(threadId).find((link) => linkKey(link) === linkKey(entry));
+
+  /** Whether news may still wake the thread. */
+  const mayWatch = (threadId: string) => {
+    const row = rowOf(threadId);
+    return (
+      row !== undefined &&
+      !row.archivedAt &&
+      row.settledOverride !== "settled" &&
+      row.lineage?.relationshipToParent !== "subagent"
     );
   };
 
-  const targetOf = ({ host, repository, number, url }: PullRequestListEntry) => ({
+  const targetOf = ({ host, repository, number, url }: PullRequestLinkTarget) => ({
     host,
     repository,
     number,
@@ -128,13 +143,7 @@ export function pullRequestThreads(
     const threadId = selection.id as ThreadId;
     const link = linkOf(threadId, entry);
     const watching = link !== undefined && watched(link);
-    const row = rowOf(threadId);
-    const mayStart =
-      row !== undefined &&
-      !row.archivedAt &&
-      row.settledOverride !== "settled" &&
-      row.lineage?.relationshipToParent !== "subagent";
-    if (!watching && !mayStart) return null;
+    if (!watching && !mayWatch(threadId)) return null;
 
     const run = () =>
       report(
@@ -221,5 +230,18 @@ export function pullRequestThreads(
     );
   };
 
-  return { linkOption, watchOption, continueIn };
+  return {
+    linkOption,
+    watchOption,
+    continueIn,
+    nameOf,
+    titleOf,
+    rowOf,
+    linksOf,
+    linkOf,
+    targetOf,
+    mayWatch,
+    report,
+  };
 }
+export type PullRequestThreads = ReturnType<typeof pullRequestThreads>;

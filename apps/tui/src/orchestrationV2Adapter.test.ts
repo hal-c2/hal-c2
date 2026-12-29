@@ -240,6 +240,7 @@ describe("orchestration V2 TUI presentation", () => {
       childRequest: { threadId: "asks", kind: "input" },
     });
     expect(question.pendingUserInputAt).toBeUndefined();
+    expect(question.openRequests).toBeUndefined();
     expect(mayBeSnoozed(question, "2026-07-15T12:00:00.000Z")).toBe(true);
     const secret = present(
       child("asks", threadId, "user_input"),
@@ -250,6 +251,7 @@ describe("orchestration V2 TUI presentation", () => {
       hasPendingUserInput: true,
       pendingUserInputAt: DateTime.formatIso(now),
       childRequest: { threadId: "signs-in", kind: "secret" },
+      openRequests: [{ id: "ask-signs-in", kind: "secret" }],
     });
     expect(mayBeSnoozed(secret, "2026-07-15T12:00:00.000Z")).toBe(false);
     // Two that name each other have no thread above them; nothing is asked on anyone's behalf.
@@ -785,6 +787,47 @@ describe("orchestration V2 TUI presentation", () => {
     expect(selectionChange).toStartWith("High ");
     for (const text of [turnItem.prompt, selectionChange!])
       for (const character of ["\u001b", "\u0007"]) expect(text).not.toContain(character);
+  });
+
+  it("opens a pull request's news into what the agent was told of it, not another notice's", () => {
+    const run = RunId.make("run-1");
+    const base = projection();
+    const [visible] = base.visibleTurnItems;
+    const notice = (kind: string) => ({
+      source: { kind },
+      outcome: "updated",
+      summary: `News of ${kind}`,
+    });
+    const item = {
+      ...visible!.item,
+      id: "notice",
+      type: "notification",
+      ...notice("pull_request"),
+    };
+    const message = (id: string, kind: string, text: string) => ({
+      id,
+      threadId,
+      runId: run,
+      role: "user",
+      text,
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+      notification: notice(kind),
+    });
+    const shown = presentTuiThread({
+      ...base,
+      turnItems: [item],
+      visibleTurnItems: [{ ...visible!, position: 0, item }],
+      messages: [
+        message("m1", "system", "HAL-C2 restarted."),
+        message("m2", "pull_request", "review-bot wrote:\n> \u001b[31mUse a set\u0007"),
+      ],
+    } as never);
+    const { turnItem } = shown.activities.find((entry) => (entry.id as string) === "notice")!
+      .payload as { turnItem: { prompt: string } };
+    expect(turnItem.prompt).toBe("review-bot wrote:\n> Use a set");
   });
 
   it("names the model that answered a run on its replies when it is not the pick", () => {
