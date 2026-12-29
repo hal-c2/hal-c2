@@ -26,6 +26,7 @@ defmodule HalC2.PullRequests do
 
   alias HalC2.PullRequests.{
     Azure,
+    Bitbucket,
     Branches,
     Forgejo,
     GitHub,
@@ -164,7 +165,7 @@ defmodule HalC2.PullRequests do
     "bitbucket" => %{reactions: false, labels: false, actions: ~w(merge close)},
     "gitlab" => %{
       actions:
-        ~w(merge ready draft close reopen update-branch enable-auto-merge disable-auto-merge)
+        ~w(merge ready draft close reopen update-branch enable-auto-merge disable-auto-merge delete-branch)
     },
     "forgejo" => %{reply: false, resolve: false},
     "unknown" => %{edit_change_request: false, edit_comment: false}
@@ -720,10 +721,12 @@ defmodule HalC2.PullRequests do
               do: {item, at}
 
         # The rows the host answered for, on this page or one before: a remembered copy,
-        # which may be older, adds nothing to them.
+        # which may be older, adds nothing to them. The page leaves out those sent before
+        # at the boundary, and the next cursor, past it, no longer has them in `seen`.
         answered =
           MapSet.new(
-            Enum.map(page.items, & &1["number"]) ++ if(cursor, do: cursor.answered, else: [])
+            Enum.map(page.items, & &1["number"]) ++
+              if(cursor, do: cursor.seen ++ cursor.answered, else: [])
           )
 
         remembered = remembered_matches(project, opts)
@@ -1026,6 +1029,7 @@ defmodule HalC2.PullRequests do
     |> put_present("headSha", item["headSha"])
     |> put_present("reviewDecision", item["reviewDecision"])
     |> put_present("checksState", item["checksState"])
+    |> put_present("autoMergeEnabled", item["autoMergeEnabled"])
     |> put_present("stack", item["stack"])
     # Carried only until `listed/1` sorts the merged page; dropped there.
     |> put_present("cursorAt", item["cursorAt"])
@@ -1227,8 +1231,7 @@ defmodule HalC2.PullRequests do
     end)
   end
 
-  # A GitLab merge request is read once for its detail and its checks; who is signed in
-  # there is not asked, as nothing it lets a reader do is served yet.
+  # Who is signed in is asked on GitHub alone.
   def detail(ref) do
     if ref_kind(ref) == "forgejo", do: forgejo("detail", ref), else: host_detail(ref)
   end
@@ -1256,6 +1259,7 @@ defmodule HalC2.PullRequests do
                case project.kind do
                  "gitlab" -> GitLab.capabilities(detail["viewerPermissions"]["verdicts"])
                  "azure-devops" -> Azure.capabilities()
+                 "bitbucket" -> Bitbucket.capabilities()
                  _ -> GitHub.capabilities()
                end,
              "projectId" => project.id,
@@ -1267,7 +1271,7 @@ defmodule HalC2.PullRequests do
            |> put_present("viewer", login_of(identity))}
         end
       end,
-      ["github", "gitlab", "azure-devops"]
+      ["github", "gitlab", "azure-devops", "bitbucket"]
     )
   end
 
@@ -1287,6 +1291,7 @@ defmodule HalC2.PullRequests do
         case project.kind do
           "gitlab" -> GitLab.detail(project, ctx.number)
           "azure-devops" -> Azure.detail(project, ctx.number)
+          "bitbucket" -> Bitbucket.detail(project, ctx.number)
           _ -> GitHub.detail(ctx)
         end
 
@@ -1351,7 +1356,14 @@ defmodule HalC2.PullRequests do
   # Keeps what a wider read said of a GitHub pull request as its summary (`summary/1`).
   defp observed(project, number, read, at, token) do
     key = reads_key(project, number, :summary)
-    if key, do: Reads.put(key, at, Map.take(read, GitHub.summary_fields()), token)
+    # A detail says that auto-merge is off; a summary says nothing then.
+    summary =
+      for {name, value} <- Map.take(read, GitHub.summary_fields()),
+          {name, value} != {"autoMergeEnabled", false},
+          into: %{},
+          do: {name, value}
+
+    if key, do: Reads.put(key, at, summary, token)
   end
 
   @doc """
@@ -1449,10 +1461,12 @@ defmodule HalC2.PullRequests do
       ref,
       "checks",
       fn
-        %{kind: "gitlab"} = project, ctx ->
+        %{kind: kind} = project, ctx when kind in ["gitlab", "bitbucket"] ->
+          host = if kind == "gitlab", do: GitLab, else: Bitbucket
+
           answer(
             remembered(project, ctx.number, :checks, @detail_ttl, ref, fn ->
-              GitLab.checks(project, ctx.number)
+              host.checks(project, ctx.number)
             end)
           )
 
@@ -1466,7 +1480,7 @@ defmodule HalC2.PullRequests do
           with {:ok, detail, _at} <- read_detail(project, ctx, ref),
                do: {:ok, %{"state" => detail["state"], "checks" => detail["checks"]}}
       end,
-      ["github", "gitlab", "azure-devops", "forgejo"]
+      ["github", "gitlab", "azure-devops", "forgejo", "bitbucket"]
     )
   end
 
@@ -1542,7 +1556,16 @@ defmodule HalC2.PullRequests do
       end)
 
   def diff_file_contents(input),
-    do: read(input, "diffFileContents", fn _project, ctx -> GitHub.file_contents(ctx, input) end)
+    do:
+      read(
+        input,
+        "diffFileContents",
+        fn
+          %{kind: "gitlab"} = project, ctx -> GitLab.file_contents(project, ctx.number, input)
+          _project, ctx -> GitHub.file_contents(ctx, input)
+        end,
+        ["github", "gitlab"]
+      )
 
   @doc """
   `pullRequests.changeBreakdown`: the pull request's line counts split by kind of file
@@ -2012,8 +2035,20 @@ defmodule HalC2.PullRequests do
       true ->
         run_action_on(kind, input, nil)
     end
-    # Linked threads show what the action did without waiting for the next sweep.
-    |> tap(&if(match?({:ok, _}, &1), do: HalC2.PullRequests.Sync.request(input)))
+    # Linked threads show what the action did without waiting for the next sweep, from the
+    # host's reply when it said so.
+    |> case do
+      {:ok, {:replied, reply, asked_at}} ->
+        HalC2.PullRequests.Sync.follow(input, reply, asked_at)
+        {:ok, nil}
+
+      {:ok, _} = done ->
+        HalC2.PullRequests.Sync.request(input)
+        done
+
+      refused ->
+        refused
+    end
   end
 
   # `seen` is the commit a merge is of, nil for any.
@@ -2076,16 +2111,16 @@ defmodule HalC2.PullRequests do
   end
 
   defp run_host_action(input, seen) do
-    input
-    |> change(
+    change(
+      input,
       "runAction",
       fn
         %{kind: "azure-devops"} = project, ctx -> azure_action(project, ctx, input, seen)
         %{kind: "gitlab"} = project, ctx -> gitlab_action(project, ctx, input, seen)
+        %{kind: "bitbucket"} = project, ctx -> bitbucket_action(project, ctx, input, seen)
         _project, ctx -> github_action(ctx, input, seen)
       end,
-      # The rest of what GitLab can do (`@host_capabilities`) is not served here yet.
-      ["github", "azure-devops" | if(input["action"] == "merge", do: ["gitlab"], else: [])]
+      ["github", "azure-devops", "gitlab", "bitbucket"]
     )
   end
 
@@ -2098,10 +2133,17 @@ defmodule HalC2.PullRequests do
     end)
   end
 
-  # GitLab says no to who may not merge, and to a method its project does not allow.
+  # GitLab says no to who may not.
   defp gitlab_action(project, ctx, input, seen) do
     unless_lacking(input, GitLab.capabilities(), fn ->
-      GitLab.merge(project, ctx.number, input["mergeMethod"], seen)
+      GitLab.action(project, ctx.number, input["action"], input["mergeMethod"], seen)
+    end)
+  end
+
+  # So does Bitbucket.
+  defp bitbucket_action(project, ctx, input, seen) do
+    unless_lacking(input, Bitbucket.capabilities(), fn ->
+      Bitbucket.action(project, ctx.number, input["action"], input["mergeMethod"], seen)
     end)
   end
 
@@ -2116,16 +2158,24 @@ defmodule HalC2.PullRequests do
           "This stack action is not supported or has no expected head revision."
         )
 
-      action not in capabilities["actions"] ->
+      not can?(capabilities, action) ->
         refuse("runAction", "This host cannot #{action} a change request.")
 
       input["mergeMethod"] && input["mergeMethod"] not in capabilities["mergeMethods"] ->
         refuse("runAction", "This host cannot merge with the #{input["mergeMethod"]} strategy.")
 
+      input["updateMethod"] && input["updateMethod"] not in (capabilities["updateMethods"] || []) ->
+        refuse("runAction", "This host cannot update a branch by #{input["updateMethod"]}.")
+
       true ->
         fun.()
     end
   end
+
+  # Deleting the branch has a field of its own: a client from before it reads no detail
+  # that names it among the actions.
+  defp can?(capabilities, "delete-branch"), do: capabilities["deleteBranch"] == true
+  defp can?(capabilities, action), do: action in capabilities["actions"]
 
   defp github_action(ctx, input, seen) do
     action = input["action"]
@@ -2141,7 +2191,7 @@ defmodule HalC2.PullRequests do
           "This stack action is not supported or has no expected head revision."
         )
 
-      action not in capabilities["actions"] ->
+      not can?(capabilities, action) ->
         refuse("runAction", "This host cannot #{action} a change request.")
 
       input["mergeMethod"] && input["mergeMethod"] not in capabilities["mergeMethods"] ->
@@ -2149,6 +2199,10 @@ defmodule HalC2.PullRequests do
 
       input["updateMethod"] && input["updateMethod"] not in capabilities["updateMethods"] ->
         refuse("runAction", "This host cannot update a branch by #{input["updateMethod"]}.")
+
+      # It says itself why a branch is kept.
+      action == "delete-branch" ->
+        GitHub.delete_branch(ctx)
 
       true ->
         # Rebasing a stack needs write access to its branches, not GitHub's
@@ -2183,7 +2237,8 @@ defmodule HalC2.PullRequests do
               SeenCommit.refuse(action)
 
             true ->
-              GitHub.action(ctx, action, input["mergeMethod"], input["updateMethod"], seen)
+              {merge, update} = {input["mergeMethod"], input["updateMethod"]}
+              GitHub.act(ctx, action, merge, update, seen, viewer[:pull])
           end
         end
     end
@@ -2213,10 +2268,13 @@ defmodule HalC2.PullRequests do
                 _, _ -> Forgejo.comment(ctx, input["body"])
               end)
 
+            %{kind: "bitbucket"} = project, ctx ->
+              Bitbucket.comment(project, ctx.number, input["body"])
+
             _project, ctx ->
               GitHub.comment(ctx, input["body"])
           end,
-          ["github", "forgejo"]
+          ["github", "forgejo", "bitbucket"]
         )
     end)
   end
@@ -2235,6 +2293,7 @@ defmodule HalC2.PullRequests do
       case ref_kind(input) do
         "forgejo" -> submit_forgejo_review(input)
         "gitlab" -> submit_gitlab_review(input)
+        "bitbucket" -> submit_bitbucket_review(input)
         _ -> submit_review_on_host(input)
       end
   end
@@ -2251,6 +2310,30 @@ defmodule HalC2.PullRequests do
       end,
       ["gitlab"]
     )
+  end
+
+  # Its own pull request is the only one an account may not approve, which Bitbucket says.
+  # A remark on a line is not sent there yet.
+  defp submit_bitbucket_review(input) do
+    naming = fn seen ->
+      change(
+        input,
+        "submitReview",
+        fn project, ctx ->
+          cond do
+            input["comments"] not in [nil, []] -> unavailable("provider-unsupported", "bitbucket")
+            empty_review?(input) -> refuse("submitReview", @empty_review)
+            true -> Bitbucket.review(project, ctx.number, input, seen)
+          end
+        end,
+        ["bitbucket"]
+      )
+    end
+
+    case SeenCommit.named(input["commitId"]) do
+      {:ok, seen} -> naming.(seen)
+      {:error, detail} -> refuse("submitReview", detail)
+    end
   end
 
   defp empty_review?(input) do
@@ -3367,7 +3450,7 @@ defmodule HalC2.PullRequests do
 
   # `project` with the `:account` its reads are kept under: whom its host is asked as,
   # and the server's port when it has one, or nil where that is not known and nothing
-  # is kept. Azure DevOps, Forgejo and Bitbucket have no cheap way to tell. Worked out
+  # is kept. Azure DevOps and Forgejo have no cheap way to tell. Worked out
   # once for reads that use several keys, as GitLab's runs `glab`.
   defp keyed(%{account: _} = project), do: project
 
@@ -3376,6 +3459,7 @@ defmodule HalC2.PullRequests do
       case project.kind do
         "github" -> HalC2.GitHub.account(project.host)
         "gitlab" -> Hosts.credential(project)
+        "bitbucket" -> HalC2.SourceControl.bitbucket_credential(project.host)
         _ -> nil
       end
 
@@ -3397,8 +3481,8 @@ defmodule HalC2.PullRequests do
        when not (is_integer(number) and number > 0),
        do: refuse(operation, "The merge request number was not a positive whole number.")
 
-  defp number_for(%{kind: "azure-devops"}, number, operation)
-       when not (is_integer(number) and number > 0),
+  defp number_for(%{kind: kind}, number, operation)
+       when kind in ["azure-devops", "bitbucket"] and not (is_integer(number) and number > 0),
        do: refuse(operation, "The pull request number was not a positive whole number.")
 
   defp number_for(_project, number, _operation), do: number
@@ -3418,14 +3502,28 @@ defmodule HalC2.PullRequests do
     end
   end
 
-  # A change forgets what is held of the pull request, whether or not the host took it.
+  # A change forgets what is held of the pull request, whether or not the host took it;
+  # what the host's reply to it says of the pull request (`{:replied, reply}`) is kept.
   defp change(ref, operation, fun, kinds \\ ["github"]) do
+    asked_at = now()
+
     forgetting = fn project, ctx ->
       try do
         fun.(project, ctx)
+      else
+        {:replied, reply} ->
+          Reads.follow(project.host, project.repository, ctx.number, reply, asked_at)
+          {:ok, {:replied, reply, asked_at}}
+
+        answer ->
+          Reads.forget(project.host, project.repository, ctx.number)
+          answer
+      catch
+        kind, reason ->
+          Reads.forget(project.host, project.repository, ctx.number)
+          :erlang.raise(kind, reason, __STACKTRACE__)
       after
         Held.forget(project.host, project.repository, ctx.number)
-        Reads.forget(project.host, project.repository, ctx.number)
         Branches.forget_pull_request(project.repository, ctx.number)
       end
     end
@@ -3558,6 +3656,13 @@ defmodule HalC2.PullRequests do
         else: "#{@azure_requirements[reason]} Azure said: #{said}"
       )
     )
+  end
+
+  # Bitbucket has no tool to install: what is missing is its login.
+  defp provider_error(_operation, {reason, detail}, "bitbucket")
+       when reason in [:missing, :unauthenticated] do
+    reason = if reason == :missing, do: "cli-missing", else: "cli-unauthenticated"
+    unavailable(reason, "bitbucket", detail)
   end
 
   defp provider_error(_operation, {:missing, _}, provider),

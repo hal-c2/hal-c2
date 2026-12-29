@@ -249,6 +249,53 @@ defmodule HalC2.PiSessionTest do
     end
   end
 
+  # Pi's edit tool gives what it did as a patch (its `EditToolDetails`); its write gives none.
+  test "an edit keeps Pi's own patch, and a write only what the tool said",
+       %{tmp_dir: dir} = context do
+    %{work: work} = thread_setup(context)
+    patch = "--- src/a.ts\n+++ src/a.ts\n@@ -4,1 +4,1 @@\n-old\n+new\n"
+    said = "Successfully replaced 1 block(s) in src/a.ts."
+
+    configure(dir, %{
+      "version" => "0.84.4",
+      "turns" => [
+        %{
+          "match" => "edit",
+          "steps" => [
+            %{
+              "tool" => "edit",
+              "args" => %{"path" => "src/a.ts", "edits" => []},
+              "output" => said,
+              "details" => %{"diff" => "-4 old\n+4 new", "patch" => patch}
+            },
+            %{
+              "tool" => "write",
+              "args" => %{"path" => "src/b.ts", "content" => "x"},
+              "output" => "Wrote src/b.ts"
+            },
+            %{"text" => "Done."}
+          ]
+        }
+      ]
+    })
+
+    thread_id = create_thread(work)
+    {:ok, _} = dispatch(thread_id, "m1", "edit", %{"type" => "queue_after_active"})
+    state = await(thread_id, &completed?/1)
+
+    assert [edit, write] =
+             state
+             |> StreamState.list("turn-item")
+             |> Enum.filter(&(&1["type"] == "file_change"))
+             |> Enum.sort_by(& &1["fileName"])
+
+    assert %{"status" => "completed", "output" => ^said, "diffStr" => diff} = edit
+    assert diff =~ "diff --git a/src/a.ts b/src/a.ts\n"
+    assert diff =~ "@@ -4,1 +4,1 @@\n-old\n+new"
+    assert %{"status" => "completed", "output" => "Wrote src/b.ts"} = write
+    refute Map.has_key?(write, "diffStr")
+  end
+
   # The copy is made by a Pi of its own, in the folder the thread moved to.
   test "a moved thread's session is copied with no more trust than its project has",
        %{tmp_dir: dir} = context do
@@ -291,8 +338,10 @@ defmodule HalC2.PiSessionTest do
         do: assert(flag in copy)
 
     refute "--approve" in copy
-    # As the thread's own Pi is started.
-    assert "--no-approve" in List.last(starts)
+    # As the thread's own Pi is started. The MC asks Pi its version and its models whenever
+    # it likes, so those starts may come last.
+    own = Enum.filter(starts, &("--mode" in &1 and "--no-session" not in &1))
+    assert "--no-approve" in List.last(own)
   end
 
   describe "members of a background run" do

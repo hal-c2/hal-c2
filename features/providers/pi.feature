@@ -1490,6 +1490,17 @@ Feature: Pi
     When the notification appears in the thread timeline
     Then it is styled as an informational notice rather than an orange warning alert
 
+  # The MC sends the extension's own level as the notice's tone.
+  @shared @backlog-desktop @backlog-mobile
+  Scenario Outline: A Pi extension's notification is marked as a warning only when it is one
+    When a Pi extension's <level> notification "Lint finished" appears in the thread
+    Then the notice is marked as <mark>
+
+    Examples:
+      | level   | mark                 |
+      | info    | information          |
+      | warning | a warning, in orange |
+
   # Upstream #21512: cold-resuming a Pi session spawned a default session and then called
   # switch_session, unnecessarily reloading extensions even when the target session could be attached directly.
   Scenario: Pi cold-resumes a persisted session directly without reloading extensions

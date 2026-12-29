@@ -7,7 +7,8 @@ defmodule HalC2.SettingsPropTest do
   saves the document it read (the save keeps every setting the client left alone, nested
   ones too), save over a provider value its manifest now refuses (held values are kept, a
   changed one is refused), save snooze options (none, more than eight, or ones no client
-  reads, are refused), and restart the MC, which must keep the document. A client keeps
+  reads, are refused), switch which source control hosts are offered one at a time (one
+  neither on nor off is refused), and restart the MC, which must keep the document. A client keeps
   the version it read while the server is restarted, one of these ways or another, while
   the file is edited by hand and while others save: its write then is refused as stale
   once either has happened since, and accepted if not (#4196). A crash of the server alone leaves its
@@ -558,6 +559,7 @@ defmodule HalC2.SettingsPropTest do
              {:call, __MODULE__, :carry_over, [oneof([:done, :killed, :unwritable, :no_store])]}},
             {2, {:call, __MODULE__, :put_on_read, [doc()]}},
             {5, {:call, __MODULE__, :put_snooze_options, [snooze_options()]}},
+            {6, {:call, __MODULE__, :offer_host, [oneof(["gitlab", "forgejo"]), offer()]}},
             {5, {:call, __MODULE__, :save_instance, [instance_id(), instance_config()]}},
             {3, {:call, __MODULE__, :break_instance, [instance_id(), instance_config()]}},
             {2, {:call, __MODULE__, :remove_instance, [instance_id()]}},
@@ -829,6 +831,12 @@ defmodule HalC2.SettingsPropTest do
 
   defp with_snooze_options(doc, :reset), do: Map.delete(doc, "snoozeOptions")
   defp with_snooze_options(doc, options), do: Map.put(doc, "snoozeOptions", options)
+
+  # A switch, as often as not with something that is neither on nor off.
+  defp offer, do: oneof([boolean(), oneof(["on", nil, 1])])
+
+  defp with_offer(doc, kind, on),
+    do: Map.update(doc, "offeredSourceControlProviders", %{kind => on}, &Map.put(&1, kind, on))
 
   # One change a client's model picker sends, over two providers and two models.
   defp model_change do
@@ -1106,6 +1114,7 @@ defmodule HalC2.SettingsPropTest do
              :put_over_hand_edit,
              :put_on_read,
              :put_snooze_options,
+             :offer_host,
              :save_instance,
              :break_instance,
              :remove_instance,
@@ -1170,7 +1179,7 @@ defmodule HalC2.SettingsPropTest do
 
     if state.file == :garbage or locked_changed(state, call) != [],
       do: state,
-      else: accepted(state, own(state, doc))
+      else: accepted(state, own(state, doc, call))
   end
 
   # A file the user left unreadable is not written over: every save is refused until
@@ -1295,6 +1304,10 @@ defmodule HalC2.SettingsPropTest do
     if snooze_options_kept?(options),
       do: accepted(state, with_snooze_options(state.doc, options)),
       else: state
+  end
+
+  defp advance(state, _result, {:call, _, :offer_host, [kind, on]}) do
+    if is_boolean(on), do: accepted(state, with_offer(state.doc, kind, on)), else: state
   end
 
   defp advance(state, _result, {:call, _, :save_instance, [id, config]}) do
@@ -1550,8 +1563,9 @@ defmodule HalC2.SettingsPropTest do
   end
 
   # What the user has once `doc`, made from what the policy showed, is saved: whatever was
-  # locked is as they had it, and a default they left alone is still not their choice.
-  defp own(state, doc) do
+  # locked is as they had it, and a default they left alone is still not their choice. One
+  # they set to a retired value is, though what it is kept as may be the default.
+  defp own(state, doc, call) do
     for {key, {value, locked?}} <- state.policy, reduce: doc do
       doc when locked? ->
         entries =
@@ -1563,10 +1577,18 @@ defmodule HalC2.SettingsPropTest do
         if entries == %{}, do: doc, else: Map.put(doc, "projectSettingsOverrides", entries)
 
       doc ->
-        chosen? = doc[key] != value or Map.has_key?(state.doc, key)
+        chosen? = doc[key] != value or Map.has_key?(state.doc, key) or retired?(key, call)
         if chosen?, do: doc, else: Map.delete(doc, key)
     end
   end
+
+  defp retired?(
+         "responseStreamingMode",
+         {:call, _, _put, [%{"responseStreamingMode" => "token"}]}
+       ),
+       do: true
+
+  defp retired?(_key, _call), do: false
 
   defp restore(doc, from, key) do
     case from do
@@ -2154,6 +2176,13 @@ defmodule HalC2.SettingsPropTest do
       else: match?({:error, %{"_tag" => "ServerSettingsError"}}, result)
   end
 
+  # A host is offered or it is not; anything else is refused and nothing changes.
+  def postcondition(state, {:call, _, :offer_host, [_kind, on]}, result) do
+    if is_boolean(on),
+      do: result == {:ok, state.version + 1},
+      else: match?({:error, %{"_tag" => "ServerSettingsError"}}, result)
+  end
+
   def postcondition(_state, {:call, _, :put_provider_changed, _}, result),
     do: match?({:error, %{"_tag" => "ServerSettingsError"}}, result)
 
@@ -2379,6 +2408,12 @@ defmodule HalC2.SettingsPropTest do
   def put_snooze_options(options) do
     {doc, _version} = Settings.get()
     put_retry(with_snooze_options(doc, options))
+  end
+
+  # A client's Settings switching one kind of source control host.
+  def offer_host(kind, on) do
+    {doc, _version} = Settings.get()
+    put_retry(with_offer(doc, kind, on))
   end
 
   # A client's save of one instance's settings into the document it read.

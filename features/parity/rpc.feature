@@ -32,7 +32,7 @@ Feature: RPC parity with the TypeScript server
     When the client calls <method> through its <via>
     Then the MC answers with the contract's response shape for <method>
 
-    Examples: 195 aligned methods
+    Examples: 200 aligned methods
       | method                                   | domain            | via                                                                       |
       | server.upsertKeybinding                  | server            | rpc as hal-c2.upsertKeybinding                                                |
       | server.removeKeybinding                  | server            | rpc as hal-c2.removeKeybinding                                                |
@@ -201,6 +201,7 @@ Feature: RPC parity with the TypeScript server
       | orchestration.getTurnDiff                | orchestration     | rpc                                                                       |
       | orchestration.getFullThreadDiff          | orchestration     | rpc                                                                       |
       | orchestration.getCommandOutput         | orchestration     | rpc                                                                       |
+      | orchestration.getFileChangeDiff          | orchestration     | rpc                                                                       |
       | orchestration.searchThreads              | orchestration     | rpc                                                                       |
       | orchestration.searchThread               | orchestration     | rpc                                                                       |
       | orchestration.getArchivedShellSnapshot   | orchestration     | rpc                                                                       |
@@ -275,9 +276,11 @@ Feature: RPC parity with the TypeScript server
       | hal-c2.threadRows          | one thread's stream rows with their offset and time                |
       | hal-c2.threadHistory       | a bounded page of a thread, newest user turns first, with a cursor |
       | hal-c2.threadFamily        | a thread's family as shell rows, its lineage and subagent tree     |
+      | hal-c2.settledThreads      | settled threads a limited shell left out, as shell rows            |
       | hal-c2.upsertKeybinding    | the keybindings after the change                                   |
       | hal-c2.removeKeybinding    | the keybindings after the removal                                  |
       | hal-c2.deleteStorageNow    | the sweep's results and the space it recovered                     |
+      | hal-c2.threadDirectories   | the registered directories and whether any is being measured       |
 
     # The socket twins of the environment HTTP API's /api/auth/* routes (environmentHttp.ts),
     # which has no RPC contract; replies are the routes' bodies.

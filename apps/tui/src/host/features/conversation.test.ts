@@ -29,8 +29,20 @@ describe("fileReferences", () => {
     ]);
   });
 
+  it("reads the path a bracketed destination encodes", () => {
+    expect(
+      fileReferences("[a](<my notes/100%25 %231%3F a&amp;copy;.md#L7>), [b](<50% off.txt>)"),
+    ).toEqual([
+      { path: "my notes/100% #1? a&copy;.md", line: 7 },
+      { path: "50% off.txt", line: null },
+    ]);
+  });
+
   it("leaves out URLs and bare paths without a line", () => {
     expect(fileReferences("Read [it](https://example.com/a.md) and README.md")).toEqual([]);
+    expect(
+      fileReferences("[a](<https://example.com/a.md#L1>) [b](<//host/a.md>) [c](<%2F/host/a.md>)"),
+    ).toEqual([]);
   });
 });
 
@@ -179,4 +191,68 @@ describe("quoting a reply", () => {
     await answer();
     expect(added).toEqual([]);
   });
+});
+
+describe("a thread link still looked for", () => {
+  const CHANGES = "https://gitlab.com/acme/shop/-/merge_requests/7/diffs";
+  /** A kit whose MC has not answered about the thread yet; `typed` is what the prompt is given. */
+  const looking = async () => {
+    const found = Promise.withResolvers<"open">();
+    const tracked: Array<Promise<unknown>> = [];
+    const done: string[] = [];
+    let status = "";
+    const say = (text: string) => void (status = text);
+    let typed = "";
+    const project = { id: "p1", repositoryIdentity: { canonicalKey: "gitlab.com/acme/shop" } };
+    const state = {
+      selection: { kind: "thread", id: "t1" },
+      projectScopeIds: [],
+      shell: { projects: [project], threads: [] },
+    };
+    const kit = {
+      store: { getState: () => ({ ...state, status }) },
+      state: { get: () => ({ kind: "thread" }) },
+      client: { findThread: () => found.promise },
+      workspace: () => ({ projectId: "p1", cwd: "/w" }),
+      after: () => () => {},
+      ask: (spec: { onSubmit: (text: string) => void }) => spec.onSubmit(typed),
+      status: say,
+      track: <T>(promise: Promise<T>) => (tracked.push(promise), promise),
+      showDiff: () => void done.push("changes"),
+      dispatch: (action: string) => action === "citation.cancel" || done.push(action) > 0,
+    } as unknown as FeatureKit;
+    const { dispatch } = createConversationFeature(kit);
+    dispatch("link.open", { url: "hal-c2://thread/e1/t9" });
+    expect(status).toContain("Looking");
+    return {
+      done,
+      status: () => status,
+      follow: (url: string) => dispatch("link.open", { url }),
+      type: (url: string) => {
+        typed = url;
+        dispatch("threadLink.open", undefined);
+      },
+      answer: async () => {
+        found.resolve("open");
+        await Promise.all(tracked);
+      },
+    };
+  };
+
+  it("opens once its MC has answered", async () => {
+    const { done, answer } = await looking();
+    await answer();
+    expect(done).toEqual(["thread.open"]);
+  });
+
+  it.each(["follow", "type"] as const)(
+    "does not take the user from a merge request's changes they %s the link of meanwhile",
+    async (how) => {
+      const view = await looking();
+      view[how](CHANGES);
+      expect(view.status()).not.toContain("Looking");
+      await view.answer();
+      expect(view.done).toEqual(["changes"]);
+    },
+  );
 });

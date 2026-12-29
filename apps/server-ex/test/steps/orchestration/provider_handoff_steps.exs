@@ -1648,10 +1648,9 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     |> Map.put(:window, window || 128_000)
   end
 
+  # Cursor's scenario (`cursor_steps.exs`) hands over a thread of its own.
   step "the conversation is handed over with a new message", context do
-    context = switch(context, context.thread, "codex", @models["codex"])
-    assert {:ok, _} = context.reply
-    run(context, context.thread, "Carry on")
+    hand_over(context)
   end
 
   # What Codex holds is what its conversation had, unless the run started a new one.
@@ -3034,6 +3033,14 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     |> Enum.find_value(
       &(&1["providerInstanceId"] == "claudeAgent" && get_in(&1, ["nativeThreadRef", "nativeId"]))
     )
+  end
+
+  defp hand_over(%{hand_over: hand_over} = context), do: hand_over.(context)
+
+  defp hand_over(context) do
+    context = switch(context, context.thread, "codex", @models["codex"])
+    assert {:ok, _} = context.reply
+    run(context, context.thread, "Carry on")
   end
 
   defp switch(context, thread, provider, model) do

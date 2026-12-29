@@ -30,7 +30,10 @@ defmodule HalC2.Subprocess.Orphans do
   shell on a pty, a `node` child spawned `detached`) is not in that group. It still
   carries the program's mark (below), so once the program is gone the boot kills every
   process with the mark, whatever its group (hal-c2/hal-c2#387). One that stripped the
-  mark from its environment, or any of them on macOS, keeps running.
+  mark from its environment keeps running. macOS shows no process's environment, so there
+  what an agent started is found through its parents just before the agent is ended
+  (`started_by/1`, hal-c2/hal-c2#1483). That is no containment: one whose parent had
+  already ended is launchd's by then and keeps running.
 
   A program that had already exited by the boot (a CLI that stopped on its closed
   stdin) may have left background commands in its group. A leader that exited but is
@@ -407,12 +410,16 @@ defmodule HalC2.Subprocess.Orphans do
   # macOS's reading of `group_members/1`, run as `ps_process_result/1` runs `ps`; none
   # when `ps` fails or does not answer in time, which proves nothing about the group.
   @ps_members_ms 10_000
-  def ps_group_members(group) do
+  def ps_group_members(group), do: parse_ps_members(ps_all("pid=,state=,pgid=,lstart="), group)
+
+  # What `ps` says of every process in the columns `format`; "" when it fails or does not
+  # answer in time.
+  defp ps_all(format) do
     {runner, ref} =
       spawn_monitor(fn ->
         out =
           try do
-            System.cmd("ps", ["-A", "-o", "pid=,state=,pgid=,lstart="],
+            HalC2.Executable.cmd("ps", ["-A", "-o", format],
               stderr_to_stdout: true,
               env: [{"LC_ALL", "C"}, {"TZ", "UTC"}]
             )
@@ -424,13 +431,13 @@ defmodule HalC2.Subprocess.Orphans do
       end)
 
     receive do
-      {:DOWN, ^ref, :process, ^runner, {:ps, {out, 0}}} -> parse_ps_members(out, group)
-      {:DOWN, ^ref, :process, ^runner, _failed} -> []
+      {:DOWN, ^ref, :process, ^runner, {:ps, {out, 0}}} -> out
+      {:DOWN, ^ref, :process, ^runner, _failed} -> ""
     after
       @ps_members_ms ->
         Process.demonitor(ref, [:flush])
         Process.exit(runner, :kill)
-        []
+        ""
     end
   end
 
@@ -442,6 +449,93 @@ defmodule HalC2.Subprocess.Orphans do
         Integer.parse(pgid) == {group, ""},
         String.first(state) not in ["Z", "X"],
         do: {pid, String.trim(started)}
+  end
+
+  @doc """
+  What the program `os_pid`, seen running just now, has started, and what that started in
+  turn, in whatever group or session: `{pid, start time}` each, for `end_started/2`. It is
+  read before the program is told to end, as a process whose parent has ended is launchd's
+  and no longer names the program. For macOS (hal-c2/hal-c2#1483), where no mark can be
+  read: `[]` where one can, as the mark finds what was left behind, too.
+  """
+  @spec started_by(pos_integer | nil) :: [{pos_integer, String.t()}]
+  def started_by(nil), do: []
+
+  def started_by(os_pid),
+    do: if(marks_read?(), do: [], else: descendants(process_table(), [os_pid]))
+
+  @doc """
+  Ends what `started_by/1` found once its program is gone, and what that has started since:
+  SIGTERM, and SIGKILL a second later, or SIGKILL at once with `:sigkill`, which is given
+  as long to take. A pid that is no longer the process it was, by its start time, is spared.
+  """
+  @ask_ms 1_000
+  @spec end_started([{pos_integer, String.t()}], :sigterm | :sigkill) :: :ok
+  def end_started(started, signal \\ :sigterm)
+  def end_started([], _signal), do: :ok
+
+  def end_started(started, signal) do
+    table = process_table()
+    left = for {pid, since} <- started, match?(%{^pid => {_, ^since}}, table), do: {pid, since}
+    left = Enum.uniq(left ++ descendants(table, Enum.map(left, &elem(&1, 0))))
+    for {pid, _since} <- left, do: Exile.Process.Nif.nif_kill(pid, signal)
+
+    ended? = ended?(left, System.monotonic_time(:millisecond) + @ask_ms)
+    if signal == :sigterm and not ended?, do: end_started(left, :sigkill), else: :ok
+  end
+
+  # Nothing signals an outside process's death, so it is looked for.
+  defp ended?(left, deadline) do
+    cond do
+      not Enum.any?(left, fn {pid, _} -> Exile.Process.Nif.nif_is_os_pid_alive(pid) end) ->
+        true
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        false
+
+      true ->
+        Process.sleep(10)
+        ended?(left, deadline)
+    end
+  end
+
+  # Every running process by its pid: `{its parent's, its start time}`.
+  defp process_table, do: parse_ps_table(ps_all("pid=,ppid=,state=,lstart="))
+
+  @doc false
+  # The running processes in the output of `ps -A -o pid=,ppid=,state=,lstart=`.
+  def parse_ps_table(out) do
+    for line <- String.split(out, "\n", trim: true),
+        [pid, parent, state, started] <- [String.split(String.trim(line), ~r/\s+/, parts: 4)],
+        String.first(state) not in ["Z", "X"],
+        {pid, ""} <- [Integer.parse(pid)],
+        {parent, ""} <- [Integer.parse(parent)],
+        into: %{},
+        do: {pid, {parent, String.trim(started)}}
+  end
+
+  @doc false
+  # The processes of `table` whose parent is one of `pids`, theirs, and so on, never one
+  # of `pids`.
+  def descendants(table, pids) do
+    children = Enum.group_by(table, fn {_, {parent, _}} -> parent end, &elem(&1, 0))
+    found = below(pids, children, MapSet.new(pids))
+    for pid <- MapSet.difference(found, MapSet.new(pids)), do: {pid, elem(table[pid], 1)}
+  end
+
+  # `found` stops a table read as pids changed hands, which may name a circle.
+  defp below([], _children, found), do: found
+
+  defp below(pids, children, found) do
+    next = for pid <- pids, child <- children[pid] || [], child not in found, do: child
+    below(next, children, MapSet.union(found, MapSet.new(next)))
+  end
+
+  # Whether another process's environment, and so its mark, can be read: `/proc`. The
+  # `:os_type` of the application environment stands in for macOS in tests.
+  defp marks_read? do
+    File.dir?("/proc/self") and
+      Application.get_env(:hal_c2, :os_type, :os.type()) != {:unix, :darwin}
   end
 
   @doc """
@@ -576,7 +670,7 @@ defmodule HalC2.Subprocess.Orphans do
 
   defp run_ps(pid) do
     ps_outcome(
-      System.cmd("ps", ps_args(pid),
+      HalC2.Executable.cmd("ps", ps_args(pid),
         stderr_to_stdout: true,
         env: [{"LC_ALL", "C"}, {"TZ", "UTC"}]
       )
@@ -988,7 +1082,7 @@ defmodule HalC2.Subprocess.Orphans do
 
     case helper && pid_kill(helper, pid, started, leader?) do
       {_out, status} = result when status in @pid_kill_verdicts -> result
-      _ -> System.cmd("kill", kill_args(pid, leader?), stderr_to_stdout: true)
+      _ -> HalC2.Executable.cmd("kill", kill_args(pid, leader?), stderr_to_stdout: true)
     end
   end
 
@@ -1002,8 +1096,18 @@ defmodule HalC2.Subprocess.Orphans do
     ErlangError -> nil
   end
 
-  # A program that survives keeps its record, so the next boot tries again.
   defp kill(path, pid, started, leader?, mark) do
+    children = started_by(pid)
+
+    # Killed, so the pid was the program's as its children were read, too.
+    with :killed <- kill_it(path, pid, started, leader?, mark) do
+      end_started(children, :sigkill)
+      :killed
+    end
+  end
+
+  # A program that survives keeps its record, so the next boot tries again.
+  defp kill_it(path, pid, started, leader?, mark) do
     case send_kill(pid, started, leader?) do
       # It exited since the last read, and nothing was signalled, so what it left in
       # its group is still there.
@@ -1148,7 +1252,7 @@ defmodule HalC2.Subprocess.Orphans do
   a boot does for a record: the processes carrying `mark`, one pid at a time. `path`
   (`nil`: none) goes once none are left; `:kept` means some are, and it stays for the
   next boot. `since`, the program's start time (`started/1`), spares a sweep of `:any`
-  reading what is older. Nothing is signalled on macOS.
+  reading what is older. Nothing is signalled on macOS (`end_started/2` is its part).
   """
   @sweep_ms 60_000
   # In a process of its own: the kill helper's port would leave its exit in the mailbox
@@ -1174,11 +1278,10 @@ defmodule HalC2.Subprocess.Orphans do
   scope's stop does (`Scopes.stop/2`): SIGTERM ahead of the SIGKILL of `sweep_group/4`,
   which the caller runs next. `since` is as there, and nothing is asked on macOS.
   """
-  @ask_ms 1_000
   @spec ask_moved(pos_integer | nil, String.t() | nil, String.t() | nil) :: :ok
   def ask_moved(group, mark, since) when is_binary(mark) and mark != "" do
     asked =
-      if File.dir?("/proc/self") do
+      if marks_read?() do
         {marked, _unreadable?, _strangers} =
           members(:any, {mark_entry(mark), since}, MapSet.new())
 
@@ -1253,7 +1356,7 @@ defmodule HalC2.Subprocess.Orphans do
   # `since`, the program's start time: nothing it started can be older, so a sweep of
   # `:any` reads no environ of a process that is.
   defp sweep(path, group, mark, since) when is_binary(mark) and mark != "" do
-    if File.dir?("/proc/self") do
+    if marks_read?() do
       sweep(path, group, {mark_entry(mark), since}, 50, :gone, MapSet.new())
     else
       drop_record(path)

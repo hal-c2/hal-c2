@@ -15,7 +15,9 @@ import {
   sectionState,
   type SettingsWorld,
 } from "../settingsWorld.ts";
-import { pressKey, settle } from "../world.ts";
+import { THEME } from "../../../src/theme.ts";
+import { expectColour, textWithin } from "../design.ts";
+import { pressKey, resize, settle } from "../world.ts";
 
 const NOW_MS = Date.parse("2026-09-23T10:00:00.000Z");
 
@@ -26,6 +28,10 @@ interface Machine {
   contractVersion: number;
   /** Records its transcripts held that could not be understood. */
   malformedRecords: number;
+  /** What its other providers used. */
+  more: Array<{ provider: string; costUsd: number; unpriced?: boolean }>;
+  /** The cost its last scan saved and the providers still to be read; null keeps none. */
+  saved: { costUsd: number; refreshing: string[] } | null;
   gate: Promise<void> | null;
   release: () => void;
 }
@@ -57,6 +63,20 @@ const usageBucket = (day: string, provider: string, costUsd: number) => ({
   sessions: 1,
 });
 
+/** 400 tokens in and 100 out over three responses, none with a known price. */
+const UNPRICED = {
+  model: "unlisted",
+  totals: {
+    uncachedInputTokens: 400,
+    cachedInputTokens: 0,
+    cacheCreationTokens: 0,
+    outputTokens: 100,
+    reasoningTokens: 0,
+  },
+  unpricedRecords: 3,
+  unpricedTokens: 500,
+};
+
 /** A transcript directory as the MC fingerprints it: by host, provider, path and disk. */
 const usageSource = (hostId: string, provider: string, home: string, malformedRecords = 0) => ({
   fingerprint: { hostId, provider, resolvedHomePath: home, volumeId: "disk" },
@@ -78,6 +98,8 @@ function machineFor(machines: Map<string, Machine>, id: string): Machine {
       costUsd: id === "" ? 1.11 : laptop ? 2.22 : 5.55,
       contractVersion: 6,
       malformedRecords: 0,
+      more: [],
+      saved: null,
       gate: null,
       release: () => {},
     };
@@ -97,10 +119,18 @@ function usageMachines(ctx: SettingsWorld): Map<string, Machine> {
   if (usageAnsweredBy.has(ctx)) return made;
   mc(ctx).on("server.getUsageSummary", async (payload, environmentId) => {
     const machine = machineFor(made, environmentId ?? "");
-    if (machine.gate) await machine.gate;
-    const input = payload as { sinceDay: string; untilDay: string; timeZone: string };
+    const { provisional, ...input } = payload as {
+      sinceDay: string;
+      untilDay: string;
+      timeZone: string;
+      provisional?: boolean;
+    };
+    const saved = provisional ? machine.saved : null;
+    if (machine.gate && !saved) await machine.gate;
     const host = environmentId || "this";
-    const buckets = [usageBucket(input.untilDay, machine.provider, machine.costUsd)];
+    const buckets = [
+      usageBucket(input.untilDay, machine.provider, saved?.costUsd ?? machine.costUsd),
+    ];
     const sources = [
       usageSource(
         host,
@@ -109,6 +139,14 @@ function usageMachines(ctx: SettingsWorld): Map<string, Machine> {
         machine.malformedRecords,
       ),
     ];
+    for (const { provider, costUsd, unpriced } of machine.more) {
+      buckets.push({
+        ...usageBucket(input.untilDay, provider, costUsd),
+        ...(unpriced ? UNPRICED : {}),
+      });
+      if (provider !== machine.provider)
+        sources.push(usageSource(host, provider, `/home/sam/.${provider}`));
+    }
     if (sharedDirectory.has(ctx)) {
       buckets.push(usageBucket(input.untilDay, "claude", 7.77));
       sources.push(usageSource("nas", "claude", "/srv/shared/.claude"));
@@ -118,7 +156,11 @@ function usageMachines(ctx: SettingsWorld): Map<string, Machine> {
       readAt: new Date(NOW_MS).toISOString(),
       ...input,
       buckets,
-      sources,
+      sources: sources.map((source) =>
+        saved?.refreshing.includes(source.fingerprint.provider)
+          ? { ...source, refreshing: true }
+          : source,
+      ),
       pricing: { status: "fresh", source: "litellm", knownModels: 1 },
       scanDurationMs: 1,
     };
@@ -266,7 +308,7 @@ step("a source reported by two connections is counted once", async (ctx: Setting
 step("no share of usage left out is given", (ctx: SettingsWorld) => {
   const text = pageText(ctx);
   expect(text).toContain("$7.77 estimated");
-  expect(text).not.toContain("%");
+  expect(text).not.toContain("leaves out");
   expect(text).not.toContain("without a known price");
 });
 
@@ -312,3 +354,307 @@ step("the user is told some environments could not report usage", async (ctx: Se
   expect(pageText(ctx)).toContain("server could not report usage.");
   expect(await paneWords(ctx)).toContain("server could not report usage.");
 });
+
+// --- Unknown providers and prices ------------------------------------------------------------
+
+/** The page as one line: long notes wrap. */
+const pageWords = (ctx: SettingsWorld): string => pageText(ctx).replace(/\s+/g, " ");
+
+const thisMachine = (ctx: SettingsWorld): Machine => machineFor(usageMachines(ctx), "");
+
+step(
+  "{string} reports usage for a provider this app does not know, alongside Claude",
+  (ctx: SettingsWorld, label: string) => {
+    const machine = addMachine(ctx, label);
+    machine.provider = "claude";
+    machine.more = [{ provider: "futurebot", costUsd: 9.99 }];
+  },
+);
+
+step("the Claude usage of {string} is shown", async (ctx: SettingsWorld, label: string) => {
+  expect(pageText(ctx)).toContain("\nClaude · ");
+  expect(pageText(ctx)).toContain(`${cost(label)} estimated`);
+  expect(await paneWords(ctx)).toContain("Claude");
+});
+
+step("the unknown provider's usage is left out", (ctx: SettingsWorld) => {
+  const words = pageWords(ctx);
+  expect(words).not.toContain("futurebot");
+  expect(words).not.toContain("$9.99");
+  // $1.11 of this machine's Codex and $5.55 of the server's Claude, two sessions in all.
+  expect(words).toContain("Total $6.66 estimated · 2 sessions");
+  expect(words).toContain("Usage of a provider this app does not know is left out.");
+});
+
+step("some usage in the past 90 days has no price", (ctx: SettingsWorld) => {
+  fixture(ctx);
+  thisMachine(ctx).more = [{ provider: "codex", costUsd: 0, unpriced: true }];
+});
+
+step("the cost is labelled as an API estimate", async (ctx: SettingsWorld) => {
+  expect(pageWords(ctx)).toContain("past 90 days · estimated at API prices");
+  expect(pageWords(ctx)).toContain("$1.11 estimated");
+  expect(await paneWords(ctx)).toContain("estimated at API prices");
+});
+
+step("the estimate says what share of the usage it leaves out", async (ctx: SettingsWorld) => {
+  // 500 of the 2,000 tokens; of the responses it would be half.
+  const share = "The cost leaves out 25.0% of the tokens: their models have no known price.";
+  expect(pageWords(ctx)).toContain(share);
+  expect(await paneWords(ctx)).toContain(share);
+});
+
+// --- Hidden providers ------------------------------------------------------------------------
+
+step("usage has Codex and Claude sessions", (ctx: SettingsWorld) => {
+  fixture(ctx);
+  thisMachine(ctx).more = [{ provider: "claude", costUsd: 3.33 }];
+  const limits = (driver: string, usedPercent: number) => ({
+    instanceId: driver,
+    driver,
+    displayName: driver === "codex" ? "Codex" : "Claude",
+    enabled: true,
+    installed: true,
+    status: "ready",
+    auth: { status: "authenticated", email: `${driver}@example.com` },
+    models: [],
+    usageLimits: {
+      checkedAt: new Date(NOW_MS).toISOString(),
+      windows: [{ id: "primary", kind: "session", label: "5-hour", usedPercent }],
+    },
+  });
+  mc(ctx).usageLimits = {
+    providers: [limits("codex", 10), limits("claudeAgent", 40)] as never,
+    sources: [],
+  };
+});
+
+step("the user filters usage to Claude only", async (ctx: SettingsWorld) => {
+  await openUsage(ctx);
+  const before = pageWords(ctx);
+  expect(before).toContain("Codex · 25.0% of cost");
+  expect(before).toContain("Claude · 75.0% of cost");
+  expect(before).toContain("Total $4.44 estimated · 2 sessions");
+  await chooseRow(ctx, "Codex");
+  expect(pageWords(ctx)).toContain("Codex hidden");
+});
+
+/** Usage of Claude's $3.33 alone: nothing of Codex but the row that shows it again. */
+function expectClaudeAlone(ctx: SettingsWorld): void {
+  const words = pageWords(ctx);
+  expect(words).toContain("Codex hidden");
+  expect(words.split("Codex")).toHaveLength(2);
+  expect(words).toContain("Total $3.33 estimated · 1 session ");
+  // Its bars, and its models.
+  expect(words).toContain("By day ······█ most $3.33");
+  expect(words.match(/model · 1.50K tokens · \$3.33/g)).toHaveLength(1);
+  expect(words).not.toContain("$1.11");
+  expect(words).not.toContain("$4.44");
+}
+
+step(
+  "the totals, sessions, shares, chart, tables and limits count Claude alone",
+  async (ctx: SettingsWorld) => {
+    expectClaudeAlone(ctx);
+    await pressKey(ctx, "Esc");
+    await openSection(ctx, "usageLimits");
+    expect(pageWords(ctx)).toContain("Claude · 1 account 5-hour: 60% left");
+    expect(pageWords(ctx)).toContain("Codex hidden from usage");
+    expect(pageWords(ctx)).not.toContain("90% left");
+    await pressKey(ctx, "Esc");
+    await openSection(ctx, "usage");
+  },
+);
+
+step("the shares are worked out again among what is shown", (ctx: SettingsWorld) => {
+  expect(pageWords(ctx)).toContain("Claude · 100.0% of cost");
+});
+
+step("the choice is kept after usage is opened again", async (ctx: SettingsWorld) => {
+  await pressKey(ctx, "Esc");
+  expect(sectionState(ctx).id).not.toBe("usage");
+  await openSection(ctx, "usage");
+  expectClaudeAlone(ctx);
+  // Shown again from the limits page, it counts on both.
+  await pressKey(ctx, "Esc");
+  await openSection(ctx, "usageLimits");
+  await chooseRow(ctx, "Codex");
+  expect(pageWords(ctx)).toContain("Codex · 1 account 5-hour: 90% left");
+  await pressKey(ctx, "Esc");
+  await openSection(ctx, "usage");
+  expect(pageWords(ctx)).toContain("Total $4.44 estimated · 2 sessions");
+});
+
+step("the user hid Codex from usage", async (ctx: SettingsWorld) => {
+  fixture(ctx);
+  thisMachine(ctx).more = [{ provider: "claude", costUsd: 3.33 }];
+  await openUsage(ctx);
+  await chooseRow(ctx, "Codex");
+});
+
+step("OpenCode reports usage for the first time", async (ctx: SettingsWorld) => {
+  thisMachine(ctx).more.push({ provider: "opencode", costUsd: 4.44 });
+  await chooseRow(ctx, "Read usage again");
+});
+
+step(
+  "OpenCode is shown alongside the other providers the user did not hide",
+  (ctx: SettingsWorld) => {
+    const words = pageWords(ctx);
+    expect(words).toContain("OpenCode shown");
+    expect(words).toContain("$4.44 estimated");
+    expect(words).toContain("$3.33 estimated");
+    expect(words).toContain("Total $7.77 estimated");
+    expect(words).toContain("Codex hidden");
+    expect(words).not.toContain("$1.11");
+  },
+);
+
+// --- Figures still being read ----------------------------------------------------------------
+
+/** Holds the machine's exact answers back until released; a step then does not wait for them. */
+function hold(ctx: SettingsWorld, machine: Machine): void {
+  machine.gate = new Promise<void>((resolve) => {
+    machine.release = () => {
+      machine.gate = null;
+      ctx.held = (ctx.held ?? 1) - 1;
+      resolve();
+    };
+  });
+  ctx.held = (ctx.held ?? 0) + 1;
+}
+
+/** The colour each text of the page starts in, on a screen tall enough for all of it. */
+async function expectTexts(
+  ctx: SettingsWorld,
+  role: "dim" | "text" | "accent",
+  texts: readonly string[],
+): Promise<void> {
+  await resize(ctx, 120, 60);
+  for (const text of texts) {
+    const { span } = await textWithin(ctx, { x: 0, y: 0, width: 120, height: 60 }, text);
+    expectColour(span.fg, THEME[role]);
+  }
+}
+
+step("Cursor's usage is refreshing and the other providers have answered", (ctx: SettingsWorld) => {
+  fixture(ctx);
+  const machine = thisMachine(ctx);
+  machine.more = [{ provider: "cursor", costUsd: 3.33 }];
+  machine.saved = { costUsd: 1.11, refreshing: ["cursor"] };
+  hold(ctx, machine);
+});
+
+step("the user views usage", openUsage);
+
+step("Cursor's row, its models and the totals are dimmed", async (ctx: SettingsWorld) => {
+  await expectTexts(ctx, "dim", [
+    // In words too, for a terminal without colours.
+    "Cursor · 75.0% of cost · refreshing",
+    "$3.33 estimated",
+    "model · 1.50K tokens · $3.33",
+    "By day ······█ most $4.44",
+    "Total $4.44 estimated",
+  ]);
+});
+
+step("the other providers' rows are not", async (ctx: SettingsWorld) => {
+  await expectTexts(ctx, "accent", ["Codex · 25.0% of cost"]);
+  await expectTexts(ctx, "text", ["$1.11 estimated", "model · 1.50K tokens · $1.11"]);
+  expect(pageWords(ctx).match(/refreshing/g)).toHaveLength(1);
+});
+
+step("a hidden provider that is refreshing dims nothing", async (ctx: SettingsWorld) => {
+  await chooseRow(ctx, "Cursor");
+  await expectTexts(ctx, "accent", ["Codex · 100.0% of cost"]);
+  await expectTexts(ctx, "text", [
+    "By day ······█ most $1.11",
+    "$1.11 estimated",
+    "model · 1.50K tokens · $1.11",
+    "Total $1.11 estimated",
+  ]);
+  expect(pageWords(ctx)).not.toContain("refreshing");
+});
+
+step("the user switches to the past 30 days", async (ctx: SettingsWorld) => {
+  const machine = thisMachine(ctx);
+  machine.costUsd = 6.66;
+  hold(ctx, machine);
+  await chooseRow(ctx, "Window");
+  expect(pageWords(ctx)).toContain("Window past 30 days");
+});
+
+step(
+  "the past 7 days stay on screen, dimmed and labelled as the past 7 days",
+  async (ctx: SettingsWorld) => {
+    const words = pageWords(ctx);
+    expect(words).toContain("Reading the past 30 days… The past 7 days stay until then.");
+    expect(words).toContain("2026-09-17 to 2026-09-23 · past 7 days · estimated at API prices");
+    await expectTexts(ctx, "dim", [
+      "By day ······█ most $1.11",
+      "Codex",
+      "1.50K tokens · 1K in",
+      "$1.11 estimated",
+      "model · 1.50K tokens",
+    ]);
+  },
+);
+
+step("the past 30 days replace them when they answer", async (ctx: SettingsWorld) => {
+  thisMachine(ctx).release();
+  await settle(ctx);
+  const words = pageWords(ctx);
+  expect(words).toContain("2026-08-25 to 2026-09-23 · past 30 days · estimated at API prices");
+  expect(words).not.toContain("past 7 days");
+  expect(words).not.toContain("$1.11");
+  await expectTexts(ctx, "accent", ["Codex"]);
+  await expectTexts(ctx, "text", ["$6.66 estimated"]);
+});
+
+/** The page after opening, and after another window was chosen, while the scan runs. */
+const savedPages = new WeakMap<SettingsWorld, string[]>();
+
+step("the MC has a completed usage scan saved from earlier", (ctx: SettingsWorld) => {
+  fixture(ctx);
+  const machine = thisMachine(ctx);
+  machine.saved = { costUsd: 0.88, refreshing: ["codex"] };
+  hold(ctx, machine);
+});
+
+step("the user opens the Usage page or switches the time period", async (ctx: SettingsWorld) => {
+  await openUsage(ctx);
+  await settle(ctx);
+  const opened = pageWords(ctx);
+  await chooseRow(ctx, "Window");
+  await settle(ctx);
+  savedPages.set(ctx, [opened, pageWords(ctx)]);
+});
+
+step(
+  "the saved cost and token totals appear immediately while sources are marked refreshing",
+  async (ctx: SettingsWorld) => {
+    const [opened, switched] = savedPages.get(ctx)!;
+    expect(opened).toContain("past 7 days · estimated at API prices");
+    expect(switched).toContain("past 30 days · estimated at API prices");
+    for (const page of [opened, switched]) {
+      expect(page).toContain("Codex · refreshing");
+      expect(page).toContain("1.50K tokens · 1K in · 500 out");
+      expect(page).toContain("$0.88 estimated");
+    }
+    await expectTexts(ctx, "dim", ["Codex · refreshing", "$0.88 estimated"]);
+  },
+);
+
+step(
+  "the figures update to exact totals once the background scan finishes",
+  async (ctx: SettingsWorld) => {
+    thisMachine(ctx).release();
+    await settle(ctx);
+    expect(pageWords(ctx)).toContain("$1.11 estimated");
+    expect(pageWords(ctx)).not.toContain("$0.88");
+    expect(pageWords(ctx)).not.toContain("refreshing");
+    await expectTexts(ctx, "text", ["$1.11 estimated"]);
+    const last = mc(ctx).callsTo("server.getUsageSummary").at(-1)!;
+    expect(last.payload).not.toHaveProperty("provisional");
+  },
+);

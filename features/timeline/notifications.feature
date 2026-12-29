@@ -254,7 +254,7 @@ Feature: Alerts when a thread needs the user
     And the toast for "t2" stays visible
 
   # Upstream #33585: when a delegated background agent requested a user-only secret or link card, the parent thread did not raise an Input needed notification or waiting_for_input status.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A delegated subagent requesting a user-only secret or link notifies the parent thread
     Given a thread has a delegated background agent that requests a user-only secret or link card
     Then the parent thread surfaces an "Input needed" notification and publishes a waiting-for-input status

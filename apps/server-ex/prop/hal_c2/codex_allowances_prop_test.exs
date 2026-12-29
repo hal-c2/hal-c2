@@ -17,7 +17,9 @@ defmodule HalC2.CodexAllowancesPropTest do
 
   A request for extra permissions is always shown to the user. Accepted, however long for and
   by whoever, it grants the access it asked for until the turn that asked ends; declined, it
-  grants none. No turn has access that was not granted in it.
+  grants none. No turn has access that was not granted in it. Its approval offers nothing for
+  longer than the turn, so an agent that answers it for the session is refused, and the
+  request stays open.
 
   Turns run on the fake app-server in `test/support/fake_codex.py`, which keeps that memory
   (`fake_codex_approvals.py`): one saying "wait" stays open until stopped, and "test/ask" has
@@ -126,6 +128,10 @@ defmodule HalC2.CodexAllowancesPropTest do
 
     run = %{"id" => "run:parent", "threadId" => @parent, "ordinal" => 1, "status" => "running"}
     {:ok, _} = HalC2.Streams.commit(@parent, :thread, [{"run", "run:parent", %{"s" => run}}])
+
+    # The parent's tool finds the thread by its sidebar row, which a stream writes a
+    # moment after its events: an agent takes longer than that to ask, a command here not.
+    for id <- [@tid, @parent], do: :ok = HalC2.Streams.flush_shell(id)
   end
 
   # --- model ---------------------------------------------------------------------
@@ -179,8 +185,8 @@ defmodule HalC2.CodexAllowancesPropTest do
           ask <- state.once,
           do: {6, {:call, __MODULE__, :ask, [n, ask]}}
         ) ++
-        for {id, _ask, _set?} <- state.open do
-          {4,
+        for {id, ask, _set?} <- state.open do
+          {if(elem(ask, 0) == :permissions, do: 12, else: 4),
            {:call, __MODULE__, :answer,
             [
               n,
@@ -233,7 +239,13 @@ defmodule HalC2.CodexAllowancesPropTest do
 
   defp moved(state, :answer, _n, [id, {decision, by}]) do
     {{_, ask, set?}, open} = List.keytake(state.open, id, 0)
-    state = %{state | open: open}
+
+    if refused?(ask, decision, by),
+      do: state,
+      else: answered(%{state | open: open}, ask, set?, decision, by)
+  end
+
+  defp answered(state, ask, set?, decision, by) do
     kind = kind(ask)
 
     state =
@@ -255,6 +267,10 @@ defmodule HalC2.CodexAllowancesPropTest do
     end
   end
 
+  # An agent answers only with what the approval offers.
+  defp refused?({:permissions, _, _}, "acceptForSession", :parent), do: true
+  defp refused?(_ask, _decision, _by), do: false
+
   defp kind({ask, _from, _name}) when ask in [:permissions | @wider], do: nil
   defp kind({ask, from, _name}) when ask in [:command, :old_command], do: {from, :command}
   defp kind({ask, from, _name}) when ask in [:file_change, :old_patch], do: {from, :file_change}
@@ -273,7 +289,10 @@ defmodule HalC2.CodexAllowancesPropTest do
 
   def postcondition(state, {:call, _, :answer, [_n, id, {decision, by}]}, seen) do
     {_, ask, _set?} = List.keyfind(state.open, id, 0)
-    seen == {told(ask, decision, by), "resolved"}
+
+    if refused?(ask, decision, by),
+      do: seen == {:refused, nil, "pending"},
+      else: seen == {:ok, told(ask, decision, by), "resolved"}
   end
 
   def postcondition(state, {:call, _, :granted, [_n]}, seen) do
@@ -385,11 +404,11 @@ defmodule HalC2.CodexAllowancesPropTest do
   end
 
   # The user answers request `id`, or the agent that delegated the thread does through its
-  # tool: what Codex is told, and how the request stands.
+  # tool: whether the MC takes it, what Codex is told, and how the request stands.
   def answer(_n, id, {decision, by}) do
     answer = %{"threadId" => @tid, "requestId" => request_id(id), "decision" => decision}
 
-    {:ok, _} =
+    taken =
       case by do
         :user ->
           Orchestration.dispatch(Map.put(answer, "type", "runtime-request.respond"))
@@ -399,7 +418,13 @@ defmodule HalC2.CodexAllowancesPropTest do
           HalC2.Mcp.Tools.Queue.run("hal_c2_pending_request_respond", answer, caller)
       end
 
-    {told_codex(id), entity("runtime-request", request_id(id))["status"]}
+    taken =
+      case taken do
+        {:ok, _} -> :ok
+        {:error, "invalid_request", _} -> :refused
+      end
+
+    {taken, told_codex(id), entity("runtime-request", request_id(id))["status"]}
   end
 
   # The files the running turn has extra access to, the subagent's turn, and every later one.

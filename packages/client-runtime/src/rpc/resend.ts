@@ -30,6 +30,26 @@ const isUnavailable = Schema.is(EnvironmentRpcUnavailableError);
 const lostConnection = (error: object) =>
   error instanceof ClusterDisconnectedError || isUnavailable(error);
 
+/**
+ * What the MC says of a call it passed on and heard nothing back from (`forward/6` in
+ * `web/socket.ex`): it lost the machine, or never had it, or gave up waiting, which does not
+ * stop the call there. Everything else it says is an answer.
+ */
+const UNHEARD = /^(MC unavailable: noconnection|[\w-]+(\.[\w-]+)+ timed out)$/;
+
+/**
+ * Whether a call went out and no answer came: the connection to this MC was lost first, or the
+ * MC heard nothing from the machine it was for. What the call asked for may have happened, or
+ * go on still.
+ */
+export const lostUnanswered = (error: unknown): boolean =>
+  causedBy(
+    error,
+    (at) =>
+      (at instanceof ClusterDisconnectedError && at.sent) ||
+      (at instanceof ClusterRpcError && UNHEARD.test(at.message)),
+  );
+
 /** The MC has the message and is still handing it to the agent: its answer comes later. */
 const stillSending = (error: object) =>
   error instanceof ClusterRpcError &&

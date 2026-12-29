@@ -3,6 +3,7 @@ export {
   cancelQueuedRun,
   editQueuedRun,
   allowSandboxHost,
+  pinThread,
   promoteQueuedRun,
   startQueuedRun,
   createProject,
@@ -11,7 +12,9 @@ export {
   forceStopThreadRun,
   interruptThreadTurn,
   interruptibleThreadRun,
+  linkThreadPullRequest,
   markThreadUnread,
+  reorderActiveThread,
   respondToThreadApproval,
   resumeThreadQueue,
   resumeThreadRun,
@@ -24,6 +27,7 @@ export {
   snoozeThread,
   startThreadTurn,
   stopThreadSession,
+  stopSubagent,
   stopThreadWithoutRun,
   unarchiveThread,
   unsettleThread,
@@ -31,5 +35,6 @@ export {
   updateProject,
   updateThreadMetadata,
   visitThread,
+  watchThreadPullRequest,
 } from "./commands.ts";
 export { selectionStaleRefusal, type SelectionStale } from "./selectionStale.ts";

@@ -452,10 +452,12 @@ export function createTokenEconomizerFeature(kit: FeatureKit): Feature {
   };
 
   // The terminal's list holds the threads of every member it reaches, so a redirect's thread
-  // opens wherever it lives; one missing from the list is gone, or its machine is out of reach.
+  // opens wherever it lives; one missing from the list is gone, or its machine is out of reach,
+  // unless the list left settled threads out.
   const openThread = (threadId: string) => {
-    const known = kit.store.getState().shell?.threads.some((thread) => thread.id === threadId);
-    if (!known) {
+    const shell = kit.store.getState().shell;
+    const known = shell?.threads.some((thread) => thread.id === threadId);
+    if (!known && !shell?.settledLeftOut?.length) {
       kit.status(
         machine.local
           ? "That thread is no longer here."

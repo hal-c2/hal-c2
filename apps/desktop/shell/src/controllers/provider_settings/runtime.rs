@@ -10,7 +10,7 @@
 //! when it cannot install), canCancel, canRemove, busy, error}.
 
 use ljos::prelude::Engine;
-use serde_json::json;
+use serde_json::{Map, json};
 
 use super::{ProviderSettings, at, bool_at, confirm, error_text, str_at};
 use crate::json::Json;
@@ -186,7 +186,7 @@ impl ProviderSettings {
     }
 
     /// A managed runtime's entry (ProviderSetupSection).
-    pub(super) fn runtime_entry(&self, provider: &Json) -> Json {
+    pub(super) fn runtime_entry(&self, provider: &Json, entry: &Map<String, Json>) -> Json {
         let instance_id = str_at(provider, "instanceId");
         let Some(state) = self
             .install_state
@@ -201,7 +201,18 @@ impl ProviderSettings {
         let total = at(state, "totalBytes").as_f64().unwrap_or(0.0);
         let installed_version = str_at(state, "installedVersion");
         let version = str_at(state, "version");
-        let installed = bool_at(provider, "installed") || !installed_version.is_empty();
+        // The instance's own executable runs in place of a managed one.
+        let custom = entry
+            .get("fields")
+            .and_then(Json::as_array)
+            .is_some_and(|fields| {
+                fields.iter().any(|field| {
+                    str_at(field, "key") == "binaryPath"
+                        && !str_at(field, "value").trim().is_empty()
+                })
+            });
+        let installed =
+            bool_at(provider, "installed") || (!custom && !installed_version.is_empty());
         let status = match phase {
             "downloading" if total > 0.0 => format!(
                 "Downloading {} MB of {} MB.",
@@ -211,6 +222,12 @@ impl ProviderSettings {
             "downloading" => format!("Downloading {} MB.", megabytes(downloaded)),
             "extracting" => "Extracting Antigravity.".into(),
             "verifying" => "Checking the downloaded runtime.".into(),
+            _ if custom && !bool_at(provider, "enabled") => {
+                "The configured Antigravity runtime has not been checked.".into()
+            }
+            _ if custom && !installed => {
+                "The configured Antigravity runtime is unavailable.".into()
+            }
             _ if installed => "Installed.".into(),
             _ if total > 0.0 => format!("{} MB download.", (total / 1_000_000.0).ceil() as i64),
             _ => "Not installed.".into(),

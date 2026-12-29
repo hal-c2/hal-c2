@@ -9472,6 +9472,127 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # --- PDFs ---------------------------------------------------------------------------------
+
+  @mib 1024 * 1024
+
+  step ~r/^the conversation already carries (?<carried>.+)$/, %{args: [carried]} = context do
+    context = pdf_world(context)
+
+    {messages, spec} =
+      case carried do
+        "100 pages of documents" ->
+          {[[pdf("one.pdf", 60)], [pdf("two.pdf", 40)]], HalC2.Test.Pdf.bytes(1)}
+
+        # In base64, as Claude takes them: 24 MiB of images and 3.9 of a document, then text
+        # up to the last tenth of a MiB.
+        "28 MiB of images, documents and text" ->
+          pictures = for n <- 1..2, do: picture("#{n}.png", 9 * @mib)
+          document = pdf("one.pdf", 1, size: 2_950_000)
+          {[pictures, [document]], HalC2.Test.Pdf.bytes(1, size: 100_000)}
+
+        ~s(two 4 MiB images, and "spec.pdf" is 19 MiB) ->
+          {[for(n <- 1..2, do: picture("#{n}.png", 4 * @mib))],
+           HalC2.Test.Pdf.bytes(1, size: 19 * @mib)}
+      end
+
+    text = if carried =~ "text", do: String.duplicate("word ", 20_000), else: "look at this"
+
+    for files <- messages do
+      ask_about(context, text, files)
+      [message] = Enum.take(World.claude_messages(context), -1)
+      # Each came as itself, so the conversation does carry it.
+      assert Enum.count(message["blocks"], &(&1["type"] != "text")) == length(files)
+    end
+
+    Map.put(context, :spec, spec)
+  end
+
+  step "the user sends Claude a message with {string} attached", %{args: [name]} = context do
+    context = if context[:claude_blocks], do: context, else: pdf_world(context)
+    spec = context[:spec] || HalC2.Test.Pdf.bytes(3, packed: true)
+    ask_about(context, "read this", [World.upload(name, "application/pdf", spec)])
+    Map.put(context, :spec, spec)
+  end
+
+  step "Claude receives {string} as a document it can read without tools",
+       %{args: [name]} = context do
+    [message] = World.claude_messages(context)
+    assert [document] = Enum.filter(message["blocks"], &(&1["type"] == "document"))
+    assert document["media_type"] == "application/pdf"
+    assert document["sha256"] == Base.encode16(:crypto.hash(:sha256, context.spec), case: :lower)
+    # Its path comes along, for what only the file itself can answer.
+    assert saved_path(message, name)
+    context
+  end
+
+  step "a later message in the thread can still ask about it", context do
+    # The idle sweep lets go of the thread's Claude process, so the next one has the document
+    # only by resuming the conversation, which it is not sent again in.
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
+    ref = Process.monitor(pid)
+    :ok = GenServer.call(pid, :release)
+    assert_receive {:DOWN, ^ref, :process, _, _}, HalC2.Test.Wait.ms()
+
+    ask_about(context, "what does it say?", [])
+    assert [first, later] = World.claude_messages(context)
+    assert later["session"] == first["session"]
+    assert Enum.all?(later["blocks"], &(&1["type"] == "text"))
+    context
+  end
+
+  step "Claude receives the saved path of {string} instead of the document",
+       %{args: [name]} = context do
+    [message] = Enum.take(World.claude_messages(context), -1)
+    assert Enum.all?(message["blocks"], &(&1["type"] == "text"))
+    assert File.read!(saved_path(message, name)) == context.spec
+    context
+  end
+
+  step "the turn does not fail on its size", context do
+    assert World.latest_run(context, @thread)["status"] == "completed"
+
+    # What the conversation holds, with room for what Claude says before the 32 MB a request
+    # may have.
+    turns = context |> World.stream(@thread) |> StreamState.list("provider-turn")
+    load = Enum.max_by(turns, & &1["ordinal"])["conversationLoad"]
+    assert load["pages"] <= 100
+    assert load["bytes"] <= 28 * @mib
+    context
+  end
+
+  defp pdf_world(context) do
+    context
+    |> World.fake_providers()
+    |> World.log_claude_blocks()
+    |> World.create_project("shop")
+    |> World.create_thread(@thread)
+  end
+
+  defp ask_about(context, text, files) do
+    {{:ok, _}, _} =
+      World.send_message(context, @thread, text, %{
+        "modelSelection" => %{
+          "instanceId" => "claudeAgent",
+          "model" => "claude-haiku-4-5-20251001"
+        },
+        "attachments" => files
+      })
+
+    World.await_latest_run(context, @thread, "completed")
+  end
+
+  defp pdf(name, pages, opts \\ []),
+    do: World.upload(name, "application/pdf", HalC2.Test.Pdf.bytes(pages, opts))
+
+  defp picture(name, size), do: World.upload(name, "image/png", :binary.copy(<<7>>, size))
+
+  defp saved_path(message, name) do
+    note = ~r/\[Attached file "#{Regex.escape(name)}" is saved at: ([^\]\n]+)\]/
+    [_, path] = Regex.run(note, Enum.map_join(message["blocks"], & &1["text"]))
+    path
+  end
+
   # --- health, homes, sign-in ----------------------------------------------------------------
 
   # A `claude` of the scenario's own making, run in place of the fake's command.
@@ -11317,6 +11438,59 @@ defmodule HalC2.Steps.Providers.Claude do
       end)
 
     Map.put(context, :approval, item)
+  end
+
+  step "Claude's safety check stops a delete and names a safer way to write it", context do
+    steer_delete(context)
+
+    entry =
+      World.await_provider_log(
+        context,
+        "claude",
+        &(get_in(&1, ["in", "type"]) == "control_response" and
+            get_in(&1, ["in", "response", "request_id"]) == "perm-steered")
+      )
+
+    Map.put(context, :delete_answer, get_in(entry, ["in", "response", "response"]))
+  end
+
+  step "Claude sends the same delete again", context do
+    steer_delete(context)
+  end
+
+  # Claude's next tool call in the running turn, as the fake's check stops it.
+  defp steer_delete(context) do
+    [%{"id" => run_id}] = World.runs(context, @thread)
+
+    World.send_turn(context, @thread, "ask rewrite", %{
+      "dispatchMode" => %{"type" => "steer_active", "targetRunId" => run_id}
+    })
+  end
+
+  step "Claude is told how to write it, and that the user did not decline it", context do
+    assert %{"behavior" => "deny", "message" => message} = context.delete_answer
+    assert message =~ ~S|rewrite it as "${L:?}"/* or use a literal path|
+    assert message =~ "The user was not asked and did not decline it"
+    # Declining for the user would stop Claude's turn with it.
+    refute context.delete_answer["interrupt"]
+    context
+  end
+
+  step "the user is not asked to approve it", context do
+    # The runtime answered Claude in the same step it would have asked in.
+    :sys.get_state(runtime(context))
+    stream = World.stream(context, @thread)
+    refute Enum.any?(StreamState.list(stream, "turn-item"), &(&1["type"] == "approval_request"))
+    assert [] = StreamState.list(stream, "runtime-request")
+    assert [%{"status" => "running"}] = World.runs(context, @thread)
+    context
+  end
+
+  step "the user is asked to approve it, with Claude's reason", context do
+    request = World.await_request(context, @thread)
+    assert request["status"] == "pending"
+    assert approval_item(context)["reason"] =~ "possibly-empty variable path"
+    context
   end
 
   step "the user can only decline or approve it", context do

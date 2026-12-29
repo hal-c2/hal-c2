@@ -62,17 +62,7 @@ defmodule HalC2.HandoffDeltaPropTest do
   @forks 5
 
   setup_all do
-    previous = Application.fetch_env(:hal_c2, :home)
-
-    # `scratch_home/1` is undone by the process that called it, which ends before the tests.
-    on_exit(fn ->
-      case previous do
-        {:ok, home} -> Application.put_env(:hal_c2, :home, home)
-        :error -> Application.delete_env(:hal_c2, :home)
-      end
-    end)
-
-    home = HalC2.Prop.scratch_home("handoff-delta")
+    home = HalC2.Prop.scratch_home_for_module("handoff-delta")
     start_supervised!({HalC2.Store, path: Path.join(home, "hal-c2.sqlite")})
     start_supervised!(Streams)
     for k <- 1..@forks, do: fork(k)

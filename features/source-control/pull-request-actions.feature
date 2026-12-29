@@ -42,6 +42,9 @@
 #   apps/server/src/pullRequest/gitHubPullRequestJson.ts (toCanWrite, toCanTriage, reviewer and label candidates)
 #   apps/server/src/pullRequest/GitLabPullRequestProvider.ts, GitLabPullRequestCli.ts
 #   apps/server/src/pullRequest/BitbucketPullRequestProvider.ts, BitbucketPullRequestApi.ts
+#   https://developer.atlassian.com/cloud/bitbucket/rest/api-group-pullrequests/, https://developer.atlassian.com/cloud/bitbucket/rest/api-group-repositories/
+#   https://docs.github.com/en/graphql/reference/mutations, https://docs.github.com/en/graphql/reference/git (updateRefs)
+#   https://docs.gitlab.com/api/merge_requests/, https://docs.gitlab.com/api/projects/, https://docs.gitlab.com/api/branches/, https://docs.gitlab.com/user/project/merge_requests/drafts/
 #   apps/server/src/pullRequest/AzureDevOpsPullRequestProvider.ts, AzureDevOpsPullRequestCli.ts
 #   apps/server/src/pullRequest/ForgejoPullRequestProvider.ts
 #   packages/client-runtime/src/state/pullRequests.ts (reviewer and label edits update the open pull request and menus)
@@ -151,7 +154,7 @@ Feature: Acting on a pull request
 
   # Upstream #25761: after an action, clients waited for fresh reads although the host's reply
   # already said what changed.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A pull request action shows the host's reply at once
     When the user <action> pull request 42 on GitHub
     Then the pull request, its row in the list and its thread's card show it <state> from the host's reply
@@ -165,12 +168,12 @@ Feature: Acting on a pull request
       | turns auto-merge on    | set to auto-merge |
 
   # Upstream #25761: a host whose reply says nothing about the pull request is read as before.
-  @backlog @mc
+  @mc
   Scenario: A pull request action whose reply says nothing is read again
     When the user merges a GitLab merge request
     Then the MC reads the merge request again to show it merged
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Bitbucket cannot reopen a declined pull request
     Given a Bitbucket pull request that was declined
     When the user looks at its actions
@@ -360,7 +363,7 @@ Feature: Acting on a pull request
     Then merging, auto-merge, reverting, approving workflows, labels and reviewer requests are offered
     And rebasing a stack whose head repository the app owns goes ahead
 
-  @backlog @mc @desktop @mobile
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: A merged or closed pull request's branch can be deleted from its menu
     Given pull request 42 on GitHub has merged from the branch "feature/tax" of "acme/shop"
     When the user chooses Delete branch from its menu
@@ -369,7 +372,7 @@ Feature: Acting on a pull request
     Then only the remote branch "feature/tax" is deleted
     And Delete branch is no longer offered for pull request 42
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A branch that is not safe to delete is kept
     Given pull request 42 on GitHub has merged and <situation>
     When the user deletes its branch
@@ -391,7 +394,7 @@ Feature: Acting on a pull request
 
   # Upstream #30453: GitLab says whether the viewer may remove the source branch, and stops
   # offering it once the branch is gone; a fork's branch is deleted in the fork.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A GitLab merge request's source branch <outcome>
     Given GitLab merge request 7 has merged from "feature/tax" of <project>
     And <situation>
@@ -657,7 +660,7 @@ Feature: Acting on a pull request
     When the user adds the label "tax" and the host confirms
     Then no toast appears
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: Auto-merge on other hosts
     Given an open change request on <host>
     When the user enables auto-merge
@@ -935,7 +938,7 @@ Feature: Acting on a pull request
 
   # Upstream #29005: a merge started on one pull request showed as pending on another after
   # switching threads.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A pending action shows only on the pull request it was started on
     Given the user started merging pull request 42 and it has not finished
     When the user switches to a thread whose pull request is 57
@@ -1454,20 +1457,20 @@ Feature: Acting on a pull request
     Then the user is told "This host cannot merge with the rebase strategy."
     And the pull request is not merged
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A host that can only rebase refuses to merge the target in
     Given a GitLab merge request that is behind its target
     When the user updates its branch by merge
     Then the user is told "This host cannot update a branch by merge."
     And the merge request is not changed
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A GitLab project's own merge settings narrow the methods offered
     Given a GitLab project that does not allow squash merges
     When the user looks at the actions of one of its merge requests
     Then squash is not among the merge methods offered
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Merging on GitLab merges at once rather than arming auto-merge
     Given a GitLab merge request whose pipeline is still running
     When the user merges it
@@ -1475,14 +1478,14 @@ Feature: Acting on a pull request
     And auto-merge is not left armed
 
   # Upstream #21523: GitLab merges and auto-merge name the merge request's current head.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A GitLab merge is pinned to the head the user saw
     Given a GitLab project that only merges a merge request at a stated head
     When the user merges one of its merge requests or arms auto-merge
     Then the merge names the merge request's current head and GitLab accepts it
     And when that head cannot be read the user is told and nothing is merged
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: Auto-merge keeps the method it was armed with
     Given an open change request on <host>
     When the user enables auto-merge with the squash method
@@ -1493,7 +1496,7 @@ Feature: Acting on a pull request
       | GitLab       |
       | Azure DevOps |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: Cancelling auto-merge on other hosts
     Given auto-merge is armed on a change request on <host>
     When the user disables auto-merge
@@ -1504,26 +1507,26 @@ Feature: Acting on a pull request
       | GitLab       |
       | Azure DevOps |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Closing a Bitbucket pull request declines it
     Given an open pull request on Bitbucket
     When the user closes it
     Then the pull request is declined
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Bitbucket reader can still decline, comment and review but not merge
     Given a Bitbucket pull request in a repository where the configured account can only read
     When the user looks at its actions
     Then merging is not offered
     But declining, commenting and reviewing are offered
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Bitbucket's retired permission lookup is read as granted
     Given Bitbucket no longer answers the repository permission lookup
     When the user looks at the actions of a Bitbucket pull request
     Then merging is offered
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A Bitbucket permission lookup that is refused reads as granted
     Given Bitbucket answers the workspace's repository permission lookup with <status>
     When the user looks at the actions of a Bitbucket pull request
@@ -1536,7 +1539,7 @@ Feature: Acting on a pull request
       | 404    |
       | 410    |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Bitbucket permission lookup that fails for any other reason is reported
     Given Bitbucket refuses the repository permission lookup with an authentication failure
     When the user looks at the actions of a Bitbucket pull request
@@ -1948,7 +1951,7 @@ Feature: Acting on a pull request
 
   # Upstream #23439: creating a GitLab merge request from a fork branch targeted the wrong project
   # instead of creating the merge request in the source fork project targeting the upstream project.
-  @backlog @mc
+  @mc
   Scenario: Creating a GitLab merge request from a fork targets the upstream project
     Given a local branch pushes to a GitLab fork whose upstream repository is another GitLab project
     When the user creates a merge request from that fork branch

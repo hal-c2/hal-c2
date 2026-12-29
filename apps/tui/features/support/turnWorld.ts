@@ -4,7 +4,11 @@
 // turn with `startRun`, `addItem` and `settleRun`; each change is streamed in
 // like a live update. The clock is pinned at 10:00 on 23 September 2026, local
 // time, so durations and message stamps read the same everywhere.
-import type { OrchestrationThread, OrchestrationV2ThreadProjection } from "@hal-c2/contracts";
+import type {
+  OrchestrationThread,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2ThreadShell,
+} from "@hal-c2/contracts";
 import * as DateTime from "effect/DateTime";
 
 import { presentTuiThread } from "../../src/orchestrationV2Adapter.ts";
@@ -27,6 +31,7 @@ interface Fixture {
   /** The agent processes that ran them, running or stopped. */
   providerSessions?: Fields[];
   providerTurns?: Fields[];
+  attempts?: Fields[];
   /** Fields of the thread itself (interaction mode, model). */
   thread: Fields;
   created: number;
@@ -34,6 +39,10 @@ interface Fixture {
 
 export interface TurnWorld extends ThreadWorld {
   turns?: Fixture;
+  /** What "the user opens it" clicks, when it is not the file the reply links to. */
+  toOpen?: string;
+  /** What the MC keeps of each file change's diff, by its item. */
+  fileDiffs?: Record<string, string>;
 }
 
 export const time = (ms: number) => DateTime.makeUnsafe(new Date(ms));
@@ -95,7 +104,7 @@ export function projection(ctx: TurnWorld): OrchestrationV2ThreadProjection {
       ...fixture.thread,
     },
     runs: fixture.runs,
-    attempts: [],
+    attempts: fixture.attempts ?? [],
     nodes: [],
     subagents: fixture.subagents,
     providerSessions: fixture.providerSessions ?? [],
@@ -120,6 +129,28 @@ export function projection(ctx: TurnWorld): OrchestrationV2ThreadProjection {
   } as unknown as OrchestrationV2ThreadProjection;
 }
 
+/** The MC's thread list row of the thread and its latest run. */
+export function mcThreadRow(ctx: TurnWorld, fields: Fields): OrchestrationV2ThreadShell {
+  const run = latestRun(ctx.turns!);
+  return {
+    ...projection(ctx).thread,
+    pullRequests: [],
+    activeProviderThreadId: "provider-thread-1",
+    latestRunId: run.id,
+    latestRunRequestedAt: run.requestedAt,
+    latestRunStartedAt: run.startedAt,
+    latestRunCompletedAt: run.completedAt,
+    activeRunId: run.id,
+    activityRunStatus: run.status,
+    status: run.status,
+    pendingRuntimeRequest: null,
+    latestUserMessageAt: run.requestedAt,
+    hasActionableProposedPlan: false,
+    createdAt: time(NOW_MS),
+    ...fields,
+  } as unknown as OrchestrationV2ThreadShell;
+}
+
 /** What the client makes of the thread as it stands (without sending it). */
 export const presented = (ctx: TurnWorld): OrchestrationThread => presentTuiThread(projection(ctx));
 
@@ -129,6 +160,32 @@ export async function sync(ctx: TurnWorld): Promise<void> {
   ctx.thread = next;
   ctx.fake!.emitThread(next, ctx.page);
   await settle();
+}
+
+/**
+ * A file change as the MC sends it: with `hasDiff` and its counts in place of the diff, which
+ * `getFileChangeDiff` answers with.
+ */
+export async function addFileChange(
+  ctx: TurnWorld,
+  diff: string,
+  fields: Fields = {},
+): Promise<string> {
+  const starting = (mark: string) =>
+    diff.split("\n").filter((row) => row.startsWith(mark) && !row.startsWith(mark.repeat(3)));
+  const id = await addItem(ctx, "file_change", {
+    hasDiff: true,
+    additions: starting("+").length,
+    deletions: starting("-").length,
+    ...fields,
+  });
+  ctx.fileDiffs = { ...ctx.fileDiffs, [id]: diff };
+  ctx.fake!.override("getFileChangeDiff", async (_thread, item) => {
+    const kept = ctx.fileDiffs![item];
+    if (kept === undefined) throw new Error("That tool call has no diff in this thread.");
+    return kept;
+  });
+  return id;
 }
 
 /** Change the thread's own fields (interaction mode, …) and stream it. */
@@ -190,7 +247,20 @@ export async function startRun(
 
 /** A turn item of the current run, a tenth of a second after the one before. */
 export async function addItem(ctx: TurnWorld, type: string, fields: Fields = {}): Promise<string> {
+  const id = putItem(ctx, await turns(ctx), type, fields);
+  await sync(ctx);
+  return id;
+}
+
+/** Commands `from` to `from + count - 1` of the turn, without streaming the thread for each. */
+export async function putCommands(ctx: TurnWorld, from: number, count: number): Promise<void> {
   const fixture = await turns(ctx);
+  for (let n = from; n < from + count; n += 1) {
+    putItem(ctx, fixture, "command_execution", commandFields(n, "completed"));
+  }
+}
+
+function putItem(ctx: TurnWorld, fixture: Fixture, type: string, fields: Fields): string {
   const run = latestRun(fixture);
   fixture.created += 1;
   const id = String(fields.id ?? `item-${fixture.created}`);
@@ -278,19 +348,20 @@ export async function addItem(ctx: TurnWorld, type: string, fields: Fields = {})
     });
   }
   fixture.items.push(item);
-  await sync(ctx);
   return id;
 }
 
 /** The nth command of the turn: `bun test cart-<n>`. */
 export const addCommand = (ctx: TurnWorld, n: number, status = "completed") =>
-  addItem(ctx, "command_execution", {
-    id: `call-${n}`,
-    status,
-    input: `bun test cart-${n}`,
-    output: status === "completed" ? "ok" : "",
-    ...(status === "completed" ? { exitCode: 0 } : {}),
-  });
+  addItem(ctx, "command_execution", commandFields(n, status));
+
+const commandFields = (n: number, status: string): Fields => ({
+  id: `call-${n}`,
+  status,
+  input: `bun test cart-${n}`,
+  output: status === "completed" ? "ok" : "",
+  ...(status === "completed" ? { exitCode: 0 } : {}),
+});
 
 /** Change an item (and its message, when it is one) and stream the thread. */
 export async function setItem(ctx: TurnWorld, id: string, fields: Fields): Promise<void> {
@@ -358,6 +429,8 @@ export interface ShownItem {
   readonly kind: string;
   readonly align: string;
   readonly boxed: boolean;
+  readonly marginTop: number;
+  readonly marginBottom: number;
   readonly lines: ReadonlyArray<ShownLine>;
   /** The rows a collapsed message is cut to; null when it shows in full. */
   readonly clip: { readonly rows: number } | null;

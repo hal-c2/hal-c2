@@ -22,6 +22,7 @@ import {
   hostState,
   latestTurn,
   message,
+  openThread,
   plain,
   recorded,
   settle,
@@ -30,7 +31,7 @@ import {
 } from "../threadWorld.ts";
 import { pressKey, snapshot, typeText } from "../world.ts";
 
-interface LinkWorld extends ThreadWorld {
+export interface LinkWorld extends ThreadWorld {
   /** The words the link under test reads on screen (moving.steps.ts clicks them). */
   replyLink?: string;
   /** The thread id that link names. */
@@ -55,6 +56,7 @@ async function render(ctx: LinkWorld) {
 type Shell = ReturnType<NonNullable<ThreadWorld["fake"]>["latestShell"]>;
 
 async function changeShell(ctx: LinkWorld, change: (shell: any) => object) {
+  if (!ctx.fake) await openThread(ctx);
   const shell = ctx.fake!.latestShell();
   ctx.fake!.emitShell({ ...shell, ...change(shell) } as Shell);
   await render(ctx);
@@ -144,7 +146,6 @@ step("{string} is not known in the reply's environment", (ctx: LinkWorld, id: st
 
 step("the user looks at the reply", async (ctx: LinkWorld) => {
   await render(ctx);
-  expect(await linkLine(ctx)).toContain("Continue in");
 });
 
 step(
@@ -265,6 +266,194 @@ step("the link reads {string} and opens nothing", (ctx: LinkWorld, reads: string
   expectOpensNothing(ctx, reads),
 );
 
+step(
+  "the thread {string} is in the project {string}",
+  async (ctx: LinkWorld, title: string, project: string) => {
+    await list(ctx, "t-linked", title);
+    await changeShell(ctx, (shell) => ({
+      projects: shell.projects.map((row: any) =>
+        row.id === "p-laptop"
+          ? { ...row, title: project, projectIcon: { kind: "emoji", emoji: "🛒" } }
+          : row,
+      ),
+    }));
+  },
+);
+step(
+  "the agent's reply links to {string} with the text {string}",
+  (ctx: LinkWorld, title: string, text: string) => {
+    const linked = ctx.fake!.latestShell().threads.find((row) => row.title === title)!;
+    return linkTo(ctx, linked.id, `hal-c2://thread/${ENVIRONMENT_ID}/${linked.id}`, text);
+  },
+);
+step(
+  "the link is shown as a chip titled {string} with the icon of {string}",
+  async (ctx: LinkWorld, title: string, project: string) => {
+    const shell = ctx.fake!.latestShell();
+    const linked = shell.threads.find((row) => row.id === ctx.linked)!;
+    const shop = shell.projects.find((row) => row.id === linked.projectId)! as any;
+    expect(shop.title).toBe(project);
+    expect(links(ctx).map((link) => link.text)).toEqual([`${shop.projectIcon.emoji} ${title}`]);
+    expect(await linkLine(ctx)).toContain(`${title} when you are ready.`);
+  },
+);
+/** "following it opens {string}" for a thread link; a terminal's own links have their step. */
+export async function followThread(ctx: LinkWorld, title: string) {
+  await clickText(ctx, `${title} when`);
+  await render(ctx);
+  expect(selectedThread(ctx)).toBe(ctx.linked!);
+}
+
+step("the agent's reply links to a thread that has been deleted", async (ctx: LinkWorld) => {
+  await connect(ctx);
+  await list(ctx, "t-gone", "Fix checkout");
+  await linkTo(ctx, "t-gone", `hal-c2://thread/${ENVIRONMENT_ID}/t-gone`);
+  expect(await linkLine(ctx)).toContain("Continue in Fix checkout when");
+  await changeShell(ctx, (shell) => ({
+    threads: shell.threads.filter((thread: any) => thread.id !== "t-gone"),
+  }));
+});
+// A terminal shows no tooltip: the link itself says it, so it is there to point at.
+step("the user points at the link", (ctx: LinkWorld) => render(ctx));
+step("it says {string}", (ctx: LinkWorld, words: string) => expectOpensNothing(ctx, words));
+
+// --- a thread the list left out --------------------------------------------------------------
+
+/** What the MC has of the threads its list leaves out, and what the client asked it for. */
+interface LeftOut {
+  readonly rows: Map<string, ReturnType<typeof leftOutRow>>;
+  readonly asked: string[][];
+  /** The MC answers once this is settled. */
+  answer: PromiseWithResolvers<void>;
+}
+type LeftOutWorld = LinkWorld & { leftOut?: LeftOut };
+
+const threadUrl = (id: string) => `hal-c2://thread/${ENVIRONMENT_ID}/${id}`;
+const leftOutRow = (ctx: LinkWorld, id: string, title: string, fields = {}) => ({
+  ...ctx.fake!.latestShell().threads[0],
+  id: id as string,
+  title,
+  projectId: "p-laptop",
+  ...fields,
+});
+
+step(
+  "a reply links to thread {string}, titled {string} in the project {string}",
+  async (ctx: LeftOutWorld, id: string, title: string, project: string) => {
+    await connect(ctx);
+    await changeShell(ctx, (shell) => ({
+      projects: [
+        ...shell.projects,
+        {
+          ...shell.projects[0],
+          id: "p-laptop",
+          title: project,
+          machineId: ENVIRONMENT_ID,
+          projectIcon: { kind: "emoji", emoji: "🛒" },
+        },
+      ],
+      settledLeftOut: [{ projectId: "p-laptop", plugin: false, count: 3 }],
+    }));
+    const leftOut: LeftOut = {
+      rows: new Map([[id, leftOutRow(ctx, id, title)]]),
+      asked: [],
+      answer: Promise.withResolvers(),
+    };
+    ctx.leftOut = leftOut;
+    ctx.fake!.override("readSettledThreads", async (ask) => {
+      const ids = "threadIds" in ask ? [...ask.threadIds] : [];
+      leftOut.asked.push(ids);
+      await leftOut.answer.promise;
+      const found = ids.flatMap((asked) => leftOut.rows.get(asked) ?? []);
+      const shell = ctx.fake!.latestShell();
+      if (found.length > 0)
+        ctx.fake!.emitShell({ ...shell, threads: [...shell.threads, ...found] } as Shell);
+      return found.map((thread) => thread.id);
+    });
+    await linkTo(ctx, id, threadUrl(id));
+  },
+);
+
+step("the client has not loaded {string}", (ctx: LeftOutWorld, id: string) => {
+  expect(ctx.fake!.latestShell().threads.map((thread) => thread.id as string)).not.toContain(id);
+});
+
+/** The MC answers what it was asked, and the links that answer names are drawn. */
+async function answerLeftOut(ctx: LeftOutWorld) {
+  ctx.leftOut!.answer.resolve();
+  await render(ctx);
+}
+
+step(
+  "the link reads {string} with the icon of {string}",
+  async (ctx: LeftOutWorld, title: string, project: string) => {
+    // As the agent wrote it until the MC answers, never as a thread that is gone.
+    expect(links(ctx).map((link) => link.text)).toEqual(["Old name"]);
+    await answerLeftOut(ctx);
+    const shop = ctx.fake!.latestShell().projects.find((entry) => entry.id === "p-laptop") as any;
+    expect(shop.title).toBe(project);
+    expect(links(ctx).map((link) => link.text)).toEqual([`${shop.projectIcon.emoji} ${title}`]);
+    expect(await linkLine(ctx)).toContain(`${title} when you are ready.`);
+    // Asked for once, however often the timeline was drawn.
+    expect(ctx.leftOut!.asked).toEqual([[ctx.linked!]]);
+  },
+);
+
+/** Another thread the list left out, linked by the reply; what is known of one asked for is kept. */
+async function another(ctx: LeftOutWorld, id: string, fields: object | null) {
+  ctx.leftOut!.answer = Promise.withResolvers();
+  if (fields) ctx.leftOut!.rows.set(id, leftOutRow(ctx, id, "Fix checkout", fields));
+  await updateThread(ctx, (detail) => ({
+    messages: detail.messages.filter((entry) => entry.id !== "m-link"),
+  }));
+  await linkTo(ctx, id, threadUrl(id));
+  expect(ctx.leftOut!.asked.at(-1)).toEqual([id]);
+  expect(links(ctx).map((link) => link.text)).toEqual(["Old name"]);
+}
+
+step(
+  "it opens {string} even while its title is still being read or the client is offline",
+  async (ctx: LeftOutWorld, id: string) => {
+    const back = async () => {
+      ctx.host!.dispatch("thread.open", { key: threadKey("t1" as never) });
+      await render(ctx);
+      expect(selectedThread(ctx)).toBe("t1");
+    };
+    await clickText(ctx, "Fix checkout when");
+    await render(ctx);
+    expect(selectedThread(ctx)).toBe(id);
+    await back();
+    ctx.fake!.override("findThread", async () => "open");
+    await another(ctx, "t2-reading", {});
+    await clickText(ctx, "Old name when");
+    await render(ctx);
+    expect(selectedThread(ctx)).toBe("t2-reading");
+    await back();
+    // Offline nothing answers, not even whether the thread is there.
+    ctx.fake!.override("findThread", () => new Promise(() => {}));
+    await another(ctx, "t2-offline", {});
+    ctx.fake!.emitConnection("reconnecting");
+    await render(ctx);
+    await clickText(ctx, "Old name when");
+    await render(ctx);
+    expect(selectedThread(ctx)).toBe("t2-offline");
+    ctx.fake!.emitConnection("connected");
+    await back();
+  },
+);
+
+step(
+  "an archived {string} is shown the same way, but a deleted one reads {string}",
+  async (ctx: LeftOutWorld, id: string, gone: string) => {
+    await another(ctx, `${id}-archived`, { archivedAt: "2026-01-01T00:00:00.000Z" });
+    await answerLeftOut(ctx);
+    expect(links(ctx).map((link) => link.text)).toEqual(["🛒 Fix checkout"]);
+    await another(ctx, `${id}-deleted`, null);
+    await answerLeftOut(ctx);
+    await expectOpensNothing(ctx, gone);
+  },
+);
+
 // --- quotes in sent messages ---------------------------------------------------------------
 
 const sentenceOf = (id: string) => `Second paragraph of ${id.replace("-", " ")}.`;
@@ -326,7 +515,7 @@ step("the user follows the citation", (ctx: LinkWorld & CiteWorld) =>
 );
 
 /** The text drawn as the followed quote. */
-const highlighted = (ctx: LinkWorld) =>
+export const highlighted = (ctx: ThreadWorld) =>
   (hostState(ctx, "timeline").items as Array<{ lines: Array<{ text: any }> }>)
     .flatMap((item) => item.lines)
     .map((line) =>
@@ -356,7 +545,7 @@ step("the earlier reply is shown with {string}", async (ctx: LinkWorld, told: st
 });
 
 /** The quote as its chip in the sent message draws it. */
-const chip = (ctx: LinkWorld) => `❝ “${sentenceOf(ctx.linked!)}”`;
+const chip = (ctx: LinkWorld) => `❝ ${ctx.linked!.replace("-", " ")} “${sentenceOf(ctx.linked!)}”`;
 
 async function expectUnavailable(ctx: LinkWorld, told: string) {
   await render(ctx);
@@ -380,14 +569,14 @@ step(
 
 step("the user opens the quote in the sent message", async (ctx: LinkWorld) => {
   const screen = await snapshot(ctx);
-  expect(screen).toContain("❝ “Too slow?”");
+  expect(screen).toContain(chip(ctx));
   expect(screen).not.toContain("citation://");
-  await clickText(ctx, "❝ “Too slow?”");
+  await chooseCommand(ctx, "Open a quote in the conversation…");
   await render(ctx);
 });
 
 step("the quoted text and {string} are shown", async (ctx: LinkWorld, comment: string) => {
-  // In the opened quote itself: the row in the conversation shows only one of the two.
+  // In the opened quote itself, not only in the conversation.
   const shown = (select(ctx).detail ?? []).join("\n");
   expect(shown).toContain(`“${sentenceOf("Reply-3")}”`);
   expect(shown).toContain(comment);

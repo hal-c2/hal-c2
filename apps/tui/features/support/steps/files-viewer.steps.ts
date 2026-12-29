@@ -107,7 +107,9 @@ step("the file's text is shown", (ctx: World) => expectShown(ctx, false));
 step("the user switches to the source", async (ctx: World) => {
   await pressKey(ctx, "s");
 });
-step("the user switches back", async (ctx: World) => {
+/** `switchBack`: what else than a file's source another feature's steps switched from. */
+step("the user switches back", async (ctx: World & { switchBack?: () => Promise<void> }) => {
+  if (ctx.switchBack) return ctx.switchBack();
   await pressKey(ctx, "s");
 });
 
@@ -450,7 +452,7 @@ step(
   async (ctx: ViewerWorld & FilesWorld, path: string) => {
     servesWrites(ctx);
     // As a link to it in the conversation opens it.
-    ctx.host!.dispatch("files.view", { path });
+    ctx.host!.dispatch("files.view", { path, linked: true });
     await settle(ctx);
     expect(viewer(ctx)).toMatchObject({ path, status: "ready" });
     await pressKey(ctx, "i");

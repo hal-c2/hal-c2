@@ -66,6 +66,28 @@ defmodule HalC2.Orchestration.ContinuationRetryTest do
     assert [_] = runs_after(2)
   end
 
+  test "is sent again under the notice it had, or one that says a turn was resumed" do
+    fail(2)
+    summary = "HAL-C2 restarted and stopped background work"
+    commit("t1", [{"message", continuation(1), %{"notification" => %{"summary" => summary}}}])
+    ContinuationRetry.sweep(due_in("t1", 1))
+    assert %{"notification" => %{"summary" => ^summary}} = entities("message")[continuation(2)]
+
+    # A message of an MC from before the notice has none.
+    fail(3, message: "message:restart-continuation:old")
+    ContinuationRetry.sweep(due_in("t1", 1))
+
+    assert %{"notification" => %{"summary" => "HAL-C2 restarted and resumed this turn"}} =
+             entities("message")[continuation(3)]
+  end
+
+  test "is sent again in the mode the turn it continues was sent in" do
+    fail(2)
+    commit("t1", [{"run", "r2", %{"interactionMode" => "plan"}}])
+    ContinuationRetry.sweep(due_in("t1", 1))
+    assert [%{"interactionMode" => "plan"}] = runs_after(2)
+  end
+
   test "waits three minutes the second time, and is not sent a third" do
     fail(2)
     fail(3)

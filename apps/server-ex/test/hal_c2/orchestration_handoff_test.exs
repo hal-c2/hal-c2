@@ -279,6 +279,19 @@ defmodule HalC2.Orchestration.HandoffTest do
     assert Handoff.transcript(state(with_images), 2) ==
              "## Run 1\n\nUser: [User attached one or more files without additional text. Respond using the conversation context and the attached files.]\n\nAssistant: a button"
 
+    # Asked for with ultrathink, its provider read that before the prompt.
+    ultrathink =
+      Enum.map(with_images, fn
+        {"message", %{"role" => "user"} = message} ->
+          {"message", %{message | "text" => "Ultrathink:"}}
+
+        row ->
+          row
+      end)
+
+    assert Handoff.transcript(state(ultrathink), 2) =~
+             "User: Ultrathink:\n[User attached one or more files without additional text."
+
     # Words of its own are replayed as stored.
     worded =
       Enum.map(with_images, fn
@@ -3478,6 +3491,19 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert %{window: 32_000, reserve: 16_000, reported: false} = room.([], "small")
       assert %{window: 128_000, reported: false} = room.([], "unknown")
       assert %{window: 64_000, reported: true} = room.([window(64_000)], "big")
+    end
+
+    test "is sized by the window the message's model runs with over an earlier report" do
+      room = fn entities, given ->
+        message = %{text: "", attachments: [], model: "m", window: given}
+        Handoff.room(state(entities), %{"id" => "pt"}, message)
+      end
+
+      assert %{window: 500_000, reserve: 125_000, reported: true} =
+               room.([window(200_000)], 500_000)
+
+      assert %{window: 1_000_000, reported: false} = room.([], 1_000_000)
+      assert %{window: 200_000} = room.([window(200_000)], nil)
     end
 
     test "keeps an earlier run's answer the room its own model could have filled" do

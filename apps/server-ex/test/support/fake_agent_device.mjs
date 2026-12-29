@@ -7,6 +7,11 @@
 // The daemon goes away with its daemon.json, or after two minutes in which nobody asked
 // it anything, so none outlives its test for long.
 //
+// Its record names it as the real one's does (`pid`, `processStartTime`, `stateDir`), and
+// `calls.log` in the state directory lists the commands run there that start or stop one. A
+// `daemon.lock` there that reads "old" keeps a daemon from starting: the command fails, and
+// says so as the real one does.
+//
 // With FAKE_AGENT_DEVICE_OUTLIVES_STOP set, `daemon stop` fails and the daemon runs on, as
 // the one of an MC that crashed does.
 //
@@ -39,6 +44,32 @@ const readState = () => {
   } catch {
     return undefined;
   }
+};
+
+const logCall = () => {
+  Fs.mkdirSync(stateDir, { recursive: true });
+  Fs.appendFileSync(Path.join(stateDir, "calls.log"), `${args.slice(0, 2).join(" ")}\n`);
+};
+
+const locked = () => {
+  const lockPath = Path.join(stateDir, "daemon.lock");
+  if (!Fs.existsSync(lockPath) || Fs.readFileSync(lockPath, "utf8") !== "old") return undefined;
+  return {
+    success: false,
+    error: {
+      code: "COMMAND_FAILED",
+      message: "Failed to start daemon",
+      hint: `${lockPath} still exists without a daemon. Remove it once no daemon runs.`,
+      details: {
+        kind: "daemon_startup_failed",
+        stateDir,
+        lockPath,
+        startError: "daemon process 4242 exited before readiness with code 1",
+        daemonLogTail:
+          "starting\n\u001b[31mdaemon.lock was written by agent-device 0.9.0\u001b[0m\n",
+      },
+    },
+  };
 };
 
 const serve = () => {
@@ -86,7 +117,19 @@ const serve = () => {
 
   server.listen(0, "127.0.0.1", () => {
     const { port } = server.address();
-    const state = { httpPort: port, token: TOKEN, version: "0.21.12" };
+    const processStartTime = ChildProcess.execFileSync(
+      "ps",
+      ["-o", "lstart=", "-p", `${process.pid}`],
+      { encoding: "utf8" },
+    ).trim();
+    const state = {
+      httpPort: port,
+      token: TOKEN,
+      version: "0.21.12",
+      pid: process.pid,
+      processStartTime,
+      stateDir,
+    };
     Fs.writeFileSync(`${stateFile}.new`, JSON.stringify(state));
     Fs.renameSync(`${stateFile}.new`, stateFile);
     setInterval(() => {
@@ -105,6 +148,7 @@ const post = (base, path, body, token = TOKEN) =>
 if (args[0] === "fake-serve") {
   serve();
 } else if (args[0] === "daemon") {
+  logCall();
   if (process.env.FAKE_AGENT_DEVICE_OUTLIVES_STOP) process.exit(1);
   const state = readState();
   if (state) await post(`http://127.0.0.1:${state.httpPort}`, "/fake/exit", {}).catch(() => {});
@@ -140,8 +184,13 @@ if (args[0] === "fake-serve") {
   }
   console.log("ok");
 } else {
+  logCall();
+  const refusal = locked();
+  if (refusal) {
+    console.log(JSON.stringify(refusal));
+    process.exit(1);
+  }
   if (!readState()) {
-    Fs.mkdirSync(stateDir, { recursive: true });
     ChildProcess.spawn(process.execPath, [process.argv[1], "fake-serve"], {
       detached: true,
       stdio: "ignore",

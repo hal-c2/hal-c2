@@ -123,13 +123,12 @@ defmodule HalC2.Projects do
           "deletedAt" => nil
         }
 
-        project =
-          case repository_identity(root) do
-            nil -> project
-            identity -> Map.put(project, "repositoryIdentity", identity)
-          end
+        found = look_up(root)
+        identity = with :later <- found, do: nil, else: ({:ok, identity} -> identity)
+        project = identify(identity).(project)
 
         {:ok, _} = HalC2.Streams.commit(id, :project, [{"project", id, Patch.diff(nil, project)}])
+        if found == :later, do: identify_later(id)
         {:ok, contract(project)}
     end
   end
@@ -174,18 +173,29 @@ defmodule HalC2.Projects do
 
       nil ->
         # A moved project belongs to the repository of its new folder, if any.
+        found = if root, do: look_up(root)
+
         identify =
-          case fields["workspaceRoot"] do
-            nil -> & &1
-            root -> identify(repository_identity(root))
+          case found do
+            nil -> fn next, _current -> next end
+            {:ok, identity} -> fn next, _current -> identify(identity).(next) end
+            # Named its own folder again, it keeps what it had.
+            :later -> &if(&2["workspaceRoot"] == root, do: &1, else: identify(nil).(&1))
           end
 
         # An update that changes nothing keeps the update time, so nothing is recorded.
-        update(id, fn current ->
-          next = current |> Map.merge(fields) |> identify.()
-          next = if next == current, do: current, else: Map.put(next, "updatedAt", Entities.now())
-          organize(next, m)
-        end)
+        updated =
+          update(id, fn current ->
+            next = current |> Map.merge(fields) |> identify.(current)
+
+            next =
+              if next == current, do: current, else: Map.put(next, "updatedAt", Entities.now())
+
+            organize(next, m)
+          end)
+
+        if found == :later, do: identify_later(id)
+        updated
 
       owner ->
         {:error,
@@ -373,9 +383,24 @@ defmodule HalC2.Projects do
   # store that cannot be read.
   defp trust_store, do: Application.get_env(:hal_c2, :trust_store, HalC2.Store)
 
+  # `repository_identity/1` for a project being added or moved, which does not wait for a
+  # checkout that is slow to read: `:later` (`identify_later/1`) once one git command took
+  # longer than `:repository_lookup_ms`.
+  defp look_up(root) do
+    ms = Application.get_env(:hal_c2, :repository_lookup_ms, 2_000)
+
+    case HalC2.Git.bounded(ms, fn -> repository_identity(root) end) do
+      {:ok, identity} -> {:ok, identity}
+      {:error, _slow} -> :later
+    end
+  end
+
+  defp identify_later(id), do: HalC2.Streams.Tasks.start(fn -> identify_repository(id) end)
+
   @doc """
-  The repository a checkout belongs to, as the contracts' `RepositoryIdentity`: its
-  most telling remote (`upstream`, else `origin`, else the first by name), normalized
+  The repository a checkout belongs to, as the contracts' `RepositoryIdentity`: that of the
+  remote `gh repo set-default` marked, else its most telling remote (`upstream`, else
+  `origin`, else the first by name), normalized
   as `HalC2.AgentSessions.remote_key/1` does. A remote that is a folder names no
   repository and is skipped. A bare repository's root is its git dir. Nil outside a
   repository or without a hosted remote.
@@ -433,22 +458,39 @@ defmodule HalC2.Projects do
     end
   end
 
+  @remote_settings "^remote\\..*\\.(url|gh-resolved)$"
+
   defp primary_remote(root, git) do
-    with {:ok, out} <- HalC2.Git.ok(root, ~w(config --get-regexp ^remote\\..*\\.url$), git) do
-      remotes =
+    with {:ok, out} <-
+           HalC2.Git.ok(root, ["config", "--get-regexp", @remote_settings], git) do
+      settings =
         for line <- String.split(out, "\n", trim: true),
-            [_, name, url] <- [Regex.run(~r/^remote\.(.+)\.url\s+(.+)$/, String.trim(line))],
-            not folder?(url),
-            into: %{},
-            do: {name, String.trim(url)}
+            [_, name, field, value] <-
+              [Regex.run(~r/^remote\.(.+?)\.(url|gh-resolved)\s+(.+)$/, String.trim(line))],
+            do: {name, field, String.trim(value)}
 
-      name =
-        Enum.find(["upstream", "origin"], &Map.has_key?(remotes, &1)) ||
-          remotes |> Map.keys() |> Enum.sort() |> List.first()
+      remotes = for {name, "url", url} <- settings, not folder?(url), into: %{}, do: {name, url}
+      names = Enum.sort_by(Map.keys(remotes), &{&1 != "upstream", &1 != "origin", &1})
+      marks = for {name, "gh-resolved", mark} <- settings, remotes[name], do: {name, mark}
 
-      if name, do: {:ok, {name, remotes[name]}}, else: :none
+      if name = marked_remote(marks, names, remotes) || List.first(names),
+        do: {:ok, {name, remotes[name]}},
+        else: :none
     end
   end
+
+  # The remote of the repository `gh repo set-default` chose. It marks one remote with `base`,
+  # for that remote's own repository, or with the `OWNER/REPO` of another on its host, which
+  # counts when a remote fetches it. Several marks choose nothing.
+  defp marked_remote([{name, "base"}], _names, _remotes), do: name
+
+  defp marked_remote([{name, mark}], names, remotes) do
+    key = &HalC2.AgentSessions.remote_key(without_credentials(remotes[&1]))
+    [host | _] = String.split(key.(name), "/")
+    Enum.find(names, &(key.(&1) == "#{host}/#{String.downcase(mark)}"))
+  end
+
+  defp marked_remote(_marks, _names, _remotes), do: nil
 
   # A remote that is a path, not a host to reach.
   defp folder?(url) do
@@ -494,8 +536,8 @@ defmodule HalC2.Projects do
   recorded one, ones imported from an earlier install, and checkouts whose remote changed.
   Any field that differs is stored again (capitals, the remote's name), so projects stored
   before a correction take it once; an identity that is already right is not written. A
-  folder that is gone or has no remote keeps what it had. Not a user edit, so the update
-  time stays.
+  folder that is gone, has no remote or is not read in time keeps what it had. Not a user
+  edit, so the update time stays.
   """
   def identify_repositories do
     for {{_mc, id}, {"project", project}} <- HalC2.Shell.query(mc: :local, kind: "project"),
@@ -515,7 +557,13 @@ defmodule HalC2.Projects do
 
   defp identify_checkout(id, %{} = project) do
     root = project["workspaceRoot"]
-    identity = if project["deletedAt"] == nil, do: repository_identity(root)
+
+    # A git that never answers would keep every project after this one waiting.
+    identity =
+      with nil <- project["deletedAt"],
+           {:ok, identity} <- HalC2.Git.bounded(30_000, fn -> repository_identity(root) end),
+           do: identity,
+           else: (_ -> nil)
 
     if identity != nil and identity != project["repositoryIdentity"] do
       # git was asked about `root`: a project moved meanwhile has its new folder's.

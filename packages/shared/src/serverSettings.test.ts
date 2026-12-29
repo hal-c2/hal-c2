@@ -628,6 +628,21 @@ describe("serverSettings helpers", () => {
     });
   });
 
+  it("switches one source control host and leaves the others as they were", () => {
+    const current = {
+      ...DEFAULT_SERVER_SETTINGS,
+      offeredSourceControlProviders: { forgejo: true, github: false },
+    };
+    const saved = applyServerSettingsPatch(current, {
+      offeredSourceControlProviders: { gitlab: true, forgejo: false },
+    });
+    expect(saved.offeredSourceControlProviders).toEqual({
+      forgejo: false,
+      github: false,
+      gitlab: true,
+    });
+  });
+
   it("stores background activity profiles as a versioned object and syncs legacy aliases", () => {
     const next = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       backgroundActivity: {

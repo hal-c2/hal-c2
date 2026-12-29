@@ -76,7 +76,7 @@ async function machines(ctx: NewProjectsWorld): Promise<Asked[]> {
       },
     } as unknown as ProjectAdder;
   };
-  Object.assign(ctx.fake!.client, { onMachine });
+  ctx.fake!.override("onMachine", onMachine);
   ctx.fake!.override("publishRepository", (async (input: { repository: string }, id: string) => {
     ctx.publishing!.push(statusText(ctx));
     asked.push({ machine: id, method: "publishRepository", input });

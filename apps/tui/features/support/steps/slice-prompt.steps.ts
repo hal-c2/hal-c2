@@ -288,7 +288,7 @@ step("the user sends a prompt with a file reference", async (ctx: ThreadWorld) =
   await settle(ctx);
   expect(sent(ctx)).toHaveLength(1);
   const text = sent(ctx)[0]!.args[1] as string;
-  expect(text).toBe("Fix the rounding in @src/cart.ts please");
+  expect(text).toBe("Fix the rounding in [cart.ts](src/cart.ts) please");
   // The server echoes the turn's message into the thread.
   await updateThread(ctx, (detail) => ({
     messages: [...detail.messages, message("m-sent", "user", text, 1)],
@@ -297,8 +297,8 @@ step("the user sends a prompt with a file reference", async (ctx: ThreadWorld) =
 });
 
 step("the sent message shows the reference inline", async (ctx: World) => {
-  expect(timelineText(ctx)).toContain("Fix the rounding in @src/cart.ts please");
-  expect(await settle(ctx)).toContain("Fix the rounding in @src/cart.ts please");
+  expect(timelineText(ctx)).toContain("Fix the rounding in cart.ts please");
+  expect(await settle(ctx)).toContain("Fix the rounding in cart.ts please");
   // The prompt is clear again: no chip is left behind.
   expect(composer(ctx).references).toEqual([]);
 });

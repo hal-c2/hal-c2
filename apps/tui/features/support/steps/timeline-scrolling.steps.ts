@@ -1,7 +1,7 @@
 // features/timeline/scrolling-and-links.feature on the terminal client: a long
 // thread read through the real timeline view (a scroll view over the host's
 // rows), its scroll offset read back from the QML object.
-import { expect } from "bun:test";
+import { expect, setSystemTime } from "bun:test";
 import type { OrchestrationThread } from "@hal-c2/contracts";
 
 import { step } from "../../steps.ts";
@@ -12,6 +12,7 @@ import {
   hostState,
   latestTurn,
   message,
+  numberedLines,
   openThread,
   plain,
   recorded,
@@ -26,7 +27,7 @@ import { KEYMAP_LAYERS } from "../../../src/keymap.ts";
 import { synced, type SyncWorld } from "../streamSyncWorld.ts";
 import { addCommand, startRun } from "../turnWorld.ts";
 
-interface ScrollWorld extends ThreadWorld {
+export interface ScrollWorld extends ThreadWorld {
   /** The offset the view was at when a step noted it. */
   offset?: number;
   /** The reply the agent is writing, as it stands. */
@@ -37,16 +38,16 @@ interface ScrollWorld extends ThreadWorld {
 
 const LONG = 40;
 
-const timelineView = (ctx: ScrollWorld) => findObject(ctx, "timeline");
-const offset = (ctx: ScrollWorld) => Number(timelineView(ctx).get("contentY"));
+export const timelineView = (ctx: ScrollWorld) => findObject(ctx, "timeline");
+export const offset = (ctx: ScrollWorld) => Number(timelineView(ctx).get("contentY"));
 /** Rows between the bottom of the view and the bottom of the content. */
 const fromEnd = (ctx: ScrollWorld) => {
   const view = timelineView(ctx);
   return Number(view.get("contentHeight")) - Number(view.get("layoutHeight")) - offset(ctx);
 };
-const atEnd = (ctx: ScrollWorld) => fromEnd(ctx) <= 1;
+export const atEnd = (ctx: ScrollWorld) => fromEnd(ctx) <= 1;
 
-const replies = (count: number, prefix = "Reply", from = 0) =>
+export const replies = (count: number, prefix = "Reply", from = 0) =>
   Array.from({ length: count }, (_, i) =>
     message(
       `${prefix}-${i}`,
@@ -56,12 +57,12 @@ const replies = (count: number, prefix = "Reply", from = 0) =>
     ),
   );
 
-async function render(ctx: ScrollWorld) {
+export async function render(ctx: ScrollWorld) {
   await snapshot(ctx);
   await snapshot(ctx);
 }
 
-async function scrollUp(ctx: ScrollWorld, pages = 2) {
+export async function scrollUp(ctx: ScrollWorld, pages = 2) {
   for (let i = 0; i < pages; i += 1) {
     await pressKey(ctx, "PgUp");
     await snapshot(ctx);
@@ -147,6 +148,51 @@ step("the view does not move", (ctx: ScrollWorld) => {
   expect(offset(ctx)).toBe(ctx.offset!);
 });
 
+step("the timeline is following a streaming reply", async (ctx: ScrollWorld) => {
+  const cell = "a long description of what this part of the cart costs";
+  await writeReply(ctx, `| item | why |\n| --- | --- |\n| cart | ${cell} |\n| tax | ${cell} |`);
+  expect(atEnd(ctx)).toBe(true);
+});
+
+/** One wheel event over the row that shows `text`. */
+async function wheelOver(ctx: ScrollWorld, text: string, direction: "up" | "right") {
+  const y = (await snapshot(ctx)).split("\n").findIndex((row) => row.includes(text));
+  expect(y).toBeGreaterThanOrEqual(0);
+  await ctx.app!.mockMouse.scroll(50, y, direction);
+  await settle();
+}
+
+step(
+  "the user scrolls horizontally across a table with a slight upward drift",
+  async (ctx: ScrollWorld) => {
+    // The clock stands still over the swipe, so its events are as close as a trackpad's.
+    setSystemTime(new Date());
+    try {
+      for (const direction of ["right", "right", "up", "right", "up", "right"] as const)
+        await wheelOver(ctx, "tax", direction);
+    } finally {
+      setSystemTime();
+    }
+  },
+);
+
+step("the timeline keeps following new text", async (ctx: ScrollWorld) => {
+  expect(atEnd(ctx)).toBe(true);
+  await writeReply(ctx, `${ctx.reply}\n\nThe totals are checked.`);
+  expect(await snapshot(ctx)).toContain("The totals are checked.");
+  expect(atEnd(ctx)).toBe(true);
+  const end = offset(ctx);
+  // Once the swipe is over, the wheel scrolls the timeline again.
+  setSystemTime(new Date(Date.now() + 1_000));
+  try {
+    await wheelOver(ctx, "tax", "up");
+  } finally {
+    setSystemTime();
+  }
+  await snapshot(ctx);
+  expect(offset(ctx)).toBeLessThan(end);
+});
+
 // --- scrolling away --------------------------------------------------------------------
 
 step("the agent is writing its reply", async (ctx: ScrollWorld) => {
@@ -161,7 +207,10 @@ step("the user has scrolled away from the end while the agent writes", async (ct
 });
 
 step("the view stays on that message while the reply grows", async (ctx: ScrollWorld) => {
+  const height = () => Number(timelineView(ctx).get("contentHeight"));
+  const before = height();
   await writeReply(ctx, `${ctx.reply}\n\nThen it is added to the total.`);
+  expect(height()).toBeGreaterThan(before);
   expect(offset(ctx)).toBe(ctx.offset!);
 });
 
@@ -393,6 +442,31 @@ step("the user has paged back to an older window of a long thread", async (ctx: 
   expect(older.windowEnd).toBeLessThan(older.rowCount);
 });
 
+step("the agent has answered with {int} lines", async (ctx: ScrollWorld, count: number) => {
+  ctx.reply = numberedLines(count);
+  await updateThread(ctx, () => ({ messages: [message("m-long", "assistant", ctx.reply!, 1)] }));
+});
+
+step("the thread is shown", render);
+
+step("the reply's {word} line is on screen", async (ctx: ScrollWorld, which: string) => {
+  const line = ctx.reply!.split("  \n").at(which === "first" ? 0 : -1)!;
+  expect(await snapshot(ctx)).toContain(line);
+});
+
+step("the user goes to the start of the thread", async (ctx: ScrollWorld) => {
+  await pressKey(ctx, "Ctrl+Home");
+  await render(ctx);
+});
+
+step(
+  "the agent is writing a reply that has {int} lines so far",
+  async (ctx: ScrollWorld, count: number) => {
+    await writeReply(ctx, numberedLines(count));
+    expect(await snapshot(ctx)).toContain(`Line ${count} of ${count}.`);
+  },
+);
+
 step("the user presses Ctrl+End", async (ctx: ScrollWorld) => {
   await pressKey(ctx, "Ctrl+End");
   await render(ctx);
@@ -411,11 +485,11 @@ step('"Scroll to end" is no longer offered', async (ctx: ScrollWorld) => {
 
 // --- the newest turns ------------------------------------------------------------------
 
-// A client's window holds the newest runs with about 200 turn items between them
-// (client-runtime's THREAD_WINDOW_ITEMS): fifteen runs of twenty commands are more.
+// A client's window holds the newest runs with about 150 turn items between them
+// (client-runtime's THREAD_WINDOW_ITEMS): fifteen runs of fifteen commands are more.
 const RUNS = 15;
-const COMMANDS_PER_RUN = 20;
-const WINDOW_ITEMS = 200;
+const COMMANDS_PER_RUN = 15;
+const WINDOW_ITEMS = 150;
 
 step("the thread has more turns than a client loads at once", async (ctx: SyncWorld) => {
   for (let run = 0; run < RUNS; run += 1) {
@@ -430,12 +504,12 @@ step("the user opens it again", async (ctx: SyncWorld) => {
 
 step("the client asks its MC for the newest turns only", (ctx: SyncWorld) => {
   const asked = ctx.synced!.mc.subs.at(-1)!;
-  expect(asked.window).toEqual({ items: WINDOW_ITEMS });
+  expect(asked.window).toEqual({ items: WINDOW_ITEMS, partial: true });
 });
 
 step("only those turns are sent and shown", (ctx: SyncWorld) => {
   const asked = ctx.synced!.mc.subs.at(-1)!;
-  // Ten runs of twenty make the 200 items; the five before them stay with the MC.
+  // Ten runs of fifteen make the 150 items; the five before them stay with the MC.
   expect(asked.floor).toBe(RUNS - WINDOW_ITEMS / COMMANDS_PER_RUN + 1);
   const sent = asked.rows!.filter((row) => row.startsWith("turn-item:"));
   expect(sent).toHaveLength(WINDOW_ITEMS);

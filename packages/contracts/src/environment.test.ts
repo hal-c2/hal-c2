@@ -24,6 +24,13 @@ describe("ExecutionEnvironmentDescriptor", () => {
     ).toBe(true);
   });
 
+  it("reads an installation kind a later server adds, and none from an older one", () => {
+    expect(decodeDescriptor(descriptor).installation).toBeUndefined();
+    expect(decodeDescriptor({ ...descriptor, installation: "homebrew" }).installation).toBe(
+      "homebrew",
+    );
+  });
+
   it("treats a missing pull-request capability as unsupported under version skew", () => {
     expect(decodeDescriptor(descriptor).capabilities.pullRequests).toBeUndefined();
   });

@@ -6,8 +6,10 @@ defmodule HalC2.Orchestration.SubagentWaits do
   (hal-c2#3039). Once nothing is pending the item is `"running"` again, without
   `"waitingOn"`; an ended task is left as it is, and settling it drops the field.
 
-  The child's sidebar row carries its latest pending request, so the service follows
-  the local shell rows, and on start reads them all again, so a restart misses nothing.
+  An approval, which only the user can give, wins over a question asked since. The child's
+  sidebar row carries its pending requests, so the service follows the local shell rows, and on start reads them all again. A restart may have ended both
+  the request and the run that made it, so a child is also checked at the first row that
+  says it works, whatever it waits on: its item may still read "waiting".
   Only app-owned tasks are covered: a provider's own subagent asks in its parent's
   thread, and its request is not told apart from the parent's. `sync/0` returns once
   every row seen so far is applied.
@@ -28,23 +30,19 @@ defmodule HalC2.Orchestration.SubagentWaits do
   def sync, do: GenServer.call(__MODULE__, :sync, :infinity)
 
   @doc "What a thread's sidebar row says it waits on: nil, `\"approval\"` or `\"question\"`."
-  def waiting_on(%{"pendingRuntimeRequest" => %{"kind" => "user_input"}}), do: "question"
-  def waiting_on(%{"pendingRuntimeRequest" => %{}}), do: "approval"
-  def waiting_on(_row), do: nil
+  def waiting_on(row) do
+    case Enum.map(HalC2.Projection.Shell.user_requests(row), & &1["kind"]) do
+      [] -> nil
+      kinds -> if Enum.all?(kinds, &(&1 == "user_input")), do: "question", else: "approval"
+    end
+  end
 
   @impl true
   def init(_opts) do
     :ok = HalC2.Shell.subscribe(self())
 
-    # Rows delivered to an earlier run of the service may never have been applied, so a
-    # child still working is checked again too: its item may still read "waiting".
-    rows =
-      for {{_mc, id}, {"thread", row}} <- HalC2.Shell.query(mc: :local, kind: "thread"),
-          subagent_parent(row) != nil,
-          row["activeRunId"] != nil or waiting_on(row) != nil,
-          do: {id, {"thread", row}}
-
-    {:ok, apply_rows(Map.new(rows, fn {id, _} -> {id, :unknown} end), rows)}
+    rows = for {{_mc, id}, row} <- HalC2.Shell.query(mc: :local, kind: "thread"), do: {id, row}
+    {:ok, apply_rows(%{}, rows)}
   end
 
   @impl true
@@ -56,20 +54,24 @@ defmodule HalC2.Orchestration.SubagentWaits do
 
   def handle_info(_other, seen), do: {:noreply, seen}
 
-  # `seen` holds each waiting child's wait, by child id (`:unknown` until first shown).
+  # `seen` holds what each child checked since the start waits on, by child id.
   defp apply_rows(seen, rows), do: Enum.reduce(rows, seen, &apply_row/2)
 
   defp apply_row({child_id, {"thread", row}}, seen) do
     parent_id = subagent_parent(row)
     wait = if row["deletedAt"] == nil, do: waiting_on(row)
 
-    cond do
-      parent_id == nil or Map.get(seen, child_id) == wait ->
-        seen
+    shown? =
+      case seen do
+        %{^child_id => shown} -> shown == wait
+        _ -> wait == nil and row["activeRunId"] == nil
+      end
 
-      true ->
-        show(parent_id, child_id, wait)
-        if wait, do: Map.put(seen, child_id, wait), else: Map.delete(seen, child_id)
+    if parent_id == nil or shown? do
+      seen
+    else
+      show(parent_id, child_id, wait)
+      Map.put(seen, child_id, wait)
     end
   end
 
@@ -83,16 +85,18 @@ defmodule HalC2.Orchestration.SubagentWaits do
 
   defp subagent_parent(_row), do: nil
 
+  # A child sent a follow-up has a task for each: the open one is what waits.
   defp show(parent_id, child_id, wait) do
     HalC2.Streams.transact(parent_id, :thread, fn state ->
       task =
         Enum.find(
           StreamState.list(state, "subagent"),
-          &(&1["origin"] == "app_owned" and &1["childThreadId"] == child_id)
+          &(&1["origin"] == "app_owned" and &1["childThreadId"] == child_id and
+              &1["status"] not in @terminal)
         )
 
       change =
-        task && task["status"] not in @terminal &&
+        task &&
           Orchestration.upsert(
             state,
             "turn-item",

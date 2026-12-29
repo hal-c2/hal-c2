@@ -20,7 +20,7 @@ defmodule HalC2.ProviderUsageLimits.Codex do
 
   def installed?(instance \\ "codex") do
     case command(instance) do
-      [executable | _] -> System.find_executable(executable) != nil
+      [executable | _] -> HalC2.Executable.find(executable) != nil
       _ -> false
     end
   end

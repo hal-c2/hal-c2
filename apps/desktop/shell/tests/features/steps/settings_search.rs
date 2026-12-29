@@ -439,6 +439,9 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step("the Providers settings are shown", |world, _, _| {
+        if super::provider_fields::shown_after_removal(world)? {
+            return Ok(());
+        }
         let brick = shell(world)?;
         world.wait_for_with(
             |world| {

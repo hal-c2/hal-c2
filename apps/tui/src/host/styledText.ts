@@ -4,10 +4,21 @@ import { TextAttributes, type RGBA, type TextChunk } from "@opentui/core";
 import { printable } from "../controlCharacters.ts";
 import { clipCells } from "../format.ts";
 import { parseMarkdownTable, type MarkdownTable } from "../markdownTable.ts";
+import { MODEL_REFERENCE } from "../modelMentions.ts";
 import { parseThreadLink } from "../threadLinks.ts";
-import { FENCE_PATTERN } from "../timelineLinks.ts";
+import {
+  codeFences,
+  FENCE_PATTERN,
+  indentOf,
+  LIST_ITEM,
+  mapProseLines,
+  QUOTE,
+  withReferenceLinks,
+} from "../timelineLinks.ts";
 import type { Palette } from "../theme.ts";
 import { GONE_LINK, UNREACHABLE_LINK } from "./linkedThread.ts";
+import { listNumbers } from "./listNumbers.ts";
+import { hasRtl, readsRtl } from "./textDirection.ts";
 
 // Styled text for `Shell.state`: a QML `Text { text: line }` renders any
 // object with a `chunks` array, so the host pre-styles timeline lines and the
@@ -24,15 +35,21 @@ export interface ChunkStyle {
   readonly fg?: RGBA;
   readonly bg?: RGBA;
   readonly bold?: boolean;
+  readonly dim?: boolean;
   readonly italic?: boolean;
   readonly underline?: boolean;
   readonly strikethrough?: boolean;
   readonly link?: string;
+  /** Inline code: it reads left to right whatever is around it (`textDirection.ts`). */
+  readonly code?: boolean;
+  /** The text is that file's chip: a click opens it (`timelineRuns.ts`). */
+  readonly file?: FileLink;
 }
 
 export function chunk(text: string, style: ChunkStyle = {}): TextChunk {
   const attributes =
     (style.bold ? TextAttributes.BOLD : 0) |
+    (style.dim ? TextAttributes.DIM : 0) |
     (style.italic ? TextAttributes.ITALIC : 0) |
     (style.underline ? TextAttributes.UNDERLINE : 0) |
     (style.strikethrough ? TextAttributes.STRIKETHROUGH : 0);
@@ -43,6 +60,8 @@ export function chunk(text: string, style: ChunkStyle = {}): TextChunk {
     ...(style.bg ? { bg: style.bg } : {}),
     ...(attributes ? { attributes } : {}),
     ...(style.link ? { link: { url: style.link } } : {}),
+    ...(style.code ? { code: true } : {}),
+    ...(style.file ? { file: style.file } : {}),
   };
 }
 
@@ -52,6 +71,9 @@ export const styled = (...chunks: ReadonlyArray<TextChunk | null | false>): Styl
 
 /** The plain text of a styled line (steps and tests read it). */
 export const plainText = (text: StyledText): string => text.chunks.map((c) => c.text).join("");
+
+const LINK =
+  /(?<image>!)?\[(?<label>(?:\\.|\[(?:\\.|[^[\]\\\n])*\]|[^\]\\\n])*)\]\((?:<(?<angled>[^<>\n]*)>|(?<url>(?:[^()\s]|\([^()\s]*\))+))(?:\s+"[^"\n]*")?\)/u;
 
 // GitHub's inline Markdown, one span at a time: an underscore or a `www.` address
 // counts only where no letter or digit runs into it, so snake_case stays a word. Two
@@ -65,10 +87,10 @@ const INLINE = new RegExp(
     /~~(?<struck>[^~\n]+)~~/u.source,
     /\*(?<em>[^*\s][^*\n]*)\*/u.source,
     /(?<![\p{L}\p{N}_])_(?<emu>[^_\s][^_\n]*?)_(?![\p{L}\p{N}_])/u.source,
-    /(?<image>!)?\[(?<label>[^\]\n]*)\]\((?:<(?<angled>[^<>\n]*)>|(?<url>(?:[^()\s]|\([^()\s]*\))+))(?:\s+"[^"\n]*")?\)/u
-      .source,
+    LINK.source,
     /<(?<auto>https?:\/\/[^>\s]+)>/u.source,
-    /(?<![\p{L}\p{N}_/.])(?<www>www\.[^\s<>]*[^\s<>.,;:!?'"\]*_~])/u.source,
+    /(?<![\p{L}\p{N}_/.])(?<www>www\.[^\s<>]*[^\s<>.,;:!?،؛؟۔'"\]*_~])/u.source,
+    `(?<model>${MODEL_REFERENCE.source})`,
   ].join("|"),
   "gu",
 );
@@ -112,13 +134,85 @@ export function linkDestination(authored: string): string {
   return out + decodeEntities(authored.slice(last));
 }
 
+/** A file a link names, and the line it names there (null without one). */
+export interface FileLink {
+  readonly path: string;
+  readonly line: number | null;
+}
+
+// Where in a file a link points: `:42`, `:42:7`, `#L42`, and a range (`:42-64`, `#L42-L64`).
+const POSITION = /(?::(\d+)(?::\d+)?(?:-(\d+)(?::\d+)?)?|#L(\d+)(?:C\d+)?(?:-L?(\d+))?.*)$/;
+
+/** `text` without the place in a file it ends with, and that place's first and last line. */
+function splitPosition(text: string) {
+  const [place = "", colon, colonEnd, hash, hashEnd] = POSITION.exec(text) ?? [];
+  const [line, end] = [colon ?? hash, colonEnd ?? hashEnd];
+  return {
+    path: text.slice(0, text.length - place.length),
+    line: line === undefined ? null : Number(line),
+    end: end === undefined ? null : Number(end),
+  };
+}
+
+/**
+ * The file a link's destination, as written, names, in any script and with any punctuation
+ * (`app/(shop)/[id].tsx#L7`, `a.ts:7`, `a.ts:7-9`, `src\app\a.ts`). Null for what is no file: a
+ * web, mail or thread link, a bare address (`me@example.com`), a folder, and a path that is not
+ * safe to ask for.
+ */
+export function fileLink(destination: string): FileLink | null {
+  const at = splitPosition(destination);
+  // A relative path with a `\` before a letter is Windows', so each one separates names; one
+  // before punctuation alone (`my\_file.ts`) is Markdown's escape.
+  const written =
+    /\\[\p{L}\p{N}]/u.test(at.path) && !/^(?:[\\/]|[A-Za-z]:)/.test(at.path)
+      ? at.path.replaceAll("\\", "/")
+      : at.path;
+  const named = linkDestination(written).replace(/#.*$/, "");
+  let path = named;
+  try {
+    path = decodeURIComponent(named);
+  } catch {
+    // A `%` that encodes nothing is the file's own.
+  }
+  // A folder's name can hold a newline, which only asking the MC for the file needs.
+  if (!isSafeLink(at.path) || !isSafeLink(path.replaceAll("\n", ""))) return null;
+  if (/^(?:[a-z][a-z0-9+.-]+:|www\.)/i.test(path)) return null;
+  if (!/\.[\p{L}\p{N}_-]+$/u.test(path) || /^[^\\/]*@[^\\/]*$/.test(path)) return null;
+  return { path: path.replace(/^\.\//, ""), line: at.line };
+}
+
+// Files whose names have no extension.
+const BARE_FILE =
+  /^(?:README|LICENSE|CHANGELOG|Makefile|Dockerfile|Justfile|Gemfile|Rakefile|Procfile)$/i;
+
+/**
+ * The file inline code cites with a line (`src/app.ts:12`, `./bin/run:12`, `http.ts:42-64`), and
+ * what its chip reads. Null for what only looks like one: spreadsheet cells (`I/W217:220`), a
+ * host and its port (`localhost:3000`, `example.com:443`), and a path without a line.
+ */
+function citedFile(code: string): { readonly file: FileLink; readonly label: string } | null {
+  if (/\s|…|\.\.\.|:\/\//.test(code)) return null;
+  const { path, line, end } = splitPosition(code);
+  if (line === null || /[:#]/.test(path.replace(WINDOWS_DRIVE_PATH, "")) || !isSafeLink(path))
+    return null;
+  const parts = path.split(/[\\/]/);
+  const name = parts.at(-1)!;
+  if (/^(?:www\.|[^\\/]*@)|\.(?:com|org|net|io|dev|app|local|internal|lan)$/i.test(parts[0]!))
+    return null;
+  const extended = /\.[\p{N}_-]*\p{L}[\p{L}\p{N}_-]*$/u.test(name);
+  if (name === "" || !(extended || /^\.{1,2}[\\/]/.test(path) || BARE_FILE.test(name))) return null;
+  const file = { path: path.replace(/^\.\//, ""), line };
+  return { file, label: end === null ? code : `${name} L${line}–${end}` };
+}
+
 /**
  * Where a `www.` address ends, as GitHub reads it: trailing punctuation is no
  * part of it, nor a `)` that closes no `(` inside it.
  */
 function addressEnd(address: string): string {
   for (;;) {
-    const end = address.replace(/[.,;:!?'"*_~\]]+$/u, "");
+    const end = address.replace(/[.,;:!?،؛؟۔'"*_~\]]+$/u, "");
     if (!end.endsWith(")") || end.split(")").length <= end.split("(").length) return end;
     address = end.slice(0, -1);
   }
@@ -166,7 +260,7 @@ const ENTITIES: Record<string, string> = {
 };
 
 /** Character references (`&amp;`, `&#169;`) shown as their characters, as Markdown reads them. */
-function decodeEntities(text: string): string {
+export function decodeEntities(text: string): string {
   if (!text.includes("&")) return text;
   return text.replace(
     /&(?:#([0-9]+)|#[xX]([0-9a-fA-F]+)|([A-Za-z][A-Za-z0-9]*));/g,
@@ -182,7 +276,10 @@ function decodeEntities(text: string): string {
 
 const ESCAPABLE = `!"#$%&'()*+,-./:;<=>?@[\\]^_\`{|}~`;
 
-/** What a link reads instead of its written label, by address; null keeps the label. */
+/**
+ * What a link reads instead of its written label, by address, and what a model's reference
+ * (`model:claude/opus`) reads; null keeps what was written.
+ */
 export type LinkLabels = (url: string) => string | null;
 
 let linkLabels: LinkLabels | null = null;
@@ -198,6 +295,43 @@ export function withLinkLabels<T>(labels: LinkLabels | null, draw: () => T): T {
   }
 }
 
+/** What the chip of a file reads when another file of its text has the same name, by path. */
+let fileNames: ReadonlyMap<string, string> | null = null;
+
+const nameOf = (path: string) => path.split(/[\\/]/).at(-1)!;
+
+/**
+ * The files `markdown` links by their bare names where two of them share one, each with as much
+ * of its folder path as tells it from the others: `(a)/page.tsx` and `(b)/page.tsx`.
+ */
+function sharedNames(markdown: string): ReadonlyMap<string, string> | null {
+  if (markdown.split("](", 3).length < 3) return null;
+  const byName = new Map<string, Set<string>>();
+  mapProseLines(markdown, (line) => {
+    if (!line.includes("](")) return line;
+    for (const { groups } of line.matchAll(new RegExp(LINK, "gu"))) {
+      const path = groups!.image ? null : fileLink(groups!.angled ?? groups!.url!)?.path;
+      if (!path || linkDestination(groups!.label!) !== nameOf(path)) continue;
+      byName.set(nameOf(path), (byName.get(nameOf(path)) ?? new Set()).add(path));
+    }
+    return line;
+  });
+  const names = new Map<string, string>();
+  for (const paths of byName.values()) {
+    if (paths.size < 2) continue;
+    const split = [...paths].map((path) => path.split(/[\\/]/));
+    for (const [at, path] of [...paths].entries()) {
+      const own = split[at]!;
+      let kept = 2;
+      const tail = (parts: ReadonlyArray<string>) => parts.slice(-kept).join("/");
+      while (kept < own.length && split.some((one) => one !== own && tail(one) === tail(own)))
+        kept += 1;
+      names.set(path, tail(own));
+    }
+  }
+  return names.size > 0 ? names : null;
+}
+
 export function inlineMarkdown(text: string, palette: Palette, base: ChunkStyle = {}): TextChunk[] {
   const chunks: TextChunk[] = [];
   let last = 0;
@@ -205,8 +339,10 @@ export function inlineMarkdown(text: string, palette: Palette, base: ChunkStyle 
     if (value.length > 0) chunks.push(chunk(value, { fg: palette.text, ...base, ...style }));
   };
   const push = (value: string, style: ChunkStyle) => pushRaw(decodeEntities(value), style);
-  const linked = (label: string, url: string) =>
-    push(label, { fg: palette.accent, underline: true, link: url });
+  // A file opens in the client, so the terminal gets no address to open for it.
+  const linkStyle = (url: string, file: FileLink | null = null): ChunkStyle =>
+    file ? { fg: palette.accent, file } : { fg: palette.accent, underline: true, link: url };
+  const linked = (label: string, url: string) => push(label, linkStyle(url));
   // A span's content goes through the same pass, so escapes and character
   // references inside bold, italic, struck and link-label text read as they
   // do at the top level (`**snake\_case**` shows no backslash).
@@ -233,7 +369,7 @@ export function inlineMarkdown(text: string, palette: Palette, base: ChunkStyle 
   };
   // Inside a link label (`base.link` is set) the author's URL is the only
   // link: a label that is itself an address or a link stays plain text.
-  const inLabel = base.link !== undefined;
+  const inLabel = base.link !== undefined || base.file !== undefined;
   for (const match of text.matchAll(INLINE)) {
     const index = match.index ?? 0;
     const span = match.groups ?? {};
@@ -250,8 +386,16 @@ export function inlineMarkdown(text: string, palette: Palette, base: ChunkStyle 
       // Windows path, where it is the path's own separator and stays.
       if (ESCAPABLE.includes(span.esc) && !inWindowsPath(index)) pushRaw(span.esc, {});
       else pushRaw(`\\${span.esc}`, {});
-    } else if (span.code !== undefined) pushRaw(span.code, { fg: palette.warning });
-    else if (span.strong !== undefined || span.under !== undefined) {
+    } else if (span.code !== undefined) {
+      // One space at each end is Markdown's, there for code that begins or ends with a backtick.
+      const code =
+        /^\s[\s\S]*\s$/.test(span.code) && span.code.trim() !== ""
+          ? span.code.slice(1, -1)
+          : span.code;
+      const cited = inLabel ? null : citedFile(code);
+      if (cited) pushRaw(cited.label, { ...linkStyle("", cited.file), code: true });
+      else pushRaw(code, { fg: palette.warning, code: true });
+    } else if (span.strong !== undefined || span.under !== undefined) {
       pushInline(span.strong ?? span.under!, { bold: true });
     } else if (span.struck !== undefined) pushInline(span.struck, { strikethrough: true });
     else if (span.em !== undefined || span.emu !== undefined) {
@@ -259,19 +403,31 @@ export function inlineMarkdown(text: string, palette: Palette, base: ChunkStyle 
     } else if (authoredUrl !== undefined) {
       const url = linkDestination(authoredUrl);
       // Safe as written and as read: `\/host` and `&#47;/host` are network paths too.
-      const safe = isSafeLink(authoredUrl) && isSafeLink(url);
+      const file = span.image ? null : fileLink(authoredUrl);
+      const safe = file !== null || (isSafeLink(authoredUrl) && isSafeLink(url));
       const label = span.label !== "" ? span.label! : span.image ? url : "";
-      const now = safe ? (linkLabels?.(url) ?? null) : null;
+      const name = file && linkDestination(label) === nameOf(file.path) ? nameOf(file.path) : null;
+      const now =
+        name !== null
+          ? (fileNames?.get(file!.path) ?? name)
+          : safe
+            ? (linkLabels?.(url) ?? null)
+            : null;
+      const style = linkStyle(url, file);
       // Pushed raw: the replacement is plain text, never read as Markdown. A link that can
       // open nothing is no link.
       if (now === UNREACHABLE_LINK || now === GONE_LINK) pushRaw(now, { fg: palette.dim });
-      else if (now !== null) pushRaw(now, { fg: palette.accent, underline: true, link: url });
+      else if (now !== null) pushRaw(now, style);
       else if (label === "") push(match[0], {});
-      // An image with no alt text shows its address itself, and a file mention the file's
-      // name: plain, not reparsed.
-      else if (safe && (span.label === "" || url.split("/").at(-1) === label)) linked(label, url);
-      else if (safe) pushInline(label, { fg: palette.accent, underline: true, link: url });
+      // An image with no alt text shows its address itself, and a mention the last part of
+      // its address: plain, not reparsed.
+      else if (safe && (span.label === "" || url.split("/").at(-1) === label)) push(label, style);
+      else if (safe) pushInline(label, style);
       else pushInline(label, {});
+    } else if (span.model !== undefined) {
+      const name = linkLabels?.(span.model) ?? null;
+      if (name === null) pushRaw(span.model, {});
+      else pushRaw(name, { fg: palette.accent });
     } else if (span.auto !== undefined) linked(span.auto, span.auto);
     else if (span.www !== undefined) {
       // What is cut off the address is given back as plain text.
@@ -286,7 +442,14 @@ export function inlineMarkdown(text: string, palette: Palette, base: ChunkStyle 
   return chunks;
 }
 
-const sameStyle = (a: TextChunk, b: TextChunk) =>
+type Marked = TextChunk & { readonly code?: true; readonly file?: FileLink };
+
+/** The file a drawn chunk is the chip of. */
+export const chipFile = (part: object): FileLink | null => (part as Marked).file ?? null;
+
+const sameStyle = (a: Marked, b: Marked) =>
+  a.code === b.code &&
+  a.file === b.file &&
   a.fg === b.fg &&
   a.bg === b.bg &&
   (a.attributes ?? 0) === (b.attributes ?? 0) &&
@@ -386,45 +549,90 @@ export function sliceChunks(text: StyledText, from: number, width: number): Styl
 }
 
 const HEADING = /^[ \t]{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
-const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
-const QUOTE = /^[ \t]{0,3}>\s?(.*)$/;
 const RULE = /^[ \t]{0,3}([-*_])(?:\s*\1){2,}\s*$/;
 const TABLE_ROW = /^\s*\|.*\|\s*$/;
 
+const cellsIn = (parts: ReadonlyArray<TextChunk>) =>
+  parts.reduce((sum, part) => sum + Bun.stringWidth(part.text), 0);
+
+// Where a cell can break: at spaces, and around a character of a script written without them.
+const WORD_BREAK =
+  /\s+|(?<=[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}])|(?=[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}])/u;
+
 /**
- * A pipe table boxed across `width` in equal columns, header cells in the list
- * style, each cell's inline Markdown drawn and aligned as its column says. A cell
- * longer than its column wraps onto more lines of its row, or is cut to one line
- * when the table's cells are `collapsed`.
+ * How wide a table's columns are in `inner` cells: equal when that holds every cell, else no
+ * column narrower than its longest word, and the rest to the columns with the least. A table
+ * whose words alone take more is wider than `inner` when it `scrolls`, else its words are cut.
+ */
+function columnWidths(
+  columns: ReadonlyArray<ReadonlyArray<ReadonlyArray<TextChunk>>>,
+  inner: number,
+  scrolls: boolean,
+): number[] {
+  const count = columns.length;
+  const equal = columns.map((_, at) => Math.floor(inner / count) + (at < inner % count ? 1 : 0));
+  const widest = (at: number, separator: RegExp) =>
+    columns[at]!.reduce(
+      (most, cell) =>
+        plainText({ chunks: cell })
+          .split(separator)
+          .reduce((max, part) => Math.max(max, Bun.stringWidth(part)), most),
+      1,
+    );
+  const lines = columns.map((_, at) => widest(at, /\n/));
+  if (lines.every((cells, at) => cells <= equal[at]!)) return equal;
+  const words = columns.map((_, at) => widest(at, WORD_BREAK));
+  let spare = inner - words.reduce((sum, cells) => sum + cells, 0);
+  if (spare < 0)
+    return scrolls
+      ? words.map((cells, at) => Math.max(cells, Math.min(lines[at]!, equal[at]!)))
+      : equal;
+  const widths = [...words];
+  for (; spare > 0; spare -= 1) {
+    const short = widths.flatMap((cells, at) => (cells < lines[at]! ? [at] : []));
+    const least = (short.length > 0 ? short : [...widths.keys()]).reduce((a, b) =>
+      widths[b]! < widths[a]! ? b : a,
+    );
+    widths[least]! += 1;
+  }
+  return widths;
+}
+
+/**
+ * A pipe table boxed across `width`, header cells in the list style, each cell's inline
+ * Markdown drawn and aligned as its column says. A cell longer than its column wraps onto
+ * more lines of its row, and a `<br>` starts one.
  */
 function tableLines(
   table: MarkdownTable,
   width: number,
   palette: Palette,
-  collapsed: boolean,
+  scrolls: boolean,
 ): StyledText[] {
   const count = Math.max(1, table.head.length);
-  const inner = Math.max(count, width - count - 1);
-  const widths = Array.from(
-    { length: count },
-    (_, index) => Math.floor(inner / count) + (index < inner % count ? 1 : 0),
+  const parsed = (cells: ReadonlyArray<string>, style: ChunkStyle) =>
+    Array.from({ length: count }, (_, index) =>
+      inlineMarkdown(cells[index] ?? "", palette, { fg: palette.text, ...style }).map((part) =>
+        "code" in part ? part : { ...part, text: part.text.replace(/\s*<br\s*\/?>\s*/gi, "\n") },
+      ),
+    );
+  const head = parsed(table.head, { fg: palette.accent, bold: true });
+  const body = table.body.map((cells) => parsed(cells, {}));
+  const widths = columnWidths(
+    head.map((cell, index) => [cell, ...body.map((cells) => cells[index]!)]),
+    Math.max(count, width - count - 1),
+    scrolls,
   );
   const border = (left: string, mid: string, right: string) =>
     styled(chunk(left + widths.map((w) => "─".repeat(w)).join(mid) + right, { fg: palette.faint }));
-  const row = (cells: ReadonlyArray<string>, style: ChunkStyle): StyledText[] => {
-    const wrapped = widths.map((w, index) => {
-      const text = inlineMarkdown(cells[index] ?? "", palette, { fg: palette.text, ...style });
-      return collapsed ? [cutCells(text, w)[0]] : wrapChunks(text, w, 1);
-    });
+  const row = (cells: ReadonlyArray<TextChunk[]>): StyledText[] => {
+    const wrapped = widths.map((w, index) => wrapChunks(cells[index]!, w, 1));
     const height = Math.max(1, ...wrapped.map((lines) => lines.length));
     return Array.from({ length: height }, (_, line) =>
       styled(
         ...widths.flatMap((w, index) => {
           const parts = wrapped[index]![line] ?? [];
-          const spare = Math.max(
-            0,
-            w - parts.reduce((sum, part) => sum + Bun.stringWidth(part.text), 0),
-          );
+          const spare = Math.max(0, w - cellsIn(parts));
           const align = table.alignments[index];
           const before = align === "right" ? spare : align === "center" ? Math.floor(spare / 2) : 0;
           return [
@@ -440,9 +648,9 @@ function tableLines(
   };
   return [
     border("┌", "┬", "┐"),
-    ...row(table.head, { fg: palette.accent, bold: true }),
+    ...row(head),
     border("├", "┼", "┤"),
-    ...table.body.flatMap((cells) => row(cells, {})),
+    ...body.flatMap(row),
     border("└", "┴", "┘"),
   ];
 }
@@ -526,6 +734,8 @@ export interface MarkdownLine {
   };
   /** The table this line is in (counted from 0). */
   readonly table?: { readonly index: number; readonly table: MarkdownTable };
+  /** Its paragraph, list, quote or heading reads right to left (`textDirection.ts`). */
+  readonly rtl?: boolean;
   /** The alert this line titles (`> [!NOTE]`). */
   readonly alert?: string;
   /**
@@ -540,29 +750,144 @@ export interface MarkdownLine {
   };
 }
 
-const ALERT = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i;
+const ALERT = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|INSIGHT)\]\s*$/i;
+
+// The bars Claude's explanatory styles draw above and below a note.
+const INSIGHT = /^\s*`?★ Insight ─{3,}`?\s*$/;
+const INSIGHT_END = /^\s*`?─{3,}`?\s*$/;
+
+/** `markdown` with each of Claude's insights as an alert, quoted like GitHub's own. */
+function withInsights(markdown: string): string {
+  if (!markdown.includes("★ Insight")) return markdown;
+  const read = codeFences();
+  let inside = false;
+  return markdown
+    .split("\n")
+    .map((line) => {
+      const prose = read(line).kind === "prose";
+      if (prose && (inside ? INSIGHT_END : INSIGHT).test(line)) {
+        inside = !inside;
+        return inside ? "\n> [!INSIGHT]" : "";
+      }
+      return inside ? `> ${line}` : line;
+    })
+    .join("\n");
+}
+
+// A fold's own tags, alone on a line: what it holds is drawn open, under its summary.
+const FOLD =
+  /^\s*(?:<\/details>|<details(?:\s[^<>]*)?>\s*(?:<summary>(?<opened>.*)<\/summary>)?|<summary>(?<summary>.*)<\/summary>)\s*$/i;
+
+// What ends a list without a blank line before it: a heading, a quote, a code block, a table.
+const LIST_END = /^(?:#{1,6}\s|>|`{3}|~{3}|\|)/;
+
+// Code that is only text, which has no colours of its own.
+const PLAIN_CODE = /^(?:text|txt|plain|plaintext)?$/i;
+
+// Paragraphs as they were drawn in one set of colours. A reply being written is read again from
+// its start for each piece of it, and only its last paragraph differs. Kept up to a size, each
+// one counted as its characters and what drawing it takes at the least.
+const PARAGRAPHS_SIZE = 1_000_000;
+const paragraphSize = (raw: string) => raw.length + 200;
+const paragraphs = new Map<string, StyledText>();
+let paragraphsSize = 0;
+let paragraphColours: ReadonlyArray<RGBA> = [];
+
+function paragraph(raw: string, palette: Palette): StyledText {
+  // What a link reads can change under the same text.
+  if (raw.includes("model:") || (raw.includes("](") && (fileNames || raw.includes("hal-c2"))))
+    return { chunks: inlineMarkdown(raw, palette) };
+  // A palette is one object whose colours change with the theme.
+  const colours = [palette.text, palette.accent, palette.warning, palette.dim];
+  if (colours.some((colour, at) => colour !== paragraphColours[at])) {
+    paragraphs.clear();
+    paragraphsSize = 0;
+    paragraphColours = colours;
+  }
+  const kept = paragraphs.get(raw);
+  if (kept) {
+    // The one drawn longest ago goes first.
+    paragraphs.delete(raw);
+    paragraphs.set(raw, kept);
+    return kept;
+  }
+  // A copy: a part of a string keeps the whole of it in memory, here each version of the message.
+  const own = Buffer.from(raw, "utf16le").toString("utf16le");
+  const drawn = { chunks: inlineMarkdown(own, palette) };
+  paragraphs.set(own, drawn);
+  paragraphsSize += paragraphSize(own);
+  for (const oldest of paragraphs.keys()) {
+    if (paragraphsSize <= PARAGRAPHS_SIZE) break;
+    paragraphs.delete(oldest);
+    paragraphsSize -= paragraphSize(oldest);
+  }
+  return drawn;
+}
 
 /**
- * `markdownLines` with each line's block; `collapsedTables` cuts those tables' cells to a
- * line, and `colours` colours code by its language.
+ * `markdownLines` with each line's block; with `tablesScroll` a table whose words do not fit
+ * is wider than `width`, and `colours` colours code by its language. What a person `typed` keeps
+ * its list numbers, folds and note bars as they typed them.
  */
 export function markdownBlockLines(
   markdown: string,
   palette: Palette,
   width = 24,
-  collapsedTables: (index: number) => boolean = () => false,
+  tablesScroll = false,
   diagrams?: MarkdownDiagrams,
   colours?: CodeColouring,
+  typed = false,
+): MarkdownLine[] {
+  const before = fileNames;
+  const source = withReferenceLinks(printable(typed ? markdown : withInsights(markdown)));
+  fileNames = sharedNames(source);
+  try {
+    return blockLines(source, palette, width, tablesScroll, diagrams, colours, typed);
+  } finally {
+    fileNames = before;
+  }
+}
+
+function blockLines(
+  markdown: string,
+  palette: Palette,
+  width: number,
+  tablesScroll: boolean,
+  diagrams: MarkdownDiagrams | undefined,
+  colours: CodeColouring | undefined,
+  typed: boolean,
 ): MarkdownLine[] {
   const lines: MarkdownLine[] = [];
   const blankLast = () => lines.length === 0 || plainText(lines.at(-1)!.text) === "";
   const push = (...texts: StyledText[]) => {
     for (const text of texts) lines.push({ text });
   };
+  // The paragraph, list, quote or heading being read, and its first line: it reads one way.
+  let prose = null as { readonly kind: string; readonly from: number } | null;
+  const anyRtl = hasRtl(markdown);
+  const endProse = () => {
+    if (prose === null) return;
+    const block = lines.slice(prose.from);
+    if (readsRtl(block.flatMap(({ text }) => [...text.chunks, chunk(" ")])))
+      block.forEach((entry, offset) => (lines[prose!.from + offset] = { ...entry, rtl: true }));
+    prose = null;
+  };
+  const inProse = (kind: string) => {
+    if (!anyRtl || prose?.kind === kind) return;
+    endProse();
+    prose = { kind, from: lines.length };
+  };
   const separate = () => {
     if (!blankLast()) push(styled(chunk("")));
   };
-  let fence: string | null = null;
+  const read = codeFences();
+  const numbers = listNumbers();
+  const markerOf = (item: RegExpExecArray) =>
+    typed ? item[2]! : numbers.marker(indentOf(item[0]), item[2]!);
+  // What stands before each line of the open code block and is no part of its code: the bar of
+  // the quote it is in, or the indent its fence has under a list item.
+  let codeMargin: TextChunk | null = null;
+  let codeSource: string[] = [];
   let afterBlock = false;
   let table: string[] = [];
   let tableCount = 0;
@@ -578,7 +903,7 @@ export function markdownBlockLines(
     const block = lines.slice(codeStart);
     const code = {
       index: codeCount,
-      source: block.map((entry) => plainText(entry.text)).join("\n"),
+      source: codeSource.join("\n"),
       language,
       closed,
     };
@@ -589,13 +914,13 @@ export function markdownBlockLines(
         code.source,
         diagrams.get(code.source),
         palette,
-        width,
+        width - (codeMargin ? cellsIn([codeMargin]) : 0),
         diagrams.showSource?.(index) ?? false,
       );
       lines.length = codeStart;
       shown.lines.forEach((text, offset) => {
         lines.push({
-          text,
+          text: styled(codeMargin, ...text.chunks),
           code,
           diagram: { index, title: offset === 0, drawable: shown.drawable },
         });
@@ -606,7 +931,8 @@ export function markdownBlockLines(
       const coloured = colours?.(language, code.source, closed, palette);
       block.forEach((entry, offset) => {
         const parts = coloured?.[offset];
-        lines[codeStart + offset] = { text: parts?.length ? { chunks: parts } : entry.text, code };
+        const text = parts?.length ? styled(codeMargin, ...parts) : entry.text;
+        lines[codeStart + offset] = { text, code };
       });
     }
     codeCount += 1;
@@ -626,7 +952,7 @@ export function markdownBlockLines(
       parsed,
       tableQuoted ? Math.max(8, width - 2) : width,
       palette,
-      collapsedTables(tableCount),
+      tablesScroll,
     );
     for (const text of boxed) {
       lines.push({
@@ -640,42 +966,57 @@ export function markdownBlockLines(
     afterBlock = !tableQuoted;
     tableQuoted = false;
   };
-  for (const raw of printable(markdown).split("\n")) {
-    const fenceMatch = raw.match(FENCE_PATTERN);
-    if (fence !== null) {
-      if (
-        fenceMatch?.[1] &&
-        fenceMatch[1][0] === fence[0] &&
-        fenceMatch[1].length >= fence.length
-      ) {
-        fence = null;
-        closeCode(true);
-        afterBlock = true;
-        continue;
-      }
-      push(styled(chunk(raw, { fg: palette.warning })));
+  for (const raw of markdown.split("\n")) {
+    const quoted = raw.match(QUOTE);
+    const place = read(raw);
+    if (place.kind === "code") {
+      codeSource.push(place.code);
+      const fg = PLAIN_CODE.test(language) ? palette.text : palette.warning;
+      push(styled(codeMargin, chunk(place.code, { fg })));
       continue;
     }
-    const quoted = raw.match(QUOTE);
+    if (codeStart >= 0) {
+      // Its fence closed it, or the quote it is in ended.
+      closeCode(true);
+      afterBlock = !(place.kind === "close" && quoted);
+      if (place.kind === "close") continue;
+    }
     const startsQuote = quoted !== null && !quoteOpen;
     quoteOpen = quoted !== null;
     const quotedRow = quoted !== null && TABLE_ROW.test(quoted[1] ?? "");
+    const item = place.kind === "prose" ? LIST_ITEM.exec(raw) : null;
+    // Text at the left edge ends the lists above it, unless it goes on with an item's paragraph.
+    if (!item && /^\S/.test(raw) && (LIST_END.test(raw) || afterBlock || blankLast()))
+      numbers.end();
     if (TABLE_ROW.test(raw) || quotedRow) {
       if (table.length > 0 && tableQuoted !== quotedRow) flushTable();
+      endProse();
       tableQuoted = quotedRow;
       table.push(quotedRow ? quoted![1]! : raw);
       continue;
     }
     flushTable();
-    if (fenceMatch?.[1]) {
-      fence = fenceMatch[1];
-      mermaid = isMermaidInfo(raw.slice(fenceMatch[0].length));
-      language = raw.slice(fenceMatch[0].length).trim().split(/\s+/)[0] ?? "";
-      separate();
+    if (place.kind === "open") {
+      const margin = (quoted ? "│ " : "") + " ".repeat(place.indent);
+      codeMargin = margin === "" ? null : chunk(margin, { fg: palette.faint });
+      codeSource = [];
+      mermaid = isMermaidInfo(place.info);
+      language = place.info.trim().split(/\s+/)[0] ?? "";
+      endProse();
+      // As with a table, the bar sets a quoted block off, and so does the item it starts.
+      if (place.item === "" ? !quoted : afterBlock) separate();
+      if (place.item !== "") {
+        const bar = quoted && chunk("│ ", { fg: palette.faint });
+        const started = LIST_ITEM.exec(place.item)!;
+        const marker = quoted ? started[2]! : markerOf(started);
+        push(styled(bar, chunk(`${started[1]}${marker}`, { fg: palette.accent, bold: true })));
+      }
       codeStart = lines.length;
       continue;
     }
     if (raw.trim().length === 0) {
+      // A list may have blank lines between its items.
+      if (prose?.kind !== "list") endProse();
       // One blank line between blocks; none leading.
       if (!blankLast()) push(styled(chunk("")));
       afterBlock = false;
@@ -685,21 +1026,24 @@ export function markdownBlockLines(
     afterBlock = false;
     const heading = raw.match(HEADING);
     if (heading) {
+      endProse();
+      inProse("heading");
       push({
         chunks: inlineMarkdown(heading[2] ?? "", palette, { fg: palette.accent, bold: true }),
       });
       continue;
     }
     if (RULE.test(raw)) {
-      push(styled(chunk("─".repeat(Math.max(1, width)), { fg: palette.faint })));
+      endProse();
+      push(styled(chunk("─".repeat(Math.max(1, width)), { fg: palette.dim })));
       continue;
     }
-    const item = raw.match(LIST_ITEM);
     if (item) {
+      inProse("list");
       push(
         styled(
           item[1] ? chunk(item[1]) : null,
-          chunk(item[2]!, { fg: palette.accent, bold: true }),
+          chunk(markerOf(item), { fg: palette.accent, bold: true }),
           chunk(" "),
           ...inlineMarkdown(item[3] ?? "", palette),
         ),
@@ -707,6 +1051,7 @@ export function markdownBlockLines(
       continue;
     }
     if (quoted) {
+      inProse("quote");
       // GitHub's alerts: a quote that opens with `[!NOTE]` alone on its line is titled by its kind.
       const alert = startsQuote ? ALERT.exec(quoted[1] ?? "")?.[1] : undefined;
       if (alert) {
@@ -728,10 +1073,29 @@ export function markdownBlockLines(
       );
       continue;
     }
-    push({ chunks: inlineMarkdown(raw, palette) });
+    const fold = typed ? null : FOLD.exec(raw);
+    if (fold) {
+      endProse();
+      const summary = (fold.groups!.opened ?? fold.groups!.summary ?? "").trim();
+      if (summary === "") continue;
+      separate();
+      inProse("summary");
+      push(
+        styled(
+          chunk("▾ ", { fg: palette.accent }),
+          ...inlineMarkdown(summary, palette, { bold: true }),
+        ),
+      );
+      endProse();
+      continue;
+    }
+    // An indented line under a list item goes on with it.
+    if (prose?.kind !== "list" || !/^\s/.test(raw)) inProse("paragraph");
+    push(paragraph(raw, palette));
   }
   // A code block still being written is a code block already.
   closeCode();
+  endProse();
   flushTable();
   while (lines.length > 0 && plainText(lines.at(-1)!.text) === "") lines.pop();
   return lines;

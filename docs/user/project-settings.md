@@ -67,6 +67,12 @@ should use in the prompt itself. The marking does not stop the agent from
 following what the request says, so give a task that anyone can call only the
 access it needs.
 
+In the terminal, a webhook task's editor also takes filters, such as
+`body.action equals opened`: the task runs only for requests that match all of
+them. Put a value in quotes when spaces around it count, as in
+`body.text startsWith "deploy "`. Its **Duplicate request key**, such as `{{headers.x-github-delivery}}`,
+drops a request a sender repeats within seven days.
+
 You can edit, pause, resume, run immediately, or delete a task from the list.
 Leaving an edited form asks before discarding unsaved changes. Each task is
 stored once on its environment, so every surface that shows it edits the
@@ -181,6 +187,12 @@ Enable **Delete worktrees with deleted threads** to remove safe worktrees after 
 thread is deleted, including archived threads and worktrees left by earlier deletions. The
 server waits for sessions and terminals to stop and retries skipped worktrees after restart.
 Existing prompts for deleting a worktree manually remain available when this policy is off.
+
+An agent can register a directory outside its worktree, such as a build folder, to its thread. In the
+terminal client, **Delete registered directories of merged threads** deletes such a directory with
+everything in it once every pull request linked to the thread is merged or closed and the thread has
+no work left. Turning it on also removes those of threads already done. It takes no account of other
+threads or programs using the same directory.
 
 Browser captures and rotated logs have separate retention periods. Expired capture links stop
 working. Current logs, message attachments, and browser profiles are kept.

@@ -20,6 +20,8 @@ interface Machine {
   connected: boolean;
   /** Its MC keeps project pins and archives (`capabilities.projectOrganization`). */
   projectOrganization: boolean;
+  /** Its MC can start a fresh session in a thread (`capabilities.threadFreshSessions`). */
+  freshSessions: boolean;
 }
 
 /**
@@ -34,6 +36,14 @@ const absentClient = (reason: string): TuiClient =>
         ? () => () => {}
         : () => Promise.reject(new Error(reason)),
   });
+
+/**
+ * Which machine a project of the merged list is on: the environment id its name starts with, or
+ * "" for one of this machine's own. It holds from before the cluster is known until after the
+ * machine left, when the list no longer has the project.
+ */
+export const machineOfProject = (projectId: string): string =>
+  projectId.slice(0, Math.max(0, projectId.indexOf(":")));
 
 /**
  * One client over every machine of a cluster. An MC serves its own projects
@@ -92,6 +102,12 @@ export function makeClusterClient(
     );
     const found = members.get(foundOn.get(threadId) ?? "")?.client;
     return (rows.find(({ thread }) => !thread.moving) ?? rows[0])?.client ?? found ?? home;
+  };
+  /** The client of a machine by its id; one that left is not mistaken for this one. */
+  const clientOn = (machineId: string | null): TuiClient => {
+    const label = labels.get(machineId ?? "");
+    if (label === undefined) return home;
+    return members.get(machineId!)?.client ?? absentClient(`${label} has left the cluster.`);
   };
   /** What the merged list calls a project of the machine `machineId`. */
   const projectKey = (machineId: string, projectId: string) =>
@@ -228,6 +244,12 @@ export function makeClusterClient(
         })),
       ),
       threads: [...threads.values()],
+      settledLeftOut: parts.flatMap(({ id, shell }) =>
+        (shell.settledLeftOut ?? []).map((left) => ({
+          ...left,
+          projectId: projectKey(id, left.projectId),
+        })),
+      ),
       movedAway: movedAway(new Map(parts.map(({ id, shell }) => [id, shell]))),
       machines: [
         { id: status.id, label: status.label, online: true },
@@ -237,6 +259,7 @@ export function makeClusterClient(
           online: connected,
           ...(off ? { off } : {}),
           ...(members.get(id)?.projectOrganization ? { projectOrganization: true } : {}),
+          ...(members.get(id)?.freshSessions ? { freshSessions: true } : {}),
         })),
       ],
     };
@@ -273,8 +296,10 @@ export function makeClusterClient(
     void machine.client.getServerConfig().then(
       ({ environment }) => {
         const keeps = environment?.capabilities?.projectOrganization === true;
-        if (keeps === machine.projectOrganization) return;
+        const fresh = environment?.capabilities?.threadFreshSessions === true;
+        if (keeps === machine.projectOrganization && fresh === machine.freshSessions) return;
         machine.projectOrganization = keeps;
+        machine.freshSessions = fresh;
         changed();
       },
       () => {
@@ -310,6 +335,7 @@ export function makeClusterClient(
         stop: () => {},
         connected: true,
         projectOrganization: false,
+        freshSessions: false,
       };
       members.set(member.id, machine);
       askWhatItKeeps(machine);
@@ -351,9 +377,9 @@ export function makeClusterClient(
         shellListeners.delete(onSnapshot);
       };
     },
-    subscribeThread: (threadId, onThread) => {
+    subscribeThread: (threadId, onThread, options) => {
       const client = clientForThread(threadId);
-      viewedThread = threadId;
+      if (!options?.beside) viewedThread = threadId;
       let last: Parameters<typeof onThread> | null = null;
       const tell = () => {
         if (last === null) return;
@@ -380,6 +406,28 @@ export function makeClusterClient(
         subscription.stop();
       };
     },
+    readSettledThreads: async (ask) => {
+      const asked: Array<Promise<ReadonlyArray<string>>> = [];
+      if ("projectIds" in ask) {
+        const owners = Map.groupBy(
+          ask.projectIds.map((id) => projectOwner(id)),
+          ({ client }) => client,
+        );
+        for (const [client, projects] of owners) {
+          const projectIds = projects.map(({ projectId }) => projectId);
+          asked.push(client.readSettledThreads({ ...ask, projectIds }));
+        }
+      } else {
+        // Which machine has a thread nobody lists is not known here: each answers with its own.
+        for (const { client, shell } of [{ client: home, shell: homeShell }, ...members.values()])
+          if (shell?.settledLeftOut?.length) asked.push(client.readSettledThreads(ask));
+      }
+      // One machine out of reach keeps no other's threads from the list.
+      const answers = await Promise.allSettled(asked);
+      const failed = answers.find((answer) => answer.status === "rejected");
+      if (failed) throw failed.reason;
+      return answers.flatMap((answer) => (answer.status === "fulfilled" ? answer.value : []));
+    },
     findThread: async (threadId, environmentId, signal) => {
       const found = await (members.get(environmentId)?.client ?? home).findThread(
         threadId,
@@ -389,7 +437,8 @@ export function makeClusterClient(
       if (found === "open" && members.has(environmentId)) foundOn.set(threadId, environmentId);
       return found;
     },
-    loadOlderThreadTurns: (threadId) => clientForThread(threadId).loadOlderThreadTurns(threadId),
+    loadOlderThreadTurns: (threadId, goal) =>
+      clientForThread(threadId).loadOlderThreadTurns(threadId, goal),
     peekThread: (threadId) => {
       const client = clientForThread(threadId);
       const thread = client.peekThread(threadId);
@@ -413,9 +462,12 @@ export function makeClusterClient(
           ...placement,
           projectId: projectKey(placement.environmentId, placement.projectId),
         })),
-    subscribeTerminal: (input, onEvent) =>
-      clientForThread(input.threadId).subscribeTerminal(input, onEvent),
+    subscribeTerminal: (input, ...rest) =>
+      clientForThread(input.threadId).subscribeTerminal(input, ...rest),
     sendReply: (thread, ...rest) => clientForThread(thread.id).sendReply(thread, ...rest),
+    uploadFile: (machineId, ...rest) => clientOn(machineId).uploadFile(machineId, ...rest),
+    discardUpload: (machineId, attachmentId) =>
+      clientOn(machineId).discardUpload(machineId, attachmentId),
     implementPlan: (thread, planId) => clientForThread(thread.id).implementPlan(thread, planId),
     createThread: (input) => askOwner(input, (client, theirs) => client.createThread(theirs)),
     updateProject: (projectId, change) => {
@@ -427,15 +479,22 @@ export function makeClusterClient(
       return owner.client.deleteProject(owner.projectId);
     },
     // Every later request about a row is made with the project id the row carries.
-    listPullRequests: async (projectId) => {
+    listPullRequests: async (projectId, options) => {
       const { client, projectId: theirs, named } = projectOwner(projectId);
-      const listing = await client.listPullRequests(theirs);
+      const listing = await client.listPullRequests(theirs, options);
       return {
         ...listing,
         entries: listing.entries.map(named),
         errors: listing.errors.map(named),
       };
     },
+    linkedThreads: async (ref) => {
+      const { client, projectId, named } = projectOwner(ref.projectId);
+      return { threads: (await client.linkedThreads({ ...ref, projectId })).threads.map(named) };
+    },
+    linkPullRequest: (threadId, link) => clientForThread(threadId).linkPullRequest(threadId, link),
+    watchPullRequest: (threadId, ...rest) =>
+      clientForThread(threadId).watchPullRequest(threadId, ...rest),
     pullRequestDetail: async (ref) => {
       const { client, projectId, named } = projectOwner(ref.projectId);
       return named(await client.pullRequestDetail({ ...ref, projectId }));
@@ -456,6 +515,7 @@ export function makeClusterClient(
     setLabels: (input) => askOwner(input, (client, theirs) => client.setLabels(theirs)),
     interrupt: (threadId, runId) => clientForThread(threadId).interrupt(threadId, runId),
     stopWithoutRun: (threadId) => clientForThread(threadId).stopWithoutRun(threadId),
+    stopSubagent: (threadId, ...rest) => clientForThread(threadId).stopSubagent(threadId, ...rest),
     interruptibleRun: (threadId) => clientForThread(threadId).interruptibleRun(threadId),
     forceStop: (threadId, runId) => clientForThread(threadId).forceStop(threadId, runId),
     allowSandboxHost: (threadId, itemId) =>
@@ -475,6 +535,8 @@ export function makeClusterClient(
     setThreadModel: (threadId, modelSelection, selectionBase) =>
       clientForThread(threadId).setThreadModel(threadId, modelSelection, selectionBase),
     renameThread: (threadId, title) => clientForThread(threadId).renameThread(threadId, title),
+    moveThreadToCheckout: (threadId, checkout) =>
+      clientForThread(threadId).moveThreadToCheckout(threadId, checkout),
     setLimitRecovery: (threadId, recovery) =>
       clientForThread(threadId).setLimitRecovery(threadId, recovery),
     archiveThread: (threadId) => clientForThread(threadId).archiveThread(threadId),
@@ -482,6 +544,8 @@ export function makeClusterClient(
     deleteThread: (threadId) => clientForThread(threadId).deleteThread(threadId),
     settleThread: (threadId) => clientForThread(threadId).settleThread(threadId),
     unsettleThread: (threadId) => clientForThread(threadId).unsettleThread(threadId),
+    restoreThreadPlace: (threadId, place) =>
+      clientForThread(threadId).restoreThreadPlace(threadId, place),
     snoozeThread: (threadId, until) => clientForThread(threadId).snoozeThread(threadId, until),
     unsnoozeThread: (threadId) => clientForThread(threadId).unsnoozeThread(threadId),
     visitThread: (threadId, visitedAt) =>
@@ -501,6 +565,8 @@ export function makeClusterClient(
       clientForThread(threadId).getFullThreadDiff(threadId, toTurnCount),
     getCommandOutput: (threadId, ...rest) =>
       clientForThread(threadId).getCommandOutput(threadId, ...rest),
+    getFileChangeDiff: (threadId, itemId) =>
+      clientForThread(threadId).getFileChangeDiff(threadId, itemId),
     searchThread: (input) => clientForThread(input.threadId).searchThread(input),
     listPreviews: (threadId) => clientForThread(threadId).listPreviews(threadId),
     openPreview: (threadId, url) => clientForThread(threadId).openPreview(threadId, url),
@@ -577,26 +643,31 @@ export function makeClusterClient(
       viewedProject = projectId;
     },
     browseFilesystem: (partialPath, cwd) => clientForPath(cwd).browseFilesystem(partialPath, cwd),
-    subscribeVcsStatus: (cwd, onStatus) => clientForPath(cwd).subscribeVcsStatus(cwd, onStatus),
+    // A checkout named with its project is on that project's machine, whatever is on screen.
+    subscribeVcsStatus: (cwd, onStatus, projectId) =>
+      clientForCheckout(cwd, projectId ?? null).subscribeVcsStatus(cwd, onStatus),
     subscribeProjectClones: (cwd, onClones) => {
       const client = clientForPath(cwd);
       return client.subscribeProjectClones(cwd, (clones) =>
         onClones(clones.map((clone) => keyed(client, clone))),
       );
     },
-    refreshVcsStatus: (cwd) => clientForPath(cwd).refreshVcsStatus(cwd),
+    refreshVcsStatus: (cwd, projectId) =>
+      clientForCheckout(cwd, projectId ?? null).refreshVcsStatus(cwd),
     initRepository: (cwd) => clientForPath(cwd).initRepository(cwd),
     createRef: (cwd, refName) => clientForPath(cwd).createRef(cwd, refName),
-    createWorktree: (cwd, ...rest) => clientForPath(cwd).createWorktree(cwd, ...rest),
-    removeWorktree: (cwd, path) => clientForPath(cwd).removeWorktree(cwd, path),
+    createWorktree: (cwd, baseRef, newRef, projectId) =>
+      clientForCheckout(cwd, projectId ?? null).createWorktree(cwd, baseRef, newRef),
+    removeWorktree: (cwd, path, projectId) =>
+      clientForCheckout(cwd, projectId ?? null).removeWorktree(cwd, path),
     // Asked for a thread's project, whichever project a draft over it is in.
     resolvePullRequest: (cwd, reference, projectId) =>
       clientForCheckout(cwd, projectId).resolvePullRequest(cwd, reference, projectId),
     preparePullRequest: (input, projectId) =>
       clientForCheckout(input.cwd, projectId).preparePullRequest(input, projectId),
     reviewDiff: (cwd, ...rest) => clientForPath(cwd).reviewDiff(cwd, ...rest),
-    runGitStackedAction: (input, onProgress) =>
-      clientForPath(input.cwd).runGitStackedAction(input, onProgress),
+    runGitStackedAction: (input, onProgress, projectId) =>
+      clientForCheckout(input.cwd, projectId ?? null).runGitStackedAction(input, onProgress),
     publishRepository: (input, projectId) =>
       clientForCheckout(input.cwd, projectId).publishRepository(input, projectId),
     // Adding a project names no checkout: that is about this machine's tools.
@@ -611,6 +682,7 @@ export function makeClusterClient(
         absentClient(`${labels.get(environmentId)} has left the cluster.`);
       const { browseFilesystem, discoverSourceControl, lookupRepository, cloneRepository } = client;
       return {
+        getServerConfig: () => client.getServerConfig(),
         browseFilesystem,
         discoverSourceControl,
         lookupRepository,
@@ -623,11 +695,15 @@ export function makeClusterClient(
         },
       };
     },
-    runGitPull: (cwd) => clientForPath(cwd).runGitPull(cwd),
-    listRefs: (cwd, query) => clientForPath(cwd).listRefs(cwd, query),
-    followRefs: (cwd, onListed) => clientForPath(cwd).followRefs(cwd, onListed),
+    runGitPull: (cwd, projectId) => clientForCheckout(cwd, projectId ?? null).runGitPull(cwd),
+    listRefs: (cwd, query, projectId) =>
+      clientForCheckout(cwd, projectId ?? null).listRefs(cwd, query),
+    followRefs: (cwd, onListed, projectId) =>
+      clientForCheckout(cwd, projectId ?? null).followRefs(cwd, onListed),
     switchRef: (cwd, refName) => clientForPath(cwd).switchRef(cwd, refName),
     listEntries: (cwd) => clientForPath(cwd).listEntries(cwd),
+    searchFiles: (cwd, query) => clientForPath(cwd).searchFiles(cwd, query),
+    searchEntries: (cwd, query, limit) => clientForPath(cwd).searchEntries(cwd, query, limit),
     readFile: (cwd, relativePath) => clientForPath(cwd).readFile(cwd, relativePath),
     // Saved where it was read: by the workspace, also for a full path outside it.
     writeFile: (cwd, relativePath, contents) =>

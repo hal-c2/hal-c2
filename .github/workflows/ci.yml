@@ -486,8 +486,9 @@ jobs:
   # GPL-3.0 (PropCheck), so in their own environment: apps/server-ex/prop/README.md.
   # They run the real code on sampled cases and take over an hour, nearly all of it one
   # file at a time, split by file so one failed property re-runs a part of that. New files
-  # join a partition on their own. Five partitions take about 12 minutes each, where
-  # most of three ran into the job's limit (#2579): add another before they near it again.
+  # join a partition on their own. The partitions' tests take 70 to 80 minutes in all, so
+  # six leave each about 13 of the job's 20; with five, one or two of a run were cut off
+  # (#2579). Add another before they near it again.
   # ExUnit deals the files to partitions round-robin by name, blind to their cost, so the
   # two heaviest, the planner's at about eight minutes and the code review's at up to
   # fifteen, run in a shard each: the partition that drew the planner's with the next
@@ -504,7 +505,7 @@ jobs:
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
-        shard: [1, 2, 3, 4, 5, planner, code_review]
+        shard: [1, 2, 3, 4, 5, 6, planner, code_review]
     env:
       MIX_ENV: prop
       MIX_OS_CONCURRENCY_LOCK: "0" # the header
@@ -570,7 +571,7 @@ jobs:
             planner | code_review)
               mix prop "prop/hal_c2/${SHARD}_prop_test.exs" 2>&1 | tee "$log" && exit 0 ;;
             *)
-              MIX_TEST_PARTITION="$SHARD" mix prop --partitions 5 \
+              MIX_TEST_PARTITION="$SHARD" mix prop --partitions 6 \
                 --exclude module:HalC2.PlannerPropTest \
                 --exclude module:HalC2.CodeReviewPropTest 2>&1 | tee "$log" && exit 0 ;;
           esac
@@ -720,7 +721,7 @@ jobs:
       # Ubuntu's AppArmor blocks the unprivileged user namespaces bubblewrap makes, so
       # that is lifted for the run. The sandbox's scenarios skip, saying so, without them.
       - name: Install bubblewrap and socat
-        if: contains(matrix.dirs, 'settings')
+        if: contains(matrix.dirs, 'settings') || contains(matrix.dirs, 'agent-code-review')
         timeout-minutes: 10
         run: |
           "$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh bubblewrap socat

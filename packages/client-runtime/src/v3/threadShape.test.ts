@@ -299,6 +299,45 @@ describe("ThreadShapeFold window", () => {
     ]);
   });
 
+  it("says how much of the run it starts inside is missing, and takes a page of that run", () => {
+    const shape = new ThreadShapeFold(v2ThreadId);
+    const cut = { run: "run-3", from: 20, keep: ["item-1"], items: 2 };
+    const [first] = shape.snapshot({
+      // The subagent that opened the run is held though the window starts after it.
+      rows: [["thread", v2ThreadId, thread], older(1), older(4), older(5)],
+      part: 0,
+      done: true,
+      offset: 9,
+      at: 1,
+      floor: 3,
+      cut,
+    });
+    expect(first).toMatchObject({
+      historyCursor: "3",
+      hasMoreHistory: true,
+      partialRun: { runId: "run-3", missingItems: 2 },
+    });
+    shape.events([[10, "turn-item", "item-1", { s: { title: "after the snapshot" } }, 2]]);
+
+    const [grown] = shape.page({
+      rows: [older(1), older(2), older(3)],
+      done: true,
+      offset: 9,
+      floor: 3,
+    });
+    if (grown?.kind !== "snapshot") throw new Error("expected a snapshot");
+    // The run is whole and in the order it ran; the held row keeps its later value.
+    expect(grown).toMatchObject({ historyCursor: "3", hasMoreHistory: true });
+    expect(grown).not.toHaveProperty("partialRun");
+    expect(grown.projection.turnItems.map((item) => [item.id, item.title])).toEqual([
+      ["item-1", "after the snapshot"],
+      ["item-2", null],
+      ["item-3", null],
+      ["item-4", null],
+      ["item-5", null],
+    ]);
+  });
+
   it("stamps a page snapshot with the newest offset seen, never an older one", () => {
     const shape = new ThreadShapeFold(v2ThreadId);
     shape.snapshot({

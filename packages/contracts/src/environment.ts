@@ -136,6 +136,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Server evaluates merge and inactivity settlement without a client. */
   threadAutoSettlement: Schema.optionalKey(Schema.Boolean),
   storageCleanup: Schema.optionalKey(Schema.Boolean),
+  /** Server answers `hal-c2.threadDirectories` with what threads keep on disk. */
+  threadDirectories: Schema.optionalKey(Schema.Boolean),
   projectWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
   /** Server persists the opt-in for continuing interrupted threads after restarts. */
   threadRestartContinuation: Schema.optionalKey(Schema.Boolean),
@@ -200,6 +202,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   projectCloneTracking: Schema.optionalKey(Schema.Boolean),
   /** Server keeps `pinned` and `archived` from project.update. Older servers drop them. */
   projectOrganization: Schema.optionalKey(Schema.Boolean),
+  /** Server reads out the settled threads a shell `settledLimit` left out
+      (`hal-c2.settledThreads`). Without it a client asks for every row. */
+  settledThreads: Schema.optionalKey(Schema.Boolean),
   /** Server lists a checkout's gitignored files (`projects.listIgnoredFiles`), and
       `ignoredFileSearch` that it takes a `query`, which finds the files past the
       list's limit. Absent on older servers, where clients offer no files to copy. */
@@ -235,6 +240,11 @@ export const ExecutionEnvironmentDescriptor = Schema.Struct({
   label: TrimmedNonEmptyString,
   platform: ExecutionEnvironmentPlatform,
   serverVersion: TrimmedNonEmptyString,
+  /** How the server was installed, which decides the command that updates it: `release`
+      by the published installer, `checkout` run from source, or `unknown`. Text, as later
+      servers may name more: treat one you do not know as `unknown`. Absent on servers
+      that do not say. */
+  installation: Schema.optionalKey(TrimmedNonEmptyString),
   /** Absent on hosts from before explicit orchestration protocol negotiation. */
   orchestrationProtocolVersion: Schema.optionalKey(Schema.Int),
   capabilities: ExecutionEnvironmentCapabilities,

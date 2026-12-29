@@ -53,12 +53,9 @@ defmodule HalC2.AgentSessions do
   @max_records 100_000
   @max_depth 128
   @max_history_bytes 32 * 1024 * 1024
-  # Pi's `default` is the model Pi itself is set to.
-  @default_models %{
-    "codex" => "gpt-6-astra",
-    "claudeAgent" => "claude-fable-5-1",
-    "pi" => "default"
-  }
+  # Claude's depends on its CLI (`default_model/2`). Pi's `default` is the model Pi itself
+  # is set to.
+  @default_models %{"codex" => "gpt-6-astra", "pi" => "default"}
   @claude_session ~r/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
   # A Pi session's id, which names its thread; Pi's own are UUIDs.
   @pi_session ~r/\A[A-Za-z0-9._-]{1,128}\z/
@@ -1246,6 +1243,10 @@ defmodule HalC2.AgentSessions do
         do: with("pi:" <> path <- session, do: session_key("pi", path, nil))
   end
 
+  # What a session whose transcript names no model runs on, under `instance`.
+  defp default_model("claudeAgent", instance), do: HalC2.Claude.Provider.default_model(instance)
+  defp default_model(driver, _instance), do: @default_models[driver]
+
   # Creates the thread (`:created`), certified for the transcript it was read from,
   # under the account whose home holds it and in the linked worktree it ran in, unless
   # it exists. An existing import is certified (`:certified`) only when it holds
@@ -1257,7 +1258,7 @@ defmodule HalC2.AgentSessions do
     at = iso(thread.updated_ms)
     created = hd(thread.messages).created_at
     provider_thread_id = Entities.provider_thread_id(instance, thread_id)
-    model = thread.model || @default_models[driver]
+    model = thread.model || default_model(driver, instance)
 
     app_thread =
       %{

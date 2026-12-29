@@ -397,6 +397,10 @@ pub fn choose_named(world: &mut World, wanted_name: &str) -> Outcome {
     if super::pull_request::pull_request_thread_chooses(world, wanted_name)? {
         return Ok(());
     }
+    // The project a registry agent's sessions are asked from.
+    if super::provider_acp::acp_project_chosen(world, wanted_name)? {
+        return Ok(());
+    }
     // From an open command palette (its Change theme submenu among them):
     // its entry of that title.
     if add_project::is_open(world) {

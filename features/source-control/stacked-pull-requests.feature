@@ -38,7 +38,7 @@ Feature: Stacked pull requests
     Then the layers 41, 42 and 43 are listed in order with their heads
 
   # Upstream #20415: older layers kept the shorter stack after a new layer was linked.
-  @backlog @mc
+  @mc
   Scenario: Every linked layer learns of a layer added on top
     Given pull requests 41, 42 and 43 are each linked to a thread
     When pull request 44 is stacked on 43 and linked to a thread
@@ -388,7 +388,7 @@ Feature: Stacked pull requests
     Then the user is told "The merge is still running on GitHub. Check its status there before submitting another request."
     And the MC stops polling instead of waiting without limit
 
-  @backlog @mc
+  @mc
   Scenario: A running stack merge is polled with a growing pause
     Given GitHub reports the stack merge as pending
     When the user merges the stack at pull request 43
@@ -492,7 +492,7 @@ Feature: Stacked pull requests
     Then pull request 42 has no stack
     And no error is shown
 
-  @backlog @mc
+  @mc
   Scenario: A stack lookup that fails for another reason keeps the stack last synced
     Given the stack of pull request 42 was synced earlier
     And GitHub fails with something other than "not found" when asked for the stack again
@@ -518,7 +518,7 @@ Feature: Stacked pull requests
 
   # Upstream #20388: reading only the first saved layer list put new layers first and chose the
   # wrong current pull request.
-  @backlog @mc
+  @mc
   Scenario: A stack follows the saved layer list that covers the most layers
     Given pull request 18 saved the layers 18 and 20, and pull request 84 saved 18, 20, 83 and 84
     When the user opens the stack from pull request 84

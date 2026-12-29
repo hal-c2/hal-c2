@@ -129,9 +129,10 @@ import {
   type ShapeFrame,
   type TerminalShape,
   type StreamResumePoint,
+  type WindowCut,
   type WindowedSubscription,
 } from "./clusterSocket.ts";
-import { ShellRows, ShellShapeFold, type ShellRow } from "./shellShape.ts";
+import { type SettledAsk, ShellRows, ShellShapeFold, type ShellRow } from "./shellShape.ts";
 import { ThreadShapeFold, type ShapeEvent, type ShapeRow } from "./threadShape.ts";
 
 const decodeServerConfig = Schema.decodeUnknownSync(Schema.toCodecJson(ServerConfig));
@@ -295,9 +296,9 @@ const decodeAgentSessionError = Schema.decodeUnknownOption(
   ]),
 );
 
-// A thread opens as its newest runs holding about this many turn items, and each
-// page adds as many (the Qt desktop's window).
-const THREAD_WINDOW_ITEMS = 200;
+// A thread opens as its newest turn items, about this many of them, with the message
+// that started them; each page adds as many.
+const THREAD_WINDOW_ITEMS = 150;
 
 /**
  * Where the thread streams of replaced sessions stopped, so the session that replaces
@@ -351,6 +352,7 @@ function foldThreadFrame(
         offset: Number(frame.offset),
         at: typeof frame.at === "number" ? frame.at : null,
         ...(typeof frame.floor === "number" || frame.floor === null ? { floor: frame.floor } : {}),
+        cut: frame.cut as WindowCut | undefined,
       });
     case "page":
       return fold.page({
@@ -358,6 +360,7 @@ function foldThreadFrame(
         done: frame.done === true,
         offset: Number(frame.offset),
         floor: typeof frame.floor === "number" ? frame.floor : null,
+        cut: frame.cut as WindowCut | undefined,
       });
     case "events":
       return fold.events(frame.events as ReadonlyArray<ShapeEvent>);
@@ -441,6 +444,11 @@ function unsupported(tag: string): RpcClientError.RpcClientError {
   });
 }
 
+/** How many settled threads of each project the shell starts with. */
+const SETTLED_LIMIT = 25;
+/** How many threads one `hal-c2.settledThreads` answers for (`HalC2.Shell.settled/1`). */
+const SETTLED_MOST = 100;
+
 /**
  * An `RpcSession` for one MC of a protocol-3 cluster, carried over a shared
  * `ClusterSocket`. The shell and thread subscriptions and the server config are
@@ -486,7 +494,8 @@ export function makeV3Session(input: {
     const { mc, config } = yield* Deferred.await(reply).pipe(
       Effect.ensuring(Effect.sync(unsubscribeConfig)),
     );
-    const initialConfig = Effect.succeed(config);
+    // Protocol 3 ends every catch-up of a thread with `live`, which its config does not say.
+    const initialConfig = Effect.succeed({ ...config, threadResumeCompletionMarker: true });
 
     // The MC says on the shell subscription when a machine of its cluster comes, goes
     // or changes; what follows the cluster (`mcMembers`) is told from there.
@@ -502,6 +511,45 @@ export function makeV3Session(input: {
       ),
     );
 
+    // Asks an MC that can read them out to leave the older settled threads out of the
+    // shell. What it left out is asked for one request at a time, each going on from the
+    // last, and the threads read reach every open shell as if the MC had sent them.
+    const limited = config.environment.capabilities.settledThreads === true;
+    type SettledRows = ReturnType<ShellRows["read"]>;
+    const shellReaders = new Set<(rows: SettledRows) => void>();
+    let lastRead: Promise<unknown> = Promise.resolve();
+    const readSettled = (ask: SettledAsk): Promise<ReadonlyArray<string>> => {
+      const read = async (): Promise<ReadonlyArray<string>> => {
+        const { generation } = shellRows;
+        const payload = limited ? shellRows.request(mc, ask) : null;
+        if (payload === null) return [];
+        const answer = await socket.call(input.environmentId, "hal-c2.settledThreads", payload);
+        // The rows were sent whole meanwhile, and what they left out is counted anew.
+        if (generation !== shellRows.generation) return read();
+        const rows = shellRows.read(mc, ask, answer as Record<string, unknown>);
+        for (const tell of shellReaders) tell(rows);
+        // Those held already too: the MC has them all the same.
+        return (answer as { rows: ReadonlyArray<ShellRow> }).rows.map(([, id]) => id);
+      };
+      const reading = lastRead.then(read);
+      lastRead = reading.catch(() => {});
+      return reading;
+    };
+    // Threads held that the MC's rows, sent whole again, left out.
+    let checking = false;
+    const checkUnsure = async () => {
+      if (checking || !limited) return;
+      checking = true;
+      try {
+        for (let ids; (ids = [...shellRows.unsure(mc)].slice(0, SETTLED_MOST)).length > 0;)
+          await readSettled({ threadIds: ids });
+      } catch {
+        // The connection dropped: the next one's first answer checks them.
+      } finally {
+        checking = false;
+      }
+    };
+
     // The shell says which rows the client holds (`shellRows`), so a new socket's
     // answer carries only what changed; each answer still reaches the fold whole.
     const shell = () => {
@@ -512,30 +560,47 @@ export function makeV3Session(input: {
           for (const listener of memberListeners) listener();
           return [];
         }
-        if (frame.t === "shell")
-          return fold.shell(
-            shellRows.answer(
-              (frame.mcs ?? []) as ReadonlyArray<Record<string, unknown>>,
-              frame.rows as ReadonlyArray<ShellRow>,
-            ),
+        if (frame.t === "shell") {
+          const rows = shellRows.answer(
+            (frame.mcs ?? []) as ReadonlyArray<Record<string, unknown>>,
+            frame.rows as ReadonlyArray<ShellRow>,
           );
+          return [...fold.shell(rows), ...fold.leftOut(shellRows.leftOut(mc))];
+        }
         if (frame.t === "shell.rows") {
           const rows = frame.rows as ReadonlyArray<
             readonly [string, string, Record<string, unknown>]
           >;
-          shellRows.changed(String(frame.mc), rows, frame.reset === true, frame.epoch, frame.rev);
-          return fold.rows(String(frame.mc), rows, frame.reset === true);
+          shellRows.changed(String(frame.mc), rows, frame.reset === true, frame);
+          return [
+            ...fold.rows(String(frame.mc), rows, frame.reset === true, shellRows.unsure(mc)),
+            ...fold.leftOut(shellRows.leftOut(mc)),
+          ];
         }
         return [];
       };
       return Stream.callback<OrchestrationV2ShellStreamItem>((queue) =>
         Effect.acquireRelease(
-          Effect.sync(() =>
-            socket.subscribeShell(
-              (frame) => Queue.offerAllUnsafe(queue, onFrame(frame)),
+          Effect.sync(() => {
+            const tell = (rows: SettledRows) =>
+              Queue.offerAllUnsafe(queue, [
+                ...fold.rows(mc, rows),
+                ...fold.leftOut(shellRows.leftOut(mc)),
+              ]);
+            shellReaders.add(tell);
+            const unsubscribe = socket.subscribeShell(
+              (frame) => {
+                Queue.offerAllUnsafe(queue, onFrame(frame));
+                if (shellRows.unsure(mc).size > 0) void checkUnsure();
+              },
               () => shellRows.have(),
-            ),
-          ),
+              limited ? SETTLED_LIMIT : undefined,
+            );
+            return () => {
+              shellReaders.delete(tell);
+              unsubscribe();
+            };
+          }),
           (unsubscribe) => Effect.sync(unsubscribe),
         ),
       );
@@ -1787,6 +1852,14 @@ export function makeV3Session(input: {
       probe: Effect.void,
       closed: Effect.never,
       mcCall,
+      readSettled: (ask) =>
+        Effect.tryPromise({
+          try: () => readSettled(ask),
+          catch: (cause) =>
+            cause instanceof ClusterRpcError
+              ? cause
+              : new ClusterRpcError(String(cause), undefined, { cause }),
+        }),
       loadEarlierThread,
       ackTerminal: (threadId, terminalId, sequence) =>
         terminalAcks.get(`${threadId}:${terminalId}`)?.(sequence),

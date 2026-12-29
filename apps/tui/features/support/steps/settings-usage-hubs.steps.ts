@@ -10,6 +10,7 @@ import {
   chooseRow,
   connected,
   fixture,
+  linkMachine,
   mc,
   pageText,
   paneWords,
@@ -113,8 +114,10 @@ async function openLimits(ctx: SettingsWorld): Promise<void> {
   await connected(ctx);
   await runPaletteCommand(ctx, "Usage limits");
   expect(sectionState(ctx).id).toBe("usageLimits");
-  // Limits are followed while the page is open.
-  expect(ctx.fake!.settings.usageLimitWatchers()).toBe(1);
+  // Limits are followed while the page is open, here and on each machine within reach.
+  expect(ctx.fake!.settings.usageLimitWatchers()).toBe(
+    1 + fixture(ctx).links.filter((link) => link.online).length,
+  );
 }
 
 step("the hub {string} reports a Codex account", (ctx: SettingsWorld, label: string) => {
@@ -152,6 +155,93 @@ step("Codex has a reset credit banked", (ctx: SettingsWorld) => {
       resetCredits: { availableCount: 1, nextExpiresAt: iso(NOW_MS + 27 * 86_400_000) },
     }),
   ]);
+});
+
+// --- An account that spent its weekly allowance -----------------------------------------------
+
+const DAY_MS = 86_400_000;
+const weeklyWindow = (usedPercent: number, resetsInMs: number) => ({
+  id: "secondary",
+  kind: "weekly",
+  label: "Weekly",
+  usedPercent,
+  resetsAt: iso(NOW_MS + resetsInMs),
+  windowDurationMins: 7 * 24 * 60,
+});
+const codexAccount = (id: string, windows: ReadonlyArray<unknown>) => ({
+  ...codexHere(`${id}@example.com`, { checkedAt: iso(NOW_MS), windows }),
+  instanceId: `codex_${id}`,
+  displayName: id === "main" ? "Codex" : id,
+});
+
+step("two Codex accounts with all their 5-hour quota left", (ctx: SettingsWorld) => {
+  const windows = [limitsWindow(0, 2 * 3_600_000), weeklyWindow(10, 5 * DAY_MS)];
+  setProviders(ctx, [codexAccount("main", windows), codexAccount("spare", windows)]);
+});
+
+step("one of them has spent its whole weekly allowance", (ctx: SettingsWorld) => {
+  const [main] = mc(ctx).usageLimits.providers;
+  setProviders(ctx, [
+    main,
+    codexAccount("spare", [limitsWindow(0, 2 * 3_600_000), weeklyWindow(100, 3 * DAY_MS)]),
+  ]);
+});
+
+/** The pooled window's line and its accounts' under it. */
+const windowLines = (ctx: SettingsWorld, label: string): string[] => {
+  const lines = codexLines(ctx);
+  const from = lines.findIndex((line) => line.startsWith(`  ${label}: `));
+  expect(from, pageText(ctx)).toBeGreaterThanOrEqual(0);
+  const end = lines.findIndex((line, at) => at > from && !line.startsWith("    "));
+  return lines.slice(from, end < 0 ? undefined : end);
+};
+
+step("Codex's 5-hour number counts only the other account's quota", (ctx: SettingsWorld) => {
+  // One account's whole 5 hours out of the two accounts': half.
+  const [pooled, main] = windowLines(ctx, "5-hour");
+  expect(pooled).toContain("5-hour: 50% left");
+  expect(main).toContain("Codex · 100% left");
+});
+
+step(
+  "the spent account's session quota is expected back no sooner than its weekly reset",
+  (ctx: SettingsWorld) => {
+    const spare = windowLines(ctx, "5-hour").find((line) => line.includes("spare"));
+    // Its own 5 hours reset in 2h, but the week only in 3 days.
+    expect(spare).toContain("spare · 0% left · weekly allowance spent · resets in 3d 0h");
+  },
+);
+
+// --- One account several environments report ----------------------------------------------------
+
+step(
+  /^"([^"]*)" (?:last )?reported (?:the Claude account|the same account) on the (\w+) plan (an hour|a minute) ago$/,
+  (ctx: SettingsWorld, label: string, plan: string, ago: string) => {
+    mc(ctx).memberLimits.set(linkMachine(ctx, label).id, {
+      providers: [
+        {
+          ...codexHere("sam@example.com", {
+            checkedAt: iso(NOW_MS - (ago === "an hour" ? 3_600_000 : 60_000)),
+            windows: [limitsWindow(40, 3_600_000)],
+          }),
+          instanceId: "claudeAgent",
+          driver: "claudeAgent",
+          displayName: "Claude",
+          auth: { status: "authenticated", email: "sam@example.com", label: plan },
+        },
+      ] as never,
+      sources: [],
+    });
+  },
+);
+
+step("the user views limits for all environments", openLimits);
+
+step("the Claude limit names the Max plan", (ctx: SettingsWorld) => {
+  const text = pageText(ctx);
+  expect(text).toContain("Claude · 1 account");
+  expect(text).toContain("Claude · Max · 60% left");
+  expect(text).not.toContain("Team");
 });
 
 step("the user views limits", openLimits);
@@ -682,4 +772,53 @@ step("the account that resets soonest comes first", (ctx: SettingsWorld) => {
     .filter((line) => line.includes("% left · resets"))
     .map((line) => line.trim().split(" · ").at(-1));
   expect(resets).toEqual(["resets in 1h 0m", "resets in 3h 0m"]);
+});
+
+// --- Even pace -------------------------------------------------------------------------------
+
+/** A Codex account with half of a 5-hour window left, `elapsed` of the way through it. */
+const pacedAccount = (name: string, elapsed: number | null) =>
+  codexAccount(name, [
+    elapsed === null
+      ? { id: "primary", kind: "session", label: "5-hour", usedPercent: 50 }
+      : limitsWindow(50, (1 - elapsed) * 5 * 3_600_000),
+  ]);
+
+step("two Codex accounts whose 5-hour windows are 25% and 75% through", (ctx: SettingsWorld) => {
+  setProviders(ctx, [pacedAccount("early", 0.25), pacedAccount("late", 0.75)]);
+});
+
+/** What stands under an account's own line in Codex's 5-hour window, up to the next account. */
+const underAccount = (ctx: SettingsWorld, name: string): string | undefined => {
+  const lines = windowLines(ctx, "5-hour").map((line) => line.trim());
+  const at = lines.findIndex((line) => line.startsWith(`${name} · 50% left`));
+  expect(at, lines.join("\n")).toBeGreaterThan(0);
+  return lines[at + 1];
+};
+
+step(
+  "Codex's pooled limit marks where each account's usage would be at an even pace",
+  async (ctx: SettingsWorld) => {
+    // Twelve cells, six of them left. An even pace leaves 75% (nine cells) a quarter of the
+    // way through, and 25% (three) three quarters of the way.
+    expect(underAccount(ctx, "early")).toStartWith("██████░░░|░░");
+    expect(underAccount(ctx, "late")).toStartWith("███|██░░░░░░");
+    expect(pageText(ctx)).toContain("| in a bar marks what an even pace would have left.");
+    expect(await paneWords(ctx)).toContain("██████░░░|░░");
+  },
+);
+
+step("each account's pace is also said in words", (ctx: SettingsWorld) => {
+  expect(underAccount(ctx, "early")).toEndWith(" ahead of pace");
+  expect(underAccount(ctx, "late")).toEndWith(" under pace");
+});
+
+step("an account whose window timing is unknown gets no mark", async (ctx: SettingsWorld) => {
+  setProviders(ctx, [pacedAccount("early", 0.25), pacedAccount("untimed", null)]);
+  await settle(ctx);
+  expect(underAccount(ctx, "early")).toStartWith("██████░░░|░░");
+  const lines = windowLines(ctx, "5-hour").map((line) => line.trim());
+  expect(lines.filter((line) => line.includes("|"))).toHaveLength(1);
+  expect(lines).toContain("untimed · 50% left");
+  expect(underAccount(ctx, "untimed") ?? "").not.toMatch(/[|█░]|pace/);
 });

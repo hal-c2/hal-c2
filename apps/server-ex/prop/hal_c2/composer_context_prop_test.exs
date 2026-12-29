@@ -8,6 +8,9 @@ defmodule HalC2.ComposerContextPropTest do
   The promise: a context is refused exactly when something in it is over its limit, and the
   refusal names what is and the limit; one over its limit is refused whatever else rides
   along, wherever it stands among the records.
+
+  And what a provider reads for a message that carries attachments
+  (`HalC2.ComposerContext.for_provider/3`).
   """
 
   use ExUnit.Case, async: true
@@ -99,6 +102,39 @@ defmodule HalC2.ComposerContextPropTest do
         IO.inspect({off, letters, size, checked}, label: "off, letters, size, check/1")
       )
     end
+  end
+
+  # What a message says, in pieces: nothing, a link to one of its images, or something.
+  property "a provider is asked to respond to what is attached exactly when nothing is said",
+    numtests: HalC2.Prop.numtests(300) do
+    forall {prefix, pieces, attached} <-
+             {oneof(["", "Ultrathink:", "\n Ultrathink: "]), resize(4, list(piece())), boolean()} do
+      attachments = if attached, do: [%{"id" => "a1", "type" => "image"}], else: []
+      text = prefix <> Enum.map_join(pieces, "\n", &elem(&1, 1))
+      silent = attached and Enum.all?(pieces, &(elem(&1, 0) == :nothing))
+      read = ComposerContext.for_provider(text, nil, attachments)
+      # As a thread imported from T3 Code has it: what was asked is the message's text.
+      kept = ComposerContext.as_sent(read, attachments)
+
+      when_fail(
+        ComposerContext.wordless?(read) == silent and
+          if(silent,
+            do: String.trim(kept) == String.trim(prefix),
+            else: read == ComposerContext.for_provider(text, nil) and kept == read
+          ),
+        IO.inspect({text, attached, read, kept},
+          label: "text, attached, for_provider/3, as_sent/2"
+        )
+      )
+    end
+  end
+
+  defp piece do
+    oneof([
+      {:nothing, oneof(["", "  ", "\n"])},
+      {:nothing, "![shot.png](hal-c2-context://v1/image/ctx_i)"},
+      {:words, oneof(["what is this?", "ultrathink", "[a.ts](hal-c2-context://v1/mention/m1)"])}
+    ])
   end
 
   defp check(records), do: ComposerContext.check(%{"version" => 1, "records" => records})

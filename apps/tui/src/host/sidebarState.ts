@@ -1,4 +1,4 @@
-import { canSnooze, snoozeWakeLabel } from "@hal-c2/client-runtime/state/thread-settled";
+import { snoozeWakeLabel } from "@hal-c2/client-runtime/state/thread-settled";
 import type {
   ShellSidebarDraft,
   ShellSidebarProject,
@@ -11,6 +11,7 @@ import type { OrchestrationShellSnapshot } from "../connection.ts";
 import { LIST_PANE_WIDTH } from "../layout.ts";
 import {
   cardSection,
+  isCard,
   type Row,
   type Selection,
   selectionEquals,
@@ -19,7 +20,13 @@ import {
   inScope,
 } from "../sidebar.logic.ts";
 import { clip, clipMiddle, padClip } from "../format.ts";
-import { isOwnThread, projectLabel, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
+import { heavyUseWords } from "../heavyUse.ts";
+import {
+  isOwnThread,
+  mayBeSnoozed,
+  projectLabel,
+  type TuiThreadShell,
+} from "../orchestrationV2Adapter.ts";
 import {
   ansi,
   relativeTime,
@@ -35,6 +42,7 @@ import {
 } from "../theme.ts";
 import { scopeNames } from "./projectCheckouts.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
+import { drawnLabel } from "./textDirection.ts";
 
 /**
  * The TUI talks to one environment, so every key is scoped to this id. It
@@ -55,6 +63,8 @@ export function idFromKey(key: string): string {
 /** A contract row plus what a terminal row paints without more lookups. */
 export interface TuiSidebarThread extends ShellSidebarThread {
   readonly section: SidebarSection;
+  /** The key of the project folder it is listed in; absent for one in none. */
+  readonly folder?: string;
   readonly projectName: string;
   /** The machine it lives on, when the list spans a cluster. */
   readonly machine: string | null;
@@ -75,7 +85,7 @@ interface RowLines {
   readonly top: number;
 }
 
-/** One sidebar row, in paint order: a thread (a card when active), a shelf header, "Show more". */
+/** One sidebar row, in paint order: a thread (a card when active), a project's folder, a shelf header, "Show more". */
 export type TuiSidebarRow = RowLines &
   (
     | {
@@ -92,6 +102,18 @@ export type TuiSidebarRow = RowLines &
         readonly title: string;
         readonly count: number;
         readonly expanded: boolean;
+      }
+    | {
+        /** A project's folder; `selected` while the list's keys rest on it. */
+        readonly kind: "folder";
+        /** Its first checkout's project key, which `project.folder.*` and `thread.new` take. */
+        readonly key: string;
+        readonly selected: boolean;
+        readonly title: string;
+        readonly count: number;
+        readonly expanded: boolean;
+        /** The most urgent state among its threads ("Approval"); null when all are at rest. */
+        readonly statusLabel: string | null;
       }
     | {
         readonly kind: "more";
@@ -118,11 +140,11 @@ type UnplacedRow = TuiSidebarRow extends infer Placed
 /** One screen line of the list viewport, for the list's `Repeater`. */
 export interface TuiSidebarLine {
   readonly kind: TuiSidebarRow["kind"];
-  /** The row's key: a thread key, a section id, the more row's or the draft's key. */
+  /** The row's key: a thread key, a folder's project key, a section id, the more row's or the draft's key. */
   readonly key: string;
   /** The shelf a section header toggles. */
   readonly section: string | null;
-  /** Which line of its row this is (an active card has three). */
+  /** Which line of its row this is (an active card has three, four while it uses a lot). */
   readonly part: number;
   readonly text: StyledText;
   /** Inside an active thread's card: padded one cell each side. */
@@ -171,6 +193,8 @@ export interface TuiSidebarStateInput {
   readonly selectedThreadId: string | null;
   /** The store's selection, when it rests on a shelf header or "Show more". */
   readonly selection?: Selection | null;
+  /** The project folder the list's keys rest on, by its row's id: no other row reads as selected. */
+  readonly focusedFolder?: string | null;
   readonly projectScopeIds: ReadonlyArray<string>;
   readonly filter: string;
   readonly now: string;
@@ -249,8 +273,9 @@ function toSidebarThread(
         : null,
     wokeAt: visibleWokeAt(thread, now),
     canSettle,
-    canSnooze: thread.childRequest === undefined && canSnooze(thread, { now }),
+    canSnooze: mayBeSnoozed(thread, now),
     section: row.section,
+    ...(row.folder === undefined ? {} : { folder: projectKey(row.folder) }),
     projectName: row.projectTitle,
     machine: thread.machine ?? null,
     age: relativeTime(row.timestamp, Date.parse(now)),
@@ -273,12 +298,18 @@ function rowLines(
   markOf: (thread: TuiThreadShell) => string | null,
 ): StyledText[] {
   const nowMs = Date.parse(now);
+  const hidesHeavy =
+    (row.kind === "section" || row.kind === "folder") && row.heavy
+      ? `${row.heavy} ${row.heavy === 1 ? "uses" : "use"} a lot`
+      : null;
   if (row.kind === "section") {
     const fg = row.section === "snoozed" || selected ? palette.accent : palette.dim;
     const count = row.expanded ? "" : ` (${row.count})`;
     return [
       styled(
-        chunk(`${selected ? "▌" : " "} ${row.expanded ? "▾" : "▸"} ${row.title}${count} ─`, { fg }),
+        chunk(`${selected ? "▌" : " "} ${row.expanded ? "▾" : "▸"} ${row.title}${count}`, { fg }),
+        ...(hidesHeavy ? [chunk(` ${hidesHeavy}`, { fg: palette.warning })] : []),
+        chunk(" ─", { fg }),
       ),
     ];
   }
@@ -294,12 +325,70 @@ function rowLines(
       ),
     ];
   }
+  if (row.kind === "folder") {
+    // A closed folder says what it hides; the last two cells are its "+" (SidebarThreadRow).
+    const status = row.expanded || !row.status?.label ? null : row.status;
+    const width = Math.max(1, innerWidth - 2);
+    const count = row.expanded ? "" : ` (${row.count})`;
+    // The state keeps its words: it drops its mark first, then a long title is cut, to 4 cells.
+    const space = width - 5 - count.length;
+    const titled = Bun.stringWidth(row.title);
+    const marked = status ? `${status.glyph} ${status.label}` : "";
+    const words = titled + Bun.stringWidth(marked) <= space ? marked : (status?.label ?? "");
+    const state = status ? ` ${clip(words, Math.max(1, space - Math.min(4, titled)))}` : "";
+    const room = Math.max(1, width - 4 - count.length - Bun.stringWidth(state));
+    const title = drawnLabel(row.title, room);
+    return [
+      styled(
+        chunk(`${selected ? "▌" : " "} `, { fg: palette.accent }),
+        chunk(`${row.expanded ? "▾" : "▸"} `, { fg: selected ? palette.accent : palette.dim }),
+        chunk(title, { fg: selected ? palette.accent : palette.text, bold: true }),
+        chunk(count, { fg: palette.dim }),
+        chunk(" ".repeat(room - Bun.stringWidth(title))),
+        chunk(state, { fg: status ? ansi(status.color) : palette.dim }),
+      ),
+      ...(hidesHeavy
+        ? [styled(chunk(`    ${padClip(hidesHeavy, width - 4)}`, { fg: palette.warning }))]
+        : []),
+    ];
+  }
   const status = resolveThreadStatus(row.thread, now);
   const time = relativeTime(row.timestamp, nowMs);
   const marker = chunk(selected ? "▌ " : "  ", { fg: palette.accent });
   const dot = chunk(status.glyph, { fg: ansi(status.color) });
   const mark = markOf(row.thread);
   const markText = mark === null ? "" : `[${mark}] `;
+  const idle = status.key === "idle";
+  // The status word is the marker's spoken name: a terminal screen reader reads text, not glyphs.
+  const trailing = idle ? time : threadStatusText(status, workNowMs);
+  const trailingFg = idle ? palette.dim : ansi(status.color);
+  const threadTitle = (room: number) => padClip(drawnLabel(row.thread.title, room), room);
+  // Under the title, in words: a mark alone would not say what the machine is short of.
+  const heavy = heavyUseWords(row.thread.heavyUse);
+  const heavyLines = (indent: number, width = innerWidth) =>
+    heavy === null
+      ? []
+      : [
+          styled(
+            chunk(" ".repeat(indent)),
+            chunk(padClip(heavy, Math.max(1, width - indent)), { fg: palette.warning }),
+          ),
+        ];
+  if (row.folder !== undefined) {
+    // One line under its folder, two cells in; the folder names the project.
+    const room = innerWidth - 7 - markText.length - Bun.stringWidth(trailing);
+    return [
+      styled(
+        marker,
+        chunk("  "),
+        dot,
+        chunk(` ${markText}`, { fg: palette.dim }),
+        chunk(threadTitle(Math.max(1, room)), { fg: palette.text }),
+        chunk(` ${trailing}`, { fg: trailingFg }),
+      ),
+      ...heavyLines(6),
+    ];
+  }
   if (!cardSection(row.section)) {
     const titleBudget = Math.max(1, innerWidth - 4 - time.length - 1 - markText.length);
     return [
@@ -307,15 +396,13 @@ function rowLines(
         marker,
         dot,
         chunk(` ${markText}`, { fg: palette.dim }),
-        chunk(padClip(row.thread.title, titleBudget), { fg: palette.text }),
+        chunk(threadTitle(titleBudget), { fg: palette.text }),
         chunk(` ${time}`, { fg: palette.dim }),
       ),
+      ...heavyLines(4),
     ];
   }
   const contentWidth = Math.max(6, innerWidth - 2);
-  const idle = status.key === "idle";
-  // The status word is the marker's spoken name: a terminal screen reader reads text, not glyphs.
-  const trailing = idle ? time : threadStatusText(status, workNowMs);
   const textBudget = Math.max(1, contentWidth - 5 - markText.length - Bun.stringWidth(trailing));
   const { projectTitle } = row;
   const { branch } = row.thread;
@@ -334,10 +421,11 @@ function rowLines(
       marker,
       dot,
       chunk(` ${markText}`, { fg: palette.dim }),
-      chunk(padClip(row.thread.title, textBudget), { fg: palette.text, bold: true }),
-      chunk(` ${trailing}`, { fg: idle ? palette.dim : ansi(status.color) }),
+      chunk(threadTitle(textBudget), { fg: palette.text, bold: true }),
+      chunk(` ${trailing}`, { fg: trailingFg }),
     ),
     styled(chunk(`    ${padClip(detail, detailWidth)}`, { fg: palette.dim })),
+    ...heavyLines(4, contentWidth),
     styled(),
   ];
 }
@@ -357,11 +445,16 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
     settled: [],
   };
   let settledTotal = 0;
+  const focusedFolder = input.rows.find(
+    (row) => row.kind === "folder" && row.id === input.focusedFolder,
+  );
   // With a draft open, no thread row reads as the open one.
   const isSelected = (row: Row) =>
-    row.kind === "thread"
-      ? !draft && row.id === input.selectedThreadId
-      : selectionEquals(selection, row);
+    focusedFolder
+      ? row === focusedFolder
+      : row.kind === "thread"
+        ? !draft && row.id === input.selectedThreadId
+        : selectionEquals(selection, row);
   const listed = input.rows.map((row): UnplacedRow => {
     const selected = isSelected(row);
     const lines = rowLines(
@@ -389,6 +482,17 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
           title: row.title,
           count: row.count,
           expanded: row.expanded,
+          lines,
+        };
+      case "folder":
+        return {
+          kind: "folder",
+          key: projectKey(row.id),
+          selected,
+          title: row.title,
+          count: row.count,
+          expanded: row.expanded,
+          statusLabel: row.status?.label || null,
           lines,
         };
       case "more":
@@ -481,7 +585,7 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
     })),
     scopeProjectKey: scope.length === 1 ? projectKey(scope[0]!) : null,
     scopeProjectKeys: scope.map(projectKey),
-    // Pinned threads stay in the active list, sorted with it, as the TUI always has.
+    // Pinned threads are in the active list: sorted with it, or first while folders are on.
     pinned: [],
     working: byBucket.working,
     active: byBucket.active,
@@ -543,12 +647,12 @@ export function scrollWindow(
   const visibleRows = rows.filter((row) => row.top < end && row.top + row.lines.length > scrollTop);
   const lines: TuiSidebarLine[] = [];
   for (const row of visibleRows) {
-    const card = row.kind === "thread" && cardSection(row.thread.section);
+    const card = row.kind === "thread" && isCard(row.thread);
     row.lines.forEach((text, part) => {
       const at = row.top + part;
       if (at < scrollTop || at >= end) return;
-      // The card's padded box is its first two lines; the third is a gap.
-      const inCard = card && part < 2;
+      // The card's padded box is all but its last line, which is a gap.
+      const inCard = card && part < row.lines.length - 1;
       lines.push({
         kind: row.kind,
         key: row.key,

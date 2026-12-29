@@ -179,6 +179,19 @@ describe("what the headers say of a file", () => {
     ]);
   });
 
+  it("tells an added and a deleted file by the missing side when no mode line says it", () => {
+    expect(
+      section("diff --git a/n b/n", "--- /dev/null", "+++ b/n", "@@ -0,0 +1 @@", "+n").change,
+    ).toBe("added");
+    expect(
+      section("diff --git a/g b/g", "--- a/g", "+++ /dev/null", "@@ -1 +0,0 @@", "-g").change,
+    ).toBe("deleted");
+    // Inside a hunk the same text is a changed line.
+    expect(
+      section("diff --git a/e b/e", "--- a/e", "+++ b/e", "@@ -1 +0,0 @@", "--- /dev/null").change,
+    ).toBeNull();
+  });
+
   it("keeps the spaces of a file's own name", () => {
     expect(
       section("diff --git a/ lead b.ts b/ lead b.ts", "old mode 100644", "new mode 100755").path,

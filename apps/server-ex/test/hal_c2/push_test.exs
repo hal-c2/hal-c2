@@ -73,11 +73,8 @@ defmodule HalC2.PushTest do
   # again; this waits for that scan, as the plugin steps' fixtures do.
   defp plugins_ready, do: :sys.get_state(HalC2.Plugins)
 
-  # The core hands its alert event out, then the plugin's deliveries land.
-  defp drain do
-    :ok = Push.drain()
-    apply(HalC2Plugins.WebPush, :drain, [])
-  end
+  # A finished turn is alerted once its thread has stayed done.
+  defp drain, do: PushPhone.stay_done()
 
   defp register(context, phone, fields \\ %{}) do
     {result, context} =
@@ -218,6 +215,176 @@ defmodule HalC2.PushTest do
     assert {:reply, true} = :gen_server.receive_response(revoke, 5_000)
     finish(context)
     assert PushPhone.requests(phone) == []
+  end
+
+  # Upstream pingdotgg/t3code#24769.
+  describe "a finished turn" do
+    setup %{context: context, phone: phone} do
+      # Only what the test lets pass passes.
+      PushPhone.set_clock(PushPhone.clock())
+      context = register(context, phone)
+      :ok = PushPhone.drain()
+      context = World.add_run(context, "Fix checkout", "completed")
+      :ok = PushPhone.drain()
+      PushPhone.pass(4_999)
+      :ok = PushPhone.drain()
+      assert PushPhone.alerts(phone) == []
+      {:ok, context: context}
+    end
+
+    test "is alerted once its thread has stayed done for five seconds", %{phone: phone} do
+      PushPhone.pass(1)
+      :ok = PushPhone.drain()
+      assert [%{"kind" => "completed", "title" => "Fix checkout"}] = PushPhone.alerts(phone)
+      :ok = PushPhone.stay_done()
+      assert [_] = PushPhone.alerts(phone)
+    end
+
+    test "that goes on is alerted when the work is really done", %{context: context, phone: phone} do
+      context = World.add_run(context, "Fix checkout", "running")
+      :ok = PushPhone.stay_done()
+      assert PushPhone.alerts(phone) == []
+
+      run = World.row(context, "Fix checkout")["latestRunId"]
+      done = %{"status" => "completed", "completedAt" => World.iso_from_now(10_000)}
+      World.put_entity(context, "Fix checkout", "run", run, %{"s" => done})
+      :ok = PushPhone.stay_done()
+      assert [%{"kind" => "completed"}] = PushPhone.alerts(phone)
+    end
+
+    test "is still alerted by an MC that restarts meanwhile", %{context: context, phone: phone} do
+      Mc.restart(context.mc)
+      plugins_ready()
+      :ok = PushPhone.drain()
+      assert PushPhone.alerts(phone) == []
+
+      PushPhone.pass(1)
+      :ok = PushPhone.drain()
+      assert [%{"title" => "Fix checkout"}] = PushPhone.alerts(phone)
+      assert HalC2.Store.metas(HalC2.Store.path(), "push-finished") == %{}
+
+      Mc.restart(context.mc)
+      plugins_ready()
+      :ok = PushPhone.stay_done()
+      assert [_] = PushPhone.alerts(phone)
+    end
+
+    test "is not alerted once its thread is archived or deleted", %{
+      context: context,
+      phone: phone
+    } do
+      id = World.thread_id(context, "Fix checkout")
+      archive = %{"type" => "thread.archive", "threadId" => id}
+      assert %{reply: {:ok, _}} = World.command(context, archive)
+      :ok = PushPhone.stay_done()
+      assert PushPhone.alerts(phone) == []
+
+      context = World.create_thread(context, "Add search", "shop")
+      :ok = PushPhone.drain()
+      context = World.add_run(context, "Add search", "completed")
+      :ok = PushPhone.drain()
+      id = World.thread_id(context, "Add search")
+      delete = %{"type" => "thread.delete", "threadId" => id}
+      assert %{reply: {:ok, _}} = World.command(context, delete)
+      :ok = PushPhone.stay_done()
+      assert PushPhone.alerts(phone) == []
+    end
+  end
+
+  test "an MC updated in place from one where finished turns did not wait has none waiting" do
+    assert {:ok, %{finished: %{}, seen: %{}}} = Push.code_change("1.0.0", %{seen: %{}}, [])
+    waiting = %{finished: %{"t" => %{}}, pending: [], seen: %{}, unplaced: %{}}
+    assert {:ok, ^waiting} = Push.code_change("1.0.0", waiting, [])
+  end
+
+  test "an MC updated in place still tells of the threads it was about to look at" do
+    view = %{thread_id: "t", attention: "request:a:approval", attention_at: 5}
+    state = %{finished: %{}, seen: %{}, pending: [view]}
+    assert {:ok, %{pending: [view]}} = Push.code_change("1.0.0", state, [])
+    assert %{seen_as: "t", open: [{"request:a:approval", 5}]} = view
+  end
+
+  test "an MC updated in place remembers what each thread was last told of" do
+    entry = %{completion: 7, state: :going}
+    asked = Map.put(entry, :attention, "request:a:approval")
+
+    state = %{
+      finished: %{},
+      pending: [],
+      seen: %{"t" => asked, "u" => Map.put(entry, :attention, nil)}
+    }
+
+    assert {:ok, %{seen: seen} = state} = Push.code_change("1.0.0", state, [])
+    assert seen["t"] == Map.put(entry, :told, ["request:a:approval"])
+    assert seen["u"] == Map.put(entry, :told, [])
+    assert {:ok, ^state} = Push.code_change("1.0.0", state, [])
+  end
+
+  describe "a subagent that asks before the thread that started it is here" do
+    # The rows of a member as the shell takes them, `version` its count of them.
+    defp member_rows(peer, version, rows, whole? \\ false) do
+      if whole?, do: send(HalC2.Shell, {:nodeup, peer})
+      rows = for %{"id" => id} = row <- rows, do: {id, {"thread", row}, version}
+
+      GenServer.cast(
+        HalC2.Shell,
+        {:peer_rows, peer, {"#{peer}", version}, max(version - 1, 0), rows, whole?}
+      )
+
+      :ok = drain()
+    end
+
+    defp asking_child do
+      %{
+        "id" => "child",
+        "title" => "Child",
+        "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => "starter"},
+        "latestRunId" => "run-1",
+        "status" => "running",
+        "updatedAt" => World.iso_from_now(1000),
+        "pendingRuntimeRequest" => %{
+          "id" => "rq",
+          "kind" => "command",
+          "createdAt" => World.iso_from_now(1000)
+        }
+      }
+    end
+
+    @starter %{"id" => "starter", "title" => "Starter", "status" => "idle"}
+
+    test "alerts once that thread comes, once", %{context: context, phone: phone} do
+      register(context, phone)
+      member_rows(:"child@127.0.0.1", 0, [], true)
+      member_rows(:"child@127.0.0.1", 1, [asking_child()])
+      assert PushPhone.alerts(phone) == []
+
+      member_rows(:"starter@127.0.0.1", 0, [@starter], true)
+      assert [%{"kind" => "approval", "title" => "Starter"}] = PushPhone.alerts(phone)
+      member_rows(:"starter@127.0.0.1", 1, [@starter])
+      assert [_] = PushPhone.alerts(phone)
+    end
+
+    test "says nothing once it was answered", %{context: context, phone: phone} do
+      register(context, phone)
+      member_rows(:"child@127.0.0.1", 0, [], true)
+      member_rows(:"child@127.0.0.1", 1, [asking_child()])
+      member_rows(:"child@127.0.0.1", 2, [%{asking_child() | "pendingRuntimeRequest" => nil}])
+      member_rows(:"starter@127.0.0.1", 0, [@starter], true)
+      assert PushPhone.alerts(phone) == []
+    end
+
+    test "says nothing of what its MC joined with", %{context: context, phone: phone} do
+      register(context, phone)
+      child = asking_child()
+      member_rows(:"child@127.0.0.1", 0, [child], true)
+      member_rows(:"starter@127.0.0.1", 0, [@starter], true)
+      member_rows(:"child@127.0.0.1", 1, [Map.put(child, "title", "Renamed")])
+      assert PushPhone.alerts(phone) == []
+
+      again = put_in(child["pendingRuntimeRequest"]["id"], "rq2")
+      member_rows(:"child@127.0.0.1", 2, [again])
+      assert [%{"title" => "Starter"}] = PushPhone.alerts(phone)
+    end
   end
 
   test "a registration survives a restart", %{context: context, phone: phone} do
@@ -579,14 +746,18 @@ defmodule HalC2.PushTest do
     completed = %{"status" => "completed", "completedAt" => World.iso_from_now(0)}
     World.put_entity(context, "Fix checkout", "run", run, %{"s" => completed})
     :ok = drain()
-    [_, %{"alert" => %{"kind" => "completed"}, "activity" => done}] = PushPhone.messages(phone)
+    # The card changes at once, the alert once the thread has stayed done.
+    assert [_, %{"activity" => done} = changed, %{"alert" => %{"kind" => "completed"}}] =
+             PushPhone.messages(phone)
+
+    refute Map.has_key?(changed, "alert")
     assert %{"active" => false, "rows" => [%{"status" => "Done"}]} = done
 
     PushPhone.set_clock(System.os_time(:millisecond) + :timer.minutes(16))
     :ok = drain()
     :ok = drain()
 
-    assert [_, _, %{"activity" => %{"active" => false, "rows" => []}}] =
+    assert [_, _, _, %{"activity" => %{"active" => false, "rows" => []}}] =
              PushPhone.messages(phone)
   end
 end

@@ -46,10 +46,12 @@ const START_HINT = "Start one with `mise run mc` first.";
 export class LaunchError extends Error {}
 
 /**
- * Why an environment cannot be used. `unreachable`: nothing answered;
+ * Why an environment cannot be used. `unreachable`: nothing answered, or an MC that is
+ * still starting did;
  * `untrusted`: something answered but its secure connection failed; `spent`: the
  * link or code was refused; `revoked`: it no longer accepts the saved session;
- * `unpaired`: there is no session for it.
+ * `unpaired`: there is no session for it; `mismatched`: it says it is an
+ * environment other than the one the user is pairing with.
  */
 export type EnvironmentProblem =
   | "notALink"
@@ -60,7 +62,8 @@ export type EnvironmentProblem =
   | "refused"
   | "spent"
   | "revoked"
-  | "unpaired";
+  | "unpaired"
+  | "mismatched";
 
 /** A failure to reach or pair with an environment. Its message never holds what the user entered. */
 export class EnvironmentError extends LaunchError {
@@ -213,6 +216,11 @@ const NO_ANSWER: Readonly<Record<string, string>> = {
   ENETUNREACH: "there is no route to it",
 };
 
+/** An MC says 503 for as long as it prepares its data after an update. */
+const isStarting = (error: unknown) =>
+  tagOf(error) === "RemoteEnvironmentAuthUndeclaredStatusError" &&
+  (error as { status?: unknown }).status === 503;
+
 /** Turns a failed call into what the user is told; `answered` words a reply that is not the wanted one. */
 function asEnvironmentError(
   origin: string,
@@ -224,6 +232,7 @@ function asEnvironmentError(
   const unreachable = (why: string) =>
     new EnvironmentError("unreachable", `The HAL-C2 MC at ${origin} could not be reached: ${why}.`);
   if (tag === "RemoteEnvironmentAuthTimeoutError") return unreachable(NO_ANSWER.ETIMEDOUT!);
+  if (isStarting(error)) return unreachable("it is still starting. Try again in a moment");
   if (tag !== "RemoteEnvironmentAuthFetchError") return answered();
   const code = connectionCode(error);
   if (code !== null && code in NO_ANSWER) return unreachable(NO_ANSWER[code]!);
@@ -277,7 +286,7 @@ async function findMc(origins: ReadonlyArray<string>, io: Io): Promise<McTarget>
         error,
         () => new EnvironmentError("notHalC2", `${origin} answered, but not as a HAL-C2 MC.`),
       );
-      if (failure.problem !== "unreachable") throw failure;
+      if (failure.problem !== "unreachable" || isStarting(error)) throw failure;
     }
   }
   throw failure!;
@@ -372,6 +381,11 @@ export function readSavedSessions(path: string): SavedSessions["sessions"] {
   }
   return {};
 }
+
+const savedOrigins = (path: string) => (environmentId: string) =>
+  Object.entries(readSavedSessions(path)).flatMap(([origin, session]) =>
+    session.environmentId === environmentId ? [origin] : [],
+  );
 
 function writeSavedSessions(path: string, sessions: SavedSessions["sessions"]): void {
   const saved: SavedSessions = { version: 1, sessions };
@@ -478,9 +492,26 @@ export type PairingInput =
  * Pairs with an environment and saves the session. The link or code is only
  * sent to an MC this client can speak to, so any other outcome leaves it unspent.
  * A host typed without a scheme is asked over HTTPS, then over HTTP.
+ *
+ * An environment names its own id, so any server can claim a known one's and be
+ * used in its place. A link therefore pairs a known environment only at an address
+ * it is known at; another one joins it when the user pairs from that environment (`addTo`).
  */
 export async function pairWithEnvironment(
-  input: { readonly pair: PairingInput; readonly credentialsPath: string } & Io,
+  input: {
+    readonly pair: PairingInput;
+    readonly credentialsPath: string;
+    /** The id of the environment the user is adding an address to. */
+    readonly addTo?: string;
+    /**
+     * Where the client knows an environment to be, and whether Settings offers to add an
+     * address to it; the saved sessions by default, which all take one.
+     */
+    readonly knownAt?: (environmentId: string) => {
+      readonly origins: ReadonlyArray<string>;
+      readonly extendable: boolean;
+    };
+  } & Io,
 ): Promise<McTarget> {
   const what = "pairingUrl" in input.pair ? "link" : "code";
   let pairing: ReturnType<typeof resolveRemotePairingTarget>;
@@ -500,6 +531,23 @@ export async function pairWithEnvironment(
     ),
     input,
   );
+  if (input.addTo === undefined) {
+    const { origins, extendable } = input.knownAt?.(mc.environmentId) ?? {
+      origins: savedOrigins(input.credentialsPath)(mc.environmentId),
+      extendable: true,
+    };
+    if (origins.length > 0 && !origins.includes(mc.origin)) {
+      throw new EnvironmentError(
+        "mismatched",
+        `${mc.origin} says it is an environment this terminal client already knows at ${origins.join(" and ")}, so it was not paired. If it is the same one, ${extendable ? "add this address to it" : "choose it in the list"} in Settings → Environments.`,
+      );
+    }
+  } else if (mc.environmentId !== input.addTo) {
+    throw new EnvironmentError(
+      "mismatched",
+      `${mc.origin} is another environment, ${mc.label}. Pair with it as an environment of its own.`,
+    );
+  }
   const issued = await runHttp(
     bootstrapRemoteBearerSession({
       httpBaseUrl: mc.origin,

@@ -236,6 +236,28 @@ defmodule HalC2.SourceControl.ChangeRequests do
   def in_forgejo_list(_answer, _branch, _head), do: :unknown
 
   @doc """
+  Branch `branch`'s pull request in a Forgejo list's `pulls` (`forgejo_pulls/3`), its open
+  one before a finished one and never a fork's, as `forgejo_pull/1` gives it, or nil.
+  """
+  def forgejo_branch_pull(pulls, branch) do
+    {open, finished} = Enum.split_with(pulls, &(&1["state"] == "open"))
+
+    Enum.find_value(open ++ finished, fn pull ->
+      Forgejo.head_branch(pull) == branch && forgejo_own?(pull, nil) && forgejo_pull(pull)
+    end)
+  end
+
+  @doc """
+  Forgejo's `pull` as `for_branch/4` gives a change request, with when it finished
+  (`mergedAt`, `closedAt`), or nil when it lacks what one has to name.
+  """
+  def forgejo_pull(pull) do
+    with %{} = change <- forgejo_change_request(pull),
+         do:
+           Map.merge(change, %{"mergedAt" => pull["merged_at"], "closedAt" => pull["closed_at"]})
+  end
+
+  @doc """
   The repository's Forgejo pull requests in every state, the most recently updated
   first, for every branch's look-up to match from: 50 a page until the server's
   `X-Total-Count` (or a short page) says there are no more, at most

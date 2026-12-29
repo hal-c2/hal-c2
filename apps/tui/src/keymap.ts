@@ -38,6 +38,12 @@ export const LEADER_ACTIONS: ReadonlyArray<{
   },
   { key: "i", short: "stop the turn", title: "Stop the turn", action: "composer.interrupt" },
   { key: "x", short: "force stop", title: "Force stop", action: "composer.forceStop" },
+  {
+    key: "h",
+    short: "stop heavy",
+    title: "Stop a thread that uses a lot",
+    action: "thread.heavy.stop",
+  },
   { key: "r", short: "resume", title: "Resume", action: "composer.run.resume" },
   {
     key: "w",
@@ -115,6 +121,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
           "d",
           "i",
           "x",
+          "h",
           "r",
           "w",
           "c",
@@ -176,6 +183,11 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         description: "Toggle plan / build mode",
         chords: ["ctrl+b", "shift+tab"],
       },
+      {
+        keys: "Tab · Shift+Tab",
+        description: "In a list: nest the item under the one above / move it back out",
+        chords: ["tab", "shift+tab"],
+      },
       { keys: "^O", description: "Runtime access picker", chords: ["ctrl+o"] },
       { keys: "Ctrl+Shift+M", description: "Model picker", chords: ["ctrl+shift+m"] },
       { keys: "Ctrl+Shift+E", description: "Effort picker", chords: ["ctrl+shift+e"] },
@@ -195,6 +207,12 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         keys: "^S / ^X",
         description: "Always allow a request this session / cancel it",
         chords: ["ctrl+s", "ctrl+x"],
+      },
+      {
+        keys: "^S",
+        description: "Stash the prompt for later / list the stash when it is empty",
+        chords: ["ctrl+s"],
+        mode: "global",
       },
       { keys: "^U", description: "Reopen a pending question", chords: ["ctrl+u"] },
       {
@@ -269,7 +287,8 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       { keys: "↑/↓ · j/k", description: "Move the selection", chords: ["up", "down", "j", "k"] },
       {
         keys: "Enter · →",
-        description: "Run / open / apply · Spaces: follow a link, edit a block",
+        description:
+          "Run / open / apply · Spaces: follow a link, edit a block, open a section, see an image",
         chords: ["return", "right"],
       },
       {
@@ -281,7 +300,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       {
         keys: "s · i · o",
         description:
-          "File: rendered / source, edit, open in the environment's editor · i: Settings imports agent sessions, Spaces a Markdown file",
+          "File: rendered / source, edit, open in the environment's editor · o: opens the file a tool call's diff names · i: Settings imports agent sessions, Spaces a Markdown file",
         chords: ["s", "i", "o"],
       },
       {
@@ -359,8 +378,22 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       {
         keys: "Space · x",
-        description: "Spaces: tick / untick a checklist item, resolve / reopen a comment",
+        description:
+          "Spaces: tick / untick a checklist item, resolve / reopen a comment, open / close a section",
         chords: ["space", "x"],
+      },
+      { keys: "w", description: "Spaces: copy a block, code without its fence", chords: ["w"] },
+      {
+        keys: ".",
+        description:
+          "Spaces: a block's menu, a heading's level, an alert's kind, code's language, a table's cells",
+        chords: ["."],
+      },
+      {
+        keys: "tab / shift+tab",
+        description: "Spaces: indent / outdent a list item",
+        chords: ["tab", "shift+tab"],
+        mode: "space",
       },
       { keys: "l", description: "Spaces: link a subpage", chords: ["l"] },
       { keys: "u", description: "Spaces: give a page an update", chords: ["u"] },
@@ -415,6 +448,11 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         keys: "j/k · ↑/↓ · Esc",
         description: "Thread list: next / previous · back to the prompt",
         chords: ["j", "k", "up", "down", "escape"],
+      },
+      {
+        keys: "←/→ · m",
+        description: "Thread list by project: close / open a folder · its menu",
+        chords: ["left", "right", "m"],
       },
     ],
   },
@@ -497,6 +535,8 @@ export const KEYMAP_LAYERS = {
     "ctrl+p": "composer.focus",
     f1: "help.open",
     "ctrl+x": "leader.open",
+    // As ^X: ^S answers an approval that can be allowed for the session (COMPOSE), else it stashes.
+    "ctrl+s": "composer.stash",
     // Plugin pages are tabs beside the threads (the web's mod+alt+[ and ], which
     // a terminal reads as escape sequences).
     "ctrl+pagedown": "tabs.next",
@@ -504,6 +544,12 @@ export const KEYMAP_LAYERS = {
   },
   compose: COMPOSE,
   newThread: COMPOSE,
+  // Over the prompt's own layers. The host declines both outside a list, and the keys go on to
+  // what the prompt does with them.
+  promptList: {
+    tab: "composer.list.indent",
+    "shift+tab": "composer.list.outdent",
+  },
   userInput: {
     up: "userInput.previous",
     down: "userInput.next",
@@ -549,7 +595,7 @@ export const KEYMAP_LAYERS = {
   select: {
     up: "select.previous",
     down: "select.next",
-    return: "select.confirm",
+    "return, tab": "select.confirm",
     escape: "select.close",
     pageup: "select.detail.pageUp",
     pagedown: "select.detail.pageDown",
@@ -570,16 +616,21 @@ export const KEYMAP_LAYERS = {
   join: { escape: "cluster.join.cancel" },
   ask: { escape: "ask.cancel" },
   leader: LEADER_LAYER,
-  imagePreview: { escape: "image.close" },
+  imagePreview: { escape: "image.close", left: "image.previous", right: "image.next" },
   confirmDelete: { y: "thread.delete.confirm", "n, escape": "overlay.cancel" },
   diff: {
     up: "diff.previous",
     down: "diff.next",
+    tab: "diff.nextFile",
+    "shift+tab": "diff.previousFile",
+    "return, space": "diff.toggleFile",
     pageup: "diff.scrollUp",
     pagedown: "diff.scrollDown",
     s: "diff.toggleView",
+    o: "diff.openFile",
     r: "diff.refresh",
     c: "context.diffNote",
+    "ctrl+k": "palette.open",
     "escape, ctrl+p": "diff.close",
   },
   files: {
@@ -649,6 +700,10 @@ export const KEYMAP_LAYERS = {
     l: "space.link",
     u: "space.update",
     y: "space.export",
+    w: "space.copyBlock",
+    ".": "space.blockMenu",
+    tab: "space.indent",
+    "shift+tab": "space.outdent",
     p: "space.presentOrPublish",
     "shift+p": "space.publishTailscale",
     "shift+y": "space.copySiteLink",
@@ -735,7 +790,16 @@ export const KEYMAP_LAYERS = {
    * "list" section overrides it). Its actions are the list's own names; one
    * chord per entry so a `"j": null` override frees just that key.
    */
-  list: { j: "next", down: "next", k: "previous", up: "previous", escape: "leave" },
+  list: {
+    j: "next",
+    down: "next",
+    k: "previous",
+    up: "previous",
+    left: "out",
+    right: "in",
+    m: "menu",
+    escape: "leave",
+  },
 } satisfies Record<string, KeymapLayer>;
 
 /** Every chord the layers bind, split into single chords ("up, k" → "up", "k"). */

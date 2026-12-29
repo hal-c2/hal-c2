@@ -1016,6 +1016,230 @@ defmodule HalC2.Steps.Timeline.ToolCalls do
   # never holds the output: its item carries `outputSize`, and a client that opens the
   # command asks for the output (`orchestration.getCommandOutput`).
 
+  # The structured results are what Claude Code sends beside the tool's text, the whole of
+  # the file before the edit among them (upstream's ClaudeAdapterV2.test.ts).
+  @claude_edit %{
+    "oldString" => "  total = 0",
+    "newString" => "  total = 1",
+    "originalFile" => "def cart():\n  total = 0\n  return total\n# far from the edit\n",
+    "structuredPatch" => [
+      %{
+        "oldStart" => 1,
+        "oldLines" => 3,
+        "newStart" => 1,
+        "newLines" => 3,
+        "lines" => [" def cart():", "-  total = 0", "+  total = 1", "   return total"]
+      }
+    ]
+  }
+
+  step ~r/^Claude (?<edit>edited|wrote the new file|wrote an empty new file|failed to edit) "(?<path>[^"]+)" in a tool call$/,
+       %{args: [edit, path]} = context do
+    # Claude names its files by their absolute paths.
+    path = "/work/shop/" <> path
+    written = if edit == "wrote the new file", do: "def basket():\n  return []\n", else: ""
+
+    {name, input, said, result} =
+      case edit do
+        "edited" ->
+          {"Edit", Map.take(@claude_edit, ~w(oldString newString)), "The file has been updated.",
+           Map.put(@claude_edit, "filePath", path)}
+
+        "failed to edit" ->
+          {"Edit", %{}, "<tool_use_error>String to replace not found in file.</tool_use_error>",
+           "Error: String to replace not found in file."}
+
+        _wrote ->
+          {"Write", %{"content" => written}, "File created successfully at: #{path}",
+           %{
+             "type" => "create",
+             "filePath" => path,
+             "content" => written,
+             "structuredPatch" => [],
+             "originalFile" => nil
+           }}
+      end
+
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on("Claude edit", "claudeAgent", "wait for me")
+
+    World.await_running(context, "Claude edit")
+    World.await_provider_log(context, "claude", &(get_in(&1, ["in", "type"]) == "user"))
+
+    input = Map.put(input, "file_path", path)
+    use = %{"type" => "tool_use", "id" => "edit-1", "name" => name, "input" => input}
+
+    ended = %{
+      "type" => "tool_result",
+      "tool_use_id" => "edit-1",
+      "content" => said,
+      "is_error" => edit == "failed to edit"
+    }
+
+    for message <- [
+          %{"type" => "assistant", "message" => %{"id" => "m-edit", "content" => [use]}},
+          %{
+            "type" => "user",
+            "message" => %{"role" => "user", "content" => [ended]},
+            "tool_use_result" => result
+          },
+          %{"type" => "result", "subtype" => "success", "is_error" => false}
+        ],
+        do: claude_says(context, "Claude edit", message)
+
+    World.await_runs(context, "Claude edit", ["completed"])
+    Map.merge(context, %{edit_thread: "Claude edit", edited: path})
+  end
+
+  defp claude_says(context, thread, message) do
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, thread))
+    send(pid, {:claude, :sys.get_state(pid, :infinity).session, {:message, message}})
+  end
+
+  step ~r/^an ACP agent changed "(?<a>[^"]+)" and "(?<b>[^"]+)" in one tool call$/,
+       %{args: [a, b]} = context do
+    # One file as its git patch, the other as its text before and after.
+    patched = %{
+      "type" => "diff",
+      "changes" => [%{"operation" => "modify", "path" => a}],
+      "patch" => %{"format" => "git_patch", "text" => "@@ -4 +4 @@\n-old a\n+new a\n"}
+    }
+
+    acp_edit(context, [a, b], [patched, replaced(b, "old b\n", "new b\n")])
+  end
+
+  step "an ACP agent edits a file by giving the old text and the new text", context do
+    acp_edit(context, ["src/a.ts"], [replaced("src/a.ts", "one\ntwo", "one\n2")])
+  end
+
+  defp replaced(path, old, new),
+    do: %{"type" => "diff", "path" => path, "oldText" => old, "newText" => new}
+
+  defp acp_edit(context, paths, content) do
+    call = %{
+      "toolCallId" => "edit-1",
+      "title" => "Edit",
+      "kind" => "edit",
+      "locations" => for(path <- paths, do: %{"path" => path}),
+      "content" => content
+    }
+
+    started = Map.merge(call, %{"sessionUpdate" => "tool_call", "status" => "pending"})
+
+    ended = %{
+      "sessionUpdate" => "tool_call_update",
+      "toolCallId" => "edit-1",
+      "status" => "completed"
+    }
+
+    turn = %{
+      "match" => "change it",
+      "steps" => [%{"update" => started}, %{"update" => ended}, %{"text" => "Done."}]
+    }
+
+    context =
+      context
+      |> FakeAcp.install("opencode", %{"turns" => [turn | FakeAcp.turns()]}, enabled: true)
+      |> FakeAcp.thread("ACP edit")
+      |> FakeAcp.send_message("change it")
+
+    FakeAcp.await_run(context, "completed")
+    Map.merge(context, %{edit_thread: "ACP edit", edited: paths})
+  end
+
+  # A client holds the item as the wire trims it, and asks for the diff only where it says
+  # there is one.
+  step(~s(the user chooses "Open diff" on that tool call), context, do: open_diff(context))
+  step("the user looks at the change", context, do: open_diff(context))
+
+  defp open_diff(context) do
+    items = StreamState.list(World.state(context, context.edit_thread), "turn-item")
+    assert [change] = Enum.filter(items, &(&1["type"] == "file_change"))
+    # Claude's result also holds the whole file.
+    refute inspect(change, limit: :infinity, printable_limit: :infinity) =~ "far from the edit"
+
+    shown = HalC2.Web.Wire.entity("turn-item", change)
+    refute Map.has_key?(shown, "diffStr")
+
+    asked =
+      HalC2.Orchestration.handle("orchestration.getFileChangeDiff", %{
+        "threadId" => World.thread_id(context, context.edit_thread),
+        "itemId" => change["id"]
+      })
+
+    assert match?({:ok, _}, asked) == (shown["hasDiff"] == true)
+    Map.merge(context, %{edit_shown: shown, edit_diff: asked})
+  end
+
+  step "the diff shows the replaced lines", context do
+    assert {:ok, %{"diff" => diff}} = context.edit_diff
+    assert diff =~ "@@ -1,2 +1,2 @@\n one\n-two\n+2\n"
+    context
+  end
+
+  step "the diff is not empty just because the agent sent no patch", context do
+    assert %{"hasDiff" => true, "additions" => 1, "deletions" => 1} = context.edit_shown
+    context
+  end
+
+  step "the diff view shows the lines Claude changed", context do
+    assert {:ok, %{"diff" => diff}} = context.edit_diff
+
+    assert diff == """
+           diff --git a/#{context.edited} b/#{context.edited}
+           --- a/#{context.edited}
+           +++ b/#{context.edited}
+           @@ -1,3 +1,3 @@
+            def cart():
+           -  total = 0
+           +  total = 1
+              return total
+           """
+
+    assert %{"additions" => 1, "deletions" => 1, "status" => "completed"} = context.edit_shown
+    context
+  end
+
+  step "the diff view shows {string} as an added file", %{args: [path]} = context do
+    assert {:ok, %{"diff" => diff}} = context.edit_diff
+    assert String.ends_with?(context.edited, path)
+
+    assert diff =~
+             "\n--- /dev/null\n+++ b/#{context.edited}\n@@ -0,0 +1,2 @@\n" <>
+               "+def basket():\n+  return []\n"
+
+    context
+  end
+
+  step "the diff view says there is no patch for this selection", context do
+    assert {:error, %{"message" => "That tool call has no diff in this thread."}} =
+             context.edit_diff
+
+    assert context.edit_shown["status"] == "completed"
+    context
+  end
+
+  step "the tool call shows Claude's error", context do
+    assert %{"status" => "failed", "failure" => "String to replace not found in file."} =
+             context.edit_shown
+
+    assert {:error, _} = context.edit_diff
+    context
+  end
+
+  step ~r/^the diff view shows the change to "(?<a>[^"]+)" and the change to "(?<b>[^"]+)"$/,
+       %{args: [a, b]} = context do
+    assert {:ok, %{"diff" => diff}} = context.edit_diff
+    assert changed_files(diff) == [a, b]
+    assert [_, of_a, of_b] = String.split(diff, "diff --git ")
+    assert of_a =~ "@@ -4 +4 @@\n-old a\n+new a\n"
+    assert of_b =~ "\n-old b\n+new b\n"
+    assert %{"additions" => 2, "deletions" => 2} = context.edit_shown
+    context
+  end
+
   step "the agent's command is still running and printing", context do
     print_output(context, 100_000)
   end

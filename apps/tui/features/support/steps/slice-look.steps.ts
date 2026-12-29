@@ -407,3 +407,45 @@ step("status, diff and syntax colours stay distinguishable", async (ctx: LookWor
   );
   expect(beyond.map((span) => span.text)).toEqual([]);
 });
+
+// --- settings/saving-settings.feature: a preference that cannot be read -------------------------
+
+// The terminal's "appearance" is its colour theme, and Gruvbox its dark one.
+step(
+  'this device\'s stored value for "appearance" can no longer be read',
+  async (ctx: LookWorld) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "tui-theme-"));
+    ctx.cleanups.push(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+    ctx.themeFile = NodePath.join(dir, COLOUR_THEME_FILE);
+    const stored = { pick: { shade: 3 }, applied: { "env-a": 7, other: "kept" } };
+    NodeFS.writeFileSync(ctx.themeFile!, JSON.stringify(stored));
+    ctx.hostOptions = { colourTheme: fileColourTheme(ctx.themeFile, "env-a") };
+    // Colours on, whatever this run's own environment says (NO_COLOR).
+    setColourTheme("terminal");
+    await openWorkedThread(ctx);
+  },
+);
+
+step('"appearance" is shown at its default', (ctx: LookWorld) => {
+  expect((ctx.host!.state.get("theme") as { id: string }).id).toBe("terminal");
+});
+
+step('the user sets "appearance" to "dark"', async (ctx: LookWorld) => {
+  await chooseCommand(ctx, "Change theme");
+  const options = select(ctx).options.map((option) => option.label);
+  for (let i = 0; i < options.indexOf("Gruvbox dark"); i += 1) await pressKey(ctx, "Down");
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+});
+
+step(
+  'this device\'s preferences hold "appearance" as "dark" in place of the unreadable value',
+  (ctx: LookWorld) => {
+    expect((ctx.host!.state.get("theme") as { id: string }).id).toBe("gruvbox");
+    const saved = JSON.parse(NodeFS.readFileSync(ctx.themeFile!, "utf8"));
+    expect(saved.pick).toBe("gruvbox");
+    expect(saved.applied.other).toBe("kept");
+    // The next start reads it back.
+    expect(fileColourTheme(ctx.themeFile!, "env-a").load().pick).toBe("gruvbox");
+  },
+);

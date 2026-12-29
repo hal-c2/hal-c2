@@ -710,6 +710,24 @@ defmodule HalC2.TerminalTest do
       end
     end
 
+    # Nushell never ends a command given to an interactive shell (upstream #29461).
+    test "a startup command is given to Nushell as -l -c", %{input: input, tmp_dir: dir} do
+      shell = Path.join(dir, "nu")
+      File.write!(shell, "#!/bin/sh\necho \"shell-args:$*\"\nexec /bin/sh\n")
+      File.chmod!(shell, 0o755)
+      previous = System.get_env("SHELL")
+      System.put_env("SHELL", shell)
+
+      on_exit(fn ->
+        if previous, do: System.put_env("SHELL", previous), else: System.delete_env("SHELL")
+      end)
+
+      assert {:ok, %{"status" => "running"}} =
+               Terminal.attach(Map.put(input, "command", "echo ready"), self())
+
+      await_output("shell-args:-l -c echo ready")
+    end
+
     test "a shared terminal is as large as its smallest client, and grows when it leaves",
          %{input: input} do
       phone = spawn_link(fn -> Process.sleep(:infinity) end)

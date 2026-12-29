@@ -60,7 +60,7 @@ Feature: Browsing workspace files and projects in the terminal
   Scenario: An open file's header names it and how to scroll
     Given the terminal is 150 columns wide
     And the user is reading "src/app.ts" in the file browser
-    Then the browser's first row reads "file · src/app.ts  ·  PgUp/PgDn scroll · Esc back"
+    Then the browser's first row reads "shop · src/app.ts  ·  PgUp/PgDn scroll · Esc back"
 
   @tui
   Scenario: Esc steps back out of a file and then out of the browser
@@ -94,9 +94,9 @@ Feature: Browsing workspace files and projects in the terminal
     Then the browser reads "<message>" in the error colour
 
     Examples:
-      | failure                        | action                      | message              |
-      | the workspace cannot be listed | the user browses files      | failed to list files |
-      | "secret.bin" cannot be read    | the user opens "secret.bin" | failed to read file  |
+      | failure                        | action                      | message                              |
+      | the workspace cannot be listed | the user browses files      | failed to list files                 |
+      | "secret.bin" cannot be read    | the user opens "secret.bin" | failed to read file: not a text file |
 
   @tui
   Scenario: The user attaches an image by picking it from the workspace

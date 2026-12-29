@@ -923,14 +923,14 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | https://github.com/acme/my.git.git           | acme/my.git       |
 
   # Upstream #28277: the publish-repository path no longer submits on an IME composition Enter.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Confirming a composition cannot publish a repository
     Given the user is composing a repository path with an input method
     When the user presses Enter to accept a candidate
     Then the path is updated and publishing waits for a separate confirmation
 
   # Upstream #35209: a pasted repository URL is looked up by its project path on its host.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A pasted GitLab URL selects the project on its own host
     Given the user adds a GitLab project
     When the user pastes "https://git.example.org/group/sub/app"

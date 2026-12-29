@@ -2104,8 +2104,9 @@ Feature: Codex
   # Upstream #34533: stray or mismatched requests to the local ChatGPT OAuth callback listener
   # aborted the sign-in instead of keeping the listener open for the real redirect.
   # Codex's app-server owns that listener (`account/login/start`); the MC only checks a pasted
-  # callback (`HalC2.Codex.ChatGpt.validate_callback/2`) before forwarding it.
-  @backlog @priority-high
+  # callback (`HalC2.Codex.ChatGpt.validate_callback/2`) before forwarding it, so which
+  # requests end the sign-in is Codex's to decide.
+  @dropped
   Scenario: Stray requests to the ChatGPT sign-in callback do not abort sign-in
     Given the user started signing in to Codex with ChatGPT
     When the local callback listener receives a request with the wrong state or an unknown path

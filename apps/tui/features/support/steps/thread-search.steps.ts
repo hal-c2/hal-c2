@@ -15,8 +15,8 @@ import {
   rowPosition,
   sidebar,
 } from "../threadUi.ts";
-import { hostState, message } from "../threadWorld.ts";
-import { clickObject, pressKey, settle, type World } from "../world.ts";
+import { hostState, message, numberedLines } from "../threadWorld.ts";
+import { clickObject, pressKey, settle, snapshot, type World } from "../world.ts";
 
 // --- A sidebar search result -----------------------------------------------------------------
 
@@ -147,6 +147,22 @@ step("all {int} matches can be visited in order", async (ctx: FindWorld, total: 
   await expectAt(total - 2);
 });
 
+step(
+  "only line {int} of a message of {int} lines contains {string}",
+  (ctx: FindWorld, at: number, count: number, word: string) =>
+    openSearchable(ctx, [
+      message("m1", "user", "Go on", 0),
+      message("m2", "assistant", numberedLines(count, { [at]: `Here is the ${word}.` }), 10),
+    ]),
+);
+
+step("the line with the match is on screen", async (ctx: FindWorld) => {
+  expect(findBar(ctx)).toMatchObject({ count: "1/1", error: "" });
+  const { text } = markedMatch(ctx)!;
+  await settle(ctx);
+  expect(await snapshot(ctx)).toContain(`Here is the ${text}.`);
+});
+
 step("a video has a generated failure description", async (ctx: FindWorld) => {
   const video = { type: "file", id: "v1", name: "demo.mp4", mimeType: "video/mp4", sizeBytes: 9 };
   await openSearchable(ctx, [
@@ -179,7 +195,10 @@ step("a message mentions {string}", (ctx: FindWorld, path: string) =>
   ]),
 );
 
-step("the user searches for {string}", (ctx: FindWorld, text: string) => find(ctx, text));
+// In whatever the scenario has opened to search; the thread itself when it names nothing else.
+step("the user searches for {string}", (ctx: FindWorld, text: string) =>
+  (ctx.search ?? find)(ctx, text),
+);
 
 step("the message matches with the underscores intact", async (ctx: FindWorld) => {
   expect(findBar(ctx)!.count).toBe("1/2");

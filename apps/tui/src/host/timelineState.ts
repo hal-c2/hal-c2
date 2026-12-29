@@ -9,6 +9,7 @@ import type {
 
 import { splitCitations, type CitedPlace } from "../citation.ts";
 import {
+  type ChildRequestKind,
   drawnMessageText,
   type TuiMessageIntent,
   type TuiQueuedMessage,
@@ -16,8 +17,12 @@ import {
   type TuiThreadShell,
   NOTICE_HINTS,
   noticeHint,
+  type TuiSubagent,
 } from "../orchestrationV2Adapter.ts";
+import { awaitedWorkers, type TuiBackgroundTask, workedMs } from "../subagents.ts";
 import { checkpointFileTotals } from "@hal-c2/client-runtime/state/thread-checkpoints";
+import { type Burst, burstAt } from "../messageBursts.ts";
+import { sentByOther } from "../sentByOthers.ts";
 import { shouldCollapseUserMessage } from "@hal-c2/shared/chatMessages";
 import { replaceComposerContextReferences } from "@hal-c2/shared/composerContextReferences";
 
@@ -28,7 +33,10 @@ import {
 import { CHAT_CONTENT_MAX_WIDTH } from "../layout.ts";
 import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
-import { breakCells, clip, oneLine, plainLines, wrapCells } from "../format.ts";
+import type { CommandOutput } from "../commandOutput.ts";
+import { interactionModeLabel } from "../controls.ts";
+import { clip, oneLine, wrapCells } from "../format.ts";
+import { readThreadId } from "../halC2Tools.ts";
 import { runnableShellCommand } from "../shellRun.ts";
 import {
   formatChatTimestampTooltip,
@@ -56,13 +64,23 @@ import {
   formatWorkingTimer,
   isWorking,
   MAX_VISIBLE_WORK_LOG_ENTRIES,
+  type PartialTurn,
   type TimelineRow,
   workingElapsedSeconds,
   workingStartedAt,
 } from "../timeline.ts";
+import { parseMergeRequestChangesLink } from "../mergeRequestLinks.ts";
 import { parseThreadLink } from "../threadLinks.ts";
+import { firstSentence } from "../thoughtPreview.ts";
+import { type ThoughtBox, thoughtBox, thoughtOf } from "./thoughtBox.ts";
 import { linkifyTimelineUrls } from "../timelineLinks.ts";
-import { commandDisplayText, summarizeToolCalls, workspaceRelative } from "../toolSummary.ts";
+import {
+  callFailed,
+  commandDisplayText,
+  summarizeToolCalls,
+  workspaceRelative,
+} from "../toolSummary.ts";
+import { openedImages, toolImages } from "./toolImages.ts";
 import {
   workLogIcon,
   workLogLabel,
@@ -72,15 +90,19 @@ import {
   type WorkLogEntry,
 } from "../worklog.ts";
 import type { AttachmentPreview, AttachmentPreviews } from "./attachmentPreviews.ts";
+import type { AutomationTitles } from "./automationTitles.ts";
+import type { OutgoingRow } from "./composerState.ts";
+import { otherActions, otherHeader, partsWidth, titleOfSender } from "./othersMessage.ts";
 import type { TextChunk } from "@opentui/core";
 import { tableToCsv, tableToMarkdown } from "../markdownTable.ts";
+import { agentTitle, displayTitle } from "./agentsState.ts";
 import { threadKey } from "./sidebarState.ts";
 import {
   chunk,
   sliceChunks,
   markdownBlockLines,
+  type MarkdownLine,
   type CodeColouring,
-  markdownLines,
   findQuote,
   highlightSpan,
   withLinkLabels,
@@ -89,6 +111,11 @@ import {
   styled,
   type StyledText,
 } from "./styledText.ts";
+import { drawnLabel, proseChunks, readsRtl } from "./textDirection.ts";
+import { callInputRows } from "./callInput.ts";
+import { compactingLabel, HANDOFF_PENDING } from "../timelineMarks.ts";
+import { inItsLanguage, outputRows } from "./outputRows.ts";
+import { quoteLines, quoteWidth } from "./quoteLines.ts";
 import { findMatch, wrappedRow } from "./findText.ts";
 import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
 
@@ -119,12 +146,12 @@ export interface TimelineView {
   readonly expandedMessages: ReadonlySet<string>;
   /** Commands opened into their output, by turn item id. */
   readonly openCommands: ReadonlySet<string>;
+  /** Reasoning opened into its words, by turn item id. */
+  readonly openThoughts: ReadonlySet<string>;
   /** Collapsed changed-files folders, keyed by checkpoint turn count. */
   readonly collapsedDirs: ReadonlyMap<number, ReadonlySet<string>>;
   /** End of the mounted window; null follows the latest row. */
   readonly windowEnd: number | null;
-  /** Tables whose cells are cut to one line, as `<message id>:table:<n>`. */
-  readonly collapsedTables: ReadonlySet<string>;
   /** Mermaid diagrams shown as their source, as `<message id>:diagram:<n>`. */
   readonly diagramSources: ReadonlySet<string>;
   /** Code blocks with line wrap off, their long lines cut at the edge, as `<message id>:code:<n>`. */
@@ -136,7 +163,6 @@ export interface TimelineView {
 }
 
 export const EMPTY_TIMELINE_VIEW: TimelineView = {
-  collapsedTables: new Set(),
   diagramSources: new Set(),
   unwrappedCode: new Set(),
   codeOffsets: new Map(),
@@ -145,6 +171,7 @@ export const EMPTY_TIMELINE_VIEW: TimelineView = {
   expandedFolds: new Set(),
   expandedMessages: new Set(),
   openCommands: new Set(),
+  openThoughts: new Set(),
   collapsedDirs: new Map(),
   windowEnd: null,
 };
@@ -216,16 +243,26 @@ export interface TimelineLine {
   } | null;
   /** An inline image drawn in place of the text (only when the terminal draws images). */
   readonly image: TimelineImage | null;
+  /** The images of a message without words, side by side in place of the text. */
+  readonly tiles?: ReadonlyArray<TimelineTile>;
+  /** An opened thought, drawn in place of the text in a box that scrolls by itself. */
+  readonly box?: ThoughtBox;
   /** Further parts after the text, each with its own action (a table's copy and cell controls). */
   readonly parts: ReadonlyArray<{
     readonly text: StyledText;
     readonly action: string;
     readonly payload: unknown;
   }> | null;
-  /** The unwrapped code block this row belongs to: the wheel over it pans the block (`timeline.code.pan`). */
+  /** The unwrapped code block or wide table this row belongs to: the wheel over it pans the block (`timeline.code.pan`). */
   readonly pan?: string;
+  /** The text reads right to left: its rows are set against the right edge (`textDirection.ts`). */
+  readonly rtl?: boolean;
+  /** A line of a table or a drawing: one row, its bars in place. */
+  readonly whole?: boolean;
   /** The request this row heads, when it waits for approval. */
   readonly approval?: string;
+  /** The opened call this row heads, and how many rows below it are what it opened into. */
+  readonly opened?: { readonly id: string; readonly rows: number };
 }
 
 /** An image attachment's inline preview, `columns` × `rows` cells, aspect kept. */
@@ -235,6 +272,13 @@ export interface TimelineImage {
   readonly source: Uint8Array;
   readonly columns: number;
   readonly rows: number;
+}
+
+/** An image cropped into a box of its own; a click opens it full size. */
+export interface TimelineTile extends Omit<TimelineImage, "source"> {
+  readonly name: string;
+  /** Null while it loads: the box has its size from the start and shows the name. */
+  readonly source: Uint8Array | null;
 }
 
 /** Pixel size of one terminal cell. */
@@ -296,6 +340,11 @@ export interface TimelineState {
   readonly kind: "none" | "thread";
   readonly emptyHint: string;
   readonly width: number;
+  /**
+   * Where the column and the panels under it stand: centred once the column is as wide as it gets.
+   * A narrower one leaves only the scrollbar's cell, and must not move when that shows.
+   */
+  readonly align: "flex-start" | "center";
   readonly header: TimelineLine | null;
   readonly context: StyledText | null;
   readonly items: ReadonlyArray<TimelineItem>;
@@ -306,6 +355,8 @@ export interface TimelineState {
   readonly rowCount: number;
   readonly windowStart: number;
   readonly windowEnd: number;
+  /** When the background work line's time next changes, as `working.refreshInMs`; 0 for never. */
+  readonly backgroundRefreshInMs: number;
   /** The working row; `refreshInMs` is when its time next changes (`timeline.tick`). */
   readonly working: {
     readonly text: StyledText;
@@ -315,7 +366,7 @@ export interface TimelineState {
   readonly plan: {
     readonly id: string;
     readonly title: StyledText;
-    readonly lines: ReadonlyArray<StyledText>;
+    readonly lines: ReadonlyArray<MarkdownLine>;
     readonly hint: string;
   } | null;
   /** The MC holds the queue: what it says, and the keys that resume it (`composer.queue.resume`). */
@@ -332,8 +383,13 @@ export interface TimelineInput {
   readonly detail: OrchestrationThread | null;
   readonly hasOlderTurns: boolean;
   readonly loadingOlderTurns: boolean;
+  /** The turn the loaded history starts inside, and why the rest of it last failed to load. */
+  readonly partialTurn?: PartialTurn | null;
+  readonly olderTurnsError?: string | null;
   /** Why the thread's MC cannot be reached (it left the cluster); null while it can. */
   readonly unreachable?: string | null;
+  /** The header says the thread is still being caught up (`catchUp.ts`). */
+  readonly catchingUp?: boolean;
   readonly approvalCount: number;
   /** The pending requests, to draw each on its call's row; without them none is. */
   readonly approvals?: ReadonlyArray<PendingApproval>;
@@ -345,7 +401,7 @@ export interface TimelineInput {
   /** The thread's row in the list. */
   readonly row?: RowFacts | null;
   /** What a delegated subagent of this thread asks the user. */
-  readonly childRequest?: "approval" | "input" | null;
+  readonly childRequest?: ChildRequestKind | null;
   /** The thread came back from a snooze and nobody has said they saw it. */
   readonly woke?: boolean;
   readonly view: TimelineView;
@@ -355,15 +411,21 @@ export interface TimelineInput {
   readonly copied?: string | null;
   /** The title of another thread of this environment (a message's sender), when it is known. */
   readonly threadTitle?: (threadId: string) => string | null;
+  /** The title of a thread the user can open from here; null for one unknown, archived or deleted. */
+  readonly openableTitle?: (threadId: string) => string | null;
   /** What the thread's agent is called ("Claude"). */
   readonly agentName?: string | undefined;
   /** What thread links read now (`linkedThread.ts`). */
   readonly linkLabels?: LinkLabels;
   readonly marked?: TimelineMark | null;
+  /** The automations that wrote into the thread, by the names they have now. */
+  readonly automations?: Pick<AutomationTitles, "title" | "environmentId"> | undefined;
   /** The reasoning effort a thread was started with ("High"), when its model has one. */
   readonly threadEffort?: (threadId: string) => string | null;
   /** The provider cannot go on with a turn it took and the user stopped: it needs a message. */
   readonly cannotResume?: (instanceId: string) => boolean;
+  /** The next message goes to another provider than the one the thread last ran on. */
+  readonly handoffPending?: boolean;
   /** The thread this one is a subagent of. */
   readonly parent?: { readonly threadId: string; readonly title: string } | null;
   /** Width of the conversation pane (border and padding included). */
@@ -382,7 +444,7 @@ export interface TimelineInput {
   /** Colours a reply's code by its language (`codeColours.ts`); without it code is one colour. */
   readonly codeColours?: CodeColouring;
   /** A command's output as fetched (`orchestration.getCommandOutput`); null until it arrives. */
-  readonly commandOutput?: (itemId: string) => string | { readonly failed: true } | null;
+  readonly commandOutput?: (itemId: string) => CommandOutput | { readonly failed: true } | null;
   /** Where the thread works; a file change in it is named relative to it. */
   readonly workspaceRoot?: string | null;
   /** How this device writes times (default: the locale's). */
@@ -418,19 +480,39 @@ const line = (
   right: TimelineLine["right"] = null,
 ): TimelineLine => ({ text, action, payload, right, image: null, parts: null });
 
-/** A line of a message's text; one holding a thread link opens that thread when clicked. */
-const textLine = (text: StyledText): TimelineLine => {
-  const url = text.chunks.find((part) => part.link && parseThreadLink(part.link.url))?.link?.url;
-  return url ? line(text, "link.open", { url }) : line(text);
+/** A thread, or the changes of a merge request; any other link is the terminal's to open. */
+const opensHere = (url: string) =>
+  parseThreadLink(url) !== null || parseMergeRequestChangesLink(url) !== null;
+
+/** A line of a message's text; one holding a link the client opens itself does so when clicked. */
+const textLine = ({ text, rtl, table }: MarkdownLine): TimelineLine => {
+  const url = text.chunks.find((part) => part.link && opensHere(part.link.url))?.link?.url;
+  const drawn = url ? line(text, "link.open", { url }) : line(text);
+  return { ...drawn, ...(rtl && { rtl }), ...(table && { whole: true }) };
 };
 
 /** A waiting message's status and its controls: Send now, Edit and Remove (no reordering). The status is a part too, since parts replace the line's text when drawn. */
 const SEND_NOW = "⏩ Send now";
 /** Send now during a compaction stops it first, and says so. */
 const SKIP_COMPACTION = "⏩ Skip compaction and send";
+/** Its status: whether the queue is held, and its mode when the thread is in another. */
+const queuedLabel = ({ held, mode }: TuiQueuedMessage) =>
+  `⏸ queued${held ? " · held" : ""}${mode ? ` · ${interactionModeLabel(mode)} mode` : ""}`;
 const sendNowLabel = (queued: TuiQueuedMessage) => (queued.compacting ? SKIP_COMPACTION : SEND_NOW);
 const queuedControlsWidth = (queued: TuiQueuedMessage) =>
   Bun.stringWidth(`  ${queued.mustWait ? "" : `${sendNowLabel(queued)} · `}✎ Edit · ✕ Remove`);
+
+/** What a message on its way waits for, and the way to have it back meanwhile. */
+const TAKE_BACK = "✕ Take back";
+const outgoingLine = (row: OutgoingRow, width: number, palette: Palette): TimelineLine => {
+  if (!row.canTakeBack) return line(styled(chunk(row.note, { fg: palette.dim })));
+  const note = clip(row.note, Math.max(1, width - Bun.stringWidth(` · ${TAKE_BACK}`)));
+  const shown = styled(
+    chunk(`${note} · `, { fg: palette.warning }),
+    chunk(TAKE_BACK, { fg: palette.accent }),
+  );
+  return line(shown, "composer.outgoing.takeBack", { id: row.id });
+};
 
 const queuedLine = (waiting: string, queued: TuiQueuedMessage, palette: Palette): TimelineLine => ({
   ...line(styled(chunk(waiting, { fg: palette.warning }))),
@@ -482,14 +564,25 @@ const item = (
   ...(extra.marked === undefined ? {} : { marked: extra.marked }),
 });
 
-/** Timeline column width inside a pane of `paneWidth` (border + padding = 4). */
+/** A title in the middle of a rule across the column. */
+const ruled = (title: string, width: number): string => {
+  const rule = Math.max(0, width - Bun.stringWidth(title) - 2);
+  const left = Math.floor(rule / 2);
+  return `${"─".repeat(left)} ${title} ${"─".repeat(rule - left)}`;
+};
+
+/** Timeline column width inside a pane of `paneWidth` (border + padding + scrollbar = 5). */
 export const timelineColumnWidth = (paneWidth: number): number =>
-  Math.min(CHAT_CONTENT_MAX_WIDTH, Math.max(1, paneWidth - 4));
+  Math.min(CHAT_CONTENT_MAX_WIDTH, Math.max(1, paneWidth - 5));
 
 /** The label under a code block whose lines are cut: it names the keys that pan them. */
 function wrapOff(keyName: KeyNameOf): string {
+  const pan = pansWith(keyName);
+  return pan === null ? "⇥ Wrap: off" : `⇥ Wrap: off · ${pan}`;
+}
+function pansWith(keyName: KeyNameOf): string | null {
   const pan = keyPair(keyName("timeline.code.panLeft"), keyName("timeline.code.panRight"));
-  return pan === null ? "⇥ Wrap: off" : `⇥ Wrap: off · ${pan} pans`;
+  return pan === null ? null : `${pan} pans`;
 }
 
 /** A notice's detail leads with keys (orchestrationV2Adapter.ts): name the ones bound now. */
@@ -522,11 +615,13 @@ function drawTimeline(input: TimelineInput): TimelineState {
   const { detail, palette, view } = input;
   const contentWidth = Math.max(1, input.paneWidth - 4);
   const width = timelineColumnWidth(input.paneWidth);
+  const align = width < CHAT_CONTENT_MAX_WIDTH ? "flex-start" : "center";
   if (!detail) {
     return {
       kind: "none",
       emptyHint: input.emptyHint,
       width,
+      align,
       header: null,
       context: null,
       items: [],
@@ -537,6 +632,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
       approvalAnchor: null,
       windowStart: 0,
       windowEnd: 0,
+      backgroundRefreshInMs: 0,
       working: null,
       plan: null,
       queueHeld: null,
@@ -554,6 +650,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
       pending,
     ),
     detail.latestTurn ?? null,
+    input.partialTurn ?? null,
   );
   const window = resolveTimelineWindow(rows.length, view.windowEnd);
   const showingLatest = window.end === rows.length;
@@ -569,8 +666,11 @@ function drawTimeline(input: TimelineInput): TimelineState {
         : (input.openTurns ?? new Set()),
     copied: input.copied ?? null,
     threadTitle: input.threadTitle ?? (() => null),
+    openableTitle: input.openableTitle ?? (() => null),
+    limitedTurn: input.error?.usageLimit ? (detail.latestTurn?.turnId ?? null) : null,
     agentName: input.agentName ?? "the agent",
     marked: input.marked ?? null,
+    automations: input.automations ?? null,
     threadEffort: input.threadEffort ?? (() => null),
     checkpointByMessage,
     attachments: input.attachments ?? (() => UNAVAILABLE_ATTACHMENT),
@@ -582,12 +682,20 @@ function drawTimeline(input: TimelineInput): TimelineState {
     nowMs: input.nowMs,
     timestampFormat: input.timestampFormat ?? "locale",
     withMeta: repliesWithMeta(detail),
+    rendered: (turnId) =>
+      turnId !== null &&
+      detail.activities.some(
+        ({ turnId: turn, payload }) =>
+          turn === turnId &&
+          (payload as { turnItem?: { mcpApp?: unknown } } | null)?.turnItem?.mcpApp !== undefined,
+      ),
     keyName,
     approvalFor: approvalCalls(rows, pending),
     drawnApprovals: new Set(),
     activeApprovalId: input.activeApprovalId ?? null,
     answeringApprovals: input.answeringApprovals ?? new Map(),
     pendingApprovals: pending,
+    olderTurns: input.loadingOlderTurns ? "loading" : input.olderTurnsError ? "failed" : "idle",
   };
 
   const items: TimelineItem[] = [];
@@ -639,7 +747,9 @@ function drawTimeline(input: TimelineInput): TimelineState {
       ),
     );
   }
-  for (const row of rows.slice(window.start, window.end)) pushRow(items, row, ctx);
+  for (let at = window.start; at < window.end; at += 1) {
+    pushRow(items, rows[at]!, ctx, burstAt(rows, at));
+  }
   if (!showingLatest) {
     items.push(
       item(
@@ -657,6 +767,9 @@ function drawTimeline(input: TimelineInput): TimelineState {
     );
   }
 
+  if (showingLatest && input.handoffPending)
+    items.push(markItem("handoff:pending", HANDOFF_PENDING, ctx));
+
   // Work the provider still runs besides the turn: named, and never a command row.
   const background = (detail as OrchestrationThread & TuiThreadExtras).pendingBackgroundTasks ?? [];
   if (showingLatest && background.length > 0) {
@@ -665,7 +778,9 @@ function drawTimeline(input: TimelineInput): TimelineState {
         "background",
         "background",
         width,
-        isWorking(detail) ? listedWork(background, palette) : workLeftRunning(background, palette),
+        isWorking(detail)
+          ? listedWork(background, palette)
+          : workLeftRunning(background, detail, ctx),
         { marginTop: 1 },
       ),
     );
@@ -792,7 +907,8 @@ function drawTimeline(input: TimelineInput): TimelineState {
     kind: "thread",
     emptyHint: input.emptyHint,
     width,
-    header: headerLine(detail, input, contentWidth, palette),
+    align,
+    header: headerLine(detail, input, contentWidth, palette, input.catchingUp === true),
     context: contextWindow
       ? styled(
           chunk("context  ", { fg: palette.dim }),
@@ -810,12 +926,21 @@ function drawTimeline(input: TimelineInput): TimelineState {
       : null,
     items,
     showingLatest,
-    canLoadEarlier: window.start === 0 && input.hasOlderTurns && !input.loadingOlderTurns,
+    // The rest of a turn loads when its work is opened, not to fill the view.
+    canLoadEarlier:
+      window.start === 0 && input.hasOlderTurns && !input.loadingOlderTurns && !input.partialTurn,
     rowCount: rows.length,
     approvalRows: [...ctx.drawnApprovals],
     approvalAnchor: approvalAnchor(items, input.activeApprovalId ?? null),
     windowStart: window.start,
     windowEnd: window.end,
+    backgroundRefreshInMs:
+      !working && showingLatest
+        ? soonest(
+            workerRefreshInMs(detail, input.nowMs),
+            limitRefreshInMs(input.error, input.nowMs),
+          )
+        : 0,
     working: working
       ? {
           elapsedSeconds: elapsed,
@@ -825,10 +950,11 @@ function drawTimeline(input: TimelineInput): TimelineState {
               ? 0
               : 1000 - ((((input.nowMs - Date.parse(workingFrom!)) % 1000) + 1000) % 1000),
           text: workingText(
-            (detail as OrchestrationThread & TuiThreadExtras).runStop,
+            detail as OrchestrationThread & TuiThreadExtras,
             elapsed,
             palette,
             keyName,
+            input.agentName,
           ),
         }
       : null,
@@ -836,7 +962,11 @@ function drawTimeline(input: TimelineInput): TimelineState {
       ? {
           id: plan.id,
           title: styled(chunk("◆ ", { fg: palette.accent }), chunk(plan.title, { bold: true })),
-          lines: markdownLines(linkifyTimelineUrls(plan.body), palette, Math.max(1, width - 4)),
+          lines: markdownBlockLines(
+            linkifyTimelineUrls(plan.body),
+            palette,
+            Math.max(1, width - 4),
+          ),
           hint: [
             "proposed plan",
             ...keyed(keyName("plan.implement"), "implement"),
@@ -881,6 +1011,35 @@ function drawTimeline(input: TimelineInput): TimelineState {
   };
 }
 
+/** When the running time of the lone subagent a finished turn waits on next changes; 0 with none. */
+function workerRefreshInMs(detail: OrchestrationThread & TuiThreadExtras, nowMs: number): number {
+  const awaited = holdingBackgroundWork(detail.pendingBackgroundTasks ?? []);
+  const workers = awaitedWorkers(awaited, detail.subagents ?? []);
+  const worked = workers?.length === 1 ? workedMs(workers[0]!, nowMs) : null;
+  return worked === null ? 0 : 1000 - (worked % 1000);
+}
+
+const COMMAND_TASKS = new Set(["command_execution", "local_bash", "command"]);
+const isCommand = (task: PendingBackgroundWorkTask) => COMMAND_TASKS.has(task.taskType ?? "");
+
+/** What a piece of background work is called: a command as it was written, a subagent by its name. */
+const workTitle = (task: PendingBackgroundWorkTask): string | undefined =>
+  isCommand(task) ? task.description : displayTitle(task.description ?? "") || undefined;
+
+/** The usage limit line's longest wait for a redraw: a time weeks off is read again on the way. */
+const LIMIT_REFRESH_MS = 3_600_000;
+
+/** When the usage limit line next has something else to say of its reset; 0 once that is past. */
+function limitRefreshInMs(error: TimelineError | null | undefined, nowMs: number): number {
+  const resetAt = error && !error.dismissed ? error.usageLimit?.resetAt : null;
+  const left = resetAt ? Date.parse(resetAt) - nowMs : 0;
+  return left > 0 ? Math.min(left, LIMIT_REFRESH_MS) : 0;
+}
+
+/** The sooner of two waits, where 0 is never. */
+const soonest = (one: number, other: number) =>
+  one && other ? Math.min(one, other) : one || other;
+
 /** Background work as a list of what each piece is: a monitor, and all of it beside a running turn. */
 const listedWork = (
   tasks: ReadonlyArray<PendingBackgroundWorkTask>,
@@ -892,75 +1051,186 @@ const listedWork = (
       chunk(`Background work · ${tasks.length} running`, { fg: palette.dim }),
     ),
   ),
-  ...tasks.map((task) =>
-    line(
+  ...tasks.map((task) => {
+    const title = workTitle(task);
+    return line(
       styled(
         chunk(`  ${task.taskType ?? "task"}`, { fg: palette.text }),
-        task.description !== undefined && chunk(` · ${task.description}`, { fg: palette.dim }),
+        title !== undefined && chunk(` · ${title}`, { fg: palette.dim }),
       ),
-    ),
-  ),
+    );
+  }),
 ];
-
-const COMMAND_TASKS = new Set(["command_execution", "local_bash", "command"]);
 
 /**
  * What a finished turn left running, with the Stop that ends it: what the agent goes on from
- * reads "Waiting on", a command it left behind "Running: <command>", and anything else (a
- * monitor) is listed as background work, for it is no command.
+ * reads "Waiting on" (a lone subagent opens from there and is stopped by itself), a command
+ * it left behind "Running: <command>", and anything else (a monitor) is listed as background
+ * work, for it is no command.
  */
 function workLeftRunning(
-  tasks: ReadonlyArray<PendingBackgroundWorkTask>,
-  palette: Palette,
+  tasks: ReadonlyArray<TuiBackgroundTask>,
+  { activities, subagents = [] }: OrchestrationThread & TuiThreadExtras,
+  ctx: RowContext,
 ): TimelineLine[] {
+  const { palette } = ctx;
   const awaited = holdingBackgroundWork(tasks);
+  const workers = awaitedWorkers(awaited, subagents);
   const named = (task: PendingBackgroundWorkTask) =>
-    task.description ?? task.taskType ?? "background work";
+    workTitle(task) ?? task.taskType ?? "background work";
   const left = tasks.filter((task) => !awaited.includes(task));
-  const isCommand = (task: PendingBackgroundWorkTask) => COMMAND_TASKS.has(task.taskType ?? "");
   const others = left.filter((task) => !isCommand(task));
+  // Its description says what the thread does ("Watching pull request #42"), not what it waits on.
+  const watch =
+    awaited.length === 1 && awaited[0]!.taskType === "pull_request_watch" ? awaited[0]! : null;
   const rows = [
     ...(awaited.length === 0
       ? []
-      : [
-          line(
-            styled(
-              chunk("◌ ", { fg: palette.accent }),
-              chunk(
-                awaited.length === 1
-                  ? "Waiting on background task"
-                  : `Waiting on ${awaited.length} background tasks`,
-                { fg: palette.text },
+      : watch
+        ? [line(styled(chunk(named(watch), { fg: palette.text })))]
+        : workers
+          ? [workersLine(workers, ctx)]
+          : [
+              line(
+                styled(
+                  chunk("◌ ", { fg: palette.accent }),
+                  chunk(
+                    awaited.length === 1
+                      ? "Waiting on background task"
+                      : `Waiting on ${awaited.length} background tasks`,
+                    { fg: palette.text },
+                  ),
+                  chunk(` · ${awaited.map(named).join(", ")}`, { fg: palette.dim }),
+                ),
               ),
-              chunk(` · ${awaited.map(named).join(", ")}`, { fg: palette.dim }),
-            ),
-          ),
-        ]),
+            ]),
     ...left
       .filter(isCommand)
-      .map((task) => line(styled(chunk(`● Running: ${named(task)}`, { fg: palette.dim })))),
+      .flatMap((task) => runningCommandLines(task, named(task), activities, ctx)),
     ...(others.length === 0 ? [] : listedWork(others, palette)),
   ];
+  // With nothing beside it, a lone subagent's Stop asks for it alone.
+  const only = rows.length === 1 && workers?.length === 1 && workers[0]!.stop ? workers[0]! : null;
   return rows.map((row, index) =>
     index > 0
       ? row
-      : line(row.text, null, null, {
-          action: "composer.interrupt",
-          payload: null,
+      : line(row.text, row.action, row.payload, {
+          action: only ? "agents.stop" : "composer.interrupt",
+          payload: only ? { id: only.id } : null,
           text: styled(chunk("■ Stop", { fg: palette.error })),
         }),
   );
 }
 
 /**
+ * The subagents a finished turn waits on: how many and what the one heard from last is doing,
+ * or for a lone one its name, how long it has worked and what it is doing.
+ */
+function workersLine(
+  workers: ReadonlyArray<TuiSubagent>,
+  { palette, width, nowMs }: RowContext,
+): TimelineLine {
+  const lone = workers.length === 1 ? workers[0]! : null;
+  const doing = (worker: TuiSubagent) => oneLine(worker.progress ?? "").trim();
+  const latest = workers
+    .filter((worker) => doing(worker) !== "")
+    .toSorted((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
+  const worked = lone && workedMs(lone, nowMs);
+  const about = lone
+    ? [worked !== null && formatWorkingTimer(Math.floor(worked / 1000)), doing(lone)]
+    : [latest ? `${agentTitle(latest)}: ${doing(latest)}` : workers.map(agentTitle).join(", ")];
+  const head = clip(
+    `Waiting on ${lone ? agentTitle(lone) : `${workers.length} subagents`}`,
+    Math.max(12, width - STOP_CELLS - 2),
+  );
+  const text = styled(
+    chunk("◌ ", { fg: palette.accent }),
+    chunk(head, { fg: palette.text }),
+    chunk(
+      clip(
+        about
+          .filter(Boolean)
+          .map((part) => ` · ${part}`)
+          .join(""),
+        Math.max(0, width - STOP_CELLS - 2 - Bun.stringWidth(head)),
+      ),
+      { fg: palette.dim },
+    ),
+  );
+  return lone?.childThreadId
+    ? line(text, "thread.open", { key: threadKey(lone.childThreadId) })
+    : line(text);
+}
+
+/** The cells a "Running:" row leaves for its Stop. */
+const STOP_CELLS = 8;
+/** Most rows a background command's details take. */
+const COMMAND_DETAIL_ROWS = 200;
+
+/**
+ * "Running: <command>" for a command a finished turn left behind. One the row cannot say
+ * whole (too wide, or cut by the MC) opens into the command as the agent ran it.
+ */
+function runningCommandLines(
+  task: PendingBackgroundWorkTask,
+  name: string,
+  activities: ReadonlyArray<OrchestrationThreadActivity>,
+  ctx: RowContext,
+): TimelineLine[] {
+  const { palette, width } = ctx;
+  const dim = (text: string) => styled(chunk(text, { fg: palette.dim }));
+  const label = `● Running: ${name}`;
+  const whole = backgroundCommand(task.taskId, activities) ?? name;
+  if (whole.trim() === name && Bun.stringWidth(label) <= width - STOP_CELLS) {
+    return [line(dim(label))];
+  }
+  const id = `background:${task.taskId}`;
+  const open = ctx.view.expandedGroups.has(id);
+  const hint = open ? " ▾ hide details" : " ▸ details";
+  const head = line(
+    styled(
+      chunk(clip(label, Math.max(12, width - STOP_CELLS - hint.length)), { fg: palette.dim }),
+      chunk(hint, { fg: palette.accent }),
+    ),
+    "timeline.workGroup.toggle",
+    { id },
+  );
+  if (!open) return [head];
+  const rows = wrapCells(whole, Math.max(8, width - 4), COMMAND_DETAIL_ROWS);
+  const more = rows.length > COMMAND_DETAIL_ROWS ? ["… more lines"] : [];
+  return [
+    head,
+    ...[...rows.slice(0, COMMAND_DETAIL_ROWS), ...more].map((row) => line(dim(`    ${row}`))),
+  ];
+}
+
+/** The command a background task runs, from its call in the thread; null when it is not loaded. */
+function backgroundCommand(
+  taskId: string,
+  activities: ReadonlyArray<OrchestrationThreadActivity>,
+): string | null {
+  for (let index = activities.length - 1; index >= 0; index -= 1) {
+    const item = (activities[index]!.payload as { turnItem?: WorkLogEntry["item"] } | null)
+      ?.turnItem;
+    if (item?.type !== "command_execution" || typeof item.input !== "string") continue;
+    const native = item.nativeItemRef as { readonly nativeId?: unknown } | null | undefined;
+    if (item.id === taskId || native?.nativeId === taskId) return item.input;
+  }
+  return null;
+}
+
+/**
  * The working row: the turn's time, or "Stopping" from the user's Stop until the turn really
  * ends (upstream #27252 `presentRunStop`), saying so once the agent left the Stop unanswered.
+ * A turn with nothing left but its subagents names them, and one the agent has shown nothing of
+ * says what it waits on: the workspace, the provider, or the agent's first thought.
  */
 function workingText(
-  stop: TuiThreadExtras["runStop"],
+  { runStop: stop, awaitedSubagents, opening, startingAs }: TuiThreadExtras,
   elapsed: number | null,
   palette: Palette,
   keyName: KeyNameOf,
+  agentName: string | undefined,
 ): StyledText {
   if (stop?.unresponsive) {
     return styled(
@@ -978,6 +1248,25 @@ function workingText(
   }
   if (stop)
     return styled(chunk("● ", { fg: palette.warning }), chunk("Stopping…", { fg: palette.dim }));
+  const named = awaitedSubagents === 1 ? "a subagent" : `${awaitedSubagents} subagents`;
+  const doing = awaitedSubagents
+    ? `Waiting on ${named}`
+    : startingAs === "preparing"
+      ? AGENT_STATES.preparing.word
+      : opening === "thinking"
+        ? "Thinking"
+        : opening
+          ? ["Starting", opening === "startingProvider" ? agentName : null]
+              .filter(Boolean)
+              .join(" ")
+          : null;
+  if (doing) {
+    const time = elapsed === null ? "" : ` · ${formatWorkingTimer(elapsed)}`;
+    return styled(
+      chunk("● ", { fg: palette.accent }),
+      chunk(`${doing}${time}`, { fg: palette.dim }),
+    );
+  }
   return styled(
     chunk("● ", { fg: palette.accent }),
     elapsed === null
@@ -997,7 +1286,7 @@ export interface HeaderWaits {
   /** Its row in the list: why its goal stopped, and whether the user saw its last run end. */
   readonly row?: RowFacts | null;
   /** What a delegated subagent asks the user, which the thread list shows on this thread. */
-  readonly childRequest?: "approval" | "input" | null;
+  readonly childRequest?: ChildRequestKind | null;
 }
 
 /**
@@ -1013,7 +1302,7 @@ export function headerState(
   const status = resolveThreadStatus({
     session,
     hasPendingApprovals: waits.approvalCount > 0 || waits.childRequest === "approval",
-    hasPendingUserInput: (waits.questionCount ?? 0) > 0 || waits.childRequest === "input",
+    hasPendingUserInput: (waits.questionCount ?? 0) > 0 || waits.childRequest === "secret",
     waitingOnBackground: waits.waitingOnBackground === true,
     ...(goalStatus ? { goalStatus } : {}),
     ...(latestTurn ? { latestTurn } : {}),
@@ -1044,14 +1333,20 @@ function headerLine(
   waits: HeaderWaits,
   contentWidth: number,
   palette: Palette,
+  catchingUp: boolean,
 ): TimelineLine {
-  const state = headerState(detail, waits);
+  const own = headerState(detail, waits);
+  // What the thread asks of the user is said first.
+  const state =
+    catchingUp && waits.approvalCount === 0 && !waits.questionCount
+      ? { word: "Catching up", color: own.color }
+      : own;
   const reserved =
     contentWidth >= 64 ? 32 : contentWidth >= 40 ? state.word.length + 10 : state.word.length + 2;
   const plan = detail.interactionMode === "plan";
   return line(
     styled(
-      chunk(clip(detail.title, Math.max(1, contentWidth - reserved)), {
+      chunk(drawnLabel(detail.title, Math.max(1, contentWidth - reserved)), {
         fg: palette.text,
         bold: true,
       }),
@@ -1076,6 +1371,9 @@ function headerLine(
   );
 }
 
+/** The key of the row that stands for a turn's items that are not loaded. */
+export const REST_OF_TURN_KEY = "pager:turn";
+
 interface RowContext {
   readonly keyName: KeyNameOf;
   /** Pending approvals by the timeline entry of the call each waits on. */
@@ -1085,14 +1383,20 @@ interface RowContext {
   readonly activeApprovalId: string | null;
   readonly answeringApprovals: ReadonlyMap<string, string>;
   readonly pendingApprovals: ReadonlyArray<PendingApproval>;
+  /** Whether what comes before the loaded history is on its way, or did not arrive. */
+  readonly olderTurns: "idle" | "loading" | "failed";
   readonly palette: Palette;
   readonly width: number;
   readonly view: TimelineView;
   readonly openTurns: ReadonlySet<string>;
   readonly copied: string | null;
   readonly threadTitle: (threadId: string) => string | null;
+  readonly openableTitle: (threadId: string) => string | null;
+  /** The turn a usage limit stopped: its calls stay grouped above the limit's row. */
+  readonly limitedTurn: string | null;
   readonly agentName: string;
   readonly marked: TimelineMark | null;
+  readonly automations: Pick<AutomationTitles, "title" | "environmentId"> | null;
   readonly threadEffort: (threadId: string) => string | null;
   readonly checkpointByMessage: Map<string, OrchestrationCheckpointSummary>;
   readonly attachments: AttachmentPreviews["get"];
@@ -1100,16 +1404,19 @@ interface RowContext {
   readonly diagrams: ((source: string) => MermaidRenderResult | undefined) | null;
   readonly codeColours: CodeColouring | undefined;
   readonly workspaceRoot: string | null;
-  readonly commandOutput: (itemId: string) => string | { readonly failed: true } | null;
+  readonly commandOutput: (itemId: string) => CommandOutput | { readonly failed: true } | null;
   readonly nowMs: number;
   readonly timestampFormat: TimestampFormat;
   /** The replies that end a settled turn, which carry its time and actions. */
   readonly withMeta: ReadonlySet<string>;
+  /** Whether a call of the turn returned an MCP App, which is what the turn has to show. */
+  readonly rendered: (turnId: string | null) => boolean;
 }
 
 const UNAVAILABLE_ATTACHMENT: AttachmentPreview = {
   link: { state: "unavailable" },
   image: null,
+  draws: false,
 };
 
 // The web bounds conversation previews to a ~206x220px grid cell; terminal
@@ -1117,6 +1424,11 @@ const UNAVAILABLE_ATTACHMENT: AttachmentPreview = {
 // it (never up).
 const PREVIEW_MAX_WIDTH_PX = 420;
 const PREVIEW_MAX_HEIGHT_PX = 440;
+// Images sent without words, at twice the web's sizes for the same reason.
+const TILE_HEIGHT_PX = 384;
+const TILE_MIN_WIDTH_PX = 192;
+const TILE_LOADING_WIDTH_PX = 512;
+const COLLAGE_WIDTH_PX = 640;
 /** The least room the link part of an attachment line keeps before it is clipped. */
 const ATTACHMENT_TAIL_MIN = 8;
 /** Room a user bubble keeps for an attachment line's link/state tail. */
@@ -1168,6 +1480,18 @@ function intentMarker(intent: TuiMessageIntent | undefined): string | null {
     return "Originally queued, then promoted to steer the active turn";
   }
   return null;
+}
+
+/** How a message reached the agent, or what its steer still waits for. */
+function sentMarker(message: object, agentName: string): string | null {
+  const { steerPending, steerWaiting, intent } = message as {
+    readonly steerPending?: boolean;
+    readonly steerWaiting?: boolean;
+    readonly intent?: TuiMessageIntent;
+  };
+  if (steerPending) return `Waiting for ${agentName} to take this steer`;
+  if (steerWaiting) return `Waiting for ${agentName} to read this steer`;
+  return intentMarker(intent);
 }
 
 /** `▣ name · 12 KB`: what an image attachment is called everywhere. */
@@ -1251,13 +1575,93 @@ function attachmentLines(
   return lines;
 }
 
-function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void {
+/**
+ * The images of a message without words. One keeps its shape at a fixed height; more share one
+ * collage, two to a row and an odd last one across it. An image that is not drawn (no graphics
+ * in this terminal, or it did not load) has its label and link instead.
+ */
+function wordlessImageLines(
+  images: ReadonlyArray<ImageAttachment>,
+  maxWidth: number,
+  ctx: RowContext,
+): TimelineLine[] {
+  const { cellPixels } = ctx;
+  const columnsOf = (pixels: number) =>
+    Math.min(maxWidth, Math.max(1, Math.round(pixels / cellPixels.width)));
+  const rowsOf = (pixels: number) => Math.max(1, Math.round(pixels / cellPixels.height));
+  const drawn = images.filter(({ id }) => ctx.attachments(id, "image").draws);
+  const tile = ({ id, name }: ImageAttachment, columns: number, rows: number): TimelineTile => ({
+    id,
+    name,
+    source: ctx.attachments(id, "image").image?.source ?? null,
+    columns,
+    rows,
+  });
+  const rows: TimelineTile[][] = [];
+  if (drawn.length === 1) {
+    const { image } = ctx.attachments(drawn[0]!.id, "image");
+    const pixels = image
+      ? Math.max(TILE_MIN_WIDTH_PX, (image.imageWidth / image.imageHeight) * TILE_HEIGHT_PX)
+      : TILE_LOADING_WIDTH_PX;
+    rows.push([tile(drawn[0]!, columnsOf(pixels), rowsOf(TILE_HEIGHT_PX))]);
+  } else {
+    const columns = columnsOf(COLLAGE_WIDTH_PX);
+    const half = Math.max(1, Math.floor((columns - 1) / 2));
+    const height = rowsOf(drawn.length === 2 ? TILE_HEIGHT_PX : TILE_HEIGHT_PX / 2);
+    for (let at = 0; at < drawn.length; at += 2) {
+      const [left, right] = [drawn[at]!, drawn[at + 1]];
+      rows.push(
+        right
+          ? [tile(left, half, height), tile(right, Math.max(1, columns - 1 - half), height)]
+          : [tile(left, columns, height)],
+      );
+    }
+  }
+  return [
+    ...rows.flatMap((tiles, index) => [
+      ...(index > 0 ? [line(styled(chunk(" ")))] : []),
+      { ...line(styled()), tiles },
+    ]),
+    ...images
+      .filter((image) => !drawn.includes(image))
+      .flatMap((image) => attachmentLines(image, maxWidth, ctx)),
+  ];
+}
+
+/** Most images drawn below a turn's folded work; the last line opens the ones past them. */
+const FOLDED_IMAGES = 4;
+
+/** The images the agent opened in work that is folded, below its row. */
+function foldedImageLines(rows: ReadonlyArray<FoldableRow>, ctx: RowContext): TimelineLine[] {
+  const images = openedImages(rows, ctx.workspaceRoot);
+  if (images.length === 0) return [];
+  const more = images.length - FOLDED_IMAGES;
+  const words = styled(
+    chunk(`… ${more} more image${more === 1 ? "" : "s"}`, { fg: ctx.palette.dim }),
+  );
+  const next = images[FOLDED_IMAGES];
+  return [
+    ...wordlessImageLines(images.slice(0, FOLDED_IMAGES), ctx.width, ctx),
+    ...(next ? [line(words, "image.open", { id: next.id })] : []),
+  ];
+}
+
+const drawnWidth = ({ text, tiles }: TimelineLine): number =>
+  tiles
+    ? tiles.reduce((sum, { columns }) => sum + columns, tiles.length - 1)
+    : Bun.stringWidth(plainText(text));
+
+function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext, burst: Burst): void {
   if (row.kind === "notice") {
     items.push(item(row.id, "notice", ctx.width, noticeLines(row.entry, ctx), { marginBottom: 1 }));
     return;
   }
+  if (row.kind === "missing") {
+    pushMissing(items, row.missing, ctx);
+    return;
+  }
   if (row.kind !== "turn-fold") {
-    pushFoldable(items, row, ctx);
+    pushFoldable(items, row, ctx, null, burst);
     return;
   }
   const expanded = ctx.view.expandedFolds.has(row.id) !== ctx.openTurns.has(row.turnId);
@@ -1272,20 +1676,49 @@ function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext): void
           "timeline.fold.toggle",
           { id: row.id },
         ),
+        ...(row.compacted && !expanded
+          ? [line(styled(chunk(`  ${row.compacted}`, { fg: ctx.palette.dim })))]
+          : []),
+        ...(expanded ? [] : foldedImageLines(row.hiddenRows, ctx)),
       ],
       { marginTop: 1 },
     ),
   );
   // The work of a turn that starts open starts open too: it shows where the turn stopped.
-  const settled = { startsOpen: ctx.openTurns.has(row.turnId) };
-  if (expanded) for (const hidden of row.hiddenRows) pushFoldable(items, hidden, ctx, settled);
+  const settled = {
+    startsOpen: ctx.openTurns.has(row.turnId) && row.turnId !== ctx.limitedTurn,
+  };
+  if (!expanded) return;
+  if (row.missing > 0) pushMissing(items, row.missing, ctx);
+  for (const hidden of row.hiddenRows) pushFoldable(items, hidden, ctx, settled);
+}
+
+/** The items a turn ran before the loaded ones: how many, and the way to load them. */
+function pushMissing(items: TimelineItem[], missing: number, ctx: RowContext): void {
+  const what = `${missing} earlier item${missing === 1 ? "" : "s"} of this turn`;
+  const text =
+    ctx.olderTurns === "loading"
+      ? chunk(`▴ Loading ${what}…`, { fg: ctx.palette.dim })
+      : ctx.olderTurns === "failed"
+        ? chunk(`▴ Could not load ${what} · Retry`, { fg: ctx.palette.error })
+        : chunk(`▴ Load ${what}`, { fg: ctx.palette.dim });
+  items.push(
+    item(REST_OF_TURN_KEY, "pager", ctx.width, [line(styled(text), "timeline.turn.load")], {
+      marginBottom: 1,
+    }),
+  );
 }
 
 /** An extension's notification on its own: every line of it, wrapped under its mark. */
 function noticeLines(entry: WorkLogEntry, ctx: RowContext): TimelineLine[] {
   const message = typeof entry.item?.message === "string" ? entry.item.message : entry.label;
+  // MCs between #4267 and `tone` saved a warning as the notice's level.
+  const warns = entry.item?.tone === "warning" || entry.item?.level === "warning";
+  const mark = warns
+    ? chunk("⚠ ", { fg: ctx.palette.warning })
+    : chunk("• ", { fg: ctx.palette.dim });
   return wrapCells(message, Math.max(1, ctx.width - 2)).map((text, index) =>
-    line(styled(chunk(index === 0 ? "• " : "  ", { fg: ctx.palette.dim }), chunk(text))),
+    line(styled(index === 0 ? mark : chunk("  "), chunk(text))),
   );
 }
 
@@ -1298,6 +1731,7 @@ function pushFoldable(
   row: FoldableRow,
   ctx: RowContext,
   settled: { readonly startsOpen: boolean } | null = null,
+  burst: Burst | null = null,
 ): void {
   const { palette, width } = ctx;
   if (row.kind === "work") {
@@ -1312,11 +1746,18 @@ function pushFoldable(
   // A sent message's quotes are drawn as their own lines, under the user's words.
   const text = drawnMessageText(message);
   const sent = message.role === "user" ? splitCitations(text) : { words: text, citations: [] };
-  const rawBody = sent.words.trim().length > 0 ? sent.words : sent.citations.length > 0 ? "" : "…";
+  const attached = (message.attachments ?? []).length > 0;
+  // An agent's reply that ended without a word says so, unless something else of it is shown.
+  const ended = message.role === "assistant" && !message.streaming;
+  const nothing = ended ? "(empty response)" : "…";
+  const rawBody =
+    sent.words.trim().length > 0
+      ? sent.words
+      : sent.citations.length > 0 || attached || (ended && ctx.rendered(message.turnId))
+        ? ""
+        : nothing;
   const body = linkifyTimelineUrls(rawBody);
-  const quotes = sent.citations.map((citation) =>
-    oneLine(plainLines(citation.comment?.trim() || citation.text)).trim(),
-  );
+  const quotes = sent.citations;
   // Images draw (when the terminal can) and files list; a kind this build does not know is
   // listed by its name alone, with nothing to open.
   const images: Array<ImageAttachment | FileAttachment> = [
@@ -1328,9 +1769,23 @@ function pushFoldable(
   ] as never;
 
   if (message.role === "user") {
-    // MessagesTimeline's bubble: its longest line plus chrome, at most 80% of
+    // MessagesTimeline's bubble: its longest line plus chrome, at most some 80% of
     // the column, and wide enough for an attachment's label, link and preview.
-    const maxBubble = Math.max(8, Math.floor(width * 0.8));
+    const maxBubble = Math.max(8, Math.round(width * 0.8));
+    // The agent was given nothing from above this line.
+    if ((message as { startsSession?: boolean }).startsSession)
+      items.push(
+        item(
+          `${row.id}:session`,
+          "notice",
+          width,
+          [line(styled(chunk(ruled("New session", width), { fg: palette.dim })))],
+          { marginTop: 1 },
+        ),
+      );
+    // The model or effort that changed with this message, in the MC's words.
+    const change = (message as { selectionChange?: string }).selectionChange;
+    if (change) items.push(markItem(`${row.id}:selection`, change, ctx));
     const longest = rawBody
       .split("\n")
       .reduce((max, text) => Math.max(max, Bun.stringWidth(text)), 1);
@@ -1350,21 +1805,52 @@ function pushFoldable(
           )
         : 1;
     // A message another agent sent says which thread it came from, and opens it.
-    const senderThreadId = (message as { senderThreadId?: string }).senderThreadId;
+    const other = sentByOther(message);
+    const senderThreadId = other
+      ? undefined
+      : (message as { senderThreadId?: string }).senderThreadId;
     const sender = senderThreadId
       ? `↩ from ${ctx.threadTitle(senderThreadId) ?? "another agent"}`
       : null;
-    // A message HAL-C2 sent the agent itself says so.
-    const byHalC2 = (message as { sentByHalC2?: boolean }).sentByHalC2 ? "↩ from HAL-C2" : null;
     // A message waiting for its turn says so, and where it stands in line.
     const queued = (message as { queued?: TuiQueuedMessage }).queued;
-    const waiting = queued ? `⏸ queued${queued.held ? " · held" : ""}` : null;
+    // A message HAL-C2 sent the agent itself says so; an automation's is named by its line.
+    const byHalC2 =
+      !other && (message as { sentByHalC2?: boolean }).sentByHalC2
+        ? queued
+          ? "Sent by HAL-C2"
+          : "↩ from HAL-C2"
+        : null;
+    const waiting = queued ? queuedLabel(queued) : null;
     // A message that has gone out says how it reached the agent.
-    const marker = (message as { steerPending?: boolean }).steerPending
-      ? `Waiting for ${ctx.agentName} to take this steer`
-      : intentMarker((message as { intent?: TuiMessageIntent }).intent);
-    const canCollapse = shouldCollapseUserMessage(rawBody);
+    const steer = message as { steerPending?: boolean; steerWaiting?: boolean };
+    const marked = sentMarker(message, ctx.agentName);
+    // Of steers sent back to back, only the first says so; one still waiting says that.
+    const repeats =
+      burst?.after != null &&
+      !steer.steerPending &&
+      !steer.steerWaiting &&
+      sentMarker(burst.after, ctx.agentName) === marked;
+    const marker = repeats ? null : marked;
+    const outgoing = (message as { outgoing?: OutgoingRow }).outgoing;
+    const canCollapse = other === null && shouldCollapseUserMessage(rawBody);
     const expanded = ctx.view.expandedMessages.has(message.id);
+    // What an automation or another agent sent is one line until it is opened.
+    const header = other
+      ? otherHeader(
+          {
+            id: message.id,
+            sender: other,
+            title: titleOfSender(other, ctx),
+            text: sent.words,
+            attachments: images.length,
+            open: expanded,
+          },
+          maxBubble - 4,
+          palette,
+        )
+      : null;
+    const actions = other && expanded ? otherActions(message, other, queued != null, ctx) : null;
     const toggle = expanded ? "⌃ Show less" : "⌄ Show full message";
     const bubbleWidth = Math.max(
       attachmentMinWidth,
@@ -1374,31 +1860,65 @@ function pushFoldable(
         Math.max(
           longest,
           sender ? Bun.stringWidth(sender) : 0,
+          header ? drawnWidth(header) : 0,
+          actions ? partsWidth(actions) : 0,
           byHalC2 ? Bun.stringWidth(byHalC2) : 0,
           waiting ? Bun.stringWidth(waiting) + queuedControlsWidth(queued!) : 0,
           marker && !waiting ? Bun.stringWidth(marker) : 0,
-          // `❝ “…”`
-          ...quotes.map((quote) => Bun.stringWidth(quote) + 4),
+          outgoing ? Bun.stringWidth(`${outgoing.note} · ${TAKE_BACK}`) : 0,
+          ...quotes.map(quoteWidth),
         ) + 4,
       ),
     );
+    if (header && !expanded) {
+      const above = [
+        ...(waiting && queued ? [queuedLine(waiting, queued, palette)] : []),
+        ...(steer.steerPending || steer.steerWaiting
+          ? [line(styled(chunk(marker!, { fg: palette.dim })))]
+          : []),
+      ];
+      const folded = Math.max(drawnWidth(header), ...above.map(partsWidth)) + 4;
+      items.push(
+        item(row.id, "message", Math.min(width, folded), [...above, header], {
+          align: "right",
+          boxed: true,
+          marginBottom: 1,
+        }),
+      );
+      return;
+    }
     const innerWidth = Math.max(1, bubbleWidth - 4);
-    const drawBody = () => markdownLines(body, palette, innerWidth).map(textLine);
+    // What stands around right-to-left words stands on their side.
+    const written = [body, ...quotes.map(({ text }) => text)]
+      .filter((text) => text !== "")
+      .join("\n");
+    const rtl = readsRtl(proseChunks(written));
+    const beside = (lines: TimelineLine[]) => (rtl ? lines.map((one) => ({ ...one, rtl })) : lines);
+    const drawBody = () =>
+      markdownBlockLines(body, palette, innerWidth, false, undefined, undefined, true).map(
+        textLine,
+      );
     const { lines: bodyLines, row: markedRow } =
       body === "" ? { lines: [], row: 0 } : markedLines(message.id, innerWidth, ctx, drawBody);
-    const quoteLines = quotes.map((quote, index) =>
-      line(
-        styled(chunk(`❝ “${clip(quote, Math.max(1, innerWidth - 4))}”`, { fg: palette.dim })),
-        "citation.open",
-        { messageId: message.id, index },
-      ),
+    // Images sent without words stand on their own, with no bubble behind them.
+    const onlyImages =
+      body === "" && quotes.length === 0 && images.every(({ type }) => type === "image");
+    const quoted = quotes.flatMap((quote, index) =>
+      quoteLines(quote, innerWidth, palette).map(({ text, rtl }) => ({
+        ...line(text, "citation.open", { messageId: message.id, index }),
+        ...(rtl && { rtl }),
+      })),
     );
-    const imageLines = images.flatMap((attachment) =>
-      attachmentLines(attachment, Math.max(8, innerWidth), ctx),
-    );
+    const imageLines = onlyImages
+      ? wordlessImageLines(images, maxBubble, ctx)
+      : beside(
+          images.flatMap((attachment) => attachmentLines(attachment, Math.max(8, innerWidth), ctx)),
+        );
     const head = [
       ...(waiting && queued ? [queuedLine(waiting, queued, palette)] : []),
       ...(marker && !waiting ? [line(styled(chunk(marker, { fg: palette.dim })))] : []),
+      ...(outgoing ? [outgoingLine(outgoing, innerWidth, palette)] : []),
+      ...(header ? [header] : []),
       ...(sender && senderThreadId
         ? [
             line(styled(chunk(sender, { fg: palette.dim })), "thread.open", {
@@ -1407,7 +1927,10 @@ function pushFoldable(
           ]
         : []),
       ...(byHalC2 ? [line(styled(chunk(byHalC2, { fg: palette.dim })))] : []),
-      ...(imageLines.length > 0 ? [...imageLines, line(styled(chunk("")))] : []),
+      ...imageLines,
+      ...(imageLines.length > 0 && !onlyImages && rawBody.length + quotes.length > 0
+        ? [line(styled(chunk("")))]
+        : []),
     ];
     const collapsed = canCollapse && !expanded;
     const shown = collapsed ? clipRows(bodyLines, innerWidth) : bodyLines;
@@ -1415,11 +1938,20 @@ function pushFoldable(
       item(
         row.id,
         "message",
-        bubbleWidth,
+        onlyImages
+          ? Math.min(
+              maxBubble,
+              Math.max(
+                ...head.map(drawnWidth),
+                waiting ? Bun.stringWidth(waiting) + queuedControlsWidth(queued!) : 0,
+              ),
+            )
+          : bubbleWidth,
         [
           ...head,
           ...shown,
-          ...quoteLines,
+          ...quoted,
+          ...(actions ? [actions] : []),
           ...(canCollapse
             ? [
                 line(styled(chunk(toggle, { fg: palette.dim })), "timeline.message.toggle", {
@@ -1430,8 +1962,8 @@ function pushFoldable(
         ],
         {
           align: "right",
-          boxed: true,
-          marginTop: 1,
+          boxed: !onlyImages,
+          marginTop: burst?.after ? 0 : 1,
           // Under the border and what stands above the text.
           ...(markedRow === null
             ? {}
@@ -1446,11 +1978,12 @@ function pushFoldable(
         },
       ),
     );
+    if (outgoing) return;
     const stamp = stampLine(message.createdAt, ctx);
     items.push(
       item(`stamp:${message.id}`, "stamp", Bun.stringWidth(plainText(stamp.text)), [stamp], {
         align: "right",
-        marginBottom: 1,
+        marginBottom: burst?.continues ? 0 : 1,
       }),
     );
     return;
@@ -1459,26 +1992,26 @@ function pushFoldable(
   const imageLines = images.flatMap((attachment) => attachmentLines(attachment, width, ctx));
   const meta = ctx.withMeta.has(message.id) && !message.streaming;
   const checkpoint = ctx.checkpointByMessage.get(message.id);
-  const { lines: reply, row: markedRow } = markedLines(message.id, width, ctx, () =>
-    replyLines(message.id, body, message.streaming, ctx),
-  );
-  items.push(
-    item(
-      row.id,
-      "message",
-      width,
-      [
-        ...reply,
-        ...(imageLines.length > 0 ? [line(styled(chunk(""))), ...imageLines] : []),
-        ...(meta ? [replyMetaLine(message, ctx)] : []),
-      ],
-      {
+  const { lines: reply, row: markedRow } =
+    body === ""
+      ? { lines: [], row: null }
+      : markedLines(message.id, width, ctx, () =>
+          replyLines(message.id, body, message.streaming, ctx),
+        );
+  const lines = [
+    ...reply,
+    ...(imageLines.length > 0 && reply.length > 0 ? [line(styled(chunk("")))] : []),
+    ...imageLines,
+    ...(meta ? [replyMetaLine(message, ctx)] : []),
+  ];
+  if (lines.length > 0)
+    items.push(
+      item(row.id, "message", width, lines, {
         marginTop: 1,
         marginBottom: checkpoint ? 0 : 1,
         ...(markedRow === null ? {} : { marked: markedRow }),
-      },
-    ),
-  );
+      }),
+    );
   if (checkpoint) {
     items.push(
       item(`files:${message.id}`, "files", width, changedFilesLines(checkpoint, ctx), {
@@ -1591,8 +2124,8 @@ function markedLines(
 
 /**
  * A reply's Markdown as lines. A click on a code block copies its source; a
- * table is followed by a row that copies it as Markdown or CSV and cuts its
- * cells to one line or wraps them again. A code block with a line wider than the timeline
+ * table is followed by a row that copies it as Markdown or CSV; one with words too long to
+ * fit slides sideways. A code block with a line wider than the timeline
  * wraps it, or with wrap off cuts it at the edge (the copy keeps the whole line). A Mermaid diagram is drawn in
  * characters when the MC can, its title switching to its source and back; a
  * click on it copies its source. What was just copied shows it. A finished one-line
@@ -1611,7 +2144,7 @@ function replyLines(
     body,
     palette,
     width,
-    (index) => ctx.view.collapsedTables.has(tableKey(index)),
+    true,
     ctx.diagrams
       ? {
           get: ctx.diagrams,
@@ -1670,6 +2203,7 @@ function replyLines(
       lines.push({
         ...line(text, "timeline.copy", { key, text: block.code.source, label }, toggle),
         ...(slid ? { pan: key } : {}),
+        ...(block.diagram && { whole: true }),
       });
       // Under a code block with a line past the edge: whether that line wraps or is cut.
       if (widest > 0 && blocks[position + 1]?.code?.index !== block.code.index) {
@@ -1691,11 +2225,18 @@ function replyLines(
       }
       return;
     }
-    lines.push(textLine(block.text));
     const table = block.table;
-    if (!table || blocks[position + 1]?.table?.index === table.index) return;
+    if (!table) return void lines.push(textLine(block));
     const key = tableKey(table.index);
-    const collapsed = ctx.view.collapsedTables.has(key);
+    // Every line of a table is as wide as the table.
+    const farthest = textCells(block.text) > width ? textCells(block.text) - window : 0;
+    const at = Math.min(farthest, ctx.view.codeOffsets.get(key) ?? 0);
+    lines.push(
+      farthest === 0
+        ? textLine(block)
+        : { ...line(slideChunks(block.text, at, window, palette.dim)), pan: key, whole: true },
+    );
+    if (blocks[position + 1]?.table?.index === table.index) return;
     const part = (label: string, action: string, payload: unknown) => ({
       text: styled(chunk(label, { fg: palette.dim })),
       action,
@@ -1717,8 +2258,16 @@ function replyLines(
         copyPart("Markdown", tableToMarkdown(table.table)),
         part(" · ", "", null),
         copyPart("CSV", tableToCsv(table.table)),
-        part(" · ", "", null),
-        part(collapsed ? "⇲ Expand cells" : "⇱ Collapse cells", "timeline.table.toggle", { key }),
+        ...(farthest > 0
+          ? [
+              part(" · ", "", null),
+              part(`⇥ ${pansWith(ctx.keyName) ?? "Pan"}`, "timeline.code.pan", {
+                key,
+                by: 1,
+                farthest,
+              }),
+            ]
+          : []),
       ],
     });
   });
@@ -1741,6 +2290,36 @@ function clipRows(lines: ReadonlyArray<TimelineLine>, innerWidth: number): Timel
   return kept;
 }
 
+const previousCalls = (count: number) => `+${count} previous tool call${count === 1 ? "" : "s"}`;
+
+/** Reasoning the agent is still writing, whose row reads "Thinking". */
+const isThinkingEntry = ({ item }: WorkLogEntry) =>
+  item?.type === "reasoning" && (item.streaming === true || item.status === "running");
+
+/**
+ * What a folded live row says above the call that runs now: the first sentence of the agent's
+ * latest thought. Null when nothing runs, or when the agent has thought nothing in words.
+ */
+function liveThought(entries: ReadonlyArray<WorkLogEntry>, ctx: RowContext) {
+  const call = entries.findLast(
+    ({ item }) =>
+      item !== undefined &&
+      item.type !== "reasoning" &&
+      (item.status === "running" || item.status === "pending"),
+  );
+  // These have a row of their own that never folds.
+  if (!call || call.childThreadId || ctx.approvalFor.has(call.id)) return null;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]!;
+    if (entry.item?.type !== "reasoning" || typeof entry.item.text !== "string") continue;
+    const words = firstSentence(entry.item.text);
+    if (words === null) continue;
+    const text = clip(`${workLogIcon(entry)} ${words}`, Math.max(8, ctx.width));
+    return { call, text: styled(chunk(text, { fg: ctx.palette.dim })) };
+  }
+  return null;
+}
+
 function workGroupLines(
   id: string,
   entries: ReadonlyArray<WorkLogEntry>,
@@ -1752,34 +2331,51 @@ function workGroupLines(
   // Folded, the live row is the latest call; a subagent's row never folds, so its
   // state stays in view.
   // Nor does a call waiting for approval.
+  const thought = hasOverflow && !expanded ? liveThought(entries, ctx) : null;
   const visible =
     hasOverflow && !expanded
       ? entries.filter(
           (entry, index) =>
-            index >= entries.length - MAX_VISIBLE_WORK_LOG_ENTRIES ||
+            (thought
+              ? entry === thought.call
+              : index >= entries.length - MAX_VISIBLE_WORK_LOG_ENTRIES) ||
             entry.childThreadId ||
             ctx.approvalFor.has(entry.id),
         )
       : entries;
-  const hidden = entries.length - visible.length;
-  const shown = visible.map((entry) => callLines(entry, toolRow(entry, ctx), ctx));
-  const lines = shown.flat();
-  if (hasOverflow && !expanded) {
-    // The count of the folded calls sits beside the latest call, which opens every call.
-    if (hidden === 0) return lines;
-    const [latest, ...output] = shown.at(-1)!;
-    return [
-      ...shown.slice(0, -1).flat(),
-      line(latest!.text, latest!.action, latest!.payload, {
-        text: styled(
-          chunk(`+${hidden} previous tool call${hidden === 1 ? "" : "s"}`, { fg: palette.dim }),
-        ),
-        action: "timeline.workGroup.toggle",
-        payload: { id },
-      }),
-      ...output,
-    ];
+  const hidden = entries.length - visible.length - (thought ? 1 : 0);
+  // The live row of a thought opens the run's calls with the thought under them, and stays
+  // above them to close them.
+  const live = entries.at(-1);
+  if (hasOverflow && !thought && live && isThinkingEntry(live) && (expanded || hidden > 0)) {
+    const calls = (expanded ? entries : visible).slice(0, -1);
+    const below = calls.flatMap((entry) => callLines(entry, toolRow(entry, ctx), ctx));
+    const head = line(toolRow(live, ctx));
+    const toggle = { action: "timeline.workGroup.toggle", payload: { id } };
+    const label = expanded ? "⌃ Show fewer tool calls" : previousCalls(hidden);
+    const row = line(head.text, toggle.action, toggle.payload, {
+      text: styled(chunk(label, { fg: palette.dim })),
+      ...toggle,
+    });
+    return expanded ? [row, ...below, ...thoughtLines(live, ctx)] : [...below, row];
   }
+  const shown = visible.map((entry) => callLines(entry, toolRow(entry, ctx), ctx));
+  if (hasOverflow && !expanded) {
+    const toggle = { action: "timeline.workGroup.toggle", payload: { id } };
+    // The count of the folded calls sits beside the latest call, which opens every call.
+    if (hidden > 0) {
+      const [latest, ...output] = shown.at(-1)!;
+      const count = styled(chunk(previousCalls(hidden), { fg: palette.dim }));
+      const row = line(latest!.text, latest!.action, latest!.payload, { text: count, ...toggle });
+      shown[shown.length - 1] = [row, ...output];
+    }
+    if (!thought) return shown.flat();
+    const said = line(thought.text, toggle.action, toggle.payload);
+    return visible.flatMap((entry, index) =>
+      entry === thought.call ? [said, ...shown[index]!] : shown[index]!,
+    );
+  }
+  const lines = shown.flat();
   if (hasOverflow) {
     lines.push(
       line(
@@ -1930,6 +2526,12 @@ function limitTime(
     : ` · reset ${formatDayAwareTimestamp(limit.resetAt, format, nowMs)}`;
 }
 
+/** A mark across the timeline ("── High → Low ──"). */
+const markItem = (key: string, words: string, { palette, width }: RowContext): TimelineItem =>
+  item(key, "notice", width, [line(styled(chunk(ruled(words, width), { fg: palette.dim })))], {
+    marginTop: 1,
+  });
+
 /** The rows without the usage-limit error the notice below them stands for. */
 function withoutLimitRow(
   activities: ReadonlyArray<OrchestrationThreadActivity>,
@@ -2049,8 +2651,8 @@ function approvalLines(
 }
 
 // A subagent's row opens the thread it works in.
-// A file change's row opens its diff.
-// A command's row opens into its output, below the call and muted.
+// A file change's row opens its diff, a failed one's too when the MC keeps what it meant to change.
+// A command's or a tool call's row opens into what it returned, below the call and muted.
 // A failed call whose detail does not fit beside its label gives the detail whole, wrapped, below it.
 function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
   const approval = ctx.approvalFor.get(entry.id);
@@ -2062,9 +2664,12 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       ...answered.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.text })))),
     ];
   const wrapped = errorDetailRows(entry, ctx);
+  const diffItem = opensDiff(entry) ? ("diff.item" as const) : null;
   if (wrapped)
     return [
-      line(toolRow(entry, ctx, { label: workLogLabel(entry), preview: null })),
+      line(toolRow(entry, ctx, { label: workLogLabel(entry), preview: null }), diffItem, {
+        id: entry.id,
+      }),
       ...wrapped.map((row) =>
         line(
           styled(
@@ -2086,8 +2691,10 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       : text;
     return [line(row, "thread.open", { key: threadKey(entry.childThreadId) })];
   }
+  const read = threadRead(entry, ctx);
+  if (read) return read;
   const changes = fileChanges(entry);
-  if (entry.diff && changes.length > 1) {
+  if (diffItem && changes.length > 1) {
     // One patch to several files: a row for each, all opening the patch's diff.
     return changes.map((change) =>
       line(
@@ -2097,15 +2704,19 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
             ? `from ${workspaceRelative(change.oldPath, ctx.workspaceRoot)}`
             : null,
         }),
-        "diff.item",
+        diffItem,
         { id: entry.id },
       ),
     );
   }
-  if (entry.diff) return [line(text, "diff.item", { id: entry.id })];
+  if (diffItem) return [line(text, diffItem, { id: entry.id })];
+  if (thoughtOf(entry) !== null) {
+    const head = line(text, "reasoning.toggle", { id: entry.id });
+    if (!ctx.view.openThoughts.has(entry.id)) return [head];
+    const below = thoughtLines(entry, ctx);
+    return [{ ...head, opened: { id: entry.id, rows: below[0]!.box!.rows } }, ...below];
+  }
   const item = entry.item;
-  const images = toolImages(item);
-  if (images.length > 0) return toolImageLines(String(item?.id), text, images, ctx);
   const counts = searchCounts(item);
   if (counts.length > 0) {
     // A counting search lists each file with its count ("1 match", "3 matches") below the call.
@@ -2118,22 +2729,115 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       ),
     ];
   }
-  if (item?.type !== "command_execution" || typeof item.id !== "string") return [line(text)];
-  const id = item.id;
-  const open = ctx.view.openCommands.has(id);
+  if (item?.type === "notification" && typeof item.prompt === "string") {
+    const id = entry.id;
+    const head = line(text, "timeline.message.toggle", { id });
+    if (!ctx.view.expandedMessages.has(id)) return [head];
+    return [
+      head,
+      ...wrapCells(item.prompt, Math.max(8, ctx.width - 6)).map((row) =>
+        line(styled(chunk(`    ${row}`, { fg: ctx.palette.dim }))),
+      ),
+    ];
+  }
+  return item ? openedCallLines(item, text, ctx) : [line(text)];
+}
+
+/** The box of what an entry thought; nothing when the provider gave no words. */
+function thoughtLines(entry: WorkLogEntry, ctx: RowContext): TimelineLine[] {
+  const thought = thoughtOf(entry);
+  if (thought === null) return [];
+  const { palette, codeColours } = ctx;
+  const width = Math.max(8, ctx.width - 6);
+  const box = thoughtBox(entry.id, thought, isThinkingEntry(entry), width, palette, codeColours);
+  return [{ ...line(styled(chunk(""))), box }];
+}
+
+/**
+ * Whether a file change's row opens the diff viewer: on the diff the MC keeps for the call, or,
+ * once it is done without one (an empty new file), on the word that there is none.
+ */
+const opensDiff = ({ item }: WorkLogEntry): boolean =>
+  item?.type === "file_change" && (item.hasDiff === true || item.status === "completed");
+
+/**
+ * A call that read another thread, named by that thread's title now: its row opens the thread,
+ * and what the call returned opens beside it. Null for a thread the user cannot open.
+ */
+function threadRead(entry: WorkLogEntry, ctx: RowContext): TimelineLine[] | null {
+  const item = entry.item;
+  if (item?.type !== "dynamic_tool" || typeof item.toolName !== "string") return null;
+  const threadId = readThreadId(item.toolName, item.input);
+  const title = threadId === null ? null : ctx.openableTitle(threadId);
+  if (threadId === null || !title) return null;
+  const running = item.status === "running" || item.status === "pending";
+  const does = running ? "Reading" : callFailed(item) ? "Failed to read" : "Read";
+  const text = toolRow(entry, ctx, { label: `${does} thread “${title}”`, preview: null });
+  const [head, ...returned] = openedCallLines(item, text, ctx);
+  const right = head!.action
+    ? {
+        text: styled(chunk("output", { fg: ctx.palette.dim })),
+        action: head!.action,
+        payload: head!.payload,
+      }
+    : null;
+  const opens = line(text, "thread.open", { key: threadKey(threadId) }, right);
+  return [head!.opened ? { ...opens, opened: head!.opened } : opens, ...returned];
+}
+
+/**
+ * A command or a tool call, whose row opens into what it returned: the text the MC keeps for
+ * it, asked for once the row opens, and its images, below what the call was given. One with
+ * nothing to add to its row does not open.
+ */
+function openedCallLines(
+  item: Readonly<Record<string, unknown>>,
+  text: StyledText,
+  ctx: RowContext,
+): TimelineLine[] {
+  const { id } = item;
+  const images = toolImages(item, ctx.workspaceRoot);
+  const command = item.type === "command_execution";
+  const working = item.status === "running" || item.status === "pending";
+  // A command prints as it runs; a tool's result comes at its end.
+  const returns = command || (item.type === "dynamic_tool" && !working) || images.length > 0;
+  if (!returns || typeof id !== "string") return [line(text)];
   const head = line(text, "command.toggle", { id });
-  if (!open) return [head];
+  if (!ctx.view.openCommands.has(id)) return [head];
   const output = ctx.commandOutput(id);
-  const room = Math.max(8, ctx.width - 6);
-  const body =
-    output === null
-      ? ["Loading output…"]
-      : typeof output === "object"
-        ? ["Output unavailable"]
-        : output === ""
-          ? ["No output"]
-          : tailLines(output, room);
-  return [head, ...body.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.dim }))))];
+  const printed = output !== null && "lines" in output ? output : null;
+  const given = callInputRows(
+    item,
+    Math.max(8, ctx.width - 6),
+    ctx.codeColours,
+    ctx.palette,
+    text.chunks.map((part) => part.text).join(""),
+  );
+  if (printed?.lines.length === 0 && images.length === 0 && !working && given.length === 0)
+    return [line(text)];
+  const said = (words: string) => [styled(chunk(`    ${words}`, { fg: ctx.palette.dim }))];
+  const body = printed?.lines.length
+    ? outputRows(
+        inItsLanguage(printed, ctx.codeColours, ctx.palette),
+        Math.max(8, ctx.width - 6),
+        ctx.palette,
+      )
+    : output === null
+      ? said("Loading output…")
+      : !printed
+        ? said("Output unavailable")
+        : images.length > 0 || !working
+          ? []
+          : said("No output yet");
+  const below = [
+    ...given.map((row) => line(row)),
+    ...body.map((row) => line(row)),
+    ...images.slice(0, SHOWN_IMAGES).flatMap((image) => attachmentLines(image, ctx.width - 4, ctx)),
+    // The rest are marked where they would be, rather than fetched and drawn or left out.
+    ...images.slice(SHOWN_IMAGES).flatMap(() => said("[image]").map((row) => line(row))),
+  ];
+  const rows = below.reduce((sum, row) => sum + (row.image?.rows ?? 1), 0);
+  return [{ ...head, opened: { id, rows } }, ...below];
 }
 
 /** A search's per-file results that carry a count or snippet, as "file  preview". */
@@ -2148,25 +2852,8 @@ function searchCounts(item: Readonly<Record<string, unknown>> | undefined): stri
     .map((result) => `${result.fileName}  ${result.preview}`);
 }
 
-/** The images a tool call returned, which the MC saves as attachments of the thread. */
-function toolImages(item: Readonly<Record<string, unknown>> | undefined): ImageAttachment[] {
-  if (item?.type !== "dynamic_tool" || !Array.isArray(item.attachments)) return [];
-  return (item.attachments as ImageAttachment[]).filter((file) => file.type === "image");
-}
-
-// A tool call that returned images opens into them, under the call (a click toggles).
-function toolImageLines(
-  id: string,
-  text: StyledText,
-  images: ImageAttachment[],
-  ctx: RowContext,
-): TimelineLine[] {
-  const key = `tool-images:${id}`;
-  const open = ctx.view.expandedGroups.has(key);
-  const head = line(text, "timeline.workGroup.toggle", { id: key });
-  if (!open) return [head];
-  return [head, ...images.flatMap((image) => attachmentLines(image, ctx.width - 4, ctx))];
-}
+/** Most images an opened call draws. */
+const SHOWN_IMAGES = 8;
 
 /** Most rows an error's detail takes; a longer one ends in a line saying the rest is cut. */
 const ERROR_DETAIL_ROWS = 40;
@@ -2175,14 +2862,18 @@ const ERROR_DETAIL_ROWS = 40;
 const isTitledNotice = (entry: WorkLogEntry) =>
   entry.item?.type === "system_notice" && typeof entry.item.title === "string";
 
+/** A file change that failed, with the provider's reason: as an error, it is there to be read whole. */
+const isFailedChange = (entry: WorkLogEntry) =>
+  entry.item?.type === "file_change" && typeof entry.item.failure === "string";
+
 /**
- * The rows of an error's or a titled notice's detail when the row's own line would clip it;
+ * The rows of an error's, a failed change's or a titled notice's detail when the row's own line would clip it;
  * null when it fits.
  */
 function errorDetailRows(entry: WorkLogEntry, ctx: RowContext): string[] | null {
   const detail = entry.detail?.trim();
-  if (entry.tone !== "error" && !isTitledNotice(entry)) return null;
-  if (!detail || entry.command || entry.childThreadId || entry.diff) return null;
+  if (entry.tone !== "error" && !isTitledNotice(entry) && !isFailedChange(entry)) return null;
+  if (!detail || entry.command || entry.childThreadId) return null;
   const fits =
     !detail.includes("\n") &&
     Bun.stringWidth(detail) <=
@@ -2193,24 +2884,6 @@ function errorDetailRows(entry: WorkLogEntry, ctx: RowContext): string[] | null 
   return rows.length <= ERROR_DETAIL_ROWS
     ? rows
     : [...rows.slice(0, ERROR_DETAIL_ROWS), "… more lines"];
-}
-
-/** The last lines of an output, a long one over several rows: what an opened command shows. */
-const COMMAND_OUTPUT_LINES = 200;
-export function tailLines(output: string, width: number): string[] {
-  const lines = output.replace(/\n$/, "").split("\n");
-  const shown: string[][] = [];
-  for (let rows = 0; rows < COMMAND_OUTPUT_LINES && shown.length < lines.length;) {
-    const line = breakCells(
-      lines[lines.length - 1 - shown.length]!,
-      width,
-      COMMAND_OUTPUT_LINES - rows,
-    );
-    shown.push(line);
-    rows += line.length;
-  }
-  const earlier = lines.length - shown.length;
-  return [...(earlier > 0 ? [`… ${earlier} earlier lines`] : []), ...shown.toReversed().flat()];
 }
 
 /**
@@ -2251,7 +2924,8 @@ function callShown(
   const item = entry.item;
   if (item?.type === "command_execution" && typeof item.input === "string") {
     return {
-      label: commandDisplayText(item.input),
+      // A blank command goes by what the call is.
+      label: commandDisplayText(item.input) || workLogLabel(entry),
       preview: typeof item.exitCode === "number" ? `exit ${item.exitCode}` : null,
     };
   }
@@ -2284,12 +2958,19 @@ function toolMark(entry: WorkLogEntry): string {
   return [glyph, word].filter((part) => part !== null).join(" ");
 }
 
+/** The start of a text without its line breaks; no more of a long one is read than a row can show. */
+const onOneRow = (text: string, width: number) =>
+  text
+    .trimStart()
+    .slice(0, width * 4)
+    .replace(/\s*\n\s*/g, " ");
+
 /** icon · label · status glyph · muted preview (port of ToolRow). */
 function toolRow(
   entry: WorkLogEntry,
   ctx: RowContext,
   shown: { label: string; preview: string | null } = {
-    label: workLogLabel(entry),
+    label: compactingLabel(entry, ctx.nowMs) ?? workLogLabel(entry),
     preview: workLogPreview(entry),
   },
 ): StyledText {
@@ -2312,9 +2993,12 @@ function toolRow(
               : palette.faint,
       }),
     preview !== null &&
-      chunk(`  ${clip(preview, Math.max(8, width - label.length - mark.length - 8))}`, {
-        fg: palette.dim,
-      }),
+      chunk(
+        `  ${clip(onOneRow(preview, width), Math.max(8, width - label.length - mark.length - 8))}`,
+        {
+          fg: palette.dim,
+        },
+      ),
   );
 }
 

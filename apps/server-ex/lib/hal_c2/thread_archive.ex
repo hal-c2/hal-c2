@@ -806,7 +806,7 @@ defmodule HalC2.ThreadArchive do
     meta = archive["thread"]
     id = meta["id"]
     dest_root = project["workspaceRoot"]
-    same_repo? = repository(dest_root) != nil and repository(dest_root) == meta["repository"]
+    same_repo? = same_repo?(dest_root, meta["repository"])
     refs = refs_before(archive, dest_root, same_repo?)
 
     {checkpoint_notes, checkpoints_ok?} = place_checkpoints(archive, project, same_repo?)
@@ -919,7 +919,8 @@ defmodule HalC2.ThreadArchive do
 
     entity =
       entity
-      |> Map.drop(["movedTo", "moving", "plugin", "spacePage", "continuationRetry"])
+      |> Map.drop(["movedTo", "moving", "plugin", "spacePage", "spaceDeck", "continuationRetry"])
+      |> HalC2.RunUse.dropped()
       |> Map.put("worktreePath", worktree)
       |> then(&if(arrived, do: Map.put(&1, "arrived", arrived), else: &1))
 
@@ -1357,6 +1358,15 @@ defmodule HalC2.ThreadArchive do
 
   defp place_checkpoints(%{"thread" => meta}, project, false),
     do: {[checkpoints_note(meta, project, :different)], false}
+
+  # Where git cannot run in the checkout (its project's sandbox cannot be made here), nothing
+  # says it is another repository: what needs git then fails, and its note says what stayed.
+  defp same_repo?(_root, nil), do: false
+
+  defp same_repo?(root, repository) do
+    repository(root) == repository or
+      (File.dir?(root) and not match?({:ok, _}, HalC2.Git.ok(root, ["version"])))
+  end
 
   # What the refs an import may write (the carried checkpoints and the worktree's
   # branch) point at in `root` before it: `[{ref, object | nil}]`.

@@ -1,12 +1,16 @@
 // features/timeline/runs-and-queue.feature on the terminal client: how a message
 // reached the agent, what a sent attachment shows, and the context window reading.
 import { expect } from "bun:test";
+import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
+import { decodeImage } from "@hal-c2/opentui-image";
 import * as DateTime from "effect/DateTime";
 
 import { step } from "../../steps.ts";
-import { project, shell, thread } from "../fakeClient.ts";
+import { project, PROVIDERS, shell, thread } from "../fakeClient.ts";
+import { findBar, findText, markedMatch, openSearchable, type FindWorld } from "../threadSearch.ts";
 import { clickText, statusText } from "../threadUi.ts";
 import {
+  deferred,
   hostState,
   message,
   openThread,
@@ -22,6 +26,7 @@ import {
   itemsOf,
   lastOf,
   linesOf,
+  messageItem,
   NOW_MS,
   setItem,
   settleRun,
@@ -31,9 +36,11 @@ import {
   turns,
   type TurnWorld,
 } from "../turnWorld.ts";
-import { settle as settleWorld, snapshot } from "../world.ts";
+import { findObject, geometry, pressKey, settle as settleWorld, snapshot } from "../world.ts";
 import { formatUpcomingTimestamp } from "../../../src/timestampFormat.ts";
-import { callsTo } from "./composer.steps.ts";
+import { PNG } from "./appearance.steps.ts";
+import { callsTo, composer } from "./composer.steps.ts";
+import { steerInto } from "./queue-steer.steps.ts";
 
 // --- How a message reached the agent -------------------------------------------------
 
@@ -76,6 +83,36 @@ step("the message is not marked", async (ctx: TurnWorld) => {
   expect(await snapshot(ctx)).not.toContain("Queued behind the active turn");
 });
 
+const WAITING_STEER = "Keep the old prices";
+
+step(
+  "the provider took the user's steer but the running turn has not read it",
+  async (ctx: TurnWorld) => {
+    const run = await startRun(ctx);
+    await steerInto(ctx, WAITING_STEER, run, { steerWaiting: true });
+  },
+);
+
+step("the message is marked as waiting for the agent to read it", async (ctx: TurnWorld) => {
+  const waiting = "Waiting for the agent to read this steer";
+  expect(linesOf(messageItem(ctx, `steer:${WAITING_STEER}`))).toContain(waiting);
+  expect(linesOf(messageItem(ctx, `steer:${WAITING_STEER}`))).not.toContain(
+    "Steered the active turn",
+  );
+  expect(await snapshot(ctx)).toContain(waiting);
+});
+
+step(
+  "once the agent reads it the message is marked {string}",
+  async (ctx: TurnWorld, marker: string) => {
+    const steer = ctx.turns!.messages.find((message) => message.text === WAITING_STEER)!;
+    delete steer.steerWaiting;
+    await sync(ctx);
+    expect(linesOf(messageItem(ctx, `steer:${WAITING_STEER}`))).toContain(marker);
+    expect(await snapshot(ctx)).not.toContain("to read this steer");
+  },
+);
+
 // --- Sent attachments ----------------------------------------------------------------
 
 const address = (name: string) => `https://mc.example/attachments/${name}`;
@@ -117,6 +154,197 @@ step("the message shows the image {string} from its MC", async (ctx: ThreadWorld
   expect(entry).toMatchObject({ action: "link.open", payload: { url: address(name) } });
   expect(await snapshot(ctx)).toContain(`▣ ${name} · 2 KB`);
 });
+
+// --- A message of only images --------------------------------------------------------
+
+/** What the agent received for it, which a thread imported from T3 Code holds as its text. */
+const AGENT_PROMPT =
+  "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]";
+
+interface WordlessWorld extends TurnWorld, FindWorld {
+  /** The images it was sent with, and what stands before the prompt the agent received. */
+  sent?: { names: ReadonlyArray<string>; prefix: string };
+  /** Lets the previews load. */
+  loadImages?: () => void;
+}
+
+/** The user sends only these images, as a run in this state. */
+async function sendOnlyImages(ctx: WordlessWorld, status: string, queuePosition?: number) {
+  const { names, prefix } = ctx.sent!;
+  const run = await startRun(ctx, 0, status);
+  const fixture = ctx.turns!;
+  Object.assign(fixture.runs.at(-1)!, { queuePosition });
+  Object.assign(fixture.messages.at(-1)!, {
+    text: prefix + AGENT_PROMPT,
+    attachments: names.map((name) => ({
+      type: "image",
+      id: `att-${name}`,
+      name,
+      mimeType: "image/png",
+      sizeBytes: 2048,
+    })),
+  });
+  await sync(ctx);
+  return run;
+}
+
+step(
+  /^the user sent ("[^"]*"(?: and "[^"]*")?)( with the ultrathink effort)? with no text$/,
+  async (ctx: WordlessWorld, images: string, ultrathink?: string) => {
+    await openForImages(ctx, images, ultrathink !== undefined);
+    await sendOnlyImages(ctx, "running");
+  },
+);
+
+step(
+  "the user queued {string} with no text and the ultrathink effort",
+  async (ctx: WordlessWorld, name: string) => {
+    await openForImages(ctx, `"${name}"`, true);
+    ctx.loadImages!();
+    await startRun(ctx);
+    await sendOnlyImages(ctx, "queued", 1);
+  },
+);
+
+step("the user edits the queued message", async (ctx: WordlessWorld) => {
+  await clickText(ctx, "✎ Edit");
+  await settleWorld(ctx);
+});
+
+const PREFIX = "Ultrathink:\n";
+
+step(
+  "the editor holds only the ultrathink prefix and {string}",
+  async (ctx: WordlessWorld, name: string) => {
+    const { text, attachments } = composer(ctx);
+    expect(text).toBe(PREFIX);
+    expect(attachments.map((entry) => entry.name)).toEqual([name]);
+    expect(await snapshot(ctx)).toContain("editing queued message · Esc to cancel");
+  },
+);
+
+step(
+  "saving it with no words keeps it a message of only {string} with the ultrathink effort",
+  async (ctx: WordlessWorld, name: string) => {
+    await pressKey(ctx, "Enter");
+    await settleWorld(ctx);
+    // The text alone: its images are left as they are.
+    const [saved, ...others] = callsTo(ctx, "editQueued");
+    expect(others).toEqual([]);
+    expect(saved!.args.slice(1)).toEqual([currentRun(ctx), "Ultrathink:"]);
+    ctx.turns!.messages.at(-1)!.text = "Ultrathink:";
+    await sync(ctx);
+    await settleWorld(ctx);
+    const queued = itemsOf(ctx, "message").at(-1)!;
+    expect(queued.boxed).toBe(false);
+    expect(linesOf(queued)).toEqual([expect.stringContaining("⏸ queued"), ""]);
+    expect(geometry(findObject(ctx, `attachmentImage-att-${name}`)).visible).toBe(true);
+  },
+);
+
+/** The images sent in this scenario load once it says so. */
+async function openForImages(ctx: WordlessWorld, images: string, ultrathink: boolean) {
+  const loaded = deferred();
+  ctx.loadImages = loaded.resolve;
+  ctx.hostOptions = { ...ctx.hostOptions, inlineImages: "direct", imageProtocol: "kitty" };
+  await openSearchable(ctx, [], {
+    getAttachmentUrl: async (id) => address(id),
+    getAttachmentImage: async () => {
+      await loaded.promise;
+      return decodeImage(PNG);
+    },
+  });
+  ctx.sent = {
+    names: [...images.matchAll(/"([^"]*)"/g)].map((match) => match[1]!),
+    prefix: ultrathink ? PREFIX : "",
+  };
+}
+
+/** The boxes the message's images have on screen, loading or loaded, and nothing else in it. */
+async function imageBoxes(ctx: WordlessWorld, status: "loading" | "ready") {
+  const screen = await snapshot(ctx);
+  const [sent] = itemsOf(ctx, "message");
+  expect(sent).toMatchObject({ boxed: false, align: "right" });
+  expect(linesOf(sent!)).toEqual([""]);
+  const item = geometry(findObject(ctx, `timelineItem-${sent!.key}`));
+  return ctx.sent!.names.map((name) => {
+    // The name holds the place of an image on its way.
+    expect(screen.includes(name)).toBe(status === "loading");
+    const image = findObject(ctx, `attachmentImage-att-${name}`);
+    expect(geometry(image).visible).toBe(status === "ready");
+    if (status === "ready") expect(image.get("status")).toBe("ready");
+    const box = geometry(findObject(ctx, `imageTile-att-${name}`));
+    expect(box.height).toBe(item.height);
+    return box;
+  });
+}
+
+/** 384 pixels in the 18 × 35 cells the client takes a terminal to have. */
+const IMAGE_ROWS = 11;
+
+step(
+  /^the message shows "([^"]*)" at a fixed height without a text bubble behind them$/,
+  async (ctx: WordlessWorld, name: string) => {
+    expect(ctx.sent!.names).toEqual([name]);
+    const [loading] = await imageBoxes(ctx, "loading");
+    expect(loading!.height).toBe(IMAGE_ROWS);
+    ctx.loadImages!();
+    await settleWorld(ctx);
+    const [shown] = await imageBoxes(ctx, "ready");
+    expect(shown!.height).toBe(IMAGE_ROWS);
+    // Its own shape: twice as wide as it is tall.
+    expect((shown!.width * 18) / (shown!.height * 35)).toBeCloseTo(2, 1);
+    ctx.host!.dispatch("image.open", { id: `att-${name}` });
+    expect(hostState(ctx, "imageViewer")).toMatchObject({ id: `att-${name}` });
+    ctx.host!.dispatch("image.close");
+  },
+);
+
+step(
+  "the message shows both images side by side in one collage without a text bubble behind them",
+  async (ctx: WordlessWorld) => {
+    const loading = await imageBoxes(ctx, "loading");
+    ctx.loadImages!();
+    await settleWorld(ctx);
+    const [left, right, ...more] = await imageBoxes(ctx, "ready");
+    expect(more).toEqual([]);
+    expect([left, right]).toEqual(loading);
+    expect(right).toMatchObject({ y: left!.y, height: left!.height });
+    expect(right!.x).toBe(left!.x + left!.width + 1);
+    expect(Math.abs(right!.width - left!.width)).toBeLessThanOrEqual(1);
+  },
+);
+
+step(
+  "the prompt the agent received for them shows nowhere: not in the message, its queue preview or find in thread",
+  async (ctx: WordlessWorld) => {
+    const words = /attached one or more|without additional text|Ultrathink/i;
+    expect(await snapshot(ctx)).not.toMatch(words);
+    // Two more wait in the queue: their rows, and the list an edit is picked from.
+    const runs = [await sendOnlyImages(ctx, "queued", 1), await sendOnlyImages(ctx, "queued", 2)];
+    const waiting = itemsOf(ctx, "message").slice(1).map(linesOf);
+    expect(waiting).toHaveLength(2);
+    for (const rows of waiting) expect(rows).toEqual([expect.stringContaining("⏸ queued"), ""]);
+    ctx.host!.dispatch("composer.queue.edit", undefined);
+    await settleWorld(ctx);
+    const names = ctx.sent!.names.join(", ");
+    const picker = await snapshot(ctx);
+    expect(picker).toContain(`1. ${names}`);
+    expect(picker).toContain(`2. ${names}`);
+    expect(picker).not.toMatch(words);
+    await pressKey(ctx, "Escape");
+    ctx.host!.dispatch("composer.queue.edit", { runId: runs[0] });
+    await settleWorld(ctx);
+    expect(composer(ctx).text).toBe(ctx.sent!.prefix);
+    await pressKey(ctx, "Escape");
+    // The MC counts what it stores, which for a message sent here is not the prompt.
+    await pressKey(ctx, "Ctrl+X");
+    await pressKey(ctx, "/");
+    await findText(ctx, "additional text");
+    expect(findBar(ctx)).toMatchObject({ count: "No matches" });
+    expect(markedMatch(ctx)).toBeNull();
+  },
+);
 
 // The MC's links last an hour: once it is past, showing the thread asks for a new one.
 step("more than an hour passes", async (ctx: ThreadWorld) => {
@@ -253,7 +481,11 @@ step("its size reads {string}", async (ctx: ThreadWorld, size: string) => {
 // --- A thread's error ----------------------------------------------------------------
 
 /** The shell row of the open thread reports `error` as why its latest run failed. */
-async function showError(ctx: ThreadWorld, error: string, extra: Record<string, unknown> = {}) {
+const showError = (ctx: ThreadWorld, error: string, extra: Record<string, unknown> = {}) =>
+  showRow(ctx, { session: { status: "error", lastError: error }, latestTurn: null, ...extra });
+
+/** The open thread's shell row, with these fields. */
+async function showRow(ctx: ThreadWorld, fields: Record<string, unknown>) {
   if (!ctx.thread) await updateThread(ctx, () => ({}));
   ctx.fake!.emitShell(
     shell(
@@ -263,9 +495,7 @@ async function showError(ctx: ThreadWorld, error: string, extra: Record<string, 
           projectId: "p1",
           title: ctx.threadTitle ?? "Thread one",
           updatedAt: "2026-07-13T00:00:00.000Z",
-          session: { status: "error", lastError: error },
-          latestTurn: null,
-          ...extra,
+          ...fields,
         },
       ] as never,
       [{ ...project, title: ctx.projectTitle ?? project.title }] as never,
@@ -482,7 +712,27 @@ step(
   "a connected environment with the thread {string} on Claude",
   async (ctx: ThreadWorld, title: string) => {
     ctx.threadTitle = title;
-    await updateThread(ctx, () => ({ title }));
+    const [codex, claude] = PROVIDERS;
+    // Its MC can start fresh sessions, and Claude brings a "/clear" of its own.
+    const slashCommands = [
+      { name: "clear", description: "Clear the conversation" },
+      { name: "review", description: "Review the working tree" },
+    ];
+    await openThread(
+      ctx,
+      { ...thread(), title, modelSelection: { instanceId: "claude", model: "opus" } } as never,
+      {
+        getServerConfig: async () =>
+          ({
+            settings: DEFAULT_SERVER_SETTINGS,
+            providers: [codex, { ...claude, slashCommands }],
+            environment: {
+              environmentId: "env-here",
+              capabilities: { threadFreshSessions: true },
+            },
+          }) as never,
+      },
+    );
   },
 );
 
@@ -569,6 +819,97 @@ const showLimitRow = (ctx: ThreadWorld, armed: boolean) =>
       assistantMessageId: null,
     },
   });
+
+// --- A usage limit that resets at 3 pm ---------------------------------------------------
+
+/** 3 pm today, local time; the scenario's own clock starts an hour before it. */
+const THREE_PM = new Date().setHours(15, 0, 0, 0);
+const AN_HOUR_BEFORE = THREE_PM - 3_600_000;
+
+step(
+  "the thread stopped because the provider's usage limit was reached",
+  async (ctx: ThreadWorld) => {
+    await updateThread(ctx, () => ({}));
+    ctx.nowMs = AN_HOUR_BEFORE; // opening the thread put the real clock back
+    ctx.limitReset = new Date(THREE_PM).toISOString();
+  },
+);
+
+step(/^the limit resets at 3 pm$/, async (ctx: ThreadWorld) => {
+  await showLimitRow(ctx, false);
+  expect(await snapshot(ctx)).toContain("Usage limit reached · resets ");
+});
+
+/** What the thread's one limit line offers now, in the words a click reaches. */
+async function offers(ctx: ThreadWorld, armed: boolean) {
+  const screen = await snapshot(ctx);
+  expect(screen.includes("Usage limit reached · Resumes ")).toBe(armed);
+  expect(screen.includes("⧉ Resumes on its own · cancel")).toBe(armed);
+  expect(screen.includes("⧉ Resume at the reset")).toBe(!armed);
+  if (armed) {
+    expect(screen).toContain(
+      `Resumes ${formatUpcomingTimestamp(ctx.limitReset!, "locale", AN_HOUR_BEFORE)}`,
+    );
+  }
+}
+
+step("the user chooses to resume at reset", async (ctx: ThreadWorld) => {
+  await offers(ctx, false);
+  await clickText(ctx, "Resume at the reset");
+  await settleWorld(ctx);
+});
+
+step("the user cancels the auto-resume", async (ctx: ThreadWorld) => {
+  // The setting that resumes limited threads had the MC arm it.
+  await showLimitRow(ctx, true);
+  await offers(ctx, true);
+  await clickText(ctx, "· cancel");
+  await settleWorld(ctx);
+});
+
+/** The one thing asked of the MC: this run, at this reset, resumed or not. */
+const askedToResume = (ctx: ThreadWorld, autoResume: boolean) =>
+  expect(callsTo(ctx, "setLimitRecovery").map((call) => call.args)).toEqual([
+    ["t1", { runId: "run-limit", resetAt: ctx.limitReset, autoResume }],
+  ]);
+
+step("the thread continues at 3 pm", async (ctx: ThreadWorld) => {
+  askedToResume(ctx, true);
+  expect(statusText(ctx)).toBe("Saved: resume at the reset.");
+  await showLimitRow(ctx, true);
+  await offers(ctx, true);
+  // At 3 pm the MC starts the run; the client asks for nothing more, and the limit is gone.
+  ctx.nowMs = THREE_PM + 1000;
+  await showRow(ctx, {
+    session: { status: "running", lastError: null },
+    latestTurn: {
+      turnId: "run-resumed",
+      state: "running",
+      requestedAt: ctx.limitReset,
+      startedAt: ctx.limitReset,
+      completedAt: null,
+      assistantMessageId: null,
+    },
+  });
+  expect(await snapshot(ctx)).not.toContain("Usage limit reached");
+  askedToResume(ctx, true);
+  expect(callsTo(ctx, "resumeRun")).toEqual([]);
+});
+
+step("the thread waits for the user after 3 pm", async (ctx: ThreadWorld) => {
+  askedToResume(ctx, false);
+  expect(statusText(ctx)).toBe("Saved: no resume at the reset.");
+  await showLimitRow(ctx, false);
+  await offers(ctx, false);
+  // Past the reset nothing starts on its own, and the line no longer promises it.
+  ctx.nowMs = THREE_PM + 1000;
+  await updateThread(ctx, (thread) => ({ ...thread, updatedAt: ctx.limitReset! }));
+  const screen = await snapshot(ctx);
+  expect(screen).toContain("Usage limit reached · reset ");
+  expect(screen).not.toContain("Resumes ");
+  askedToResume(ctx, false);
+  expect(callsTo(ctx, "resumeRun")).toEqual([]);
+});
 
 step("the user chose to resume at the reset", async (ctx: ThreadWorld) => {
   await clickText(ctx, "Resume at the reset");

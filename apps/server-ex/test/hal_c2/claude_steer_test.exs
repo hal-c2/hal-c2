@@ -3,7 +3,12 @@ defmodule HalC2.ClaudeSteerTest do
 
   alias HalC2.Claude.ThreadRuntime
 
-  setup do
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: dir} do
+    # Where a steer records what the conversation holds with it.
+    start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+    start_supervised!(HalC2.Streams)
     start_supervised!({Registry, keys: :unique, name: HalC2.Claude.Registry})
 
     on_exit(fn ->
@@ -52,13 +57,7 @@ defmodule HalC2.ClaudeSteerTest do
   # nothing short; the user's goes in at once and the part it cuts is swallowed.
   for {priority, sent, steered} <- [{:next, "next", 0}, {:now, "now", 1}] do
     test "a #{priority} steer is sent as #{sent}" do
-      state = %{
-        session: self(),
-        steered: 0,
-        work: %{},
-        turn: %{ids: %{run: "run-1"}, launch: %{prompt_effort: nil}}
-      }
-
+      state = running(self(), %{})
       message = %{text: "hi", attachments: [], priority: unquote(priority)}
 
       assert {:reply, :ok, %{steered: unquote(steered)}} =
@@ -133,15 +132,23 @@ defmodule HalC2.ClaudeSteerTest do
   defp subagent, do: %{sub: %{}, background: false}
 
   defp steer(session, work, priority) do
-    state = %{
+    message = %{text: "hi", attachments: [], priority: priority}
+    ThreadRuntime.handle_call({:steer, "run-1", message}, nil, running(session, work))
+  end
+
+  # A runtime's state while its turn runs, as far as a steer looks at it.
+  defp running(session, work) do
+    %{
+      thread_id: "thread-1",
       session: session,
       steered: 0,
       work: work,
-      turn: %{ids: %{run: "run-1"}, launch: %{prompt_effort: nil}}
+      turn: %{
+        ids: %{run: "run-1", provider_turn: "provider-turn-1"},
+        launch: %{prompt_effort: nil},
+        load: %{base: HalC2.Claude.ConversationLoad.none(), sent: []}
+      }
     }
-
-    message = %{text: "hi", attachments: [], priority: priority}
-    ThreadRuntime.handle_call({:steer, "run-1", message}, nil, state)
   end
 
   defp received(0), do: []

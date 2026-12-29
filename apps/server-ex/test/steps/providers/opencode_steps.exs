@@ -2158,7 +2158,10 @@ defmodule HalC2.Steps.Providers.Opencode do
     assert [%{"fileName" => "src/app.ts", "diffStr" => diff, "status" => "completed"}] =
              tool_items(context, "file_change")
 
-    assert diff =~ "--- before\na\n+++ after\nb"
+    assert diff =~
+             ~r/\Adiff --git a\/src\/app.ts b\/src\/app.ts\n--- a\/src\/app.ts\n\+\+\+ b\/src\/app.ts\n@@ /
+
+    assert diff =~ "\n-a\n+b\n"
     context
   end
 
@@ -3406,7 +3409,13 @@ defmodule HalC2.Steps.Providers.Opencode do
   step "the diff shows the text before and the text after, empty or blank as it is", context do
     {before, after_text} = context.edit_texts
     assert [%{"diffStr" => diff}] = tool_items(context, "file_change")
-    assert diff =~ "--- before\n#{before}\n+++ after\n#{after_text}"
+    assert "diff --git " <> _ = diff
+    signed = &for line <- String.split(&1, "\n"), line != "", do: &2 <> line
+    [_hunk | lines] = diff |> String.split("\n", trim: true) |> Enum.drop(3)
+
+    assert Enum.reject(lines, &String.starts_with?(&1, "\\")) ==
+             signed.(before, "-") ++ signed.(after_text, "+")
+
     context
   end
 

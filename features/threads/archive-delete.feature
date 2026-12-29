@@ -333,7 +333,7 @@ Feature: Archiving and deleting threads
 
 
   # Upstream #29164: deleting an archived thread left its draft, staged uploads and terminal state behind.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Deleting an archived thread clears what it left in the composer and terminal
     Given "Old spike" has unsent text, a staged attachment and an open terminal
     And "Old spike" is archived
@@ -342,7 +342,7 @@ Feature: Archiving and deleting threads
     And its staged attachment is released
 
   # Upstream #29832: deleting a thread left its side chats' drafts and uploads behind.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Deleting a thread clears its side chats' drafts
     Given "Old spike" has a side chat with unsent text and a staged attachment
     When the user deletes "Old spike"
@@ -350,7 +350,7 @@ Feature: Archiving and deleting threads
     And its staged attachment is released
 
   # Upstream #30370: the thread opened after deleting the open one could be a side chat or a subagent.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Deleting the open thread opens another of the project's sidebar threads
     Given the user is viewing "Old spike"
     And the newest other threads in "shop" are a side chat and a subagent run, then "Cart totals"

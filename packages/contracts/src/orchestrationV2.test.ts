@@ -357,6 +357,25 @@ describe("orchestration V2 contracts", () => {
     expect(() => decode({ ...file, path: "" })).toThrow();
   });
 
+  // hal-c2#4315. A client that leaves it out decodes as before (the command below).
+  it("reads the mode a message was sent in", () => {
+    const message = {
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: "command-1",
+      threadId: "thread-1",
+      messageId: "message-1",
+      text: "hello",
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+    };
+    expect(decodeOrchestrationV2Command({ ...message, interactionMode: "plan" })).toMatchObject({
+      interactionMode: "plan",
+    });
+    expect("interactionMode" in decodeOrchestrationV2Command(message)).toBe(false);
+  });
+
   it("decodes command and domain event shapes for command-to-projection tests", () => {
     const command = decodeOrchestrationV2Command({
       type: "message.dispatch",
@@ -846,6 +865,17 @@ describe("orchestration V2 contracts", () => {
       latestLocalTurnOrdinal: 1,
       payloadBudgetExceeded: false,
     });
+    expect(boundedSnapshot).not.toHaveProperty("partialRun");
+
+    const startsInsideRun = decodeOrchestrationV2ThreadStreamItem({
+      kind: "snapshot",
+      snapshotSequence: 12,
+      projection,
+      historyCursor: "3",
+      hasMoreHistory: true,
+      partialRun: { runId: "run-3", missingItems: 450 },
+    });
+    expect(startsInsideRun).toMatchObject({ partialRun: { runId: "run-3", missingItems: 450 } });
   });
 
   it("decodes orchestration lifecycle turn items for compaction, handoff, and fork UI", () => {
@@ -1022,6 +1052,8 @@ describe("orchestration V2 contracts", () => {
     });
 
     expect(shell.pendingBackgroundTasks).toEqual([]);
+    // Nor does an older MC say what waits under its newest request.
+    expect(shell.pendingRuntimeRequests).toBeUndefined();
   });
 });
 
@@ -1051,6 +1083,7 @@ it("round-trips typed notifications and keeps work outcome separate from item st
     { kind: "background_task" },
     { kind: "background_command" },
     { kind: "monitor" },
+    { kind: "system" },
   ]) {
     const runtime = decodeOrchestrationV2TurnItem({ ...base, source, updatedAt: now });
     const wire = encodeOrchestrationV2TurnItemJson(runtime);
@@ -1103,6 +1136,50 @@ it("reads a notice's tone and a steer's wait, and the values saved before those 
   expect(Schema.decodeUnknownSync(steerWaiting)(true)).toBe(true);
   expect(Schema.decodeUnknownSync(steer)("pending")).toBe("pending");
   expect(Schema.decodeUnknownSync(steer)("waiting")).toBe("waiting");
+});
+
+// Text the MC words, so a mark it learns to make later still reads.
+it("reads what a message changed of the model or effort, on a message and on a notice", () => {
+  const base = {
+    id: "item",
+    threadId: "thread",
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: null,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: "2026-09-09T00:00:00.000Z",
+  };
+  const message = {
+    ...base,
+    type: "user_message",
+    messageId: "message",
+    inputIntent: "turn_start",
+    text: "hello again",
+    attachments: [],
+    createdBy: "user",
+    creationSource: "web",
+  };
+  const notice = {
+    ...base,
+    type: "notification",
+    source: { kind: "system" },
+    outcome: "updated",
+    summary: "Resumed",
+  };
+  for (const item of [message, notice]) {
+    expect(decodeOrchestrationV2TurnItemJson(item)).not.toHaveProperty("selectionChange");
+    const marked = { ...item, selectionChange: "High → Low" };
+    expect(
+      encodeOrchestrationV2TurnItemJson(decodeOrchestrationV2TurnItemJson(marked)),
+    ).toMatchObject({ selectionChange: "High → Low" });
+  }
 });
 
 it("keeps a delegated result's worker thread, title and result on its notification", () => {

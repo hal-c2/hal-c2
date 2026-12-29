@@ -40,6 +40,23 @@ defmodule HalC2.Prop do
   end
 
   @doc """
+  `scratch_home/1` for `setup_all`, whose process ends before the tests run and whose
+  own `restore_env/0` nobody calls: the settings go back once the module is done. Call
+  it before `start_supervised!/1`, so they go back after the services stop.
+  """
+  def scratch_home_for_module(name) do
+    home = scratch_home(name)
+    saved = Process.delete({__MODULE__, :env})
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Process.put({__MODULE__, :env}, saved)
+      restore_env()
+    end)
+
+    home
+  end
+
+  @doc """
   For `setup_all`: sets the `claude_command` and `codex_command` for the whole module
   (the fakes in `test/support`, unless `commands` gives another) and puts a recording
   `claude` and `codex` on the PATH that fail the module if either is ever run. The Shell

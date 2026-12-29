@@ -582,7 +582,7 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
 
   # The panel's part is the clients'. The MC's: the file comes back under the full path
   # the panel takes for a host file, and a reader cannot save it by either name.
-  step "{string} opens read-only in the file panel", %{args: [file]} = context do
+  step "{string} opens in the file panel", %{args: [file]} = context do
     path = Host.path(context, file)
     contents = context.contents
     assert {:ok, %{"relativePath" => ^path, "contents" => ^contents}} = context.reply

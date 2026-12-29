@@ -37,7 +37,7 @@ const planCard = (ctx: TurnWorld) =>
   hostState(ctx, "timeline").plan as {
     id: string;
     title: ShownLine["text"];
-    lines: ShownLine["text"][];
+    lines: Pick<ShownLine, "text">[];
   } | null;
 
 // --- the plan card ---------------------------------------------------------------------
@@ -77,7 +77,7 @@ step("a plan without a heading is titled {string}", async (ctx: PlanWorld, title
 
 step("the plan's text starts with {string}", async (ctx: PlanWorld, text: string) => {
   const card = planCard(ctx)!;
-  expect(plain(card.lines[0]!)).toBe(text);
+  expect(plain(card.lines[0]!.text)).toBe(text);
   const screen = await snapshot(ctx);
   // The title is on the card once: the body does not repeat it.
   expect(screen.split(plain(card.title).slice(2))).toHaveLength(2);
@@ -396,9 +396,13 @@ step(
   },
 );
 
-step("the timeline marks {string}", async (ctx: PlanWorld, marker: string) => {
-  const row = lastOf(ctx, "work").lines.at(-1)!;
-  // icon, then the marker's title.
-  expect(row.text.chunks[1]!.text).toBe(marker);
-  expect(await snapshot(ctx)).toContain(marker);
-});
+// A handoff to come is not a row of the turn's: timeline-marks.steps.ts reads that one.
+step(
+  /^the timeline marks "(?!Context handoff pending)([^"]*)"$/,
+  async (ctx: PlanWorld, marker: string) => {
+    const row = lastOf(ctx, "work").lines.at(-1)!;
+    // icon, then the marker's title.
+    expect(row.text.chunks[1]!.text).toBe(marker);
+    expect(await snapshot(ctx)).toContain(marker);
+  },
+);

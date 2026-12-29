@@ -102,9 +102,15 @@ export interface PaletteContext {
   readonly allowableHost?: string | false | undefined;
   /** The default a fallback notice offers to use after all, by name, if one shows. */
   readonly fallbackFor?: string | null | undefined;
+  /** The open thread's next message starts a fresh session. */
+  readonly startsFresh?: boolean | undefined;
   /** Where a new thread can start, as the options of "New thread in...". */
   readonly projects: ReadonlyArray<PaletteOption>;
   readonly attachmentCount: number;
+  /** Attached files that did not reach the MC. */
+  readonly failedUploads?: number;
+  /** The open thread's last message still waits for its files. */
+  readonly canTakeBack?: boolean;
   readonly referenceCount: number;
 }
 
@@ -220,6 +226,25 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
         keyOf: "composer.editor.open",
         keywords: "vim editor compose",
         action: "composer.editor.open",
+      },
+      {
+        id: "stash",
+        title: "Stash this prompt",
+        keyOf: "composer.stash",
+        keywords: "draft save later set aside",
+        action: "composer.stash",
+      },
+      {
+        id: "stash-restore",
+        title: "Restore a stashed prompt",
+        keywords: "draft stash list bring back",
+        action: "composer.stash.menu",
+      },
+      {
+        id: "stash-delete",
+        title: "Delete a stashed prompt",
+        keywords: "draft stash remove",
+        action: "composer.stash.delete",
       },
     );
   }
@@ -345,6 +370,14 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       },
     );
   }
+  if (context.startsFresh) {
+    list.push({
+      id: "fresh-dismiss",
+      title: "Continue the current session",
+      keywords: "clear fresh new session dismiss cancel notice",
+      action: "composer.fresh.dismiss",
+    });
+  }
   if (context.threadId !== null && context.allowableHost) {
     list.push({
       id: "allow-host",
@@ -357,9 +390,33 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
   if (composing && context.referenceCount > 0) {
     list.push({
       id: "remove-reference",
-      title: "Remove last file reference",
+      title: "Remove last file or model reference",
       keywords: "mention chip context",
       action: "composer.reference.remove",
+    });
+  }
+  if (composing && !context.page) {
+    list.push({
+      id: "attach-file",
+      title: "Attach a file…",
+      keywords: "upload image path",
+      action: "composer.attach",
+    });
+  }
+  if (composing && context.failedUploads) {
+    list.push({
+      id: "retry-uploads",
+      title: "Retry failed uploads",
+      keywords: "attachment file again",
+      action: "composer.attachment.retry",
+    });
+  }
+  if (composing && context.canTakeBack) {
+    list.push({
+      id: "take-back",
+      title: "Take back the message being sent",
+      keywords: "undo send upload edit",
+      action: "composer.outgoing.takeBack",
     });
   }
   if (composing && context.attachmentCount > 0) {

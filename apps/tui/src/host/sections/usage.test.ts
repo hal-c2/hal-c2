@@ -134,11 +134,30 @@ describe("usage merged across environments", () => {
   });
 });
 
+describe("the tokens a cost leaves out", () => {
+  const of = (extra: object) =>
+    usageByProvider(summary([], [{ ...bucket("codex", 90, 1, 4), ...extra }]))[0]!.unpricedTokens;
+
+  it("are the ones the MC counted", () => {
+    expect(of({ unpricedRecords: 2, unpricedTokens: 7 })).toBe(7);
+  });
+
+  it("go by the share of responses when an older server does not count them", () => {
+    // 10 in and 90 out over four responses, one of them without a price.
+    expect(of({ unpricedRecords: 1 })).toBe(25);
+    expect(of({ records: 0 })).toBe(0);
+  });
+});
+
 describe("the remembered usage view", () => {
   it("keeps a choice the page offers and falls back to a week of cost for anything else", () => {
     expect(parseUsageView({ metric: "tokens", days: 90 })).toEqual({ metric: "tokens", days: 90 });
     expect(parseUsageView({ metric: "limits", days: 3 })).toEqual(DEFAULT_USAGE_VIEW);
     expect(parseUsageView(null)).toEqual(DEFAULT_USAGE_VIEW);
+    expect(parseUsageView({ metric: "cost", days: 7, hidden: ["codex", 3] })).toEqual({
+      ...DEFAULT_USAGE_VIEW,
+      hidden: ["codex"],
+    });
   });
 
   it("is read back from its file, and a missing file is the default", () => {
@@ -146,8 +165,8 @@ describe("the remembered usage view", () => {
     try {
       const store = fileUsageView(NodePath.join(dir, "nested", USAGE_VIEW_FILE));
       expect(store.load()).toEqual(DEFAULT_USAGE_VIEW);
-      store.save({ metric: "tokens", days: 1 });
-      expect(store.load()).toEqual({ metric: "tokens", days: 1 });
+      store.save({ metric: "tokens", days: 1, hidden: ["codex"] });
+      expect(store.load()).toEqual({ metric: "tokens", days: 1, hidden: ["codex"] });
     } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }
@@ -221,5 +240,168 @@ describe("the usage page's reads", () => {
     const unversioned = harness(null);
     await unversioned.settle();
     expect(text(unversioned)).toContain("older server version");
+  });
+});
+
+describe("a window read from several machines", () => {
+  // Each read waits until the test answers it.
+  function harness() {
+    const asked: Array<{
+      machine: string;
+      days: number;
+      answer: (costUsd: number) => void;
+      fail: () => void;
+    }> = [];
+    const pending: Promise<unknown>[] = [];
+    const machine = (id: string) => ({
+      id,
+      label: id,
+      local: id === "a",
+      online: true,
+      version: null,
+      capabilities: null,
+      host: null,
+    });
+    const host = {
+      client: {
+        mcRead: (_: string, input: { sinceDay: string; untilDay: string }, id = "a") =>
+          new Promise((resolve, reject) =>
+            asked.push({
+              machine: id,
+              days: (Date.parse(input.untilDay) - Date.parse(input.sinceDay)) / 86_400_000 + 1,
+              answer: (costUsd) =>
+                resolve({
+                  contractVersion: 6,
+                  sources: [],
+                  buckets: [{ ...bucket("codex", 5, costUsd), day: input.untilDay, model: "m" }],
+                }),
+              fail: () => reject(new Error("gone")),
+            }),
+          ),
+      },
+      machines: async () => [machine("a"), machine("b")],
+      refresh: () => {},
+      track: <T>(promise: Promise<T>) => {
+        pending.push(promise);
+        return promise;
+      },
+      now: () => Date.parse("2026-09-23T10:00:00.000Z"),
+    } as unknown as SectionHost;
+    const section = usageSection(host, memoryUsageView());
+    section.open?.({});
+    const turn = () => new Promise((resolve) => setImmediate(resolve));
+    return {
+      turn,
+      text: () => JSON.stringify(section.page().items),
+      nextWindow: async () => {
+        const row = section
+          .page()
+          .items.find((item: SectionItem) => "id" in item && item.id === "window") as {
+          run: () => void;
+        };
+        row.run();
+        await turn();
+      },
+      read: (id: string, days: number) =>
+        asked.findLast((read) => read.machine === id && read.days === days)!,
+    };
+  }
+
+  test("two windows are never added up, and the first answer brings the new one", async () => {
+    const usage = harness();
+    await usage.turn();
+    usage.read("a", 7).answer(1);
+    usage.read("b", 7).answer(2);
+    await usage.turn();
+    expect(usage.text()).toContain("$3.00 estimated");
+    await usage.nextWindow();
+    expect(usage.text()).toContain("$3.00 estimated");
+    expect(usage.text()).toContain("· past 7 days ·");
+    usage.read("a", 30).answer(10);
+    await usage.turn();
+    expect(usage.text()).toContain("$10.00 estimated");
+    expect(usage.text()).toContain("· past 30 days ·");
+    expect(usage.text()).toContain("b is still scanning.");
+    usage.read("b", 30).answer(20);
+    await usage.turn();
+    expect(usage.text()).toContain("$30.00 estimated");
+  });
+
+  test("a window no machine could read says so in place of the one before", async () => {
+    const usage = harness();
+    await usage.turn();
+    usage.read("a", 7).answer(1);
+    usage.read("b", 7).answer(2);
+    await usage.turn();
+    await usage.nextWindow();
+    usage.read("a", 30).fail();
+    await usage.turn();
+    expect(usage.text()).toContain("$3.00 estimated");
+    usage.read("b", 30).fail();
+    await usage.turn();
+    expect(usage.text()).not.toContain("$3.00");
+    expect(usage.text()).toContain("a could not report usage.");
+    expect(usage.text()).toContain("b could not report usage.");
+  });
+});
+
+describe("the way to the model prices", () => {
+  test("the usage page counts the models without a price, and opens them", async () => {
+    const pending: Promise<unknown>[] = [];
+    const used = (model: string, records: number, unpricedRecords: number) => ({
+      ...bucket("codex", 5, 1, records),
+      day: "2026-09-23",
+      model,
+      unpricedRecords,
+    });
+    const host = {
+      client: {
+        mcRead: async () => ({
+          contractVersion: 6,
+          sources: [],
+          buckets: [
+            used("priced", 2, 0),
+            used("partly", 2, 2),
+            used("partly", 2, 1),
+            used("none", 2, 2),
+            used("empty", 0, 0),
+          ],
+        }),
+        mcCall: async () => ({ settings: {}, version: 1 }),
+      },
+      machines: async () => [{ id: "a", label: "a", local: true, online: true }],
+      refresh: () => {},
+      select: () => {},
+      track: <T>(promise: Promise<T>) => {
+        pending.push(promise);
+        return promise;
+      },
+      now: () => Date.parse("2026-09-23T10:00:00.000Z"),
+    } as unknown as SectionHost;
+    const section = usageSection(host, memoryUsageView());
+    const settle = async () => {
+      while (pending.length > 0) await pending.shift();
+    };
+    const row = (id: string) =>
+      section.page().items.find((item: SectionItem) => "id" in item && item.id === id) as
+        | { value?: string; run: () => void }
+        | undefined;
+    section.open({});
+    await settle();
+    expect(row("prices")!.value).toBe("1 model without a price");
+    row("prices")!.run();
+    await settle();
+    expect(section.page().title).toBe("model prices");
+    expect(row("model:none")!.value).toBe("Set price");
+    for (const model of ["priced", "partly", "empty"])
+      expect(row(`model:${model}`)).toBeUndefined();
+    // Esc goes back to the usage page, then out of it.
+    expect(section.back!()).toBe(true);
+    expect(section.page().title).toBe("usage");
+    expect(section.back!()).toBe(false);
+    // The palette opens the prices themselves.
+    const entry = section.commands!().find((command) => command.title === "Model prices")!;
+    section.open(entry.payload);
+    expect(section.page().title).toBe("model prices");
   });
 });

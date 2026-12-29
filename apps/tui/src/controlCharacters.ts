@@ -20,7 +20,8 @@ const SEQUENCE = new RegExp(
   [
     String.raw`${STRING_START}[^\u0007\u0018\u001a\u001b\u0080-\u009f]*(?:\u0007|\u001b\\|\u009c)`,
     String.raw`${STRING_START}[^\n\r\u0007\u0018\u001a\u001b\u0080-\u009f]*`,
-    String.raw`(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]?`,
+    // Parameters after an intermediate byte ("1.5") make it one a terminal ignores, still whole.
+    String.raw`(?:\u001b\[|\u009b)[ -?]*[@-~]?`,
     String.raw`\u001b[ -/]*[0-~]?`,
     String.raw`\r\n?`,
     String.raw`[\u0000-\u0008\u000b-\u001f\u007f-\u009f]`,
@@ -94,6 +95,23 @@ export function printableContent(content: string | StyledText): string | StyledT
   return chunks === content.chunks ? content : new StyledText(chunks);
 }
 
+/** A command as it ran, each control character in it as the symbol that stands for it. */
+export const visibleControls = (command: string): string =>
+  CONTROL.test(command)
+    ? command
+        .replaceAll("\r\n", "\n")
+        .replace(/[\u0000-\u0008\u000b-\u001f]/g, (control) =>
+          String.fromCharCode(0x2400 + control.charCodeAt(0)),
+        )
+        .replaceAll("\u007f", "\u2421")
+        // Unicode has no symbols for these.
+        .replace(/[\u0080-\u009f]/g, "\ufffd")
+    : command;
+
+/** A file's name or path on one line: a newline or a tab in it is drawn as its symbol too. */
+export const pathLine = (path: string): string =>
+  visibleControls(path).replace(/[\t\n]/g, (control) => (control === "\n" ? "\u240a" : "\u2409"));
+
 /** Kept as they are: their lines are counted, and the diff they make is cleaned as it is drawn. */
 const SOURCE_FIELDS: ReadonlySet<string> = new Set(["diffStr", "oldStr", "newStr"]);
 
@@ -114,10 +132,14 @@ export function printableEntity<T>(value: T): T {
     const items = value.map(printableEntity);
     if (items.some((item, index) => item !== value[index])) result = items;
   } else if (Object.getPrototypeOf(value) === Object.prototype) {
-    const fields = Object.entries(value).map(
-      ([name, field]) => [name, SOURCE_FIELDS.has(name) ? field : printableEntity(field)] as const,
-    );
     const source = value as Record<string, unknown>;
+    const fields = Object.entries(value).map(([name, field]) => {
+      if (SOURCE_FIELDS.has(name)) return [name, field] as const;
+      // What a command holds is part of what ran.
+      if (name === "input" && source.type === "command_execution" && typeof field === "string")
+        return [name, visibleControls(field)] as const;
+      return [name, printableEntity(field)] as const;
+    });
     if (fields.some(([name, field]) => field !== source[name])) result = Object.fromEntries(fields);
   }
   cleaned.set(value, result);

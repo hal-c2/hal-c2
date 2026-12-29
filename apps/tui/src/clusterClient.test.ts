@@ -31,7 +31,7 @@ function machine(name: string, status?: () => ClusterStatus) {
   const onTerminals = new Set<(event: unknown) => void>();
   // Whether paths are hosted here, and what its pull request answers wait for.
   const local = { here: true, answers: Promise.resolve() };
-  const capabilities = { projectOrganization: false };
+  const capabilities = { projectOrganization: false, threadFreshSessions: false };
   const client = {
     subscribeShell: (callback: typeof onShell) => {
       onShell = callback;
@@ -67,6 +67,10 @@ function machine(name: string, status?: () => ClusterStatus) {
       calls.push(`find ${threadId}`);
       if (signal?.aborted) return Promise.reject(signal.reason);
       return Promise.resolve("open");
+    },
+    readSettledThreads: (ask: unknown) => {
+      calls.push(`readSettled ${JSON.stringify(ask)}`);
+      return local.answers;
     },
     interrupt: (threadId: string) => {
       calls.push(`interrupt ${threadId}`);
@@ -117,8 +121,30 @@ function machine(name: string, status?: () => ClusterStatus) {
       calls.push(`deleteProject ${projectId}`);
       return Promise.resolve();
     },
-    listPullRequests: (projectId: string) => {
-      calls.push(`listPullRequests ${projectId}`);
+    linkedThreads: (ref: { readonly projectId: string; readonly number: number }) => {
+      calls.push(`linkedThreads ${ref.projectId} ${ref.number}`);
+      return Promise.resolve({ threads: [{ id: "beta", projectId: ref.projectId }] });
+    },
+    linkPullRequest: (threadId: string, link: { readonly number: number }) => {
+      calls.push(`linkPullRequest ${threadId} ${link.number}`);
+      return Promise.resolve();
+    },
+    watchPullRequest: (threadId: string, link: { readonly number: number }, watching: boolean) => {
+      calls.push(`watchPullRequest ${threadId} ${link.number} ${watching}`);
+      return Promise.resolve();
+    },
+    createWorktree: (cwd: string, base: string, name: string) => {
+      calls.push(`createWorktree ${cwd} ${base} ${name}`);
+      return Promise.resolve({});
+    },
+    removeWorktree: (cwd: string, path: string) => {
+      calls.push(`removeWorktree ${cwd} ${path}`);
+      return Promise.resolve();
+    },
+    listPullRequests: (projectId: string, options?: { state?: string; query?: string }) => {
+      calls.push(
+        ["listPullRequests", projectId, options?.state, options?.query].filter(Boolean).join(" "),
+      );
       return local.answers.then(() => ({
         entries: [{ projectId, number: 42 }],
         errors: [{ projectId, message: "rate limited" }],
@@ -131,6 +157,14 @@ function machine(name: string, status?: () => ClusterStatus) {
     },
     runPullRequestAction: (input: { readonly projectId: string; readonly action: string }) => {
       calls.push(`runPullRequestAction ${input.projectId} ${input.action}`);
+      return Promise.resolve();
+    },
+    uploadFile: (_machineId: string | null, file: { readonly name: string }) => {
+      calls.push(`uploadFile ${file.name}`);
+      return Promise.resolve(`pending on ${name}`);
+    },
+    discardUpload: (_machineId: string | null, attachmentId: string) => {
+      calls.push(`discardUpload ${attachmentId}`);
       return Promise.resolve();
     },
     snoozeThread: (threadId: string, until: string) => {
@@ -167,6 +201,14 @@ function machine(name: string, status?: () => ClusterStatus) {
     ) => {
       calls.push(`runGitStackedAction ${input.cwd}`);
       onProgress?.(`${name} commits`);
+      return Promise.resolve(null);
+    },
+    runGitPull: (cwd: string) => {
+      calls.push(`runGitPull ${cwd}`);
+      return Promise.resolve();
+    },
+    refreshVcsStatus: (cwd: string) => {
+      calls.push(`refreshVcsStatus ${cwd}`);
       return Promise.resolve(null);
     },
     subscribeVcsStatus: (cwd: string) => {
@@ -358,7 +400,7 @@ describe("makeClusterClient", () => {
     expect(last().machines?.map((entry) => entry.off)).toEqual([undefined, undefined, undefined]);
   });
 
-  it("Given a member whose MC learns to keep project pins, when it comes back, then its machine says so", async () => {
+  it("Given a member whose MC learns to keep project pins and start fresh sessions, when it comes back, then its machine says so", async () => {
     const { laptop, desktop, client, last, setStatus } = await clustered();
     const offline = member("env-server", "server", false);
     laptop.pushShell(shell([], []));
@@ -367,6 +409,7 @@ describe("makeClusterClient", () => {
     expect(said()).toEqual([undefined, undefined, undefined]);
 
     desktop.capabilities.projectOrganization = true;
+    desktop.capabilities.threadFreshSessions = true;
     await client.clusterStatus();
     expect(desktop.calls).toEqual([]);
     setStatus(cluster([member("env-desktop", "desktop", false), offline]));
@@ -376,6 +419,11 @@ describe("makeClusterClient", () => {
 
     expect(desktop.calls).toEqual(["getServerConfig"]);
     expect(said()).toEqual([undefined, true, undefined]);
+    expect(last().machines?.map((entry) => entry.freshSessions)).toEqual([
+      undefined,
+      true,
+      undefined,
+    ]);
   });
 
   it("Given a thread on its way to another machine, when only the one it is leaving lists it, then it is shown there as moving", async () => {
@@ -510,6 +558,41 @@ describe("makeClusterClient", () => {
     expect(laptop.calls).toEqual(["interrupt alpha"]);
   });
 
+  it("Given two machines that left settled threads out, when they are read, then each reads its own", async () => {
+    const { laptop, desktop, client, last } = await clustered();
+    type Ask = Parameters<TuiClient["readSettledThreads"]>[0];
+    const leaving = (count: number) => {
+      const settledLeftOut = count > 0 ? [{ projectId: "p1", plugin: false, count }] : [];
+      return Object.assign(shell([{ id: "p1" }], []), { settledLeftOut });
+    };
+    laptop.pushShell(leaving(3));
+    desktop.pushShell(leaving(4));
+    expect(last().settledLeftOut as unknown).toEqual([
+      { projectId: "p1", plugin: false, count: 3 },
+      { projectId: "env-desktop:p1", plugin: false, count: 4 },
+    ]);
+
+    const page = { plugin: false, limit: 25 };
+    await client.readSettledThreads({ projectIds: ["env-desktop:p1"], ...page });
+    expect(laptop.calls).toEqual([]);
+    expect(desktop.calls).toEqual([
+      `readSettled ${JSON.stringify({ projectIds: ["p1"], ...page })}`,
+    ]);
+
+    // A machine that holds all of its threads has nothing to look for.
+    laptop.pushShell(leaving(0));
+    const search: Ask = { query: "bill" };
+    await client.readSettledThreads(search);
+    expect(laptop.calls).toEqual([]);
+    expect(desktop.calls).toHaveLength(2);
+
+    // One that fails says so, once the others have answered.
+    laptop.pushShell(leaving(3));
+    laptop.local.answers = Promise.reject(new Error("no answer"));
+    await expect(client.readSettledThreads(search)).rejects.toThrow("no answer");
+    expect(desktop.calls).toHaveLength(3);
+  });
+
   it("Given a link to a thread no machine lists yet, when it is found on the one the link names, then that machine is asked from then on", async () => {
     const { laptop, desktop, client } = await clustered();
     laptop.pushShell(shell([], []));
@@ -634,6 +717,16 @@ describe("makeClusterClient", () => {
     expect(desktop.calls).toEqual(["listRefs /src/docs", "listRefs /src/shop"]);
     expect(laptop.calls).toEqual([]);
 
+    // A thread read beside it leaves the open one on screen.
+    const read = client.subscribeThread(
+      "alpha" as Parameters<TuiClient["subscribeThread"]>[0],
+      () => {},
+      { beside: true },
+    );
+    await client.listRefs("/src/shop");
+    expect(laptop.calls).toEqual([]);
+    read();
+
     // A draft opened in the laptop's project over that thread means the laptop's checkout.
     client.viewProject("p-laptop");
     await client.listRefs("/src/shop");
@@ -643,6 +736,7 @@ describe("makeClusterClient", () => {
     await client.listRefs("/src/shop");
     expect(desktop.calls).toEqual([
       "listRefs /src/docs",
+      "listRefs /src/shop",
       "listRefs /src/shop",
       "listRefs /src/shop",
     ]);
@@ -813,6 +907,45 @@ describe("makeClusterClient", () => {
       expect(laptop.calls).toEqual(["pullRequestDetail p1 42"]);
     });
 
+    it("Given a pull request with the same number on both machines, when it is searched for, watched and gone on with, then only its own machine is asked", async () => {
+      const { laptop, desktop, client } = await withProjects();
+      const link = { host: "github.com", repository: "acme/shop", number: 42, url: "" };
+      const beta = "beta" as Parameters<TuiClient["linkPullRequest"]>[0];
+
+      await client.listPullRequests(THEIRS, { state: "all", query: "tax" });
+      const { threads } = await client.linkedThreads(ref(THEIRS));
+      expect(threads.map((thread) => thread.projectId as string)).toEqual([THEIRS]);
+      await client.linkPullRequest(beta, link);
+      await client.watchPullRequest(beta, link, false);
+
+      expect(desktop.calls).toEqual([
+        "listPullRequests p1 all tax",
+        "linkedThreads p1 42",
+        "linkPullRequest beta 42",
+        "watchPullRequest beta 42 false",
+      ]);
+      expect(laptop.calls).toEqual([]);
+    });
+
+    it("Given its checkout is in the same folder as this machine's, when its worktrees are listed, followed, made and removed, then its machine does it", async () => {
+      const { laptop, desktop, client } = await clustered();
+      laptop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], [{ id: "alpha" }]));
+      desktop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], [{ id: "beta" }]));
+
+      await client.listRefs("/src/shop", undefined, THEIRS);
+      client.followRefs("/src/shop", () => {}, THEIRS);
+      await client.createWorktree("/src/shop", "main", "tax", THEIRS);
+      await client.removeWorktree("/src/shop", "/trees/tax", THEIRS);
+
+      expect(desktop.calls).toEqual([
+        "listRefs /src/shop",
+        "followRefs /src/shop",
+        "createWorktree /src/shop main tax",
+        "removeWorktree /src/shop /trees/tax",
+      ]);
+      expect(laptop.calls).toEqual([]);
+    });
+
     it("Given its threads and checkouts, when one is snoozed, given a terminal, published or committed, then its machine does it", async () => {
       const { laptop, desktop, client } = await withProjects();
       const beta = "beta" as Parameters<TuiClient["interrupt"]>[0];
@@ -873,6 +1006,36 @@ describe("makeClusterClient", () => {
       await expect(
         client.publishRepository({ cwd: checkout.cwd } as never, THEIRS),
       ).rejects.toThrow(reason);
+      expect(laptop.calls).toEqual([]);
+    });
+
+    it("Given both machines have a checkout at one path, when git works in one's, then its own machine does it, whatever is on screen and also after it left", async () => {
+      const { laptop, desktop, client, setStatus } = await withProjects();
+      laptop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], [{ id: "alpha" }]));
+      const cwd = "/src/shop";
+      const git = (projectId: string) => {
+        const of = projectId as Ref["projectId"];
+        client.subscribeVcsStatus(cwd, () => {}, of)();
+        return [
+          client.runGitStackedAction({ cwd, action: "push" }, undefined, of),
+          client.runGitPull(cwd, of),
+          client.refreshVcsStatus(cwd, of),
+        ];
+      };
+      const asked = ["subscribeVcsStatus", "runGitStackedAction", "runGitPull", "refreshVcsStatus"];
+      const calls = asked.map((method) => `${method} ${cwd}`);
+
+      client.viewProject("p1");
+      await Promise.all(git(THEIRS));
+      expect([desktop.calls.splice(0), laptop.calls]).toEqual([calls, []]);
+      client.viewProject(THEIRS);
+      await Promise.all(git("p1"));
+      expect([desktop.calls, laptop.calls.splice(0)]).toEqual([[], calls]);
+
+      setStatus(cluster([]));
+      await client.clusterStatus();
+      const reason = "This project's MC cannot be reached: desktop has left the cluster.";
+      for (const refused of git(THEIRS)) await expect(refused).rejects.toThrow(reason);
       expect(laptop.calls).toEqual([]);
     });
 
@@ -1014,6 +1177,31 @@ describe("makeClusterClient", () => {
 
     expect(rows(last())).toEqual(["beta@workstation"]);
     expect(last().projects.map((project) => project.machine)).toEqual(["workstation"]);
+  });
+
+  it("Given a file for a machine of the cluster, when it is uploaded or discarded, then that machine's MC is asked", async () => {
+    const { laptop, desktop, client, setStatus } = await clustered();
+    const file = { name: "design.pdf", mimeType: "application/pdf", sizeBytes: 3 };
+    const read = () => Promise.resolve(new Uint8Array(3));
+    laptop.calls.splice(0);
+
+    expect(await client.uploadFile("env-desktop", file, read)).toBe("pending on desktop");
+    await client.discardUpload("env-desktop", "pending-1");
+    expect(desktop.calls).toEqual(["uploadFile design.pdf", "discardUpload pending-1"]);
+    expect(laptop.calls).toEqual([]);
+
+    expect(await client.uploadFile("env-laptop", file, read)).toBe("pending on laptop");
+    expect(await client.uploadFile(null, file, read)).toBe("pending on laptop");
+    expect(desktop.calls).toHaveLength(2);
+
+    // A machine that left gets nothing, and this one is not given its file instead.
+    setStatus(cluster([]));
+    await client.clusterStatus();
+    laptop.calls.splice(0);
+    await expect(client.uploadFile("env-desktop", file, read)).rejects.toThrow(
+      "desktop has left the cluster.",
+    );
+    expect(laptop.calls).toEqual([]);
   });
 
   it("Given a thread moving between machines, when the one it leaves lets its terminal go last, then the terminal stays", async () => {

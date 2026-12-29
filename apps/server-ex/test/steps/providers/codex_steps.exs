@@ -1753,7 +1753,7 @@ Red"} <- StreamState.get(state, "message")[message],
   end
 
   # The labels offered, in order ("a, b, c" or "a or b"), for the opened option.
-  step ~r/^the user can choose (?<choices>(?:[\w ]+, )+[\w ]+|[\w ]+ or [\w ]+)$/,
+  step ~r/^the user can choose (?!.* first$)(?<choices>(?:[\w ]+, )+[\w ]+|[\w ]+ or [\w ]+)$/,
        %{args: [choices]} = context do
     expected = choices |> String.downcase() |> String.split(~r/, | or /)
 
@@ -5239,6 +5239,7 @@ Red"} <- StreamState.get(state, "message")[message],
   step "the change shows every file's diff", context do
     [edited, added, deleted, renamed] = context.file_change["changes"]
     diff = context.file_change["diffStr"]
+    assert %{"additions" => 4, "deletions" => 3} = context.file_change
 
     assert diff =~
              "diff --git a/#{edited["path"]} b/#{edited["path"]}\n" <>

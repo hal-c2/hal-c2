@@ -39,6 +39,8 @@ Item {
     }
 
     Keymap { priority: 1; enabled: keys.mode === "compose"; bindings: keys.layers.compose; onActivated: (action, event) => keys.run(action, event) }
+    // Tab and Shift+Tab in a list the prompt holds; anywhere else they go on to the layers of priority 1.
+    Keymap { priority: 2; enabled: ["compose", "newThread", "pagePrompt"].indexOf(keys.mode) !== -1; bindings: keys.layers.promptList; onActivated: (action, event) => keys.run(action, event) }
     // The shortcuts the user gave the open thread's project actions.
     Keymap { enabled: keys.mode === "compose"; bindings: Shell.state.projectActionKeys; onActivated: (action, event) => keys.run(action, event) }
     Keymap { priority: 1; enabled: keys.mode === "newThread"; bindings: keys.layers.newThread; onActivated: (action, event) => keys.run(action, event) }
@@ -75,7 +77,7 @@ Item {
         priority: 1
         enabled: keys.mode === "list"
         bindings: keys.layers.list
-        readonly property var hostActions: ({ next: "thread.next", previous: "thread.previous", leave: "sidebar.list.blur" })
+        readonly property var hostActions: ({ next: "sidebar.list.next", previous: "sidebar.list.previous", out: "sidebar.list.out", "in": "sidebar.list.in", menu: "sidebar.list.menu", leave: "sidebar.list.blur" })
         onActivated: (action, event) => keys.run(hostActions[action] ?? action, event, action)
     }
     Keymap { objectName: "globalKeymap"; enabled: keys.mode !== "terminal"; bindings: keys.layers.global; onActivated: (action, event) => keys.run(action, event) }

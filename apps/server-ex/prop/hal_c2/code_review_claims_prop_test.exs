@@ -330,6 +330,21 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     ])
   end
 
+  # #2579 (main check): withdrawn while it waited for #2's run, #1 lost the checkout of
+  # its first run, and handing it here again brings none back.
+  test "a review handed here again after it was withdrawn has no checkout until it runs" do
+    replay(
+      [
+        {:push, ["acme/api#1"]},
+        {:report, [{"acme/api#1", 1}]},
+        {:taken, ["acme/api#1"]},
+        {:untaken, ["acme/api#1"]},
+        {:taken, ["acme/api#1"]}
+      ],
+      auto: true
+    )
+  end
+
   # A peer whose answer stays unsure across two looks a poll interval apart spends
   # only the one retry a single look would, however many looks come between.
   test "a peer restarting across two looks within a poll interval spends only one retry" do
@@ -1341,12 +1356,16 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
     case m.reviews[key] do
       %{ask: ^ask, status: s} = r when s in [:queued, :ready] ->
-        {put_review(m, key, r |> stopped() |> Map.put(:untaken, true)), :ok}
+        {put_review(m, key, untaken_review(r)), :ok}
 
       _ ->
         {m, :ok}
     end
   end
+
+  # Withdrawn, a review has no thread to report from, and the checkout its last run kept
+  # goes for good: handed here again, it waits in the queue without one.
+  defp untaken_review(r), do: r |> stopped() |> Map.merge(%{untaken: true, dropped: r.run})
 
   # The tower hands this machine a review, whose sandboxes are gone as its run starts:
   # queued with the tower's ask as the user's own, it goes on to the next machine.
@@ -1372,7 +1391,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
           m |> put_review(key, stopped(r)) |> take_back(key) |> pump()
 
         %{ask: ^ask, status: s} = r when s in [:queued, :ready] ->
-          m |> put_review(key, r |> stopped() |> Map.put(:untaken, true)) |> take_back(key)
+          m |> put_review(key, untaken_review(r)) |> take_back(key)
 
         # Back here, it failed for want of a sandbox: offered to no one again.
         %{ask: ^ask} = r ->
@@ -2203,7 +2222,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # laptop withdraws it.
   defp checkouts(m) do
     Enum.count(m.reviews, fn {key, r} ->
-      r.run != nil and not is_map_key(r, :untaken) and Enum.at(m.runs[key], r.run - 1)
+      r.run != nil and r[:dropped] != r.run and Enum.at(m.runs[key], r.run - 1)
     end)
   end
 

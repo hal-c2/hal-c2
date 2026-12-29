@@ -9,7 +9,7 @@ import type { ProjectScript } from "@hal-c2/contracts";
 import { connectionsSection } from "./connections.ts";
 import { diagnosticsSection } from "./diagnostics.ts";
 import { environmentsSection } from "./environments.ts";
-import { fallbackModelSection } from "./fallbackModel.ts";
+import { defaultModelSection, fallbackModelSection } from "./modelSetting.ts";
 import { flowsSection } from "./flows.ts";
 import type { MermaidDiagrams } from "../mermaidDiagrams.ts";
 import { projectSearchSection, type SearchWorkspace } from "./projectSearch.ts";
@@ -45,8 +45,11 @@ export function registerSettingsSections(
   options: {
     /** The version this app shipped as; null when it was not told. */
     readonly appVersion: string | null;
-    /** Where the usage page keeps the metric and window the user chose. */
+    readonly after: Parameters<typeof updatesSection>[1]["after"];
+    /** Where the usage page keeps the metric, window and providers the user chose. */
     readonly usageView: UsageViewStore;
+    /** Whether the client is connected to its MC. */
+    readonly connected: () => boolean;
     /** A server was updated: whatever follows its version reads it again. */
     readonly serverUpdated: () => void;
     /** Run a project action in the open thread's terminal; false when it cannot. */
@@ -83,7 +86,7 @@ export function registerSettingsSections(
   const { environments } = options;
   if (environments)
     sections.register("environments", (host) => environmentsSection(host, environments));
-  sections.register("connections", connectionsSection);
+  sections.register("connections", (host) => connectionsSection(host, { after: options.after }));
   sections.register("loadBalancing", () => loadBalancingSection(options.loadBalancing));
   sections.register("secrets", secretsSection);
   sections.register("aws", awsSection);
@@ -96,6 +99,7 @@ export function registerSettingsSections(
   sections.register("pullRequestWakes", pullRequestWakesSection);
   sections.register("autoSettle", autoSettleSection);
   sections.register("snoozeOptions", snoozeOptionsSection);
+  sections.register("defaultModel", defaultModelSection);
   sections.register("fallbackModel", fallbackModelSection);
   sections.register("textGeneration", textGenerationSection);
   sections.register("mcpConnectors", mcpConnectorsSection);
@@ -107,9 +111,13 @@ export function registerSettingsSections(
   sections.register("reviews", reviewsSection);
   sections.register("providers", providersSection);
   sections.register("slack", slackSection);
-  sections.register("usage", (host) => usageSection(host, options.usageView));
-  sections.register("usageLimits", usageLimitsSection);
+  sections.register("usage", (host) => usageSection(host, options.usageView, options.connected));
+  sections.register("usageLimits", (host) => usageLimitsSection(host, options.usageView));
   sections.register("updates", (host) =>
-    updatesSection(host, { appVersion: options.appVersion, updated: options.serverUpdated }),
+    updatesSection(host, {
+      appVersion: options.appVersion,
+      updated: options.serverUpdated,
+      after: options.after,
+    }),
   );
 }

@@ -227,12 +227,14 @@ export function fakeClient({
   approve = async () => {},
   setInteractionMode,
   renameThread = async () => {},
+  moveThreadToCheckout = async () => {},
   setLimitRecovery = async () => {},
   archiveThread = async () => {},
   unarchiveThread = async () => {},
   deleteThread = async () => {},
   settleThread = async () => {},
   unsettleThread = async () => {},
+  restoreThreadPlace = async () => {},
   setThreadAutoSettle = async () => {},
   snoozeThread = async () => {},
   unsnoozeThread = async () => {},
@@ -283,6 +285,7 @@ export function fakeClient({
   getTurnDiff = async () => "",
   getFullThreadDiff = async () => "",
   getCommandOutput = async () => ({ output: "", running: false }),
+  getFileChangeDiff = async () => "",
   searchThread = async () => ({
     snapshotSequence: 0 as never,
     totalMatches: 0 as never,
@@ -312,12 +315,14 @@ export function fakeClient({
   readonly approve?: TuiClient["approve"];
   readonly setInteractionMode?: TuiClient["setInteractionMode"];
   readonly renameThread?: TuiClient["renameThread"];
+  readonly moveThreadToCheckout?: TuiClient["moveThreadToCheckout"];
   readonly setLimitRecovery?: TuiClient["setLimitRecovery"];
   readonly archiveThread?: TuiClient["archiveThread"];
   readonly unarchiveThread?: TuiClient["unarchiveThread"];
   readonly deleteThread?: TuiClient["deleteThread"];
   readonly settleThread?: TuiClient["settleThread"];
   readonly unsettleThread?: TuiClient["unsettleThread"];
+  readonly restoreThreadPlace?: TuiClient["restoreThreadPlace"];
   readonly setThreadAutoSettle?: TuiClient["setThreadAutoSettle"];
   readonly snoozeThread?: TuiClient["snoozeThread"];
   readonly unsnoozeThread?: TuiClient["unsnoozeThread"];
@@ -344,6 +349,7 @@ export function fakeClient({
   readonly getTurnDiff?: TuiClient["getTurnDiff"];
   readonly getFullThreadDiff?: TuiClient["getFullThreadDiff"];
   readonly getCommandOutput?: TuiClient["getCommandOutput"];
+  readonly getFileChangeDiff?: TuiClient["getFileChangeDiff"];
   readonly searchThread?: TuiClient["searchThread"];
   readonly listEntries?: TuiClient["listEntries"];
   readonly readFile?: TuiClient["readFile"];
@@ -361,6 +367,8 @@ export function fakeClient({
   /** The shell snapshot the client last delivered (or will deliver on connect). */
   readonly latestShell: () => OrchestrationShellSnapshot;
   readonly subscribedThreadIds: string[];
+  /** The threads something reads live right now. */
+  readonly followedThreadIds: () => string[];
   /** Every command the client was asked to run, in order (subscriptions and reads excluded). */
   readonly calls: FakeClientCall[];
   readonly emitTerminalMetadata: (event: TerminalMetadataStreamEvent) => void;
@@ -492,6 +500,7 @@ export function fakeClient({
       for (const subscriber of vcsSubscribers) subscriber(status);
     },
   });
+  let uploaded = 0;
   const client = {
     ...feature.client,
     ...settings.client,
@@ -582,6 +591,7 @@ export function fakeClient({
       };
     },
     peekThread: (threadId: string) => details.get(threadId) ?? null,
+    readSettledThreads: async () => [],
     findThread: async () => "missing",
     subscribeVcsStatus: (_cwd: string, onStatus: (status: VcsStatusResult) => void) => {
       vcsSubscribers.add(onStatus);
@@ -605,6 +615,9 @@ export function fakeClient({
       };
     },
     sendReply,
+    // Each upload is its own pending attachment, as the MC names them.
+    uploadFile: async () => `pending-${(uploaded += 1)}`,
+    discardUpload: async () => {},
     respondUserInput,
     implementPlan,
     revertCheckpoint,
@@ -612,6 +625,7 @@ export function fakeClient({
     getTurnDiff,
     getFullThreadDiff,
     getCommandOutput,
+    getFileChangeDiff,
     searchThread,
     createProject,
     createNewProject: async (name: string) => ({
@@ -620,6 +634,13 @@ export function fakeClient({
     }),
     createThread,
     listEntries,
+    searchFiles: async () => ({ paths: [], truncated: false }),
+    // Searches what `listEntries` gives now, so a step says once what the workspace holds.
+    searchEntries: async (cwd: string, query: string, limit: number) => {
+      const entries = await (impls.listEntries as TuiClient["listEntries"])(cwd);
+      const needle = query.toLowerCase();
+      return entries.filter(({ path }) => path.toLowerCase().includes(needle)).slice(0, limit);
+    },
     readFile,
     subscribeTerminal: (
       input: Parameters<TuiClient["subscribeTerminal"]>[0],
@@ -665,10 +686,11 @@ export function fakeClient({
       setInteractionMode ?? echo((interactionMode) => ({ interactionMode }) as never),
     setRuntimeMode: echo((runtimeMode) => ({ runtimeMode }) as never),
     setThreadModel: echo((modelSelection) => ({ modelSelection }) as never) as never,
-    interrupt: async () => {},
+    interrupt: async () => true,
     // Every fake thread has a run to stop unless a step says otherwise.
     interruptibleRun: async (threadId: string) => `run-${threadId}`,
     stopWithoutRun: async () => {},
+    stopSubagent: async () => {},
     resumeQueue: async () => {},
     allowSandboxHost: async () => {},
     sendQueuedNow: async () => {},
@@ -677,12 +699,14 @@ export function fakeClient({
     forceStop: async () => {},
     resumeRun: async () => {},
     renameThread,
+    moveThreadToCheckout,
     setLimitRecovery,
     archiveThread,
     unarchiveThread,
     deleteThread,
     settleThread,
     unsettleThread,
+    restoreThreadPlace,
     setThreadAutoSettle,
     snoozeThread,
     unsnoozeThread,
@@ -720,6 +744,8 @@ export function fakeClient({
       for (const event of fakeGitProgress(input)) onProgress?.(event);
       return settleGit(gitOutcome.kind === "succeed" ? (gitOutcome.result ?? null) : null);
     },
+    // One machine: a scenario with several overrides it.
+    onMachine: () => undefined,
     runGitPull: (cwd: string) => (runGitPull ? runGitPull(cwd) : settleGit(undefined)),
   } as unknown as TuiClient;
   const calls: FakeClientCall[] = [];
@@ -750,6 +776,7 @@ export function fakeClient({
       shellSubscriber?.(snapshot);
     },
     subscribedThreadIds,
+    followedThreadIds: () => [...threadSubscribers.keys()],
     emitTerminalMetadata: (event) => terminalMetadataSubscriber?.(event),
     terminals,
     emitThread,

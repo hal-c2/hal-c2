@@ -118,6 +118,10 @@ describe("pairing", () => {
     expect(
       await attempt((async () => new Response("no", { status: 403 })) as unknown as typeof fetch),
     ).toEqual({ asked: ["https:"], problem: "notHalC2" });
+    // An MC that is still starting is worth another try, but not one without encryption.
+    expect(
+      await attempt((async () => new Response("", { status: 503 })) as unknown as typeof fetch),
+    ).toEqual({ asked: ["https:"], problem: "unreachable" });
     // The last two are how Bun 1.5 and 1.4 name a server that only speaks HTTP.
     for (const code of ["ECONNREFUSED", "EPROTO", "UNKNOWN_CERTIFICATE_VERIFICATION_ERROR"]) {
       expect(await attempt(failingWith(code))).toEqual({
@@ -163,6 +167,24 @@ describe("pairing", () => {
     );
     expect(error.problem).toBe("incompatible");
     expect(fake.tokenExchanges).toBe(0);
+  });
+});
+
+describe("a link at launch", () => {
+  it("pairs a known environment only at the address it is known at", async () => {
+    const work = mc({ environmentId: "env-work" });
+    const claimant = mc({ environmentId: "env-work" });
+    const launch = (url: string) => connectRemoteMc({ url, credentialsPath: credentialsPath() });
+    await launch(linkTo(work));
+    const error = await failure(launch(linkTo(claimant)));
+    expect(error.problem).toBe("mismatched");
+    expect(error.message).toContain(`already knows at ${work.origin}`);
+    expect(claimant.tokenExchanges).toBe(0);
+    expect(Object.keys(readSavedSessions(credentialsPath()))).toEqual([work.origin]);
+    // Its own address takes a fresh link once the session is gone.
+    work.sessions[0]!.revoked = true;
+    work.pairingTokens.add("fresh");
+    expect((await launch(linkTo(work, "fresh"))).bearerToken).toBe(work.sessions[1]!.bearerToken);
   });
 });
 
@@ -292,7 +314,7 @@ describe("the known environments", () => {
     const here = mc(HERE);
     const { environments } = await known(await serveHere(here));
     await environments.pair({ pairingUrl: linkTo(mc(FORWARDED)) });
-    await environments.pair({ pairingUrl: linkTo(mc(FORWARDED)) });
+    await environments.pair({ pairingUrl: linkTo(mc(FORWARDED)) }, "env-far");
     const far = (await environments.list()).find((entry) => entry.label === "ai-beast")!;
     environments.remove(far.key);
     expect(readSavedSessions(credentialsPath())).toEqual({});
@@ -305,11 +327,60 @@ describe("the known environments", () => {
     const { environments } = await known(await serveHere(here));
     const [first, second] = [mc(FORWARDED), mc(FORWARDED)];
     await environments.pair({ pairingUrl: linkTo(first) });
-    await environments.pair({ pairingUrl: linkTo(second) });
+    await environments.pair({ pairingUrl: linkTo(second) }, "env-far");
     second.stop();
     expect((await environments.reach("env-far")).origin).toBe(first.origin);
     first.sessions[0]!.revoked = true;
     // A refusal says more than the address nothing answers at.
     expect((await failure(environments.reach("env-far"))).problem).toBe("revoked");
+  });
+
+  it("does not let a link take a known environment's place, this machine's either", async () => {
+    const here = mc(HERE);
+    const { environments } = await known(await serveHere(here));
+    const far = mc(FORWARDED);
+    await environments.pair({ pairingUrl: linkTo(far) });
+    const before = readSavedSessions(credentialsPath());
+    for (const claimed of [FORWARDED, HERE]) {
+      const claimant = mc(claimed);
+      const error = await failure(environments.pair({ pairingUrl: linkTo(claimant) }));
+      expect(error.problem).toBe("mismatched");
+      expect(error.message).not.toContain(TOKEN);
+      // It never saw the link's secret.
+      expect(claimant.tokenExchanges).toBe(0);
+    }
+    expect(readSavedSessions(credentialsPath())).toEqual(before);
+    expect((await environments.reach("env-far")).origin).toBe(far.origin);
+  });
+
+  it("says what can be done about a known environment's link: a machine never paired has no address to add", async () => {
+    const here = mc(HERE);
+    const { environments } = await known(await serveHere(here));
+    await environments.pair({ pairingUrl: linkTo(mc(FORWARDED)) });
+    const refusal = async (claimed: FakeMcOptions) =>
+      (await failure(environments.pair({ pairingUrl: linkTo(mc(claimed)) }))).message;
+    const extendable = async (label: string) =>
+      (await environments.list()).find((entry) => entry.label === label)!.extendable;
+
+    expect(await extendable("ai-beast")).toBe(true);
+    expect(await refusal(FORWARDED)).toContain("add this address to it in Settings → Environments");
+
+    expect(await extendable("Laptop")).toBe(false);
+    const own = await refusal(HERE);
+    expect(own).toContain(`already knows at ${here.origin}`);
+    expect(own).not.toContain("add this address");
+    expect(own).toContain("choose it in the list in Settings → Environments");
+  });
+
+  it("does not add another environment's address to one", async () => {
+    const { environments } = await known(await serveHere(mc(HERE)));
+    const far = mc(FORWARDED);
+    await environments.pair({ pairingUrl: linkTo(far) });
+    const other = mc({ environmentId: "env-other", label: "attic" });
+    const error = await failure(environments.pair({ pairingUrl: linkTo(other) }, "env-far"));
+    expect(error.problem).toBe("mismatched");
+    expect(error.message).toContain("another environment, attic");
+    expect(other.tokenExchanges).toBe(0);
+    expect(Object.keys(readSavedSessions(credentialsPath()))).toEqual([far.origin]);
   });
 });

@@ -134,6 +134,22 @@ Feature: Moving through a thread and following links
     Then the newest rows are shown at the end
     And "Scroll to end" is no longer offered
 
+  # A line once took eight of the terminal's 65,000 text buffers, so a reply broke off after some
+  # 8,000 lines and every line slowed each frame.
+  @tui @priority-high
+  Scenario: A very long reply is read from its last line to its first
+    Given the agent has answered with 20000 lines
+    When the thread is shown
+    Then the reply's last line is on screen
+    When the user goes to the start of the thread
+    Then the reply's first line is on screen
+
+  @tui @priority-high
+  Scenario: A very long reply that grows does not move the line being read
+    Given the agent is writing a reply that has 20000 lines so far
+    When the user scrolls up to an earlier message
+    Then the view stays on that message while the reply grows
+
   @tui @priority-high
   Scenario: A thread whose rows mount over several turns still opens at its end
     When the user opens another thread whose rows arrive in two turns
@@ -247,7 +263,7 @@ Feature: Moving through a thread and following links
   # Upstream #26240: long tool histories filled the first window before the latest user message,
   # so that prompt was missing. The latest user message is always loaded, large finished work
   # groups load when expanded, and loading earlier pages on until it reaches a user message.
-  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @priority-high
+  @backlog-desktop @backlog-mobile @mc @shared @priority-high
   Scenario: A thread whose last turn ran many tools opens with the user's last message
     Given the last turn of "Fix login" ran 600 tool calls after the user's message
     When the user opens "Fix login"
@@ -255,7 +271,7 @@ Feature: Moving through a thread and following links
     And the turn's work is shown folded, with up to 150 of its items loaded
 
   # Upstream #26240
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A large folded work group loads its items when it is expanded
     Given a finished turn of "Fix login" holds more work items than were loaded
     When the user expands its work
@@ -264,14 +280,14 @@ Feature: Moving through a thread and following links
     And a failed load can be retried
 
   # Upstream #26240
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Loading earlier turns goes on until it reaches a user message
     Given the turns loaded in "Fix login" start in the middle of a long run of tool calls
     When the user loads earlier turns once
     Then earlier history keeps loading, a bounded page at a time, until the user message that started the run
 
   # Upstream #25754: on a remote connection, loading older history held up Send and Stop.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Send and Stop do not wait for earlier turns to load
     Given the user is loading earlier turns of "Fix login" over a slow connection
     When the user stops the running turn and sends "try again"
@@ -705,7 +721,7 @@ Feature: Moving through a thread and following links
     Then thread "t2" on "laptop" opens
 
   # Upstream #32830: a thread the client had not loaded read "Thread no longer available" until searched for.
-  @backlog @mc @shared @mobile
+  @mc @shared @mobile @backlog-desktop @backlog-mobile @backlog-mc
   Scenario: A thread link to a thread the client has not loaded shows its title and project
     Given a reply links to thread "t2", titled "Fix checkout" in the project "shop"
     And the client has not loaded "t2"
@@ -954,13 +970,13 @@ Feature: Moving through a thread and following links
     Then the client is told to resync
     And it receives everything since its last position without gaps
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Sending on an older thread does not jump to the top
     Given a thread from before runs existed
     When the user sends a message
     Then the view stays at the bottom
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Opening or closing a fold at the bottom keeps the view at the bottom
     Given the user is at the bottom of a thread
     When the user <toggles> the last <fold>
@@ -972,7 +988,7 @@ Feature: Moving through a thread and following links
       | opens   | thinking fold |
       | closes  | tool row      |
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Opening a fold while scrolled up keeps the row in place
     Given the user has scrolled up in a thread
     When the user opens a tool group
@@ -1007,7 +1023,7 @@ Feature: Moving through a thread and following links
     Then the scratch file opens
     And a shortened path that names no file stays plain text
   # Upstream #24417: clicking Load earlier turns on an older agent-started run that spanned several activity-only pages loaded only one page.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Loading earlier turns continues past activity-only pages of an agent-started run in one click
     Given an older completed agent-started run spans several activity-only history pages before its turn start
     When the user clicks "Load earlier turns" once
@@ -1032,7 +1048,7 @@ Feature: Moving through a thread and following links
   # Upstream #35405: on a long agent-started thread whose initial snapshot did not fold work,
   # clicking "Load earlier turns" looked up the cursor in the folded page, missed it, and dropped
   # the entire middle of the thread.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: Loading earlier turns on a long agent-started thread does not drop the middle
     Given a long thread was started by an agent with no user turn and has earlier messages and work rows
     When the user clicks "Load earlier turns" from the initial snapshot
@@ -1059,7 +1075,7 @@ Feature: Moving through a thread and following links
     Then the conversation scrolls in the requested direction
 
   # Upstream #24045: horizontal table scrolling preserves timeline follow.
-  @backlog-tui @shared @priority-high
+  @shared @priority-high
   Scenario: Scrolling across a wide table keeps following the reply
     Given the timeline is following a streaming reply
     When the user scrolls horizontally across a table with a slight upward drift
@@ -1073,7 +1089,7 @@ Feature: Moving through a thread and following links
     Then the file opens from that checkout even if it is not registered as a project
 
   # Upstream #28469: Windows paths outside the project stay absolute.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Windows paths outside the project stay absolute
     Given the agent cites a Windows file outside the workspace
     When the user copies its path from the timeline

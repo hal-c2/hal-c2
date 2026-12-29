@@ -98,7 +98,7 @@ defmodule HalC2.Orchestration.Unrecorded do
       |> handle.(state)
       |> map_state(fn state ->
         if run(state) == run,
-          do: state_of(module.handle_call(:interrupt, {self(), make_ref()}, state)),
+          do: state_of(module.handle_call(:interrupt, nil, state)),
           else: state
       end)
     end)

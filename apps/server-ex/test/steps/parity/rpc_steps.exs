@@ -98,6 +98,14 @@ defmodule HalC2.Steps.Parity.Rpc do
     context
   end
 
+  step "the MC answers with the registered directories and whether any is being measured",
+       context do
+    {:rpc, _, {:ok, result}} = context.answer
+    # None is registered, so nothing is left to measure.
+    assert result == %{"directories" => [], "totalBytes" => 0, "measuring" => false}
+    context
+  end
+
   step "the MC answers with the settings document with its version", context do
     {:rpc, _, {:ok, result}} = context.answer
     assert %{"settings" => %{}, "version" => version} = result
@@ -153,6 +161,14 @@ defmodule HalC2.Steps.Parity.Rpc do
 
   step "the MC answers with a thread's family as shell rows, its lineage and subagent tree",
        context do
+    {:rpc, _, {:ok, result}} = context.answer
+    assert %{"rows" => rows} = result
+    thread = context.fixtures.thread
+    assert Enum.any?(rows, &match?([_, ^thread, "thread", %{}], &1))
+    context
+  end
+
+  step "the MC answers with settled threads a limited shell left out, as shell rows", context do
     {:rpc, _, {:ok, result}} = context.answer
     assert %{"rows" => rows} = result
     thread = context.fixtures.thread
@@ -329,6 +345,9 @@ defmodule HalC2.Steps.Parity.Fixtures do
       "hal-c2.threadFamily" ->
         {%{"threadId" => f.thread}, context}
 
+      "hal-c2.settledThreads" ->
+        {%{"threadIds" => [f.thread]}, context}
+
       "hal-c2.upsertKeybinding" ->
         {keybinding(), context}
 
@@ -340,6 +359,10 @@ defmodule HalC2.Steps.Parity.Fixtures do
 
       "hal-c2.deleteStorageNow" ->
         {%{}, World.start_storage_cleanup(context)}
+
+      "hal-c2.threadDirectories" ->
+        Mc.ensure(HalC2.DirectorySizes)
+        {%{}, context}
 
       "server.removeKeybinding" ->
         {keybinding(), with_keybinding(context)}
@@ -690,7 +713,7 @@ defmodule HalC2.Steps.Parity.Fixtures do
       "orchestration.getFullThreadDiff" ->
         {%{"threadId" => f.thread, "toTurnCount" => 0}, context}
 
-      "orchestration.getCommandOutput" ->
+      method when method in ~w(orchestration.getCommandOutput orchestration.getFileChangeDiff) ->
         {%{"threadId" => f.thread, "itemId" => "turn-item:none"}, context}
 
       "orchestration.searchThread" ->

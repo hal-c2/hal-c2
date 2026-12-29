@@ -123,7 +123,7 @@ async function stop(ctx: DelegationWorld) {
     );
     await sync(ctx);
   };
-  ctx.fake!.override("interrupt", mcEndsTask);
+  ctx.fake!.override("interrupt", () => mcEndsTask().then(() => true));
   ctx.fake!.override("stopWithoutRun", mcEndsTask);
   await pressKey(ctx, "Ctrl+X");
   await pressKey(ctx, "a");

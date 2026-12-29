@@ -3,9 +3,11 @@ import { describe, expect, it } from "@hal-c2/shared/testing";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 import {
   ThreadHistoryController,
   threadHistoryControllerLayer,
+  type ThreadHistoryGoal,
   type ThreadHistoryHandler,
   type ThreadHistoryLoadEarlierResult,
 } from "./threadHistoryController.ts";
@@ -52,6 +54,45 @@ describe("ThreadHistoryController", () => {
       yield* controller.unregister(newerRegistration);
       expect(yield* controller.loadEarlier(ENV, THREAD)).toEqual({ _tag: "noop" });
     }).pipe(Effect.provide(threadHistoryControllerLayer)),
+  );
+
+  it.effect("hands a thread's ends to that thread of that environment only", () =>
+    Effect.gen(function* () {
+      const controller = yield* ThreadHistoryController;
+      const adopted: string[] = [];
+      const follows = (name: string): ThreadHistoryHandler => ({
+        ...handler(name),
+        adoptEnded: () => Effect.sync(() => void adopted.push(name)),
+      });
+      const other = "env-other" as EnvironmentId;
+      yield* controller.register(ENV, THREAD, follows("asked"));
+      yield* controller.register(other, THREAD, follows("another environment"));
+      yield* controller.register(ENV, "thread-other" as ThreadId, follows("another thread"));
+
+      const mc = { ...v2Projection, thread: { ...v2Projection.thread, id: THREAD } };
+      yield* controller.adoptEnded(ENV, mc);
+      expect(adopted).toEqual(["asked"]);
+      // A thread no client follows is nobody's to change.
+      yield* controller.adoptEnded("env-unknown" as EnvironmentId, mc);
+      expect(adopted).toEqual(["asked"]);
+    }).pipe(Effect.provide(Layer.fresh(threadHistoryControllerLayer))),
+  );
+
+  it.effect("asks for earlier turns unless it is told to stop at the run", () =>
+    Effect.gen(function* () {
+      const controller = yield* ThreadHistoryController;
+      const goals: Array<ThreadHistoryGoal> = [];
+      yield* controller.register(ENV, THREAD, {
+        loadEarlier: (goal) => {
+          goals.push(goal);
+          return Effect.succeed({ _tag: "requested" });
+        },
+      });
+
+      yield* controller.loadEarlier(ENV, THREAD);
+      yield* controller.loadEarlier(ENV, THREAD, "run");
+      expect(goals).toEqual(["turns", "run"]);
+    }).pipe(Effect.provide(Layer.fresh(threadHistoryControllerLayer))),
   );
 
   it.effect("unregister removes only its own matching registration", () =>

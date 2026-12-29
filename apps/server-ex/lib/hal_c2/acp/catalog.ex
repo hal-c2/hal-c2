@@ -57,8 +57,8 @@ defmodule HalC2.Acp.Catalog do
 
     with {:ok, agents} <- index(:search) do
       runners = %{
-        "npx" => System.find_executable("npm") != nil,
-        "uvx" => System.find_executable("uv") != nil
+        "npx" => HalC2.Executable.find("npm") != nil,
+        "uvx" => HalC2.Executable.find("uv") != nil
       }
 
       found =
@@ -201,14 +201,9 @@ defmodule HalC2.Acp.Catalog do
   end
 
   # On the instance's own PATH, or the MC's when it sets none.
-  defp find(name, nil), do: System.find_executable(name)
+  defp find(name, nil), do: HalC2.Executable.find(name)
 
-  defp find(name, path) do
-    case :os.find_executable(to_charlist(name), to_charlist(path)) do
-      false -> nil
-      exe -> to_string(exe)
-    end
-  end
+  defp find(name, path), do: HalC2.Executable.find(name, path)
 
   defp executable(agent, _dist, command, path) when is_binary(command) and command != "" do
     case find(command, path) do
@@ -1178,7 +1173,7 @@ defmodule HalC2.Acp.Catalog do
           end
 
         "agent.tar.bz2" ->
-          case System.cmd("tar", ["-xjf", archive, "-C", dir], stderr_to_stdout: true) do
+          case HalC2.Executable.cmd("tar", ["-xjf", archive, "-C", dir], stderr_to_stdout: true) do
             {_, 0} -> :ok
             {out, _} -> {:error, out}
           end

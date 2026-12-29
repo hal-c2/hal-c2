@@ -1,19 +1,28 @@
 import OpenTUI
 
 // The conversation's rows (Shell.state.timeline): pre-styled lines, each with
-// the action a click dispatches. User messages sit in an accent bubble on the
+// the action a click dispatches, drawn many to a text so that a message of any
+// length costs what is on screen. User messages sit in an accent bubble on the
 // right; a collapsed one clips its body to a fixed number of rows. The view
 // sticks to the newest row while the latest page is mounted; the host asks for
 // jumps through `timelineScroll`.
 ScrollView {
     id: scroller
     objectName: "timeline"
+    // Its keys are the host's: a click in the conversation leaves the keyboard with the prompt.
+    focusable: false
     readonly property var timeline: Shell.state.timeline
     readonly property var scrollRequest: Shell.state.timelineScroll ?? null
     readonly property int scrollSeq: scrollRequest ? scrollRequest.seq : 0
     onScrollSeqChanged: {
         // A jump the host asked for wins over keeping the row being read in place.
         heightBefore = -1
+        const hold = scrollRequest.hold
+        if (hold) {
+            holdRow(hold)
+            return
+        }
+        holding = ""
         // It also ends a jump to a row that is still waited for.
         seeking = !!scrollRequest.reveal
         if (seeking) {
@@ -35,11 +44,47 @@ ScrollView {
         if (!seeking) return
         const reveal = scrollRequest.reveal
         const item = rowItem(reveal.key)
-        if (!item || item.layoutHeight <= reveal.line) return
+        if (!item || item.layoutHeight <= (reveal.through ?? reveal.line)) return
         if (item.y === 0 && timeline.items[0]?.key !== reveal.key) return
         seeking = false
         const row = item.y + reveal.line
+        if (reveal.through !== undefined) {
+            // An opened call: down to its output's last row, as far as its own row stays in view.
+            const below = item.y + reveal.through + 1 - contentY - layoutHeight
+            if (row >= contentY && below > 0) scrollBy(Math.min(below, row - contentY))
+            return
+        }
         if (row < contentY || row >= contentY + layoutHeight) scrollBy(row - 1 - contentY)
+    }
+
+    // A row the user opens or closes part of stays where it is on screen: the end is not
+    // followed until the row's new height is laid out, and the row takes the view with it when
+    // rows above it change in the same update. At the end of the thread only a row that asks
+    // for it (`fromEnd`) is held, and the end stays in view for the rest.
+    property string holding: ""
+    property real heldAt: 0
+    property real heldHeight: -1
+    function holdRow(hold) {
+        const item = rowItem(hold.key)
+        holding = item && (hold.fromEnd || awayFromEnd) ? hold.key : ""
+        if (holding === "") return
+        seeking = false
+        heldAt = item.y - contentY
+        heldHeight = -1
+    }
+    function keepHeld() {
+        const off = rowTop(holding) - contentY - heldAt
+        if (off !== 0) scrollBy(off)
+    }
+    // As with an opening, only a height that held for a full turn ends it.
+    function endHold() {
+        if (holding === "") return
+        if (column.layoutHeight !== heldHeight) {
+            heldHeight = column.layoutHeight
+            Qt.callLater(endHold)
+            return
+        }
+        holding = ""
     }
 
     // Where the user is, for the "Scroll to end" offer under the timeline.
@@ -65,6 +110,7 @@ ScrollView {
     property bool opening: true
     onPageKeyChanged: {
         seeking = false
+        holding = ""
         opening = true
         openingHeight = -1
     }
@@ -118,6 +164,10 @@ ScrollView {
         // Earlier rows arrived only if the old head is still in the list: when the
         // window slides along a growing thread the old head has left it.
         heightBefore = -1 // a pending offset belongs to the previous head
+        if (holding !== "") {
+            firstKey = headKey
+            return
+        }
         const changed = firstKey !== "" && headKey !== "" && headKey !== firstKey && !opening
         const prepended = changed && timeline.items.some(item => item.key === firstKey)
         const awayNow = contentHeight - layoutHeight - contentY > 1
@@ -157,7 +207,7 @@ ScrollView {
         }
     }
 
-    stickyScroll: timeline.showingLatest
+    stickyScroll: timeline.showingLatest && holding === ""
     stickyStart: "bottom"
     // Like the OpenTUI client's fixed body height: the timeline takes what the
     // composer leaves. A content-sized basis keeps a resize's old height and
@@ -171,8 +221,22 @@ ScrollView {
         objectName: "timelineColumn"
         flexDirection: "column"
         flexShrink: 0
-        alignSelf: "center"
+        alignSelf: scroller.timeline.align
         width: scroller.timeline.width
+        onLayoutHeightChanged: if (scroller.holding !== "") Qt.callLater(scroller.endHold)
+
+        // A sideways swipe across a table or code block drifts a row up or down now and then.
+        // That is no scroll of the timeline, which would stop following the reply over it.
+        property real sidewaysAt: 0
+        onMouseScroll: (mouse) => {
+            if (!mouse.scroll) return
+            // The user moved the view themself: no row is kept in place against that.
+            scroller.holding = ""
+            const d = mouse.scroll.direction
+            const sideways = d === "left" || d === "right" || mouse.modifiers.shift
+            if (sideways) sidewaysAt = Date.now()
+            if (sideways || Date.now() - sidewaysAt < 200) mouse.accepted = true
+        }
 
         KeyedRepeater {
             model: scroller.timeline.items
@@ -180,7 +244,10 @@ ScrollView {
                 id: entry
                 readonly property var entryData: modelData
                 objectName: "timelineItem-" + entryData.key
-                onYChanged: if (scroller.seeking) Qt.callLater(scroller.seek)
+                onYChanged: {
+                    if (scroller.seeking) Qt.callLater(scroller.seek)
+                    if (scroller.holding === entryData.key) scroller.keepHeld()
+                }
                 onLayoutHeightChanged: if (scroller.seeking) Qt.callLater(scroller.seek)
                 flexDirection: "row"
                 flexShrink: 0
@@ -203,10 +270,12 @@ ScrollView {
 
                     readonly property var clip: entry.entryData.boxed ? entry.entryData.clip : null
                     readonly property var lines: entry.entryData.boxed ? entry.entryData.lines : []
+                    // Inside the border and the padding.
+                    readonly property int cells: entry.entryData.width - 4
 
                     KeyedRepeater {
-                        model: bubble.clip ? bubble.lines.slice(0, bubble.clip.from) : bubble.lines
-                        delegate: TimelineLine { line: modelData }
+                        model: TimelineText.runs(bubble.clip ? bubble.lines.slice(0, bubble.clip.from) : bubble.lines, bubble.cells)
+                        delegate: TimelineLine { run: modelData }
                     }
                     Item {
                         visible: bubble.clip !== null
@@ -215,13 +284,13 @@ ScrollView {
                         height: bubble.clip ? bubble.clip.rows : 0
                         overflow: "hidden"
                         KeyedRepeater {
-                            model: bubble.clip ? bubble.lines.slice(bubble.clip.from, bubble.clip.to) : []
-                            delegate: TimelineLine { line: modelData }
+                            model: TimelineText.runs(bubble.clip ? bubble.lines.slice(bubble.clip.from, bubble.clip.to) : [], bubble.cells)
+                            delegate: TimelineLine { run: modelData }
                         }
                     }
                     KeyedRepeater {
-                        model: bubble.clip ? bubble.lines.slice(bubble.clip.to) : []
-                        delegate: TimelineLine { line: modelData }
+                        model: TimelineText.runs(bubble.clip ? bubble.lines.slice(bubble.clip.to) : [], bubble.cells)
+                        delegate: TimelineLine { run: modelData }
                     }
                 }
                 Item {
@@ -231,8 +300,8 @@ ScrollView {
                     flexShrink: 0
 
                     KeyedRepeater {
-                        model: entry.entryData.boxed ? [] : entry.entryData.lines
-                        delegate: TimelineLine { line: modelData }
+                        model: TimelineText.runs(entry.entryData.boxed ? [] : entry.entryData.lines, entry.entryData.width)
+                        delegate: TimelineLine { run: modelData }
                     }
                 }
             }
@@ -252,9 +321,9 @@ ScrollView {
             paddingX: 1
 
             Text { text: planCard.plan ? planCard.plan.title : "" }
-            Repeater {
-                model: planCard.plan ? planCard.plan.lines : []
-                delegate: Text { wrapMode: "word"; text: modelData }
+            KeyedRepeater {
+                model: TimelineText.runs(planCard.plan ? planCard.plan.lines : [], scroller.timeline.width - 4)
+                delegate: TimelineLine { run: modelData }
             }
             Text {
                 text: planCard.plan ? planCard.plan.hint : ""

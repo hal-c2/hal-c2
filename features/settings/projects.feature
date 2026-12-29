@@ -314,7 +314,7 @@ Feature: Projects settings panel
       Then "web" is listed first in the sidebar's project filter, the new thread's project choice, the command palette and scheduled tasks
       And the other projects keep the user's project order
 
-    @backlog-desktop @backlog-mobile @backlog-tui
+    @backlog-desktop @backlog-mobile
     Scenario: A pinned project keeps its folder in the sidebar without active threads
       Given "web" is pinned and has no active threads
       When the user looks at the sidebar
@@ -342,7 +342,7 @@ Feature: Projects settings panel
       And its threads, settings and files are kept
       And Settings lists "api" marked "Archived", with "Unarchive" on its page
 
-    @backlog-desktop @backlog-mobile @backlog-tui
+    @backlog-desktop @backlog-mobile
     Scenario: An archived project with active threads keeps a folder below the open projects
       Given "api" is archived and has an active thread
       When the user looks at the sidebar

@@ -399,7 +399,7 @@ Feature: Plans and subagents
     And the notification links to the worker's thread
 
   # Upstream #22141: every completion of a continued child showed the first, interrupted result.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Each completion of a continued worker shows its own task's result
     Given the user stopped a delegated worker, which reported "interrupted"
     And the worker was continued in the same thread and finished with "12 tests added"
@@ -408,7 +408,7 @@ Feature: Plans and subagents
     And a notification whose task's result is unavailable shows its own text, not another task's result
 
   # Upstream #18099: a resumed subagent's notification shows it running again.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A failed subagent that is resumed shows as running
     Given a subagent's notification says it failed
     When the parent resumes that subagent
@@ -500,6 +500,26 @@ Feature: Plans and subagents
       | request             | kind     |
       | for approval        | approval |
       | the user a question | question |
+
+  # Sources: #4359
+  # Each message sent to a subagent is a task with an item of its own.
+  @mc
+  Scenario: A follow-up sent to a finished subagent says what the follow-up waits on
+    Given the agent delegated a task and chose to carry on
+    And the subagent finishes with "Done"
+    When the agent sends the finished subagent a follow-up
+    And the subagent asks the user a question
+    Then the parent's timeline shows the subagent waiting on question
+    And the first task still shows as finished
+
+  # Sources: #4359
+  @mc
+  Scenario: A subagent answered just before an MC restart no longer shows as waiting
+    Given threads go on after the MC restarts
+    And the agent delegated a task and chose to carry on
+    And the subagent asks the user a question
+    When the MC restarts just as the user answers the subagent
+    Then the parent's timeline shows the subagent working again
 
   # Sources: #3039, #3038
   # Worded as the Agents panel words a blocked agent.
@@ -630,7 +650,7 @@ Feature: Plans and subagents
 
   # Upstream #17723: the continuation after a restart showed as the user's own bubble,
   # "Sent by another agent". The text the agent receives is unchanged.
-  @backlog @mc @shared @mobile
+  @mc @shared @mobile @backlog-desktop @backlog-mobile
   Scenario Outline: The prompt that resumes a turn after a restart is a HAL-C2 notice
     Given <work> was cut off when the MC stopped and continuing after restarts is on
     When the MC starts again and resumes the thread
@@ -642,7 +662,7 @@ Feature: Plans and subagents
       | the agent's turn                       | HAL-C2 restarted and resumed this turn     |
       | only the agent's background work       | HAL-C2 restarted and stopped background work |
 
-  @backlog @shared @mobile
+  @backlog-desktop @backlog-mobile @shared @mobile
   Scenario: A restart continuation saved as a user message says it came from HAL-C2
     Given a thread saved the prompt that resumed it after a restart as a user message
     When the user reads the thread
@@ -753,7 +773,7 @@ Feature: Plans and subagents
       | the context is compacted               | Context compacted |
 
   # Upstream #28995: changing model or effort with the same provider left no trace in the thread.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A change of model or effort is marked above the message it took effect on
     Given the thread's last message was sent with Opus 5.5 at High effort
     When the user sends the next message with <next>
@@ -814,10 +834,10 @@ Feature: Plans and subagents
 
   # Upstream #25299: the background work line names the newest subagent activity instead of a
   # list of names; with one subagent it also shows how long it has run, and Open and Stop.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: The background work line says what the newest subagent is doing
     Given the turn finished and left <subagents> working
-    When "<newest>" reports "<activity>"
+    When the subagent "<newest>" reports "<activity>"
     Then the background work line reads "<title>"
     And it describes "<newest>: <activity>"
 
@@ -826,7 +846,7 @@ Feature: Plans and subagents
       | the subagents "Tax", "Docs" and "Lint"   | Docs      | reading files | Waiting on 3 subagents |
 
   # Upstream #25299
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: The background work line for one subagent opens or stops it
     Given the turn finished and left the subagent "Tax tests" working for 40 seconds
     Then the background work line says what "Tax tests" is doing and that it has run 40s
@@ -835,9 +855,15 @@ Feature: Plans and subagents
     When the user stops it from the line
     Then the line goes away once "Tax tests" stops
 
+  @backlog-desktop @backlog-mobile @shared
+  Scenario: A user who may only read a thread cannot stop its subagent from the background work line
+    Given the turn finished and left the subagent "Tax tests" working for 40 seconds
+    When a user who may only read the thread stops it from the line
+    Then they are told so and "Tax tests" keeps working
+
   # Upstream #25837: a skipped compaction showed "Context compaction stopped" and a "Run
   # interrupted" row that only repeated it.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A skipped compaction is marked once
     Given the user sent a queued message now while the context was compacting
     Then the timeline marks "Context compaction stopped" once
@@ -874,19 +900,19 @@ Feature: Plans and subagents
     When the context handoff fails
     Then the marker "Context handoff" is shown as a failure
 
-  @shared @backlog @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A pending context handoff is not marked on a thread with nothing in it
     Given no message has been sent on the thread
     When the user switches the thread to another provider
     Then the timeline does not mark "Context handoff pending"
 
-  @shared @backlog @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A pending context handoff is marked once the timeline has rows
     Given the loaded part of the thread's timeline holds only tool calls
     When the user switches the thread to another provider
     Then the timeline marks "Context handoff pending"
 
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Picking a model that needs a handoff marks it before anything is sent
     Given the thread has run on Codex
     When the user picks a Claude model in the composer
@@ -906,7 +932,7 @@ Feature: Plans and subagents
 
   # Upstream #24349: the handoff showed twice, as its row and as the pending mark, until the
   # new provider started.
-  @shared @backlog @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A starting handoff is marked once
     Given the timeline marks "Context handoff pending"
     When the user sends the next message and the handoff starts
@@ -1141,7 +1167,7 @@ Feature: Plans and subagents
     And its agents list both, and the workflow opens its result thread
 
   # Upstream #16878: folding a settled turn (or a superseded attempt) left running work out of sight.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A running subagent's card stays in view after its turn is folded
     Given the agent started the subagent "Tax tests" in a turn
     When the turn settles and folds while "Tax tests" is still working
@@ -1345,7 +1371,7 @@ Feature: Plans and subagents
     And it still links back to "Fix checkout" and can merge back
     And opening "Fix checkout" loads only its own thread, not its forks and subagents
 
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Subagent descriptions read as display names
     Given a subagent description containing a filesystem path or a "Subagent:" prefix
     When it is listed as pending background work
@@ -1358,7 +1384,7 @@ Feature: Plans and subagents
     Then each shows its status and elapsed time, its provider, account and model, and its workspace when that differs from the parent
     And progress or result takes up to three lines without hiding the status
 
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A subagent sent a follow-up shows as running
     Given a delegated subagent finished and the parent then sent it a long task
     When the user opens the thread's lineage
@@ -1388,7 +1414,7 @@ Feature: Plans and subagents
     Then it shows the subagent's card with the outcome at that time (finished, failed, stopped or updated)
     And selecting it opens the child thread
 
-  @backlog @mc
+  @mc
   Scenario: A subagent's model shows once its provider reports it
     Given a subagent started without a known model
     When its provider later reports the model it runs on
@@ -1417,7 +1443,7 @@ Feature: Plans and subagents
     Then no effort is shown, not the model's default
     And an effort the provider reports for another model is not shown either
 
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Stopping a subagent from the lineage
     Given a subagent that HAL-C2 started is running
     When the user stops it from the thread's lineage
@@ -1425,7 +1451,7 @@ Feature: Plans and subagents
     And the parent hears the interrupted result like any other finished subagent
     And subagents the provider owns and settled subagents offer no stop
 
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @mc @plugin-claude
+  @shared @backlog-desktop @backlog-mobile @mc @plugin-claude
   Scenario: Stopping one Claude subagent leaves its owner and siblings running
     Given a Claude run has two of its own subagents running
     When the user stops one of them from the thread's lineage
@@ -1440,7 +1466,7 @@ Feature: Plans and subagents
     And the effort stays when the subagent later reports its model under another name
 
   # Upstream #18642: the phone's Agents sheet shows workflow phases and links to their members.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @mc @plugin-claude
+  @shared @backlog-desktop @backlog-mobile @mc @plugin-claude
   Scenario: A Claude workflow shows its phases and members in the lineage
     Given Claude runs a workflow with two phases
     When the user opens the thread's lineage
@@ -1448,7 +1474,7 @@ Feature: Plans and subagents
     And a queued member stays pending and its timer starts only when it starts running
     And opening a member shows its original prompt and its final answer
   # Upstream #18642: the phone's agents list shows each workflow member's model, effort and speed, finished ones too.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @mc @plugin-claude
+  @shared @backlog-desktop @backlog-mobile @mc @plugin-claude
   Scenario: A workflow member shows its model, effort and speed after it finishes
     Given Claude ran a workflow whose members have finished
     When the user opens the workflow's members
@@ -1466,7 +1492,7 @@ Feature: Plans and subagents
 
   # Upstream #20786: a running workflow member's thread shows the text it has answered so far,
   # read from its transcript, instead of only its prompt until it finishes.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @mc @plugin-claude
+  @shared @backlog-desktop @backlog-mobile @mc @plugin-claude
   Scenario: A running Claude workflow member shows its answer so far
     Given Claude runs a workflow with a member still running
     When the member has written part of its answer
@@ -1474,7 +1500,7 @@ Feature: Plans and subagents
     And the answer so far grows as the member writes more
     And when the member finishes, its final answer takes the place of the answer so far
 
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @mc @plugin-claude
+  @shared @backlog-desktop @backlog-mobile @mc @plugin-claude
   Scenario: Stopping a whole Claude workflow
     Given Claude runs a workflow with members still running
     When the user stops the workflow from the thread's lineage
@@ -1488,7 +1514,7 @@ Feature: Plans and subagents
     Then no member or member thread is left reading as running
 
   # Upstream #18142: Claude workflow members keep their real completion time; a retry clears the old one.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @mc @plugin-claude
+  @shared @backlog-desktop @backlog-mobile @mc @plugin-claude
   Scenario: A Claude workflow member's time ends when it finished
     Given a Claude workflow member waited 2 minutes to start and then worked for 1 minute
     When the member finishes
@@ -1502,7 +1528,7 @@ Feature: Plans and subagents
     Then the subagent still reads as finished
     And a subagent Claude really resumes reads as running
 
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @mc @plugin-claude
+  @shared @backlog-desktop @backlog-mobile @mc @plugin-claude
   Scenario: Stopping a Claude subagent that already finished settles its card
     Given a Claude subagent finished without HAL-C2 hearing of it
     When the user stops it from the thread's lineage
@@ -1511,19 +1537,25 @@ Feature: Plans and subagents
 
   # Upstream #26367: the parent agent can answer its subagents' questions, so they do not mark
   # the parent as needing the user; a subagent's approval request still does.
-  @backlog @shared
+  @shared
   Scenario Outline: Only a subagent's approval request marks its parent as needing the user
     Given a <kind> subagent of "Fix login" <asks>
     When the user looks at the thread list
     Then "Fix login" <result>
 
+    # The MC does not say which subagent a run's question came from.
+    @backlog
     Examples:
       | kind      | asks                              | result                         |
       | local     | asks a question                   | is not marked as needing input |
+
+    @backlog-desktop @backlog-mobile
+    Examples:
+      | kind      | asks                              | result                         |
       | delegated | asks a question                   | is not marked as needing input |
       | local     | asks for approval to run a command | is marked as needing approval  |
 
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A finished subagent's open question no longer asks the parent for input
     Given a subagent asked a question and finished without it being answered
     When the user looks at the parent thread
@@ -1532,7 +1564,7 @@ Feature: Plans and subagents
 
   # Upstream #16634: the parent only read Waiting while the child, hidden from the sidebar,
   # waited on a question.
-  @backlog @shared @mobile @priority-high
+  @backlog-desktop @backlog-mobile @shared @mobile @priority-high
   Scenario: A subagent's waiting question is shown on its parent
     Given a delegated subagent hidden from the sidebar asks "Which colour?"
     When the user opens the parent thread
@@ -1549,28 +1581,28 @@ Feature: Plans and subagents
 
   # Upstream #34177: a collapsed turn that compacted more than once showed every divider stacked
   # under "Worked for", like one line shown twice.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A collapsed turn that compacted twice shows one compaction marker
     Given a finished turn compacted the context twice
     When the turn is collapsed
     Then the turn shows one "Context compacted" marker
     And expanding it shows both where they happened
   # Upstream #25325: workflow members waiting for a free slot showed as running, with a timer.
-  @backlog @shared @plugin-claude
+  @backlog-desktop @backlog-mobile @shared @plugin-claude
   Scenario: A Claude workflow member waiting for a slot shows as queued
     Given a Claude workflow has more members than it runs at once
     When the user looks at the workflow's members
     Then the members still waiting show as queued, with no running timer
 
   # Upstream #35333: subagent hover cards show reasoning effort again.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Finished delegated tasks retain reasoning effort
     Given a delegated task finished before the user opened the thread
     When the user inspects the subagent's lineage
     Then its model appears with the effort chosen for that task
 
   # Upstream #36334: a parent waiting for foreground subagents says so.
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: A parent waiting for foreground subagents says so
     Given the parent's only remaining activity is waiting for foreground subagents
     When the user reads the running thread

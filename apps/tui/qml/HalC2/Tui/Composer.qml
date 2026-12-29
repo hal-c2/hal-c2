@@ -38,10 +38,10 @@ Item {
         if (auxMode === "rename") renameInput.text = Shell.state.overlay.title
         if (auxMode === "join") joinInput.text = ""
     }
-    // Each commit prompt starts with an empty message, and keeps it while its file
-    // picker is open.
+    // Each commit prompt starts with an empty message, or the one a failed commit was
+    // given, and keeps it while its file picker is open.
     readonly property int commitSeq: Shell.state.git.commitPrompt !== null ? Shell.state.git.commitPrompt.seq : 0
-    onCommitSeqChanged: commitInput.text = ""
+    onCommitSeqChanged: commitInput.text = Shell.state.git.commitPrompt !== null ? Shell.state.git.commitPrompt.message : ""
     // One question can follow another without the mode changing.
     readonly property int askSeq: Shell.state.ask !== null ? Shell.state.ask.seq : 0
     onAskSeqChanged: if (Shell.state.ask !== null) askInput.text = Shell.state.ask.value
@@ -77,6 +77,7 @@ Item {
                 flexGrow: 1
                 height: 1
                 focus: dock.auxMode === "ask"
+                masked: Shell.state.ask !== null && Shell.state.ask.secret === true
                 placeholderText: Shell.state.ask !== null ? Shell.state.ask.placeholder : ""
                 placeholderColor: Theme.colors.dim
                 cursorColor: Theme.colors.accent
@@ -174,7 +175,7 @@ Item {
             }
         }
 
-        // A subagent waits on the user: its request is answered in its own thread.
+        // A subagent waits on the user: its question is answered here, an approval in its thread.
         Item {
             objectName: "composerChildRequest"
             visible: dock.model.childRequest !== null
@@ -193,7 +194,7 @@ Item {
                 wrapMode: "none"
                 text: dock.model.childRequest ? "[" + dock.model.childRequest.open + "]" : ""
                 color: Theme.colors.accent
-                onMouseDown: Shell.dispatch("thread.open", { key: dock.model.childRequest.key })
+                onMouseDown: Shell.dispatch(dock.model.childRequest.action, dock.model.childRequest.payload)
             }
         }
 
@@ -261,10 +262,32 @@ Item {
             }
         }
 
-        // Files referenced with "@": a click on a chip drops it and its mention.
+        // "/clear" was sent: the next message starts over, unless this is dismissed.
+        Item {
+            objectName: "composerFresh"
+            visible: dock.model.freshNotice !== null
+            flexDirection: "row"
+            height: 1
+            flexShrink: 0
+            Text {
+                flexShrink: 0
+                wrapMode: "none"
+                text: dock.model.freshNotice || ""
+                color: Theme.colors.accent
+            }
+            Text {
+                objectName: "composerFreshDismiss"
+                flexShrink: 0
+                text: " ×"
+                color: Theme.colors.dim
+                onMouseDown: Shell.dispatch("composer.fresh.dismiss")
+            }
+        }
+
+        // Files and models referenced with "@": a click on a chip drops it and its mention.
         Item {
             objectName: "composerReferences"
-            visible: dock.model.references.length + dock.model.contexts.length + dock.model.citations.length > 0
+            visible: dock.model.references.length + dock.model.models.length + dock.model.contexts.length + dock.model.citations.length > 0
             flexDirection: "row"
             height: 1
             flexShrink: 0
@@ -277,6 +300,18 @@ Item {
                     flexShrink: 0
                     wrapMode: "none"
                     onMouseDown: Shell.dispatch("composer.reference.remove", { path: modelData.path })
+                    Span { text: "× "; color: Theme.colors.accent }
+                    Span { text: modelData.label; color: Theme.colors.text }
+                }
+            }
+            Repeater {
+                model: dock.model.models
+                delegate: Text {
+                    objectName: "composerNamedModel-" + modelData.token
+                    marginRight: 1
+                    flexShrink: 0
+                    wrapMode: "none"
+                    onMouseDown: Shell.dispatch("composer.reference.remove", { token: modelData.token })
                     Span { text: "× "; color: Theme.colors.accent }
                     Span { text: modelData.label; color: Theme.colors.text }
                 }
@@ -333,11 +368,11 @@ Item {
                     width: 14
                     marginRight: 1
                     flexDirection: "column"
-                    onMouseDown: Shell.dispatch("composer.attachment.remove", { id: modelData.id })
+                    onMouseDown: modelData.failed ? Shell.dispatch("composer.attachment.retry", { id: modelData.id }) : Shell.dispatch("composer.attachment.remove", { id: modelData.id })
                     Item {
                         flexDirection: "row"
                         height: 1
-                        Text { text: "× "; color: Theme.colors.accent }
+                        Text { text: modelData.failed ? "↻ " : "× "; color: modelData.failed ? Theme.colors.warning : Theme.colors.accent }
                         Text { text: modelData.label; color: Theme.colors.text }
                     }
                     Image {
@@ -395,6 +430,7 @@ Item {
                 focusedBackgroundColor: Theme.colors.bg
                 // Typing breaks a `text` binding; follow the host's draft by hand
                 // (sent, cleared, restored from the editor).
+                document: dock.model.target
                 readonly property string hostText: dock.model.text
                 onHostTextChanged: if (text !== hostText) text = hostText
                 onTextEdited: Shell.dispatch("composer.text.set", { text: text })
@@ -402,6 +438,9 @@ Item {
                     if (event.key === "return" && !event.shift && !event.ctrl && !event.alt) {
                         Shell.dispatch("composer.submit")
                         event.accepted = true
+                    } else if (event.key === "return" || event.key === "kpenter" || event.key === "linefeed") {
+                        // An empty list item moves out of its list instead of starting a line.
+                        event.accepted = Shell.dispatch("composer.list.newLine") === true
                     } else if ((event.key === "up" || event.key === "down") && !event.shift && !event.ctrl && !event.alt) {
                         // Recall earlier prompts; the host declines when there is nothing to recall.
                         event.accepted = Shell.dispatch(event.key === "up" ? "composer.history.previous" : "composer.history.next") === true
@@ -431,6 +470,7 @@ Item {
                     { name: "kpenter", action: "submit" },
                     { name: "linefeed", action: "submit" }
                 ]
+                masked: dock.question.secret === true
                 placeholderText: dock.question.answerPlaceholder ?? ""
                 placeholderColor: Theme.colors.dim
                 color: Theme.colors.text

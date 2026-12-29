@@ -493,6 +493,8 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
     assert %{"error" => %{"message" => "fs/read_text_file is disabled for text generation"}} =
              refused["tg-read"]
 
+    # OpenCode asks about few of its tools: the rest are denied before it starts.
+    assert [%{"rules" => %{"*" => "deny"}}] = calls(context)
     context
   end
 

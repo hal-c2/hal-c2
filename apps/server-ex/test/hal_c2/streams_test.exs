@@ -391,6 +391,181 @@ defmodule HalC2.StreamsTest do
     assert {:snapshot, ^seq, _at, _rows, :done, %{floor: _}} = first
   end
 
+  # A run of ten commands after a short one, each with its node: the user's message first,
+  # and the second command still at work.
+  defp long_run(id) do
+    said = %{"id" => "said", "role" => "user", "runId" => "run-2", "text" => "Fix it"}
+
+    asked = %{
+      "id" => "asked",
+      "type" => "user_message",
+      "runId" => "run-2",
+      "messageId" => "said"
+    }
+
+    commands =
+      for n <- 1..10 do
+        status = if n == 2, do: "running", else: "completed"
+        fields = %{"type" => "command_execution", "status" => status, "nodeId" => "at-#{n}"}
+        node = %{"id" => "at-#{n}", "runId" => "run-2"}
+        [{"node", "at-#{n}", %{"s" => node}}, item(n, 2, fields)]
+      end
+
+    changes =
+      thread(id) ++
+        [run(1), item(0, 1), run(2)] ++
+        [{"message", "said", %{"s" => said}}, {"turn-item", "asked", %{"s" => asked}}] ++
+        List.flatten(commands)
+
+    {:ok, seq} = Streams.commit(id, :thread, changes)
+    seq
+  end
+
+  @partial %{partial: true, window: {:items, 3}}
+
+  test "a client that understands it opens inside a long run, and pages reach its start first" do
+    seq = long_run("th-40")
+    :ok = Streams.subscribe("th-40", self(), nil, @partial)
+
+    {^seq, meta, rows} = client_snapshot("th-40")
+    # The user's message and what is still running are held wherever they lie.
+    assert ids(rows, "message") == ["said"]
+    assert ids(rows, "turn-item") == ~w(asked item-2 item-8 item-9 item-10)
+    assert ids(rows, "node") == ~w(at-2 at-8 at-9 at-10)
+    assert %{floor: 2, cut: %{run: "run-2", items: 6} = cut} = meta
+    assert_receive {:hal_c2_stream, "th-40", {:live, ^seq, _}}
+
+    # Nothing is said of an item that was left out, and all of one that was not.
+    {:ok, _} = Streams.commit("th-40", :thread, [item(3, 2, %{"status" => "failed"})])
+    {:ok, last} = Streams.commit("th-40", :thread, [item(2, 2, %{"status" => "completed"})])
+    assert_receive {:hal_c2_stream, "th-40", {:events, [%{entity: "item-2"}], ^last}}
+    refute_received {:hal_c2_stream, "th-40", {:events, _, _}}
+
+    # The rows before the cut, those held already among them to say where the new ones go.
+    :ok = Streams.more("th-40", self(), 4)
+    assert_receive {:hal_c2_stream, "th-40", {:page, ^last, page, 2, :done, next}}
+    assert ids(page, "turn-item") == ~w(asked item-2 item-4 item-5 item-6 item-7)
+    assert %{run: "run-2", items: 2} = next
+    assert next.from < cut.from
+
+    # Whole again, without a row of the run before it.
+    :ok = Streams.more("th-40", self(), 4)
+    assert_receive {:hal_c2_stream, "th-40", {:page, ^last, page, 2, :done, nil}}
+    assert ids(page, "turn-item") == ~w(asked item-1 item-2 item-3)
+    assert Enum.find_value(page, fn {_, id, e} -> id == "item-3" && e["status"] end) == "failed"
+
+    :ok = Streams.more("th-40", self(), 4)
+    assert_receive {:hal_c2_stream, "th-40", {:page, ^last, page, nil, :done, nil}}
+    assert ids(page, "turn-item") == ~w(item-0)
+  end
+
+  test "what a client shows beside a turn's work is held from before the cut" do
+    long_run("th-46")
+    standing = ~w(subagent error system_notice proposed_plan todo_list)
+
+    {:ok, seq} =
+      Streams.commit(
+        "th-46",
+        :thread,
+        for({type, n} <- Enum.with_index(standing, 3), do: item(n, 2, %{"type" => type}))
+      )
+
+    :ok = Streams.subscribe("th-46", self(), nil, @partial)
+
+    {^seq, meta, rows} = client_snapshot("th-46")
+    assert ids(rows, "turn-item") == ["asked" | for(n <- 2..10, do: "item-#{n}")]
+    # Only the command that opened the run is left out.
+    assert %{cut: %{items: 1}} = meta
+  end
+
+  test "a client that does not say it understands a run held in part is sent whole runs" do
+    seq = long_run("th-41")
+    :ok = Streams.subscribe("th-41", self(), nil, %{window: {:items, 3}})
+
+    {^seq, meta, rows} = client_snapshot("th-41")
+    assert meta == %{handle: Streams.Server.handle(), floor: 2}
+    assert length(ids(rows, "turn-item")) == 11
+    assert_receive {:hal_c2_stream, "th-41", {:live, ^seq, _}}
+
+    :ok = Streams.more("th-41", self(), 3)
+    assert_receive {:hal_c2_stream, "th-41", {:page, ^seq, page, nil, :done}}
+    assert ids(page, "turn-item") == ~w(item-0)
+  end
+
+  test "a client that holds a run in part resumes with its cut, and lacks what it lacked" do
+    seq = long_run("th-42")
+    :ok = Streams.subscribe("th-42", self(), nil, @partial)
+    {^seq, meta, _rows} = client_snapshot("th-42")
+    Streams.unsubscribe("th-42", self())
+
+    {:ok, last} =
+      Streams.commit("th-42", :thread, [
+        item(3, 2, %{"status" => "failed"}),
+        item(9, 2, %{"status" => "failed"}),
+        item(11, 2)
+      ])
+
+    held = %{partial: true, handle: meta.handle, window: {:floor, meta.floor}, cut: meta.cut}
+    :ok = Streams.subscribe("th-42", self(), seq, held)
+    assert_receive {:hal_c2_stream, "th-42", {:events, events, ^last}}
+    assert Enum.map(events, & &1.entity) == ~w(item-9 item-11)
+
+    # An MC that holds only whole runs would patch rows this client lacks: it does not know
+    # the handle, and sends the thread instead.
+    refute meta.handle == Streams.Server.handle()
+
+    # And a client whose copy came from such an MC holds its runs whole, and keeps it.
+    whole = %{partial: true, handle: Streams.Server.handle(), window: {:floor, 2}, cut: nil}
+    :ok = Streams.subscribe("th-42", self(), seq, whole)
+    assert_receive {:hal_c2_stream, "th-42", {:events, events, ^last}}
+    assert Enum.map(events, & &1.entity) == ~w(item-3 item-9 item-11)
+  end
+
+  test "a cut named with another log's handle is not taken: the floor's run is sent whole" do
+    seq = long_run("th-45")
+    :ok = Streams.subscribe("th-45", self(), nil, @partial)
+    {^seq, meta, _rows} = client_snapshot("th-45")
+    Streams.unsubscribe("th-45", self())
+
+    held = %{partial: true, handle: "another", window: {:floor, meta.floor}, cut: meta.cut}
+    :ok = Streams.subscribe("th-45", self(), seq, held)
+    {^seq, sent, rows} = client_snapshot("th-45")
+    refute is_map_key(sent, :cut)
+    assert length(ids(rows, "turn-item")) == 11
+  end
+
+  test "a run held in part leaves the window whole when it is rolled back" do
+    _ = long_run("th-43")
+    :ok = Streams.subscribe("th-43", self(), nil, @partial)
+    {_seq, _meta, rows} = client_snapshot("th-43")
+
+    rolled = [{"run", "run-2", %{"s" => %{"status" => "rolled_back"}}}]
+    {:ok, last} = Streams.commit("th-43", :thread, rolled)
+    assert_receive {:hal_c2_stream, "th-43", {:events, events, ^last}}
+
+    gone = for %{entity: id, patch: patch} <- events, patch == HalC2.Patch.delete(), do: id
+    held = for kind <- ~w(message turn-item node), id <- ids(rows, kind), id != "item-0", do: id
+    assert Enum.sort(gone) == Enum.sort(held)
+
+    :ok = Streams.more("th-43", self(), 3)
+    assert_receive {:hal_c2_stream, "th-43", {:page, ^last, page, nil, :done, nil}}
+    assert ids(page, "turn-item") == ~w(item-0)
+  end
+
+  test "a subscription from before runs were held in part pages on as it was" do
+    seq = long_run("th-44")
+    :ok = Streams.subscribe("th-44", self(), nil, %{window: {:items, 3}})
+    {^seq, _meta, _rows} = client_snapshot("th-44")
+
+    server = Streams.ensure("th-44")
+    subs = fn subs -> Map.new(subs, fn {pid, sub} -> {pid, Map.delete(sub, :partial)} end) end
+    :sys.replace_state(server, &Map.update!(&1, :subscribers, subs))
+
+    :ok = Streams.more("th-44", self(), 3)
+    assert_receive {:hal_c2_stream, "th-44", {:page, ^seq, page, nil, :done}}
+    assert ids(page, "turn-item") == ~w(item-0)
+  end
+
   # A socket's `more` for a subscription it has since replaced, arriving late:
   # only the tag it carries tells the stream it is not the new one's.
   test "a more carrying an old subscription's tag does not page the new one" do

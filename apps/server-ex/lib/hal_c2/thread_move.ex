@@ -710,6 +710,7 @@ defmodule HalC2.ThreadMove do
       Orchestration.upsert(state, "thread", id, fn thread ->
         thread
         |> Map.drop(["moving", "arrived"])
+        |> HalC2.RunUse.dropped()
         |> Map.merge(%{"movedTo" => moved, "worktreePath" => nil, "updatedAt" => at})
       end)
 
@@ -1111,7 +1112,7 @@ defmodule HalC2.ThreadMove do
   defp free_bytes(dir) do
     File.mkdir_p(dir)
 
-    with {out, 0} <- System.cmd("df", ["-Pk", dir], stderr_to_stdout: true),
+    with {out, 0} <- HalC2.Executable.cmd("df", ["-Pk", dir], stderr_to_stdout: true),
          [_, line | _] <- String.split(out, "\n", trim: true),
          [_, _, _, avail | _] <- String.split(line),
          {kb, ""} <- Integer.parse(avail) do

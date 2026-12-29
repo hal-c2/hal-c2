@@ -5,12 +5,13 @@
 import * as NodeFS from "node:fs";
 
 import {
+  AttachmentUploadSigningKeyError,
   type ChatAttachment,
-  CommandId,
   type ClusterInvite,
   type ClusterInviteInput,
   type ClusterStatus,
   type ClusterUpdateResult,
+  CommandId,
   EnvironmentId,
   type ExecutionEnvironmentDescriptor,
   type MessageId,
@@ -57,13 +58,16 @@ import {
   FolderPath,
   TrimmedNonEmptyString,
   type UploadChatImageAttachment,
+  type UserInputAttachments,
   type ServerConfig,
   type VcsListRefsResult,
   type VcsStatusResult,
   type VcsSwitchRefResult,
   McSettingsDocument,
+  NodeId,
   RunId,
   type OrchestrationV2LimitRecoveryUpdate,
+  type OrchestrationV2ThreadProjection,
   TurnItemId,
   WS_METHODS,
 } from "@hal-c2/contracts";
@@ -92,6 +96,8 @@ import {
   interruptibleThreadRun,
   markThreadUnread as markThreadUnreadOp,
   respondToThreadApproval,
+  pinThread,
+  reorderActiveThread,
   respondToThreadUserInput,
   allowSandboxHost,
   resumeThreadQueue,
@@ -105,6 +111,7 @@ import {
   startThreadTurn,
   revertThreadCheckpoint,
   stopThreadSession,
+  stopSubagent,
   stopThreadWithoutRun,
   unarchiveThread as unarchiveThreadOp,
   unsettleThread as unsettleThreadOp,
@@ -115,6 +122,8 @@ import { inferProjectTitleFromPath } from "@hal-c2/client-runtime/state/projects
 import {
   mcMembers,
   mcRequest,
+  readSettledThreads,
+  type SettledAsk,
   remoteHttpClientLayer,
   request,
   resendOnDrop,
@@ -144,12 +153,13 @@ import {
   threadHistoryControllerLayer,
   ThreadSnapshotLoader,
 } from "@hal-c2/client-runtime/state/threads";
-import type { ThreadHistoryMeta } from "@hal-c2/client-runtime/state/threads";
+import type { ThreadHistoryGoal, ThreadHistoryMeta } from "@hal-c2/client-runtime/state/threads";
 import * as Clock from "effect/Clock";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -166,7 +176,7 @@ import type { HttpClient } from "effect/unstable/http";
 import * as Socket from "effect/unstable/socket/Socket";
 
 import { createAttachmentImageCache } from "./attachmentImages.ts";
-import { makeTuiSettingsClient, type TuiSettingsClient } from "./settingsClient.ts";
+import { makeTuiSettingsClient, type TuiSettingsClient, uploadToMc } from "./settingsClient.ts";
 import { FILES_ELSEWHERE, hostedHere, type LocalPath, thisMachineId } from "./thisMachine.ts";
 import type { ImagePreview } from "@hal-c2/opentui-image";
 import {
@@ -174,21 +184,40 @@ import {
   presentTuiThread,
   type TuiShellSnapshot as OrchestrationShellSnapshot,
 } from "./orchestrationV2Adapter.ts";
+import type { PartialTurn } from "./timeline.ts";
 
 /** Paging state for a live thread's older history, as the chat view renders it. */
 export interface TuiThreadPage {
   readonly hasMore: boolean;
   readonly loadingOlder: boolean;
+  /** The turn the loaded history starts inside; the rest of it loads when it is asked for. */
+  readonly partialTurn?: PartialTurn | null;
   /** Why the last request for earlier turns failed, until the next one starts. */
   readonly error?: string | null;
   /** Why the thread's MC cannot be reached (it left the cluster); the cluster client says so. */
   readonly unreachable?: string | null;
+  /** The MC still sends what the thread missed while this client was away. */
+  readonly catchingUp?: boolean;
 }
 
-function historyToPage(history: ThreadHistoryMeta): TuiThreadPage {
+export function historyToPage(
+  history: ThreadHistoryMeta,
+  runs: OrchestrationV2ThreadProjection["runs"],
+): TuiThreadPage {
+  const partial = history.partialRun;
+  // A rolled back run is not shown, however much of it is loaded.
+  const run =
+    partial && runs.find((held) => held.id === partial.runId && held.status !== "rolled_back");
   return {
     hasMore: history.hasMoreHistory,
     loadingOlder: history.loading,
+    partialTurn: run
+      ? {
+          turnId: run.id,
+          missing: partial.missingItems,
+          startedAt: run.startedAt === null ? null : DateTime.formatIso(run.startedAt),
+        }
+      : null,
     error: history.error,
   };
 }
@@ -240,6 +269,36 @@ const toNullableTrimmed = (value: string | null) => {
   return trimmed.length > 0 ? TrimmedNonEmptyString.make(trimmed) : null;
 };
 
+/** A message's own ids: sent again under them, the MC answers as it did the first time. */
+export interface TuiSendIds {
+  readonly messageId: string;
+  readonly commandId: string;
+}
+
+/** Whether a request failed because the connection went away, so the MC may have acted on it. */
+export function connectionWasLost(error: unknown): boolean {
+  for (let cause = error; cause instanceof Error; cause = cause.cause) {
+    if (cause.name === "EnvironmentRpcUnavailableError") return true;
+    if (saysLost(cause.message)) return true;
+    // The request for an upload address keeps only the text of what went wrong.
+    if (isUploadAddressError(cause) && saysLost(cause.cause)) return true;
+  }
+  return false;
+}
+
+const isUploadAddressError = Schema.is(AttachmentUploadSigningKeyError);
+const saysLost = (said: unknown) => said === "disconnected" || said === "not connected";
+
+/**
+ * Why the MC gave no address for an upload, in its own words: the error itself always
+ * talks of a signing key, whatever the MC said (`cause`).
+ */
+function uploadAddressError(error: unknown): unknown {
+  if (!isUploadAddressError(error)) return error;
+  const said = error.cause instanceof Error ? error.cause.message : error.cause;
+  return typeof said === "string" && said ? new Error(said, { cause: error }) : error;
+}
+
 export interface TuiCreateThreadInput {
   /** The id a pull request was checked out for, so the MC links it to the thread; else a new one. */
   readonly threadId?: ThreadId | undefined;
@@ -248,7 +307,9 @@ export interface TuiCreateThreadInput {
   readonly title: string;
   readonly modelSelection: ModelSelection;
   readonly firstMessage: string;
-  readonly attachments: ReadonlyArray<UploadChatImageAttachment>;
+  readonly attachments: ReadonlyArray<ChatAttachment | UploadChatImageAttachment>;
+  /** Set (with `threadId`) by a caller that asks again after a lost connection. */
+  readonly ids?: TuiSendIds | undefined;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly branch: string | null;
@@ -272,6 +333,8 @@ export function buildThreadReplyTurn(input: {
    * "steer" joins it whatever the MC's follow-up setting says.
    */
   readonly dispatchMode?: "queue" | "steer";
+  /** Start a new provider conversation with this message (the MC reports `threadFreshSessions`). */
+  readonly freshSession?: boolean;
 }) {
   return {
     threadId: input.thread.id,
@@ -285,6 +348,7 @@ export function buildThreadReplyTurn(input: {
     runtimeMode: input.thread.runtimeMode,
     interactionMode: input.thread.interactionMode,
     ...(input.dispatchMode ? { dispatchMode: input.dispatchMode } : {}),
+    ...(input.freshSession ? { freshSession: true } : {}),
     ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
     ...(input.modelSelection && input.selectionBase !== undefined
       ? { selectionBase: input.selectionBase }
@@ -709,6 +773,8 @@ export type TuiConnectionPhase = "connecting" | "connected" | "reconnecting";
 export interface TuiFileText {
   readonly contents: string;
   readonly truncated: boolean;
+  /** Where it is: its path in the workspace, or the whole one when it is outside (`~/` written out). */
+  readonly path?: string;
 }
 
 /**
@@ -732,6 +798,7 @@ export type ProjectAdder = Pick<
   | "cloneRepository"
   | "createProject"
   | "createNewProject"
+  | "getServerConfig"
 >;
 
 export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
@@ -800,13 +867,24 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly subscribeShell: (
     onSnapshot: (snapshot: OrchestrationShellSnapshot) => void,
   ) => () => void;
-  /** Live detail (messages, session, activities) for one thread. */
+  /**
+   * Live detail (messages, session, activities) for one thread: the one on screen, or with
+   * `beside` one that is read while another is on screen.
+   */
   readonly subscribeThread: (
     threadId: ThreadId,
     onThread: (thread: OrchestrationThread, page: TuiThreadPage) => void,
+    options?: { readonly beside?: boolean },
   ) => () => void;
   /**
-   * What the MC has under a thread id the list does not show: "missing" when it has no
+   * Reads settled threads the shell left out (`TuiShellSnapshot.settledLeftOut`) into it: the
+   * next older ones of some projects, those whose title has the query, or threads by id.
+   * Gives the ids of those it read.
+   */
+  readonly readSettledThreads: (ask: SettledAsk) => Promise<ReadonlyArray<string>>;
+  /**
+   * What the MC has under a thread id the list does not show, and lists it if it is an
+   * older settled one the shell left out: "missing" when it has no
    * such thread or it was deleted. `environmentId` is the machine a link names ("" for none).
    * Offline, nothing answers until the MC is back: abort `signal` to stop waiting, which
    * rejects and stops following the thread.
@@ -816,8 +894,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     environmentId: string,
     signal?: AbortSignal,
   ) => Promise<"open" | "archived" | "missing">;
-  /** Request the next bounded page of older turns for a live thread. */
-  readonly loadOlderThreadTurns: (threadId: ThreadId) => boolean;
+  /**
+   * Loads earlier turns of a live thread, in bounded pages, up to where one starts; `"run"`
+   * loads only the rest of the turn the thread starts inside.
+   */
+  readonly loadOlderThreadTurns: (threadId: ThreadId, goal?: ThreadHistoryGoal) => boolean;
   /** Last-seen detail for a thread (from the warm cache), or null. Synchronous. */
   readonly peekThread: (threadId: ThreadId) => OrchestrationThread | null;
   /**
@@ -831,12 +912,16 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
       readonly terminalId: string;
       readonly cwd: string;
       readonly worktreePath: string | null;
-      readonly cols: number;
-      readonly rows: number;
+      /** The room for it, asked at every attach: a connection that comes back attaches again. */
+      readonly size: () => { readonly cols: number; readonly rows: number };
+      /** The most history a snapshot replays, its newest. */
+      readonly maxHistoryBytes?: number;
       /** What a shell started by this attach finds in its environment. */
       readonly env?: Readonly<Record<string, string>>;
     },
     onEvent: (event: TerminalAttachStreamEvent, ack?: (sequence: number) => void) => void,
+    /** The MC refused the attach; it is asked again when the connection comes back. */
+    onRefused?: (error: unknown) => void,
   ) => () => void;
   /** Start the terminal's shell (again, when it has ended) so a command can be written to it. */
   readonly terminalOpen: (input: {
@@ -861,7 +946,22 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     selectionBase?: number,
     /** Wait behind the running turn, or join it, instead of the MC's own choice. */
     dispatchMode?: "queue" | "steer",
+    ids?: TuiSendIds,
+    /** Start a new provider conversation with this message, with nothing handed over. */
+    freshSession?: boolean,
   ) => Promise<number | undefined>;
+  /**
+   * Uploads a file for a message or an answer to name, to the MC of `machineId` (null is the
+   * one this terminal is paired with), and resolves to its attachment id. `read` is asked for
+   * the bytes only once that MC has taken the file's size.
+   */
+  readonly uploadFile: (
+    machineId: string | null,
+    file: { readonly name: string; readonly mimeType: string; readonly sizeBytes: number },
+    read: () => Promise<Uint8Array>,
+  ) => Promise<string>;
+  /** Discards an upload no message or answer took. */
+  readonly discardUpload: (machineId: string | null, attachmentId: string) => Promise<void>;
   /** Register a local workspace as a project and return its generated id. */
   readonly createProject: (workspaceRoot: string) => Promise<ProjectId>;
   /** Start a project from just its name, in a new folder the MC makes. */
@@ -878,11 +978,13 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   ) => Promise<void>;
   /**
    * Stop a thread's run and what it delegated (`run.interrupt`, `stopDelegated`):
-   * `runId`, else the one `interruptibleRun` names; nothing is sent when there is none.
+   * `runId`, else the one `interruptibleRun` names. False when there is none: nothing is sent.
    */
-  readonly interrupt: (threadId: ThreadId, runId?: string) => Promise<void>;
+  readonly interrupt: (threadId: ThreadId, runId?: string) => Promise<boolean>;
   /** Stop a worker's thread that has no run to interrupt (`run.interrupt` without a run). */
   readonly stopWithoutRun: (threadId: ThreadId) => Promise<void>;
+  /** Stop one subagent the provider runs in `runId`, and nothing else (`subagent.stop`). */
+  readonly stopSubagent: (threadId: ThreadId, runId: string, subagentId: string) => Promise<void>;
   /** The run an interrupt would stop now: the active run, or one with background work. */
   readonly interruptibleRun: (threadId: ThreadId) => Promise<string | null>;
   /** Force stops a run whose agent did not answer its Stop (`run.force-stop`); user only. */
@@ -931,6 +1033,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     answers: Record<string, string | string[]>,
     /** The records the answers' context links name. */
     context?: OrchestrationMessageContext,
+    /** The files on each question's answer, uploaded before. */
+    attachmentsByQuestionId?: UserInputAttachments,
   ) => Promise<void>;
   /** Resolves to the selectionRevision the change moved the thread to, when the MC names one. */
   readonly setRuntimeMode: (threadId: ThreadId, mode: RuntimeMode) => Promise<number | undefined>;
@@ -952,6 +1056,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     selectionBase?: number,
   ) => Promise<number | undefined>;
   readonly renameThread: (threadId: ThreadId, title: string) => Promise<void>;
+  /** Have the thread work in another checkout: a worktree, or (null) the project's own folder. */
+  readonly moveThreadToCheckout: (
+    threadId: ThreadId,
+    checkout: { readonly branch: string; readonly worktreePath: string | null },
+  ) => Promise<void>;
   /** Resume the thread when the usage limit of `runId` resets at `resetAt` (or stop doing so). */
   readonly setLimitRecovery: (
     threadId: ThreadId,
@@ -964,6 +1073,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly settleThread: (threadId: ThreadId) => Promise<void>;
   /** Return a settled thread to Active, pinned there until real activity clears the pin server-side. */
   readonly unsettleThread: (threadId: ThreadId) => Promise<void>;
+  /** Put a thread back where the user had it among the pinned or the active threads (settling clears it). */
+  readonly restoreThreadPlace: (
+    threadId: ThreadId,
+    place: { readonly pinned: boolean; readonly orderKey: string | null },
+  ) => Promise<void>;
   /** Turn automatic settlement off (`enabled: false`) or back on for one thread; settling by hand still works. */
   readonly setThreadAutoSettle: (threadId: ThreadId, enabled: boolean) => Promise<void>;
   /** Hide the thread until `snoozedUntil` (ISO); the server refuses one that waits on the user. */
@@ -984,10 +1098,14 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     turnCount: number,
     restoreFiles?: boolean,
   ) => Promise<void>;
-  /** Live git status for a worktree (folded from the snapshot/local/remote stream). */
+  /**
+   * Live git status for a worktree (folded from the snapshot/local/remote stream). Here and in
+   * the git calls below, `projectId` says whose checkout it is: two machines can have one path.
+   */
   readonly subscribeVcsStatus: (
     cwd: string,
     onStatus: (status: VcsStatusResult) => void,
+    projectId?: ProjectId,
   ) => () => void;
   /** The clones the MC that holds `cwd` runs for new projects: all of them now, then on every change. */
   readonly subscribeProjectClones: (
@@ -1009,9 +1127,10 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     },
     /** Sees each phase, hook and line of hook output as the server reports it. */
     onProgress?: (event: GitActionProgressEvent) => void,
+    projectId?: ProjectId,
   ) => Promise<GitRunStackedActionResult | null>;
   /** Pull the worktree's branch from its upstream. */
-  readonly runGitPull: (cwd: string) => Promise<void>;
+  readonly runGitPull: (cwd: string, projectId?: ProjectId) => Promise<void>;
   /** Fetch the unified diff for the turn that produced the given checkpoint. */
   readonly getTurnDiff: (threadId: ThreadId, toTurnCount: number) => Promise<string>;
   /** Fetch the cumulative diff of all changes in the thread up to `toTurnCount`. */
@@ -1024,6 +1143,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     threadId: ThreadId,
     itemId: string,
   ) => Promise<{ readonly output: string; readonly running: boolean }>;
+  /** The unified diff of what one tool call changed, for a file change that says `hasDiff`. */
+  readonly getFileChangeDiff: (threadId: ThreadId, itemId: string) => Promise<string>;
   /** Find text in one thread: the whole thread is searched on the MC, not only what is loaded. */
   readonly searchThread: (
     input: OrchestrationV2SearchThreadInput,
@@ -1043,13 +1164,24 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
    * it is (`files.localPath`).
    */
   readonly localPathFor: (path: string, environmentId?: string) => Promise<LocalPath>;
-  /** The first branches of the folder, or of those `query` finds; `nextCursor` says there are more. */
-  readonly listRefs: (cwd: string, query?: string) => Promise<VcsListRefsResult>;
+  /**
+   * The first branches of the folder, or of those `query` finds; `nextCursor` says there are
+   * more. In a cluster `projectId` says whose checkout `cwd` is, here and in `followRefs`.
+   */
+  readonly listRefs: (
+    cwd: string,
+    query?: string,
+    projectId?: string,
+  ) => Promise<VcsListRefsResult>;
   /**
    * The refs of `cwd` again on each connection after this one, for a list on screen: a branch
    * may have been made while the client was away. A read that fails is retried without a word.
    */
-  readonly followRefs: (cwd: string, onListed: (listed: VcsListRefsResult) => void) => () => void;
+  readonly followRefs: (
+    cwd: string,
+    onListed: (listed: VcsListRefsResult) => void,
+    projectId?: string,
+  ) => () => void;
   /** Switch the selected checkout to a ref before creating a thread in it. */
   readonly switchRef: (cwd: string, refName: string) => Promise<VcsSwitchRefResult>;
   readonly terminalWrite: (threadId: ThreadId, terminalId: string, data: string) => Promise<void>;
@@ -1084,6 +1216,20 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   ) => Promise<ImagePreview | null>;
   /** List the workspace's files + directories (bounded index) for the file browser. */
   readonly listEntries: (cwd: string) => Promise<ReadonlyArray<ProjectEntry>>;
+  /** The workspace's files that match `query`, best first; `truncated` when there were more. */
+  readonly searchFiles: (
+    cwd: string,
+    query: string,
+  ) => Promise<{ readonly paths: ReadonlyArray<string>; readonly truncated: boolean }>;
+  /**
+   * The files and folders of a workspace that best match `query`, best first (the most
+   * recently changed without one), `limit` at most. Rejects when they cannot be searched.
+   */
+  readonly searchEntries: (
+    cwd: string,
+    query: string,
+    limit: number,
+  ) => Promise<ReadonlyArray<ProjectEntry>>;
   /**
    * Read a workspace file's text, or null when there is no such file; any other
    * failure rejects with why. `truncated`: the file is larger than the MC reads
@@ -1420,9 +1566,14 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     subscribeThread: (threadId, onThread) =>
       readThread(threadId, (state) => {
         if (Option.isSome(state.data)) {
-          onThread(presentTuiThread(state.data.value), historyToPage(state.history));
+          onThread(presentTuiThread(state.data.value), {
+            ...historyToPage(state.history, state.data.value.runs),
+            catchingUp: state.status === "synchronizing",
+          });
         }
       }),
+
+    readSettledThreads: (ask) => runtime.runPromise(readSettledThreads(ask)),
 
     findThread: (threadId, _environmentId, signal) =>
       new Promise((resolve, reject) => {
@@ -1433,7 +1584,10 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           if (!missing && state.status !== "live") return;
           stop();
           const thread = Option.getOrNull(state.data)?.thread;
-          resolve(missing ? "missing" : thread?.archivedAt ? "archived" : "open");
+          if (missing || thread?.archivedAt) return resolve(missing ? "missing" : "archived");
+          // It opens without its row too, so a failure to read that is no reason not to.
+          const open = () => resolve("open");
+          runtime.runPromise(readSettledThreads({ threadIds: [threadId] })).then(open, open);
         });
         const giveUp = () => {
           stop();
@@ -1442,12 +1596,12 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         signal?.addEventListener("abort", giveUp, { once: true });
       }),
 
-    loadOlderThreadTurns: (threadId) => {
+    loadOlderThreadTurns: (threadId, goal) => {
       runtime.runFork(
         Effect.gen(function* () {
           const controller = yield* ThreadHistoryController;
           const supervisor = yield* EnvironmentSupervisor;
-          return yield* controller.loadEarlier(supervisor.target.environmentId, threadId);
+          return yield* controller.loadEarlier(supervisor.target.environmentId, threadId, goal);
         }),
       );
       return true;
@@ -1455,19 +1609,21 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
 
     peekThread: (threadId) => latestThreads.get(threadId as string) ?? null,
 
-    subscribeTerminal: (input, onEvent) => {
-      const stream = subscribeDynamicWithSession(WS_METHODS.terminalAttach, () =>
-        Effect.succeed({
-          threadId: input.threadId,
-          terminalId: input.terminalId,
-          cwd: input.cwd,
-          worktreePath: input.worktreePath,
-          cols: input.cols,
-          rows: input.rows,
-          ...(input.env ? { env: input.env } : {}),
-          restartIfNotRunning: true,
-          acks: true,
-        }),
+    subscribeTerminal: ({ size, maxHistoryBytes, env, ...input }, onEvent, onRefused) => {
+      const stream = subscribeDynamicWithSession(
+        WS_METHODS.terminalAttach,
+        () =>
+          Effect.sync(() => ({
+            ...input,
+            ...size(),
+            ...(maxHistoryBytes ? { maxHistoryBytes: PositiveInt.make(maxHistoryBytes) } : {}),
+            ...(env ? { env } : {}),
+            restartIfNotRunning: true,
+            acks: true,
+          })),
+        {
+          onExpectedFailure: (cause) => Effect.sync(() => onRefused?.(Cause.squash(cause))),
+        },
       ).pipe(
         Stream.tap(([session, event]) =>
           Effect.sync(() =>
@@ -1491,12 +1647,14 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       context,
       selectionBase,
       dispatchMode,
+      ids,
+      freshSession,
     ) =>
       runtime.runPromise(
         Effect.gen(function* () {
           // Both ids are the send's, not the attempt's: the MC takes a repeat as the same message.
-          const messageId = MessageIdSchema.make(yield* randomUuid);
-          const commandId = CommandId.make(yield* randomUuid);
+          const messageId = MessageIdSchema.make(ids?.messageId ?? (yield* randomUuid));
+          const commandId = CommandId.make(ids?.commandId ?? (yield* randomUuid));
           const result = yield* resendOnDrop(
             startThreadTurn({
               commandId,
@@ -1509,6 +1667,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
                 ...(selectionBase === undefined ? {} : { selectionBase }),
                 ...(context ? { context } : {}),
                 ...(dispatchMode ? { dispatchMode } : {}),
+                ...(freshSession ? { freshSession } : {}),
               }),
             }),
           );
@@ -1523,7 +1682,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       runtime.runPromise(
         Effect.gen(function* () {
           const threadId = input.threadId ?? ThreadIdSchema.make(yield* randomUuid);
-          const messageId = MessageIdSchema.make(yield* randomUuid);
+          const messageId = MessageIdSchema.make(input.ids?.messageId ?? (yield* randomUuid));
           const createdAt = yield* DateTime.now.pipe(Effect.map(DateTime.formatIso));
           const worktreeToken = input.createWorktree ? yield* randomUuid : null;
           const worktreeBranch = worktreeToken
@@ -1532,6 +1691,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
               )
             : null;
           yield* startThreadTurn({
+            ...(input.ids ? { commandId: CommandId.make(input.ids.commandId) } : {}),
             threadId,
             message: {
               messageId,
@@ -1556,6 +1716,21 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           });
           return threadId;
         }),
+      ),
+
+    uploadFile: async (_machineId, file, read) => {
+      const { attachmentId, relativeUrl } = await runtime
+        .runPromise(request(WS_METHODS.attachmentsCreateUploadUrl, { type: "file", ...file }))
+        .catch((error: unknown) => {
+          throw uploadAddressError(error);
+        });
+      await uploadToMc(new URL(relativeUrl, origin || undefined), await read(), file.mimeType);
+      return attachmentId;
+    },
+
+    discardUpload: (_machineId, attachmentId) =>
+      runtime.runPromise(
+        request(WS_METHODS.attachmentsDelete, { attachmentId }).pipe(Effect.asVoid),
       ),
 
     createProject: (workspaceRoot) =>
@@ -1610,11 +1785,21 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         interruptThreadTurn({
           threadId,
           ...(runId === undefined ? {} : { runId: RunId.make(runId) }),
-        }).pipe(Effect.asVoid),
+          // A command the MC took has a sequence of its own; 0 is no command sent.
+        }).pipe(Effect.map(({ sequence }) => sequence > 0)),
       ),
 
     stopWithoutRun: (threadId) =>
       runtime.runPromise(stopThreadWithoutRun({ threadId }).pipe(Effect.asVoid)),
+
+    stopSubagent: (threadId, runId, subagentId) =>
+      runtime.runPromise(
+        stopSubagent({
+          threadId,
+          runId: RunId.make(runId),
+          subagentId: NodeId.make(subagentId),
+        }).pipe(Effect.asVoid),
+      ),
 
     interruptibleRun: (threadId) =>
       runtime.runPromise(
@@ -1679,13 +1864,14 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         }).pipe(Effect.asVoid),
       ),
 
-    respondUserInput: (threadId, requestId, answers, context) =>
+    respondUserInput: (threadId, requestId, answers, context, attachmentsByQuestionId) =>
       runtime.runPromise(
         respondToThreadUserInput({
           threadId,
           requestId: RuntimeRequestId.make(requestId),
           answers,
           ...(context === undefined ? {} : { context }),
+          ...(attachmentsByQuestionId === undefined ? {} : { attachmentsByQuestionId }),
         }).pipe(Effect.asVoid),
       ),
 
@@ -1723,6 +1909,9 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         ),
       ),
 
+    moveThreadToCheckout: (threadId, checkout) =>
+      runtime.runPromise(updateThreadMetadata({ threadId, ...checkout }).pipe(Effect.asVoid)),
+
     setLimitRecovery: (threadId, recovery) =>
       runtime.runPromise(
         updateThreadMetadata({
@@ -1745,6 +1934,14 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
 
     unsettleThread: (threadId) =>
       runtime.runPromise(unsettleThreadOp({ threadId, reason: "user" }).pipe(Effect.asVoid)),
+
+    restoreThreadPlace: async (threadId, { pinned, orderKey }) => {
+      const key = orderKey === null ? {} : { orderKey };
+      if (pinned) await runtime.runPromise(pinThread({ threadId, ...key }));
+      else if (orderKey !== null) {
+        await runtime.runPromise(reorderActiveThread({ threadId, orderKey }));
+      }
+    },
 
     setThreadAutoSettle: (threadId, enabled) =>
       runtime.runPromise(setThreadAutoSettleOp({ threadId, enabled }).pipe(Effect.asVoid)),
@@ -1862,6 +2059,14 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         }),
       ),
 
+    getFileChangeDiff: (threadId, itemId) =>
+      runtime.runPromise(
+        request(ORCHESTRATION_V2_WS_METHODS.getFileChangeDiff, {
+          threadId,
+          itemId: itemId as never,
+        }).pipe(Effect.map((result) => result.diff)),
+      ),
+
     listModels: () =>
       runtime.runPromise(
         request(WS_METHODS.serverGetConfig, {}).pipe(
@@ -1977,11 +2182,32 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         )
         .catch(() => []),
 
+    searchFiles: (cwd, query) =>
+      runtime.runPromise(
+        request(WS_METHODS.projectsSearchEntries, { cwd, query, limit: 50, kind: "file" }).pipe(
+          Effect.map(({ entries, truncated }) => ({
+            paths: entries.map((entry) => entry.path),
+            truncated,
+          })),
+        ),
+      ),
+
+    searchEntries: (cwd, query, limit) =>
+      runtime.runPromise(
+        request(WS_METHODS.projectsSearchEntries, { cwd, query, limit }).pipe(
+          Effect.map((r) => r.entries),
+        ),
+      ),
+
     readFile: (cwd, relativePath) =>
       runtime
         .runPromise(
           request(WS_METHODS.projectsReadFile, { cwd, relativePath }).pipe(
-            Effect.map((r): TuiFileText => ({ contents: r.contents, truncated: r.truncated })),
+            Effect.map((r): TuiFileText => ({
+              contents: r.contents,
+              truncated: r.truncated,
+              path: r.relativePath,
+            })),
           ),
         )
         .catch((error: unknown) => {

@@ -813,7 +813,7 @@ Feature: Repository status and working tree changes
     Then the user's git command is not refused for a lock the MC holds
 
   # Upstream #33263: opening the branch menu wiped the thread's pull request status.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Opening the branch menu keeps the pull request status
     Given the thread's branch has an open pull request with passing checks
     When the user opens the branch menu

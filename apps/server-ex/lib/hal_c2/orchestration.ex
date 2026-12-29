@@ -16,8 +16,10 @@ defmodule HalC2.Orchestration do
   `HalC2.Claude.ThreadRuntime`), which streams the turn back into the same log.
   """
 
-  alias HalC2.Orchestration.{ContinuationRetry, Entities, Handoff, IdleSessions, LiveSession}
-  alias HalC2.Orchestration.{NativeSubagent, Recovery, SecretRequests, Selection}
+  alias HalC2.Orchestration.{AwaitedWorktree, ContinuationRetry, Entities, FileDiff}
+  alias HalC2.Orchestration.{Handoff, IdleSessions}
+  alias HalC2.Orchestration.{LiveSession, NativeSubagent, Recovery, SecretRequests, Selection}
+  alias HalC2.Orchestration.SelectionChange
   alias HalC2.{Patch, StreamState}
   alias HalC2.Projection.{JS, PullRequests}
 
@@ -42,6 +44,7 @@ defmodule HalC2.Orchestration do
   ]
   # The input of a prepared run's workspace preparation item.
   @preparing_workspace "Preparing workspace"
+  @answered "This question has already been answered."
   @stopping "The running turn is being stopped and cannot be steered into. Queue the message instead."
 
   @thread_updates ~w(thread.archive thread.unarchive thread.delete thread.settle thread.unsettle
@@ -93,7 +96,7 @@ defmodule HalC2.Orchestration do
 
   def handle("orchestration.launchThread", input) do
     case reserved_message_id(input["initialMessage"]) do
-      nil -> launch_thread(strip_internal_command_fields(input), check_checkout: true)
+      nil -> launch_rpc(strip_internal_command_fields(input))
       id -> {:error, "Message id '#{id}' uses a namespace only the MC writes."}
     end
   end
@@ -195,6 +198,23 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  # The diff of one tool call, made or only proposed as the item's status says, which the
+  # thread's clients are told of with `hasDiff` and do not hold (`HalC2.Web.Wire`). The call
+  # may be of a run gone cold.
+  def handle("orchestration.getFileChangeDiff", %{"threadId" => thread_id, "itemId" => item_id}) do
+    item = StreamState.fetch(HalC2.Streams.state(thread_id), "turn-item", item_id)
+
+    if item["type"] == "file_change" and FileDiff.diff?(item["diffStr"]) do
+      {:ok, %{"diff" => item["diffStr"]}}
+    else
+      {:error,
+       %{
+         "_tag" => "OrchestrationGetTurnDiffError",
+         "message" => "That tool call has no diff in this thread."
+       }}
+    end
+  end
+
   def handle(method, _payload), do: {:error, "#{method} is not served by this MC yet"}
 
   # An install HAL-C2 imports from kept Claude's whole Bash result as the output for a few
@@ -272,10 +292,11 @@ defmodule HalC2.Orchestration do
                   else: Exception.format(kind, reason)
 
               {:error,
-               %{
-                 "message" => "Failed to dispatch orchestration command",
-                 "cause" => %{"message" => cause}
-               }}
+               HalC2.StoreFailure.told(reason) ||
+                 %{
+                   "message" => "Failed to dispatch orchestration command",
+                   "cause" => %{"message" => cause}
+                 }}
           end
         end
       )
@@ -286,12 +307,31 @@ defmodule HalC2.Orchestration do
       {:error, %{"code" => code} = error} when code in @coded ->
         {:error, Map.put(error, "message", HalC2.Orchestration.UserFacingErrors.message(error))}
 
+      {:error, %{"explanation" => _}} = told ->
+        told
+
       {:error, error} ->
         {:error, HalC2.Orchestration.UserFacingErrors.message(error)}
 
       other ->
         other
     end
+  end
+
+  # A new thread's first message that fails on the MC's storage says so as any other does.
+  defp launch_rpc(input) do
+    launch_thread(input, check_checkout: true)
+  catch
+    kind, reason ->
+      case HalC2.StoreFailure.told(reason) do
+        nil ->
+          :erlang.raise(kind, reason, __STACKTRACE__)
+
+        told ->
+          require Logger
+          Logger.error(Exception.format(kind, reason, __STACKTRACE__))
+          {:error, told}
+      end
   end
 
   # The id of a `message.dispatch` a client sends when it is one only the MC mints,
@@ -783,8 +823,10 @@ defmodule HalC2.Orchestration do
       plugin_runtime = plugin_runtime(thread_id, run_id)
 
       programs =
-        HalC2.Subprocess.programs(thread_id) ++
-          if(plugin_runtime, do: HalC2.Subprocess.programs_under(plugin_runtime), else: [])
+        HalC2.Subprocess.with_started(
+          HalC2.Subprocess.programs(thread_id) ++
+            if(plugin_runtime, do: HalC2.Subprocess.programs_under(plugin_runtime), else: [])
+        )
 
       kill_runtimes(thread_id)
       if plugin_runtime, do: kill_process(plugin_runtime)
@@ -1059,7 +1101,9 @@ defmodule HalC2.Orchestration do
             {[], {:error, unsettleable(thread_id, blocker)}}
 
           true ->
-            fields = thread_fields("thread.settle", command, thread, Entities.now())
+            fields =
+              thread_fields("thread.settle", command, thread, Entities.now())
+              |> Map.merge(settled_recovery(state, thread))
 
             {Enum.reject([upsert(state, "thread", thread_id, &Map.merge(&1, fields))], &is_nil/1),
              :ok}
@@ -1310,7 +1354,7 @@ defmodule HalC2.Orchestration do
     with :ok <- unarchived(thread_id),
          {:ok, result} <-
            queue_change(thread_id, fn state ->
-             if refusal = continuation_refusal(state, command) do
+             if refusal = continuation_refusal(state, command) || awaited(state, thread_id) do
                {:error, refusal}
              else
                for {run, index} <- Enum.with_index(queued_runs(state)),
@@ -1338,14 +1382,14 @@ defmodule HalC2.Orchestration do
 
     with :not_secret <- answer_secret(thread_id, request, command),
          :ok <- HalC2.ComposerContext.check(command["context"]),
-         :ok <- answerable(thread_id, request, command) do
+         :ok <- answerable(thread_id, request, command),
+         :ok <- answer_within_limits(command) do
       command = plain_answers(command)
 
       if request && HalC2.Orchestration.TurnWriter.message_request?(request) do
         answer_with_message(thread_id, request, command)
       else
         with :ok <- answer_given(request, command),
-             :ok <- answer_within_limits(command),
              {:ok, response} <- response(thread_id, command) do
           case respond(thread_id, command["requestId"], response) do
             # An answer nobody took (a retry of one already taken) gives its copies back.
@@ -1400,7 +1444,7 @@ defmodule HalC2.Orchestration do
         respond(thread_id, command["requestId"], %{"dismissed" => true})
 
       _ ->
-        {:error, "This question has already been answered."}
+        {:error, @answered}
     end
   end
 
@@ -1657,7 +1701,8 @@ defmodule HalC2.Orchestration do
 
   # Whether `command` can answer `request` (nil when the thread has none by its id;
   # the runtimes refuse that one). Files go only to a question still pending that
-  # takes more than its fixed choices.
+  # takes more than its fixed choices. An answer by message sent again finds its question
+  # closed, and says itself whether it was taken (`answer_with_message/3`).
   defp answerable(thread_id, request, command) do
     attached =
       for {question, [_ | _]} <- command["attachmentsByQuestionId"] || %{}, do: question
@@ -1675,7 +1720,9 @@ defmodule HalC2.Orchestration do
       attached == [] ->
         :ok
 
-      request == nil or request["status"] != "pending" ->
+      request == nil or
+          (request["status"] != "pending" and
+             not HalC2.Orchestration.TurnWriter.message_request?(request)) ->
         {:error, "This question is no longer pending."}
 
       Enum.any?(questions(thread_id, request), fn question ->
@@ -1770,19 +1817,27 @@ defmodule HalC2.Orchestration do
       []
   end
 
-  # The answer resolves the request and goes to the provider as a message: into the
-  # running turn when there is one to steer, else as the thread's next turn. Sending
-  # the same answer again changes nothing.
+  # The answer resolves the request and goes to the provider as a message, its files with
+  # it: into the running turn when there is one to steer, else as the thread's next turn.
+  # A message the thread cannot take, such as one with a file that was never uploaded,
+  # leaves the question waiting for an answer. Sending the same answer again changes
+  # nothing.
   defp answer_with_message(thread_id, request, command) do
     state = HalC2.Streams.state(thread_id)
     item = StreamState.get(state, "turn-item")[question_item(request)] || %{}
     answers = command["answers"] || %{}
+    questions = item["questions"] || []
+    attached = command["attachmentsByQuestionId"] || %{}
+
+    # In the order asked, as the message lists them.
+    files =
+      Enum.sort_by(attached, fn {id, _files} -> Enum.find_index(questions, &(&1["id"] == id)) end)
 
     # Each question with its answer, in the order asked; an optional question left
     # blank is left out.
     replies =
-      (item["questions"] || [])
-      |> Enum.map(&reply(&1, answers[&1["id"]]))
+      questions
+      |> Enum.map(&reply(&1, answers[&1["id"]], attached[&1["id"]] || []))
       |> Enum.reject(&(&1 == :skip))
 
     message_id = "async-answer:" <> request["id"]
@@ -1791,68 +1846,90 @@ defmodule HalC2.Orchestration do
       request["status"] != "pending" ->
         if StreamState.fetch(state, "message", message_id),
           do: {:ok, %{"sequence" => sequence(thread_id)}},
-          else: {:error, "This question has already been answered."}
+          else: {:error, @answered}
 
-      Enum.any?(replies, &is_nil/1) or (replies == [] and item["questions"] in [nil, []]) ->
+      Enum.any?(replies, &is_nil/1) or (replies == [] and questions == []) ->
         {:error, "Answer each question before sending."}
 
       replies == [] ->
         {:error, "Enter an answer before sending."}
 
-      # Refused before the question is resolved, so it still waits for an answer.
-      reason = answer_refusal(state, thread_id) ->
-        {:error, reason}
-
       true ->
         context = answer_context(command)
 
-        answer =
-          %{"requestId" => request["id"], "answers" => answers}
-          |> then(&if(context, do: Map.put(&1, "context", context), else: &1))
-
-        HalC2.Streams.transact(thread_id, :thread, fn state ->
-          {resolve_message_request(state, request, "resolved", answer), :ok}
-        end)
-
-        # Into the running turn only when its provider takes messages mid-turn;
-        # otherwise behind it, never interrupting it.
-        running =
+        # Into the running turn only when its provider takes messages mid-turn, and
+        # behind it when the provider refuses this one; otherwise behind it, never
+        # interrupting it.
+        running? =
           state
           |> StreamState.list("run")
-          |> Enum.find(&(&1["status"] == "running" and steerable?(&1)))
+          |> Enum.any?(&(&1["status"] == "running" and steerable?(&1)))
 
-        %{
-          "type" => "message.dispatch",
-          "commandId" => command["commandId"],
-          "threadId" => thread_id,
-          "messageId" => message_id,
-          "text" => Enum.join(replies, "
+        # Before the message is decided, as for any message.
+        HalC2.Orchestration.Rollback.finish_left(thread_id)
 
-"),
-          "attachments" => [],
-          "createdBy" => "user",
-          "creationSource" => "server",
-          "dispatchMode" =>
-            if(running,
-              do: %{"type" => "steer_active", "targetRunId" => running["id"]},
-              else: %{"type" => "queue_after_active"}
-            ),
-          "contextChecked" => true
-        }
-        |> then(&if(context, do: Map.put(&1, "context", context), else: &1))
-        |> dispatch()
+        message =
+          %{
+            "type" => "message.dispatch",
+            "commandId" => command["commandId"],
+            "threadId" => thread_id,
+            "messageId" => message_id,
+            "text" => Enum.join(replies, "\n\n"),
+            "attachments" => Enum.flat_map(files, fn {_question, files} -> files end),
+            "createdBy" => "user",
+            "creationSource" => "server",
+            "contextChecked" => true
+          }
+          |> Map.merge(
+            if(running?,
+              do: %{"deliveryIntent" => "auto"},
+              else: %{"dispatchMode" => %{"type" => "queue_after_active"}}
+            )
+          )
+          |> then(&if(context, do: Map.put(&1, "context", context), else: &1))
+
+        send_claimed(thread_id, message, &answered(&1, &2, request, answers, files))
     end
   end
 
-  # The answer goes to the thread's own provider, as its message names none.
-  defp answer_refusal(state, thread_id) do
-    thread = StreamState.get(state, "thread")[thread_id] || %{}
-    provider_refusal(thread, %{})
+  # The changes that resolve `request` as `message`, claimed, answers it, for the
+  # transaction that writes the message. The question keeps the files it was given, by
+  # the names the message has them under.
+  defp answered(state, message, request, answers, files) do
+    current = StreamState.get(state, "runtime-request")[request["id"]]
+
+    cond do
+      # Sent before, with its question.
+      StreamState.fetch(state, "message", message["messageId"]) ->
+        {:ok, []}
+
+      current["status"] != "pending" ->
+        {:error, @answered}
+
+      true ->
+        {files, _folded} =
+          Enum.map_reduce(files, message["attachments"], fn {question, files}, claimed ->
+            {own, rest} = Enum.split(claimed, length(files))
+            {{question, own}, rest}
+          end)
+
+        answer =
+          %{"requestId" => request["id"], "answers" => answers}
+          |> then(
+            &if(files == [],
+              do: &1,
+              else: Map.put(&1, "attachmentsByQuestionId", Map.new(files))
+            )
+          )
+          |> then(&if(c = answer_context(message), do: Map.put(&1, "context", c), else: &1))
+
+        {:ok, resolve_message_request(state, current, "resolved", answer)}
+    end
   end
 
-  # The question and its answer, as the agent reads it; nil for a required question
-  # left unanswered, `:skip` for an optional one.
-  defp reply(question, answer) do
+  # The question and its answer, as the agent reads it, with the names of the answer's
+  # files; nil for a required question left unanswered, `:skip` for an optional one.
+  defp reply(question, answer, files) do
     text =
       case answer do
         list when is_list(list) -> Enum.join(list, ", ")
@@ -1861,10 +1938,19 @@ defmodule HalC2.Orchestration do
       end
       |> String.trim()
 
+    attached = if files != [], do: "Attached: " <> Enum.map_join(files, ", ", & &1["name"])
+
     cond do
-      text != "" -> question["question"] <> "\n" <> text
-      question["required"] == false -> :skip
-      true -> nil
+      text != "" or attached != nil ->
+        [question["question"], text, attached]
+        |> Enum.reject(&(&1 in [nil, ""]))
+        |> Enum.join("\n")
+
+      question["required"] == false ->
+        :skip
+
+      true ->
+        nil
     end
   end
 
@@ -3307,7 +3393,9 @@ defmodule HalC2.Orchestration do
 
   @doc """
   Brings back a thread's worktree the storage sweep (or the user) removed, at the same
-  path, before a turn runs in it (`HalC2.Vcs.restore_worktree/3`). When it cannot, the
+  path, before a turn runs in it (`HalC2.Vcs.restore_worktree/3`). One whose folder is
+  still there without its checkout gets that again, and the branch's files the folder
+  lacks; what is in it stays (`HalC2.Vcs.reattach_worktree/4`). When it cannot, the
   turn does not start, and the error says so without git's own output. A send that
   would start a turn checks it first (`HalC2.Mcp.Tools.deliver/3`). It holds the
   worktree's lease, so it waits for a sweep removing the worktree, and for a terminal
@@ -3343,7 +3431,7 @@ defmodule HalC2.Orchestration do
   @doc """
   `restore_worktree/1` for a rewind that restores files, which also gives a worktree folder
   left without its checkout one again, around the files in it
-  (`HalC2.Vcs.reattach_worktree/3`): `:made`, or `:there` when there was nothing to make.
+  (`HalC2.Vcs.reattach_worktree/4`): `:made`, or `:there` when there was nothing to make.
   """
   @spec restore_checkout(String.t()) :: :made | :there | {:error, map}
   def restore_checkout(thread_id) do
@@ -3371,9 +3459,22 @@ defmodule HalC2.Orchestration do
   defp recreate(thread_id, thread, folder) do
     with %{"worktreePath" => path, "branch" => branch}
          when is_binary(path) and is_binary(branch) <- thread,
-         true <- HalC2.Workspace.within?(Path.expand(path), Path.expand(folder)),
-         false <- File.exists?(path) do
-      remake(thread_id, thread, &HalC2.Vcs.restore_worktree/3)
+         true <- HalC2.Workspace.within?(Path.expand(path), Path.expand(folder)) do
+      cond do
+        not File.exists?(path) ->
+          remake(thread_id, thread, &HalC2.Vcs.restore_worktree/3)
+
+        # Before anything asks git: a worktree that is whole is all but every one.
+        File.exists?(Path.join(path, ".git")) ->
+          :ok
+
+        (root = project_root(thread["projectId"])) &&
+            HalC2.Vcs.lost_checkout?(root, path, branch) ->
+          remake(thread_id, thread, &HalC2.Vcs.reattach_worktree(&1, &2, &3, fill: true))
+
+        true ->
+          :ok
+      end
     else
       _ -> :ok
     end
@@ -3431,7 +3532,7 @@ defmodule HalC2.Orchestration do
               {[], {:error, "Thread #{thread_id} is moving or has moved."}}
 
             true ->
-              fields = organize_fields(thread, changes, at)
+              fields = organize_fields(state, thread, changes, at)
 
               if Enum.any?(fields, fn {key, value} -> thread[key] != value end) do
                 {[upsert(state, "thread", thread_id, &Map.merge(&1, fields))], :ok}
@@ -3597,12 +3698,14 @@ defmodule HalC2.Orchestration do
     |> Enum.any?(&match?({:ok, _}, &1))
   end
 
-  defp organize_fields(thread, changes, at) do
+  defp organize_fields(state, thread, changes, at) do
     settled =
       case changes["settled"] do
         true ->
           if thread["pinnedAt"] == nil and thread["settledOverride"] != "active",
-            do: thread_fields("thread.settle", %{}, thread, at),
+            do:
+              thread_fields("thread.settle", %{}, thread, at)
+              |> Map.merge(settled_recovery(state, thread)),
             else: %{}
 
         false ->
@@ -3736,7 +3839,7 @@ defmodule HalC2.Orchestration do
       |> Entities.thread(at)
       |> Map.merge(workspace_fields(strategy))
       # A delegated task's thread is a subagent of the thread that asked for it.
-      |> Map.merge(Map.take(input, ["lineage", "spacePage"]))
+      |> Map.merge(Map.take(input, ["lineage", "spacePage", "spaceDeck"]))
       |> then(&if(mark = opts[:plugin], do: Map.put(&1, "plugin", mark), else: &1))
       |> then(&if(titling, do: Map.put(&1, "titleRegeneration", titling), else: &1))
 
@@ -3791,7 +3894,7 @@ defmodule HalC2.Orchestration do
     in_worktree =
       cond do
         command == nil -> nil
-        strategy["type"] == "worktree" -> in_worktree(thread_id, thread, command)
+        strategy["type"] == "worktree" -> in_worktree(thread_id, thread, strategy, command)
         command["sourcePlanRef"] == nil -> in_place(thread_id, command)
         true -> nil
       end
@@ -3923,6 +4026,8 @@ defmodule HalC2.Orchestration do
       "createdBy" => input["createdBy"] || "user",
       "creationSource" => input["creationSource"] || "web",
       "modelSelection" => input["modelSelection"],
+      # The mode the launch named: the thread's may change while its workspace is prepared.
+      "interactionMode" => input["interactionMode"],
       "contextChecked" => true
     })
   end
@@ -3994,7 +4099,7 @@ defmodule HalC2.Orchestration do
   # The project a new worktree is made from, and the first message as it waits for
   # it: its attachments claimed and its run deferred, along with the files created so
   # `release_unused_worktree_claims/2` can clean them up if the launch does not record them.
-  defp in_worktree(thread_id, thread, command) do
+  defp in_worktree(thread_id, thread, strategy, command) do
     project =
       case HalC2.Shell.row(node(), thread["projectId"]) do
         {"project", row} -> row
@@ -4012,7 +4117,7 @@ defmodule HalC2.Orchestration do
       command =
         command
         |> Map.put("dispatchMode", %{"type" => "defer_start"})
-        |> Map.put("workspacePreparation", %{"type" => "worktree"})
+        |> Map.put("workspacePreparation", AwaitedWorktree.preparation(strategy))
 
       {:ok, project, command, {copies(uploads, attachments), folded}}
     end
@@ -4413,7 +4518,7 @@ defmodule HalC2.Orchestration do
               end
 
             # Without the worktree, what was queued behind it would start in the
-            # project checkout: it waits for the user (`worktree_missing?/2`). A
+            # project checkout: it waits for the user (`AwaitedWorktree.missing?/2`). A
             # caller that knows (`HalC2.WorktreeSetup`) passes `hold_queue`; left
             # to the run and thread (a `prepared-run.fail`), that is a worktree
             # preparation on a thread that has no worktree yet.
@@ -4477,50 +4582,86 @@ defmodule HalC2.Orchestration do
   end
 
   @doc """
-  Puts a run whose workspace could not be prepared back to waiting for it
-  (`HalC2.WorktreeSetup.retry/1`). Only while no other run of the thread ever started:
-  one that ran means the thread went on without it, in the worktree a retry works in.
-  The messages still queued behind it (held for the worktree, `worktree_missing?/2`)
-  follow it again; ones the user took out of the queue stay out. The failure is
-  resolved, so the error item it left goes.
+  Puts a run back to waiting for its workspace (`HalC2.WorktreeSetup.retry/1`): the one
+  the thread's missing worktree is made for (`AwaitedWorktree.run/2`), or, with the
+  worktree there, the run whose setup failed in it. That one only while no other run of
+  the thread ever started: one that ran means the thread went on without it, in the
+  worktree a retry works in. The messages still queued behind it (held for the
+  worktree, `AwaitedWorktree.missing?/2`) follow it again; ones the user took out of
+  the queue stay out. The failure is resolved, so the error item it left goes.
   """
   def retry_prepared(thread_id, run_id) do
     HalC2.Streams.transact(thread_id, :thread, fn state ->
-      project_id = (StreamState.get(state, "thread")[thread_id] || %{})["projectId"]
-      runs = StreamState.get(state, "run")
-      {retried, others} = Map.pop(runs, run_id)
-      others = Map.values(others)
+      thread = StreamState.get(state, "thread")[thread_id]
 
-      case retried do
-        %{"status" => "failed"} = run ->
-          cond do
-            not Enum.all?(others, &never_started?/1) ->
-              {[], {:error, "Run #{run_id} cannot be retried."}}
-
-            # A run whose provider was turned off meanwhile would only fail once ready.
-            reason = HalC2.Settings.provider_off(project_id, run["providerInstanceId"] || "codex") ->
-              {[], {:error, reason}}
-
-            true ->
-              retry_run(state, run, Enum.filter(others, &(&1["status"] == "queued")))
-          end
-
-        _ ->
-          {[], {:error, "Run #{run_id} cannot be retried."}}
+      with %{} = run <- StreamState.get(state, "run")[run_id],
+           true <- retries?(state, thread, run),
+           # A run whose provider was turned off meanwhile would only fail once ready.
+           nil <-
+             HalC2.Settings.provider_off(
+               thread["projectId"],
+               run["providerInstanceId"] || "codex"
+             ) do
+        retry_run(state, thread, run)
+      else
+        reason when is_binary(reason) -> {[], {:error, reason}}
+        _ -> {[], {:error, "Run #{run_id} cannot be retried."}}
       end
     end)
+  end
+
+  defp retries?(state, thread, %{"id" => run_id} = run) do
+    if AwaitedWorktree.missing?(state, thread) do
+      match?(%{"id" => ^run_id}, AwaitedWorktree.run(state, thread))
+    else
+      run["status"] == "failed" and
+        state
+        |> StreamState.list("run")
+        |> Enum.all?(&(&1["id"] == run_id or never_started?(&1)))
+    end
   end
 
   # Still queued, or cancelled from the queue before it started.
   defp never_started?(run),
     do: run["status"] == "queued" or HalC2.Projection.Shell.cancelled_unstarted?(run)
 
-  defp retry_run(state, %{"id" => run_id} = run, queued) do
+  defp retry_run(state, thread, run) do
+    {shown, strategy} =
+      if run["status"] == "queued",
+        do: {taken_over(state, thread, run), AwaitedWorktree.strategy(state, thread)},
+        else: {shown_again(state, run["id"]), run["workspacePreparation"]}
+
+    {ordinal, renumbered} =
+      if run["status"] == "queued",
+        do: start_ordinal(state, StreamState.list(state, "run"), run),
+        else: {run["ordinal"], []}
+
     waiting =
-      upsert(state, "run", run_id, fn _ ->
-        Map.merge(run, %{"status" => "preparing", "completedAt" => nil})
+      upsert(state, "run", run["id"], fn run ->
+        run
+        |> Map.drop(~w(queueHeld steersRunId unsent cutOffBy))
+        |> Map.merge(%{
+          "status" => "preparing",
+          "ordinal" => ordinal,
+          "queuePosition" => nil,
+          "completedAt" => nil,
+          "workspacePreparation" => strategy
+        })
       end)
 
+    changes = Enum.reject([waiting | shown ++ renumbered], &is_nil/1)
+    ready = applied(state, changes)
+
+    freed =
+      for queued <- queued_runs(ready),
+          do: upsert(ready, "run", queued["id"], &Map.put(&1, "queueHeld", false))
+
+    freed = Enum.reject(freed, &is_nil/1)
+    {changes ++ freed ++ renumber(applied(ready, freed)), :ok}
+  end
+
+  # The items of a run prepared before, as it is prepared again.
+  defp shown_again(state, run_id) do
     item =
       preparation(state, run_id, %{
         "status" => "running",
@@ -4530,14 +4671,17 @@ defmodule HalC2.Orchestration do
         "completedAt" => nil
       })
 
-    error = "turn-item:workspace-preparation-failure:#{run_id}"
-    resolved = {"turn-item", error, Patch.delete()}
+    [
+      item,
+      {"turn-item", "turn-item:workspace-preparation-failure:#{run_id}", Patch.delete()}
+    ]
+  end
 
-    freed =
-      for queued <- queued,
-          do: upsert(state, "run", queued["id"], &Map.put(&1, "queueHeld", false))
-
-    {Enum.reject([waiting, item, resolved | freed], &is_nil/1), :ok}
+  # A queued message that goes ahead for a run the user stopped shows as one a launch
+  # prepares (`prepare_run/4`).
+  defp taken_over(state, thread, run) do
+    message = StreamState.fetch(state, "message", run["userMessageId"]) || %{}
+    prepared_items(state, thread, run, message, Entities.now())
   end
 
   defp not_preparing(run_id), do: "Run #{run_id} is not awaiting workspace preparation."
@@ -5090,7 +5234,9 @@ defmodule HalC2.Orchestration do
   # be sent again, or those of a resend that names others than the message has. A send
   # that fails without saying whether the message was taken keeps its copies, which the
   # message finds when it is sent again (`HalC2.Attachments.claim/3`).
-  defp send_claimed(thread_id, command) do
+  # `closing` gives the changes written with the message when the thread takes it, from the
+  # state and the message with its claimed files, or refuses the message.
+  defp send_claimed(thread_id, command, closing \\ fn _state, _message -> {:ok, []} end) do
     uploads = command["attachments"] || []
 
     recorded =
@@ -5098,7 +5244,7 @@ defmodule HalC2.Orchestration do
         with {:ok, attachments} <-
                HalC2.Attachments.claim(thread_id, uploads, command["messageId"]),
              {:ok, command} <- claimed(thread_id, command, attachments) do
-          {decided, _moved, _titling} = recorded = record_message(thread_id, command)
+          {decided, _moved, _titling} = recorded = record_message(thread_id, command, closing)
           copies = copies(uploads, attachments)
           folded = command["attachments"] -- attachments
           kept? = match?({:ok, _}, decided) and decided != {:ok, :sent}
@@ -5136,9 +5282,18 @@ defmodule HalC2.Orchestration do
         do: copy
   end
 
-  defp record_message(thread_id, command) do
+  defp record_message(thread_id, command, closing) do
     HalC2.Streams.transact(thread_id, :thread, fn state ->
-      {changes, result} = decide_dispatch(state, thread_id, command)
+      {changes, result} =
+        with {:ok, closed} <- closing.(state, command),
+             {changes, {:ok, decided} = result} when decided != :sent <-
+               decide_dispatch(applied(state, closed), thread_id, command) do
+          {closed ++ changes, result}
+        else
+          {:error, _} = refused -> {[], refused}
+          decided -> decided
+        end
+
       titling = if match?({:ok, d} when d != :sent, result), do: first_title(state, command)
       changes = Enum.reject(changes ++ [titling], &is_nil/1)
       {changes, {result, Selection.moved(state, thread_id, changes), titling != nil}}
@@ -5418,6 +5573,10 @@ defmodule HalC2.Orchestration do
   def dispatched(thread_id, command, {:ok, decided}) do
     case decided do
       status when status in [:queued, :sent] ->
+        {:ok, %{"sequence" => sequence(thread_id)}}
+
+      :awaits_worktree ->
+        HalC2.WorktreeSetup.awaited(thread_id)
         {:ok, %{"sequence" => sequence(thread_id)}}
 
       {:steer, run, message_id} ->
@@ -5772,6 +5931,21 @@ defmodule HalC2.Orchestration do
   # good, scheduled or not yet armed; a snooze it had is kept, and the user can choose to
   # resume again. Returns the changes and whether the thread was limited.
   defp cancel_scheduled_resume(state, named_run) do
+    case given_up_recovery(state, named_run) do
+      nil ->
+        {[], false}
+
+      recovery ->
+        [%{"id" => id}] = StreamState.list(state, "thread")
+
+        # A second stop changes nothing, and `upsert/4` returns nil for that.
+        {List.wrap(upsert(state, "thread", id, &Map.put(&1, "limitRecovery", recovery))), true}
+    end
+  end
+
+  # The recovery that leaves the thread's usage-limit stop without a resume, or nil when the
+  # thread, or the run named, did not stop on a limit with a known reset.
+  defp given_up_recovery(state, named_run) do
     thread = StreamState.list(state, "thread") |> List.first()
     runs = StreamState.list(state, "run")
     run = HalC2.Projection.Shell.latest_run(runs)
@@ -5792,21 +5966,14 @@ defmodule HalC2.Orchestration do
         previous != nil and previous["runId"] == run["id"] and
           previous["resetAt"] == failure["resetAt"]
 
-      recovery =
-        if same?,
-          do: %{previous | "autoResume" => false},
-          else: %{
-            "runId" => run["id"],
-            "resetAt" => failure["resetAt"],
-            "autoResume" => false,
-            "snooze" => false
-          }
-
-      # A second stop changes nothing, and `upsert/4` returns nil for that.
-      {List.wrap(upsert(state, "thread", thread["id"], &Map.put(&1, "limitRecovery", recovery))),
-       true}
-    else
-      {[], false}
+      if same?,
+        do: %{previous | "autoResume" => false},
+        else: %{
+          "runId" => run["id"],
+          "resetAt" => failure["resetAt"],
+          "autoResume" => false,
+          "snooze" => false
+        }
     end
   end
 
@@ -6307,22 +6474,61 @@ defmodule HalC2.Orchestration do
   end
 
   @doc """
-  The changes that close the questions asked in the background that the message of run
-  `run_id` answers, when the user wrote it, for the transaction that marks the run
-  running: the agent gets a message when its provider takes the run, not while it waits
-  in the queue, where the user can still take it back, nor when the run is refused
-  before the provider has it. A steer closes them once its provider takes it
-  (`steer_taken/2`).
+  What the provider taking run `run_id` means for its message, for the transaction that
+  marks the run running: the agent gets a message then, not while it waits in the queue,
+  where the user can still take it back, nor when the run is refused before the provider
+  has it.
+
+  It closes the questions asked in the background that the message answers, when the user
+  wrote it (a steer closes them once its provider takes it, `steer_taken/2`), and the
+  message is marked with the model or effort that took effect with it
+  (`HalC2.Orchestration.SelectionChange`).
   """
   @spec run_taken(StreamState.t(), String.t()) :: [tuple]
   def run_taken(state, run_id) do
     case StreamState.fetch(state, "run", run_id) do
-      %{"userMessageId" => id} when is_binary(id) ->
-        written_over(state, StreamState.fetch(state, "message", id))
+      %{"userMessageId" => id} = run when is_binary(id) ->
+        # The run is no change from itself: a later turn of it marks what its first did.
+        others = state |> StreamState.list("run") |> Enum.reject(&(&1["id"] == run_id))
+
+        written_over(state, StreamState.fetch(state, "message", id)) ++
+          mark_change(state, id, SelectionChange.since(others, run["modelSelection"]))
 
       _ ->
         []
     end
+  end
+
+  @doc """
+  The changes for running run `run_id` going on with the `selection` of steer `message_id`,
+  which its runtime took: the steer is marked with what changed, and the run says what it
+  runs on now, which the next message is compared with.
+  """
+  @spec selection_steered(StreamState.t(), String.t(), String.t() | nil, map) :: [tuple]
+  def selection_steered(state, run_id, message_id, selection) do
+    run = StreamState.fetch(state, "run", run_id) || %{}
+    selection = Map.put_new(selection, "instanceId", run["modelSelection"]["instanceId"])
+    change = SelectionChange.since(StreamState.list(state, "run"), selection)
+
+    steered =
+      upsert(state, "run", run_id, fn run ->
+        if run && not Selection.same_selection?(selection, SelectionChange.ran_on(run)),
+          do: Map.put(run, "steeredSelection", selection)
+      end)
+
+    List.wrap(steered) ++ mark_change(state, message_id, change)
+  end
+
+  defp mark_change(_state, _message_id, nil), do: []
+
+  defp mark_change(state, message_id, change) do
+    state
+    |> upsert(
+      "turn-item",
+      "turn-item:user:#{message_id}",
+      &(&1 && Map.put(&1, "selectionChange", change))
+    )
+    |> List.wrap()
   end
 
   # The changes that close the questions `message`, which the provider took (a run it
@@ -6549,7 +6755,7 @@ defmodule HalC2.Orchestration do
   defp thread_fields("thread.delete", _, _, at), do: %{"deletedAt" => at}
 
   # Settling is "I'm done with this": it parks the thread, clears its pinned and active
-  # places and ends its snooze (thread.unsnoozed).
+  # places, ends its snooze (thread.unsnoozed) and gives up a limit stop's armed resume.
   # Settling a settled thread again keeps the time it was settled.
   defp thread_fields("thread.settle", command, thread, at) do
     kept =
@@ -6943,7 +7149,22 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  defp limit_recovery(state, %{"type" => "thread.settle"}, thread, _at),
+    do: settled_recovery(state, thread)
+
   defp limit_recovery(_state, _command, _thread, _at), do: %{}
+
+  # Settling gives up the resume as a stop does, armed yet or not, so the thread starts no
+  # run once it is unsettled (upstream #28360).
+  defp settled_recovery(state, thread) do
+    case given_up_recovery(state, nil) || thread["limitRecovery"] do
+      nil ->
+        %{}
+
+      recovery ->
+        %{"limitRecovery" => Map.merge(recovery, %{"autoResume" => false, "snooze" => false})}
+    end
+  end
 
   # A choice the update leaves out keeps the one made for the same run, reset and agent.
   defp choice(update, previous, keep?, key) do
@@ -6968,10 +7189,13 @@ defmodule HalC2.Orchestration do
     reset = JS.epoch_ms(update["resetAt"])
 
     cond do
+      thread["settledOverride"] == "settled" ->
+        {:error, "A settled thread cannot configure recovery. Unsettle it first."}
+
       update["snooze"] == true and reset != nil and reset <= now ->
         {:error, "The reset time has passed. Retry the thread manually."}
 
-      reset == nil or thread["archivedAt"] != nil or thread["settledOverride"] == "settled" or
+      reset == nil or thread["archivedAt"] != nil or
         run == nil or run["id"] != update["runId"] or failure["class"] != "usage_limit" or
         failure["resetAt"] != update["resetAt"] or
         reset <= JS.epoch_ms(run["completedAt"] || run["requestedAt"]) or
@@ -7056,8 +7280,9 @@ defmodule HalC2.Orchestration do
   end
 
   # A snoozed thread rests until its wake time, so it must be able to: no approval may be
-  # waiting on the user and no queued run may be about to start. A question waits in the
-  # snoozed thread for its answer (upstream #20058, `Settlement.snoozed?/2`).
+  # waiting on the user and no queued run may be about to start. A held run is not: nothing
+  # starts it by itself. A question waits in the snoozed thread for its answer (upstream
+  # #20058, `Settlement.snoozed?/2`).
   defp refusal("thread.snooze", command, _thread, state) do
     id = command["threadId"]
     until = command["snoozedUntil"]
@@ -7071,7 +7296,7 @@ defmodule HalC2.Orchestration do
 
       Enum.any?(
         StreamState.list(state, "run"),
-        &(&1["status"] == "queued" and not agent_run?(state, &1))
+        &(&1["status"] == "queued" and &1["queueHeld"] != true and not agent_run?(state, &1))
       ) ->
         {:error, "Thread #{id} has a queued run and cannot be snoozed."}
 
@@ -7242,7 +7467,8 @@ defmodule HalC2.Orchestration do
 
             # A deleted thread's sessions stop before the thread goes.
             changes =
-              deleted_thread(type, state, at) ++ [change | archived_queue(type, state, at)]
+              deleted_thread(type, state, at) ++
+                [change | archived_queue(type, state, at)] ++ picked_after(type, state, fields)
 
             changes = Enum.reject(changes, &is_nil/1)
             extra = link_reply(type, command, thread, changes, at)
@@ -8074,6 +8300,16 @@ defmodule HalC2.Orchestration do
       else: :ok
   end
 
+  @no_worktree "This thread's worktree could not be set up. Retry the setup to run what waits for it."
+
+  # Why nothing in the thread's queue may start: the worktree that could not be made.
+  # One still being made holds nothing back for the user to resume.
+  defp awaited(state, thread_id) do
+    if AwaitedWorktree.missing?(state, StreamState.get(state, "thread")[thread_id]) and
+         not Enum.any?(StreamState.list(state, "run"), &(&1["status"] == "preparing")),
+       do: @no_worktree
+  end
+
   # Why `queued-run.start` did not start `run_id` (`decide_next/3` said idle). The
   # named run is checked before any active turn: it may itself be that turn (the
   # queue started it, or a double click), and then it is not queued at all.
@@ -8104,6 +8340,9 @@ defmodule HalC2.Orchestration do
 
       Enum.any?(runs, &(&1["status"] in @active_statuses)) ->
         "Another turn started first, so the message stays queued. Steer the running turn with it instead."
+
+      AwaitedWorktree.missing?(state, thread) ->
+        @no_worktree
 
       true ->
         "Queued run #{run_id} is not queued."
@@ -8156,7 +8395,7 @@ defmodule HalC2.Orchestration do
     newest = runs |> Enum.filter(& &1["startedAt"]) |> Enum.max_by(& &1["ordinal"], fn -> nil end)
 
     if runnable?(thread) and match?(%{"status" => "completed"}, newest) and
-         not worktree_missing?(state, thread) do
+         not AwaitedWorktree.missing?(state, thread) do
       limited = limit_held(state, newest["providerInstanceId"] || "codex")
 
       for %{"queueHeld" => true, "id" => id} = run <- queued_runs(state),
@@ -8222,8 +8461,9 @@ defmodule HalC2.Orchestration do
     # unarchived and the queue resumed or another turn ends. A moving or moved
     # thread starts nothing here either: this is the transaction that starts a
     # run, so the guard cannot be raced by a move marked after an earlier
-    # caller's check (a refused promote's interrupt, say).
-    with true <- runnable?(thread),
+    # caller's check (a refused promote's interrupt, say). Nor does one whose worktree
+    # could not be made: the run would work in the project's own checkout.
+    with true <- runnable?(thread) and not AwaitedWorktree.missing?(state, thread),
          false <- Enum.any?(runs, &(&1["status"] in @active_statuses)),
          %{} = next <- Enum.find(queued_runs(state), pick),
          %{} = message <- StreamState.get(state, "message")[next["userMessageId"]] do
@@ -8268,11 +8508,15 @@ defmodule HalC2.Orchestration do
   defp decide_message(state, thread_id, command) do
     thread = StreamState.get(state, "thread")[thread_id]
     runs = StreamState.list(state, "run")
-    command = late_delivery(runs, command)
+    command = runs |> late_delivery(command) |> continued_mode(state)
 
     cond do
       thread == nil ->
         {[], {:error, "unknown thread #{thread_id}"}}
+
+      # A client that does not know a mode cannot read a run that names it.
+      command["interactionMode"] not in [nil, "default", "plan"] ->
+        {[], {:error, "#{inspect(command["interactionMode"])} is not an interaction mode."}}
 
       # A client retrying a send after a reconnect repeats its message id, possibly
       # while the first send is still in flight. A message the thread already has
@@ -8421,17 +8665,20 @@ defmodule HalC2.Orchestration do
 
       true ->
         {released, released_state} = release(state, thread, command)
+        awaits_worktree = AwaitedWorktree.missing?(state, thread)
 
         # A message the user queues while the queue stays held waits there, held too
-        # (`queue_run/5`), as does one queued after the thread's worktree could not be
-        # made: started, it would run in the project checkout.
-        if released == [] and queued_by_user?(command) and
-             (worktree_missing?(state, thread) or
+        # (`queue_run/5`). While the thread's worktree could not be made, any message
+        # does, whoever sent it and however: started, it would run in the project
+        # checkout (upstream #23618).
+        if awaits_worktree or
+             (released == [] and queued_by_user?(command) and
                 waits_held?(state, thread, command)) do
-          {[{"run", id, %{"s" => run}} | rest], result} =
+          {[{"run", id, %{"s" => run}} | rest], {:ok, :queued}} =
             queue_run(state, thread, runs, command, nil)
 
-          {[{"run", id, %{"s" => Map.put(run, "queueHeld", true)}} | rest], result}
+          {[{"run", id, %{"s" => Map.put(run, "queueHeld", true)}} | rest],
+           {:ok, if(awaits_worktree, do: :awaits_worktree, else: :queued)}}
         else
           case behind_ready_queue(released_state, thread, runs, command) do
             {changes, {:ok, _turn} = result} ->
@@ -8484,6 +8731,37 @@ defmodule HalC2.Orchestration do
 
   defp continuation_refusal(_state, _command), do: nil
 
+  # What goes on from a stopped run works in the mode that run did, unless the command
+  # names one: the run's own, or the thread's where it had none (`picked_after/3`).
+  defp continued_mode(command, state) do
+    run_id = command["resumedRunId"] || command["usageLimitContinuationOfRunId"]
+    run = is_binary(run_id) && StreamState.fetch(state, "run", run_id)
+
+    if run && command["interactionMode"] == nil,
+      do: Entities.in_run(command, run),
+      else: command
+  end
+
+  # A mode the user picks once a run is over is for what goes on from it too, so the run
+  # no longer keeps its own. One picked while it works is for the messages after it.
+  defp picked_after("thread.interaction-mode.set", state, fields) do
+    with true <- is_map_key(fields, "interactionMode"),
+         %{"interactionMode" => _, "status" => status, "id" => id} <- newest_begun(state),
+         true <- status not in @active_statuses,
+         do: [upsert(state, "run", id, &Map.delete(&1, "interactionMode"))],
+         else: (_ -> [])
+  end
+
+  defp picked_after(_type, _state, _fields), do: []
+
+  # The newest run the thread began still, however far that got.
+  defp newest_begun(state) do
+    state
+    |> StreamState.list("run")
+    |> Enum.reject(&(&1["status"] in ~w(queued cancelled rolled_back)))
+    |> Enum.max_by(& &1["ordinal"], fn -> %{} end)
+  end
+
   # A Resume of a turn the provider took, which says nothing: a request that was never
   # sent has text, a file or context of its own.
   defp goes_on?(command) do
@@ -8500,11 +8778,7 @@ defmodule HalC2.Orchestration do
     run = StreamState.get(state, "run")[run_id]
     instance = run["providerInstanceId"] || "codex"
 
-    newest =
-      state
-      |> StreamState.list("run")
-      |> Enum.reject(&(&1["status"] in ~w(queued cancelled rolled_back)))
-      |> Enum.max_by(& &1["ordinal"], fn -> %{} end)
+    newest = newest_begun(state)
 
     saved =
       get_in(StreamState.get(state, "provider-thread"), [
@@ -8565,7 +8839,7 @@ defmodule HalC2.Orchestration do
   # (`limit_held/2`) stays held.
   defp release(state, thread, command) do
     released =
-      if sent_by_user?(command) and not worktree_missing?(state, thread) do
+      if sent_by_user?(command) and not AwaitedWorktree.missing?(state, thread) do
         limited = limit_held(state, message_instance(thread, command))
 
         for %{"queueHeld" => true, "id" => id} <- queued_runs(state),
@@ -8619,27 +8893,6 @@ defmodule HalC2.Orchestration do
       command["scheduledTaskId"] == nil and command["fromSteer"] != true and
       command["deliveryIntent"] not in ["steer", "restart"] and
       get_in(command, ["dispatchMode", "type"]) not in ["steer_active", "restart_active"]
-  end
-
-  # The thread was to work in a worktree of its own that could not be made, and
-  # still has none: what it was sent waits for one. Only since the last run that
-  # started: a thread the user went on with in the project checkout works there.
-  defp worktree_missing?(state, thread) do
-    {waiting, others} =
-      state
-      |> StreamState.list("run")
-      |> Enum.split_with(
-        &(get_in(&1, ["workspacePreparation", "type"]) == "worktree" and
-            &1["status"] in ~w(preparing failed cancelled interrupted))
-      )
-
-    last_started =
-      others
-      |> Enum.filter(& &1["startedAt"])
-      |> Enum.map(& &1["ordinal"])
-      |> Enum.max(fn -> 0 end)
-
-    thread["worktreePath"] == nil and Enum.any?(waiting, &(&1["ordinal"] > last_started))
   end
 
   # The delivery of a message whose turn moved on before it arrived.
@@ -8952,7 +9205,7 @@ defmodule HalC2.Orchestration do
 
     # The only workspace a run waits for is a worktree (a launch defers its start
     # for nothing else), so every prepared run carries it: a failure to make it
-    # holds what is queued behind the run (`fail_prepared/5`, `worktree_missing?/2`).
+    # holds what is queued behind the run (`fail_prepared/5`, `AwaitedWorktree.missing?/2`).
     run =
       Map.merge(run, %{
         "status" => "preparing",
@@ -8960,8 +9213,13 @@ defmodule HalC2.Orchestration do
         "workspacePreparation" => command["workspacePreparation"] || %{"type" => "worktree"}
       })
 
-    at = run["requestedAt"]
-    message_id = run["userMessageId"]
+    {[{"run", run_id, %{"s" => run}} | rest] ++
+       prepared_items(state, thread, run, command, run["requestedAt"]),
+     {:ok, {:prepared, run_id}}}
+  end
+
+  # The user's `message` on the thread, then the "Preparing workspace" item.
+  defp prepared_items(state, thread, %{"id" => run_id} = run, message, at) do
     ordinal = next_ordinal(state)
 
     ids = %{
@@ -8971,7 +9229,7 @@ defmodule HalC2.Orchestration do
       provider_thread: run["providerThreadId"]
     }
 
-    user_item = message_item(ids, message_id, ordinal, at, command, "turn_start")
+    user_item = message_item(ids, run["userMessageId"], ordinal, at, message, "turn_start")
 
     preparation =
       Entities.turn_item(
@@ -8987,11 +9245,10 @@ defmodule HalC2.Orchestration do
         }
       )
 
-    {[{"run", run_id, %{"s" => run}} | rest] ++
-       [
-         create("turn-item", user_item["id"], user_item),
-         create("turn-item", preparation["id"], preparation)
-       ], {:ok, {:prepared, run_id}}}
+    [
+      create("turn-item", user_item["id"], user_item),
+      create("turn-item", preparation["id"], preparation)
+    ]
   end
 
   defp preparation_item_id(run_id), do: "turn-item:workspace-preparation:#{run_id}"
@@ -9009,6 +9266,12 @@ defmodule HalC2.Orchestration do
       do: %{},
       else: %{"selectionPicked" => is_map(command["modelSelection"])}
   end
+
+  # The mode `command` was sent in, for its run to keep; nothing when it names none.
+  defp sent_in(%{"interactionMode" => mode}) when is_binary(mode),
+    do: %{"interactionMode" => mode}
+
+  defp sent_in(_command), do: %{}
 
   # A message for later: its run waits in the queue, with the message itself. A
   # restart puts it first and asks for the active run to be interrupted.
@@ -9050,6 +9313,7 @@ defmodule HalC2.Orchestration do
       |> Map.put("status", "queued")
       |> then(&if(held, do: Map.put(&1, "queueHeld", true), else: &1))
       |> Map.merge(queued_pick(command))
+      |> Map.merge(sent_in(command))
 
     message =
       Entities.message(ids, message_id, "user", command["text"] || "", false, at)
@@ -9367,6 +9631,7 @@ defmodule HalC2.Orchestration do
               text: provider_text,
               attachments: attachments,
               model: selection["model"],
+              window: HalC2.Acp.context_window(selection),
               scheduled?: command["scheduledTaskId"] != nil
             }
           )
@@ -9610,7 +9875,9 @@ defmodule HalC2.Orchestration do
               create(
                 "run",
                 ids.run,
-                Map.merge(Entities.run(ids, ordinal, selection, at), sent_tokens)
+                Entities.run(ids, ordinal, selection, at)
+                |> Map.merge(sent_tokens)
+                |> Map.merge(sent_in(command))
               )
           ),
           create("run-attempt", ids.attempt, Entities.attempt(ids)),
@@ -9707,7 +9974,8 @@ defmodule HalC2.Orchestration do
       # How assistant text is written as it streams (`TurnWriter.flush/2`).
       streaming_mode:
         HalC2.Settings.for_project(thread["projectId"])["responseStreamingMode"] || "paragraph",
-      interaction_mode: thread["interactionMode"] || "default",
+      interaction_mode:
+        Entities.in_run(thread, queued || sent_in(command))["interactionMode"] || "default",
       attachments: attachments,
       # A Resume of a turn the provider took (`Handoff.bare_resume?/1`).
       resume: goes_on?(command),

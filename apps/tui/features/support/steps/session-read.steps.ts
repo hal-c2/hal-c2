@@ -19,6 +19,7 @@ import {
   sectionState,
   type SettingsWorld,
 } from "../settingsWorld.ts";
+import { elapse, type ReconnectWorld, useManualTimers } from "../reconnectWorld.ts";
 import { settle } from "../world.ts";
 import { runPaletteCommand } from "./controls.steps.ts";
 
@@ -61,7 +62,9 @@ class StepClock implements SessionTimers {
   }
 }
 
-interface SessionWorld extends SettingsWorld {
+interface SessionWorld extends SettingsWorld, ReconnectWorld {
+  /** What the page said while the session could not be read. */
+  whileFailing?: string[];
   sessionClock?: StepClock;
   /** How long the environment takes to describe the session, in ms. */
   sessionTakesMs?: number;
@@ -69,10 +72,11 @@ interface SessionWorld extends SettingsWorld {
 
 const APP_VERSION = "1.4.0";
 const UPDATE_ROW = "This machine 1.3.0 → 1.4.0 · Update server";
+const UPDATE_ENDED = "1.4.0 cannot run on this machine.";
 const UNDESCRIBED =
-  "This environment did not describe your session within 60 seconds. Open settings again to ask it again.";
+  "This environment did not describe your session within 60 seconds. It is asked again every 30 seconds while this page is open.";
 const REFUSED =
-  "This environment refused to describe your session: This session may not be described. Open settings again to ask it again.";
+  "This environment refused to describe your session: This session may not be described. It is asked again every 30 seconds while this page is open.";
 
 const clock = (ctx: SessionWorld) => ctx.sessionClock!;
 
@@ -116,22 +120,27 @@ async function expectFailure(ctx: SessionWorld, failure: string): Promise<void> 
   expect(pane).toContain(failure);
 }
 
+/** This machine runs a server behind the app, which it updates as a service. */
+function serverBehind(ctx: SessionWorld): void {
+  ctx.hostOptions = {
+    dismissedUpdates: memoryMutedThreads(),
+    ...ctx.hostOptions,
+    appVersion: APP_VERSION,
+  };
+  const local = fixture(ctx).local;
+  local.serverVersion = "1.3.0";
+  local.capabilities = { serverSelfUpdate: "boot-service" };
+}
+
 step(
   "the environment takes {int} seconds to describe the user's session",
   (ctx: SessionWorld, seconds: number) => {
-    // This machine runs a server behind the app, which it updates as a service.
-    ctx.hostOptions = {
-      dismissedUpdates: memoryMutedThreads(),
-      ...ctx.hostOptions,
-      appVersion: APP_VERSION,
-    };
-    const local = fixture(ctx).local;
-    local.serverVersion = "1.3.0";
-    local.capabilities = { serverSelfUpdate: "boot-service" };
-    mc(ctx).on("server.updateServer", (payload) => ({
-      targetVersion: payload.targetVersion,
-      method: "boot-service",
-    }));
+    serverBehind(ctx);
+    // The update ends at once, with the machine still behind: one under way would be waited
+    // for, and not offered again to the page this scenario opens next.
+    mc(ctx).on("server.updateServer", () => {
+      throw new Error(UPDATE_ENDED);
+    });
     ctx.sessionClock = new StepClock();
     ctx.sessionTakesMs = seconds * 1000;
     mc(ctx).session.timers = ctx.sessionClock;
@@ -181,6 +190,7 @@ step("settings stay changeable once the session arrives", async (ctx: SessionWor
   await expectChangeable(ctx, "once the session arrived");
   await chooseRow(ctx, "This machine");
   expect(mc(ctx).callsTo("server.updateServer")).toHaveLength(1);
+  expect(await paneWords(ctx)).toContain(`This machine update failed: ${UPDATE_ENDED}`);
 });
 
 step(
@@ -223,5 +233,75 @@ step(
     await reopenUpdates(ctx);
     await settle(ctx);
     await expectChangeable(ctx, "once it answered");
+  },
+);
+
+// --- A check that fails while the connection is up (settings/connections.feature) ----
+//
+// What the terminal shows of the session's permissions is what they mean for updating this
+// machine: the server row offers the update, or names the permissions that are missing.
+
+step("the user's environment reconnects", async (ctx: SessionWorld) => {
+  serverBehind(ctx);
+  useManualTimers(ctx);
+  mc(ctx).sessionScopes = ["orchestration:read", "orchestration:operate", "access:write"];
+  await connected(ctx);
+  ctx.fake!.emitConnection("reconnecting");
+  await settle(ctx);
+});
+
+step(
+  "checking the session's permissions fails once the connection is up",
+  async (ctx: SessionWorld) => {
+    mc(ctx).session.refusal = "The session store is busy.";
+    ctx.fake!.emitConnection("connected");
+    await openUpdates(ctx);
+    await settle(ctx);
+    ctx.whileFailing = [await paneWords(ctx)];
+  },
+);
+
+step(
+  "the check succeeds on a later try while the connection stays up",
+  async (ctx: SessionWorld) => {
+    let before = asked(ctx);
+    // The next try fails too, and does not end the trying.
+    elapse(ctx, 30_000);
+    await settle(ctx);
+    expect(asked(ctx)).toBe(before + 1);
+    ctx.whileFailing!.push(await paneWords(ctx));
+    mc(ctx).session.refusal = null;
+    before = asked(ctx);
+    elapse(ctx, 30_000);
+    await settle(ctx);
+    expect(asked(ctx)).toBe(before + 1);
+  },
+);
+
+step(
+  "the environment's permissions are shown without the user reconnecting",
+  async (ctx: SessionWorld) => {
+    const pane = await paneWords(ctx);
+    expect(pane).toContain(
+      "Updating a server needs a session that can manage this machine and use its terminal (terminal:operate).",
+    );
+    expect(pane).not.toContain("refused to describe your session");
+    // Answered: nothing is asked any more.
+    const before = asked(ctx);
+    elapse(ctx, 30_000);
+    await settle(ctx);
+    expect(asked(ctx)).toBe(before);
+  },
+);
+
+step(
+  "while it was failing the user was told the check will be tried again",
+  (ctx: SessionWorld) => {
+    expect(ctx.whileFailing).toHaveLength(2);
+    for (const pane of ctx.whileFailing!) {
+      expect(pane).toContain(
+        "This environment refused to describe your session: The session store is busy. It is asked again every 30 seconds while this page is open.",
+      );
+    }
   },
 );

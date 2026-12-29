@@ -49,7 +49,7 @@ export interface EnvProject {
   machine?: string;
   workspaceRoot: string;
   /** What makes checkouts on several machines one project. */
-  repositoryIdentity?: { canonicalKey: string } | null;
+  repositoryIdentity?: { canonicalKey: string; displayName?: string; name?: string } | null;
   defaultModelSelection: { instanceId: string; model: string };
   createdAt: string;
   updatedAt: string;
@@ -82,6 +82,9 @@ export interface EnvThread {
   snoozedUntil: string | null;
   snoozedAt: string | null;
   pinnedAt: string | null;
+  /** Where the user placed it among the pinned, or the active, threads; absent when they never did. */
+  pinOrderKey?: string | null;
+  activeOrderKey?: string | null;
   /** Set while the user has turned automatic settlement off for the thread. */
   autoSettleDisabledAt?: string | null;
   session: { status: string } | null;
@@ -108,6 +111,7 @@ export interface EnvThread {
     rootThreadId: string;
     parentThreadId: string | null;
     relationshipToParent: "subagent" | "fork" | null;
+    sideChat?: boolean;
   };
 }
 
@@ -398,8 +402,19 @@ function installClient(ctx: World): void {
       return update(id, (next) => {
         next.settledOverride = "settled";
         next.settledAt = nowIso(ctx);
+        // Settling clears the thread's place, as HalC2.Orchestration's does.
+        next.pinnedAt = null;
+        next.pinOrderKey = null;
+        next.activeOrderKey = null;
       });
     },
+    restoreThreadPlace: (id, { pinned, orderKey }) =>
+      update(id, (thread) => {
+        if (pinned) {
+          thread.pinnedAt = nowIso(ctx);
+          thread.pinOrderKey = orderKey;
+        } else thread.activeOrderKey = orderKey;
+      }),
     unsettleThread: (id) =>
       update(id, (thread) => {
         thread.settledOverride = "active";
@@ -455,11 +470,12 @@ function installClient(ctx: World): void {
       return thread.id as never;
     },
   });
-  fake.override("interrupt", (id) =>
-    update(id, (thread) => {
+  fake.override("interrupt", async (id) => {
+    await update(id, (thread) => {
       thread.session = { status: "ready" };
-    }),
-  );
+    });
+    return true;
+  });
   // A thread its plugin keeps is refused before anything else is asked.
   const refuseKept = (id: string) => {
     const plugin = environment.kept[id];

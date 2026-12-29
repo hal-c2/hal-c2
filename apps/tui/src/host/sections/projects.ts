@@ -127,6 +127,8 @@ export function projectsSection(
 ): SettingsSection {
   const { client, store } = host;
   let view: View = { kind: "list" };
+  /** The machine whose projects are listed, kept until the user picks another; null is all. */
+  let machineId: string | null = null;
   let unsubscribe: (() => void) | null = null;
   // Each project's hal-c2.json as last read (null: none, or not valid).
   const files = new Map<string, HalC2ProjectFile | null>();
@@ -142,8 +144,6 @@ export function projectsSection(
   const projects = (): ReadonlyArray<ShellProject> => store.getState().shell?.projects ?? [];
   const project = (id: string) => projects().find((candidate) => candidate.id === id) ?? null;
   const scriptsOf = (target: ShellProject): ReadonlyArray<ProjectScript> => target.scripts ?? [];
-  const threadCount = (id: string) =>
-    (store.getState().shell?.threads ?? []).filter((thread) => thread.projectId === id).length;
 
   /**
    * The MC that owns `target`: this machine when alone or matching the cluster's
@@ -467,8 +467,29 @@ export function projectsSection(
     if (projects().length === 0) {
       items.push({ kind: "note", text: "No projects yet. Add one from the command palette." });
     }
+    const machines = store.getState().shell?.machines ?? [];
+    // A chosen machine that has left the cluster: every machine's again.
+    const only = machines.find((machine) => machine.id === machineId) ?? null;
+    if (machines.length > 1) {
+      items.push({
+        kind: "row",
+        id: "machine",
+        label: "Machine",
+        value: only?.label ?? "All machines",
+        run: () => {
+          machineId = machines[only ? machines.indexOf(only) + 1 : 0]?.id ?? null;
+          host.refresh();
+        },
+      });
+    }
     const { pickable, pinned, archived } = organizeProjects(projects());
-    for (const entry of [...pickable, ...archived]) {
+    const listed = [...pickable, ...archived].filter(
+      (entry) => only === null || (entry.machineId ?? machines[0]!.id) === only.id,
+    );
+    if (only && listed.length === 0) {
+      items.push({ kind: "note", text: `No projects on ${only.label}.` });
+    }
+    for (const entry of listed) {
       items.push({
         kind: "row",
         id: `project-${entry.id}`,

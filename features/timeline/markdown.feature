@@ -161,7 +161,7 @@ Feature: Formatted messages
   # Upstream #22777: Arabic and Hebrew read and line up right to left. Each block takes the
   # direction of most of its words, each word voting by its first letter, inline code not voting
   # and a tie going to the first word, so a few English terms do not flip a line.
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Each block of a reply reads in the direction of most of its words
     When the agent answers with the <block> "<text>"
     Then the <block> reads <direction>, its bullets, numbers or rule on that side
@@ -175,14 +175,14 @@ Feature: Formatted messages
   # Upstream #26095: a mostly Arabic paragraph with one long English sentence had more English
   # words and read left to right. Each sentence now votes by its words, and the block goes the way
   # most of its sentences do; "index.ts" or "v1.2" do not end a sentence.
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A paragraph of mostly right-to-left sentences reads right to left
     When the agent answers with a paragraph of three Arabic sentences and one long English sentence
     And the paragraph has more English words than Arabic ones
     Then the paragraph reads right to left
 
   # Upstream #22777: Arabic and Hebrew text reads and navigates right to left, with code kept left to right.
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Code inside right-to-left text stays left to right
     When the agent answers in Arabic with "fetch()" in inline code and a code block after it
     Then "fetch()" and the code block read left to right
@@ -196,19 +196,23 @@ Feature: Formatted messages
 
   # Upstream #24050: the same word-majority rule now covers what sits around a message, and code
   # and links in a message or question do not vote.
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Right-to-left text around a message reads right to left
     When the user writes <text> in Hebrew
     Then <shown> reads right to left and lines up on the right
 
     Examples:
-      | text                                 | shown                                                 |
-      | a comment on a cited passage         | the comment box, the citation chip and its popover    |
-      | a comment on a diff line             | the comment box and the saved comment                 |
-      | a message with images and files      | the message, its images and file rows starting on the right |
+      | text                            | shown                                                       |
+      | a message with images and files | the message, its images and file rows starting on the right |
+
+    @backlog
+    Examples:
+      | text                         | shown                                              |
+      | a comment on a cited passage | the comment box, the citation chip and its popover |
+      | a comment on a diff line     | the comment box and the saved comment              |
 
   # Upstream #24050
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A question set reads in the direction of most of its text
     Given the agent asks two questions in Hebrew, with options holding a code block and "Node.js"
     Then each header, option label and description reads in its own direction
@@ -280,7 +284,7 @@ Feature: Formatted messages
     Then the clipboard holds "apps/server-ex"
   # Upstream #26639: a double-click on inline code selected only up to a hyphen.
   # Upstream #36936: reversed #26639 so a double-click selects a word within inline code.
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A double-click inside inline code selects one word
     Given the agent answers "Run `git status` again."
     When the user double-clicks "status" in the reply
@@ -313,8 +317,8 @@ Feature: Formatted messages
       | Markdown |
       | CSV      |
 
-  # Passes today; upstream #26449 removed the collapsed mode, see the backlog scenario below.
-  @shared
+  # Upstream #26449 removed the collapsed mode, and the TUI has none; see the scenario below.
+  @desktop @mobile
   Scenario: Table cells can be collapsed and expanded
     Given the agent's reply has a table with a long cell
     When the user collapses the table cells
@@ -332,7 +336,7 @@ Feature: Formatted messages
 
   # Upstream #20878: an expanded table kept its full width, so wrapped columns ran out of view.
   # Upstream #26449: every table opens this way, whatever the word wrap setting and the width.
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A wide table fits the conversation with its cells wrapped
     Given the agent's reply has a table wider than the conversation, with long prose cells
     When the user looks at the reply
@@ -341,7 +345,7 @@ Feature: Formatted messages
 
   # Upstream #26449: tables have no collapsed mode any more; every table wraps its cells and
   # fits the conversation. This replaces "Table cells can be collapsed and expanded".
-  @shared @backlog @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A table offers no collapsed mode
     Given the agent's reply has a table with a long cell
     When the user looks at the reply
@@ -349,7 +353,7 @@ Feature: Formatted messages
     And the table offers no way to collapse its cells
 
   # Upstream #26449: a short link label such as "#9514" is not broken inside a narrow column.
-  @shared @backlog @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A short link in a narrow table column stays whole
     Given the agent's reply has a table whose narrow column links "#9514"
     When the user looks at the reply
@@ -527,7 +531,7 @@ Feature: Formatted messages
     And a formula the agent is still writing is shown as text until it is finished
 
   # Upstream #22367: a horizontal rule blended into dark themes, in replies and in the composer.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A horizontal rule stays visible in a dark theme
     Given the user picked a dark theme
     When a reply or the composer holds a horizontal rule
@@ -547,7 +551,7 @@ Feature: Formatted messages
 
   # Upstream #29355: the phone turned "<br>" in a table cell into a space, so items ran together,
   # and copying lost the breaks.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A line break in a table cell is kept and copied back as "<br>"
     Given the agent's reply has a table cell "Apples<br>Pears"
     When the user looks at the reply
@@ -683,7 +687,7 @@ Feature: Formatted messages
     And following the chip opens "outputs/report.xlsx" at line 7
 
   # Upstream #26871: a full stop after a file chip could wrap onto the next line by itself.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Punctuation after a file chip stays on the chip's line
     Given the agent's reply ends a sentence with a file chip followed by a full stop
     When the chip reaches the end of a line
@@ -705,14 +709,14 @@ Feature: Formatted messages
       | "notes #2/plan?.md"               |
 
   # Upstream #25802: a relative link with non-ASCII folder or file names was a web link.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A relative link in any script is a file chip
     When the agent's reply holds "[exam](pastexam/線性代數/考試.pdf)"
     Then it is shown as a file chip for "pastexam/線性代數/考試.pdf", not as a web link
 
   # Upstream #28637: route file names from Next.js, SvelteKit and TanStack Router, and npm scope
   # folders, were not file links unless written with "./".
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: A relative link with routing punctuation is a file chip
     When the agent's reply holds "[<name>](<path>)"
     Then it is shown as a file chip for "<path>", not as a web link
@@ -726,7 +730,7 @@ Feature: Formatted messages
       | index.ts              | node_modules/@scope/pkg/index.ts         |
 
   # Upstream #28637: a bare name with "@" stays an address, not a file.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A bare e-mail address as a link target is not a file chip
     When the agent's reply holds "[write](me@example.com)"
     Then it is not shown as a file chip
@@ -740,7 +744,7 @@ Feature: Formatted messages
     And the clipboard holds "Hello World (Document template)"
 
   # Upstream #14778: a copied task list keeps its nested items and code blocks where they were.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A selected task list is copied with its nesting intact
     Given a reply holds a task list with nested items and a code block under one item
     When the user selects the list and copies it
@@ -749,7 +753,7 @@ Feature: Formatted messages
 
   # Upstream #29755: copying a selection dropped blank lines inside a code block in a list item or
   # quote, and after a fence written inside a longer fence.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario Outline: A copied code block keeps its blank lines when it sits <where>
     Given a reply holds a Python code block with two blank lines before "def main():", <where>
     When the user selects the reply and copies it
@@ -1122,7 +1126,7 @@ Feature: Formatted messages
       | qml   | coloured as QML    |
 
   # Upstream #27144: plain-text code blocks drew their own near-white text whatever the theme's text colour.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario Outline: A plain-text code block uses the theme's text colour
     Given the user's theme has a muted grey text colour
     And the agent's reply has a code block whose fence reads "<fence>"
@@ -1187,16 +1191,21 @@ Feature: Formatted messages
 
   # Upstream #21353: on the phone, documents the agent shares open in the viewer; tables open
   # as tables.
-  @backlog @shared
+  @shared
   Scenario Outline: A file the agent shares opens in the file viewer
     Given the agent's reply links to "<file>" in the workspace
     When the user opens it
     Then "<file>" opens in the file viewer <shown>
 
+    @backlog-desktop @backlog-mobile
+    Examples:
+      | file          | shown              |
+      | data/q3.csv   | as a table         |
+
+    @backlog
     Examples:
       | file          | shown              |
       | docs/spec.pdf | as a document      |
-      | data/q3.csv   | as a table         |
 
   @desktop @backlog
   Scenario Outline: A file chip's menu offers what its file can do
@@ -1790,7 +1799,7 @@ Feature: Formatted messages
 
   # Upstream #22621: a thread link in a message is shown as the same chip as an attached
   # thread, with its project's icon and the thread's current title.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A link to a thread in a reply is shown as a thread chip
     Given the thread "Fix checkout" is in the project "shop"
     When the agent's reply links to "Fix checkout" with the text "that thread"
@@ -1798,7 +1807,7 @@ Feature: Formatted messages
     And following it opens "Fix checkout"
 
   # Upstream #22621: a link to a thread that is gone says so.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A link to a thread that no longer exists says so
     Given the agent's reply links to a thread that has been deleted
     When the user points at the link
@@ -1843,7 +1852,7 @@ Feature: Formatted messages
       | Open C:\a\_b                 | Open C:\a\_b                 |
       | A \*literal\* star           | A *literal* star             |
 
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A descriptive file link keeps its words
     Given a reply says "This function [validates the input](/repo/src/example.ts:12)."
     When the reply is shown
@@ -1866,7 +1875,7 @@ Feature: Formatted messages
     Then the path expands to the environment's home before project-relative resolution
 
   # Upstream #19677: missing media names the remote host and the absolute path that was checked.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A media link that is not found says where it was looked for
     Given a reply links "shots/after.png" on the environment "server"
     And the file is not there
@@ -1886,7 +1895,7 @@ Feature: Formatted messages
       | an image          |
       | a Mermaid diagram |
   # Upstream #33643: a relative file link written with Windows backslashes did not open the file.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A relative file link with backslashes opens the file
     Given the agent's reply links "src\app\main.ts"
     When the user opens the link
@@ -1895,7 +1904,7 @@ Feature: Formatted messages
   # Upstream #33943: agents cite paths relative to a package, so chat links often opened the
   # "file could not be accessed" page. A missing relative link now opens the one workspace file it
   # ends, and agents are asked to link the files they cite by absolute path.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: A relative file link that misses opens the one file it names
     Given the thread's workspace has <files>
     When the user opens the link "<link>"
@@ -1908,7 +1917,7 @@ Feature: Formatted messages
       | an "index.ts" in two packages              | index.ts                      | the link opens as written                  |
 
   # Upstream #34006: a line range such as "http.ts:42-64" was plain code, not a file link.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: A file link with a line range opens at its first line
     When the agent's reply cites "<citation>"
     Then it is a file link labelled "L42–64"
@@ -1920,7 +1929,7 @@ Feature: Formatted messages
       | http.ts#L42-L64   |
 
   # Upstream #33820: a sent message renumbered a list typed as 3 and 5 to read 3 and 4.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A sent message keeps the numbers the user typed on list items
     When the user sends a message with the list items "3. foo" and "5. bar"
     Then the sent message shows them numbered 3 and 5
@@ -1936,7 +1945,7 @@ Feature: Formatted messages
     And opening it opens Calculator
   # Upstream #23203: inline `I/W217:220` became a "W217 · L220" file chip that opened a missing
   # file and lost the spreadsheet notation.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: Inline code that only looks like a path with a line stays code
     When the agent's reply has the inline code "<code>"
     Then it is shown as <shown>
@@ -1951,7 +1960,7 @@ Feature: Formatted messages
 
   # Upstream #22239: Claude's explanatory styles wrap notes in "★ Insight" box-drawing fences,
   # which wrapped through the chat text.
-  @backlog @shared @plugin-claude @priority-low
+  @backlog-desktop @backlog-mobile @shared @plugin-claude @priority-low
   Scenario: A Claude insight is shown as a titled callout
     When the agent's reply has a note fenced as "★ Insight"
     Then the note is shown as a callout titled "Insight", without the fence lines
@@ -1959,7 +1968,7 @@ Feature: Formatted messages
     But an insight inside a code block or a user's message stays as written
   # Upstream #24433: a selection from a command into the prose around it was copied with code
   # fences, which then landed in the terminal it was pasted into.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Copying a command together with the prose around it adds no code fences
     Given a reply holds a shell command in a code block between two sentences
     When the user selects from the command into the next sentence and copies it
@@ -1972,7 +1981,7 @@ Feature: Formatted messages
     Then the leading digit of each single-digit list marker is fully visible without clipping
   # Upstream #27781: external link labels containing inline code, bold or emphasis overflowed table
   # cells and narrow layouts instead of wrapping.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Formatted link labels wrap inside table cells
     Given an agent reply contains a Markdown table cell with a link whose label is inline code or bold text wider than the column
     When the reply is rendered
@@ -1988,7 +1997,7 @@ Feature: Formatted messages
 
   # Upstream #34759: bracketed filenames such as Next.js "[id].tsx" lost their disambiguating
   # folder labels when Markdown links were built from them.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Links to bracketed filenames keep their folder labels
     Given an agent reply links to "apps/web/routes/[id].tsx" and "apps/admin/routes/[id].tsx"
     When the reply is rendered
@@ -1996,7 +2005,7 @@ Feature: Formatted messages
 
   # Upstream #34831: file links relative to a nested git worktree under a gitignored directory
   # failed to resolve because the worktree was omitted from the file index.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A file link inside a gitignored nested git worktree resolves and opens
     Given the project has a gitignored nested git worktree at ".worktrees/fix/src/app.ts"
     And the thread runs in ".worktrees/fix"
@@ -2053,19 +2062,19 @@ Feature: Formatted messages
     Then the code is visible before the user turns wrapping on
 
   # Upstream #35859: preserve single tildes in sent user messages.
-  @backlog-tui @shared @priority-high
+  @shared @priority-high
   Scenario: Single tildes survive in sent paths
     When the user sends "compare ~/one with ~/two"
     Then both paths keep their literal tildes in the message and in thread search
 
   # Upstream #35914: copying an image with a spaced path keeps it an image.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Copied Markdown preserves images with spaces in their paths
     When the user copies an image whose source is "my photos/a.png" as Markdown
     Then pasting the Markdown renders the same image
 
   # Upstream #35932: copying an alert callout keeps its alert Markdown.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Copying a whole warning preserves its Markdown
     When the user copies a complete warning from a reply
     Then the copied Markdown includes the quoted [!WARNING] marker and its body
@@ -2077,13 +2086,13 @@ Feature: Formatted messages
     Then the link is not offered as a file on drive D
 
   # Upstream #28103: preserve literal ampersands in citation Markdown paths.
-  @backlog @plugin-codex @shared @priority-high
+  @backlog-desktop @backlog-mobile @plugin-codex @shared @priority-high
   Scenario: Copied Codex citations preserve literal ampersands
     When the user copies a Codex citation for "a&copy;.txt" as Markdown and opens the copied link
     Then it points to "a&copy;.txt" with the original line number
 
   # Upstream #36712: copied inline code keeps meaningful edge spaces.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Copying inline code preserves meaningful spaces
     When the user copies inline code as Markdown with a space on each side of its text
     Then rendering the copied Markdown keeps both spaces inside the code
@@ -2097,39 +2106,39 @@ Feature: Formatted messages
     Then the complete outer address opens unchanged
 
   # Upstream #36304: reference links resolve across folded text and artifacts.
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: Reference links resolve across folded text and artifacts
     Given a reply defines a reference after a fold and an artifact
     When the user expands the reply
     Then links before and inside the fold open the defined destination
 
   # Upstream #33794: completed Markdown blocks no longer render twice.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Streaming a paragraph leaves completed paragraphs alone
     When a reply streams 30 complete paragraphs one at a time
     Then the client renders the paragraphs 30 times in total
 
   # Upstream #36830: copied email links keep their destination.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Copying a labelled email link retains the address and subject
     When the user copies a link labelled "Support" addressed to "support@example.com" with subject "Help"
     Then pasting into the composer gives "[Support](mailto:support@example.com?subject=Help)"
 
   # Upstream #36867: copied literal Markdown sends as shown.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Copied literal Markdown stays literal when sent again
     Given a reply shows literal asterisks around a word and literal link notation
     When the user copies that prose into the composer and sends it
     Then the new message shows the same punctuation without adding emphasis or links
 
   # Upstream #36876: Arabic and Hebrew folds in chat read right to left.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Folded right-to-left passages keep their reading direction
     When the user expands a folded Arabic passage in a reply
     Then both its summary and its contents read from right to left
 
   # Upstream #36915: copying from a later list item keeps its numbers.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Copying from partway through a numbered list keeps the visible numbers
     When the user copies items 2 and 3 of a reply through the following paragraph
     Then pasting into the composer numbers the items 2 and 3
@@ -2187,7 +2196,7 @@ Feature: Formatted messages
 
   # Upstream #36779: bare URLs followed by Arabic punctuation (comma, semicolon, question mark or
   # full stop) absorbed the punctuation and closing bold markers into the link target.
-  @backlog-tui @shared @priority-low
+  @shared @priority-low
   Scenario: Bare URLs do not swallow trailing Arabic punctuation or closing bold markers
     Given an assistant message contains a bare URL immediately followed by an Arabic comma, semicolon, question mark or full stop
     When the message is rendered in the timeline
@@ -2195,7 +2204,7 @@ Feature: Formatted messages
 
   # Upstream #36758: relative Codex citations containing filename punctuation like "%", "#" or "?"
   # (e.g. "reports/100% #1? draft.md") rendered as ordinary links and failed to open the local file.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Relative Codex citations with filename punctuation open the local file
     Given a workspace contains the file "reports/100% #1? draft.md"
     And a message includes a relative Codex citation to "reports/100% #1? draft.md"

@@ -48,6 +48,8 @@ struct QueuedRun {
     /// wake-up.
     kind: u8,
     message_here: bool,
+    /// The mode its message was sent in, when it named one.
+    mode: Option<&'static str>,
 }
 
 fn message_of(run: &QueuedRun) -> Value {
@@ -79,6 +81,7 @@ fn queued_runs() -> impl Strategy<Value = (Vec<QueuedRun>, bool)> {
         pick(&["queued", "queued", "running", "completed"]),
         0u8..4,
         any::<bool>(),
+        pick(&[None, Some("default"), Some("plan")]),
     );
     (
         prop::collection::vec(prop::option::of(run), ids.len()),
@@ -89,13 +92,14 @@ fn queued_runs() -> impl Strategy<Value = (Vec<QueuedRun>, bool)> {
                 .into_iter()
                 .enumerate()
                 .filter_map(|(i, run)| {
-                    let (position, status, kind, message_here) = run?;
+                    let (position, status, kind, message_here, mode) = run?;
                     Some(QueuedRun {
                         id: ids[i],
                         position,
                         status,
                         kind,
                         message_here,
+                        mode,
                     })
                 })
                 .collect();
@@ -116,10 +120,16 @@ proptest! {
         }
         let entities: Vec<Obj> = arrived
             .iter()
-            .map(|run| obj(json!({
-                "id": run.id, "status": run.status, "queuePosition": run.position,
-                "userMessageId": format!("message-{}", run.id),
-            })))
+            .map(|run| {
+                let mut entity = obj(json!({
+                    "id": run.id, "status": run.status, "queuePosition": run.position,
+                    "userMessageId": format!("message-{}", run.id),
+                }));
+                if let Some(mode) = run.mode {
+                    entity.insert("interactionMode".into(), json!(mode));
+                }
+                entity
+            })
             .collect();
         let messages: HashMap<String, Obj> = arrived
             .iter()
@@ -139,6 +149,7 @@ proptest! {
                 0 => queue.push(json!({
                     "runId": run.id, "messageId": format!("message-{}", run.id),
                     "text": format!("follow up {}", run.id), "attachments": [],
+                    "interactionMode": run.mode.unwrap_or_default(),
                 })),
                 3 => waiting.push(json!({
                     "runId": run.id, "summary": "Background activity updated",

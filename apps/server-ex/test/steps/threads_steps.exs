@@ -2815,6 +2815,81 @@ defmodule HalC2.Steps.Threads do
     open_pull_request(context, branch, 7)
   end
 
+  step "the project's remote is on Codeberg", context do
+    {base, _log} =
+      HalC2.Test.FakeHttp.start(%{
+        "/api/v1/user" => {200, %{"login" => "octocat"}},
+        "/api/v1/repos/team/shop/pulls" => fn _ -> {200, forgejo_pulls(context)} end
+      })
+
+    World.put_os_env("HAL_C2_FORGEJO_API_BASE_URL", base)
+
+    context
+    |> forgejo_remote("https://codeberg.org/team/shop.git")
+    |> forgejo_logins(%{"codeberg.org" => %{"type" => "Application", "token" => "fj-token"}})
+    |> World.cli_rules([%{"cmd" => "fj", "args" => ["whoami"], "stdout" => "octocat\n"}])
+  end
+
+  # fj keeps no login for a server under a path (`HalC2.SourceControl.Forgejo`); tea does.
+  step "the project's remote is on a Forgejo served from a port and path", context do
+    server = "http://code.example:3000/forgejo"
+
+    context
+    |> forgejo_remote("#{server}/team/shop.git")
+    |> forgejo_logins(%{})
+    |> World.cli_rules([
+      %{
+        "cmd" => "tea",
+        "args" => ["login list"],
+        "stdout" => [
+          %{"name" => "code", "url" => server, "user" => "octocat", "default" => "true"}
+        ]
+      }
+    ])
+  end
+
+  # The repository's list as Forgejo documents it (`GET /repos/{owner}/{repo}/pulls`,
+  # https://codeberg.org/api/swagger#/repository/repoListPullRequests), beside a fork's
+  # pull request from a branch of the same name. A server gives its `html_url` without
+  # `/files`; the scenario's address has it.
+  step "a pull request is opened for {string} at {string}", %{args: [branch, url]} = context do
+    [_, repository, number] = Regex.run(~r{^https?://[^/]+/(.+)/pulls/(\d+)}, url)
+    number = String.to_integer(number)
+
+    pull = fn number, url, from ->
+      %{
+        "number" => number,
+        "title" => "Cart totals",
+        "html_url" => url,
+        "state" => "open",
+        "merged" => false,
+        "merged_at" => nil,
+        "closed_at" => nil,
+        "updated_at" => "2030-01-01T09:00:00Z",
+        "head" => %{"ref" => branch, "sha" => "abc123", "repo" => %{"full_name" => from}},
+        "base" => %{"ref" => "main", "repo" => %{"full_name" => "team/shop"}}
+      }
+    end
+
+    pulls = [
+      pull.(number + 1, String.replace(url, "#{number}", "#{number + 1}"), "someone/shop"),
+      pull.(number, url, "team/shop")
+    ]
+
+    File.write!(forgejo_pulls_file(context), JSON.encode!(pulls))
+
+    context
+    |> World.cli_rules([
+      %{
+        "cmd" => "tea",
+        "args" => ["api", "http://code.example:3000/forgejo/api/v1/repos/team/shop/pulls?"],
+        "stderr" => "HTTP/1.1 200 OK\nX-Total-Count: 2\n",
+        "stdout" => pulls
+      }
+    ])
+    |> Map.merge(%{branch_pr: number, branch_pr_at: {repository, url}})
+  end
+
   # With every client gone, so the MC finds it on its own.
   step "the environment looks for pull requests", context do
     for {_, client} <- context[:clients] || %{}, do: Mint.HTTP.close(client.conn)
@@ -2823,8 +2898,12 @@ defmodule HalC2.Steps.Threads do
 
   step "{string} is linked to that pull request", %{args: [thread]} = context do
     number = context.branch_pr
+    {repository, url} = context[:branch_pr_at] || {"acme/shop", pr_url(number)}
     row = World.await_row(World.thread_id(context, thread), &(&1["branchPullRequest"] != nil))
-    assert %{"number" => ^number, "repository" => "acme/shop"} = row["branchPullRequest"]
+
+    assert %{"number" => ^number, "repository" => ^repository, "url" => ^url} =
+             row["branchPullRequest"]
+
     context
   end
 
@@ -3036,6 +3115,95 @@ defmodule HalC2.Steps.Threads do
        %{args: [thread, number]} = context do
     assert pull_request_numbers(World.thread(context, thread)) == [context.branch_pr, number]
     context
+  end
+
+  # On the first of two MCs, each with a client that follows its sidebar.
+  step "{string} is linked to pull request {int}, a draft",
+       %{args: [thread, number]} = context do
+    {mc, peer} = Mc.cluster(context.mc)
+    peer_mc = %{port: :erpc.call(peer.name, HalC2.Web, :port, [])}
+    token = :erpc.call(peer.name, HalC2.Web, :token, [])
+    context = Map.merge(context, %{mc: mc, peer: peer, clients: %{}})
+
+    host_answers(%{
+      "state" => "open",
+      "isDraft" => true,
+      "updatedAt" => "2030-01-01T00:00:00Z"
+    })
+
+    context = gh(context, [%{"args" => ["stacks?pull_request="], "stdout" => []}])
+    context = link(context, thread, number)
+    Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
+    :ok = HalC2.PullRequests.Sync.sweep()
+
+    sidebars =
+      for {name, client} <- [
+            this: Mc.connect(mc),
+            other: Mc.connect(peer_mc, "token=#{token}")
+          ],
+          do: {name, sidebar(client)}
+
+    context = Map.merge(context, %{sidebars: Map.new(sidebars), drafted: {thread, number}})
+
+    Enum.reduce([:this, :other], context, fn name, context ->
+      {snapshot, context} = sidebar_link(context, name, thread, number, & &1["isDraft"])
+      assert snapshot["state"] == "open"
+      context
+    end)
+  end
+
+  # Nothing else about it changes, not even when it was last updated.
+  step "pull request {int} is marked ready for review", context do
+    host_answers(%{
+      "state" => "open",
+      "isDraft" => false,
+      "updatedAt" => "2030-01-01T00:00:00Z"
+    })
+
+    :ok = HalC2.PullRequests.Sync.sweep()
+    context
+  end
+
+  step "the sidebar shows pull request {int} as open rather than draft",
+       %{args: [number]} = context do
+    assert {_thread, ^number} = context.drafted
+    shown_ready(context, :this)
+  end
+
+  step "so does a client connected to another machine of the cluster", context do
+    shown_ready(context, :other)
+  end
+
+  defp shown_ready(context, name) do
+    {thread, number} = context.drafted
+    {snapshot, context} = sidebar_link(context, name, thread, number, &(&1["isDraft"] == false))
+
+    assert %{"state" => "open", "title" => "PR " <> _} = snapshot
+    context
+  end
+
+  # A client with the sidebar's rows so far, by MC and id.
+  defp sidebar(client) do
+    client = Mc.sub(client, 93, %{"type" => "shell"})
+    {snapshot, client} = Mc.await(client, &(&1["t"] == "shell" and &1["id"] == 93))
+    {client, for([mc, id, _kind, row] <- snapshot["rows"], into: %{}, do: {{mc, id}, row})}
+  end
+
+  # What the sidebar client `name` was last sent of `thread`'s link to pull request
+  # `number`, once that satisfies `fun`.
+  defp sidebar_link(context, name, thread, number, fun) do
+    {client, rows} = context.sidebars[name]
+    row = rows[{Atom.to_string(node()), World.thread_id(context, thread)}]
+    link = Enum.find((row && row["pullRequests"]) || [], &(&1["number"] == number))
+
+    if link && link["snapshot"] && fun.(link["snapshot"]) do
+      {link["snapshot"], context}
+    else
+      {frame, client} = Mc.await(client, &(&1["t"] == "shell.rows"))
+      new = for [id, _kind, row] <- frame["rows"], into: %{}, do: {{frame["mc"], id}, row}
+      context = put_in(context.sidebars[name], {client, Map.merge(rows, new)})
+      sidebar_link(context, name, thread, number, fun)
+    end
   end
 
   # A setup, unless a step just linked it: then it is what the scenario expects.
@@ -3491,6 +3659,67 @@ defmodule HalC2.Steps.Threads do
     Map.merge(context, %{limit_reset: reset, limit_time: time, current: thread, held: text})
   end
 
+  # As above, the stop lets the queue run, and the limit holds what was queued behind it.
+  step "a usage limit with no reset time holds a queued follow-up", context do
+    thread = World.current(context)
+    id = World.thread_id(context, thread)
+    {{:ok, _}, context} = World.send_message(context, thread, "wait for it")
+
+    World.await_thread(
+      context,
+      thread,
+      &Enum.any?(HalC2.StreamState.list(&1, "run"), fn run -> run["status"] == "running" end)
+    )
+
+    {{:ok, _}, context} = World.send_message(context, thread, "usage limit until unknown")
+    {{:ok, _}, context} = World.send_message(context, thread, "and then this")
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{
+        "type" => "run.interrupt",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => id,
+        "holdQueue" => false
+      })
+
+    World.await_runs(context, thread, ["interrupted", "failed", "queued"])
+    assert [{"and then this", %{"queueHeld" => true}}] = World.queued(context, thread)
+    row = World.await_row(id, &(&1["lastErrorClass"] == "usage_limit"))
+    assert row["usageLimitResetAt"] == nil
+    context
+  end
+
+  step "the user snoozes the thread for an hour", context do
+    id = World.thread_id(context, World.current(context))
+
+    until =
+      DateTime.utc_now()
+      |> DateTime.add(1, :hour)
+      |> DateTime.truncate(:millisecond)
+      |> DateTime.to_iso8601()
+
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "thread.snooze",
+        "threadId" => id,
+        "snoozedUntil" => until
+      })
+
+    Map.merge(context, %{reply: reply, snoozed_for: until})
+  end
+
+  step "the thread is snoozed with the follow-up still queued", context do
+    thread = World.current(context)
+    assert {:ok, _} = context.reply
+    id = World.thread_id(context, thread)
+    row = World.await_row(id, &(&1["snoozedUntil"] == context.snoozed_for))
+    assert Settlement.snoozed?(row, System.os_time(:millisecond))
+    # No reset to wait for: the sweep leaves the follow-up to the user.
+    assert LimitRecovery.sweep() == []
+    assert [{"and then this", %{"queueHeld" => true}}] = World.queued(context, thread)
+    context
+  end
+
   step "the user chooses to snooze {string} until the reset", %{args: [thread]} = context do
     row = World.row(context, thread)
 
@@ -3777,6 +4006,43 @@ defmodule HalC2.Steps.Threads do
     {{:ok, _}, context} = World.dispatch(context, %{"type" => "thread.settle", "threadId" => id})
     World.await_row(id, &(&1["settledOverride"] == "settled"))
     context
+  end
+
+  step "a usage-limited thread has auto-resume armed", context do
+    context
+    |> limit_stop("Port tests", "14:00")
+    |> choose_recovery("Port tests", %{"autoResume" => true})
+  end
+
+  step "the pending auto-resume is disarmed so un-settling later does not unexpectedly start a run",
+       context do
+    assert {:ok, _} = context.settle_reply
+    id = World.thread_id(context, context.thread)
+    World.await_row(id, &(&1["settledOverride"] == "settled"))
+    refute World.row(context, context.thread)["limitRecovery"]["autoResume"]
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{"type" => "thread.unsettle", "threadId" => id})
+
+    World.await_row(id, &(&1["settledOverride"] != "settled"))
+    assert recoveries(context, context.thread, context.limit_reset + 1_000) == []
+    context
+  end
+
+  step "any recovery request against the settled thread fails with a clear message saying a settled thread cannot configure recovery",
+       context do
+    id = World.thread_id(context, context.thread)
+    {{:ok, _}, context} = World.dispatch(context, %{"type" => "thread.settle", "threadId" => id})
+    World.await_row(id, &(&1["settledOverride"] == "settled"))
+
+    for choice <- [%{"autoResume" => true}, %{"snooze" => true}, %{"autoResume" => false}],
+        reduce: context do
+      context ->
+        context = choose_recovery(context, context.thread, choice)
+        assert {:error, message, _} = context.reply
+        assert message =~ "A settled thread cannot configure recovery"
+        context
+    end
   end
 
   step "the choice names a reset time other than {word}", context do
@@ -5532,17 +5798,28 @@ defmodule HalC2.Steps.Threads do
 
   # The fetch the setup starts with waits on a fifo that `origin`'s upload-pack reads
   # first, so the follow-up is queued before the worktree is made.
-  step "a follow-up is queued behind a worktree thread's setup", context do
+  step("a follow-up is queued behind a worktree thread's setup", context,
+    do: context |> gated_setup() |> send_follow_up() |> queued_follow_up()
+  )
+
+  defp gated_setup(context) do
     root = World.project(context).root
     dir = Mc.tmp_dir(context.mc, "origin")
     origin = Path.join(dir, "origin.git")
     World.git!(dir, ["init", "-q", "--bare", "-b", "main", origin])
     World.git!(root, ["remote", "add", "origin", origin])
     World.git!(root, ~w(push -q origin main))
-    gate = Path.join(dir, "gate")
-    {_, 0} = System.cmd("mkfifo", [gate])
+    [gate, reached] = for name <- ~w(gate reached), do: Path.join(dir, name)
+    {_, 0} = System.cmd("mkfifo", [gate, reached])
     pack = Path.join(dir, "upload-pack.sh")
-    File.write!(pack, "#!/bin/sh\nread _ < #{sh(gate)}\nexec git-upload-pack \"$@\"\n")
+
+    File.write!(pack, """
+    #!/bin/sh
+    echo reached > #{sh(reached)}
+    read _ < #{sh(gate)}
+    exec git-upload-pack "$@"
+    """)
+
     File.chmod!(pack, 0o755)
     World.git!(root, ["config", "remote.origin.uploadpack", pack])
 
@@ -5552,14 +5829,18 @@ defmodule HalC2.Steps.Threads do
       |> prepare()
       |> await_setup(&(statuses(&1)["fetch"] == "running"))
 
-    context
-    |> Map.put(:gate, gate)
-    |> send_follow_up()
-    |> queued_follow_up()
+    # The fetch is at the gate, so whoever opens it is not left waiting for a reader.
+    HalC2.Test.Fifo.read!(reached)
+    Map.put(context, :gate, gate)
   end
 
-  step ~r/^the setup (?<ends>is cancelled|fails) before the worktree exists$/,
-       %{args: [ends]} = context do
+  step(
+    ~r/^the setup (?<ends>is cancelled|fails) before the worktree exists$/,
+    %{args: [ends]} = context,
+    do: end_setup(context, ends)
+  )
+
+  defp end_setup(context, ends) do
     root = World.project(context).root
     gate = context.gate
 
@@ -5634,6 +5915,163 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  # --- a message sent after the setup ended without a worktree -----------------------
+
+  # One thread whose setup failed, and one whose setup the user stopped.
+  step "a new worktree thread's setup was stopped or failed before the worktree was ready",
+       context do
+    context = context |> gated_setup() |> end_setup("fails")
+
+    {_, context} =
+      context
+      |> another_setup("Cart rounding")
+      |> put_in([:setup_script, "command"], "test -e .ready || sleep 60")
+      |> prepare()
+      |> await_setup(&(statuses(&1)["setup-script"] == "running"))
+
+    id = World.thread_id(context, "Cart rounding")
+    {reply, context} = World.call(context, "worktreeSetup.cancel", %{"threadId" => id})
+    assert {:ok, %{"cancelled" => true}} = reply
+    Map.put(context, :without_worktree, %{"Cart totals" => 2, "Cart rounding" => 1})
+  end
+
+  defp another_setup(context, title) do
+    context
+    |> put_in([:threads, title], "th-#{World.slug(title)}-#{System.unique_integer([:positive])}")
+    |> put_in([:setup, "startFromOrigin"], false)
+    |> Map.merge(%{current: title, snapshots: [], launched: false})
+  end
+
+  # --- a worktree folder that lost its checkout --------------------------------------
+
+  # What a removal cut short leaves: no `.git`, one of the branch's files gone, and what
+  # the user has there.
+  step "a worktree thread's folder on disk lost its {string} checkout metadata",
+       %{args: [".git"]} = context do
+    context = context |> World.providers() |> World.worktree_thread("Cart taxes")
+    context = context |> Map.put(:lost_checkout, context.worktree) |> lose_checkout()
+    File.rm!(Path.join(context.lost_checkout.path, "README.md"))
+    context
+  end
+
+  step "the user sends a turn in that thread", context do
+    World.finish_turn(context, "Cart taxes", "write tax.txt", 15_000)
+    context
+  end
+
+  step "the MC recreates the missing worktree checkout before running the turn", context do
+    %{path: path, branch: branch} = context.lost_checkout
+    assert [%{"status" => "completed"}] = World.runs(context, "Cart taxes")
+    # The folder is a checkout's top, not a folder inside another one.
+    assert World.git!(path, ~w(rev-parse --show-prefix)) == ""
+    assert World.git!(path, ~w(symbolic-ref --short HEAD)) == branch
+    assert [%{"cwd" => ^path}] = World.codex_requests(context, "thread/start")
+    # The turn found the branch's files there, and the user's own as they were.
+    assert File.exists?(Path.join(path, "README.md"))
+    assert File.read!(Path.join(path, "mine.txt")) == "unsaved\n"
+
+    ref =
+      HalC2.Checkpoint.ref(HalC2.Checkpoint.scope_id(World.thread_id(context, "Cart taxes")), 0)
+
+    assert World.git!(path, ["ls-tree", "--name-only", ref]) =~ "README.md"
+    context
+  end
+
+  # With the cleanup rules at their widest: the thread idle past them, and merged.
+  step "archiving a thread whose path is a non-git leftover folder does not delete that folder",
+       context do
+    context =
+      context
+      |> World.update_settings(%{
+        "storageCleanup" => %{"worktreeAfterDays" => 1, "worktreeKeepWhen" => "tracked-changes"}
+      })
+      |> World.worktree_thread("Cart leftovers")
+      |> World.patch_thread("Cart leftovers", %{"createdAt" => World.iso_from_now(-World.days(9))})
+
+    context = context |> Map.put(:lost_checkout, context.worktree) |> lose_checkout()
+    path = context.lost_checkout.path
+    before = path |> File.ls!() |> Enum.sort()
+    id = World.thread_id(context, "Cart leftovers")
+    {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => id})
+    World.await_row(id, &(&1["archivedAt"] != nil))
+
+    context = World.start_storage_cleanup(context)
+    :ok = HalC2.StorageCleanup.sweep()
+
+    assert %{"outcome" => "kept"} =
+             Enum.find(HalC2.StorageCleanup.report(), &(&1["path"] == path))
+
+    assert path |> File.ls!() |> Enum.sort() == before
+    assert File.read!(Path.join(path, "mine.txt")) == "unsaved\n"
+    context
+  end
+
+  defp lose_checkout(%{lost_checkout: %{path: path}} = context) do
+    File.write!(Path.join(path, "mine.txt"), "unsaved\n")
+    File.rm!(Path.join(path, ".git"))
+    context
+  end
+
+  step "the user sends a fresh message in that thread", context do
+    for {title, _} <- context.without_worktree, reduce: context do
+      context ->
+        context = World.command(context, World.message_command(context, title, "Show the tax"))
+        assert {:ok, _} = context.reply
+        context
+    end
+  end
+
+  step "the turn does not run in the project's main checkout", context do
+    for {title, _} <- context.without_worktree do
+      :ok = HalC2.Orchestration.start_next(World.thread_id(context, title))
+      assert %{"status" => "queued", "queueHeld" => true} = List.last(World.runs(context, title))
+    end
+
+    assert World.codex_requests(context, "thread/start") == []
+    assert World.codex_requests(context, "turn/start") == []
+    context
+  end
+
+  # Also across a restart of the MC, which keeps no setup. A failed setup's own message
+  # runs with the retry, the fresh one after it; a stopped setup's stays stopped.
+  step "the thread stays waiting until the user retries worktree setup", context do
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    # Lets the setup script end, in a worktree from "main" or from origin's.
+    root = World.project(context).root
+    File.write!(Path.join(root, ".ready"), "")
+    World.git!(root, ~w(add .ready))
+    World.git!(root, ~w(commit -q -m ready))
+    World.git!(root, ~w(push -q origin main))
+
+    for {title, turns} <- context.without_worktree, reduce: context do
+      context ->
+        id = World.thread_id(context, title)
+
+        assert %{"status" => "queued", "queueHeld" => true} =
+                 List.last(World.runs(context, title))
+
+        before = World.codex_requests(context, "turn/start")
+
+        assert %{"phase" => "failed", "error" => "This thread has no worktree yet" <> _} =
+                 HalC2.WorktreeSetup.subscribe(id, self())
+
+        {reply, context} = World.call(context, "worktreeSetup.retry", %{"threadId" => id})
+        assert {:ok, %{"retried" => true}} = reply
+
+        {%{"phase" => "done", "worktreePath" => path}, _} =
+          await_setup(%{context | current: title, snapshots: []}, &(&1["phase"] == "done"))
+
+        ran = List.duplicate("completed", turns)
+        stopped = List.duplicate("cancelled", 2 - turns)
+        World.await_runs(context, title, stopped ++ ran, 30_000)
+        turns_run = Enum.drop(World.codex_requests(context, "turn/start"), length(before))
+        assert length(turns_run) == turns
+        assert inspect(List.last(turns_run)) =~ "Show the tax"
+        assert List.last(World.codex_requests(context, "thread/start"))["cwd"] == path
+        context
+    end
+  end
+
   # --- cancelling while the branch is being named ------------------------------------
 
   # The writer model never answers, so the rename is still asking for a name while the
@@ -5674,6 +6112,154 @@ defmodule HalC2.Steps.Threads do
     assert thread["branch"] == nil
     root = World.project(context).root
     assert World.git!(root, ["branch", "--format=%(refname:short)"]) == "main"
+    context
+  end
+
+  # --- the agent waits for the branch's name -----------------------------------------
+
+  # The writer holds its answer until the setup script is done, so only the wait for the
+  # name can keep the agent from starting before it.
+  step "the user starts a new worktree thread whose generated branch name is {string}",
+       %{args: [branch]} = context do
+    [started, hold] = for name <- ~w(naming held), do: Path.join(context.mc.home, name)
+    for pipe <- [started, hold], do: {_, 0} = System.cmd("mkfifo", [pipe])
+    World.put_env("FAKE_TEXT_ANSWER", JSON.encode!(%{"branch" => branch}))
+    World.put_env("FAKE_TEXT_STARTED", started)
+    World.put_env("FAKE_TEXT_HOLD", hold)
+    context = prepare(context)
+    HalC2.Test.Fifo.read!(started)
+    Map.put(context, :naming_hold, hold)
+  end
+
+  step "workspace preparation runs", context do
+    {%{"branch" => temporary}, context} =
+      await_setup(context, &(statuses(&1)["setup-script"] == "done"))
+
+    assert HalC2.WorktreeSetup.temporary?(temporary)
+    {_, 0} = System.cmd("sh", ["-c", "echo go > \"$0\"", context.naming_hold])
+    {%{"phase" => "done"} = final, context} = await_setup(context, &(&1["phase"] != "running"))
+    Map.put(context, :worktree_path, final["worktreePath"])
+  end
+
+  step "the branch rename completes before the agent's first turn starts on {string}",
+       %{args: [branch]} = context do
+    title = World.current(context)
+    World.await_runs(context, title, ["completed"])
+    assert World.git!(context.worktree_path, ~w(branch --show-current)) == branch
+    assert [%{"cwd" => cwd}] = World.codex_requests(context, "thread/start")
+    assert cwd == context.worktree_path
+
+    # In the order the thread's stream took them: its new branch, then its run let go.
+    log =
+      HalC2.Store.reduce_stream(
+        HalC2.Store.path(),
+        World.thread_id(context, title),
+        0,
+        [],
+        fn event, acc -> [{event.kind, event.patch} | acc] end
+      )
+      |> Enum.reverse()
+
+    renamed = Enum.find_index(log, &match?({"thread", %{"s" => %{"branch" => ^branch}}}, &1))
+
+    let_go =
+      Enum.find_index(log, fn {kind, patch} ->
+        kind == "run" and patch["s"]["status"] not in [nil, "preparing"]
+      end)
+
+    assert is_integer(renamed) and is_integer(let_go)
+    assert renamed < let_go, "the run was let go before the branch had its name"
+    context
+  end
+
+  # --- a setup that ends before the agent starts -------------------------------------
+
+  # Git has made the branch and the worktree, and is in the checkout's hook, which passes
+  # or fails as the test says. The branch is the thread's own name for it.
+  step "the setup created a new branch for {string}", %{args: [title]} = context do
+    root = World.project(context).root
+    # A branch of the user's, at the commit the setup starts from.
+    World.git!(root, ~w(branch feature/tax))
+    [started, hold] = for name <- ~w(hook-started hook-hold), do: Path.join(context.mc.home, name)
+    for pipe <- [started, hold], do: {_, 0} = System.cmd("mkfifo", [pipe])
+    hook = Path.join(root, ".git/hooks/post-checkout")
+    File.mkdir_p!(Path.dirname(hook))
+
+    File.write!(hook, """
+    #!/bin/sh
+    pwd > #{sh(started)}
+    read _ < #{sh(hold)}
+    exit 1
+    """)
+
+    File.chmod!(hook, 0o755)
+    context = context |> put_in([:setup, "branch"], "cart-totals") |> prepare()
+    path = started |> HalC2.Test.Fifo.read!() |> String.trim()
+    assert World.current(context) == title
+    assert World.git!(root, ~w(branch --list cart-totals)) =~ "cart-totals"
+    Map.merge(context, %{worktree_path: path, hook: hook, hook_hold: hold})
+  end
+
+  step "the setup is {word} before the agent starts", %{args: [ended]} = context do
+    if ended == "cancelled" do
+      id = World.thread_id(context, World.current(context))
+      {reply, _} = World.call(context, "worktreeSetup.cancel", %{"threadId" => id})
+      assert {:ok, %{"cancelled" => true}} = reply
+    else
+      File.write!(context.hook_hold, "go\n")
+    end
+
+    {%{"phase" => ^ended}, context} = await_setup(context, &(&1["phase"] != "running"))
+    context
+  end
+
+  step "the worktree and the branch it created are both removed", context do
+    root = World.project(context).root
+    refute File.exists?(context.worktree_path)
+
+    assert World.git!(root, ~w(worktree list --porcelain))
+           |> String.split("worktree ")
+           |> length() == 2
+
+    assert World.git!(root, ~w(branch --list cart-totals)) == ""
+    assert World.codex_requests(context, "thread/start") == []
+    context
+  end
+
+  # Another setup, for a branch of the user's that points where the setup starts.
+  step "a branch the user already had is never deleted", context do
+    File.rm!(context.hook)
+    root = World.project(context).root
+    at = World.git!(root, ~w(rev-parse feature/tax))
+
+    {snapshot, context} =
+      context
+      |> another_setup("Cart taxes")
+      |> put_in([:setup, "branch"], "feature/tax")
+      |> prepare()
+      |> await_setup(&(&1["phase"] != "running"))
+
+    assert %{"phase" => "failed", "error" => error} = snapshot
+    assert error =~ "a branch named 'feature/tax' already exists"
+    assert World.git!(root, ~w(rev-parse feature/tax)) == at
+    context
+  end
+
+  # --- a base branch that is not there -----------------------------------------------
+
+  step "the user starts a new worktree thread from the missing branch {string}",
+       %{args: [base]} = context do
+    context |> put_in([:setup, "baseRef"], base) |> prepare()
+  end
+
+  step "the launch error says the base branch {string} was not found",
+       %{args: [base]} = context do
+    {%{"phase" => "failed", "error" => error}, context} =
+      await_setup(context, &(&1["phase"] != "running"))
+
+    assert error == "Could not create the worktree: the base branch \"#{base}\" was not found."
+    [run] = World.runs(context, World.current(context))
+    assert run["status"] == "failed"
     context
   end
 
@@ -7132,6 +7718,24 @@ defmodule HalC2.Steps.Threads do
     context |> gh(rules ++ context.gh) |> Map.put(:branch_pr, number)
   end
 
+  defp forgejo_remote(context, url) do
+    World.git!(World.project(context, "shop").root, ["remote", "set-url", "origin", url])
+    context
+  end
+
+  # The servers `fj` is signed in to, with a fake `tea` beside it: neither reads this machine's.
+  defp forgejo_logins(context, hosts) do
+    keys = Path.join(context.mc.home, "fj-keys.json")
+    File.write!(keys, JSON.encode!(%{"hosts" => hosts, "aliases" => %{}}))
+    World.put_app_env(:fj_keys_paths, [keys])
+    World.fake_cli(context, ["fj", "tea"])
+  end
+
+  defp forgejo_pulls_file(context), do: Path.join(context.mc.home, "forgejo-pulls.json")
+
+  defp forgejo_pulls(context),
+    do: context |> forgejo_pulls_file() |> File.read!() |> JSON.decode!()
+
   defp discover(context) do
     HalC2.Test.Mc.ensure(HalC2.PullRequests.Branches)
     Mc.ensure({HalC2.PullRequests.Discovery, interval: nil})
@@ -7641,5 +8245,65 @@ defmodule HalC2.Steps.Threads do
   step "the older thread keeps its place", context do
     assert by_last_user_message(context) == context.order
     context
+  end
+
+  # What the row gives the clients to order by when the user never wrote: no time of its
+  # own, so the thread's creation stands.
+  step "the user has never written in a thread that received agent notices", context do
+    context =
+      context
+      |> World.create_thread("Written before", "shop")
+      |> World.create_thread("Only notices", "shop")
+      |> World.create_thread("Written after", "shop")
+      |> World.add_message("Written before", "user", "tax", World.iso_from_now(-3_600_000))
+      |> World.add_message("Written after", "user", "cart", World.iso_from_now(3_600_000))
+
+    noticed = World.iso_from_now(7_200_000)
+
+    context =
+      World.add_message(context, "Only notices", "user", "the task finished", noticed, %{
+        "createdBy" => "agent",
+        "providerWake" => true
+      })
+
+    # The row has taken the notice in, under the user role.
+    World.await_row(World.thread_id(context, "Only notices"), & &1["latestUserMessageAt"])
+    context
+  end
+
+  step "the user orders threads by last user message", context do
+    rows =
+      for title <- ["Written before", "Only notices", "Written after"] do
+        wrote? = title != "Only notices"
+
+        World.await_row(World.thread_id(context, title), fn row ->
+          not wrote? or row["latestUserAuthoredMessageAt"]
+        end)
+      end
+
+    order =
+      Enum.sort_by(
+        rows,
+        &DateTime.to_unix(
+          time(&1["latestUserAuthoredMessageAt"] || &1["createdAt"]),
+          :microsecond
+        ),
+        :desc
+      )
+
+    Map.merge(context, %{rows: rows, order: Enum.map(order, & &1["title"])})
+  end
+
+  step "that thread sorts by when it was created", context do
+    row = Enum.find(context.rows, &(&1["title"] == "Only notices"))
+    assert row["latestUserAuthoredMessageAt"] == nil
+    assert row["createdAt"]
+    assert context.order == ["Written after", "Only notices", "Written before"]
+    context
+  end
+
+  defp time(iso) do
+    {:ok, time, _} = DateTime.from_iso8601(iso)
+    time
   end
 end

@@ -260,8 +260,8 @@ defmodule HalC2.Steps.Providers.SessionImport do
   step "the thread uses Claude's default model", context do
     assert {:ok, %{"importedCount" => 1}} = context.reply
     row = World.await_row("import:claudeAgent:#{@session_ids["shop-1"]}", & &1)
-    # DEFAULT_MODEL_BY_PROVIDER in packages/contracts/src/model.ts.
-    assert %{"instanceId" => "claudeAgent", "model" => "claude-fable-5-1"} = row["modelSelection"]
+    # The bundled manifest's, and DEFAULT_MODEL_BY_PROVIDER in packages/contracts/src/model.ts.
+    assert %{"instanceId" => "claudeAgent", "model" => "claude-opus-5-6"} = row["modelSelection"]
     context
   end
 
@@ -687,12 +687,15 @@ defmodule HalC2.Steps.Providers.SessionImport do
   step "the native session is deleted", context do
     assert {:ok, %{"deleted" => true}} = context.reply
 
-    assert World.await_provider_log(
-             context,
-             "acp",
-             &(get_in(&1, ["in", "method"]) == "session/delete")
-           )
-           |> get_in(["in", "params", "sessionId"]) == "old-1"
+    # The check of the agent deletes the session it opened for itself too.
+    World.await_provider_log(
+      context,
+      "acp",
+      &match?(
+        %{"in" => %{"method" => "session/delete", "params" => %{"sessionId" => "old-1"}}},
+        &1
+      )
+    )
 
     context
   end

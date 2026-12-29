@@ -1188,21 +1188,24 @@ defmodule HalC2.Terminal do
   """
   def shell, do: Enum.find(shells(), &File.exists?(hd(&1)))
 
+  @doc "What a shell's program goes by, whatever its folder: `pwsh`, `cmd`, `nu`, `zsh`."
+  def shell_name(program) do
+    program
+    |> Path.basename()
+    |> String.downcase()
+    |> String.replace_suffix(".exe", "")
+  end
+
   # How a startup command is handed to the shell that will run it: PowerShell
-  # takes `-Command`, cmd `/c`, and POSIX shells `-ic`. No command, no extras.
+  # takes `-Command`, cmd `/c`, Nushell `-c` with the login flag that makes it read its
+  # config, and POSIX shells `-ic`. No command, no extras.
   defp command_argv(shell, nil), do: shell
 
   defp command_argv(shell, command) do
-    name =
-      shell
-      |> hd()
-      |> Path.basename()
-      |> String.downcase()
-      |> String.replace_suffix(".exe", "")
-
-    case name do
+    case shell_name(hd(shell)) do
       name when name in ["pwsh", "powershell"] -> shell ++ ["-Command", command]
       "cmd" -> shell ++ ["/c", command]
+      "nu" -> shell ++ ["-l", "-c", command]
       _posix -> shell ++ ["-ic", command]
     end
   end
@@ -1218,7 +1221,7 @@ defmodule HalC2.Terminal do
   # the first installed, by the name it is on the path under.
   defp windows_shells do
     for name <- ~w(pwsh powershell cmd),
-        path = System.find_executable(name),
+        path = HalC2.Executable.find(name),
         path != nil,
         do: [path]
   end

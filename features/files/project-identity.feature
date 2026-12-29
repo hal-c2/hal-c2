@@ -34,7 +34,7 @@ Feature: Project and environment identity
     Given a connected environment "laptop" with the project "shop"
 
   # Upstream #25244: preserve grouped renames to repository names.
-  @backlog @mc @shared
+  @mc @shared @backlog-mc @backlog-desktop @backlog-mobile
   Scenario: An explicit repository name survives grouping
     Given all checkouts of "org/shop" are named "shop"
     When the user renames the group to "shop" and reopens it

@@ -250,6 +250,23 @@ Feature: Follow-ups while the agent is working
     Given "check the logs" and "update the docs" are queued
     Then the composer lists the queued messages "check the logs" and "update the docs"
 
+  # A queued message runs in the mode it was sent in, not the one the thread is in as its turn
+  # comes (hal-c2#4315).
+  @desktop @mobile @tui
+  Scenario: A queued message says the mode it runs in while the thread is in another
+    Given "draft a plan" was queued in "plan" mode
+    When the user puts the thread in "default" mode
+    Then the queue says "draft a plan" runs in "plan" mode
+    When the user puts the thread in "plan" mode
+    Then the queue names no mode on "draft a plan"
+
+  @desktop @mobile @tui
+  Scenario: A message is sent in the mode the composer shows
+    Given the user puts the thread in "plan" mode
+    When the user sends "draft a plan" from the composer
+    And the user puts the thread in "default" mode
+    Then "draft a plan" was sent to run in "plan" mode
+
   # Upstream #18999: queued follow-ups that quote the agent show the quoted text, not the citation link.
   # Upstream #19007: the phone's queue sheet shows the quote as text too.
   @desktop @mobile
@@ -527,7 +544,7 @@ Feature: Follow-ups while the agent is working
     And "c" is still queued and not shown in the conversation
 
   # Upstream #26355: a message that went back to the queue can be sent now again.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A queued message that returned to the queue can be sent now again
     Given the user sent "a" now from the queue and it went back to the queue
     When the user sends "a" now again
@@ -557,20 +574,26 @@ Feature: Follow-ups while the agent is working
     And "b" is sent once the compaction ends
 
   # Upstream #26159: queued messages say who sent them, as sent messages do.
-  @backlog @shared
+  @shared
   Scenario Outline: A queued message says who sent it
     Given <sender> queued "a"
     Then the queued "a" <presentation>
 
+    @backlog-desktop @backlog-mobile
     Examples:
       | sender                      | presentation                                                 |
       | an automation               | is folded to one line naming the automation, and can open it |
       | the agent of another thread | is folded to one line naming that thread, and can open it    |
       | HAL-C2 itself               | says "Sent by HAL-C2"                                        |
-      | a guest                     | shows the guest's name                                       |
+
+    # A guest's name is not on the message the MC sends yet.
+    @backlog
+    Examples:
+      | sender  | presentation            |
+      | a guest | shows the guest's name  |
 
   # Upstream #26159: every queued message shows when it was queued.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A queued message shows when it was queued
     Given "a" is queued
     When the user rests on "a" in the queue

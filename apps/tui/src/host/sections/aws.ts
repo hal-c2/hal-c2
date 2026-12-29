@@ -74,7 +74,7 @@ export function awsSection(host: SectionHost): SettingsSection {
   const addKeys = () =>
     askName((name) =>
       host.ask({ label: "access key ID", placeholder: "AKIA…" }, (accessKeyId) =>
-        host.ask({ label: "secret access key (kept by the MC)" }, (secret) => {
+        host.ask({ label: "secret access key (kept by the MC)", secret: true }, (secret) => {
           if (accessKeyId === "" || secret === "") return;
           add({ name, type: "keys" }, { id: accessKeyId, secret });
         }),
@@ -116,7 +116,7 @@ export function awsSection(host: SectionHost): SettingsSection {
 
   const replaceKeys = (connection: AwsConnection) =>
     host.ask({ label: "access key ID", placeholder: "AKIA…" }, (accessKeyId) =>
-      host.ask({ label: "secret access key (kept by the MC)" }, (secret) => {
+      host.ask({ label: "secret access key (kept by the MC)", secret: true }, (secret) => {
         if (accessKeyId === "" || secret === "") return;
         void call("saveKeys", { id: connection.id, accessKeyId, secretAccessKey: secret });
       }),

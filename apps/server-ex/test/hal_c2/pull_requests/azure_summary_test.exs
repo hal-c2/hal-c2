@@ -93,7 +93,27 @@ defmodule HalC2.PullRequests.AzureSummaryTest do
     assert File.read!(Path.join(dir, "calls.log")) =~ "policy"
   end
 
-  defp pull_request(dir, status, policies) do
+  # https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-requests/get-pull-request
+  test "auto-complete is auto-merge, by the method its completion options name",
+       %{tmp_dir: dir, project: project} do
+    by = %{"autoCompleteSetBy" => %{"displayName" => "Monalisa"}}
+
+    for {fields, said} <- [
+          {Map.put(by, "completionOptions", %{"mergeStrategy" => "squash"}), {true, "squash"}},
+          {Map.put(by, "completionOptions", %{"squashMerge" => true}), {true, "squash"}},
+          {Map.put(by, "completionOptions", %{"mergeStrategy" => "noFastForward"}),
+           {true, "merge"}},
+          {by, {true, "merge"}},
+          {%{"completionOptions" => %{"mergeStrategy" => "squash"}}, {false, nil}}
+        ] do
+      pull_request(dir, "active", %{"stdout" => []}, fields)
+      assert {:ok, detail, _} = Azure.detail(project, 42)
+      assert {detail["autoMergeEnabled"], detail["autoMergeMethod"]} == said
+      assert is_map_key(detail, "autoMergeMethod") == detail["autoMergeEnabled"]
+    end
+  end
+
+  defp pull_request(dir, status, policies, fields \\ %{}) do
     show = %{
       "pullRequestId" => 42,
       "title" => "Add tax",
@@ -114,7 +134,11 @@ defmodule HalC2.PullRequests.AzureSummaryTest do
     File.write!(
       Path.join(dir, "rules.json"),
       JSON.encode!([
-        %{"cmd" => "az", "args" => ["repos pr show", "--id 42"], "stdout" => show},
+        %{
+          "cmd" => "az",
+          "args" => ["repos pr show", "--id 42"],
+          "stdout" => Map.merge(show, fields)
+        },
         Map.merge(%{"cmd" => "az", "args" => ["repos pr policy list", "--id 42"]}, policies)
       ])
     )

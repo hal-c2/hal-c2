@@ -13,9 +13,10 @@
 // the MC drew it in characters (`mermaidDiagrams.ts`). A table and any other code
 // block are drawn as the chat draws them (`styledText.ts`); math and any other `raw`
 // block show as their source, line for line, and are edited as it. An image, the Space's or one by its
-// address, is named in words and never fetched. A heading carries its level's `#`
-// marks and a callout a bar. A list item, an alert, a divider, a footnote, a collapsed
-// section and math show as the MC writes them (`spaceMarkdown.ts`). An entry taller
+// address, is named in words and fetched only when the user asks to see it
+// (`spaceImageView.ts`). A heading carries its level's `#` marks, a callout a bar with its
+// alert's name, and a collapsed section opens and closes (`spaceSections.ts`). A list item,
+// a footnote and math show as the MC writes them (`spaceMarkdown.ts`). An entry taller
 // than the pane, as a chart can be, scrolls through itself before the selection moves on.
 import * as NodePath from "node:path";
 
@@ -53,6 +54,7 @@ import {
 import {
   EMPTY_STREAM_ENTITIES,
   entitiesOf,
+  entityOf,
   type EntityStreamFrame,
   foldStreamEntities,
   type StreamEntities,
@@ -60,7 +62,7 @@ import {
 
 import type { TuiClient } from "../connection.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
-import { clip } from "../format.ts";
+import { clip, oneLine } from "../format.ts";
 import { linkifyTimelineUrls } from "../timelineLinks.ts";
 import type { StatusKind } from "../store.ts";
 import { type Palette, THEME } from "../theme.ts";
@@ -70,10 +72,24 @@ import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import { scheduleLabel } from "./sections/scheduledTasks.ts";
 import { loopbackHost } from "../thisMachine.ts";
 import { wrapWords } from "./settingsSections.ts";
+import { agentLine, agentWait, type SpaceThread } from "./spaceAgentLine.ts";
 import { chartData, chartLines } from "./spaceChart.ts";
 import { createCodeColours, type CodeColours } from "./codeColours.ts";
 import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.ts";
 import { listItems, markdownFrame, type SpaceListItem } from "./spaceMarkdown.ts";
+import { ALERTS, blockVerbs, type SpaceBlockVerb } from "./spaceBlockMenu.ts";
+import type { SpaceDraftStore } from "./spaceDraftStore.ts";
+import {
+  createSpaceEdits,
+  type SpaceDraft,
+  type SpacePart,
+  type SpaceSaving,
+} from "./spaceEdits.ts";
+import { escapesLines, type SpaceField } from "./spaceFields.ts";
+import { createSpaceImageView, type TuiSpaceImage, webImageUrl } from "./spaceImageView.ts";
+import { indentSteps } from "./spaceListIndent.ts";
+import { pageSections, type SpaceSection } from "./spaceSections.ts";
+import type { CellPixels } from "./timelineState.ts";
 import {
   chunk,
   type ChunkStyle,
@@ -98,6 +114,7 @@ export type TuiSpaceView =
   | "deck"
   | "present"
   | "images"
+  | "image"
   | "history"
   | "version"
   | "search"
@@ -106,7 +123,7 @@ export type TuiSpaceView =
 export interface TuiSpaceRow {
   /**
    * `space:<id>`, `page:<id>`, `trash:<id>`, `deck:<id>`, `decktrash:<id>`, `block:<id>`,
-   * `comment:<id>`, `slide:<id>`, `image:<id>`, `imageTrash:<id>`, `version:<n>`,
+   * `comment:<id>`, `draft:<id>` (typed text the MC refused), `slide:<id>`, `image:<id>`, `imageTrash:<id>`, `version:<n>`,
    * `project:<projectId>`, `file:<projectId>|<path>`, `folder:<projectId>|<path>`,
    * `more:more`; a wrapped block or a slide's body repeats its key.
    */
@@ -118,6 +135,7 @@ export interface TuiSpaceRow {
     | "trashed"
     | "block"
     | "comment"
+    | "draft"
     | "slide"
     | "image"
     | "trashedImage"
@@ -159,13 +177,15 @@ export interface TuiSpaceState {
    */
   readonly title: string;
   readonly hint: string;
-  readonly status: "loading" | "ready" | "error";
+  readonly status: "loading" | "ready" | "error" | "waiting";
   /** Who else is on the open page, "" when nobody is. */
   readonly viewers: string;
   /** The body line when there are no rows (loading, empty, the stream's refusal). */
   readonly message: string;
   /** The rows that fit, windowed around the selection. */
   readonly rows: ReadonlyArray<TuiSpaceRow>;
+  /** The image the user asked to see, in the rows' place; null while none is. */
+  readonly image: TuiSpaceImage | null;
 }
 
 export interface SpaceControllerOptions {
@@ -173,8 +193,12 @@ export interface SpaceControllerOptions {
   readonly keyName?: KeyNameOf;
   readonly client: Pick<
     TuiClient,
-    "mcCall" | "subscribeMcStream" | "subscribeSpacePresence" | "uploadToMc"
+    "mcCall" | "subscribeMcStream" | "subscribeSpacePresence" | "uploadToMc" | "getAttachmentImage"
   >;
+  /** Whether this terminal draws images; without it none is fetched. */
+  readonly drawsImages?: boolean;
+  /** Pixel size of a terminal cell, when the terminal reported it. */
+  readonly cellPixels?: () => CellPixels | null;
   readonly height: () => number;
   readonly width: () => number;
   readonly palette?: Palette;
@@ -198,7 +222,9 @@ export interface SpaceControllerOptions {
   /** Read an image file on this machine to add it; rejects saying why when over `maxBytes`. */
   readonly readLocalBytes?: (path: string, maxBytes: number) => Promise<Uint8Array>;
   /** The threads a page can be made from, and whose names show on agents' edits. */
-  readonly threads: () => ReadonlyArray<{ readonly id: string; readonly title: string }>;
+  readonly threads: () => ReadonlyArray<SpaceThread>;
+  /** Whether there are threads `threads` lacks, which `openThread` can still open. */
+  readonly moreThreads?: () => boolean;
   /** The selected thread, offered first when making a page from a thread. */
   readonly currentThreadId?: () => string | null;
   /** Leave the pane for a thread: the one a page's agent runs in. */
@@ -219,6 +245,11 @@ export interface SpaceControllerOptions {
   readonly promptChanged?: () => void;
   /** Starts an ask in the page's prompt, keeping what is written there. */
   readonly askInPrompt?: () => void;
+  /** The machine of the MC this client is connected to, once known. */
+  readonly machineId?: () => string | null;
+  /** Where this device keeps the typed text no MC has taken yet (default: this run only). */
+  readonly drafts?: SpaceDraftStore;
+  readonly nowMs?: () => number;
   /** How long after a Space stream change an open links view waits to refresh. */
   readonly linksRefreshMs?: number;
 }
@@ -242,6 +273,8 @@ export interface SpaceController {
   readonly prompt: () => ComposerPage | null;
   /** Republish after a resize or a theme change. */
   readonly sync: () => void;
+  /** The shell's threads changed: the open page's agent may wait for the user now, or no more. */
+  readonly threadsChanged: () => void;
   /** The connection is down: who is on the page is unknown until the MC's next frame. */
   readonly connectionLost: () => void;
   readonly commands: () => ReadonlyArray<SpaceCommand>;
@@ -266,25 +299,23 @@ const CLOSED: TuiSpaceState = {
   viewers: "",
   message: "",
   rows: [],
+  image: null,
 };
 
 const HINTS: Record<TuiSpaceView, string> = {
   spaces: "  ⏎ open · n new · e rename · d delete · esc close",
   pages:
     "  ⏎ open, expand a project · / search · b links · K dead links · n new · s new deck · S deck from page · a subpage · e rename · m move · d trash · r restore · D delete · p present a deck, publish a page · i import · t from thread · h history · v images · esc back",
-  page: "  ⏎ edit · / search · b links · K dead links · n add · g chart · c comment · x tick/resolve · m move · d delete · l link · u update · y copy · S deck · p publish · h history · v images · A ask an agent · f its file · esc back",
-  deck: "  ⏎ edit · n add · m move · d delete · p present · r restore · v images · esc back",
+  page: "  ⏎ edit, open a section, see an image · . block menu · tab indent · w copy a block · / search · b links · K dead links · n add · g chart · c comment · x tick/resolve · m move · d delete · l link · u update · y copy · S deck · p publish · h history · v images · A ask an agent · f its file · esc back",
+  deck: "  ⏎ edit · n add · w copy unsaved text · m move · d delete · p present · r restore · v images · esc back",
   present: "  → next · ← back · pgup/pgdn scroll · esc leave",
-  images: "  n generate · i add a file · d trash · r restore · D delete · esc back",
+  images: "  ⏎ see it · n generate · i add a file · d trash · r restore · D delete · esc back",
+  image: "  esc or a click back",
   history: "  ⏎ read · r restore · esc back",
   search: "  ⏎ open page · / search again · esc back",
   links: "  ⏎ open page · b refresh · esc back",
-  version: "  r restore · esc back",
+  version: "  ⏎ open a section, see an image · w copy a block · r restore · esc back",
 };
-
-/** The most of an agent's request and error the page repeats; its thread has them whole. */
-const AGENT_REQUEST_MOST = 60;
-const AGENT_ERROR_MOST = 200;
 
 /** How many versions a look at the history starts with, and the most a refresh asks for again. */
 const HISTORY_STRETCH = 30;
@@ -336,10 +367,6 @@ const fenced = (code: string, language: string) => {
   return `${fence}${language}\n${code}\n${fence}`;
 };
 
-/** Markdown the page keeps as written, a table and code are edited as their source. */
-const asSource = (block: SpaceBlock) =>
-  block.kind === "raw" || block.kind === "table" || block.kind === "code";
-
 /** What sets a raw block's source apart from the page's own blocks. */
 const RAW_GUTTER = "│ ";
 
@@ -359,6 +386,15 @@ const BLOCK_KINDS: ReadonlyArray<{ readonly kind: SpaceBlockKind; readonly label
   { kind: "subpage_link", label: "Link to a subpage" },
   { kind: "chart", label: "Chart" },
   { kind: "image", label: "Image" },
+];
+
+/** What the add menu offers beside those: the prompt writes a list or code as Markdown does. */
+const ADD_KINDS: typeof BLOCK_KINDS = [
+  ...BLOCK_KINDS,
+  { kind: "bullet", label: "Bulleted item" },
+  { kind: "numbered", label: "Numbered item" },
+  { kind: "code", label: "Code" },
+  { kind: "divider", label: "Divider" },
 ];
 
 /** What "/" in a page's prompt offers: a chart is asked for in words, so it is "Visualize". */
@@ -475,17 +511,28 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   } | null = null;
   let highlightedBlockId: string | null = null;
   let centerReveal = false;
+  // The collapsed sections the user opened or closed, by their block; the rest are as written.
+  const chosenSections = new Map<string, boolean>();
   let viewersPage: string | null = null;
   let viewers = "";
   let unsubscribeViewers: (() => void) | null = null;
   // The rows the last publish had room for, which a move or a page up or down steps within.
   let rowsOnShow = 1;
+  /** The body line as last published. */
+  let messageShown = "";
   let deckId: string | null = null;
   // The slide on show, by id so a move elsewhere keeps it; its index for when it goes.
   let shownSlideId: string | null = null;
   let shownIndex = 0;
   // The level the images were opened from, where Esc goes back to.
   let imagesFrom: "pages" | "page" | "deck" = "pages";
+  // The level an image was asked for on, where Esc goes back to.
+  let imageFrom: "page" | "version" | "images" = "page";
+  const imageView = createSpaceImageView({
+    load: (url) => client.getAttachmentImage(url, url),
+    cellPixels: () => options.cellPixels?.() ?? null,
+    changed: () => publish(),
+  });
   // The selected entry per level, by row key, so the selection stays put as rows come and go.
   const selected: Record<TuiSpaceView, string | null> = {
     spaces: null,
@@ -494,6 +541,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     deck: null,
     present: null,
     images: null,
+    image: null,
     history: null,
     version: null,
     search: null,
@@ -507,6 +555,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     deck: 0,
     present: 0,
     images: 0,
+    image: 0,
     history: 0,
     version: 0,
     search: 0,
@@ -589,6 +638,28 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     [...spaceList(), ...(entitiesOf(spaces, "projectSpace") as unknown as Space[])].find(
       (s) => s.id === spaceId,
     );
+  const blockById = (id: string) =>
+    entityOf(space, "block", id) as unknown as SpaceBlock | undefined;
+  const partById = (id: string | null) =>
+    id === null
+      ? undefined
+      : (blockById(id) ?? (entityOf(space, "slide", id) as unknown as SpaceSlide | undefined));
+  const machine = () => options.machineId?.() ?? null;
+  const edits = createSpaceEdits({
+    call: (_machine, method, payload) => call(method, payload),
+    stored: partById,
+    things: (typed) => {
+      if (spaceId !== typed.spaceId || !space.ready) return undefined;
+      const { pageId: at } = typed;
+      return [...blocksOf(at), ...slidesOf(at), ...commentsOf(at)];
+    },
+    space: () => ({ machineId: machine(), spaceId }),
+    store: options.drafts,
+    nowMs: options.nowMs ?? Date.now,
+    refused: (why) => options.status(why, "error"),
+    reason: refusalText,
+    changed: () => publish(),
+  });
   const pages = (): SpacePage[] => entitiesOf(space, "page") as unknown as SpacePage[];
   const pageById = (id: string | null) => pages().find((page) => page.id === id);
   const blocksOf = (id: string): SpaceBlock[] =>
@@ -605,6 +676,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
 
   const decks = (): SpaceDeck[] => entitiesOf(space, "deck") as unknown as SpaceDeck[];
   const deckById = (id: string | null) => decks().find((deck) => deck.id === id);
+  /** Whether the Space still has the page or deck, in its trash or not. */
+  const isKept = (id: string) => pageById(id) !== undefined || deckById(id) !== undefined;
   const slidesOf = (id: string | null): SpaceSlide[] =>
     (entitiesOf(space, "slide") as unknown as SpaceSlide[])
       .filter((slide) => slide.deckId === id)
@@ -886,8 +959,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     });
   };
 
-  // Text drawn as inline Markdown: what the desktop draws through the chat's Markdown
-  // brick. A section's summary and an image's caption sit inside Markdown the MC writes.
+  // Text drawn as inline Markdown. A section's summary and an image's caption sit inside Markdown the MC writes.
   const drawnKind = (block: SpaceBlock) =>
     !["subpage_link", "image", "details", "details_end", "divider", "generated"].includes(
       block.kind,
@@ -911,11 +983,55 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   };
 
   /**
-   * A block's rows. A list item, an alert, a divider, a footnote and a collapsed section
-   * are shown as the MC writes them (#869, #877): `item` is where the block sits in its
-   * list, from `listItems` over the page's blocks.
+   * What the last edit said of itself, and a concurrent edit that could not be merged,
+   * under the words the block kept for the reader to settle (e on the block).
    */
-  const blockRows = (block: SpaceBlock, item: SpaceListItem | null = null): TuiSpaceRow[] => {
+  const belowRows = (block: SpaceBlock): TuiSpaceRow[] => {
+    const key = `block:${block.id}`;
+    const active = selected[view] === key;
+    const bg = active ? { bg: palette.selectedBg } : {};
+    const row = (text: string, fg: typeof palette.text): TuiSpaceRow => {
+      const drawn = clip(text, width());
+      return {
+        key,
+        kind: "block",
+        text: drawn,
+        line: styled(chunk(drawn, { fg, ...bg })),
+        selected: active,
+        blockKind: block.kind,
+        checked: block.checked,
+        first: false,
+      };
+    };
+    const rows = block.editSummary ? [row(`    ${oneLine(block.editSummary)}`, palette.faint)] : [];
+    if (block.conflict) {
+      const summary = block.conflict.summary ? ` (${block.conflict.summary})` : "";
+      const other = `⚠ not merged${summary}: ${block.conflict.text}`;
+      rows.push(
+        ...wrapWords(other, width() - 4).map((line, index) =>
+          row(`${index === 0 ? "  " : "    "}${line}`, palette.warning),
+        ),
+        row("    e settles this conflict", palette.faint),
+      );
+    }
+    return rows;
+  };
+
+  /**
+   * A block's rows. `item` is where the block sits in its list, from `listItems` over the
+   * page's blocks, and `section` the collapsed section it opens or ends (`pageSections`).
+   */
+  const blockRows = (
+    block: SpaceBlock,
+    item: SpaceListItem | null = null,
+    section?: SpaceSection,
+  ): TuiSpaceRow[] => [...drawnRows(block, item, section), ...belowRows(block)];
+
+  const drawnRows = (
+    block: SpaceBlock,
+    item: SpaceListItem | null,
+    section?: SpaceSection,
+  ): TuiSpaceRow[] => {
     // A chart this client cannot read shows what it says of itself, as any block does.
     const chart = block.kind === "chart" ? chartData(block.chart) : null;
     if (chart) return chartRows(block, chart);
@@ -927,9 +1043,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const active = selected[view] === key;
     const linked = block.kind === "subpage_link" ? pageById(block.linkedPageId) : undefined;
     const level = block.kind === "heading" ? (block.level ?? 2) : 0;
-    const frame = markdownFrame(block, item);
-    // A divider and a section's end have no text: what the MC writes is all there is.
-    const bare = block.kind === "divider" || block.kind === "details_end";
+    const alert = block.kind === "callout" && block.alert ? ALERTS[block.alert] : null;
     const prefix =
       block.kind === "heading"
         ? `${"#".repeat(level)} `
@@ -937,17 +1051,23 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           ? "▌ "
           : block.kind === "subpage_link"
             ? "↳ "
-            : bare
-              ? ""
-              : frame.lead;
+            : block.kind === "details"
+              ? section?.open === false
+                ? "▸ "
+                : "▾ "
+              : markdownFrame(block, item).lead;
     const body =
       block.kind === "subpage_link"
         ? (linked?.title ?? (block.text || "(a deleted page)"))
         : block.kind === "image"
           ? imagePlaceholder(block)
-          : bare
-            ? frame.lead
-            : `${block.text}${frame.tail}`;
+          : block.kind === "divider"
+            ? "─".repeat(width() - 2)
+            : block.kind === "details_end"
+              ? section
+                ? `└ end of ${section.summary}`
+                : "└ end of a section that has no start"
+              : block.text;
     const agent = block.kind === "generated" ? "written by its update" : agentOf(block);
     const room = width() - 2 - Bun.stringWidth(prefix);
     // A terminal has one size of type, so a heading's weight steps down with its level.
@@ -960,14 +1080,14 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
             : palette.dim
         : block.kind === "subpage_link"
           ? palette.accent
-          : block.kind === "callout"
-            ? palette.warning
+          : block.kind === "divider" || block.kind === "details_end"
+            ? palette.faint
             : (block.kind === "checklist" && block.checked) || block.kind === "image"
               ? palette.dim
               : palette.text;
     const style: ChunkStyle = {
       fg,
-      bold: block.kind === "heading",
+      bold: block.kind === "heading" || block.kind === "details",
       underline: level === 1,
       strikethrough: block.kind === "checklist" && block.checked,
     };
@@ -976,16 +1096,17 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       : wrapWords(body === "" ? " " : body, room).map((text) => [chunk(text, style)]);
     const bg = active ? { bg: palette.selectedBg } : {};
     // An alert's kind stands above its text, behind the same bar.
-    const aboveLead = `${marker(active)}${block.kind === "callout" ? "▌ " : ""}`;
-    const aboveRows: TuiSpaceRow[] = frame.above
+    const bar = alert ? palette[alert.colour] : palette.dim;
+    const aboveLead = `${marker(active)}▌ `;
+    const aboveRows: TuiSpaceRow[] = alert
       ? [
           {
             key,
             kind: "block",
-            text: `${aboveLead}${frame.above}`,
+            text: `${aboveLead}${alert.label}`,
             line: styled(
-              chunk(aboveLead, { fg: palette.dim, ...bg }),
-              chunk(frame.above, { fg, ...bg }),
+              chunk(aboveLead, { fg: bar, ...bg }),
+              chunk(alert.label, { fg: bar, bold: true, ...bg }),
             ),
             selected: active,
             blockKind: block.kind,
@@ -1002,7 +1123,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       const first = index === 0 && aboveRows.length === 0;
       const last = index === lines.length - 1;
       const lead =
-        index === 0
+        index === 0 || block.kind === "callout"
           ? `${first ? marker(active) : "  "}${prefix}`
           : `  ${" ".repeat(Bun.stringWidth(prefix))}`;
       const by = last && agent ? `  · ${agent}` : "";
@@ -1013,7 +1134,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         kind: "block",
         text: `${lead}${plainText({ chunks: parts })}${by}`,
         line: styled(
-          chunk(lead.slice(0, cut), { fg: palette.dim, ...bg }),
+          chunk(lead.slice(0, cut), { fg: bar, ...bg }),
           cut < lead.length && chunk(lead.slice(cut), { fg: palette.accent, bold: true, ...bg }),
           ...words.map((part) => ({ ...part, ...bg })),
           by !== "" && chunk(by, { fg: palette.faint, ...bg }),
@@ -1024,33 +1145,27 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         first,
       } satisfies TuiSpaceRow;
     });
-    // What the last edit said of itself, and a concurrent edit that could
-    // not be merged, kept under the words the block kept for the reader to
-    // settle (e on the block).
-    const below = (text: string, fg: typeof palette.text): TuiSpaceRow => {
-      const drawn = clip(text, width());
-      return {
-        key,
-        kind: "block",
-        text: drawn,
-        line: styled(chunk(drawn, { fg, ...bg })),
-        selected: active,
-        blockKind: block.kind,
-        checked: block.checked,
-        first: false,
-      };
-    };
-    const belowRows: TuiSpaceRow[] = [];
-    if (block.editSummary) belowRows.push(below(`    ${block.editSummary}`, palette.faint));
-    if (block.conflict) {
-      const summary = block.conflict.summary ? ` (${block.conflict.summary})` : "";
-      belowRows.push(
-        below(`  ⚠ not merged${summary}: ${block.conflict.text}`, palette.warning),
-        below("    e settles this conflict", palette.faint),
-      );
-    }
-    return [...aboveRows, ...textRows, ...belowRows];
+    return [...aboveRows, ...textRows];
   };
+
+  const drafts = () => edits.drafts(machine(), spaceId ?? "");
+  /**
+   * Typed text the MC refused, by the blocks of `page`, or the slides of that deck, it was
+   * for; "" holds the rest.
+   */
+  const draftRows = (page: string, shown: ReadonlySet<string>) =>
+    Map.groupBy(
+      drafts().filter((draft) => draft.pageId === page),
+      (draft) => (draft.blockId !== null && shown.has(draft.blockId) ? draft.blockId : ""),
+    );
+  const draftRow = (draft: SpaceDraft) =>
+    entryRow(
+      `draft:${draft.id}`,
+      "draft",
+      `✎ not saved · e retry · w copy · d drop: ${oneLine(draft.text)}`,
+      {},
+      palette.warning,
+    );
 
   /** A note above a page's blocks, wrapped. Not selectable. */
   const noteRows = (key: string, text: string, fg: typeof palette.text): TuiSpaceRow[] =>
@@ -1303,6 +1418,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           rows.push(entryRow(`decktrash:${deck.id}`, "trashed", deck.title, {}, palette.dim));
         }
       }
+      // Under its page or deck, but for those of one deleted for good.
+      const homeless = space.ready ? drafts().filter((draft) => !isKept(draft.pageId)) : [];
+      if (homeless.length > 0) rows.push(label("Typed on a page that is gone"));
+      for (const draft of homeless) rows.push(draftRow(draft));
       return rows;
     }
     if (view === "history") {
@@ -1368,10 +1487,26 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     if (view === "version") {
       const read = reading?.blocks ?? [];
       const items = listItems(read);
-      return read.flatMap((block, index) => blockRows(block, items[index]));
+      const sections = pageSections(read, chosenSections);
+      return read.flatMap((block, index) =>
+        sections.hidden.has(block.id)
+          ? []
+          : blockRows(block, items[index], sections.at.get(block.id)),
+      );
     }
-    if (view === "deck") return slidesOf(deckId).flatMap(slideRows);
+    if (view === "deck") {
+      const slides = slidesOf(deckId);
+      const unsaved = draftRows(deckId ?? "", new Set(slides.map((slide) => slide.id)));
+      return [
+        ...slides.flatMap((slide, index) => [
+          ...slideRows(slide, index),
+          ...(unsaved.get(slide.id) ?? []).map(draftRow),
+        ]),
+        ...(unsaved.get("") ?? []).map(draftRow),
+      ];
+    }
     if (view === "present") return presenterRows();
+    if (view === "image") return [];
     if (view === "images") {
       const rows = liveImages().map((image) =>
         entryRow(`image:${image.id}`, "image", imageText(image)),
@@ -1412,17 +1547,25 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       }));
     };
     const items = listItems(blocks);
+    const sections = pageSections(blocks, chosenSections);
+    const said = Map.groupBy(comments, (comment) => comment.blockId);
+    const unsaved = draftRows(
+      id,
+      new Set(blocks.flatMap((block) => (sections.hidden.has(block.id) ? [] : [block.id]))),
+    );
     for (const [index, block] of blocks.entries()) {
-      rows.push(...decorateHighlighted(blockRows(block, items[index]), block.id));
-      for (const comment of comments.filter((entry) => entry.blockId === block.id)) {
-        rows.push(commentRow(comment));
-      }
+      if (sections.hidden.has(block.id)) continue;
+      const drawn = blockRows(block, items[index], sections.at.get(block.id));
+      rows.push(...decorateHighlighted(drawn, block.id));
+      for (const draft of unsaved.get(block.id) ?? []) rows.push(draftRow(draft));
+      for (const comment of said.get(block.id) ?? []) rows.push(commentRow(comment));
     }
+    for (const draft of unsaved.get("") ?? []) rows.push(draftRow(draft));
     const onPage = comments.filter((comment) => comment.blockId === null);
     // A restore can take a block away and leave its comments, until it comes back.
+    const here = new Set<string | null>(blocks.map((block) => block.id));
     const orphaned = comments.filter(
-      (comment) =>
-        comment.blockId !== null && !blocks.some((block) => block.id === comment.blockId),
+      (comment) => comment.blockId !== null && !here.has(comment.blockId),
     );
     if (onPage.length + orphaned.length > 0) {
       rows.push(label("Comments"));
@@ -1473,6 +1616,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       return `deck · ${deck?.title ?? ""}${deck?.trashedAt ? " · in the trash" : ""}`;
     }
     if (view === "images") return `images · ${name}`;
+    if (view === "image") return `image · ${oneLine(imageView.name())}`;
     const page = pageById(pageId);
     if (view === "history") return `history · ${page?.title ?? ""}`;
     if (view === "search") return `search · ${name} · ${searchState?.query ?? ""}`;
@@ -1486,28 +1630,6 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const site = siteOf(pageId);
     const published = site ? (site.behind ? " · published, behind" : " · published") : "";
     return `page · ${page?.title ?? ""}${from}${bin}${published}`;
-  };
-
-  // An error as a sentence's middle: a provider's own text may end its sentence already.
-  const agentError = (error: string | null | undefined): string =>
-    clip((error ?? "").replace(/[.\s]+$/, ""), AGENT_ERROR_MOST);
-
-  /** What the open page says about its agent, and the keys that go with it. */
-  const agentText = (agent: SpacePageAgent): string => {
-    const title = options.threads().find((thread) => thread.id === agent.threadId)?.title;
-    const open = `o opens ${title ? `“${title}”` : "its thread"}`;
-    switch (agent.status) {
-      case "running":
-        return `An agent is working on “${clip(agent.request, AGENT_REQUEST_MOST)}” · s stops · ${open}`;
-      case "stopping":
-        return `Stopping the agent… · s stops · ${open}`;
-      case "completed":
-        return `The agent finished ${agent.edited ? "and changed" : "without changing"} this page. · ${open} · z clears`;
-      case "failed":
-        return `The agent failed: ${agentError(agent.error)}. The page stays as it last wrote it. · h history · ${open} · z clears`;
-      case "stopped":
-        return `${agent.error ? `The agent stopped: ${agentError(agent.error)}.` : "The agent was stopped."} · h history · ${open} · z clears`;
-    }
   };
 
   const feedState = (): { status: TuiSpaceState["status"]; message: string } => {
@@ -1546,8 +1668,12 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       );
       return;
     }
-    if (blocksOf(pageId).some((block) => block.id === target)) {
+    const blocks = blocksOf(pageId);
+    if (blocks.some((block) => block.id === target)) {
       pendingReveal = null;
+      for (const section of pageSections(blocks, chosenSections).around(target)) {
+        chosenSections.set(section.id, true);
+      }
       selected.page = `block:${target}`;
       centerReveal = true;
       markHighlighted(target);
@@ -1616,11 +1742,14 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
                   ? "No images yet · n generates one · i adds one from a file"
                   : "An empty page · n adds a block";
     }
+    if (view === "image") message = imageView.message();
     if (status === "ready" && view === "page") {
       const agent = agentOfPage(pageId);
       if (agent) {
-        message = agentText(agent);
+        const threads = options.threads();
+        message = agentLine(agent, threads);
         if (agent.status === "failed") status = "error";
+        else if (agentWait(agent, threads)) status = "waiting";
       }
     }
     // Window the rows around the selection, under a message that may wrap and who else is here.
@@ -1643,6 +1772,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     }
     top = Math.max(0, Math.min(top, Math.max(0, rows.length - room)));
     rowsOnShow = room;
+    messageShown = message;
     options.publish({
       open: true,
       view,
@@ -1657,6 +1787,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       viewers,
       message,
       rows: rows.slice(top, top + room),
+      image: view === "image" ? imageView.fitted(width(), room) : null,
     });
   };
   const stopDiagrams = diagrams.listen(() => {
@@ -1724,6 +1855,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     unsubscribeSpace?.();
     space = EMPTY_STREAM_ENTITIES;
     spaceError = null;
+    edits.reload();
     let live = true;
     const stop = client.subscribeMcStream(
       spaceStreamId(id as SpaceId),
@@ -1763,7 +1895,12 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   // The open page went away (deleted for good): back to the tree.
   const onSpaceChanged = () => {
     const showingPageLinks = view === "links" && linksState !== null && !linksState.deadOnly;
-    const onPage = view === "page" || view === "history" || view === "version" || showingPageLinks;
+    const onPage =
+      view === "page" ||
+      view === "history" ||
+      view === "version" ||
+      (view === "image" && imageFrom !== "images") ||
+      showingPageLinks;
     const watchedPageId = showingPageLinks ? (linksState?.pageId ?? null) : pageId;
     if (onPage && space.ready && !pageById(watchedPageId)) {
       closeHistory();
@@ -1935,9 +2072,50 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     publish();
   };
 
+  /** Shows an image, asked for by the user: nothing on a page is fetched before that. */
+  const showImage = (name: string, url: () => Promise<string>) => {
+    if (view !== "page" && view !== "version" && view !== "images") return;
+    if (!options.drawsImages) {
+      options.status(
+        "This terminal cannot draw images; the desktop and the phone show them.",
+        "info",
+      );
+      return;
+    }
+    imageFrom = view;
+    view = "image";
+    imageView.show(name, url);
+    publish();
+  };
+
+  const showSpaceImage = (image: SpaceImage | undefined) => {
+    if (!image) {
+      options.status("This image was deleted.", "info");
+      return;
+    }
+    const resource = { _tag: "space-image", spaceId, imageId: image.id };
+    showImage(image.name, async () => {
+      const { relativeUrl } = await call<{ relativeUrl: string }>(WS_METHODS.assetsCreateUrl, {
+        resource,
+      });
+      return new URL(relativeUrl, options.origin).href;
+    });
+  };
+
+  const showBlockImage = (block: SpaceBlock) => {
+    if (!block.url) {
+      showSpaceImage(imageById(block.imageId));
+      return;
+    }
+    const url = webImageUrl(block.url);
+    if (url) showImage(block.text || block.url, async () => url);
+    else options.status("Only an image from the web can be shown here.", "info");
+  };
+
   const showImages = () => {
     if (
       view === "images" ||
+      view === "image" ||
       view === "present" ||
       view === "history" ||
       view === "version" ||
@@ -2010,7 +2188,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
 
   /** Esc and ←: up a level; closes from the Spaces. */
   const back = () => {
-    if (view === "images") {
+    if (view === "image") {
+      imageView.close();
+      view = imageFrom;
+      publish();
+    } else if (view === "images") {
       view =
         imagesFrom === "page" && pageById(pageId)
           ? "page"
@@ -2455,9 +2637,78 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     fetchLinks(true);
   };
 
+  /** The selected block, of the page or of the version being read. */
+  const selectedBlock = (): SpaceBlock | undefined => {
+    const entry = selectedEntry();
+    if (entry?.kind !== "block") return undefined;
+    const blocks = view === "version" ? (reading?.blocks ?? []) : blocksOf(pageId ?? "");
+    return blocks.find((block) => block.id === entry.id);
+  };
+
+  const selectedDraft = () => {
+    const entry = selectedEntry();
+    if (entry?.kind !== "draft") return undefined;
+    return drafts().find((draft) => draft.id === entry.id);
+  };
+
+  /** Opens or closes the collapsed section `block` starts or ends; false when it does neither. */
+  const toggleBlockSection = (block: SpaceBlock): boolean => {
+    if (block.kind !== "details" && block.kind !== "details_end") return false;
+    const blocks = view === "version" ? (reading?.blocks ?? []) : blocksOf(pageId ?? "");
+    const section = pageSections(blocks, chosenSections).at.get(block.id);
+    if (!section) {
+      options.status("This section's other end is not on the page, so it stays open.", "info");
+      return true;
+    }
+    chosenSections.set(section.id, !section.open);
+    selected[view] = `block:${section.id}`;
+    publish();
+    return true;
+  };
+
+  /** Copies the selected block's text: code without its fence. */
+  const copyBlock = () => {
+    const draft = selectedDraft();
+    if (draft) {
+      if (options.copy?.(draft.text) === true) options.status("Copied what was typed.", "info");
+      else options.status("This terminal cannot reach the clipboard.", "warning");
+      return;
+    }
+    const block = selectedBlock();
+    if (!block) {
+      options.status("Select a block to copy it.", "info");
+      return;
+    }
+    const text = block.kind === "subpage_link" ? pageById(block.linkedPageId)?.title : block.text;
+    if (!text) options.status("This block has no text to copy.", "info");
+    else if (options.copy?.(text) === true) {
+      options.status(`Copied the ${block.kind === "code" ? "code" : "block"}.`, "info");
+    } else options.status("This terminal cannot reach the clipboard.", "warning");
+  };
+
+  /**
+   * A click on a row: it is selected, a section opens or closes, and an image already
+   * selected is shown, so that no image is fetched by a click that only looked at it.
+   */
+  const pressKey = (key: unknown) => {
+    const before = selected[view];
+    selectKey(key);
+    if (selected[view] !== key) return;
+    if (view === "images" && before === key) activate();
+    if (view !== "page" && view !== "version") return;
+    const block = selectedBlock();
+    if (!block || toggleBlockSection(block)) return;
+    if (block.kind === "image" && before === key) showBlockImage(block);
+  };
+
   const activate = () => {
     const entry = selectedEntry();
-    if (view === "version") return;
+    if (view === "version" || view === "page") {
+      const block = selectedBlock();
+      if (block && toggleBlockSection(block)) return;
+      if (block?.kind === "image") showBlockImage(block);
+      if (block?.kind === "image" || view === "version") return;
+    }
     if (view === "history") {
       if (entry?.kind === "version") readVersion(Number(entry.id));
       else if (entry?.kind === "more") askHistory(true);
@@ -2510,6 +2761,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       const at = entry.id.indexOf("|");
       openProjectFile(entry.id.slice(0, at), entry.id.slice(at + 1));
     } else if (entry.kind === "deck") openDeck(entry.id);
+    else if (entry.kind === "draft") edit();
     else if (entry.kind === "decktrash") {
       openDeck(entry.id, `decktrash:${entry.id}`);
       options.status("This deck is in the trash: r restores it.", "info");
@@ -2524,7 +2776,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         openLinkedPage(block.linkedPageId, block.text);
       } else edit();
     } else if (entry.kind === "image" || entry.kind === "imageTrash") {
-      options.status("A terminal cannot draw an image; the desktop and the phone show it.", "info");
+      showSpaceImage(imageById(entry.id));
     }
   };
 
@@ -2587,56 +2839,47 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const deck = deckId;
     if (id === null || deck === null) return;
     const entry = selectedEntry();
-    const after = entry?.kind === "slide" ? entry.id : null;
-    const asked = generation;
-    options.ask({
-      label: "new slide",
-      placeholder: "title",
-      onSubmit: (title) => {
-        void send<{ slide: SpaceSlide }>(WS_METHODS.spaceSlideInsert, {
-          spaceId: id,
-          deckId: deck,
-          title,
-          body: "",
-          ...(after === null ? {} : { afterSlideId: after }),
-        }).then((result) => {
-          if (result && asked === generation && deckId === deck) {
-            selected.deck = `slide:${result.slide.id}`;
-            publish();
-          }
-        });
-      },
+    const after =
+      entry?.kind === "slide"
+        ? entry.id
+        : entry?.kind === "draft"
+          ? (selectedDraft()?.blockId ?? null)
+          : null;
+    askField({
+      ...typedIn(id, deck, after),
+      field: { type: "slide", part: "title" },
+      text: "",
     });
+  };
+
+  /** Adds a slide with what was typed for one, and selects it; rejects with the refusal. */
+  const placeSlide = async (typed: SpaceSaving, part: "title" | "body") => {
+    const { spaceId: id, pageId: deck, blockId } = typed;
+    const asked = generation;
+    const after = slidesOf(deck).some((slide) => slide.id === blockId) ? blockId : null;
+    const result = await call<{ slide: SpaceSlide }>(WS_METHODS.spaceSlideInsert, {
+      spaceId: id,
+      deckId: deck,
+      title: "",
+      body: "",
+      [part]: typed.text,
+      ...(after === null ? {} : { afterSlideId: after }),
+    });
+    if (asked === generation && deckId === deck) {
+      selected.deck = `slide:${result.slide.id}`;
+      publish();
+    }
   };
 
   /** Its title, then its body on one line; Esc at the body keeps the new title. */
   const editSlide = (id: string) => {
     const slide = slidesOf(deckId).find((candidate) => candidate.id === id);
     if (!slide) return;
-    const body = bodyToField(slide.body);
-    options.ask({
-      label: "slide title",
-      value: slide.title,
-      onSubmit: (title) => {
-        if (title !== slide.title) {
-          void send(WS_METHODS.spaceSlideUpdate, { spaceId, slideId: id, title });
-        }
-        options.ask({
-          label: "slide body, \\n for a new line",
-          value: body,
-          onSubmit: (text) => {
-            // The answer comes trimmed: a body left as it was is not an edit.
-            if (text !== body.trim()) {
-              void send(WS_METHODS.spaceSlideUpdate, {
-                spaceId,
-                slideId: id,
-                body: bodyFromField(text),
-              });
-            }
-          },
-        });
-      },
-    });
+    const typed = typedIn(spaceId ?? "", slide.deckId, id);
+    const { title, body } = slide;
+    askField({ ...typed, field: { type: "title", was: title }, text: title }, slide, () =>
+      askField({ ...typed, field: { type: "body", was: body }, text: body }, slide),
+    );
   };
 
   const newPage = (parentPageId: string | null) => {
@@ -2676,6 +2919,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const entry = selectedEntry();
     if (!entry) return null;
     if (entry.kind === "block") return entry.id;
+    if (entry.kind === "draft") {
+      const after = selectedDraft()?.blockId ?? null;
+      return after !== null && blockById(after)?.pageId === pageId ? after : null;
+    }
     if (entry.kind === "comment") {
       const comment = commentsOf(pageId ?? "").find((candidate) => candidate.id === entry.id);
       const onPage = blocksOf(pageId ?? "").some((block) => block.id === comment?.blockId);
@@ -2684,12 +2931,29 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     return null;
   };
 
-  /** Adds a block where a new one goes and selects it; rejects with the MC's refusal. */
-  const placeBlock = async (input: Record<string, unknown>) => {
-    const id = spaceId;
-    const page = pageId;
+  const typedIn = (id: string, page: string, blockId: string | null) => ({
+    machineId: machine(),
+    spaceId: id,
+    pageId: page,
+    blockId,
+  });
+
+  /**
+   * Adds a block where a new one goes, or after the one `at` names while the page has it, and
+   * selects it; rejects with the MC's refusal.
+   */
+  const placeBlock = async (
+    input: Record<string, unknown>,
+    at?: Omit<SpaceSaving, "field" | "text">,
+  ) => {
+    const id = at?.spaceId ?? spaceId;
+    const page = at?.pageId ?? pageId;
     if (id === null || page === null) return;
-    const after = anchorBlock();
+    const named = blocksOf(page).some((block) => block.id === at?.blockId);
+    const anchor = named ? (at?.blockId ?? null) : page === pageId ? anchorBlock() : null;
+    // A closed section is one thing to the reader, so what goes after it goes after its end.
+    const section = pageSections(blocksOf(page), chosenSections).at.get(anchor ?? "");
+    const after = section && !section.open ? section.endId : anchor;
     const asked = generation;
     const result = await call<{ block: SpaceBlock }>(WS_METHODS.spaceBlockInsert, {
       spaceId: id,
@@ -2707,11 +2971,190 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     placeBlock(input).catch((error: unknown) => options.status(refusalText(error), "error"));
   };
 
+  /** How a field is asked for. */
+  const fieldSpec = ({ field, blockId }: SpaceSaving): Pick<AskSpec, "label" | "placeholder"> => {
+    switch (field.type) {
+      case "text":
+        return { label: escapesLines(field) ? "edit Markdown, \\n for a new line" : "edit block" };
+      case "language":
+        return { label: "language", placeholder: "empty for none" };
+      case "cell":
+        return { label: "cell" };
+      case "block": {
+        const name = ADD_KINDS.find((entry) => entry.kind === field.kind)?.label ?? "Block";
+        const lines = escapesLines(field) ? ", \\n for a new line" : "";
+        return { label: `${name.toLowerCase()}${lines}`, placeholder: "text" };
+      }
+      case "title":
+        return { label: "slide title" };
+      case "slide":
+        if (field.part === "title") return { label: "new slide", placeholder: "title" };
+        return { label: "slide body, \\n for a new line" };
+      case "body":
+        return { label: "slide body, \\n for a new line" };
+      case "comment":
+        return {
+          label: blockId === null ? "comment on the page" : "comment",
+          placeholder: "what to say",
+        };
+    }
+  };
+
+  /**
+   * Asks for a field's text, starting from `typed.text`, and saves the answer; one the MC
+   * refuses is a draft of its page. `shown` is the block or slide as it opened.
+   */
+  const askField = (typed: SpaceSaving, shown?: SpacePart, then?: () => void) => {
+    const escaped = escapesLines(typed.field);
+    options.ask({
+      ...fieldSpec(typed),
+      value: escaped ? bodyToField(typed.text) : typed.text,
+      // As written, spaces and all: a source line's indent is part of its Markdown.
+      untrimmed: escaped,
+      onSubmit: (answer) => {
+        saveField({ ...typed, text: escaped ? bodyFromField(answer) : answer }, shown);
+        then?.();
+      },
+    });
+  };
+
+  /**
+   * Saves what was typed where it was typed. The words and revision an edit starts from go
+   * with it, so words written meanwhile merge instead of being overwritten; a block deleted
+   * meanwhile is written anew, as a slide is once its text was refused.
+   */
+  const saveField = (typed: SpaceSaving, shown?: SpacePart) => {
+    const { field, text, blockId, id } = typed;
+    const was =
+      field.type === "text"
+        ? field.baseText
+        : field.type === "title" || field.type === "body"
+          ? field.was
+          : null;
+    if (text === was) {
+      if (id !== undefined) edits.drop(id);
+      return;
+    }
+    const here = spaceId === typed.spaceId && space.ready;
+    const gone = here && partById(blockId) === undefined;
+    if (field.type === "block") {
+      const depth = field.depth > 0 ? { depth: field.depth } : {};
+      edits.add(typed, () => placeBlock({ kind: field.kind, text, ...depth }, typed));
+    } else if (field.type === "text" && gone) {
+      edits.add(typed, () => placeBlock({ kind: field.kind, text }, typed));
+    } else if (field.type === "slide") {
+      edits.add(typed, () => placeSlide(typed, field.part));
+    } else if ((field.type === "title" || field.type === "body") && gone && id !== undefined) {
+      edits.add(typed, () => placeSlide(typed, field.type));
+    } else if (field.type === "comment") {
+      // Said about the page once its block is gone, and looked for there from then on.
+      const saving =
+        gone && blockId !== null ? { ...typed, blockId: null, before: undefined } : typed;
+      const at = { spaceId: typed.spaceId, pageId: typed.pageId, blockId: saving.blockId };
+      const add = () => call(WS_METHODS.spaceCommentAdd, { ...at, body: text });
+      // The MC refuses a blank one, which is nothing to keep.
+      if (text === "") add().catch((error) => options.status(refusalText(error), "error"));
+      else edits.add(saving, add);
+    } else edits.save(typed, shown);
+  };
+
+  /** Opens what the MC refused as it was typed, to save it again. */
+  const retryDraft = (draft: SpaceDraft) => {
+    if (space.ready && !isKept(draft.pageId)) {
+      options.status("Its page is gone: w copies the text, d drops it.", "info");
+      return;
+    }
+    const { field } = draft;
+    const now = partById(draft.blockId);
+    // Asked for with the slide as it is now in view, so this save may write over it.
+    const over =
+      (field.type === "title" || field.type === "body") && now && "deckId" in now
+        ? { ...field, was: now[field.type] }
+        : field;
+    askField({ ...draft, field: over }, now);
+  };
+
+  const isItem = (kind: SpaceBlockKind) => ["bullet", "numbered", "checklist"].includes(kind);
+
+  // One move behind the other: the next starts from where the one before left the items.
+  let indenting: Promise<unknown> | null = null;
+
+  /** Tab and Shift+Tab: moves a list item, with all nested under it, one level in or out. */
+  const indent = (by: 1 | -1) => {
+    const block = selectedBlock();
+    if (!block || !isItem(block.kind)) {
+      options.status("Only a list item can be indented.", "info");
+      return;
+    }
+    const at = { machineId: machine(), spaceId };
+    const shown = blocksOf(block.pageId);
+    const run = async () => {
+      const blocks = spaceId === at.spaceId && space.ready ? blocksOf(block.pageId) : shown;
+      const steps = indentSteps(blocks.map(edits.latest), block.id, by);
+      if (typeof steps === "string") {
+        options.status(steps, "error");
+        return;
+      }
+      for (const [step, { block: item, depth }] of steps.entries()) {
+        const update = { method: WS_METHODS.spaceBlockUpdate, input: { depth } };
+        if (await edits.change(item, () => update, at)) continue;
+        if (step > 0) {
+          options.status("The item moved, but the MC refused to move all under it.", "error");
+        }
+        return;
+      }
+    };
+    const move = track(indenting ? indenting.then(run) : run());
+    indenting = move;
+    void move.then(() => {
+      if (indenting === move) indenting = null;
+    });
+  };
+
+  /** Asks for a line about `block`; a save the MC refuses is kept to try again. */
+  const askChange = (block: SpaceBlock, field: SpaceField, text: string) =>
+    askField({ ...typedIn(spaceId ?? "", block.pageId, block.id), field, text }, block);
+
+  /** What the selected block can be made into or have done to it. */
+  const blockMenu = () => {
+    const block = selectedBlock();
+    if (!block) {
+      options.status("Select a block for its menu.", "info");
+      return;
+    }
+    const verbs: SpaceBlockVerb[] = [
+      ...blockVerbs(block, { menu: options.menu, ask: askChange, change: edits.change }),
+      ...(isItem(block.kind)
+        ? [
+            { label: "Indent", run: () => indent(1) },
+            { label: "Outdent", run: () => indent(-1) },
+          ]
+        : []),
+      ...(pageSections(blocksOf(block.pageId), chosenSections).at.has(block.id)
+        ? [{ label: "Open or close the section", run: () => void toggleBlockSection(block) }]
+        : []),
+      ...(block.kind === "image" ? [{ label: "See it", run: () => showBlockImage(block) }] : []),
+      { label: "Edit", run: edit },
+      { label: "Copy", run: copyBlock },
+      { label: "Add a block after it", run: addBlock },
+      { label: "Delete", run: remove },
+    ];
+    options.menu({
+      title: "This block",
+      options: verbs.map(({ label, description }, index) => ({
+        label,
+        ...(description ? { description } : {}),
+        value: String(index),
+      })),
+      onChoose: (value) => verbs[Number(value)]!.run(),
+    });
+  };
+
   const addBlock = () => {
     options.menu({
       title: "Add a block",
       options: [
-        ...BLOCK_KINDS.map((entry) => ({ label: entry.label, value: entry.kind })),
+        ...ADD_KINDS.map((entry) => ({ label: entry.label, value: entry.kind })),
         { label: "Ask an agent", description: "about this page, in the prompt", value: "ask" },
       ],
       onChoose: (value) => {
@@ -2732,11 +3175,20 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           placeImage();
           return;
         }
-        const name = BLOCK_KINDS.find((entry) => entry.kind === kind)!.label.toLowerCase();
-        options.ask({
-          label: name,
-          placeholder: "text",
-          onSubmit: (text) => insertBlock({ kind, text }),
+        if (kind === "divider") {
+          insertBlock({ kind });
+          return;
+        }
+        if (spaceId === null || pageId === null) return;
+        // An item added on an item is beside it.
+        const anchor = anchorBlock();
+        const blocks = blocksOf(pageId);
+        const on = blocks.findIndex((block) => block.id === anchor);
+        const depth = isItem(kind) ? (listItems(blocks)[on]?.depth ?? 0) : 0;
+        askField({
+          ...typedIn(spaceId, pageId, anchor),
+          field: { type: "block", kind, depth },
+          text: "",
         });
       },
     });
@@ -2864,6 +3316,17 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     });
   };
 
+  const askText = (block: SpaceBlock) => {
+    const { kind, text } = block;
+    const field = {
+      type: "text",
+      kind,
+      baseRevision: block.revision ?? 0,
+      baseText: text,
+    } as const;
+    askChange(block, field, text);
+  };
+
   const edit = () => {
     const entry = selectedEntry();
     if (!entry) return;
@@ -2913,44 +3376,13 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         visualize();
         return;
       }
-      // The words and revision this edit starts from go with it, so words
-      // written meanwhile merge instead of being overwritten.
-      const base = { baseRevision: block?.revision ?? 0, baseText: block?.text ?? "" };
-      const askEdit = () => {
-        if (block && asSource(block)) {
-          // As written, spaces and all: a source line's indent is part of its Markdown.
-          const source = bodyToField(block.text);
-          options.ask({
-            label: "edit Markdown, \\n for a new line",
-            value: source,
-            untrimmed: true,
-            onSubmit: (text) => {
-              if (text !== source) {
-                void send(WS_METHODS.spaceBlockUpdate, {
-                  spaceId: id,
-                  blockId: entry.id,
-                  text: bodyFromField(text),
-                  ...base,
-                });
-              }
-            },
-          });
-          return;
-        }
-        options.ask({
-          label: "edit block",
-          value: block?.text ?? "",
-          onSubmit: (text) => {
-            void send(WS_METHODS.spaceBlockUpdate, {
-              spaceId: id,
-              blockId: entry.id,
-              text,
-              ...base,
-            });
-          },
-        });
-      };
-      if (block?.conflict) {
+      if (!block) return;
+      if (block.kind === "divider" || block.kind === "details_end") {
+        options.status("There are no words here to edit.", "info");
+        return;
+      }
+      const askEdit = () => askText(block);
+      if (block.conflict) {
         const conflict = block.conflict;
         options.menu({
           title: "Settle the conflict on this block",
@@ -2976,6 +3408,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         return;
       }
       askEdit();
+    } else if (entry.kind === "draft") {
+      const draft = selectedDraft();
+      if (draft) retryDraft(draft);
     }
   };
 
@@ -2999,6 +3434,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       void send(WS_METHODS.spaceSlideDelete, { spaceId: id, slideId: entry.id });
     } else if (entry.kind === "block") {
       void send(WS_METHODS.spaceBlockDelete, { spaceId: id, blockId: entry.id });
+    } else if (entry.kind === "draft") {
+      edits.drop(entry.id);
     } else if (entry.kind === "comment") {
       options.status("Comments are resolved, not deleted: x resolves or reopens.", "info");
     } else if (entry.kind === "image") {
@@ -3100,7 +3537,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const toggle = () => {
     const entry = selectedEntry();
     if (entry?.kind === "block") {
-      const block = blocksOf(pageId ?? "").find((candidate) => candidate.id === entry.id);
+      const block = selectedBlock();
+      if (block && toggleBlockSection(block)) return;
       if (block?.kind !== "checklist") {
         options.status("Only a checklist item can be ticked.", "info");
         return;
@@ -3152,7 +3590,13 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   });
 
   const openAgentThread = withAgent((agent) => {
-    if (options.threads().some((thread) => thread.id === agent.threadId)) {
+    const wait = agentWait(agent, options.threads());
+    if (wait) {
+      options.openThread(wait.threadId);
+      return;
+    }
+    const listed = options.threads().some((thread) => thread.id === agent.threadId);
+    if (listed || options.moreThreads?.()) {
       options.openThread(agent.threadId);
     } else {
       options.status("The agent's thread is not available.", "info");
@@ -3163,13 +3607,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const page = pageId;
     if (view !== "page" || page === null) return;
     const blockId = anchorBlock();
-    options.ask({
-      label: blockId === null ? "comment on the page" : "comment",
-      placeholder: "what to say",
-      onSubmit: (body) => {
-        void send(WS_METHODS.spaceCommentAdd, { spaceId, pageId: page, blockId, body });
-      },
-    });
+    askField({ ...typedIn(spaceId ?? "", page, blockId), field: { type: "comment" }, text: "" });
   };
 
   const moveEntry = () => {
@@ -4030,7 +4468,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   /** Editing keys: a page's history is only read, and restored from. */
   const onPages = (fn: () => void) =>
     inView(() => {
-      if (view !== "history" && view !== "version" && view !== "search" && view !== "links") fn();
+      if (!["history", "version", "search", "links", "image"].includes(view)) fn();
     });
 
   const actions: Record<string, (payload: unknown) => boolean> = {
@@ -4074,6 +4512,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     "space.newDeckOrStopAgent": onPages(() => (view === "page" ? stopAgent() : newDeck())),
     "space.dismissAgent": onPages(dismissAgent),
     "space.openAgentThread": onPages(openAgentThread),
+    // A click on what the page says: its agent's line goes where `o` does.
+    "space.pressMessage": onPages(() => {
+      if (view === "page" && agentOfPage(pageId)) openAgentThread();
+    }),
     "space.move": onPages(moveEntry),
     "space.link": onPages(link),
     "space.export": onPages(exportMarkdown),
@@ -4101,6 +4543,20 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     "space.scanFiles": (payload) => {
       scanFrom(payload);
       return true;
+    },
+    "space.copyBlock": inView(copyBlock),
+    "space.blockMenu": onPages(blockMenu),
+    "space.blockMenuAt": (payload) => {
+      if (!open) return false;
+      selectKey((payload as { key?: unknown } | null)?.key);
+      if (view === "page") blockMenu();
+      return true;
+    },
+    "space.indent": onPages(() => indent(1)),
+    "space.outdent": onPages(() => indent(-1)),
+    "space.press": (payload) => {
+      if (open) pressKey((payload as { key?: unknown } | null)?.key);
+      return open;
     },
     "space.select": (payload) => {
       if (!open) return false;
@@ -4130,6 +4586,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     prompt: () => pagePrompt,
     sync: () => {
       if (open) publish();
+    },
+    threadsChanged: () => {
+      const agent = open && view === "page" ? agentOfPage(pageId) : undefined;
+      if (agent && agentLine(agent, options.threads()) !== messageShown) publish();
     },
     connectionLost: () => {
       if (viewers === "") return;
@@ -4197,6 +4657,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         );
       } else if (view === "images") {
         entries.push(
+          { title: "See image", action: "space.activate" },
           { title: "Generate an image", action: "space.new" },
           { title: "Add an image from a file", action: "space.import" },
           { title: "Move image to the trash", action: "space.delete" },
@@ -4209,7 +4670,12 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           { title: "Restore version", action: "space.restore" },
         );
       } else if (view === "version") {
-        entries.push({ title: "Restore this version", action: "space.restore" });
+        entries.push(
+          { title: "Restore this version", action: "space.restore" },
+          { title: "Copy block", action: "space.copyBlock" },
+        );
+      } else if (view === "image") {
+        entries.push({ title: "Leave the image", action: "space.back" });
       } else if (view === "search" || view === "links") {
         // Results are only read: Enter opens a page, the rest ask again.
         entries.push(
@@ -4226,6 +4692,14 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
             action: "space.visualize",
           },
           { title: "Edit block", action: "space.edit" },
+          {
+            title: "Block menu",
+            keywords: "level alert language table",
+            action: "space.blockMenu",
+          },
+          { title: "Indent list item", action: "space.indent" },
+          { title: "Outdent list item", action: "space.outdent" },
+          { title: "Copy block", keywords: "code", action: "space.copyBlock" },
           { title: "Move block", action: "space.move" },
           { title: "Delete block", action: "space.delete" },
           { title: "Tick / untick, resolve / reopen", action: "space.tick" },

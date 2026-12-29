@@ -19,6 +19,7 @@ import {
   vcsStatus,
 } from "../gitWorld.ts";
 import { pressKey, type World } from "../world.ts";
+import { settleRun, type TurnWorld } from "../turnWorld.ts";
 import { select } from "./controls.steps.ts";
 import { command, pick } from "./slice-repository.steps.ts";
 
@@ -127,7 +128,9 @@ step(
   },
 );
 
-step("the turn ends", (ctx: StatusWorld) => {
+step("the turn ends", (ctx: StatusWorld & TurnWorld) => {
+  // A scenario about a turn's calls (timeline-tool-calls.steps.ts) has no checkout to report.
+  if (!ctx.report) return settleRun(ctx, "completed", 30);
   // The turn left the tree clean; the counts are sent without waiting for the forge.
   ctx.report!({ _tag: "localUpdated", local: LOCAL as never });
   ctx.report!({ _tag: "remoteUpdated", remote: remote(2, 0) });

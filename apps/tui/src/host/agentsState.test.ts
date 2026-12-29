@@ -25,6 +25,7 @@ const agent = (id: string, patch: Partial<TuiSubagent> = {}): TuiSubagent => ({
   startedAt: at(60),
   completedAt: null,
   updatedAt: at(10),
+  stop: { kind: "thread", threadId: `child-${id}` },
   ...patch,
 });
 
@@ -74,6 +75,21 @@ describe("agentTitle", () => {
 });
 
 describe("buildTuiAgentsState", () => {
+  it("names the effort chosen for a worker's thread, unless the worker runs another model", () => {
+    const meta = (model: string) =>
+      buildTuiAgentsState({
+        agents: [agent("a", { status: "completed" })],
+        blocks: new Map(),
+        efforts: new Map([["child-a", { model, effort: "High" }]]),
+        selectedId: null,
+        nowMs: NOW,
+        width: 60,
+        height: 40,
+      }).rows[0]!.meta;
+    expect(meta("gpt-5.5")).toBe(" · Codex · GPT-5.5 · High");
+    expect(meta("gpt-5.4")).toBe(" · Codex · GPT-5.5");
+  });
+
   it("puts a worker waiting on the user first, and says what it waits for", () => {
     const state = build(
       [

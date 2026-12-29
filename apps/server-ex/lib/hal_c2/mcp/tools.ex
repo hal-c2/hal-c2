@@ -15,6 +15,7 @@ defmodule HalC2.Mcp.Tools do
 
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Projection.Timeline
+  alias HalC2.Orchestration.Entities
 
   @implemented ~w(hal_c2_thread_list hal_c2_thread_read hal_c2_thread_send hal_c2_thread_wait hal_c2_thread_interrupt
                   hal_c2_thread_search hal_c2_environment_read hal_c2_environment_preferences_update
@@ -42,7 +43,7 @@ defmodule HalC2.Mcp.Tools do
               hal_c2_environment_read hal_c2_project_list hal_c2_project_read
               list_scheduled_tasks run_scheduled_task_now orchestrator_capabilities
               hal_c2_page_list hal_c2_page_read hal_c2_page_search hal_c2_page_links
-              hal_c2_space_dead_links)
+              hal_c2_space_dead_links hal_c2_deck_read)
   @preview HalC2.Mcp.Preview.names()
   @devices HalC2.Mcp.Devices.names()
 
@@ -70,7 +71,7 @@ defmodule HalC2.Mcp.Tools do
                 hal_c2_queue_list hal_c2_queue_read list_thread_pull_requests
                 list_pull_request_subscriptions
                 hal_c2_page_list hal_c2_page_read hal_c2_page_search
-                hal_c2_page_links hal_c2_space_dead_links send_to_user
+                hal_c2_page_links hal_c2_space_dead_links hal_c2_deck_read send_to_user
                 hal_c2_directory_list hal_c2_drive_list)
 
   @doc "The read-only tools' Claude names, of those this MC advertises."
@@ -371,7 +372,8 @@ defmodule HalC2.Mcp.Tools do
 
   def call(name, args, caller) do
     if area = area(name) do
-      with {:ok, me} <- caller_row(caller), do: area.run(name, args, Map.put(caller, :row, me))
+      with {:ok, me} <- caller_row(caller),
+           do: area.run(name, args, Map.put(caller, :row, in_turn(me)))
     else
       {:error, "capability_denied", "#{name} is not available on this MC."}
     end
@@ -379,6 +381,29 @@ defmodule HalC2.Mcp.Tools do
 
   defp area(name),
     do: if(name in @implemented, do: __MODULE__, else: Enum.find(@areas, &(name in &1.tools())))
+
+  @doc """
+  `row`, a thread's sidebar row or entity, with the interaction mode its running turn
+  works in: what its agent may do meanwhile, whatever the user has switched the thread to.
+  """
+  def in_turn(%{"id" => id} = row) when is_binary(id), do: Entities.in_run(row, turn(id))
+  def in_turn(row), do: row
+
+  defp turn(id) do
+    id
+    |> stream()
+    |> StreamState.list("run")
+    |> Enum.filter(&(&1["status"] in ~w(preparing starting running waiting)))
+    |> Enum.max_by(&(&1["ordinal"] || 0), fn -> nil end)
+  end
+
+  @doc """
+  The mode of a message the calling thread `me` sends to thread `id`: plan for its own
+  while it plans, so a turn that only plans starts none that builds; nil, the thread's
+  own mode, for any other.
+  """
+  def own_mode(id, %{"id" => id, "interactionMode" => "plan"}), do: "plan"
+  def own_mode(_id, _me), do: nil
 
   @doc """
   The row an agent outside any thread acts as: no thread of its own, its credential's
@@ -651,8 +676,11 @@ defmodule HalC2.Mcp.Tools do
 
   @nothing_awaited "None of these IDs is running background work on this thread, so this request registers no wait for them. If the task already finished, read its output now. Otherwise pass the task ID of a background command or Monitor you started. Subagent, Agent tool and delegate_task IDs don't go here."
 
+  @no_background_wait "This provider cannot mark background work as awaited."
+
   # Marks the caller's own background work as awaited (or not), so it holds the thread
-  # Working; only adapters that track a background roster can.
+  # Working; only adapters that track a background roster can, and of the ACP agents, which
+  # share one, only OpenCode.
   def run("hal_c2_background_wait", args, %{row: me} = caller) do
     ids =
       for id <- List.wrap(args["taskIds"]), is_binary(id), id = String.trim(id), id != "", do: id
@@ -664,12 +692,15 @@ defmodule HalC2.Mcp.Tools do
         {:error, "invalid_request", "taskIds must list 1 to 20 background task ids."}
 
       not (Code.ensure_loaded?(runtime) and function_exported?(runtime, :await_background, 3)) ->
-        {:error, "invalid_request", "This provider cannot mark background work as awaited."}
+        {:error, "invalid_request", @no_background_wait}
 
       true ->
         waiting = args["waiting"] != false
 
         case runtime.await_background(me["id"], ids, waiting) do
+          :unsupported ->
+            {:error, "invalid_request", @no_background_wait}
+
           # A wait that marks nothing would read as one the agent can end its turn on,
           # and nothing would wake it (upstream #29773). Clearing a mark on work that
           # has ended is no mistake.
@@ -1171,8 +1202,19 @@ defmodule HalC2.Mcp.Tools do
        else: {:error, "capability_denied", message}
   end
 
-  @doc "Refuses a target whose runtime or interaction mode is broader than the caller's."
+  @doc """
+  Refuses a target whose runtime or interaction mode, or that of the turn it runs, is
+  broader than the caller's. A thread is never broader than itself.
+  """
+  def no_escalation(%{"id" => id}, %{"id" => id}) when is_binary(id), do: :ok
+
   def no_escalation(me, target) do
+    target =
+      if me["interactionMode"] == "plan" and target["interactionMode"] == "plan" and
+           target["schedule"] == nil,
+         do: in_turn(target),
+         else: target
+
     cond do
       rank(target["runtimeMode"]) > rank(me["runtimeMode"]) ->
         {:error, "runtime_mode_escalation_denied", above_caller(me, target)}
@@ -1640,7 +1682,7 @@ defmodule HalC2.Mcp.Tools do
         # The stream's modes: the sidebar row trails a change.
         # So is its running turn: a send just after a turn starts steers it.
         with :ok <- no_escalation(sender, thread(id) || row),
-             do: dispatch_message(Map.put(row, "activeRunId", active_run(id)), sender["id"], args)
+             do: dispatch_message(Map.put(row, "activeRunId", active_run(id)), sender, args)
 
       nil ->
         {:error, "thread_not_found", "The thread was not found."}
@@ -1657,14 +1699,14 @@ defmodule HalC2.Mcp.Tools do
     |> Map.get("id")
   end
 
-  defp dispatch_message(row, sender, args) do
+  defp dispatch_message(row, %{"id" => sender_id} = sender, args) do
     # A retry with the same request key names the same message and command, so
     # the command receipt answers it without delivering the message twice.
     key = args["clientRequestId"]
 
     message_id =
       if key,
-        do: "message:mcp:#{sender}:#{key}",
+        do: "message:mcp:#{sender_id}:#{key}",
         else: "message:mcp:" <> HalC2.Environment.uuid4()
 
     active = row["activeRunId"]
@@ -1699,13 +1741,14 @@ defmodule HalC2.Mcp.Tools do
       true ->
         command = %{
           "type" => "message.dispatch",
-          "commandId" => "command:mcp:#{sender}:" <> (args["clientRequestId"] || message_id),
+          "commandId" => "command:mcp:#{sender_id}:" <> (args["clientRequestId"] || message_id),
           "threadId" => row["id"],
           "messageId" => message_id,
-          "senderThreadId" => sender,
+          "senderThreadId" => sender_id,
           "text" => args["message"],
           "attachments" => [],
           "dispatchMode" => mode,
+          "interactionMode" => own_mode(row["id"], sender),
           "createdBy" => "agent",
           "creationSource" => "mcp"
         }

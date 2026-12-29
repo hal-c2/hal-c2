@@ -3,11 +3,12 @@
 import { expect } from "bun:test";
 import { TextAttributes } from "@opentui/core";
 
+import type { TuiAddProjectState } from "../../../src/host/addProjectState.ts";
 import type { TuiNewThreadState, TuiSelectState } from "../../../src/host/composerState.ts";
 import type { TuiOverlayState } from "../../../src/host/threadActions.ts";
 import { ansi, THEME } from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
-import { sectionState } from "../settingsWorld.ts";
+import { listedProjects, sectionState } from "../settingsWorld.ts";
 import {
   block,
   cellAt,
@@ -57,6 +58,7 @@ import {
   rowPosition,
   runCommand,
   selectThread,
+  scrollListToEnd,
   sidebar,
   statusText,
   threadRows,
@@ -75,11 +77,15 @@ import {
 import type { TuiPluginTabsState } from "../../../src/host/pluginParts.ts";
 import { select } from "./controls.steps.ts";
 
-interface ThreadsWorld extends World {
+export interface ThreadsWorld extends World {
   /** The thread a scenario is about when a step does not name it. */
   subject?: string;
   /** The list order a scenario captured to compare against. */
   order?: string[];
+  /** A scenario about a call that read the thread (timeline-tool-calls.steps.ts) archives or deletes it. */
+  threadBecomes?: (state: string) => Promise<void>;
+  /** A scenario about what a deletion does, not about its question: the user says yes to it. */
+  saysYes?: boolean;
 }
 
 const HOUR_MS = 60 * 60_000;
@@ -309,8 +315,10 @@ step("the section shows how many threads it holds", async (ctx: World) => {
   expect(await snapshot(ctx)).toContain(`Settled (${count})`);
 });
 
-step("its threads are shown again", async (ctx: World) => {
-  expect(await snapshot(ctx)).toContain("Settled away");
+step("its threads are shown again", async (ctx: World & { hidden?: string[] }) => {
+  // The settled shelf's thread, or those a step says a closed folder hid.
+  const screen = await snapshot(ctx);
+  for (const title of ctx.hidden ?? ["Settled away"]) expect(screen).toContain(title);
 });
 
 step("the user has selected a settled thread", async (ctx: ThreadsWorld) => {
@@ -530,17 +538,32 @@ step("the filter is cleared and every thread is listed again", async (ctx: World
   );
 });
 
+/** The threads in the sidebar, or the projects of the Projects settings page open over it. */
 step("only {string} is listed", async (ctx: World, title: string) => {
+  if (sectionState(ctx).open) {
+    expect(listedProjects(ctx).map((name) => name.split(" · ")[0]!)).toEqual([title]);
+    return;
+  }
   expect(listedTitles(ctx)).toEqual([title]);
 });
 
-/** A thread in the sidebar, or a row of the palette or the picker open over it (a branch). */
+/**
+ * A thread in the sidebar, or a row of the palette, folder browser, picker (a branch) or settings
+ * page open over it.
+ */
 step("{string} is listed", async (ctx: World, name: string) => {
   const picker = select(ctx);
-  if (palette(ctx).open) {
+  const folders = ctx.host!.state.get("addProject") as TuiAddProjectState;
+  if (folders.open) {
+    expect(folders.rows.map((row) => row.title)).toContain(name);
+  } else if (palette(ctx).open) {
     expect(palette(ctx).commands.map((command) => command.title)).toContain(name);
   } else if (picker.open) {
     expect(picker.options.map((option) => option.label)).toContain(name);
+  } else if (sectionState(ctx).open) {
+    expect(sectionState(ctx).rows.some((row) => row.selectable && row.text.includes(name))).toBe(
+      true,
+    );
   } else return expectListed(ctx, name);
   expect(await snapshot(ctx)).toContain(name);
 });
@@ -1076,8 +1099,9 @@ step(/^the user archives (?:the open thread )?"([^"]*)"$/, async (ctx: World, ti
 
 step(
   /^(?:the user archived the open thread "([^"]*)" and it is still open|"([^"]*)" is archived)$/,
-  async (ctx: World, a?: string, b?: string) => {
+  async (ctx: ThreadsWorld, a?: string, b?: string) => {
     const title = (a ?? b)!;
+    if (ctx.threadBecomes) return ctx.threadBecomes("archived");
     // Of a project (settings/projects.feature): no thread has the name.
     if (!env(ctx).threads.some((thread) => thread.title === title)) {
       listProjects(ctx, "shop", title);
@@ -1109,9 +1133,13 @@ step(/^"([^"]*)" (?:returns to the thread list|is back in the thread list)$/, (c
 
 // --- Delete -----------------------------------------------------------------
 
-step(/^the user deletes (?:the thread )?"([^"]*)"$/, (ctx: World, title) =>
-  fromMenu(ctx, title, "Delete"),
-);
+step(/^the user deletes (?:the thread )?"([^"]*)"$/, async (ctx: ThreadsWorld, title) => {
+  await fromMenu(ctx, title, "Delete");
+  if (!ctx.saysYes) return;
+  expect(overlay(ctx)).toMatchObject({ kind: "confirmDelete", title });
+  await pressKey(ctx, "y");
+  await settle(ctx);
+});
 
 step(
   /^the (?:client is asking|user was asked) to confirm deleting "([^"]*)"$/,
@@ -1151,7 +1179,8 @@ step("the user cancels", async (ctx: World) => {
   await flush(ctx);
 });
 
-step(/^"([^"]*)" is deleted(?: and leaves the list)?$/, async (ctx: World, title) => {
+step(/^"([^"]*)" is deleted(?: and leaves the list)?$/, async (ctx: ThreadsWorld, title) => {
+  if (ctx.threadBecomes) return ctx.threadBecomes("deleted");
   expect(callsTo(ctx, "deleteThread")).toHaveLength(1);
   expect(env(ctx).threads.some((thread) => thread.title === title)).toBe(false);
   await expectListed(ctx, title, false);
@@ -1966,13 +1995,8 @@ step(
 step("the list ends with {string} in the dim colour", async (ctx: World, text: string) => {
   await ui(ctx);
   expect(sidebar(ctx).rows.at(-1)?.kind).toBe("more");
-  // Scroll the list to its end, as the user does with the wheel.
+  await scrollListToEnd(ctx);
   const list = rectOf(ctx, "sidebarList");
-  for (let i = 0; i < sidebar(ctx).rows.length * 4; i += 1) {
-    await ctx.app!.mockMouse.scroll(list.x + 2, list.y + 1, "down");
-    await flush(ctx);
-  }
-  await flush(ctx);
   const rows = await regionRows(ctx, list);
   const last = rows.map((row) => row.trim()).findLast((row) => row !== "");
   expect(last).toBe(text);

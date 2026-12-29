@@ -36,6 +36,8 @@ export type SectionItem =
   | {
       readonly kind: "heading";
       readonly text: string;
+      /** Dim for figures that are being read again. */
+      readonly tone?: "dim";
       /** A line wider than the pane: shown through the page's sideways window. */
       readonly scroll?: boolean;
     }
@@ -97,13 +99,17 @@ export interface SectionHost {
   readonly machines: () => Promise<Machine[]>;
   /** Rebuild the page from `page()` (after data arrived or the user changed something). */
   readonly refresh: () => void;
-  /** Ask for one line of text; `submit` gets it trimmed unless `trim` is false. */
+  /**
+   * Ask for one line of text; `submit` gets it trimmed unless `trim` is false. A `secret`
+   * is drawn as dots while it is typed.
+   */
   readonly ask: (
     field: {
       readonly label: string;
       readonly value?: string;
       readonly placeholder?: string;
       readonly trim?: boolean;
+      readonly secret?: boolean;
     },
     submit: (text: string) => void,
   ) => void;
@@ -119,6 +125,8 @@ export interface SectionHost {
   /** Move the selection to a row (a page that opened on something new). */
   readonly select: (rowId: string) => void;
   readonly copyToClipboard: (text: string) => boolean;
+  /** Close settings and open a thread, and its project where the sidebar is filtered to others. */
+  readonly openThread: (threadId: string, projectId: string) => void;
   /** The address this terminal reached its MC at, when known. */
   readonly origin?: string;
   readonly now: () => number;
@@ -169,6 +177,7 @@ export interface TuiSettingsSectionState {
     readonly label: string;
     readonly value: string;
     readonly placeholder: string;
+    readonly secret: boolean;
     readonly seq: number;
   } | null;
   /** The question (mode "sectionConfirm"), wrapped to the pane. */
@@ -311,7 +320,7 @@ function paint(
       });
     } else if (item.kind === "heading") {
       const text = item.scroll === true ? `  ${item.text}` : item.text;
-      const line = styled(chunk(clip(text, width), { fg: THEME.accent }));
+      const line = styled(chunk(clip(text, width), { fg: THEME[item.tone ?? "accent"] }));
       painted.push({
         id: `heading-${index}`,
         selectable: false,
@@ -410,6 +419,7 @@ export function createSettingsSections(ctx: {
   /** The conversation pane's size: the page fills it. */
   readonly pane: () => { readonly width: number; readonly rows: number };
   readonly copyToClipboard: ((text: string) => boolean) | undefined;
+  readonly openThread: (threadId: string, projectId: string) => void;
   readonly origin?: string;
   readonly now: () => number;
   readonly keyName: KeyNameOf;
@@ -425,6 +435,7 @@ export function createSettingsSections(ctx: {
     label: string;
     value: string;
     placeholder: string;
+    secret: boolean;
     seq: number;
     trim: boolean;
     submit: (text: string) => void;
@@ -505,6 +516,7 @@ export function createSettingsSections(ctx: {
             label: field.label,
             value: field.value,
             placeholder: field.placeholder,
+            secret: field.secret,
             seq: field.seq,
           }
         : null,
@@ -525,6 +537,7 @@ export function createSettingsSections(ctx: {
         label: input.label,
         value: input.value ?? "",
         placeholder: input.placeholder ?? "",
+        secret: input.secret === true,
         seq: ++inputSeq,
         trim: input.trim !== false,
         submit,
@@ -553,6 +566,7 @@ export function createSettingsSections(ctx: {
       if (current?.id === id) publish();
     },
     copyToClipboard: (text) => ctx.copyToClipboard?.(text) === true,
+    openThread: ctx.openThread,
     ...(ctx.origin ? { origin: ctx.origin } : {}),
     now: ctx.now,
     keyName: ctx.keyName,

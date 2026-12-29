@@ -3,7 +3,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { resolveEditorCommand, type EditorCommand } from "../../promptEditor.ts";
-import { TRUNCATED_READ_ONLY } from "../filesState.ts";
+import { TRUNCATED_READ_ONLY, workspacePath } from "../filesState.ts";
+import { findLinkedFile } from "../linkedFile.ts";
 import { errorText, payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
 export interface EditorOptions {
@@ -87,7 +88,8 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
 
   /**
    * Edits the workspace's file; one it does not have is taken from the first of
-   * `checkouts` that does, and saved back there. A file that is there but cannot be read
+   * `checkouts` that does, and saved back there, or else is the one file whose path ends in
+   * it (`linkedFile.ts`). A file that is there but cannot be read
    * is not looked for elsewhere: why is shown. A checkout's file goes by its full path
    * in the workspace, whose machine has it: another one can list a project at that folder.
    */
@@ -100,12 +102,19 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
     void kit.track(
       (async () => {
         const { cwd } = workspace;
-        let path = cited;
+        let path = workspacePath(cwd, cited);
         let read = await client.readFile(cwd, path);
         for (const checkout of checkouts) {
           if (read !== null) break;
           path = NodePath.posix.resolve(checkout, cited);
           read = await client.readFile(cwd, path);
+        }
+        if (read === null) {
+          const found = await findLinkedFile(client, cwd, cited);
+          if (found.kind === "one") {
+            path = found.path;
+            read = await client.readFile(cwd, path);
+          }
         }
         if (read === null) {
           kit.status(`Could not read ${cited}.`, "error");
@@ -147,16 +156,19 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
   };
 
   /** The file the browser shows or has highlighted, and the line at the top of the viewer. */
-  const browsed = (): { path: string; line: number | null } | null => {
+  const browsed = (): { path: string; line: number | null; readOnly?: string | null } | null => {
     const files = kit.state.get("files") as
       | {
           open: boolean;
-          viewer: { path: string; top: number } | null;
+          viewer: { path: string; top: number; readOnly: string | null } | null;
           rows: ReadonlyArray<{ kind: string; path: string; selected: boolean }>;
         }
       | undefined;
     if (!files?.open) return null;
-    if (files.viewer) return { path: files.viewer.path, line: files.viewer.top + 1 };
+    if (files.viewer) {
+      const { path, top, readOnly } = files.viewer;
+      return { path, line: top + 1, readOnly };
+    }
     const row = files.rows.find((candidate) => candidate.selected && candidate.kind === "file");
     return row ? { path: row.path, line: null } : null;
   };
@@ -178,6 +190,10 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
       if (action === "files.edit") {
         const target = browsed();
         if (!target) return false;
+        if (target.readOnly) {
+          kit.status(target.readOnly, "warning");
+          return true;
+        }
         edit(target.path, target.line);
         return true;
       }

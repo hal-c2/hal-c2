@@ -30,6 +30,7 @@ defmodule HalC2.Environment do
       "label" => label(),
       "platform" => platform(),
       "serverVersion" => version(),
+      "installation" => HalC2.Upgrade.installation(),
       "orchestrationProtocolVersion" => @protocol,
       # Commands are resolved against the thread on the MC, so clients need not
       # read the projection before sending.
@@ -72,11 +73,15 @@ defmodule HalC2.Environment do
         # Quota plugins report as usage limit sources (`HalC2.UsageLimitSources`).
         "usageLimitSources" => true,
         "storageCleanup" => true,
+        # `hal-c2.threadDirectories` (`HalC2.DirectorySizes`).
+        "threadDirectories" => true,
         # Releases move to a new version in place, or restart into it (`HalC2.Upgrade`).
         "serverSelfUpdateProgress" => HalC2.Upgrade.capability() != nil,
         "projectWorktreeCleanup" => true,
         # Thread commands `HalC2.Orchestration` understands (`@thread_updates`).
         "threadSettlement" => true,
+        # Reads the settled threads a `settledLimit` left out (`HalC2.Shell.settled/1`).
+        "settledThreads" => true,
         "threadSnooze" => true,
         "threadPinning" => true,
         "threadPinReorder" => true,
@@ -586,6 +591,7 @@ defmodule HalC2.Environment do
       "availableEditors" => found["availableEditors"],
       "remoteOpenTargets" => found["remoteOpenTargets"],
       "directEndpoints" => HalC2.Web.direct_endpoints(),
+      "lowDrives" => HalC2.Drives.low(),
       # Export is a plugin's job: what the running trace exporters say of
       # themselves (`HalC2.Plugins.trace_export_status/0`), or no export at all.
       "observability" =>
@@ -810,13 +816,15 @@ defmodule HalC2.Environment do
   # what offers providers, so a driver whose bundled plugin this MC lacks, such
   # as Grok without `HalC2.Plugins.Bundled.Grok`, is not listed.
   defp builtin_providers do
-    drivers =
-      MapSet.new(HalC2.Plugins.Bundled.modules(), &to_string(&1.manifest()[:provider][:driver]))
+    entries =
+      Enum.group_by(
+        HalC2.Codex.Provider.entries() ++
+          HalC2.Claude.Provider.entries() ++ HalC2.Acp.entries(),
+        & &1["driver"]
+      )
 
-    for entry <-
-          HalC2.Codex.Provider.entries() ++
-            HalC2.Claude.Provider.entries() ++ HalC2.Acp.entries(),
-        MapSet.member?(drivers, entry["driver"]) do
+    for module <- HalC2.Plugins.Bundled.modules(),
+        entry <- Map.get(entries, to_string(module.manifest()[:provider][:driver]), []) do
       entry
       |> HalC2.ProviderUpdates.put_state()
       |> with_instance_settings()

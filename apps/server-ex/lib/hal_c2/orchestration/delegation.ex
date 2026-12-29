@@ -59,6 +59,8 @@ defmodule HalC2.Orchestration.Delegation do
       |> Enum.filter(&(&1["status"] in @active))
       |> Enum.max_by(&(&1["ordinal"] || 0), fn -> nil end)
 
+    caller = thread && Entities.in_run(thread, run)
+
     with :ok <- task_given(input["task"]),
          :ok <- if(run && run["providerInstanceId"] == instance, do: :ok, else: not_active()),
          :new <- repeated(parent, thread, instance, input),
@@ -66,8 +68,8 @@ defmodule HalC2.Orchestration.Delegation do
          {:ok, runtime} <- mode(thread["runtimeMode"], input["runtimeMode"], :runtime),
          {:ok, runtime} <- HalC2.Mcp.Tools.offered(runtime, input["runtimeMode"], selection),
          {:ok, interaction} <-
-           mode(thread["interactionMode"], input["interactionMode"], :interaction),
-         {:ok, workspace} <- resolve_workspace(thread, input["workspace"]) do
+           mode(caller["interactionMode"], input["interactionMode"], :interaction),
+         {:ok, workspace} <- resolve_workspace(caller, input["workspace"]) do
       task_id =
         request_task_id(thread["id"], input["clientRequestId"]) ||
           "node:subagent:" <> HalC2.Environment.uuid4()
@@ -146,12 +148,13 @@ defmodule HalC2.Orchestration.Delegation do
              else: {:error, "parent_not_active", "Parent run #{run_id} is not active."}
            ),
          :ok <- parent_node(parent, run, command["parentNodeId"]),
+         caller = Entities.in_run(thread, run),
          {:ok, runtime} <- mode(thread["runtimeMode"], command["runtimeMode"], :runtime),
          {:ok, interaction} <-
-           mode(thread["interactionMode"], command["interactionMode"], :interaction),
+           mode(caller["interactionMode"], command["interactionMode"], :interaction),
          selection = command["modelSelection"] || thread["modelSelection"],
          {:ok, runtime} <- HalC2.Mcp.Tools.offered(runtime, command["runtimeMode"], selection),
-         {:ok, workspace} <- resolve_workspace(thread, command["workspace"]) do
+         {:ok, workspace} <- resolve_workspace(caller, command["workspace"]) do
       with {:ok, _task_id} <-
              start(thread, run, %{
                "task" => command["task"],
@@ -1551,7 +1554,8 @@ defmodule HalC2.Orchestration.Delegation do
   # provider's own wake) that a stop, a failure or a restart held waits for the user
   # to resume or discard it, so it is not work the task owes (upstream #17028). It
   # stays queued; the task ends from the run before it. A held message someone wrote
-  # still is: the caller hears of it (`held_queue/1`).
+  # still is: the caller hears of it (`held_queue/1`). So is a restart's continuation,
+  # which goes on with the task itself.
   defp owed_runs(child) do
     messages = StreamState.get(child, "message")
     child |> StreamState.list("run") |> Enum.reject(&held_wake?(messages, &1))
@@ -1559,6 +1563,9 @@ defmodule HalC2.Orchestration.Delegation do
 
   defp held_wake?(messages, %{"status" => "queued", "queueHeld" => true} = run) do
     case messages[run["userMessageId"]] do
+      %{"id" => "message:restart-continuation:" <> _} ->
+        false
+
       %{} = message ->
         message["notification"] != nil or message["delegatedCompletion"] != nil or
           message["providerWake"] == true

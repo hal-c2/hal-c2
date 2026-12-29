@@ -1,5 +1,4 @@
 import {
-  canSnooze,
   effectiveSnoozed,
   resolveSnoozePresets,
 } from "@hal-c2/client-runtime/state/thread-settled";
@@ -16,9 +15,10 @@ import {
 import { clip } from "../format.ts";
 import { limitedRun } from "../limitedThread.ts";
 import type { Row } from "../sidebar.logic.ts";
-import { type TuiThreadShell } from "../orchestrationV2Adapter.ts";
-import { organizeProjects, projectScopes } from "./projectCheckouts.ts";
+import { mayBeSnoozed, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
+import { organizeProjects, type ProjectPinning, projectScopes } from "./projectCheckouts.ts";
 import { type Store } from "../store.ts";
+import type { TimestampFormat } from "../timestampFormat.ts";
 import { isUnseen, THEME, visibleWokeAt } from "../theme.ts";
 import { workspacePreparationFailed } from "../workspacePreparation.ts";
 import {
@@ -26,6 +26,7 @@ import {
   FIND_IN_THREAD_LABEL,
   type ThreadContextMenuAction,
 } from "../threadMenu.logic.ts";
+import { HEAVY_STOP_ACTION } from "./heavyRuns.ts";
 import type { TuiMode, TuiSize } from "./layoutState.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 import { idFromKey, projectKey, threadKey } from "./sidebarState.ts";
@@ -58,7 +59,8 @@ export type TuiContextMenuRow =
 export interface TuiContextMenuState {
   readonly requestId: string;
   readonly surfaceId: "sidebar";
-  readonly threadKey: string;
+  /** The thread it acts on; null for the menu of a project's folder. */
+  readonly threadKey: string | null;
   readonly x: number;
   readonly y: number;
   readonly width: number;
@@ -106,14 +108,22 @@ export interface ThreadActionsContext {
   readonly offline: () => boolean;
   /** The clock (ISO), for what a thread may do now and the snooze choices. */
   readonly now: () => string;
+  /** How this device writes a time of day. */
+  readonly timestampFormat: () => TimestampFormat;
   /** Moving to another machine of the cluster (moveState.ts); offered only when there is one. */
   readonly canMove: () => boolean;
   readonly move: (thread: TuiThreadShell) => void;
   /** Goes on from the usage limit that stopped the thread (composerState.ts: `resumeLimited`). */
   readonly resume?: (thread: TuiThreadShell) => void;
+  /** What the stop of a thread that uses a lot is called (heavyRuns.ts); null when it uses none. */
+  readonly heavyStop?: (thread: TuiThreadShell) => string | null;
   /** The open thread's conversation is on screen, so text can be found in it. */
   readonly canFind: () => boolean;
   readonly find: () => void;
+  /** Pins a project or takes its pin off; null where that is not kept. */
+  readonly pinning: ProjectPinning;
+  /** Any host action, for what a project folder's menu starts. */
+  readonly dispatch: (action: string, payload: unknown) => void;
 }
 
 /** A second menu where the first was (snooze times): its items and what choosing does. */
@@ -148,6 +158,12 @@ export function createThreadActions(ctx: ThreadActionsContext) {
   let menuAt: { x: number; y: number; threadId: string | null } = { x: 0, y: 0, threadId: null };
   let overlay: TuiOverlayState = null;
   let menuRequests = 0;
+  /** The thread settled last here and the place it had, which settling clears on the MC. */
+  let lastSettled: {
+    readonly threadId: string;
+    readonly pinned: boolean;
+    readonly orderKey: string | null;
+  } | null = null;
 
   const shellThread = (id: string): TuiThreadShell | null =>
     store.getState().shell?.threads.find((thread) => thread.id === id) ?? null;
@@ -222,7 +238,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
   };
 
   const showMenu = (
-    thread: TuiThreadShell,
+    thread: TuiThreadShell | null,
     items: ReadonlyArray<ContextMenuItem>,
     at: { x: number; y: number },
     choose: ((id: string) => void) | null,
@@ -234,7 +250,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     menu = {
       requestId: `thread-menu-${menuRequests}`,
       surfaceId: "sidebar",
-      threadKey: threadKey(thread.id),
+      threadKey: thread && threadKey(thread.id),
       ...box,
       items,
       selectedIndex: firstContextMenuIndex(items),
@@ -245,9 +261,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     ctx.setMode("contextMenu");
   };
 
-  /** The server's rule, and a subagent's question waits on the user as the thread's own does. */
-  const maySnooze = (thread: TuiThreadShell) =>
-    thread.childRequest === undefined && canSnooze(thread, { now: ctx.now() });
+  const maySnooze = (thread: TuiThreadShell) => mayBeSnoozed(thread, ctx.now());
   const tracksVisits = () => ctx.visitedTrackingSupported?.() ?? false;
   const woke = (thread: TuiThreadShell) =>
     tracksVisits() && visibleWokeAt(thread, ctx.now()) !== null;
@@ -274,9 +288,33 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       canMove: ctx.canMove(),
       canResume: ctx.resume !== undefined && limitedRun(thread) !== null,
       canFind: find && ctx.canFind(),
+      heavyStop: ctx.heavyStop?.(thread) ?? null,
     });
     menuAt = { x, y, threadId: thread.id };
     showMenu(thread, items, menuAt, null);
+  };
+
+  /** The menu of a project's folder, `projectId` its first checkout. */
+  const openFolderMenu = (projectId: string, at: { x: number; y: number }) => {
+    const project = store.getState().shell?.projects.find(({ id }) => id === projectId);
+    if (!project) return;
+    const pin = ctx.pinning(projectId);
+    showMenu(
+      null,
+      [
+        { id: "new-thread", label: "New thread" },
+        { id: "copy-path", label: "Copy path" },
+        ...(pin ? [{ id: "pin", label: pin.label }] : []),
+        { id: "settings", label: "Project settings" },
+      ],
+      at,
+      (id) => {
+        if (id === "new-thread") ctx.dispatch("thread.new", { projectKey: projectKey(projectId) });
+        else if (id === "copy-path") copy(project.workspaceRoot, "Path");
+        else if (id === "pin") pin?.run();
+        else ctx.dispatch("section.open", { id: "projects", projectId });
+      },
+    );
   };
 
   /** A second menu for `thread` (in the first one's place, or mid-screen from the palette). */
@@ -291,7 +329,11 @@ export function createThreadActions(ctx: ThreadActionsContext) {
 
   /** The times a thread can be snoozed until, as a submenu. */
   const snoozeMenu = (thread: TuiThreadShell): ThreadSubmenu => {
-    const presets = resolveSnoozePresets(new Date(ctx.now()), ctx.store.getState().snoozeOptions);
+    const presets = resolveSnoozePresets(
+      new Date(ctx.now()),
+      ctx.store.getState().snoozeOptions,
+      ctx.timestampFormat(),
+    );
     return {
       items: [
         { id: "header", label: `Snooze ${clip(thread.title, 24)} until`, header: true },
@@ -415,6 +457,8 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         );
       case "move":
         return ctx.move(thread);
+      case "heavy-stop":
+        return ctx.dispatch(HEAVY_STOP_ACTION, { key: threadKey(thread.id) });
       case "archive":
         return report(client.archiveThread(thread.id as never), "Archived.", "Archive failed");
       case "delete":
@@ -440,6 +484,11 @@ export function createThreadActions(ctx: ThreadActionsContext) {
   const settle = (thread: TuiThreadShell) => {
     const next = nextActive(thread.id);
     const settled = client.settleThread(thread.id as never).then(() => {
+      lastSettled = {
+        threadId: thread.id,
+        pinned: thread.pinnedAt != null,
+        orderKey: (thread.pinnedAt != null ? thread.pinOrderKey : thread.activeOrderKey) ?? null,
+      };
       // Staying on the thread would take the list along to the settled shelf.
       const { selection } = store.getState();
       if (next !== null && selection?.kind === "thread" && selection.id === thread.id) {
@@ -447,6 +496,31 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       }
     });
     report(settled, "Settled.", "Settle failed");
+  };
+
+  /** The thread Undo settle brings back; null once it is not settled any more. */
+  const undoable = (): TuiThreadShell | null => {
+    const thread = lastSettled && shellThread(lastSettled.threadId);
+    return thread?.settledOverride === "settled" ? thread : null;
+  };
+
+  /** Bring the thread settled last back to its place, and the user with it. */
+  const undoSettle = () => {
+    const thread = undoable();
+    const place = lastSettled;
+    if (!thread || !place) return;
+    lastSettled = null;
+    const undone = client.unsettleThread(thread.id as never).then(
+      () => {
+        store.select({ kind: "thread", id: thread.id });
+        return client.restoreThreadPlace(thread.id as never, place);
+      },
+      (error: unknown) => {
+        lastSettled ??= place;
+        throw error;
+      },
+    );
+    report(undone, `${thread.title} is active again.`, "Undo settle failed");
   };
 
   /** The active thread listed after this one, else the one before it; null when it is alone. */
@@ -479,6 +553,15 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         title: FIND_IN_THREAD_LABEL,
         keywords: "search text match",
         action: "thread.find.open",
+      });
+    }
+    const settledLast = undoable();
+    if (settledLast) {
+      list.push({
+        id: "undo-settle",
+        title: `Undo settle: ${clip(settledLast.title, 32)}`,
+        keywords: "un-settle restore back active",
+        action: "thread.settle.undo",
       });
     }
     if (thread) {
@@ -625,6 +708,12 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         openMenu(thread, x, y);
         return true;
       }
+      case "project.folder.menu": {
+        const key = field(payload, "key");
+        const at = { x: Number(field(payload, "x") ?? 0), y: Number(field(payload, "y") ?? 0) };
+        if (typeof key === "string") openFolderMenu(idFromKey(key), at);
+        return true;
+      }
       case "thread.title.menu": {
         const { selection } = store.getState();
         const thread = selection?.kind === "thread" ? shellThread(selection.id) : null;
@@ -656,14 +745,16 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         if (requestId !== undefined && requestId !== menu.requestId) return true;
         const id = field(payload, "id");
         const item = menu.items.find((candidate) => candidate.id === id);
-        const thread = shellThread(idFromKey(menu.threadKey));
+        const thread = menu.threadKey === null ? null : shellThread(idFromKey(menu.threadKey));
         if (id !== null && (!item || item.disabled || item.header)) return true;
         const choose = menuChoose;
+        const menuOfThread = menu.threadKey !== null;
         closeMenu();
         ctx.setMode(ctx.restingMode());
-        if (!item || !thread) return true;
+        // A menu whose thread is gone does nothing; a folder's has none.
+        if (!item || (menuOfThread && !thread)) return true;
         if (choose) choose(item.id);
-        else runMenuAction(thread, item.id as ThreadContextMenuAction);
+        else if (thread) runMenuAction(thread, item.id as ThreadContextMenuAction);
         return true;
       }
       case "thread.rename": {
@@ -721,6 +812,9 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         if (thread) settle(thread);
         return true;
       }
+      case "thread.settle.undo":
+        undoSettle();
+        return true;
       case "thread.unsettle": {
         const thread = threadFromPayload(payload);
         if (thread) runMenuAction(thread, "unsettle");

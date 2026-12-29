@@ -7,6 +7,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import type { TuiSelectState } from "../../../src/host/composerState.ts";
+import type { TuiFilesState } from "../../../src/host/filesState.ts";
 import { KEYMAP_LAYERS } from "../../../src/keymap.ts";
 import { mouseDisabled, tuiRendererConfig } from "../../../src/terminalStartup.ts";
 import { step } from "../../steps.ts";
@@ -80,6 +81,8 @@ const KEY: Record<string, string> = {
   "contextMenu.select": "contextMenu.run",
   "contextMenu.hover": "contextMenu.next",
   "files.select": "files.activate",
+  "diff.toggleFile": "diff.toggleFile",
+  "diff.openFile": "diff.openFile",
   "git.activate": "rightPanel.activate",
   "project.add.focusInput": "project.add.toggleFocus",
   "project.add.select": "project.add.activate",
@@ -87,19 +90,29 @@ const KEY: Record<string, string> = {
   "select.detail.pageUp": "select.detail.pageUp",
   "select.detail.pageDown": "select.detail.pageDown",
   "sidebar.scroll": "thread.next",
-  "space.select": "space.next",
+  // A project folder's "+": its menu (m in the list) has "New thread" too.
+  "thread.new": "menu",
+  // A click selects a row, opens or closes a section, and opens an image already selected: Enter.
+  "space.press": "space.activate",
+  "space.blockMenuAt": "space.blockMenu",
+  "space.back": "space.back",
+  // The line about a page's agent opens its thread, or the question it waits on: o.
+  "space.pressMessage": "space.openAgentThread",
   "terminal.scroll": "terminal.scroll.lineUp",
   "timeline.code.pan": "timeline.code.panRight",
   "composer.queue.resume": "leader.run.q",
   "composer.forceStop": "leader.run.x",
   "composer.run.resume": "leader.run.r",
+  "thread.heavy.stop": "leader.run.h",
   "agents.parent": "agents.parent",
   // Ctrl+PageDown / Ctrl+PageUp cycle the plugin page tabs.
   "pluginTabs.select": "tabs.next",
 };
 /** A palette entry: a command that dispatches this action is defined. */
 const PALETTE: Record<string, string> = {
+  "composer.fresh.dismiss": "composer.fresh.dismiss",
   "composer.attachment.remove": "composer.attachment.remove",
+  "composer.attachment.retry": "composer.attachment.retry",
   "composer.branchPicker.toggle": "composer.branchPicker.toggle",
   "composer.workspacePicker.toggle": "composer.workspacePicker.toggle",
   "composer.optionsPicker.toggle": "composer.optionsPicker.toggle",
@@ -116,6 +129,9 @@ const PALETTE: Record<string, string> = {
   // "Open the subagent's request" and "Dismiss woke", both driven below.
   "thread.open": "thread.open",
   "thread.wokeDismiss": "thread.wokeDismiss",
+  // "Show the project's files" and "Open a link in this file…", both driven below.
+  "files.project": "files.project",
+  "files.follow": "files.links",
   "terminal.new": "terminal.new",
   "terminal.select": "terminal.next",
   "thread.title.menu": "reach.threadMenu",
@@ -139,6 +155,10 @@ const DYNAMIC: Record<string, string> = {
   "Conversation.qml": "timeline.showEnd",
   // A click selects a worker, a second opens it: the arrows and Enter.
   "AgentsPanel.qml": "agents.open",
+  // A subagent's question; its approval is "Open the subagent's request", driven below.
+  "Composer.qml": "userInput.reopen",
+  // The wheel over the conversation runs nothing of its own.
+  "Timeline.qml": "timeline.pageUp",
 };
 
 const boundActions = new Set(
@@ -231,6 +251,39 @@ step("every action is still reachable from the keyboard", async (ctx: MouseWorld
   await settle(ctx);
   expect(ctx.host!.state.get("mode")).toBe("diff");
   await pressKey(ctx, "Esc");
+
+  // …follow the links of an open document, to a file outside the project too, and get from
+  // there to the project's files…
+  const contents: Record<string, string> = {
+    "README.md": "Read [the setup](docs/setup.md).\n",
+    "docs/setup.md": "Then [the notes](/home/sam/notes.md).\n",
+    "/home/sam/notes.md": "buy milk\n",
+  };
+  ctx.fake!.override("listEntries", async () => [{ path: "README.md", kind: "file" }] as never);
+  ctx.fake!.override("readFile", async (_cwd, path) =>
+    path in contents ? { contents: contents[path]!, truncated: false } : null,
+  );
+  const files = () => ctx.host!.state.get("files") as TuiFilesState;
+  await chooseCommand(ctx, "Browse files");
+  await settle(ctx);
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+  expect(files().viewer).toMatchObject({ path: "README.md", status: "ready" });
+  for (const path of ["docs/setup.md", "/home/sam/notes.md"]) {
+    await chooseCommand(ctx, "Open a link in this file…");
+    await settle(ctx);
+    expect(select(ctx).options.map((option) => option.label)).toEqual([path]);
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(files().viewer).toMatchObject({ path, status: "ready" });
+  }
+  await chooseCommand(ctx, "Show the project's files");
+  await settle(ctx);
+  expect(files()).toMatchObject({ open: true, viewer: null, status: "ready" });
+  expect(files().rows.map((row) => row.path)).toEqual(["README.md"]);
+  await pressKey(ctx, "Esc");
+  await settle(ctx);
+  expect(files().open).toBe(false);
 
   // …answer a notification about another thread…
   const current = ctx.fake!.latestShell();

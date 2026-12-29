@@ -1007,7 +1007,10 @@ defmodule HalC2.Web.Socket do
     else
       # Names the MC too, for ending the subscription if this follow gives up.
       tag = {mc, make_ref()}
-      client = resume |> Map.take([:handle, :window, :kinds]) |> Map.put(:tag, tag)
+
+      client =
+        resume |> Map.take([:handle, :window, :partial, :cut, :kinds]) |> Map.put(:tag, tag)
+
       socket = self()
 
       # The MCs may part while the follow is out: watched from here, so a follow they
@@ -2911,7 +2914,7 @@ defmodule HalC2.Web.Socket do
         "handle" => meta.handle,
         "rows" => for({kind, eid, entity} <- rows, do: [kind, eid, entity])
       }
-      |> put_floor(meta)
+      |> Map.merge(window_fields(meta))
 
     # Still replaying until `live`, through every snapshot part: a page is only
     # ever an answer to a `more` sent once live (below). An ask held from
@@ -2962,20 +2965,24 @@ defmodule HalC2.Web.Socket do
   # subscription before this one's, and goes nowhere. (For a `more` sent by
   # pre-upgrade code on the legacy route, same-sender ordering from the
   # stream server or its relay is what keeps its page behind `live`.)
-  defp stream_message(state, id, {:page, seq, rows, floor, part_state}) do
+  defp stream_message(state, id, {:page, seq, rows, floor, part_state}),
+    do: stream_message(state, id, {:page, seq, rows, floor, part_state, nil})
+
+  defp stream_message(state, id, {:page, seq, rows, floor, part_state, cut}) do
     if get_in(state.buffers, [id, :replay]) do
       {:ok, state}
     else
       {frames, state} = flush(state)
 
-      page = %{
-        "t" => "page",
-        "id" => id,
-        "offset" => seq,
-        "floor" => floor,
-        "done" => part_state == :done,
-        "rows" => for({kind, eid, entity} <- rows, do: [kind, eid, entity])
-      }
+      page =
+        %{
+          "t" => "page",
+          "id" => id,
+          "offset" => seq,
+          "done" => part_state == :done,
+          "rows" => for({kind, eid, entity} <- rows, do: [kind, eid, entity])
+        }
+        |> Map.merge(window_fields(%{floor: floor, cut: cut}))
 
       {:push, frames ++ [Protocol.encode(page)], state}
     end
@@ -3099,8 +3106,10 @@ defmodule HalC2.Web.Socket do
     Protocol.encode(%{"t" => "events", "id" => id, "offset" => seq, "events" => wire})
   end
 
-  defp put_floor(frame, %{floor: floor}), do: Map.put(frame, "floor", floor)
-  defp put_floor(frame, _meta), do: frame
+  # What a client is told of its window, for a frame.
+  defp window_fields(%{floor: floor, cut: %{} = cut}), do: %{"floor" => floor, "cut" => cut}
+  defp window_fields(%{floor: floor}), do: %{"floor" => floor}
+  defp window_fields(_meta), do: %{}
 
   # Sends what the subscriptions have buffered, with their held progress unless
   # `held?` is false.
@@ -3239,5 +3248,9 @@ defmodule HalC2.Web.Socket do
   # The settled threads of each project an MC's rows sent whole left out, for a client
   # that asked for a settled limit.
   defp put_left_out(frame, nil), do: frame
-  defp put_left_out(frame, left_out), do: Map.put(frame, "settledLeftOut", left_out)
+
+  defp put_left_out(frame, left_out) do
+    {threads, plugins} = HalC2.Shell.Settled.by_starter(left_out)
+    Map.merge(frame, %{"settledLeftOut" => threads, "settledPluginLeftOut" => plugins})
+  end
 end

@@ -53,9 +53,9 @@ defmodule HalC2.ShellPropTest do
   @peers [:"pa@prop.invalid", :"pb@prop.invalid"]
   @clients [:c1, :c2]
   # The settled limit a limited client asks for, and when each settled title settled
-  # ("sp" is pinned, "sz" snoozed).
+  # ("sp" is pinned, "sz" snoozed, "sg" started by a plugin).
   @limit 1
-  @settled %{"s1" => 1, "sp" => 1, "sz" => 1, "s2" => 2}
+  @settled %{"s1" => 1, "sp" => 1, "sz" => 1, "s2" => 2, "sg" => 2}
 
   defmodule Wire do
     @moduledoc false
@@ -353,7 +353,8 @@ defmodule HalC2.ShellPropTest do
     %{state | trim: trim}
   end
 
-  # The settled threads past `@limit` in each project, newest first by when they
+  # The settled threads past `@limit` in each project (the user's and the plugins'
+  # apart), newest first by when they
   # settled then by id, that are neither pinned nor snoozed: their ids, and how many
   # of each project. Subagents (`s3`/`r3`) are never on the shelf.
   defp model_trim(rows) do
@@ -364,16 +365,19 @@ defmodule HalC2.ShellPropTest do
           do: [{id, row["title"]}],
           else: []
       end)
-      |> Enum.group_by(fn {id, _title} -> project(id) end)
-      |> Enum.flat_map(fn {_project, shelf} ->
+      |> Enum.group_by(&model_shelf/1)
+      |> Enum.flat_map(fn {_shelf, shelf} ->
         shelf
         |> Enum.sort_by(fn {id, title} -> {@settled[title], id} end, :desc)
         |> Enum.drop(@limit)
         |> Enum.reject(fn {_id, title} -> title in ["sp", "sz"] end)
       end)
 
-    {MapSet.new(out, &elem(&1, 0)), Enum.frequencies_by(out, fn {id, _} -> project(id) end)}
+    {MapSet.new(out, &elem(&1, 0)), Enum.frequencies_by(out, &model_shelf/1)}
   end
+
+  defp model_shelf({id, "sg"}), do: {:plugin, project(id)}
+  defp model_shelf({id, _title}), do: project(id)
 
   # What subscribing client `c` is sent of each MC the shell knows: `reset` with
   # `all` its rows, or the ids `sent` after the version it holds.
@@ -521,6 +525,7 @@ defmodule HalC2.ShellPropTest do
       case title do
         "sp" -> %{"pinnedAt" => "2026-01-01T00:00:00.000Z"}
         "sz" -> %{"snoozedUntil" => "2999-01-01T00:00:00.000Z"}
+        "sg" -> %{"plugin" => %{"id" => "code-review"}}
         _ -> %{}
       end
 

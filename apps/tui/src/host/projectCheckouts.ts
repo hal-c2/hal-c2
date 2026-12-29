@@ -10,7 +10,14 @@ export interface CheckoutRow {
   /** The machine's name, which two machines can share: `machineId` tells them apart. */
   readonly machine?: string | undefined;
   readonly machineId?: string | undefined;
-  readonly repositoryIdentity?: { readonly canonicalKey: string } | null | undefined;
+  readonly repositoryIdentity?:
+    | {
+        readonly canonicalKey: string;
+        readonly displayName?: string | undefined;
+        readonly name?: string | undefined;
+      }
+    | null
+    | undefined;
   readonly pinnedAt?: string | null | undefined;
   readonly archivedAt?: string | null | undefined;
 }
@@ -79,8 +86,25 @@ const severalCheckouts = <T extends CheckoutRow>(projects: ReadonlyArray<T>): T[
     .filter((rows) => machinesOf(rows).length > 1);
 
 /**
+ * What the checkouts of one project are called together: their title where they agree, else
+ * the repository's name, so that one checkout of a folder in it does not name them all.
+ */
+function groupName(rows: ReadonlyArray<CheckoutRow>): string {
+  const only = (names: ReadonlyArray<string | undefined>) => {
+    const [first, ...rest] = names.filter((name) => !!name);
+    return rest.every((name) => name!.toLowerCase() === first?.toLowerCase()) ? first : undefined;
+  };
+  return (
+    only(rows.map((row) => row.title)) ??
+    only(rows.map((row) => row.repositoryIdentity?.displayName)) ??
+    only(rows.map((row) => row.repositoryIdentity?.name)) ??
+    rows[0]!.title
+  );
+}
+
+/**
  * What the thread list can be filtered to, in the order of `projects`: a project on several
- * machines is offered as one, under its first checkout's title, with each checkout after it.
+ * machines is offered as one (`groupName`), with each checkout after it.
  */
 export function projectScopes(projects: ReadonlyArray<CheckoutRow>): ProjectScope[] {
   const several = new Map(
@@ -95,7 +119,46 @@ export function projectScopes(projects: ReadonlyArray<CheckoutRow>): ProjectScop
     const rows = several.get(row);
     if (!rows) return [one(row)];
     if (rows[0] !== row) return [];
-    return [{ label: row.title, ids: rows.map(({ id }) => id), checkouts: rows }, ...rows.map(one)];
+    return [
+      { label: groupName(rows), ids: rows.map(({ id }) => id), checkouts: rows },
+      ...rows.map(one),
+    ];
+  });
+}
+
+/** A project's folder in the thread list: its checkouts on every machine go together. */
+export interface ProjectFolder {
+  /** Its first checkout's project id. */
+  readonly id: string;
+  readonly title: string;
+  readonly projectIds: ReadonlyArray<string>;
+  /** Pinned and not archived: such a project keeps its folder with nothing in it. */
+  readonly kept: boolean;
+}
+
+/**
+ * A folder for each project `listed` lets through, in the order the pickers have them (the
+ * pinned ones first), and the archived ones below. One checkout of several is named after
+ * its machine too, as the project filter names it.
+ */
+export function projectFolders(
+  projects: ReadonlyArray<CheckoutRow>,
+  listed: (projectId: string) => boolean,
+): ProjectFolder[] {
+  const { pickable, pinned, archived } = organizeProjects(projects);
+  const rows = [...pickable, ...archived].filter((row) => listed(row.id));
+  const several = new Map(
+    severalCheckouts(rows).flatMap((group) => group.map((row) => [row, group] as const)),
+  );
+  return rows.flatMap((row) => {
+    const group = several.get(row);
+    if (group && group[0] !== row) return [];
+    return {
+      id: row.id,
+      title: group ? groupName(group) : projectLabel(row),
+      projectIds: (group ?? [row]).map(({ id }) => id),
+      kept: pinned.has(row.id) && !archived.includes(row),
+    };
   });
 }
 
@@ -109,7 +172,7 @@ export function scopeNames(
   for (const id of ids) {
     const row = projects.find((project) => project.id === id);
     const rows = several.find((group) => group.some((one) => one.id === id));
-    if (rows?.every((one) => ids.includes(one.id))) names.set(rows[0]!.id, rows[0]!.title);
+    if (rows?.every((one) => ids.includes(one.id))) names.set(rows[0]!.id, groupName(rows));
     else names.set(id, projectLabel(row ?? { title: id }));
   }
   return [...names.values()];

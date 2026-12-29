@@ -149,6 +149,37 @@ defmodule HalC2.Rpc do
     {:ok, %{"rows" => rows}}
   end
 
+  # The settled threads a client with a `settledLimit` was not sent (`HalC2.Shell.settled/1`),
+  # as shell rows: the next of the shelf, those a search finds, or named ones. A shelf is
+  # `[projectId, started by a plugin?, settledAt, threadId]`, past that thread or, with
+  # nulls, from its start.
+  def handle("hal-c2.settledThreads", input) do
+    ask =
+      case input do
+        %{"shelves" => shelves, "limit" => limit} when is_integer(limit) and limit > 0 ->
+          {:page,
+           Map.new(shelves, fn [project, plugin?, at, id] ->
+             {if(plugin?, do: {:plugin, project}, else: project), id && {at, id}}
+           end), limit}
+
+        %{"query" => query} when is_binary(query) ->
+          {:search, query}
+
+        %{"threadIds" => ids} when is_list(ids) ->
+          {:threads, ids}
+      end
+
+    {rows, left_out} = HalC2.Shell.settled(ask)
+    {threads, plugins} = HalC2.Shell.Settled.by_starter(left_out)
+
+    {:ok,
+     %{
+       "rows" => for({mc, id, kind, row} <- rows, do: [Atom.to_string(mc), id, kind, row]),
+       "settledLeftOut" => threads,
+       "settledPluginLeftOut" => plugins
+     }}
+  end
+
   # Moving a thread to another machine of the cluster (`HalC2.ThreadMove`), and finding
   # one that moved.
   def handle("hal-c2.moveThread", %{"threadId" => id, "machine" => machine} = input),
@@ -437,6 +468,12 @@ defmodule HalC2.Rpc do
       else: {:error, "storage cleanup is not running on this MC"}
   end
 
+  def handle("hal-c2.threadDirectories", input) do
+    if Process.whereis(HalC2.DirectorySizes),
+      do: HalC2.DirectorySizes.read(input),
+      else: {:error, "directories are not measured on this MC"}
+  end
+
   # Restarts the MC, as an update does; its service starts it again.
   def handle("server.reclaimStoreSpace", _input) do
     if Process.whereis(HalC2.StoreSpace),
@@ -606,10 +643,11 @@ defmodule HalC2.Rpc do
   # changes something.
   @reads ~w(
     orchestration.getWorkflowScript orchestration.getTurnDiff orchestration.getFullThreadDiff
-    orchestration.getCommandOutput
+    orchestration.getCommandOutput orchestration.getFileChangeDiff
     orchestration.searchThreads orchestration.searchThread orchestration.getArchivedShellSnapshot
     orchestration.getThreadProjection server.getSettings hal-c2.readSettings hal-c2.threadRows
-    hal-c2.threadHistory hal-c2.threadFamily
+    hal-c2.threadHistory hal-c2.threadFamily hal-c2.settledThreads
+    hal-c2.threadDirectories
     hal-c2.placeThread hal-c2.registerPush hal-c2.unregisterPush
     server.getConfig server.probe server.discoverSourceControl server.getTraceDiagnostics
     server.getProcessDiagnostics server.getOpenShellStatus server.getHostResources server.getProcessResourceHistory

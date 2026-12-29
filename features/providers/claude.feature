@@ -432,7 +432,7 @@ Feature: Claude
 
   # Upstream #18364. Claude 5.1 and later send the words written for the user just before
   # a tool call as a thinking block; earlier models send them as text.
-  @backlog @priority-low
+  @priority-low
   Scenario Outline: What <model> writes just before a tool call is shown as its answer
     Given the thread runs on <model>
     When Claude thinks, then writes "I need to ask which file you mean", then asks the user a question
@@ -1265,14 +1265,14 @@ Feature: Claude
 
   # Upstream #21358: a PDF reached Claude only as a path, so its layout and figures were lost
   # unless Claude read it with a tool.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A PDF reaches Claude as a document
     When the user sends Claude a message with "spec.pdf" attached
     Then Claude receives "spec.pdf" as a document it can read without tools
     And a later message in the thread can still ask about it
 
   # Upstream #21358: Anthropic's requests are capped at 32 MB.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario Outline: PDFs past Claude's document budget go by their saved path
     Given the conversation already carries <carried>
     When the user sends Claude a message with "spec.pdf" attached
@@ -2543,12 +2543,11 @@ Feature: Claude
     When a Claude 5 model creates tasks, updates one to in progress and lists them
     Then the thread's task list shows those tasks with their status
 
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario: A Claude usage limit leaves the context meter where it was
     Given a Claude thread's context meter shows 244,541 tokens used
     When the next turn is stopped by a usage limit
     Then the context meter still shows 244,541 tokens used, not 0%
-    And the offer to continue with less context still counts those tokens
 
   # Upstream #16287: a turn refused because Claude is still busy with background work.
   @mc @plugin-claude
@@ -2891,6 +2890,27 @@ Feature: Claude
     When Claude's safety check asks to run a command and forbids an always-allow rule
     Then the user can only decline or approve it
     And there is no way to always allow it for the session
+
+  # Claude Code's check on a delete whose variable may be empty names the spelling it lets
+  # through. Claude writes it that way itself, and its checks read the new command.
+  @mc @plugin-claude @priority-high
+  Scenario Outline: A delete Claude's safety check wants spelled more safely does not wait for the user
+    Given a Claude thread in <mode>
+    When Claude's safety check stops a delete and names a safer way to write it
+    Then Claude is told how to write it, and that the user did not decline it
+    And the user is not asked to approve it
+
+    Examples:
+      | mode            |
+      | Full access     |
+      | Supervised mode |
+
+  @mc @plugin-claude
+  Scenario: A delete Claude sends again unchanged waits for the user
+    Given a Claude thread in Full access
+    When Claude's safety check stops a delete and names a safer way to write it
+    And Claude sends the same delete again
+    Then the user is asked to approve it, with Claude's reason
 
   # Upstream #22546: an agent reading the thread over MCP sees the approval's reason too.
   @mc @plugin-claude

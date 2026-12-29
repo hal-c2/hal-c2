@@ -12,7 +12,9 @@ defmodule HalC2.PullRequests.Sync do
   merged ones, a settled thread's and long-closed ones are left alone. A pull request
   linked in two projects is read through the checkout of each, and what is said of it here
   is said of each project's reads apart: one whose read fails is read again while the
-  other goes on (upstream #18854). The stack is read only when the snapshot changed. A
+  other goes on (upstream #18854). The stack is read only when the snapshot changed, and
+  one read is written to every link to one of its layers, in whichever thread, since a
+  layer put on top changes nothing of those below (upstream #20415). A
   newly linked pull request, `request/1` (after an action or a refresh) and a read
   anywhere that saw a state the link does not show (`seen/1`) sync at once. A state another
   environment says it saw (`told/1`) is only a reason to look: it has the host asked, once
@@ -54,7 +56,7 @@ defmodule HalC2.PullRequests.Sync do
 
   alias HalC2.Orchestration
   alias HalC2.Projection.PullRequests, as: Links
-  alias HalC2.PullRequests.Refreshes
+  alias HalC2.PullRequests.{Refreshes, Reply}
 
   @interval 60_000
   # Refused reads in a row that end a pull request's watch, as upstream's (#29450).
@@ -65,7 +67,7 @@ defmodule HalC2.PullRequests.Sync do
   # How long a state told of a pull request asks its host nothing more.
   @told_for 5 * 60_000
   @snapshot_fields ~w(state title headBranch baseBranch isDraft updatedAt closedAt mergedAt)
-  @optional_fields ~w(author headSha additions deletions changedFiles reviewDecision checksState checksPassed checksAllPassed checksAwaitingApproval failedChecks mergeability needsRebase activity ownActivity activities ownActivities commentStamp mergeQueue mergeQueueRemoval checksMissingSince noChecks checksSeenHead checksRunning checksDue)
+  @optional_fields ~w(author headSha additions deletions changedFiles reviewDecision checksState checksPassed checksAllPassed checksAwaitingApproval failedChecks mergeability needsRebase activity ownActivity activities ownActivities commentStamp mergeQueue mergeQueueRemoval checksMissingSince noChecks checksSeenHead checksRunning checksDue autoMergeEnabled)
 
   @doc "Options: `interval`, the sweep period in ms, or nil for no timer and no first sweep."
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -79,6 +81,17 @@ defmodule HalC2.PullRequests.Sync do
   """
   def request(ref),
     do: GenServer.cast(__MODULE__, {:request, HalC2.PullRequests.sync_key(ref) || ref})
+
+  @doc """
+  What the host's `reply` to an action on `ref`, asked for at `asked_at`, says of it
+  (`HalC2.PullRequests.Reply`): the links that show something older take it without a read.
+  As `request/1` for a link never read or marked refused, for one the reply cannot say how
+  it is now, and for a native stack, which the reply says nothing of.
+  """
+  def follow(ref, reply, asked_at) do
+    ref = HalC2.PullRequests.sync_key(ref) || ref
+    GenServer.cast(__MODULE__, {:follow, ref, reply, asked_at})
+  end
 
   @doc """
   Reads again every pull request thread or sidebar row `row` links and shows, less the
@@ -159,6 +172,19 @@ defmodule HalC2.PullRequests.Sync do
         else: state
 
     {:noreply, request_keys(state, keys), :hibernate}
+  end
+
+  def handle_cast({:follow, ref, reply, asked_at}, state) do
+    rows = for row <- threads(), row["archivedAt"] == nil, do: row
+
+    case requested_keys(state, rows, named(ref)) do
+      {state, []} ->
+        handle_cast({:request, ref}, state)
+
+      {state, keys} ->
+        {:noreply, request_keys(state, unfollowed(state, rows, keys, reply, asked_at)),
+         :hibernate}
+    end
   end
 
   def handle_cast({:seen, pulls}, state) do
@@ -467,6 +493,8 @@ defmodule HalC2.PullRequests.Sync do
         absent: MapSet.intersection(state.absent, MapSet.new(live))
     }
 
+    by_pull_request = Enum.group_by(entries, fn {_row, link} -> Links.key(link) end)
+
     due =
       for {key, entries} <- groups,
           only == nil or MapSet.member?(only, key),
@@ -501,7 +529,15 @@ defmodule HalC2.PullRequests.Sync do
             Enum.reduce(due, acc, fn {key, entries}, acc ->
               case summaries[refs[key]] do
                 %{} = summary ->
-                  sync_group(acc, key, refs[key], entries, snapshot(summary), now)
+                  sync_group(
+                    acc,
+                    key,
+                    refs[key],
+                    entries,
+                    snapshot(summary),
+                    by_pull_request,
+                    now
+                  )
 
                 {:error, {:forbidden, said}} ->
                   refused(acc, key, entries, now, said)
@@ -602,7 +638,7 @@ defmodule HalC2.PullRequests.Sync do
 
   defp long_closed?(_snapshot, _now), do: false
 
-  defp sync_group({state, linked}, key, ref, entries, fields, now) do
+  defp sync_group({state, linked}, key, ref, entries, fields, by_pull_request, now) do
     asked? = MapSet.member?(state.requested, key)
 
     needs_stack? =
@@ -627,13 +663,29 @@ defmodule HalC2.PullRequests.Sync do
           last_synced: Map.put(state.last_synced, key, now)
       }
 
-      Enum.reduce(entries, {state, linked}, fn {row, link}, {state, linked} ->
-        {ok?, linked} = sync_entry(row, link, fields, fetched, now, linked)
+      acc =
+        Enum.reduce(entries, {state, linked}, fn {row, link}, acc ->
+          retried(acc, key, &sync_entry(row, link, fields, fetched, now, &1))
+        end)
 
-        {if(ok?, do: state, else: %{state | retry_stacks: MapSet.put(state.retry_stacks, key)}),
-         linked}
-      end)
+      for {:ok, %{"layers" => layers} = stack} <- [fetched],
+          layer <- layers,
+          {row, link} = entry <-
+            by_pull_request[Links.key(%{ref | "number" => layer["number"]})] || [],
+          group(entry) != key,
+          reduce: acc do
+        acc -> retried(acc, group(entry), &sync_layer(row, link, stack, &1))
+      end
     end
+  end
+
+  # `key`'s stack is read again when a write of it (`write`, given and answering what the
+  # sweep has linked) failed.
+  defp retried({state, linked}, key, write) do
+    {ok?, linked} = write.(linked)
+
+    {if(ok?, do: state, else: %{state | retry_stacks: MapSet.put(state.retry_stacks, key)}),
+     linked}
   end
 
   # The host has no such pull request: its links keep what they show, and what had it read
@@ -665,58 +717,133 @@ defmodule HalC2.PullRequests.Sync do
   # comes between.
   defp sync_entry(row, link, fields, fetched, now, linked) do
     stack = if fetched != :unchanged, do: elem(fetched, 1)
-    host = Links.normalize(link)["host"]
-    present = MapSet.new(row["pullRequests"] || [], &Links.key/1)
-
-    {ok?, linked} =
-      for layer <- (stack && stack["layers"]) || [],
-          layer_key = %{
-            "host" => host,
-            "repository" => link["repository"],
-            "number" => layer["number"]
-          },
-          dedupe = {row["id"], Links.key(layer_key)},
-          not MapSet.member?(linked, dedupe) and not MapSet.member?(present, Links.key(layer_key)),
-          url = Links.sibling_url(link["url"], layer["number"]),
-          reduce: {true, linked} do
-        {ok?, linked} ->
-          command =
-            Map.merge(layer_key, %{
-              "type" => "thread.pull-request.link",
-              "commandId" => "server:pr-stack-link:#{row["id"]}:#{HalC2.Environment.uuid4()}",
-              "threadId" => row["id"],
-              "url" => url,
-              "source" => "stack",
-              "layerOf" => Map.take(link, ~w(host repository number url linkedAt))
-            })
-
-          case Orchestration.dispatch(command) do
-            {:ok, %{"linked" => true}} -> {ok?, MapSet.put(linked, dedupe)}
-            {:ok, _} -> {ok?, linked}
-            {:error, _} -> {false, linked}
-          end
-      end
+    {ok?, linked} = link_layers(row, link, stack, linked)
 
     with {_, _} <- news(link, fields, fetched, now),
          {snapshot, stack} <- row |> stored(link) |> news(fields, fetched, now) do
       result =
-        Orchestration.dispatch(%{
-          "type" => "thread.pull-request-link.sync",
-          "commandId" => "server:pr-sync:#{row["id"]}:#{HalC2.Environment.uuid4()}",
-          "threadId" => row["id"],
-          "host" => host,
-          "repository" => link["repository"],
-          "number" => link["number"],
-          "expectedLinkedAt" => link["linkedAt"],
-          "snapshot" => Map.put(snapshot, "syncedAt", HalC2.Projection.JS.iso(now)),
-          "stack" => stack,
-          "readAt" => HalC2.Projection.JS.iso(now)
-        })
+        row
+        |> link_sync(link, snapshot, now)
+        |> Map.merge(%{"stack" => stack, "readAt" => HalC2.Projection.JS.iso(now)})
+        |> Orchestration.dispatch()
 
       {ok? and match?({:ok, _}, result), linked}
     else
       nil -> {ok?, linked}
     end
+  end
+
+  # A stack read for another of its layers, written to `shown`. The pull request itself was
+  # not read, so the rest stays as it is; one never read, or refused, waits for its own.
+  defp sync_layer(row, shown, stack, linked) do
+    link = stored(row, shown)
+
+    if link["snapshot"] == nil or link["accessRefused"] != nil or link["stack"] == stack do
+      {true, linked}
+    else
+      {ok?, linked} = link_layers(row, link, stack, linked)
+      written = row |> link_sync(link) |> Map.put("stack", stack) |> Orchestration.dispatch()
+      {ok? and match?({:ok, _}, written), linked}
+    end
+  end
+
+  # Links the layers of `link`'s `stack` that `row` does not: whether all were, and the
+  # layers this sweep has linked.
+  defp link_layers(row, link, stack, linked) do
+    host = Links.normalize(link)["host"]
+    present = MapSet.new(row["pullRequests"] || [], &Links.key/1)
+
+    for layer <- (stack && stack["layers"]) || [],
+        layer_key = %{
+          "host" => host,
+          "repository" => link["repository"],
+          "number" => layer["number"]
+        },
+        dedupe = {row["id"], Links.key(layer_key)},
+        not MapSet.member?(linked, dedupe) and not MapSet.member?(present, Links.key(layer_key)),
+        url = Links.sibling_url(link["url"], layer["number"]),
+        reduce: {true, linked} do
+      {ok?, linked} ->
+        command =
+          Map.merge(layer_key, %{
+            "type" => "thread.pull-request.link",
+            "commandId" => "server:pr-stack-link:#{row["id"]}:#{HalC2.Environment.uuid4()}",
+            "threadId" => row["id"],
+            "url" => url,
+            "source" => "stack",
+            "layerOf" => Map.take(link, ~w(host repository number url linkedAt))
+          })
+
+        case Orchestration.dispatch(command) do
+          {:ok, %{"linked" => true}} -> {ok?, MapSet.put(linked, dedupe)}
+          {:ok, _} -> {ok?, linked}
+          {:error, _} -> {false, linked}
+        end
+    end
+  end
+
+  # Those of `keys` still to be read once their links show what `reply` says (`follow/3`).
+  defp unfollowed(state, rows, keys, reply, asked_at) do
+    wanted = MapSet.new(keys)
+    {entries, _state} = Enum.flat_map_reduce(rows, state, &entries(&2, &1, wanted))
+
+    HalC2.CommandTurns.background(fn ->
+      for entry <- entries,
+          key = group(entry),
+          key in wanted,
+          not follow_entry(entry, state.last_synced[key] || 0, reply, asked_at),
+          uniq: true,
+          do: key
+    end)
+  end
+
+  # Whether `link`, last read at `last`, shows all there is to know after `reply`, once
+  # what it says is written. That is no read of the link: a push still waits for one
+  # (`readAt`).
+  defp follow_entry({_row, %{"accessRefused" => at}}, _last, _reply, _asked_at)
+       when is_binary(at),
+       do: false
+
+  defp follow_entry({row, %{"snapshot" => %{} = snapshot} = link}, last, reply, asked_at) do
+    # A read that changed nothing is not in the snapshot.
+    read_at = max(HalC2.Projection.JS.epoch_ms(snapshot["syncedAt"]) || 0, last)
+    shown = Map.drop(snapshot, ~w(syncedAt checksDue))
+
+    case Reply.follow(shown, read_at, reply, asked_at) do
+      {:follows, fields} ->
+        at = max(read_at, asked_at)
+        written = Orchestration.dispatch(link_sync(row, link, carried(fields, link, at), at))
+        match?({:ok, _}, written) and link["stack"] == nil
+
+      :stands ->
+        true
+
+      :unsure ->
+        false
+    end
+  end
+
+  defp follow_entry(_entry, _last, _reply, _asked_at), do: false
+
+  # The command that has `link` show `snapshot`, as of `at`, and the stack it shows.
+  defp link_sync(row, link, snapshot, at) do
+    snapshot = Map.put(snapshot, "syncedAt", HalC2.Projection.JS.iso(at))
+    row |> link_sync(link) |> Map.put("snapshot", snapshot)
+  end
+
+  # The command that has `link` show what it does, for a caller to change some of.
+  defp link_sync(row, link) do
+    %{
+      "type" => "thread.pull-request-link.sync",
+      "commandId" => "server:pr-sync:#{row["id"]}:#{HalC2.Environment.uuid4()}",
+      "threadId" => row["id"],
+      "host" => Links.normalize(link)["host"],
+      "repository" => link["repository"],
+      "number" => link["number"],
+      "expectedLinkedAt" => link["linkedAt"],
+      "snapshot" => link["snapshot"],
+      "stack" => link["stack"]
+    }
   end
 
   # The snapshot and stack an answer gives `link`, or nil when it has them already. A read
@@ -754,18 +881,10 @@ defmodule HalC2.PullRequests.Sync do
           shown["accessRefused"] == nil,
           link = stored(row, shown),
           link["accessRefused"] == nil do
-        Orchestration.dispatch(%{
-          "type" => "thread.pull-request-link.sync",
-          "commandId" => "server:pr-sync:#{row["id"]}:#{HalC2.Environment.uuid4()}",
-          "threadId" => row["id"],
-          "host" => Links.normalize(link)["host"],
-          "repository" => link["repository"],
-          "number" => link["number"],
-          "expectedLinkedAt" => link["linkedAt"],
-          "snapshot" => link["snapshot"],
-          "stack" => link["stack"],
-          "accessRefused" => HalC2.Projection.JS.iso(now)
-        })
+        row
+        |> link_sync(link)
+        |> Map.put("accessRefused", HalC2.Projection.JS.iso(now))
+        |> Orchestration.dispatch()
       end
 
       state = %{state | refusals: Map.drop(refusals, Enum.map(ended, &instance/1))}

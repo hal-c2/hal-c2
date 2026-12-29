@@ -629,6 +629,12 @@ fn register_prompt(steps: &mut Steps) {
                 brick.flag(world, composer, "visible"),
                 "the prompt is hidden"
             );
+            // Where the picker's setup links lead.
+            let environment = text(&world.state("modelPicker")["environmentId"]);
+            expect!(
+                environment == world.mc.environment_id,
+                "the prompt's models are of the environment \"{environment}\""
+            );
             Ok(())
         },
     );

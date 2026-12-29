@@ -5,8 +5,8 @@ defmodule HalC2.PullRequests.GitLab do
   (`pullRequests.diff`), read through `glab` in the project's checkout, in the shapes
   `HalC2.PullRequests.GitHub` answers them. The detail carries the checks, both from
   one read of the merge request. GitLab has no stacks. Its review threads are answered
-  and resolved here (`reply/4`, `resolve/4`); `HalC2.PullRequests.GitLabReview` sends a
-  review.
+  and resolved here (`reply/4`, `resolve/4`), and its state is changed (`action/5`);
+  `HalC2.PullRequests.GitLabReview` sends a review.
 
   The merge request names its head pipeline. Its stages are read in one GraphQL query,
   and each job is a check named `stage / job`; a trigger job reads as its child
@@ -72,12 +72,17 @@ defmodule HalC2.PullRequests.GitLab do
   }
   """
 
-  # What the merge request itself does not say: its line counts, and the server's version.
+  # What the merge request itself does not say: its line counts, its source branch's
+  # project and whether the viewer may remove that branch, and the server's version.
   @facts_query """
   query($fullPath: ID!, $iid: String!) {
     metadata { version }
     project(fullPath: $fullPath) {
-      mergeRequest(iid: $iid) { diffStatsSummary { additions deletions } }
+      mergeRequest(iid: $iid) {
+        diffStatsSummary { additions deletions }
+        sourceProject { fullPath }
+        userPermissions { removeSourceBranch }
+      }
     }
   }
   """
@@ -122,6 +127,14 @@ defmodule HalC2.PullRequests.GitLab do
     {"eyes", "eyes"}
   ]
 
+  # GitLab says who may merge, and nothing of who may do the rest: that is offered, and
+  # refused by GitLab itself.
+  @merger_actions ~w(merge update-branch enable-auto-merge disable-auto-merge)
+  @anyones_actions ~w(ready draft close reopen)
+
+  # What GitLab reads as a draft at the start of a title, and what older ones did.
+  @draft ~r/\A\s*(?:(?:\[(?:draft|wip)\]|\(draft\)|(?:draft|wip):)\s*)+/i
+
   # The first GitLab with `mergeRequestRequestChanges`, on every tier.
   @requests_changes {18, 9}
 
@@ -135,17 +148,20 @@ defmodule HalC2.PullRequests.GitLab do
   @doc """
   What GitLab can do here, as `PullRequestCapabilities`: the merge request is read,
   with its checks, conversation and diff, and its viewed marks kept in this
-  environment; it is merged; it is reacted to with an award emoji; it is reviewed with
-  `verdicts`, the ones its server takes (`detail/2` says which), and its threads are
-  answered and resolved.
+  environment; its state is changed (`action/5`), where a branch is brought up to date by
+  a rebase alone; it is reacted to with an award emoji; it is reviewed with `verdicts`,
+  the ones its server takes (`detail/2` says which), and its threads are answered and
+  resolved.
   """
   def capabilities(verdicts \\ ["comment", "approve"]),
     do: %{
       "diff" => true,
       "comment" => false,
       "reactions" => true,
-      "actions" => ["merge"],
+      "actions" => @merger_actions ++ @anyones_actions,
+      "deleteBranch" => true,
       "mergeMethods" => ["merge", "squash"],
+      "updateMethods" => ["rebase"],
       "search" => true,
       "viewedFiles" => "environment",
       "review" => %{
@@ -160,28 +176,52 @@ defmodule HalC2.PullRequests.GitLab do
 
   @doc """
   `project`'s merge request `number` in `PullRequestDetail`'s host fields, its checks
-  read from the same answer: `{:ok, detail, merge_request}`. Its line counts, and
-  whether its server takes a request for changes, are read beside it; where they cannot
-  be, the counts are 0 and changes cannot be requested. GitLab itself refuses a viewer
-  who may not approve or resolve.
+  read from the same answer: `{:ok, detail, merge_request}`. Its line counts, whether its
+  server takes a request for changes and whether its project squashes are read beside it;
+  where they cannot be, the counts are 0, changes cannot be requested and a squash is not
+  offered. GitLab itself refuses a viewer who may not approve or resolve.
   """
   def detail(project, number) do
-    [facts, detail] =
+    [facts, squash, detail] =
       Task.await_many(
         [
           Task.async(fn -> facts(project, number) end),
-          Task.async(fn -> read_detail(project, number) end)
+          Task.async(fn -> squash_option(project) end),
+          # Counting how far the target moved on is a walk of both branches, so a watch
+          # (`summary/2`) does not ask for it.
+          Task.async(fn ->
+            read_detail(project, number, "&include_diverged_commits_count=true")
+          end)
         ],
         :infinity
       )
 
     with {:ok, detail, mr} <- detail do
-      {verdicts, counts} = Map.pop!(facts, "verdicts")
+      {verdicts, facts} = Map.pop!(facts, "verdicts")
+      {removable?, facts} = Map.pop!(facts, "removable")
+      delete = if removable? and detail["state"] != "open", do: true
 
-      {:ok, detail |> Map.merge(counts) |> put_in(["viewerPermissions", "verdicts"], verdicts),
-       mr}
+      {:ok,
+       detail
+       |> Map.merge(facts)
+       |> Map.update!("viewerPermissions", &put_present(&1, "deleteBranch", delete))
+       |> Map.update!("mergeCapabilities", &by_squash_option(&1, squash))
+       |> put_in(["viewerPermissions", "verdicts"], verdicts), mr}
     end
   end
+
+  # The project's `squash_option` (https://docs.gitlab.com/api/projects/), nil when it
+  # cannot be read. Its `merge_method` is how GitLab itself merges, by whichever name.
+  defp squash_option(project) do
+    case get(project, "projects/#{encode(project.repository)}?license=false") do
+      {:ok, %{"squash_option" => option}} -> down(option)
+      _ -> nil
+    end
+  end
+
+  defp by_squash_option(can, "always"), do: %{can | "merge" => false}
+  defp by_squash_option(can, option) when option in ["default_on", "default_off"], do: can
+  defp by_squash_option(can, _never_or_unknown), do: %{can | "squash" => false}
 
   defp facts(project, number) do
     data =
@@ -190,7 +230,8 @@ defmodule HalC2.PullRequests.GitLab do
         _ -> %{}
       end
 
-    stats = get_in(data, ["project", "mergeRequest", "diffStatsSummary"]) || %{}
+    mr = data["project"]["mergeRequest"]
+    stats = mr["diffStatsSummary"] || %{}
 
     %{
       "additions" => tally(stats["additions"]),
@@ -199,8 +240,11 @@ defmodule HalC2.PullRequests.GitLab do
         if(version(get_in(data, ["metadata", "version"])) >= @requests_changes,
           do: ["comment", "approve", "request-changes"],
           else: ["comment", "approve"]
-        )
+        ),
+      # GitLab says no once the branch is gone, is protected or has moved on.
+      "removable" => mr["userPermissions"]["removeSourceBranch"] == true
     }
+    |> put_present("headRepositoryNameWithOwner", mr["sourceProject"]["fullPath"])
   end
 
   # `18.9.0-ee` as `{18, 9}`; one that cannot be read is older than any.
@@ -214,9 +258,11 @@ defmodule HalC2.PullRequests.GitLab do
   defp tally(n) when is_integer(n) and n >= 0, do: n
   defp tally(_), do: 0
 
-  defp read_detail(project, number) do
-    with {:ok, mr} <- merge_request(project, number, "?with_labels_details=true") do
+  defp read_detail(project, number, more \\ "") do
+    with {:ok, mr} <- merge_request(project, number, "?with_labels_details=true" <> more) do
       merge? = state(mr) == "open" and get_in(mr, ["user", "can_merge"]) == true
+      behind = mr["diverged_commits_count"]
+      auto? = auto_merge?(mr)
 
       detail =
         %{
@@ -226,7 +272,7 @@ defmodule HalC2.PullRequests.GitLab do
           "url" => mr["web_url"],
           "author" => actor(mr["author"]),
           "state" => state(mr),
-          "isDraft" => mr["draft"] == true or mr["work_in_progress"] == true,
+          "isDraft" => draft?(mr),
           "mergeability" => mergeability(mr),
           "additions" => 0,
           "deletions" => 0,
@@ -247,15 +293,27 @@ defmodule HalC2.PullRequests.GitLab do
           "checks" => pipeline_checks(project, number, mr),
           "mergeCapabilities" => %{"merge" => merge?, "squash" => merge?, "rebase" => false},
           "viewerPermissions" => %{
-            "actions" => if(merge?, do: ["merge"], else: []),
+            "actions" => if(merge?, do: @merger_actions, else: []) ++ @anyones_actions,
+            "updateMethods" => if(merge?, do: ["rebase"], else: []),
             "comment" => false,
             "resolve" => true,
             "verdicts" => ["comment", "approve"],
             "requestReviewers" => false
-          }
+          },
+          "baseComparison" =>
+            cond do
+              not is_integer(behind) -> "unknown"
+              behind > 0 -> "behind"
+              true -> "up-to-date"
+            end
         }
         |> put_present("headSha", trimmed(mr["sha"]))
-        |> put_present("autoMergeEnabled", boolean(mr["merge_when_pipeline_succeeds"]))
+        |> put_present("behindBy", if(is_integer(behind), do: behind))
+        |> put_present("autoMergeEnabled", auto?)
+        |> put_present(
+          "autoMergeMethod",
+          if(auto? == true and mr["squash_on_merge"] == true, do: "squash")
+        )
 
       {:ok, detail, mr}
     end
@@ -628,8 +686,8 @@ defmodule HalC2.PullRequests.GitLab do
     page = cursor && Regex.match?(~r/^[1-9][0-9]{0,6}$/, cursor) && String.to_integer(cursor)
 
     cond do
-      commit != nil and not (is_binary(commit) and Regex.match?(~r/^[0-9a-f]{7,64}$/i, commit)) ->
-        {:error, {:failed, "The named commit was not a commit sha."}}
+      commit != nil and not sha?(commit) ->
+        not_a_sha()
 
       cursor != nil and not is_integer(page) ->
         {:error, {:failed, "The diff cursor was not one this pull request handed out."}}
@@ -638,6 +696,9 @@ defmodule HalC2.PullRequests.GitLab do
         diff_page(project, number, page || 1, commit)
     end
   end
+
+  defp sha?(value), do: is_binary(value) and Regex.match?(~r/^[0-9a-f]{7,64}$/i, value)
+  defp not_a_sha, do: {:error, {:failed, "The named commit was not a commit sha."}}
 
   defp diff_page(project, number, page, commit) do
     repository = "projects/#{encode(project.repository)}"
@@ -796,15 +857,26 @@ defmodule HalC2.PullRequests.GitLab do
   def hunks(project, number, path) do
     merge_request = path(project, number)
 
-    Enum.reduce_while(1..@pages, {:ok, ""}, fn page, none ->
-      whole = if page == 1, do: merge_request
+    with {:ok, file} <-
+           changed_file(
+             project,
+             merge_request <> "/diffs",
+             merge_request,
+             &(&1["new_path"] == path)
+           ),
+         do: {:ok, file["diff"] || ""}
+  end
 
-      case changed_files(project, merge_request <> "/diffs", page, whole) do
+  # The first file `match?` takes of those listed at `path`, a thousand at most, `%{}`
+  # when it takes none. `whole` as for `changed_files/4`.
+  defp changed_file(project, path, whole, match?) do
+    Enum.reduce_while(1..@pages, {:ok, %{}}, fn page, none ->
+      case changed_files(project, path, page, if(page == 1, do: whole)) do
         {:ok, files, more} ->
-          file = Enum.find(files, &(is_map(&1) and &1["new_path"] == path))
+          file = Enum.find(files, &(is_map(&1) and match?.(&1)))
 
           cond do
-            file -> {:halt, {:ok, file["diff"] || ""}}
+            file -> {:halt, {:ok, file}}
             more == :next -> {:cont, none}
             true -> {:halt, none}
           end
@@ -814,6 +886,101 @@ defmodule HalC2.PullRequests.GitLab do
       end
     end)
   end
+
+  @doc """
+  Both sides of one file of the merge request (or of one of its commits), as
+  `GitHub.file_contents/2`: only of a file it changes, under the names GitLab lists. A
+  commit is compared with its first parent, so of one without any only a file it adds can
+  be read.
+  """
+  def file_contents(project, number, input) do
+    commit = input["commit"]
+
+    if commit == nil or sha?(commit),
+      do: file_contents(project, number, commit, input),
+      else: not_a_sha()
+  end
+
+  defp file_contents(project, number, commit, input) do
+    merge_request = path(project, number)
+    named = "projects/#{encode(project.repository)}/repository/commits/#{commit}"
+
+    {listing, whole} =
+      if commit, do: {named <> "/diff", nil}, else: {merge_request <> "/diffs", merge_request}
+
+    [member, file, revisions] =
+      together([
+        fn -> commit && member(project, number, commit) end,
+        fn -> changed_file(project, listing, whole, &sides_of?(&1, input)) end,
+        fn -> get(project, if(commit, do: named, else: merge_request)) end
+      ])
+
+    with nil <- member,
+         {:ok, %{"new_path" => _}} <- file,
+         {:ok, %{} = revisions} <- revisions,
+         {:ok, base, head} <- sides(revisions, number, commit, input["changeType"]) do
+      [old, new] =
+        together([
+          fn ->
+            if input["changeType"] == "new",
+              do: {:ok, ""},
+              else: raw_file(project, base, input["oldPath"])
+          end,
+          fn ->
+            if input["changeType"] == "deleted",
+              do: {:ok, ""},
+              else: raw_file(project, head, input["newPath"])
+          end
+        ])
+
+      with {:ok, old} <- old,
+           {:ok, new} <- new,
+           do: {:ok, %{"oldContents" => old, "newContents" => new}}
+    else
+      {:ok, none} when none == %{} -> {:error, {:not_found, "The file was not found."}}
+      {:ok, _} -> unexpected()
+      error -> error
+    end
+  end
+
+  # The side a change type leaves empty is never read, so it need not match.
+  defp sides_of?(file, input) do
+    (input["changeType"] == "deleted" or file["new_path"] == input["newPath"]) and
+      (input["changeType"] == "new" or file["old_path"] == input["oldPath"])
+  end
+
+  defp sides(merge_request, number, nil, _type) do
+    case diff_refs(merge_request) do
+      %{base: base, head: head} ->
+        {:ok, base, head}
+
+      nil ->
+        {:error,
+         {:failed, "Merge request !#{number} reported no usable base and head revisions."}}
+    end
+  end
+
+  defp sides(read, _number, commit, type) do
+    case read["parent_ids"] do
+      [parent | _] when is_binary(parent) -> {:ok, parent, commit}
+      _ when type == "new" -> {:ok, nil, commit}
+      _ -> {:error, {:failed, "Commit #{commit} reported no parent revision."}}
+    end
+  end
+
+  defp raw_file(project, revision, path) do
+    file = "projects/#{encode(project.repository)}/repository/files/#{encode(path)}/raw"
+    args = ["api", "#{file}?ref=#{encode(revision)}"]
+    opts = [cd: project.root, host: project.host, timeout: @diff_timeout]
+
+    case Cli.run("glab", args, opts) do
+      {:ok, text, _} -> GitHub.expandable(text, path)
+      {:error, {:too_large, _}} -> GitHub.oversized(path)
+      error -> error
+    end
+  end
+
+  defp together(reads), do: reads |> Enum.map(&Task.async/1) |> Task.await_many(:infinity)
 
   # nil when `commit` is one of the merge request's. Its newest thousand are listed; past
   # those GitLab is asked which merge requests hold the commit. It names one for the commit
@@ -940,8 +1107,17 @@ defmodule HalC2.PullRequests.GitLab do
 
   defp count(_), do: 0
 
-  defp boolean(value) when is_boolean(value), do: value
-  defp boolean(_), do: nil
+  defp draft?(mr), do: mr["draft"] == true or mr["work_in_progress"] == true
+
+  # Whether GitLab merges it by itself once it is ready; nil when it does not say.
+  defp auto_merge?(mr) do
+    case for key <- ["auto_merge_enabled", "merge_when_pipeline_succeeds"],
+             is_boolean(mr[key]),
+             do: mr[key] do
+      [] -> nil
+      said -> true in said
+    end
+  end
 
   defp put_present(map, _key, nil), do: map
   defp put_present(map, key, value), do: Map.put(map, key, value)
@@ -1125,32 +1301,162 @@ defmodule HalC2.PullRequests.GitLab do
   end
 
   @doc """
-  Merges `project`'s merge request `number` now, by `method` (`"merge"` or `"squash"`, or
-  nil for what the merge request itself is set to). It is merged at the head just read,
-  which GitLab compares, so a push in between fails the merge. With `seen`, a full commit
-  id, that head is `seen` or nothing is merged. GitLab's own refusal is what a viewer who
-  may not merge is shown.
-  """
-  def merge(project, number, method, seen \\ nil) do
-    with {:ok, mr} <- merge_request(project, number),
-         {:ok, head} <- head_to_merge(mr, seen) do
-      body = if method, do: %{sha: head, squash: method == "squash"}, else: %{sha: head}
+  Carries out `action` on `project`'s merge request `number`, as
+  https://docs.gitlab.com/api/merge_requests/ has them. GitLab's own refusal is what a
+  viewer who may not is shown.
 
-      case send_json(project, "PUT", path(project, number) <> "/merge", body) do
+  A merge, and auto-merge, name the merge request's current head, which GitLab compares,
+  so a push in between fails them. With `seen`, a full commit id, that head is `seen` or
+  nothing is done. `method` is `"squash"`, or anything else for the project's own way;
+  nil leaves it as the merge request has it.
+  """
+  def action(project, number, action, method \\ nil, seen \\ nil)
+
+  # GitLab merges without squashing, and without a word, where the project does not allow it.
+  def action(project, number, action, method, seen)
+      when action in ["merge", "enable-auto-merge"] do
+    if method == "squash" and squash_option(project) == "never",
+      do: {:error, {:failed, "This project does not allow merging with the squash method."}},
+      else: merge(project, number, action, method, seen)
+  end
+
+  # The one name every GitLab answers (19.5 has another too). It answers 201 to a merge
+  # request that has no auto-merge, and says so in the body.
+  def action(project, number, "disable-auto-merge", _method, _seen) do
+    path = path(project, number) <> "/cancel_merge_when_pipeline_succeeds"
+
+    case send_json(project, "POST", path, %{}) do
+      {:ok, %{"status" => "error"} = said} ->
+        {:error, {:failed, trimmed(said["message"]) || "GitLab did not turn auto-merge off."}}
+
+      {:ok, _} ->
+        :ok
+
+      error ->
+        error
+    end
+  end
+
+  # GitLab rebases in the background, and says in the merge request when it could not.
+  def action(project, number, "update-branch", _method, _seen),
+    do: put(project, path(project, number) <> "/rebase", %{})
+
+  def action(project, number, state, _method, _seen) when state in ["close", "reopen"],
+    do: put(project, path(project, number), %{state_event: state})
+
+  # A draft is one by its title alone.
+  # https://docs.gitlab.com/user/project/merge_requests/drafts/
+  def action(project, number, state, _method, _seen) when state in ["draft", "ready"] do
+    with {:ok, mr} <- merge_request(project, number) do
+      title = mr["title"] || ""
+
+      cond do
+        draft?(mr) == (state == "draft") -> :ok
+        state == "draft" -> put(project, path(project, number), %{title: "Draft: " <> title})
+        true -> put(project, path(project, number), %{title: String.replace(title, @draft, "")})
+      end
+    end
+  end
+
+  # The source branch of a done merge request, deleted in the project it is in and only
+  # at the merge request's last commit. GitLab cannot compare a commit as it deletes, only
+  # when the branch was last written: a push after the read here is refused by that.
+  # https://docs.gitlab.com/api/branches/#delete-repository-branch
+  def action(project, number, "delete-branch", _method, _seen) do
+    with {:ok, mr} <- merge_request(project, number),
+         {:ok, path} <- source_branch(mr),
+         {:ok, written} <- last_written(project, path, mr) do
+      since = "If-Unmodified-Since: " <> written
+
+      case glab(project, ["api", path, "--method", "DELETE", "--header", since]) do
         {:ok, _} ->
+          :ok
+
+        {:error, {_, said}} = error ->
+          if is_binary(said) and said =~ ~r/\b412\b/, do: moved_on(mr), else: error
+      end
+    end
+  end
+
+  defp source_branch(mr) do
+    branch = mr["source_branch"]
+
+    cond do
+      state(mr) == "open" ->
+        {:error, {:failed, ~s(The merge request is still open, so "#{branch}" was kept.)}}
+
+      mr["source_project_id"] == nil ->
+        {:error, {:failed, ~s("#{branch}" was not found on GitLab, so nothing was deleted.)}}
+
+      true ->
+        {:ok, "projects/#{mr["source_project_id"]}/repository/branches/#{encode(branch)}"}
+    end
+  end
+
+  # When the branch's commit was written, as an HTTP date, if it is the merge request's.
+  defp last_written(project, path, mr) do
+    last = trimmed(mr["sha"])
+
+    case get(project, path) do
+      {:ok, %{"commit" => %{"id" => ^last, "authored_date" => at}}} when is_binary(at) ->
+        case DateTime.from_iso8601(at) do
+          {:ok, at, _} -> {:ok, Calendar.strftime(at, "%a, %d %b %Y %H:%M:%S GMT")}
+          _ -> unexpected()
+        end
+
+      {:ok, %{"commit" => %{"id" => tip}}} when is_binary(tip) and tip != last ->
+        moved_on(mr)
+
+      {:ok, _} ->
+        unexpected()
+
+      {:error, {:not_found, _}} ->
+        {:error,
+         {:failed, ~s("#{mr["source_branch"]}" was not found on GitLab, so nothing was deleted.)}}
+
+      error ->
+        error
+    end
+  end
+
+  defp moved_on(mr) do
+    said = "has commits that came after the merge request, so it was kept."
+    {:error, {:failed, ~s("#{mr["source_branch"]}" #{said})}}
+  end
+
+  defp put(project, path, body),
+    do: with({:ok, _} <- send_json(project, "PUT", path, body), do: :ok)
+
+  defp merge(project, number, action, method, seen) do
+    with {:ok, mr} <- merge_request(project, number),
+         {:ok, head} <- head_to_merge(mr, action, seen) do
+      # `merge_when_pipeline_succeeds` is `auto_merge` before GitLab 17.11.
+      auto =
+        if action == "merge",
+          do: %{},
+          else: %{auto_merge: true, merge_when_pipeline_succeeds: true}
+
+      body = Map.merge(auto, if(method, do: %{squash: method == "squash"}, else: %{}))
+
+      case put(project, path(project, number) <> "/merge", Map.put(body, :sha, head)) do
+        :ok ->
           :ok
 
         # A merge whose answer was lost is a merge all the same.
         error ->
-          SeenCommit.settle(error, "merge", String.downcase(head), fn ->
-            with {:ok, mr} <- merge_request(project, number),
-                 do: {:ok, state(mr) == "merged", trimmed(mr["sha"])}
+          SeenCommit.settle(error, action, String.downcase(head), fn ->
+            with {:ok, mr} <- merge_request(project, number) do
+              done? =
+                state(mr) == "merged" or (action != "merge" and auto_merge?(mr) == true)
+
+              {:ok, done?, trimmed(mr["sha"])}
+            end
           end)
       end
     end
   end
 
-  defp head_to_merge(mr, seen) do
+  defp head_to_merge(mr, action, seen) do
     head = trimmed(mr["sha"])
 
     cond do
@@ -1158,7 +1464,7 @@ defmodule HalC2.PullRequests.GitLab do
         {:error, {:failed, "GitLab did not say which commit the merge request is at."}}
 
       seen != nil and not SeenCommit.head?(seen, head) ->
-        SeenCommit.refuse("merge")
+        SeenCommit.refuse(action)
 
       true ->
         {:ok, head}

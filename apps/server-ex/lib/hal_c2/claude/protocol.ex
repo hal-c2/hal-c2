@@ -74,7 +74,8 @@ defmodule HalC2.Claude.Protocol do
       List.wrap(opts[:extra_args])
   end
 
-  # Only Claude can mark its background work awaited (`hal_c2_background_wait`).
+  # Of the agents given these instructions only Claude can mark its background work awaited
+  # (`hal_c2_background_wait`); OpenCode reads of it in the tool's own description.
   @background_wait_note """
 
   ### Background work you wait on

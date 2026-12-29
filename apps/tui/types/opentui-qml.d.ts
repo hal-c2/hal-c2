@@ -19,6 +19,8 @@ export interface PropertyMap {
 
 export function createPropertyMap(initial?: Record<string, unknown>): PropertyMap;
 export function createStore<T extends object>(initial: T): T;
+/** The object behind a store's proxy, whose reads are not tracked; any other value as it is. */
+export function unwrapStore<T>(value: T): T;
 /** solid-js's reactive root and computation, as opentui-qml re-exports them. */
 export function createSignal<T>(
   value: T,
@@ -112,9 +114,19 @@ export interface Repeater extends QmlObject {
 }
 
 /** The class of every visual type; it makes its renderable while it is constructed. */
+// Merged like Repeater.
+// oxlint-disable-next-line typescript/no-unsafe-declaration-merging
 export declare class Item {
   constructor(engine: QmlEngine, typeName: string);
   protected createRenderable(engine: QmlEngine, typeName: string): Renderable;
+}
+export interface Item extends QmlObject {
+  readonly renderable: Renderable;
+  defineProperty(
+    name: string,
+    options: { type: "var"; value?: unknown; onChange?: (value: unknown) => void },
+  ): void;
+  defineMethod(name: string, method: (...args: any[]) => unknown): void;
 }
 
 /** An engine with the built-in and OpenTUI types; it needs a renderer only to make objects. */

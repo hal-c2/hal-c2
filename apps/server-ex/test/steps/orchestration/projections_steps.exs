@@ -702,7 +702,7 @@ defmodule HalC2.Steps.Orchestration.Projections do
     context
     |> World.numbered_run(thread, 1, "completed")
     |> World.add_item(thread, "kept", "user_message", "run-1")
-    |> World.numbered_run(thread, 2, "cancelled")
+    |> World.numbered_run(thread, 2, "cancelled", %{"startedAt" => nil})
     |> World.add_item(thread, "gone-1", "user_message", "run-2", %{
       "inputIntent" => "queued_turn"
     })
@@ -1507,7 +1507,12 @@ defmodule HalC2.Steps.Orchestration.Projections do
   # the socket leaves out or cuts.
   @reported [
     {"turn-item", "change-1",
-     %{"type" => "file_change", "fileName" => "a.txt", "diffStr" => "@@ -0,0 +1 @@\n+write a.txt"}},
+     %{
+       "type" => "file_change",
+       "fileName" => "a.txt",
+       "diffStr" =>
+         "diff --git a/a.txt b/a.txt\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+write a.txt\n"
+     }},
     {"turn-item", "output-1",
      %{"type" => "command_execution", "input" => "mix test", "output" => "log\n"}},
     {"turn-item", "result-1",
@@ -1539,6 +1544,7 @@ defmodule HalC2.Steps.Orchestration.Projections do
     {frames, client} = context |> World.client() |> Mc.sub(41, shape(id)) |> until_live([])
     assert %{"fileName" => "a.txt"} = change = held(frames, "turn-item", "change-1")
     refute Map.has_key?(change, "diffStr")
+    assert change["hasDiff"]
     assert held(frames, "turn-item", "output-1")["output"] == nil
     assert held(frames, "turn-item", "result-1")["output"] == nil
     refute Map.has_key?(held(frames, "context-handoff", "handoff-1"), "history")
@@ -1546,13 +1552,11 @@ defmodule HalC2.Steps.Orchestration.Projections do
     context |> World.put_client(client) |> Map.put(:thread, thread)
   end
 
-  # As the clients show one: the diff of the turn that made it.
   step "a client asks for that change's diff", context do
     {result, context} =
-      World.call!(context, "orchestration.getTurnDiff", %{
+      World.call!(context, "orchestration.getFileChangeDiff", %{
         "threadId" => World.thread_id(context, context.thread),
-        "fromTurnCount" => 0,
-        "toTurnCount" => 1
+        "itemId" => "change-1"
       })
 
     Map.put(context, :diff, result["diff"])
@@ -2393,5 +2397,85 @@ defmodule HalC2.Steps.Orchestration.Projections do
              %{"isError" => true, "threadId" => "thread-9", "messageId" => "msg-3"}
 
     context
+  end
+
+  # --- old todo lists in a long thread ---------------------------------------------------
+
+  # Every finished run did four things and left its list open, as an agent that never
+  # ticks its last step does; the running turn has done more than one window holds.
+  step "a long thread whose finished runs each left a todo list", context do
+    finished = for n <- 1..30, do: worked_run(n, "completed", 4)
+    changes = List.flatten([finished, worked_run(31, "running", 12)])
+    {:ok, _} = HalC2.Streams.commit(World.thread_id(context, "t1"), :thread, changes)
+    Map.merge(context, %{thread: "t1", running: "run-31"})
+  end
+
+  step "a client opens the thread's newest window", context do
+    shape = %{
+      "type" => "stream",
+      "mc" => Atom.to_string(node()),
+      "stream" => World.thread_id(context, context.thread)
+    }
+
+    # A client that takes a long run in part, and one from before that existed.
+    windows =
+      for partial <- [true, false] do
+        window = %{"items" => 10, "partial" => partial}
+
+        {%{"t" => "live"}, frames, _client} =
+          Mc.connect(context.mc)
+          |> WsClient.send_json(%{"t" => "sub", "id" => 41, "shape" => shape, "window" => window})
+          |> WsClient.recv_until(&(&1["t"] == "live"))
+
+        for %{"t" => "snapshot"} = frame <- frames, row <- frame["rows"], do: row
+      end
+
+    Map.put(context, :windows, windows)
+  end
+
+  step "the window carries the work of the running turn only, not the finished runs", context do
+    for rows <- context.windows do
+      work = for [kind, _, row] <- rows, kind in ~w(turn-item message node), do: row
+      assert length(work) >= 10
+      assert Enum.uniq_by(work, & &1["runId"]) |> Enum.map(& &1["runId"]) == [context.running]
+      # Its own list is there, whatever part of the turn the window holds.
+      assert Enum.any?(work, &(&1["type"] == "todo_list"))
+    end
+
+    context
+  end
+
+  defp worked_run(n, status, count) do
+    run = %{"id" => "run-#{n}", "ordinal" => n, "status" => status}
+
+    plan = %{
+      "id" => "plan-#{n}",
+      "runId" => run["id"],
+      "kind" => "todo_list",
+      "status" => "active",
+      "steps" => [%{"id" => "step-1", "text" => "Tidy up", "status" => "pending"}]
+    }
+
+    list = %{
+      "id" => "list-#{n}",
+      "runId" => run["id"],
+      "type" => "todo_list",
+      "status" => "running",
+      "planId" => plan["id"],
+      "steps" => plan["steps"]
+    }
+
+    commands =
+      for i <- 1..count do
+        id = "command-#{n}-#{i}"
+        fields = %{"type" => "command_execution", "status" => "completed", "input" => "true"}
+        {"turn-item", id, %{"s" => Map.merge(fields, %{"id" => id, "runId" => run["id"]})}}
+      end
+
+    [
+      {"run", run["id"], %{"s" => run}},
+      {"plan", plan["id"], %{"s" => plan}},
+      {"turn-item", list["id"], %{"s" => list}} | commands
+    ]
   end
 end

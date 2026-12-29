@@ -40,7 +40,7 @@ defmodule HalC2.Orchestration.Recovery do
 
   require Logger
 
-  alias HalC2.Orchestration.{Entities, NativeSubagent}
+  alias HalC2.Orchestration.{Entities, NativeSubagent, SelectionChange}
   alias HalC2.{Patch, StreamState}
   alias HalC2.Projection.BackgroundWork
   alias HalC2.Subprocess.Durable
@@ -71,6 +71,10 @@ defmodule HalC2.Orchestration.Recovery do
                    "other action it started may have finished or may still be running. Before " <>
                    "you repeat one that changes state, confirm it did not take effect and is not " <>
                    "still running; if you cannot tell, say so instead of repeating it."
+
+  # What the timeline says of a continuation (`continuation_command/4`).
+  @resumed_turn "HAL-C2 restarted and resumed this turn"
+  @ended_background "HAL-C2 restarted and stopped background work"
 
   @doc false
   # Settles before the MC takes requests, so no client sees a stale "running".
@@ -740,7 +744,8 @@ defmodule HalC2.Orchestration.Recovery do
           for {thread_id, run} <- runs,
               not caller_stopped?(thread_id),
               continue?(thread_id, run) do
-            continuation(thread_id, run, @continue_text <> cut_subagents(thread_id, run))
+            text = @continue_text <> cut_subagents(thread_id, run)
+            continuation(thread_id, run, text, @resumed_turn)
             thread_id
           end
 
@@ -750,7 +755,7 @@ defmodule HalC2.Orchestration.Recovery do
           for {thread_id, run, commands} <- background,
               not caller_stopped?(thread_id),
               continue?(thread_id, run) do
-            continuation(thread_id, run, background_text(commands))
+            continuation(thread_id, run, background_text(commands), @ended_background)
             thread_id
           end
 
@@ -900,11 +905,12 @@ defmodule HalC2.Orchestration.Recovery do
 
     with %{} = thread <- StreamState.get(state, "thread")[thread_id],
          %{} = run <- StreamState.fetch(state, "run", run_id),
-         %{"text" => text} <- StreamState.fetch(state, "message", run["userMessageId"]),
+         %{"text" => text} = message <-
+           StreamState.fetch(state, "message", run["userMessageId"]),
          true <- wanted?(thread, thread_id, run) and not caller_stopped?(thread_id),
          false <- task_cancelled?(thread_id, run) do
       thread_id
-      |> continuation_command(run, text)
+      |> continuation_command(run, text, message["notification"]["summary"] || @resumed_turn)
       |> Map.put("restartContinuationRetryOfRunId", run_id)
     else
       _ -> nil
@@ -926,7 +932,7 @@ defmodule HalC2.Orchestration.Recovery do
     thread["archivedAt"] == nil and thread["deletedAt"] == nil and not resting?(thread) and
       (HalC2.Settings.for_project(thread["projectId"])["continueThreadsAfterServerUpdate"] ==
          true or HalC2.Upgrade.continue_threads?()) and same_provider?(thread, run) and
-      latest?(state, run) and
+      latest?(state, run) and not HalC2.Orchestration.AwaitedWorktree.missing?(state, thread) and
       not waiting_on_user?(state, run) and not answered?(state, run) and
       not looping?(state, run)
   end
@@ -1037,15 +1043,18 @@ defmodule HalC2.Orchestration.Recovery do
         "message:restart-continuation:#{run["id"]}"
       ) != nil
 
-  defp continuation(thread_id, run, text) do
+  defp continuation(thread_id, run, text, summary) do
     HalC2.Orchestration.Effects.enqueue(
       thread_id,
       "provider-runtime.continue",
-      %{"command" => continuation_command(thread_id, run, text), "runId" => run["id"]}
+      %{"command" => continuation_command(thread_id, run, text, summary), "runId" => run["id"]}
     )
   end
 
-  defp continuation_command(thread_id, run, text) do
+  # The timeline shows `summary` for it, and the prompt once opened, rather than a message
+  # of the user's (upstream #17723). Its kind is one every client knows: a TUI refuses the
+  # whole thread over a kind it does not.
+  defp continuation_command(thread_id, run, text, summary) do
     %{
       "type" => "message.dispatch",
       "commandId" => "command:restart-continuation:#{run["id"]}",
@@ -1053,11 +1062,20 @@ defmodule HalC2.Orchestration.Recovery do
       "messageId" => "message:restart-continuation:#{run["id"]}",
       "text" => text,
       "attachments" => [],
-      "modelSelection" => run["modelSelection"],
+      # What a steer changed the turn to, rather than what it began on.
+      "modelSelection" => SelectionChange.ran_on(run),
       "dispatchMode" => %{"type" => "start_immediately"},
       "createdBy" => "agent",
-      "creationSource" => "server"
+      "creationSource" => "server",
+      "notification" => %{
+        "source" => %{"kind" => "background_task"},
+        "outcome" => "updated",
+        "summary" => summary,
+        "detail" => text
+      }
     }
+    # What was cut off goes on in the mode it was sent in.
+    |> Map.merge(Map.take(run, ["interactionMode"]))
   end
 
   # A label in a continuation: one line, at most @label_length characters, cut on a

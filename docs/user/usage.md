@@ -26,6 +26,9 @@ On desktop, use the environment dropdown to filter costs, tokens, and limits. Al
 environments are selected by default. The dropdown shows which environments are still scanning;
 results appear as each one responds.
 
+In the terminal, choose a provider marked **shown** to leave it out of the totals and the
+limits. The choice is remembered; choose it again to bring it back.
+
 If recent work is missing or a new model shows no cost, refresh to rescan session history and
 update model pricing.
 
@@ -57,6 +60,12 @@ Each destination reports whether the change saved. Offline or unavailable enviro
 marked **Not saved**. Reconnect them and choose **Retry failed saves** to finish the same change
 without writing again to environments that already saved. Changes are not queued after you close
 the dialog.
+
+In the terminal, open **Model prices** from the command palette, or from the last row of
+**Usage**. Besides your own prices it lists the models your usage has no price for. Rates you
+enter wait until you choose **Save**, and leaving the page drops them.
+
+Machines in one cluster share their prices, so a price saved to one also reaches the others.
 
 ## Count a model as another
 
@@ -100,6 +109,9 @@ the bar show each account's quota, countdown, and credits. Tap a row to open its
 
 The same account signed in on more than one environment, or reported by a hub as well, counts once.
 Filter with the environment dropdown to see what a single machine has.
+
+In the terminal, each account's bar has a `|` where spending evenly over the window would have
+left it. A bar that ends before the mark is being used up faster than it lasts.
 
 Opening Limits checks the selected connected environments automatically. Each client waits at
 least five minutes between automatic checks of an environment, including after a failed check.

@@ -37,6 +37,10 @@ ends when the Codex session ends, when HAL-C2 restarts, and as soon as you chang
 mode, even if you change it back. An agent that approves its own subagent's request approves only
 that one.
 
+Claude's own safety checks still ask in **Full access**, for example about a delete whose path could
+turn out empty. When such a check names a safer way to write the delete, HAL-C2 has Claude write it
+that way instead of asking you. If Claude sends the same command again, you are asked.
+
 Antigravity can still send native approval requests in **Full access**. It only offers remembered
 approvals for actions that support them.
 

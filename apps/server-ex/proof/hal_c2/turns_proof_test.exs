@@ -208,6 +208,8 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.dismiss_questions/1" => @items,
       "HalC2.Orchestration.close_stale_questions/2" => @items,
       "HalC2.Orchestration.run_taken/2" => @items,
+      "HalC2.Orchestration.selection_steered/4" =>
+        "marks a steer with the model its run went on with, which the run keeps as data: no run changes state",
       "HalC2.Orchestration.upsert/4" => @changes,
       "HalC2.Orchestration.create/3" => @changes,
       "HalC2.Orchestration.next_ordinal/1" => @changes,
@@ -241,6 +243,7 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWriter.end_item/5" => @items,
       "HalC2.Orchestration.TurnWriter.observe_item/3" => @observe,
       "HalC2.Orchestration.TurnWriter.finish_plan/3" => @items,
+      "HalC2.Orchestration.TurnWriter.say_thought/2" => @items,
       "HalC2.Orchestration.TurnWriter.plans_ended/4" => @changes,
       "HalC2.Orchestration.TurnWriter.woken_by_request/3" => @changes,
       "HalC2.Orchestration.TurnWriter.write_todo/4" => @items,

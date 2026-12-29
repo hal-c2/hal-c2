@@ -1,59 +1,58 @@
 import type { AssistantCitation, ThreadId } from "@hal-c2/contracts";
 
-import { citationOf, renderedReply, replyParts, splitCitations } from "../../citation.ts";
+import {
+  citationOf,
+  renderedReply,
+  replyParts,
+  splitCitations,
+  writtenOut,
+} from "../../citation.ts";
 import { enteredCheckouts } from "../../enteredCheckouts.ts";
 import { clip, oneLine, plainLines } from "../../format.ts";
+import { withoutFileLinks } from "../../fileMentions.ts";
 import { drawnMessageText } from "../../orchestrationV2Adapter.ts";
 import { parseThreadLink, type ThreadLink } from "../../threadLinks.ts";
 import { threadKey } from "../sidebarState.ts";
+import { fileLink, type FileLink } from "../styledText.ts";
 import { shellSummary } from "../../store.ts";
-import type { TuiPageState } from "../host.ts";
+import type { TuiConnectionState, TuiPageState } from "../host.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
+import { openMergeRequestChanges } from "./mergeRequestChanges.ts";
 
-/**
- * `[the cart](src/cart.ts#L42)`, whose line may be missing, or `src/cart.ts:42`,
- * `./lib/a.test.tsx:7:3`: a path with an extension, then a line.
- */
-const FILE_REFERENCE =
-  /\]\(((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+)(?:#(?:L(\d+))?[^)]*)?\)|(?<![\w/.-])((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+):(\d+)/g;
+/** A Markdown link's destination, else a path with an extension standing on its own, and its line. */
+const FILE_MENTION =
+  /\]\((?:<([^<>\n]*)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+"[^"\n]*")?\)|(?<![\w/.:-])((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+)(?::(\d+)|(?![\w/]))/g;
 
-export interface FileReference {
-  readonly path: string;
-  /** Null for a link that names no line. */
-  readonly line: number | null;
+/** The files a message links to, and the paths it writes out, in order. */
+const mentions = (text: string) =>
+  [...text.matchAll(FILE_MENTION)].flatMap(([, angled, url, path, line]) => {
+    if (path === undefined) {
+      const file = fileLink(angled ?? url!);
+      return file ? [{ ...file, linked: true }] : [];
+    }
+    const at = line === undefined ? null : Number(line);
+    return [{ path: path.replace(/^\.\//, ""), line: at, linked: false }];
+  });
+
+/** The file locations a message names, in order, each once: links, and paths with a line. */
+export function fileReferences(text: string): FileLink[] {
+  const named = mentions(text).filter((file) => file.linked || file.line !== null);
+  return [
+    ...new Map(named.map(({ path, line }) => [`${path}:${line ?? ""}`, { path, line }])).values(),
+  ];
 }
-
-/** The file locations a message names, in order, each once. */
-export function fileReferences(text: string): FileReference[] {
-  const seen = new Set<string>();
-  const references: FileReference[] = [];
-  for (const match of text.matchAll(FILE_REFERENCE)) {
-    const path = (match[1] ?? match[3])!.replace(/^\.\//, "");
-    const line = match[2] ?? match[4];
-    const key = `${path}:${line ?? ""}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    references.push({ path, line: line === undefined ? null : Number(line) });
-  }
-  return references;
-}
-
-/** A Markdown link's target, or a path with an extension standing on its own. */
-const FILE_PATH =
-  /\]\(((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+)(?:#[^)]*)?\)|(?<![\w/.:-])((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+)(?![\w/])/g;
 
 /**
  * The relative paths a message names, in order, each once. Words that only look like
  * paths come along too; the MC's list of a project's Space files sifts them.
  */
-export function filePaths(text: string): string[] {
-  const paths = new Set<string>();
-  for (const match of text.matchAll(FILE_PATH)) {
-    const path = (match[1] ?? match[2])!.replace(/^\.\//, "");
-    if (!path.startsWith("../")) paths.add(path);
-  }
-  return [...paths];
-}
+export const filePaths = (text: string): string[] => [
+  ...new Set(
+    mentions(text)
+      .map((file) => file.path)
+      .filter((path) => !/^(?:\.\.\/|[~/]|[A-Za-z]:)/.test(path)),
+  ),
+];
 
 const ARCHIVED = "That thread is archived: open it from the archive.";
 const LOOKING = "Looking for the thread…";
@@ -69,6 +68,12 @@ const LOOK_MS = 10_000;
 export function createConversationFeature(kit: FeatureKit): Feature {
   const messages = () => kit.store.getState().detail?.messages ?? [];
 
+  /** What copying gives: the user's own words as they wrote them, a reply as the agent did. */
+  const copied = (message: ReturnType<typeof messages>[number]) => {
+    const text = drawnMessageText(message);
+    return message.role === "user" ? withoutFileLinks(writtenOut(text)).text : text;
+  };
+
   const copyMessage = () => {
     const recent = messages()
       .filter((message) => message.text.trim() !== "")
@@ -81,17 +86,17 @@ export function createConversationFeature(kit: FeatureKit): Feature {
       title: "copy message",
       searchable: true,
       options: recent.map((message) => ({
-        label: clip(message.text.trim().split("\n")[0]!, 120),
+        label: clip(copied(message).trim().split("\n")[0]!, 120),
         description: message.role === "user" ? "you" : "agent",
         value: message.id as string,
       })),
       onChoose: (id) => {
         const message = messages().find((candidate) => candidate.id === id);
         if (!message) return;
-        const copied = kit.copy(drawnMessageText(message));
+        const done = kit.copy(copied(message));
         kit.status(
-          copied ? "Message copied." : "This terminal has no clipboard access.",
-          copied ? "success" : "warning",
+          done ? "Message copied." : "This terminal has no clipboard access.",
+          done ? "success" : "warning",
         );
       },
     });
@@ -189,8 +194,8 @@ export function createConversationFeature(kit: FeatureKit): Feature {
    * the cluster knows where it went (`movedAway`), and the user is told; one on a
    * machine still loading its list is not listed yet either, and says so. Any other
    * thread the list does not have may be just made, by another client too: its MC is
-   * asked, for as long as `LOOK_MS`, and the open thread stays until it is found. A link
-   * opens no archived thread; the archive does.
+   * asked, for as long as `LOOK_MS`, and the open thread stays until it is found. With the
+   * MC out of reach the link opens at once. A link opens no archived thread; the archive does.
    */
   let look: { readonly from: string; readonly end: () => void } | null = null;
   /** What the user has open: a thread, a project or a new thread's draft. */
@@ -253,17 +258,27 @@ export function createConversationFeature(kit: FeatureKit): Feature {
           : `Thread on another machine: ${away.label} can't be reached from here.`,
         "warning",
       );
-    } else void kit.track(lookForThread(link));
+    } else if ((kit.state.get("connection") as TuiConnectionState).state === "reconnecting")
+      // Nobody can say where it is now: it opens with what is held of it, and loads later.
+      kit.dispatch("thread.open", { key: threadKey(link.threadId), unlisted: true });
+    else void kit.track(lookForThread(link));
+    return true;
+  };
+
+  /** The changes of a merge request are elsewhere too: a thread still looked for stays away. */
+  const openChangesLink = (url: string): boolean => {
+    if (!openMergeRequestChanges(kit, url)) return false;
+    stopLooking();
     return true;
   };
 
   const askForThreadLink = () =>
     kit.ask({
       label: "thread link",
-      placeholder: "hal-c2://thread/…",
+      placeholder: "hal-c2://thread/… or a merge request's changes",
       onSubmit: (text) => {
         kit.dispatch("citation.cancel");
-        if (text !== "" && !openThreadLink(text))
+        if (text !== "" && !openThreadLink(text) && !openChangesLink(text))
           kit.status("That is not a thread link.", "warning");
       },
     });
@@ -271,7 +286,7 @@ export function createConversationFeature(kit: FeatureKit): Feature {
   const openLink = (url: string) => {
     // The user is going elsewhere: a quote still waiting for its reply is dropped.
     kit.dispatch("citation.cancel");
-    if (openThreadLink(url)) return;
+    if (openThreadLink(url) || openChangesLink(url)) return;
     if (kit.copy(url)) kit.status("Link copied: open it in your browser.", "success");
     // No clipboard either: the status line shows the link to copy by hand.
     else kit.status(url, "info");
@@ -290,6 +305,16 @@ export function createConversationFeature(kit: FeatureKit): Feature {
         })),
       );
 
+  /** Shows the passage a quote was taken from, in the reply it sits in. */
+  const followQuote = (citation: AssistantCitation) => {
+    if (kit.store.getState().detail?.id !== citation.threadId) {
+      openThreadLink(
+        `hal-c2://thread/${encodeURIComponent(citation.environmentId)}/${encodeURIComponent(citation.threadId)}`,
+      );
+    }
+    kit.dispatch("citation.follow", { citation });
+  };
+
   /** A sent quote in full, with the user's comment, and the way to the reply it came from. */
   const showQuote = (citation: AssistantCitation) =>
     kit.menu({
@@ -304,22 +329,18 @@ export function createConversationFeature(kit: FeatureKit): Feature {
             .join("\n\n"),
         },
       ],
-      onChoose: () => {
-        if (kit.store.getState().detail?.id !== citation.threadId) {
-          openThreadLink(
-            `hal-c2://thread/${encodeURIComponent(citation.environmentId)}/${encodeURIComponent(citation.threadId)}`,
-          );
-        }
-        kit.dispatch("citation.follow", { citation });
-      },
+      onChoose: () => followQuote(citation),
     });
 
-  /** The quote a row of the conversation names; from the palette, one of all of them. */
+  /**
+   * Goes to the passage of the quote a row of the conversation names; from the palette, opens
+   * one of all of them.
+   */
   const openQuote = (messageId: unknown, index: unknown) => {
     const quotes = sentQuotes();
     const clicked = quotes.find((quote) => quote.messageId === messageId && quote.index === index);
-    const only = clicked ?? (quotes.length === 1 ? quotes[0] : undefined);
-    if (only) showQuote(only.citation);
+    if (clicked) followQuote(clicked.citation);
+    else if (quotes.length === 1) showQuote(quotes[0]!.citation);
     else if (quotes.length === 0) kit.status("No quote to open.", "info");
     else
       kit.menu({
