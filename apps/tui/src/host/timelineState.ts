@@ -32,6 +32,7 @@ import {
 } from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
 import { CHAT_CONTENT_MAX_WIDTH } from "../layout.ts";
 import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
+import { goalControls, goalUsage } from "../goal.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
 import type { CommandOutput } from "../commandOutput.ts";
 import { interactionModeLabel } from "../controls.ts";
@@ -129,7 +130,14 @@ import {
   sentName,
 } from "./sentAttachments.ts";
 import { findMatch, wrappedRow } from "./findText.ts";
-import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
+import {
+  CLEAR_GOAL,
+  DEFAULT_KEY_NAMES,
+  keyed,
+  keyPair,
+  type KeyNameOf,
+  RESUME_GOAL,
+} from "../keymap.ts";
 
 // The conversation as published under `timeline` (port of MessagesTimeline):
 // every row pre-styled, with the action a click dispatches, so the Timeline
@@ -833,6 +841,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
   // limited), and whether it is done.
   const goal = (detail as OrchestrationThread & TuiThreadExtras).goal;
   if (showingLatest && goal) {
+    const usage = goalUsage(goal);
     items.push(
       item(
         "goal",
@@ -849,15 +858,19 @@ function drawTimeline(input: TimelineInput): TimelineState {
                     : palette.warning,
               }),
               chunk(` · ${goal.objective}`, { fg: palette.dim }),
-              ...(goal.checks === undefined
-                ? []
-                : [
-                    chunk(` · ${`${goal.checks} check${goal.checks === 1 ? "" : "s"}`}`, {
-                      fg: palette.dim,
-                    }),
-                  ]),
+              usage !== "" && chunk(` · ${usage}`, { fg: palette.dim }),
             ),
+            null,
+            null,
+            {
+              action: CLEAR_GOAL,
+              payload: null,
+              text: styled(chunk("✕ Clear goal", { fg: palette.dim })),
+            },
           ),
+          ...(goalControls(detail).resume
+            ? [line(styled(chunk("  ⧉ Resume goal", { fg: palette.accent })), RESUME_GOAL)]
+            : []),
         ],
         { marginTop: 1 },
       ),

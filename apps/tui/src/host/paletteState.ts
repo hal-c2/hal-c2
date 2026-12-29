@@ -5,7 +5,15 @@ import { clip } from "../format.ts";
 import { THEME } from "../theme.ts";
 import type { TuiMode } from "./layoutState.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
-import { DEFAULT_KEY_NAMES, keyed, type KeyNameOf, SEND_AND_START_NEW } from "../keymap.ts";
+import type { GoalControls } from "../goal.ts";
+import {
+  CLEAR_GOAL,
+  DEFAULT_KEY_NAMES,
+  keyed,
+  type KeyNameOf,
+  RESUME_GOAL,
+  SEND_AND_START_NEW,
+} from "../keymap.ts";
 import type { ProjectPinning } from "./projectCheckouts.ts";
 import { idFromKey } from "./sidebarState.ts";
 
@@ -98,6 +106,8 @@ export interface PaletteContext {
   readonly resumable: boolean;
   /** A usage limit stopped the selected thread, and it can go on now. */
   readonly limited?: boolean;
+  /** What the selected thread's goal takes now. */
+  readonly goal?: GoalControls;
   /** The connection was lost and is being retried. */
   readonly reconnecting: boolean;
   /** The host a sandbox refusal notice offers to allow, if one does. */
@@ -366,6 +376,24 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       keyOf: "composer.run.resume",
       keywords: "stopped turn continue run usage limit",
       action: "composer.run.resume",
+    });
+  }
+  if (context.goal?.clear) {
+    list.push({
+      id: "clear-goal",
+      title: "Clear the goal",
+      keyOf: CLEAR_GOAL,
+      keywords: "remove stop /goal clear",
+      action: CLEAR_GOAL,
+    });
+  }
+  if (context.goal?.resume) {
+    list.push({
+      id: "resume-goal",
+      title: "Resume the goal",
+      keyOf: RESUME_GOAL,
+      keywords: "continue paused blocked limit /goal resume",
+      action: RESUME_GOAL,
     });
   }
   if (context.reconnecting) {

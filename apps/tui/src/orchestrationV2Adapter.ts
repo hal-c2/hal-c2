@@ -43,6 +43,7 @@ import { formatTokens } from "./contextWindow.ts";
 import { printable, printableEntity } from "./controlCharacters.ts";
 import { withCodexFileCitations } from "./codexFileCitations.ts";
 import { oneLine, plainLines } from "./format.ts";
+import { goalStopped } from "./goal.ts";
 import { servedModelName } from "./modelNames.ts";
 import { requestKey } from "./requestKey.ts";
 import { otherSenderOf } from "./sentByOthers.ts";
@@ -1134,6 +1135,11 @@ export interface TuiThreadExtras {
       | "complete";
     /** Claude: how often its Stop hook checked the goal. */
     readonly checks?: number;
+    /** Codex: what the goal spent, and what it may. */
+    readonly tokensUsed?: number;
+    readonly tokenBudget?: number;
+    /** It stopped short and its provider can go on with it (`goalControls`). */
+    readonly resumable?: true;
   };
   /** Work the provider still runs after the turn settled (monitors, background commands). */
   readonly pendingBackgroundTasks?: ReadonlyArray<TuiBackgroundTask>;
@@ -1991,6 +1997,13 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
             ...(providerThread.goal.checks === undefined
               ? {}
               : { checks: providerThread.goal.checks }),
+            ...(providerThread.goal.tokensUsed
+              ? { tokensUsed: providerThread.goal.tokensUsed }
+              : {}),
+            ...(typeof providerThread.goal.tokenBudget === "number"
+              ? { tokenBudget: providerThread.goal.tokenBudget }
+              : {}),
+            ...(goalStopped(providerThread) ? { resumable: true as const } : {}),
           },
         }
       : {}),

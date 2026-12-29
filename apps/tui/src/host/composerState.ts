@@ -67,6 +67,7 @@ import type { TuiClient, TuiCreateThreadInput, TuiSendIds } from "../connection.
 import { formatTokens } from "../contextWindow.ts";
 import { pathLine, printable } from "../controlCharacters.ts";
 import { clip, oneLine, plainLines, wrapCells } from "../format.ts";
+import { type GoalControls, goalControls } from "../goal.ts";
 import { CONTINUE_PROMPT, limitedRun } from "../limitedThread.ts";
 import {
   drawnMessageText,
@@ -168,9 +169,11 @@ import {
 import { formatUpcomingTimestamp, type TimestampFormat } from "../timestampFormat.ts";
 import {
   fitHint,
+  CLEAR_GOAL,
   DEFAULT_KEY_NAMES,
   keyPair,
   type KeyNameOf,
+  RESUME_GOAL,
   SEND_AND_START_NEW,
 } from "../keymap.ts";
 import { readableColour, THEME, type Palette } from "../theme.ts";
@@ -954,6 +957,7 @@ export interface Composer {
     readonly startsFresh: boolean;
     /** What the compact chip switches to; null without one. */
     readonly compactChoice: string | null;
+    readonly goal: GoalControls;
   };
 }
 
@@ -5157,6 +5161,49 @@ export function createComposer(options: ComposerOptions): Composer {
     );
   };
 
+  /** Threads with a `goalCommand` on its way. */
+  const goalAsked = new Set<string>();
+  /**
+   * Sends "/goal clear" or "/goal resume" to the open thread, as if typed: the MC decides what
+   * becomes of the running turn. What the prompt holds stays there.
+   */
+  const goalCommand = (command: keyof GoalControls) => {
+    const detail = newDraft || openPage() ? null : selectedDetail();
+    if (!detail || !goalControls(detail)[command]) {
+      const waits = detail !== null && command === "resume" && isWorking(detail);
+      store.setStatus(
+        waits && (detail as TuiThreadExtras).goal?.resumable
+          ? "The goal can be resumed once the turn ends."
+          : `There is no goal to ${command}.`,
+        "info",
+      );
+      return;
+    }
+    if (goalAsked.has(detail.id)) return;
+    const moving = rowOf(detail.id)?.moving;
+    const refusal = moving
+      ? `${detail.title} is moving to ${moving.label}.`
+      : options.offline?.()
+        ? "Not connected."
+        : cannotRun(threadModel(detail), "send", detail.projectId);
+    const failed = (reason: string) =>
+      store.setStatus(`Failed to ${command} the goal. ${reason}`, "error");
+    if (refusal) return failed(refusal);
+    goalAsked.add(detail.id);
+    void track(
+      transmit(
+        detail,
+        { text: `/goal ${command}`, attachments: [], context: undefined },
+        { declines: false },
+      )
+        .then(
+          () => store.setStatus(`Asked the agent to ${command} the goal.`, "success"),
+          (error: unknown) => failed(errorText(error)),
+        )
+        .finally(() => goalAsked.delete(detail.id)),
+    );
+  };
+
   const queueBusy = new Set<string>();
   // A queued message's row controls, the palette and the leader keys (g, m, d). Without a row
   // named, the one queued message is the target and several are picked from a list.
@@ -6451,6 +6498,12 @@ export function createComposer(options: ComposerOptions): Composer {
       case "composer.fallback.dismiss":
         dismissFallback();
         return true;
+      case CLEAR_GOAL:
+        goalCommand("clear");
+        return true;
+      case RESUME_GOAL:
+        goalCommand("resume");
+        return true;
       case "composer.compactFirst.toggle":
         toggleCompactFirst();
         return true;
@@ -6944,6 +6997,7 @@ export function createComposer(options: ComposerOptions): Composer {
             : keepsHistory.has(target()!)
               ? "Compact before the next message"
               : "Keep the full history for the next message",
+        goal: goalControls(newDraft || page ? null : detail),
         newDraft: newDraft !== null,
         waitingDraft: waiting.length > 0,
         page: page !== null,
