@@ -129,6 +129,49 @@ To send a provider through your gateway, lock the variable it reads its address 
 Codex reads its address from its configuration, so lock its `launchArgs` instead, for example
 `-c model_providers.acme.base_url=… -c model_provider=acme`.
 
+### Webhooks, browser cookies and traces
+
+Each of these is off with `false` in `limits`:
+
+- `webhookTasks`: no [scheduled task](./scheduled-tasks.md) can be made to run on a webhook, or
+  turned on. A request to one set up earlier is answered 403 and runs nothing, and requests it had
+  grouped but not run yet are dropped. The task and its URL stay, and work again when the policy
+  allows them.
+- `browserCookieImport`: no cookies are imported from a browser on the machine. Cookies imported
+  earlier stay until the user removes them.
+- `telemetry`: HAL-C2 sends its makers no telemetry, so this stops the traces a user exports to a
+  collector of their own, from the Observability plugin or from a flow.
+
+### Only this machine's clients
+
+`"clients": ["desktop"]` lets only clients on the same machine connect: the desktop app and the
+terminal client. `"clients": ["desktop", "remote"]` is the same as leaving it out.
+
+- The MC listens on this machine only, whatever its settings say, and refuses what Tailscale or
+  another proxy on the machine passes on to it. That includes webhook requests and published pages.
+- No pairing links are made, from a client or the command line.
+- The machine leaves its [cluster](./clustering.md) while the policy holds, since the other
+  machines' clients would reach it that way. It is back in it once the policy goes.
+- Every device paired earlier is unpaired when the MC starts, and so is every session made on the
+  command line. **This is not undone when the policy goes: each device has to pair again.**
+- On Docker Desktop, code reviews that run in an OpenShell sandbox cannot report back.
+
+Someone who can sign in to the machine, over SSH for example, is on the machine.
+
+### Updates
+
+```json
+"updates": { "mode": "auto", "allowNightly": false }
+```
+
+With `"mode": "off"` the MC offers no update of itself and refuses one a client asks for. With
+`"allowNightly": false` it takes only stable releases. `mode` is `auto` or `off`, and has to be
+there.
+
+This holds for the MC. The desktop app does not follow it yet: it still looks for updates of its
+own, and offers its nightly channel. Someone who downloads a release and runs its installer is not
+stopped either.
+
 ### What a limit does not cover
 
 The limit is the mode HAL-C2 asks the provider for. It is not a sandbox; use `agentSandbox` for
@@ -142,3 +185,5 @@ one. These stay open:
 - Under a limit, users still choose which agent runs from the ACP registry, and such an agent may
   remember what it was allowed before. Leave `acpRegistry` out of `allowedDrivers` to stop them.
 - Provider programs people run in a terminal themselves are not covered.
+- `telemetry` does not reach what a provider's own program sends its maker, or what a plugin sends
+  by means of its own.
