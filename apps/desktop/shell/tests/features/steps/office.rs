@@ -240,23 +240,27 @@ fn open_page(world: &mut World) -> Outcome {
     Ok(())
 }
 
-/// Publishes the scenario's office as the MC part would.
+/// Publishes the scenario's office as the MC part would, and returns once the
+/// page has it. Not by World::sync, whose round trip draws frames after it: the
+/// office is seen as it arrives, before anyone in it is painted.
 fn publish(world: &mut World) -> Outcome {
     let office = world.part::<Office>();
     office.published = true;
-    let people = office.people.clone();
-    let ids: Vec<Json> = people.iter().map(|p| p["id"].clone()).collect();
+    let Some(page) = office.page else {
+        fail!("the office page is not open");
+    };
+    let people = Json::Array(office.people.clone());
     fake_plugin_part(&mut world.mc, ID)?
         .topics
         .insert("office".into(), json!({"people": people, "talks": []}));
     publish_topic(&mut world.mc, ID, "office")?;
-    world.sync()?;
-    check(
-        world,
-        &format!(
-            "want(page.office !== null, \"the office has not arrived\"); same(people.map(p => p.id), {}, \"who is in\");",
-            Json::Array(ids)
-        ),
+    let brick = shell(world)?;
+    let shown = move |w: &World| {
+        hal_c2_shell::json::from_value(w.engine(), &brick.read(w, page, "office"))["people"].clone()
+    };
+    world.wait_for_with(
+        |w| shown(w) == people,
+        |w| format!("the office to arrive; the page has {}", show(&shown(w))),
     )
 }
 
@@ -324,40 +328,63 @@ fn given(world: &mut World, people: Vec<Json>) -> Outcome {
     Ok(())
 }
 
-/// Resizes the window until the page in it is `width` by `height`.
+/// Resizes the window until the page in it is `width` by `height`. A phone's
+/// window that becomes a tablet's lays itself out anew, with a new page in it:
+/// that one is opened, unless the scenario's office is in the page already.
 fn page_size(world: &mut World, width: f64, height: f64) -> Outcome {
     open_page(world)?;
     let brick = shell(world)?;
-    let Some(page) = world.part::<Office>().page else {
-        fail!("the office page is not open");
-    };
     let mut window = brick.size(world);
-    for _ in 0..6 {
-        let short = (
-            width - brick.read(world, page, "width").to_number(),
-            height - brick.read(world, page, "height").to_number(),
+    let mut size = (Value::Null, Value::Null);
+    let mut fits = false;
+    for _ in 0..8 {
+        let Some(page) = world.part::<Office>().page else {
+            fail!("the office page is not open");
+        };
+        size = (
+            brick.read(world, page, "width"),
+            brick.read(world, page, "height"),
         );
-        if short == (0.0, 0.0) {
-            // The office fits itself to the view once the resize is done.
-            return world.advance(1);
+        let number = |value: &Value| matches!(value, Value::Int(_) | Value::Real(_));
+        if !number(&size.0) || !number(&size.1) {
+            let office = world.part::<Office>();
+            expect!(
+                !office.published,
+                "the window's new layout has another office page"
+            );
+            office.page = None;
+            open_page(world)?;
+            fits = false;
+            continue;
         }
+        let short = (width - size.0.to_number(), height - size.1.to_number());
+        if short == (0.0, 0.0) {
+            if fits {
+                return Ok(());
+            }
+            // The office fits itself to the view once the resize is done, as
+            // the phone picks its layout.
+            fits = true;
+            world.advance(1)?;
+            continue;
+        }
+        fits = false;
         window = (window.0 + short.0, window.1 + short.1);
         world.resize(window.0, window.1)?;
-        // A brick is sized by its host, not by the window.
-        if let Some(root) = brick.root(world)
-            && (brick.read(world, root, "width").to_number() != window.0
-                || brick.read(world, root, "height").to_number() != window.1)
-        {
-            brick.write(world, root, "width", Value::from(window.0))?;
-            brick.write(world, root, "height", Value::from(window.1))?;
+        // A brick is sized by its host, not by the window: both at once, so
+        // the office never sees a size in between.
+        if let Some(root) = brick.root(world) {
+            for (name, now) in [("width", window.0), ("height", window.1)] {
+                if brick.read(world, root, name).to_number() != now
+                    && let Err(error) = world.engine().write_by_name(root, name, Value::from(now))
+                {
+                    fail!("the page's window has no {name}: {error:?}");
+                }
+            }
+            world.pump()?;
         }
-        world.advance(1)?;
     }
-    fail!(
-        "the page is {} by {} in a window of {window:?}",
-        brick.text_of(world, page, "width"),
-        brick.text_of(world, page, "height")
-    )
+    fail!("the page is {size:?} in a window of {window:?}")
 }
 
 fn named_in_page(world: &mut World, name: &str) -> Outcome<ObjectId> {
@@ -521,7 +548,12 @@ fn register_people(steps: &mut Steps) {
     });
     steps.step(
         r"the office has a thread with (\d+) workers",
-        |world, c, _| given(world, team("lead", count(&c[0])? + 1)),
+        |world, c, _| {
+            // Ids whose looks have both pets among them, as chance has it.
+            let mut people = vec![working("lead", None)];
+            people.extend(many(count(&c[0])?, "w", Some("lead")));
+            given(world, people)
+        },
     );
     steps.step("some of its workers are drawn as cats and some as dogs", |world, _, _| {
         settled(world)?;
@@ -576,7 +608,8 @@ fn register_people(steps: &mut Steps) {
     );
     steps.step("the office has grown its break room", |world, _, _| {
         given(world, many(12, "t", None))?;
-        becomes(world, |people| *people = many(70, "t", None))?;
+        // Enough of them that it grows down, and not only across.
+        becomes(world, |people| *people = many(110, "t", None))?;
         settled(world)?;
         check(
             world,
@@ -1388,6 +1421,8 @@ fn register_reviewers(steps: &mut Steps) {
         },
     );
     steps.step("the office has a worker planning whose lead is not in yet", |world, _, _| {
+        // Wide enough for an ordinary whiteboard beside the review corner's.
+        page_size(world, 1200.0, 760.0)?;
         given(world, vec![person("w", "Check tests", "working", Some("planning"), Some("r"))])?;
         ready(world)?;
         check(
