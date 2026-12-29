@@ -243,7 +243,8 @@ describe("makeV3Session", () => {
         const other = yield* update({ threadTitleInstructions: "Short" }, () => ({}));
         expect(other.written).toHaveLength(1);
         expect(other.written[0]).not.toHaveProperty("sourceControlHosts");
-        expect(other.written[0]?.threadTitleInstructions).toBe("Short");
+        // Nor does it save the defaults of what nobody changed.
+        expect(other.written).toEqual([{ threadTitleInstructions: "Short" }]);
 
         const hosts = yield* update({ sourceControlHosts: change }, () => ({
           sourceControlHostTokens: true,

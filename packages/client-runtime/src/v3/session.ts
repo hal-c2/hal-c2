@@ -211,9 +211,35 @@ function settingsError(
  * the MC and of other clients (load balancing, for one), which a write leaves as they are.
  */
 function unknownSettings(document: unknown): Record<string, unknown> {
-  if (typeof document !== "object" || document === null) return {};
   return Object.fromEntries(
-    Object.entries(document).filter(([key]) => !(key in ServerSettings.fields)),
+    settingsEntries(document).filter(([key]) => !(key in ServerSettings.fields)),
+  );
+}
+
+function settingsEntries(document: unknown): Array<[string, unknown]> {
+  return typeof document === "object" && document !== null ? Object.entries(document) : [];
+}
+
+/**
+ * `document` without the settings the MC's `saved` one does not hold and this write leaves as
+ * they were `before`: they are defaults, which a write must not keep from following a later
+ * version's.
+ */
+function withoutUnsavedDefaults(
+  document: unknown,
+  saved: unknown,
+  before: unknown,
+  patch: ServerSettingsPatch,
+): Record<string, unknown> {
+  const held = new Map(settingsEntries(saved));
+  const unchanged = new Map(settingsEntries(before));
+  return Object.fromEntries(
+    settingsEntries(document).filter(
+      ([key, value]) =>
+        held.has(key) ||
+        key in patch ||
+        JSON.stringify(value) !== JSON.stringify(unchanged.get(key)),
+    ),
   );
 }
 
@@ -1454,7 +1480,12 @@ export function makeV3Session(input: {
         const next = mutation === undefined ? patched : withProviderInstance(patched, mutation);
         const document = Object.assign(
           unknownSettings(current.settings),
-          yield* encodeSettings(next),
+          withoutUnsavedDefaults(
+            yield* encodeSettings(next),
+            current.settings,
+            yield* encodeSettings(settings),
+            request.patch,
+          ),
         );
         // The MC applies a change of these itself, and one it is not sent leaves them as they
         // are: `next` says only that a token is saved.
