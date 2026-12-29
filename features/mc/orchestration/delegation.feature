@@ -260,6 +260,20 @@ Feature: Delegating tasks to subagents
       | the task asks for full access while "parent" is approval-required | runtime_mode_escalation_denied     |
       | the task asks for default mode while "parent" is in plan mode     | interaction_mode_escalation_denied |
 
+  # The turn's mode counts, not the thread's: the user may have gone on in another
+  # while it works (hal-c2#4315).
+  @mc
+  Scenario: A turn that plans delegates no building once the user has switched its thread to build
+    Given the running turn of "parent" was sent in "plan" mode, and the user has switched it to "default" since
+    When the agent in "parent" delegates a task in "default" mode
+    Then the tool fails with code "interaction_mode_escalation_denied"
+
+  @mc
+  Scenario: A turn that builds may delegate building after the user has switched its thread to plan
+    Given the running turn of "parent" was sent in "default" mode, and the user has switched it to "plan" since
+    When the agent in "parent" delegates a task in "default" mode
+    Then the subagent works in "default" mode
+
   @mc
   Scenario: A task asking for an access mode its provider lacks is refused with the modes it has
     Given "parent" is in full access

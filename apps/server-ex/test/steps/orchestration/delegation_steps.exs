@@ -76,8 +76,55 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   step "the task asks for default mode while {string} is in plan mode",
        %{args: [thread]} = context do
-    World.patch_thread(context, thread, %{"interactionMode" => "plan"})
+    context = in_mode(context, thread, "plan")
     Map.put(context, :delegate_input, %{"interactionMode" => "default"})
+  end
+
+  # An agent is held to the mode its turn was sent in (hal-c2#4315).
+  step "the running turn of {string} was sent in {string} mode, and the user has switched it to {string} since",
+       %{args: [thread, sent_in, switched]} = context do
+    context = in_mode(context, thread, sent_in)
+    set_mode(context, thread, switched)
+    assert World.thread(context, thread)["interactionMode"] == switched
+    context
+  end
+
+  step "the agent in {string} delegates a task in {string} mode",
+       %{args: [thread, mode]} = context do
+    delegate(context, thread, %{"mode" => "async", "interactionMode" => mode})
+  end
+
+  step "the subagent works in {string} mode", %{args: [mode]} = context do
+    World.await_runs(context, "subagent", ["running"])
+    assert World.thread(context, "subagent")["interactionMode"] == mode
+    context
+  end
+
+  # Switches `thread` to `mode` and has it work on a turn sent in it.
+  defp in_mode(context, thread, mode) do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, thread)
+      })
+
+    World.await_runs(context, thread, ["interrupted"])
+    set_mode(context, thread, mode)
+
+    {{:ok, _}, context} =
+      World.send_message(context, thread, "wait for it", %{"interactionMode" => mode})
+
+    World.await_runs(context, thread, ["interrupted", "running"])
+    context
+  end
+
+  defp set_mode(context, thread, mode) do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.interaction-mode.set",
+        "threadId" => World.thread_id(context, thread),
+        "interactionMode" => mode
+      })
   end
 
   step "the turn of {string} fails", %{args: [thread]} = context do
