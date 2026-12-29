@@ -20,6 +20,10 @@ background and opens a fresh composer. Change either shortcut in
 **Composer: Start in Background**. These bindings take priority over the send
 shortcut. Click the send button to use the configured follow-up behavior.
 
+In the terminal client, `Ctrl+X` and then `u` sends what you wrote, in an existing thread too,
+and opens a fresh new thread in the same project. A shortcut saved for **Composer: Start in
+Background** does the same there.
+
 When an active turn has queued messages, `mod+Shift+Enter` sends the first as a
 steer. Change it under **Queue: Send First Queued Message as Steer** in Keybindings.
 
