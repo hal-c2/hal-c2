@@ -43,7 +43,8 @@ defmodule HalC2.SpacePropTest do
     hidden in the trash and stays down when it is restored; its snapshot changes only on
     publishing, and it is behind exactly when publishing again would change it;
   - a site keeps a picture of each live image it showed when published, whatever becomes of
-    the image, and no picture outlives its site or the next publish;
+    the image, and no picture outlives its site or the next publish that does not show it;
+    while the site shows it, it has the same address;
   - a site's link opens while it stands and never again after, and publishing again
     keeps a standing site's link;
   - an image has its file exactly as long as its entity exists, whatever shows it: a page
@@ -152,6 +153,15 @@ defmodule HalC2.SpacePropTest do
     numtests: HalC2.Prop.numtests(100),
     max_size: 40 do
     forall cmds <- commands(__MODULE__, Map.put(initial_state(), :focus, :comments)) do
+      follows(cmds)
+    end
+  end
+
+  # And those of sites: one published again with a picture it had is rare among them all.
+  property "a published page or deck and its pictures follow the model",
+    numtests: HalC2.Prop.numtests(100),
+    max_size: 40 do
+    forall cmds <- commands(__MODULE__, Map.put(initial_state(), :focus, :sites)) do
       follows(cmds)
     end
   end
@@ -317,6 +327,69 @@ defmodule HalC2.SpacePropTest do
             {4, {:call, __MODULE__, :resolve_comment, [elements(comments)]}},
             {3, {:call, __MODULE__, :reopen_comment, [elements(comments)]}}
           ]
+        )
+    )
+  end
+
+  def command(%{focus: :sites} = s) do
+    pages = Map.keys(s.pages)
+    decks = Map.keys(s.decks)
+    images = Map.keys(s.images)
+    slides = Map.keys(s.slides)
+
+    frequency(
+      [
+        {1, {:call, __MODULE__, :create_page, [elements(~w(p1 p2)), nil]}},
+        {1, {:call, __MODULE__, :create_deck, [elements(~w(d1 d2))]}},
+        {2, {:call, __MODULE__, :add_image, [elements(@images)]}}
+      ] ++
+        if(pages == [],
+          do: [],
+          else: [
+            {5, {:call, __MODULE__, :publish_page, [elements(pages)]}},
+            {1, {:call, __MODULE__, :unpublish_page, [elements(pages)]}},
+            {1, {:call, __MODULE__, :trash_page, [elements(pages)]}},
+            {2, {:call, __MODULE__, :restore_page, [in_trash(s, pages)]}},
+            {1,
+             {:call, __MODULE__, :insert_block,
+              [elements(@blocks), elements(pages), "paragraph", false, :last]}}
+          ]
+        ) ++
+        if(decks == [],
+          do: [],
+          else: [
+            {5, {:call, __MODULE__, :publish_deck, [elements(decks)]}},
+            {1, {:call, __MODULE__, :unpublish_deck, [elements(decks)]}},
+            {1, {:call, __MODULE__, :trash_deck, [elements(decks)]}},
+            {2, {:call, __MODULE__, :restore_deck, [elements(decks)]}},
+            {2,
+             {:call, __MODULE__, :insert_slide,
+              [elements(@slides), elements(decks), after_slide(slides), author()]}}
+          ]
+        ) ++
+        if(images == [],
+          do: [],
+          else:
+            [
+              {1, {:call, __MODULE__, :trash_image, [elements(images)]}},
+              {2, {:call, __MODULE__, :restore_image, [elements(images)]}}
+            ] ++
+              if(pages == [],
+                do: [],
+                else: [
+                  {4,
+                   {:call, __MODULE__, :place_image,
+                    [elements(@blocks), elements(pages), elements(images)]}}
+                ]
+              ) ++
+              if(slides == [],
+                do: [],
+                else: [
+                  {4,
+                   {:call, __MODULE__, :picture_slide,
+                    [elements(slides), oneof([nil, elements(images)]), author()]}}
+                ]
+              )
         )
     )
   end
@@ -1336,9 +1409,9 @@ defmodule HalC2.SpacePropTest do
       not up?(s, name) ->
         {:trashed, s, 0}
 
-      # In the same instant, with nothing changed, publishing again has nothing to write.
+      # With nothing changed, publishing again has nothing to write.
       Map.has_key?(s.sites, name) and view(s, name) == s.sites[name].shown ->
-        {:ok, put_in(s.sites[name].behind, false), [0, 1]}
+        {:ok, s, 0}
 
       true ->
         {:ok, put_in(s.sites[name], %{shown: view(s, name), behind: false}), 1}
@@ -2026,11 +2099,21 @@ defmodule HalC2.SpacePropTest do
   end
 
   # Each site has one picture of every image it shows, and those are all the pictures kept.
+  # An image a site showed before and shows now has the picture it had.
   defp pictured?(sites) do
+    addresses =
+      for site <- sites,
+          p <- site["pictures"] || [],
+          into: %{},
+          do: {{site["id"], p["imageId"]}, p["id"]}
+
+    earlier = Process.get(:pictures, %{})
+    Process.put(:pictures, addresses)
     kept = Path.wildcard(Path.join(HalC2.Attachments.dir(), "space_site_*"))
     pictures = Enum.flat_map(sites, &(&1["pictures"] || []))
 
-    Enum.sort(kept) == Enum.sort(Enum.map(pictures, &ImageFile.kept(&1["id"]))) and
+    Enum.all?(addresses, fn {shown, id} -> Map.get(earlier, shown, id) == id end) and
+      Enum.sort(kept) == Enum.sort(Enum.map(pictures, &ImageFile.kept(&1["id"]))) and
       Enum.all?(sites, fn %{"snapshot" => snapshot} = site ->
         shown = for %{"imageId" => id} <- snapshot["blocks"] || snapshot["slides"], do: id
 

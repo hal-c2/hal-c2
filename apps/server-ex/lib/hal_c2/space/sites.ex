@@ -6,7 +6,7 @@ defmodule HalC2.Space.Sites do
   `html/1` renders and the MC serves (`HalC2.Web.Router`) to anyone holding the link. The
   token names this one entity and is no credential anywhere else on the MC.
 
-  The pictures it shows are its own copies (`HalC2.Space.ImageFile.keep/1`), listed in its
+  The pictures it shows are its own copies (`HalC2.Space.ImageFile.keep/2`), listed in its
   `pictures` and removed with it: what happens to an image later is nothing to the site.
 
   Commands return `{changes, reply}`, as `HalC2.Space.Pages` commands do. What they are
@@ -42,18 +42,21 @@ defmodule HalC2.Space.Sites do
 
   @doc """
   What publishing would show of the page or deck in `state`, with a copy of each picture in
-  it: `{:ok, taken}` for `publish/5`, or a refusal. It reads and writes files, so it is not
-  for the Space's stream; `drop/1` removes the copies if they are not published after all.
-  A picture that is not there, or is no image, is left as its caption.
+  it: `{:ok, taken}` for `publish/5`, or a refusal. A picture the site already has a copy
+  of, from the same place and with the same content, keeps that copy and so its address.
+  It reads and writes files, so it is not for the Space's stream; `drop/1` removes what it
+  copied if that is not published after all. A picture that is not there, or is no image,
+  is left as its caption.
   """
   def take(state, subject) do
     with {:ok, shown} <- fetch(state, subject) do
       snapshot = snapshot(state, subject, shown)
+      earlier = Map.new(pictures(of(state, subject)), &{source(&1), &1["id"]})
 
       pictures =
         for from <- snapshot |> parts() |> Enum.map(&source/1) |> Enum.uniq(),
             {:ok, file} <- [picture_file(shown, from)],
-            {:ok, id, info} <- [ImageFile.keep(file)] do
+            {:ok, id, info} <- [ImageFile.keep(file, earlier[from])] do
           Map.merge(from, %{
             "id" => id,
             "mimeType" => info.mime_type,
@@ -62,12 +65,13 @@ defmodule HalC2.Space.Sites do
           })
         end
 
-      {:ok, put_if(%{"snapshot" => snapshot}, "pictures", pictures != [] && pictures)}
+      site = put_if(%{"snapshot" => snapshot}, "pictures", pictures != [] && pictures)
+      {:ok, %{site: site, copied: ids(pictures) -- Map.values(earlier)}}
     end
   end
 
-  @doc "Removes the copies `take/2` made."
-  def drop(taken), do: remove_pictures(for picture <- pictures(taken), do: picture["id"])
+  @doc "Removes the copies `take/2` made, and none the site had already."
+  def drop(taken), do: remove_pictures(taken.copied)
 
   @doc "Removes the files of these pictures of sites."
   def remove_pictures(ids), do: Enum.each(ids, &ImageFile.drop/1)
@@ -84,6 +88,7 @@ defmodule HalC2.Space.Sites do
   end
 
   defp pictures(site), do: site["pictures"] || []
+  defp ids(pictures), do: Enum.map(pictures, & &1["id"])
   defp parts(%{"slides" => slides}), do: slides
   defp parts(%{"blocks" => blocks}), do: blocks
 
@@ -101,12 +106,21 @@ defmodule HalC2.Space.Sites do
   or brings its site up to date: the link stays, whichever address it was asked from this
   time. It only moves when it is a link only this machine can open, or with `move: true`, as
   the user asked for that address. `at:` says when, for tests.
+
+  With nothing changed there is nothing to write, and the site keeps its date. The reply is
+  `:stale` when the site no longer has a copy `taken` counts on, as it was published or
+  taken down in between: drop it and take again.
   """
   def publish(state, {what, id} = subject, reached, taken, opts \\ []) do
+    site = of(state, subject)
+    missing = (ids(pictures(taken.site)) -- taken.copied) -- ids(pictures(site))
+
     case fetch(state, subject) do
+      {:ok, _shown} when missing != [] ->
+        {[], :stale}
+
       {:ok, shown} ->
         {kind, key} = @kinds[what]
-        site = of(state, subject)
         token = if site, do: site["id"], else: token()
 
         where =
@@ -119,21 +133,19 @@ defmodule HalC2.Space.Sites do
 
         next =
           where
-          |> Map.merge(taken)
+          |> Map.merge(taken.site)
           |> Map.merge(%{
             "id" => token,
             "spaceId" => shown["spaceId"],
             key => id,
             "publishedAt" => opts[:at] || Entities.now(),
             # An edit can come between what was taken and this.
-            "behind" => snapshot(state, subject, shown) != taken["snapshot"]
+            "behind" => snapshot(state, subject, shown) != taken.site["snapshot"]
           })
 
-        # Published again in the same instant with nothing changed, there is nothing to write.
-        case Patch.diff(site, next) do
-          :unchanged -> {[], {:ok, next}}
-          patch -> {[{kind, token, patch}], {:ok, next}}
-        end
+        if site && %{next | "publishedAt" => site["publishedAt"]} == site,
+          do: {[], {:ok, site}},
+          else: {[{kind, token, Patch.diff(site, next)}], {:ok, next}}
 
       refused ->
         {[], refused}
@@ -380,6 +392,9 @@ defmodule HalC2.Space.Sites do
     count = length(slides)
     for {slide, n} <- Enum.with_index(slides, 1), do: slide(slide, n, count, site)
   end
+
+  defp main(%{"title" => title, "slides" => []}, _site),
+    do: ["<section><h1>", esc(title), "</h1></section>"]
 
   defp main(%{"title" => title} = snapshot, site) do
     parts =

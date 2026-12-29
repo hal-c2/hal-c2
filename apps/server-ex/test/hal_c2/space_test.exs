@@ -1340,6 +1340,95 @@ defmodule HalC2.SpaceTest do
           do: assert(get_site("/sites/#{space}/#{token}/#{id}").status == status, id)
     end
 
+    test "keep their addresses when published again with nothing changed", ctx do
+      %{space: space, page: page} = ctx
+      {:ok, site} = Space.publish_page(space, page, @where)
+      files = kept()
+      stream = Space.stream_id(space)
+      sequence = Streams.sequence(stream)
+
+      assert {:ok, ^site} = Space.publish_page(space, page, @where)
+      assert Streams.sequence(stream) == sequence
+      assert kept() == files
+
+      # Another picture on the page is one more copy, beside the one there was.
+      {:ok, other} = Space.add_image(space, upload(), "dog.png")
+      spec = %{"kind" => "image", "imageId" => other["id"]}
+      {:ok, _} = Space.insert_block(space, page, spec)
+      {:ok, more} = Space.publish_page(space, page, @where)
+      assert [had, _] = more["pictures"]
+      assert [had] == site["pictures"]
+      assert length(kept()) == 2
+    end
+
+    test "are copied again when the site came down while it was published again", ctx do
+      %{space: space, page: page} = ctx
+      {:ok, site} = Space.publish_page(space, page, @where)
+      [%{"id" => old}] = site["pictures"]
+      stream = Space.stream_id(space)
+      test = self()
+
+      # Holds the Space's stream, so that what is asked meanwhile waits in the order it came.
+      hold = fn ->
+        Task.async(fn ->
+          Streams.transact(stream, :space, fn _ ->
+            send(test, {:held, self()})
+            receive do: (:go -> {[], :ok})
+          end)
+        end)
+      end
+
+      asked = fn %Task{pid: pid} ->
+        assert_receive {:trace, _, :receive, {:"$gen_call", {^pid, _}, _}}, 5_000
+      end
+
+      first = hold.()
+      assert_receive {:held, server}, 5_000
+      :erlang.trace(server, true, [:receive])
+      publish = Task.async(fn -> Space.publish_page(space, page, @where) end)
+      asked.(publish)
+      second = hold.()
+      asked.(second)
+      send(server, :go)
+
+      # The publish has its go-ahead and asks for the state it copies the pictures from.
+      # The site comes down right after that, before what was copied can be published.
+      assert_receive {:held, ^server}, 5_000
+      asked.(publish)
+
+      unpublish =
+        Task.async(fn ->
+          Streams.transact(stream, :space, &HalC2.Space.Sites.unpublish(&1, {:page, page}))
+        end)
+
+      asked.(unpublish)
+      send(server, :go)
+      assert {:ok, new} = Task.await(publish)
+      :erlang.trace(server, false, [:receive])
+      Task.await_many([first, second, unpublish])
+
+      HalC2.Space.Sites.remove_pictures([old])
+      assert new["id"] != site["id"]
+      assert [%{"id" => id}] = new["pictures"]
+      assert kept() == [ImageFile.kept(id)]
+      assert {:ok, _, "image/png"} = Space.site_picture(space, new["id"], id)
+    end
+
+    test "copied for a site that is not published after all go, and no others", ctx do
+      %{space: space, page: page} = ctx
+      {:ok, _} = Space.publish_page(space, page, @where)
+      files = kept()
+      {:ok, other} = Space.add_image(space, upload(), "dog.png")
+      spec = %{"kind" => "image", "imageId" => other["id"]}
+      {:ok, _} = Space.insert_block(space, page, spec)
+
+      {:ok, state} = Space.state(space)
+      {:ok, taken} = HalC2.Space.Sites.take(state, {:page, page})
+      assert length(kept()) == 2
+      HalC2.Space.Sites.drop(taken)
+      assert kept() == files
+    end
+
     test "go with the site, however it comes down", ctx do
       %{space: space, page: page, image: image} = ctx
       {:ok, _} = Space.publish_page(space, page, @where)

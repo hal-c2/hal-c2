@@ -414,5 +414,28 @@ defmodule HalC2.Space.FilesTest do
       for caption <- ~w(Out Link Drawn Notes Gone Far), do: assert(html =~ "<p>#{caption}</p>")
       assert File.read!(Path.join(root, "docs/all.md")) == text
     end
+
+    test "changed under the same name gets a new address on its site, and only it", ctx do
+      %{root: root} = ctx
+      where = %{"baseUrl" => "http://mc.test:1"}
+      cat = Path.join(root, "docs/img/a cat.png")
+      page = open!(root, "docs/two.md", "![In](img/a%20cat.png)\n\n![Up](../media/logo.png)\n")
+      {:ok, site} = Space.publish_page(space(), page, where)
+      assert [%{"id" => old} = was, logo] = site["pictures"]
+      # The same picture written anew is no change.
+      File.write!(cat, File.read!(cat))
+      assert {:ok, ^site} = Space.publish_page(space(), page, where)
+
+      # Still that picture by its header, and other bytes.
+      File.write!(cat, @png <> "more")
+      {:ok, again} = Space.publish_page(space(), page, where)
+      assert [%{"id" => new} = now, ^logo] = again["pictures"]
+      assert new != old
+      assert Map.delete(now, "id") == Map.delete(was, "id")
+      assert Space.site_picture(space(), site["id"], old) == :error
+      assert {:ok, kept, _} = Space.site_picture(space(), site["id"], new)
+      assert File.read!(kept) == @png <> "more"
+      assert {:ok, _, _} = Space.site_picture(space(), site["id"], logo["id"])
+    end
   end
 end

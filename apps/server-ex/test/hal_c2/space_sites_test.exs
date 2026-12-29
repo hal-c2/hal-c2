@@ -20,9 +20,10 @@ defmodule HalC2.SpaceSitesTest do
   @page %{"id" => "p", "spaceId" => "s", "title" => "Roadmap", "trashedAt" => nil}
 
   # Found by the Space property: the empty patch crashed the Space's stream.
-  test "publishing again in the same instant with nothing changed writes nothing" do
+  test "publishing again with nothing changed writes nothing and keeps the date" do
     state = state_with([{"page", "p", @page}])
     at = "2026-11-01T00:00:00.000Z"
+    later = "2026-11-02T00:00:00.000Z"
 
     page = {:page, "p"}
     {:ok, taken} = Sites.take(state, page)
@@ -30,6 +31,13 @@ defmodule HalC2.SpaceSitesTest do
     state = StreamState.apply_event(state, %{seq: 2, kind: "site", entity: token, patch: patch})
 
     assert {[], {:ok, ^site}} = Sites.publish(state, page, @reached, taken, at: at)
+    assert {[], {:ok, ^site}} = Sites.publish(state, page, @reached, taken, at: later)
+
+    # Moving the link is a change.
+    moved = %{@reached | "address" => "http://other.test:1"}
+
+    assert {[{"site", ^token, _}], {:ok, %{"publishedAt" => ^later}}} =
+             Sites.publish(state, page, moved, taken, at: later, move: true)
   end
 
   test "a footnote shows its label, and each collapsed section is closed once" do
@@ -74,7 +82,9 @@ defmodule HalC2.SpaceSitesTest do
     refute html =~ "<script"
 
     blank = put_in(site, ["snapshot", "slides"], [])
-    assert blank |> Sites.html() |> IO.iodata_to_binary() =~ "<h1>Pitch</h1>"
+
+    assert blank |> Sites.html() |> IO.iodata_to_binary() =~
+             "<main><section><h1>Pitch</h1></section></main>"
   end
 
   test "only a site with pictures may load any, and only from the MC" do

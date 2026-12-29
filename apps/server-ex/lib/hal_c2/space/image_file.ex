@@ -94,20 +94,29 @@ defmodule HalC2.Space.ImageFile do
   @doc """
   Copies the image at `source`, a Space's or a project's, as a picture of a published site
   (`HalC2.Space.Sites`): `{:ok, id, file}`, or a refusal. What was checked is what is kept.
+  The site's `earlier` picture from there is kept as it is while it has the same content.
   """
   # `kept/1` is a uuid the MC made; `source` is a file its caller found in the project.
   # sobelow_skip ["Traversal.FileModule"]
-  def keep(source) do
+  def keep(source, earlier \\ nil) do
+    with {:ok, bytes, file} <- read(source) do
+      if earlier && File.read(kept(earlier)) == {:ok, bytes},
+        do: {:ok, earlier, file},
+        else: copy(bytes, file)
+    end
+  end
+
+  # `kept/1` is a uuid the MC made.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp copy(bytes, file) do
     id = HalC2.Environment.uuid4()
 
-    with {:ok, bytes, file} <- read(source) do
-      with :ok <- File.mkdir_p(Attachments.dir()), :ok <- File.write(kept(id), bytes) do
-        {:ok, id, file}
-      else
-        _ ->
-          drop(id)
-          {:error, :invalid, "That image could not be kept."}
-      end
+    with :ok <- File.mkdir_p(Attachments.dir()), :ok <- File.write(kept(id), bytes) do
+      {:ok, id, file}
+    else
+      _ ->
+        drop(id)
+        {:error, :invalid, "That image could not be kept."}
     end
   end
 
