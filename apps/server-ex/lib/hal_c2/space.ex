@@ -494,9 +494,12 @@ defmodule HalC2.Space do
       else: no_space(space_id)
   end
 
-  @doc "The page of a project's file, in the project's Space (`HalC2.Space.Files`)."
-  def open_file(project_id, relative, author \\ nil),
-    do: Files.open(project_id, relative, author)
+  @doc """
+  The page, deck or image of a project's file, in the project's Space
+  (`HalC2.Space.Files`); with `only`, a file of that kind.
+  """
+  def open_file(project_id, relative, author \\ nil, only \\ nil),
+    do: Files.open(project_id, relative, author, only)
 
   def sync_file(space_id, id), do: transact(space_id, &Files.sync(&1, id))
 
@@ -746,7 +749,17 @@ defmodule HalC2.Space do
   end
 
   def trash_image(space_id, id), do: transact(space_id, &Images.trash(&1, id))
-  def restore_image(space_id, id), do: transact(space_id, &Images.restore(&1, id))
+
+  @doc "Brings an image back from the trash; one that is a project's file as the file is now."
+  def restore_image(space_id, id) do
+    with {:ok, image} = restored <- transact(space_id, &Images.restore(&1, id)) do
+      with %{"projectId" => project_id} <- image["file"],
+           {:ok, root} <- Files.root(project_id),
+           do: Files.changed(root)
+
+      restored
+    end
+  end
 
   @doc """
   Deletes an image in the trash for good and removes its file. The blocks showing it

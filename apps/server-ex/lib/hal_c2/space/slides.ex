@@ -18,7 +18,13 @@ defmodule HalC2.Space.Slides do
   alias HalC2.Space.Markdown
 
   # How a new slide is written.
-  @usual %{"gap" => "\n\n---\n\n", "open" => "# ", "close" => "", "between" => "\n\n", "alt" => ""}
+  @usual %{
+    "gap" => "\n\n---\n\n",
+    "open" => "# ",
+    "close" => "",
+    "between" => "\n\n",
+    "alt" => ""
+  }
 
   @doc """
   The deck `text` holds: what is above and below its slides (`head`, `foot`), and each
@@ -52,7 +58,7 @@ defmodule HalC2.Space.Slides do
   end
 
   @doc "The text of `slides` under what `read/2` said is around them."
-  def write(_around, []), do: ""
+  def write(around, []), do: around["head"] || ""
 
   def write(around, [first | rest]) do
     IO.iodata_to_binary([
@@ -94,6 +100,12 @@ defmodule HalC2.Space.Slides do
       do: slide["form"],
       else: shaped(Map.put(slide["form"] || %{}, "gap", "\n\n" <> String.trim_leading(gap, "\n")))
   end
+
+  @doc "Whether `slide`, second after the empty `first`, has text right under a `---` on top."
+  def opens?(first, slide),
+    do:
+      content(first) == "" and
+        Regex.match?(~r/\A---[ \t]*\n(?![ \t]*(\n|\z))/, form(slide, "gap"))
 
   # --- reading ------------------------------------------------------------------------
 

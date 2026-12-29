@@ -56,6 +56,13 @@ defmodule HalC2.Space.Rpc do
     do: page(Space.create_page_from_thread(s, t, i["parentPageId"]))
 
   defp call("page.openFile", %{"projectId" => p, "relativePath" => path}),
+    do:
+      with(
+        {:ok, opened} <- Space.open_file(p, path, nil, "page"),
+        do: {:ok, Map.delete(opened, "kind")}
+      )
+
+  defp call("files.open", %{"projectId" => p, "relativePath" => path}),
     do: Space.open_file(p, path)
 
   defp call("page.syncFile", %{"spaceId" => s, "pageId" => p}), do: page(Space.sync_file(s, p))
@@ -260,7 +267,7 @@ defmodule HalC2.Space.Rpc do
 
   @methods ~w(list create rename delete page.create page.rename page.move page.trash
     page.restore page.delete page.publish page.unpublish page.exportMarkdown page.importMarkdown
-    page.copy page.createFromThread page.openFile page.syncFile files.list files.scan
+    page.copy page.createFromThread page.openFile page.syncFile files.list files.open files.scan
     page.history page.version page.restoreVersion search page.links links.dead
     page.schedule.set page.schedule.setEnabled page.schedule.runNow page.schedule.remove
     page.askAgent page.agentTarget page.stopAgent page.dismissAgent block.insert block.update block.setChecked
