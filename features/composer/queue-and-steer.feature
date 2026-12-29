@@ -877,15 +877,10 @@ Feature: Follow-ups while the agent is working
     Then the unique attachment file is scheduled for cleanup and removed
     And the attachment still referenced by thread history or a live fork is kept
 
-  # Blocked on Claude's goals: the MC drives Codex's ("/goal drives Codex's own goal",
-  # providers/codex.feature), but "Claude's goal shows as a work state"
-  # (providers/claude.feature) has to land first. The Codex rows also need dispatch to
-  # route a goal command around the queue and stop the running turn for it.
-  @blocked
   Rule: A goal command takes over the running turn on Codex and Claude
 
     # Upstream #25426: a new goal, or /goal resume, sent into a running turn stops it and runs first.
-    @backlog @mc @shared @plugin-codex @plugin-claude @priority-high
+    @mc @shared @plugin-codex @plugin-claude @backlog-desktop @backlog-mobile @priority-high
     Scenario Outline: A goal sent while the agent works stops the turn and runs first
       Given the thread runs on <provider>
       When the user sends "<command>" from the composer, the queue's Steer or a HAL-C2 tool
@@ -899,7 +894,7 @@ Feature: Follow-ups while the agent is working
         | Claude   | /goal ship the fix |
 
     # Upstream #25426: clear and pause stop only a turn the goal drives.
-    @backlog @mc @plugin-codex @plugin-claude
+    @mc @plugin-codex @plugin-claude
     Scenario Outline: Clearing or pausing a goal stops only the goal's own turn
       Given the thread runs on Codex
       And <turn>
@@ -921,7 +916,7 @@ Feature: Follow-ups while the agent is working
       And resuming a paused goal waits until the turn ends
 
     # Upstream #25426: setting or clearing a goal is not echoed back as a reply.
-    @backlog @mc @shared @plugin-codex @plugin-claude
+    @mc @shared @plugin-codex @plugin-claude @backlog-desktop @backlog-mobile
     Scenario: Setting or clearing a goal shows its state, not an echoed reply
       When the user sets a goal and later clears it
       Then the thread shows the goal's state
