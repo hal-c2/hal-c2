@@ -9,6 +9,12 @@ defmodule HalC2.Steps.Threads do
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.{Terminal, World}
 
+  @background_notice %{
+    "source" => %{"kind" => "background_task"},
+    "outcome" => "completed",
+    "summary" => "Background work finished"
+  }
+
   # --- settle.feature ------------------------------------------------------------------
 
   step "the auto-settle rule is {string}", %{args: [rule]} = context do
@@ -1098,7 +1104,7 @@ defmodule HalC2.Steps.Threads do
        %{args: [thread, wake]} = context do
     extra =
       if wake == "a notification wake",
-        do: %{"notification" => %{"source" => "provider", "outcome" => "completed"}},
+        do: %{"notification" => @background_notice},
         else: %{"delegatedCompletion" => %{"taskId" => "task-1"}}
 
     message_id = "msg-wake-#{System.unique_integer([:positive])}"
@@ -1121,7 +1127,7 @@ defmodule HalC2.Steps.Threads do
     extra =
       if wake == "the completion of a task it delegated",
         do: %{"delegatedCompletion" => %{"taskId" => "task-1"}},
-        else: %{"notification" => %{"source" => "provider", "outcome" => "completed"}}
+        else: %{"notification" => @background_notice}
 
     message_id = "msg-wake-#{System.unique_integer([:positive])}"
     at = World.iso_from_now(1_000)

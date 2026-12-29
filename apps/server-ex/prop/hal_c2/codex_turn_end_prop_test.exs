@@ -64,9 +64,10 @@ defmodule HalC2.CodexTurnEndPropTest do
   Codex may also write the turn a plan and send it anew as it goes, but no last update as
   the turn ends. A plan whose steps are all completed is complete. A completed turn
   completes the plan and the step it was on; any other end leaves the plan open and that
-  step not done, once the store takes that end. Steps never started stay pending, and the
-  plans of earlier turns stay as they ended (upstream #22617). Plans are not followed past
-  a run ended outside the runtime.
+  step not done, once the store takes that end. Steps never started stay pending (upstream
+  #22617). A plan left open is superseded by the next turn's, and otherwise the plans of
+  earlier turns stay as they ended. Plans are not followed past a run ended outside the
+  runtime.
 
   Its app-server may send a message past the longest the MC takes, which ends it as its
   death does (upstream #19733).
@@ -173,6 +174,16 @@ defmodule HalC2.CodexTurnEndPropTest do
     end
   end
 
+  # The sequence the property above seldom reaches, run every time.
+  test "a plan an interrupted turn left open is superseded by the next turn's" do
+    run_calls(Map.put(initial_state(), :focus, :search),
+      plan: [~w(completed pending)],
+      end_turn: [:interrupted],
+      next_turn: [1],
+      plan: [~w(pending pending)]
+    )
+  end
+
   # The same model, playing only file changes, of the turn and of its subagents, across
   # turns and the ways a turn ends.
   property "a file change shows the files and line counts Codex told of last",
@@ -196,21 +207,22 @@ defmodule HalC2.CodexTurnEndPropTest do
   # context back after a compaction between turns, and the next turn's start gives it
   # back, once.
   test "context refused after a compaction between turns goes back before the next turn" do
-    cmds =
-      [
-        refuse_inject: [],
-        end_turn: [:completed],
-        compact_idle: [],
-        next_turn: [1],
-        end_turn: [:completed],
-        next_turn: [2]
-      ]
-      |> Enum.with_index(1)
-      |> Enum.map(fn {{name, args}, n} ->
-        {:set, {:var, n}, {:call, __MODULE__, name, args}}
-      end)
+    run_calls(compacting(),
+      refuse_inject: [],
+      end_turn: [:completed],
+      compact_idle: [],
+      next_turn: [1],
+      end_turn: [:completed],
+      next_turn: [2]
+    )
+  end
 
-    cmds = [{:init, compacting()} | cmds]
+  defp run_calls(state, calls) do
+    cmds =
+      for {{name, args}, n} <- Enum.with_index(calls, 1),
+          do: {:set, {:var, n}, {:call, __MODULE__, name, args}}
+
+    cmds = [{:init, state} | cmds]
 
     try do
       start()
@@ -935,7 +947,12 @@ defmodule HalC2.CodexTurnEndPropTest do
   def next_state(state, _result, {:call, _, :plan, [steps]}) do
     done = if Enum.all?(steps, &(&1 == "completed")), do: "completed", else: "active"
     plan = {done, Enum.map(steps, &if(&1 == "inProgress", do: "running", else: &1))}
-    earlier = if state.planned, do: Enum.drop(state.plans, -1), else: state.plans
+
+    earlier =
+      if state.planned,
+        do: Enum.drop(state.plans, -1),
+        else: Enum.map(state.plans, &replaced/1)
+
     %{state | plans: earlier ++ [plan], planned: true}
   end
 
@@ -1288,6 +1305,10 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   defp searched(state, status),
     do: Enum.map(state.searches, &if(&1 == "running", do: status, else: &1))
+
+  # An earlier turn's plan once a later one has its own.
+  defp replaced({"active", steps}), do: {"superseded", steps}
+  defp replaced(plan), do: plan
 
   # The running turn's plan as its run ends `status`; earlier turns' already ended.
   defp planned(%{planned: true, plans: [_ | _] = plans}, status) do

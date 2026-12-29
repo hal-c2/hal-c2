@@ -545,9 +545,17 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     set_mode(context, thread, "thread.runtime-mode.set", "runtimeMode", mode)
   end
 
+  # An agent is held to the mode its turn began in, so the thread is switched between turns.
   step ~r/^"(?<thread>[^"]+)" runs in (?<mode>plan|default) interaction mode$/,
        %{args: [thread, mode]} = context do
-    set_mode(context, thread, "thread.interaction-mode.set", "interactionMode", mode)
+    context =
+      context
+      |> end_turn(thread)
+      |> set_mode(thread, "thread.interaction-mode.set", "interactionMode", mode)
+      |> World.send_turn(thread, "wait for it")
+
+    await_active(context, thread)
+    context
   end
 
   step ~r/^thread "(?<thread>[^"]+)" in "(?<project>[^"]+)" runs in (?<mode>approval-required|auto-accept-edits|auto|full-access|plan|default) (?<kind>runtime|interaction) mode$/,
