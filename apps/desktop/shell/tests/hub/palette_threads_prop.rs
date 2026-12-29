@@ -23,25 +23,13 @@ const MESSAGES: &str = "orchestration.searchThreads";
 /// Each machine's name, environment and the title of its project "p1".
 const MACHINES: [(&str, &str, &str); 2] = [("a", "env-1", "Shop"), ("b", "env-2", "Blog")];
 const THREADS: [&str; 3] = ["one", "two", "six"];
-const TITLES: [&str; 4] = ["Zebra", "Cart", "Tidy", "Zebra cart"];
-const BRANCHES: [&str; 4] = ["main", "zebra", "t3-abcd1234", "cart/zebra"];
-const SAID: [&str; 4] = [
-    "zebra stripes",
-    "the cart",
-    "nothing yet",
-    "zebra cart abcd",
-];
-const QUERIES: [&str; 9] = [
-    "",
-    "zebra",
-    "zeb",
-    "cart",
-    "zebra cart",
-    "t3",
-    "t3-ab",
-    "shop zebra",
-    "abcd",
-];
+// Few words, mostly said rather than in a title: what the messages alone
+// find, on both machines, is what late answers can move.
+const TITLES: [&str; 4] = ["Tidy", "Notes", "Cart", "Zebra"];
+const BRANCHES: [&str; 3] = ["main", "zebra", "t3-abcd1234"];
+const SAID: [&str; 4] = ["zebra stripes", "zebra and cart", "the cart", "nothing yet"];
+const QUERIES: [&str; 5] = ["zebra", "cart", "zebra cart", "shop zebra", "t3-ab"];
+const TYPED: [&str; 5] = ["", "zebra", "cart", "t3-ab", "zeb"];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Shelf {
@@ -55,6 +43,8 @@ enum Shelf {
 enum Op {
     Show,
     Dismiss,
+    /// Types it and waits for its search to go out.
+    Search(&'static str),
     Type(&'static str),
     /// Typing pauses: the search waiting goes out.
     Pause,
@@ -65,6 +55,8 @@ enum Op {
     },
     Drop(usize),
     Back(usize),
+    /// Drops out and comes back.
+    Bounce(usize),
     Move(i32),
     /// The user writes in a thread, which may be new, renamed or on another
     /// branch by then.
@@ -88,7 +80,19 @@ enum Op {
     Project(usize),
 }
 
+/// What a thread is called, its branch and what was said in it.
+fn words() -> impl Strategy<Value = (&'static str, &'static str, &'static str)> {
+    (
+        proptest::sample::select(&TITLES[..]),
+        proptest::sample::select(&BRANCHES[..]),
+        proptest::sample::select(&SAID[..]),
+    )
+}
+
+/// The weights are measured: with them each way the search can go wrong
+/// shows in at least one case of twenty.
 fn op() -> impl Strategy<Value = Op> {
+    let machine = || 0..MACHINES.len();
     let place = || (0..MACHINES.len(), 0..THREADS.len());
     let shelf = prop_oneof![
         Just(Shelf::Active),
@@ -97,28 +101,23 @@ fn op() -> impl Strategy<Value = Op> {
         Just(Shelf::Archived)
     ];
     prop_oneof![
-        2 => Just(Op::Show),
         1 => Just(Op::Dismiss),
-        8 => proptest::sample::select(&QUERIES[..]).prop_map(Op::Type),
-        7 => Just(Op::Pause),
-        8 => (any::<usize>(), proptest::bool::weighted(0.8))
+        3 => proptest::sample::select(&QUERIES[..]).prop_map(Op::Search),
+        2 => proptest::sample::select(&TYPED[..]).prop_map(Op::Type),
+        2 => Just(Op::Pause),
+        16 => (any::<usize>(), proptest::bool::weighted(0.8))
             .prop_map(|(pick, ok)| Op::Answer { pick, ok }),
-        2 => (0..MACHINES.len()).prop_map(Op::Drop),
-        3 => (0..MACHINES.len()).prop_map(Op::Back),
+        1 => machine().prop_map(Op::Drop),
+        2 => machine().prop_map(Op::Back),
+        5 => machine().prop_map(Op::Bounce),
         2 => (-2i32..3).prop_map(Op::Move),
-        6 => (
-            place(),
-            proptest::sample::select(&TITLES[..]),
-            proptest::sample::select(&BRANCHES[..]),
-            proptest::sample::select(&SAID[..])
-        )
-            .prop_map(|((machine, thread), title, branch, said)| Op::Write {
-                machine, thread, title, branch, said
-            }),
-        4 => (place(), shelf)
+        6 => (place(), words()).prop_map(|((machine, thread), (title, branch, said))| {
+            Op::Write { machine, thread, title, branch, said }
+        }),
+        2 => (place(), shelf)
             .prop_map(|((machine, thread), shelf)| Op::Park { machine, thread, shelf }),
         1 => place().prop_map(|(machine, thread)| Op::Delete { machine, thread }),
-        2 => (0..MACHINES.len()).prop_map(Op::Project),
+        1 => machine().prop_map(Op::Project),
     ]
 }
 
@@ -386,6 +385,24 @@ impl World {
         assert_eq!(asked, machines, "the machines asked");
     }
 
+    /// Does it one step at a time, the model checked after each. Typing opens
+    /// the palette, and it opens again once a project was chosen.
+    fn run(&mut self, op: Op) {
+        let shown = self.model.open;
+        let steps = match op {
+            Op::Search(query) if shown => vec![Op::Type(query), Op::Pause],
+            Op::Search(query) => vec![Op::Show, Op::Type(query), Op::Pause],
+            Op::Type(_) if !shown => vec![Op::Show, op],
+            Op::Bounce(machine) => vec![Op::Drop(machine), Op::Back(machine)],
+            Op::Project(_) => vec![op, Op::Show],
+            op => vec![op],
+        };
+        for step in steps {
+            self.step(step);
+            self.check();
+        }
+    }
+
     fn step(&mut self, op: Op) {
         // What neither an answer nor a machine may move.
         let before = (self.rows(), self.highlighted());
@@ -524,6 +541,7 @@ impl World {
                     self.send((machine, thread));
                 }
             }
+            Op::Search(_) | Op::Bounce(_) => unreachable!("run() takes them apart"),
             Op::Project(machine) => {
                 self.open_project(machine);
                 self.close();
@@ -648,12 +666,17 @@ proptest! {
 
     #[test]
     fn no_answer_and_no_machine_moves_a_thread_the_palette_lists(
-        ops in proptest::collection::vec(op(), 1..50)
+        threads in proptest::collection::vec(words(), MACHINES.len() * THREADS.len()),
+        ops in proptest::collection::vec(op(), 20..60)
     ) {
         let mut world = World::new();
+        for (at, (title, branch, said)) in threads.into_iter().enumerate() {
+            let (machine, thread) = (at % MACHINES.len(), at / MACHINES.len());
+            world.run(Op::Write { machine, thread, title, branch, said });
+        }
+        world.run(Op::Show);
         for op in ops {
-            world.step(op);
-            world.check();
+            world.run(op);
         }
     }
 }
