@@ -2308,6 +2308,26 @@
                       }
                     ]
                   },
+                  "runOnSettle": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "stopOnSettle": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "previewUrl": {
                     "anyOf": [
                       {
@@ -2677,6 +2697,26 @@
                     "type": "boolean"
                   },
                   "async": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "runOnSettle": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "stopOnSettle": {
                     "anyOf": [
                       {
                         "type": "boolean"

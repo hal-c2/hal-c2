@@ -117,7 +117,7 @@ defmodule HalC2.Projects do
           "workspaceRoot" => root,
           "defaultModelSelection" => m["defaultModelSelection"],
           "trusted" => Keyword.get(opts, :trusted, false),
-          "scripts" => m["scripts"] || [],
+          "scripts" => HalC2.ProjectScripts.one_on_settle(m["scripts"] || [], []),
           "createdAt" => at,
           "updatedAt" => at,
           "deletedAt" => nil
@@ -186,7 +186,7 @@ defmodule HalC2.Projects do
         # An update that changes nothing keeps the update time, so nothing is recorded.
         updated =
           update(id, fn current ->
-            next = current |> Map.merge(fields) |> identify.(current)
+            next = current |> Map.merge(fields) |> one_on_settle(current) |> identify.(current)
 
             next =
               if next == current, do: current, else: Map.put(next, "updatedAt", Entities.now())
@@ -1040,6 +1040,11 @@ defmodule HalC2.Projects do
   end
 
   defp monogram_refusal(_text), do: nil
+
+  defp one_on_settle(%{"scripts" => scripts} = project, current),
+    do: %{project | "scripts" => HalC2.ProjectScripts.one_on_settle(scripts, current["scripts"])}
+
+  defp one_on_settle(project, _current), do: project
 
   defp script_refusal(scripts, existing) when is_list(scripts) do
     Enum.find_value(scripts, fn

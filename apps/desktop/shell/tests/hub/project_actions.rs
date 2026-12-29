@@ -228,7 +228,10 @@ fn a_save_the_mc_refuses_keeps_the_editor_with_the_reason() {
 
 #[test]
 fn one_action_is_the_setup_script_and_waiting_for_it_needs_setup() {
-    let hub = hub(vec![setup_script(), test_script()], None, json!({}));
+    let mut settles = test_script();
+    settles["runOnSettle"] = true.into();
+    settles["stopOnSettle"] = true.into();
+    let hub = hub(vec![setup_script(), settles], None, json!({}));
     hub.dispatch("projectActions.edit", json!({"scriptId": "test"}));
     set(&hub, json!({"waitForSetup": true}));
     // Waiting is for setup scripts.
@@ -257,6 +260,9 @@ fn one_action_is_the_setup_script_and_waiting_for_it_needs_setup() {
     assert_eq!(sent["scripts"][1]["async"], false);
     assert_eq!(sent["scripts"][1]["previewUrl"], "http://localhost:3000");
     assert_eq!(sent["scripts"][1]["autoOpenPreview"], true);
+    // What the editor does not show stays.
+    assert_eq!(sent["scripts"][1]["runOnSettle"], true);
+    assert_eq!(sent["scripts"][1]["stopOnSettle"], true);
 }
 
 #[test]
@@ -310,6 +316,22 @@ fn deleting_asks_first_and_takes_the_shortcut_unless_another_project_uses_the_id
         hub.mc.calls.borrow()[index].2,
         json!({"key": "mod+j", "command": "script.test.run"})
     );
+}
+
+#[test]
+fn importing_keeps_what_an_action_does_as_its_thread_settles() {
+    let file = r#"{"scripts": [
+        {"name": "Dev", "command": "bun dev", "stopOnSettle": true},
+        {"name": "Tidy", "command": "bun tidy", "runOnSettle": true},
+        {"name": "Sweep", "command": "bun sweep", "runOnSettle": true}]}"#;
+    let hub = hub(vec![], Some(file), json!({}));
+    hub.dispatch("projectActions.import", json!({}));
+    let sent = mutation(&hub);
+    assert_eq!(ids(&sent["scripts"]), ["dev", "tidy", "sweep"]);
+    assert_eq!(sent["scripts"][0]["stopOnSettle"], true);
+    assert_eq!(sent["scripts"][1]["runOnSettle"], true);
+    // One action runs then, as one is the setup script.
+    assert!(sent["scripts"][2].get("runOnSettle").is_none());
 }
 
 #[test]

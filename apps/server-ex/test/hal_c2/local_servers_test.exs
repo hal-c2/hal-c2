@@ -251,6 +251,30 @@ defmodule HalC2.LocalServersTest do
     assert FakeHost.now().signals == []
   end
 
+  test "what a terminal's commands started ends, and nothing else of its thread does" do
+    FakeHost.start()
+    shell = FakeHost.add(FakeHost.process({:shell, "t1", "dev"}))
+    server = FakeHost.add(FakeHost.process({:server, "t1", "dev"}, parent: shell, term: :ignores))
+    orphan = FakeHost.add(FakeHost.process({:server, "t1", "dev"}))
+
+    for is <- [{:server, "t1", "other"}, {:server, "t1", nil}, {:server, "t2", "dev"}],
+        do: FakeHost.add(FakeHost.process(is))
+
+    assert Stop.started_in("t1", "dev") == :ok
+    signals = for {name, pid, _, _} <- FakeHost.now().signals, do: {name, pid}
+    assert Enum.sort(signals) == [{:KILL, server}, {:TERM, server}, {:TERM, orphan}]
+  end
+
+  test "what a closed terminal left ends, and what its new shell started stays" do
+    FakeHost.start()
+    shell = FakeHost.add(FakeHost.process({:shell, "t1", "dev"}))
+    FakeHost.add(FakeHost.process({:server, "t1", "dev"}, parent: shell))
+    left = FakeHost.add(FakeHost.process({:server, "t1", "dev"}))
+
+    assert Stop.left_by("t1", "dev") == :ok
+    assert [{:TERM, ^left, _, _}] = FakeHost.now().signals
+  end
+
   test "a process that got the id of one that was asked to stop is not killed" do
     FakeHost.start()
     process = FakeHost.process({:server, "t1", nil}, ports: [5173], term: :reused)
@@ -328,6 +352,8 @@ defmodule HalC2.LocalServersTest do
 
       receive do
         {:found, what} -> what
+      after
+        HalC2.Test.Wait.ms() -> exit(:no_listing)
       end
     end)
 
