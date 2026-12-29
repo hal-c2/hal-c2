@@ -746,7 +746,7 @@ Feature: Claude
     Then "Carry on" is sent with the full history and nothing is compacted
     And the choice is cleared once that turn starts
 
-  @shared @backlog-desktop @backlog-mobile
+  @shared @backlog-desktop @backlog-mobile @backlog-mc
   Scenario: A send that fails keeps the compact choice
     Given the user switched the compact chip to "Keep 140k" on a long idle Claude thread
     When the send fails

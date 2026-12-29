@@ -7584,14 +7584,16 @@ defmodule HalC2.Orchestration do
 
   # When the run the thread's row shows finished (`latestRunCompletedAt`), or, while a
   # newer one runs, the newest run before it that finished. Runs held and never started,
-  # and those cancelled before they started, are passed over, as the row passes over them:
+  # those cancelled before they started and the MC's own compactions of an idle thread
+  # (upstream #25286) are passed over, as the row passes over them:
   # a cancelled one has a `completedAt` no client shows.
   defp latest_finished(runs) do
     HalC2.Projection.Shell.latest_run(runs)["completedAt"] ||
       runs
       |> Enum.reject(
         &(HalC2.Projection.Shell.held_never_started?(&1) or
-            HalC2.Projection.Shell.cancelled_unstarted?(&1))
+            HalC2.Projection.Shell.cancelled_unstarted?(&1) or
+            HalC2.Projection.Shell.quiet_compaction?(&1))
       )
       |> Enum.map(& &1["completedAt"])
       |> Enum.filter(&is_binary/1)

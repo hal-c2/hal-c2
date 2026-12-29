@@ -21,7 +21,9 @@ describe("offeredCompaction", () => {
 
   it("offers nothing for another provider, one not known, or an MC that says nothing of it", () => {
     const codex = { instanceId: "codex" } as never;
+    const work = { instanceId: "claude-work", idleCompaction: "onReturn" } as never;
     expect(offeredCompaction(offer, codex, at)).toBeNull();
+    expect(offeredCompaction(offer, work, at)).toBeNull();
     expect(offeredCompaction(offer, undefined, at)).toBeNull();
     expect(offeredCompaction(offer, claude(), at)).toBeNull();
     expect(offeredCompaction(null, claude("onReturn"), at)).toBeNull();
