@@ -15,6 +15,7 @@ defmodule HalC2.Search do
   """
 
   alias HalC2.{Store, StreamState}
+  alias HalC2.Orchestration.SideChat
   alias HalC2.Projection.Timeline
 
   @roles ["user", "assistant"]
@@ -283,6 +284,7 @@ defmodule HalC2.Search do
     active =
       for {{_mc, id}, {"thread", row}} <- HalC2.Shell.query(mc: :local, kind: "thread"),
           row["archivedAt"] == nil and row["deletedAt"] == nil,
+          not SideChat.side_chat?(row),
           into: %{},
           do: {id, row}
 

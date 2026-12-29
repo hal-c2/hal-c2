@@ -39,6 +39,12 @@ defmodule HalC2.Orchestration.SettlementSnoozedTest do
     assert Settlement.blocker(snoozed(), @now) == "snoozed"
   end
 
+  test "a side chat is never settled for the user, whatever it waits on" do
+    aside = %{"lineage" => %{"parentThreadId" => "a", "sideChat" => true}}
+    row = Map.merge(run("completed", @now - 2_000), aside)
+    assert Settlement.blocker(row, @now) == "a side chat, which goes with its thread"
+  end
+
   for kind <- ~w(command_execution_approval file_change_approval user_input) do
     test "the agent waiting on the user (#{kind}) wakes it" do
       row = snoozed(%{"pendingRuntimeRequest" => request(unquote(kind))})
@@ -66,6 +72,28 @@ defmodule HalC2.Orchestration.SettlementSnoozedTest do
              snoozed(%{"pendingRuntimeRequest" => request("auth_refresh")}),
              @now
            )
+  end
+
+  test "any request that needs the user wakes it, not the newest alone" do
+    asking = fn requests ->
+      requests =
+        for {kind, at} <- requests, do: %{request(kind) | "createdAt" => JS.iso(at)}
+
+      snoozed(%{"pendingRuntimeRequest" => hd(requests), "pendingRuntimeRequests" => requests})
+    end
+
+    # A token refresh asked last hides no question, nor a question the user snoozed over
+    # the approval beside it.
+    for {requests, parked?} <- [
+          {[{"auth_refresh", @now - 1_000}, {"user_input", @now - 2_000}], false},
+          {[{"user_input", @now - 2 * @hour}, {"file_change_approval", @now - 3 * @hour}], false},
+          {[{"auth_refresh", @now - 1_000}, {"user_input", @now - 2 * @hour}], true},
+          {[{"user_input", @now - 2 * @hour}, {"user_input", @now - 3 * @hour}], true}
+        ] do
+      row = asking.(requests)
+      assert {requests, Settlement.snoozed?(row, @now)} == {requests, parked?}
+      assert Settlement.blocker(row, @now) == "waiting on the user"
+    end
   end
 
   test "a run that began and failed after the snooze wakes it" do

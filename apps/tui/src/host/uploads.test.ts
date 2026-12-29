@@ -769,7 +769,7 @@ describe("a new thread's first message with a file", () => {
     });
     await send(first, "review this");
     const kept = first.host!.kept();
-    expect(kept.composer).toMatchObject({ newDraft: null, unsent: null });
+    expect(kept.composer).toMatchObject({ newDraft: null, waiting: [] });
     expect(kept.composer.drafts.size).toBe(0);
 
     const back = await start(thread(), { kept });

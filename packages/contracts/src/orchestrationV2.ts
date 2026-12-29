@@ -456,6 +456,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
       }),
     ),
   ),
+  /** The request whose title could not be made; absent once a title is asked for or set again. */
+  titleFailed: Schema.optional(Schema.Struct({ requestId: CommandId })),
   /** Absent while its agent uses no resource a lot, and from older MCs. */
   heavyUse: Schema.optional(OrchestrationV2HeavyUse),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -552,11 +554,13 @@ export const OrchestrationV2Run = Schema.Struct({
   selectionPicked: Schema.optional(Schema.Boolean),
   /**
    * The mode the run's message was sent in, which the run keeps from the queue to its
-   * end whatever the thread's mode becomes. Absent when its message named none: the run
-   * then takes the thread's mode as it starts. A mode the user picks once the run is over
+   * end whatever the thread's mode becomes. A run whose message named none has none until it
+   * starts, and then keeps the thread's as it did. A mode the user picks once the run is over
    * removes it, as that is what a Resume of the run works in.
    */
   interactionMode: Schema.optional(ProviderInteractionMode),
+  /** True when `interactionMode` is the thread's as the run started, its message having named none. */
+  interactionModeFromThread: Schema.optional(Schema.Boolean),
   /**
    * The run started a fresh session: its agent was given nothing from before it, and clients
    * draw a "New session" divider above it. A queued run says nothing yet; its message's
@@ -749,6 +753,14 @@ export const OrchestrationV2Subagent = Schema.Struct({
   ]),
   progress: Schema.optional(Schema.String),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
+  // Where an app-owned task's thread works; a null worktreePath is the project's own
+  // checkout. Absent while its worktree is still being made, and on older records.
+  checkout: Schema.optional(
+    Schema.Struct({
+      worktreePath: Schema.NullOr(FolderPath),
+      branch: Schema.NullOr(Schema.String),
+    }),
+  ),
   result: Schema.NullOr(Schema.String),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   // A provider subagent resumed after it stopped: when it started working again, and
@@ -1108,6 +1120,10 @@ export const OrchestrationV2Notification = Schema.Struct({
 });
 export type OrchestrationV2Notification = typeof OrchestrationV2Notification.Type;
 
+/** Why the MC compacted an idle thread: for a message the user sent on returning to it, or before its prompt cache expired. */
+export const OrchestrationV2IdleCompaction = Schema.Literals(["onReturn", "beforeCacheExpires"]);
+export type OrchestrationV2IdleCompaction = typeof OrchestrationV2IdleCompaction.Type;
+
 export const OrchestrationV2ConversationMessage = Schema.Struct({
   notification: Schema.optional(OrchestrationV2Notification),
   // The provider woke its own agent with this message; nobody sent it.
@@ -1131,6 +1147,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   // The provider holds it queued, and the running turn has yet to read it. Not a `steer`
   // of its own, which clients from before this field cannot read.
   steerWaiting: Schema.optional(Schema.Boolean),
+  /** On a `/compact` the MC sent to an idle thread: why. No one wrote it, and its run is not the thread's latest. */
+  idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
   /** Sent as a fresh session: the run it starts opens a new provider conversation. */
   freshSession: Schema.optional(Schema.Boolean),
   // A Resume: the stopped run whose unsent request this message sends again, or, with
@@ -1423,6 +1441,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     text: Schema.String,
     context: Schema.optional(OrchestrationMessageContext),
     attachments: Schema.Array(ChatAttachment),
+    // As the message's.
+    idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -1878,6 +1898,15 @@ export const OrchestrationV2PendingRuntimeRequestSummary = Schema.Struct({
 export type OrchestrationV2PendingRuntimeRequestSummary =
   typeof OrchestrationV2PendingRuntimeRequestSummary.Type;
 
+export const OrchestrationV2SideChatSummary = Schema.Struct({
+  threadId: ThreadId,
+  title: Schema.String,
+  createdAt: Schema.DateTimeUtc,
+  /** What it waits on the user for, newest first; an answer goes to `threadId`. */
+  pendingRuntimeRequests: Schema.Array(OrchestrationV2PendingRuntimeRequestSummary),
+});
+export type OrchestrationV2SideChatSummary = typeof OrchestrationV2SideChatSummary.Type;
+
 export const OrchestrationV2LatestVisibleMessageSummary = Schema.Struct({
   id: MessageId,
   role: OrchestrationV2ConversationMessage.fields.role,
@@ -1923,6 +1952,12 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   /** True when the latest run was an automatic wake (the agent resuming on its own); omitted otherwise. */
   latestRunAutomatic: Schema.optional(Schema.Boolean),
   /**
+   * What started the latest run when the user did not: `monitor`, `background_command`,
+   * `background_task`, `delegated_task`, `pull_request`, `scheduled_task`, `usage_limit` or
+   * `restart`; omitted otherwise. A string, so a client reads a kind it does not know as some wake.
+   */
+  latestRunWokenBy: Schema.optional(Schema.String),
+  /**
    * True while a task the thread delegated has not ended, its result has not reached the thread,
    * or the thread's goal waits for one (`goalWaits`); omitted otherwise.
    */
@@ -1951,11 +1986,26 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   lastErrorCode: Schema.optional(Schema.NullOr(Schema.String)),
   usageLimitResetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   pendingRuntimeRequest: Schema.NullOr(OrchestrationV2PendingRuntimeRequestSummary),
+  /**
+   * What the thread can be compacted for before the user's next message (`compactFirst`), once it
+   * is `from`: a long Claude conversation whose turn is over. Omitted otherwise. The provider
+   * instance's `idleCompaction` says whether to offer it.
+   */
+  compactOffer: Schema.optional(
+    Schema.Struct({
+      tokens: NonNegativeInt,
+      from: Schema.DateTimeUtc,
+      /** The instance that holds the conversation: a message to another compacts nothing. */
+      providerInstanceId: ProviderInstanceId,
+    }),
+  ),
   // Every pending request, newest first, when `pendingRuntimeRequest` is not the only one:
   // an approval still waits under a question asked since. Absent from older MCs.
   pendingRuntimeRequests: Schema.optional(
     Schema.Array(OrchestrationV2PendingRuntimeRequestSummary),
   ),
+  /** The thread's side chats, oldest first, which have no row of their own; omitted when it has none. */
+  sideChats: Schema.optional(Schema.Array(OrchestrationV2SideChatSummary)),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummary),
   latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtc),
   // The latest message the user typed: not an agent's, a schedule's, a wake's or a
@@ -2017,6 +2067,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
       }),
     ),
   ),
+  /** As `OrchestrationV2AppThread.titleFailed`. */
+  titleFailed: Schema.optional(Schema.Struct({ requestId: CommandId })),
   /** An MC is moving the thread to this machine of its cluster (`HalC2.ThreadMove`). */
   moving: Schema.optional(Schema.NullOr(OrchestrationV2ThreadMoveTarget)),
   /**
@@ -2287,6 +2339,8 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     text: Schema.String,
     context: Schema.optional(OrchestrationMessageContext),
     attachments: Schema.Array(ChatAttachment),
+    // As the message's.
+    idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -2563,6 +2617,15 @@ export const OrchestrationV2PendingRuntimeRequestSummaryJson =
 export type OrchestrationV2PendingRuntimeRequestSummaryJson =
   typeof OrchestrationV2PendingRuntimeRequestSummaryJson.Type;
 
+export const OrchestrationV2SideChatSummaryJson = OrchestrationV2SideChatSummary.mapFields(
+  (fields) => ({
+    ...fields,
+    createdAt: Schema.DateTimeUtcFromString,
+    pendingRuntimeRequests: Schema.Array(OrchestrationV2PendingRuntimeRequestSummaryJson),
+  }),
+);
+export type OrchestrationV2SideChatSummaryJson = typeof OrchestrationV2SideChatSummaryJson.Type;
+
 export const OrchestrationV2LatestVisibleMessageSummaryJson =
   OrchestrationV2LatestVisibleMessageSummary.mapFields((fields) => ({
     ...fields,
@@ -2581,6 +2644,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   pendingRuntimeRequests: Schema.optional(
     Schema.Array(OrchestrationV2PendingRuntimeRequestSummaryJson),
   ),
+  sideChats: Schema.optional(Schema.Array(OrchestrationV2SideChatSummaryJson)),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummaryJson),
   latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   latestUserAuthoredMessageAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
@@ -3061,6 +3125,11 @@ export const OrchestrationV2Command = Schema.Union([
      * of messages already queued. Only for servers with the `threadFreshSessions` capability.
      */
     freshSession: Schema.optional(Schema.Boolean),
+    /**
+     * The user was offered to compact the long idle thread before this message (the shell's
+     * `compactOffer`) and left it on. The MC compacts first only while that still holds.
+     */
+    compactFirst: Schema.optional(Schema.Boolean),
     /** Resolve untargeted delivery against the server's serialized thread state. */
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
     delegatedCompletion: Schema.optional(
@@ -3228,6 +3297,12 @@ export const OrchestrationV2Command = Schema.Union([
     targetThreadId: ThreadId,
     sourcePoint: OrchestrationV2ThreadForkSourcePoint,
     title: Schema.optional(TrimmedNonEmptyString),
+    /** Makes a side chat: a fork beside the thread, in no list. Needs the `sideChats` capability. */
+    sideChat: Schema.optional(Schema.Boolean),
+    /** What a side chat runs in and on, instead of what its thread does; other forks take none. */
+    runtimeMode: Schema.optional(RuntimeMode),
+    interactionMode: Schema.optional(ProviderInteractionMode),
+    modelSelection: Schema.optional(ModelSelection),
     createdAt: Schema.optional(Schema.DateTimeUtc),
   }),
   Schema.Struct({
@@ -3547,7 +3622,8 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
     cause: Schema.optional(Schema.Defect()),
     /**
      * What went wrong in full, for a client to open from the short `message`. The MC
-     * sends it in its `rpc.error` detail for a command its own storage failed.
+     * sends it in its `rpc.error` detail, which carries this error's `_tag`, for a
+     * command its own storage failed.
      */
     explanation: Schema.optional(Schema.String),
   },
@@ -3577,6 +3653,8 @@ export class OrchestrationV2ThreadLaunchError extends Schema.TaggedError<Orchest
     projectId: ProjectId,
     message: Schema.String,
     cause: Schema.optional(Schema.Defect()),
+    /** As `OrchestrationV2DispatchCommandError`'s. */
+    explanation: Schema.optional(Schema.String),
   },
 ) {}
 

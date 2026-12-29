@@ -12,9 +12,11 @@ defmodule HalC2.WorkspaceLease do
   `{:repository, git_dir}` is held apart from every folder: changes to one repository
   that must not interleave take their turns on it (`HalC2.Vcs`). So is
   `{:archive, thread_id}`, which an archive's terminal cleanup and an unarchive of
-  that thread take their turns on (`HalC2.Orchestration`), and
+  that thread take their turns on (`HalC2.Orchestration`), `{:settle_action, thread_id}`,
+  which starts what runs as that thread settles once (`HalC2.Orchestration.SettleAction`), and
   `{:device, thread_id, host, device}`, which opening and closing a device in a thread
-  take their turns on (`HalC2.Devices`).
+  take their turns on (`HalC2.Devices`), and `:site_pictures`, held from copying a site's
+  pictures until the site names them (`HalC2.Space.Sites`).
   """
 
   use GenServer
@@ -45,9 +47,14 @@ defmodule HalC2.WorkspaceLease do
   @doc "The folders held now, as their leases see them (real paths)."
   def held, do: GenServer.call(__MODULE__, :held)
 
+  @doc "Whether exactly `path` is held now."
+  def held?(path), do: GenServer.whereis(__MODULE__) != nil and key(path) in held()
+
   # Real paths, so a folder reached through a link is the folder it links to.
+  defp key(:site_pictures), do: :site_pictures
   defp key({:repository, _} = repository), do: repository
   defp key({:archive, _} = archive), do: archive
+  defp key({:settle_action, _} = action), do: action
   defp key({:device, _, _, _} = device), do: device
 
   defp key(path) do

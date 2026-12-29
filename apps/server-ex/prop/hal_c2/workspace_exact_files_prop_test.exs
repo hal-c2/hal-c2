@@ -8,7 +8,9 @@ defmodule HalC2.WorkspaceExactFilesPropTest do
   time, or it is refused. A save changes exactly the file it names, which keeps its
   byte-order mark, and a folder's listing is that folder's.
 
-  A name with a backslash is left out: `normalize/1` reads it as a slash on every host.
+  A backslash is part of a folder's name, as on Linux and macOS. One called `..\\d` is
+  listed too, while its files are neither read nor saved: what reads such a path next may
+  take it for a way out.
   """
 
   use ExUnit.Case, async: false
@@ -19,7 +21,8 @@ defmodule HalC2.WorkspaceExactFilesPropTest do
 
   @bom "\uFEFF"
   @limit 1_048_576
-  @folders ["", "d", " d", "d ", " "]
+  @way_out "..\\d"
+  @folders ["", "d", " d", "d ", " ", "d\\e", @way_out]
   # The last two are one letter to a reader and two names on disk.
   @names ["a", " a", "a ", " a ", "  ", "a.", ".a", "...", ".a ", "\u00E9", "e\u0301"]
   @texts [:empty, :text, :bom, :bom_only, :two_boms, :late_bom]
@@ -86,6 +89,8 @@ defmodule HalC2.WorkspaceExactFilesPropTest do
 
   def next_state(state, _result, {:call, _, :remove, [file]}), do: Map.delete(state, file)
 
+  def next_state(state, _result, {:call, _, :save, [{@way_out, _}, _]}), do: state
+
   def next_state(state, _result, {:call, _, :save, [file, kind]}) do
     text = contents(kind)
     mark? = bom?(Map.get(state, file, "")) and not bom?(text)
@@ -93,6 +98,12 @@ defmodule HalC2.WorkspaceExactFilesPropTest do
   end
 
   def next_state(state, _result, _call), do: state
+
+  def postcondition(state, {:call, _, :save, [{@way_out, _}, _]}, {result, disk}),
+    do: match?({:error, %{"failure" => "workspace_path_outside_root"}}, result) and disk == state
+
+  def postcondition(_state, {:call, _, :read, [{@way_out, _}, _]}, result),
+    do: match?({:error, %{"failure" => "workspace_path_outside_root"}}, result)
 
   def postcondition(state, {:call, _, :save, [file, _]} = call, {result, disk}),
     do: result == {:ok, %{"relativePath" => path(file)}} and disk == next_state(state, nil, call)

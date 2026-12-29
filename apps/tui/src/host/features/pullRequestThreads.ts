@@ -1,11 +1,13 @@
 import type { PullRequestListEntry, ThreadId, ThreadPullRequestLink } from "@hal-c2/contracts";
 
 import { printable } from "../../controlCharacters.ts";
+import type { PullRequestLinkTarget } from "../../featureClient.ts";
 import { sigil } from "../../linkNames.ts";
+import { isSideChat, type TuiThreadShell } from "../../orchestrationV2Adapter.ts";
 import type { PickRequest } from "../composerState.ts";
 import { threadKey } from "../sidebarState.ts";
 import type { FeatureKit, FeatureWorkspace } from "./kit.ts";
-import { linkKey } from "./linkedPullRequests.ts";
+import { linkKey, type LinkKey } from "./linkedPullRequests.ts";
 import { refOf } from "./pullRequestList.ts";
 
 type Option = PickRequest["options"][number];
@@ -23,57 +25,137 @@ export function pullRequestThreads(
   startThreadOn: (workspace: FeatureWorkspace, projectId: string, reference: string) => void,
   reasonText: (error: unknown) => string,
 ) {
-  const nameOf = (entry: PullRequestListEntry) => `${sigil(entry.url)}${entry.number}`;
+  const nameOf = (entry: Pick<PullRequestLinkTarget, "url" | "number">) =>
+    `${sigil(entry.url)}${entry.number}`;
 
   const rowOf = (threadId: string) =>
     kit.store.getState().shell?.threads.find((thread) => thread.id === threadId);
 
-  const linkOf = (threadId: string, entry: PullRequestListEntry) => {
+  /** The pull requests the thread shows: not the layers of a stack the user took off it. */
+  const linksOf = (threadId: string) => {
     const { detail } = kit.store.getState();
     const links = (detail?.id === threadId ? detail : rowOf(threadId))?.pullRequests ?? [];
-    return links.find(
-      (link) => link.source !== "stack-dismissed" && linkKey(link) === linkKey(entry),
+    return links.filter((link) => link.source !== "stack-dismissed");
+  };
+
+  const linkOf = (threadId: string, entry: LinkKey) =>
+    linksOf(threadId).find((link) => linkKey(link) === linkKey(entry));
+
+  /** Whether news may still wake the thread. */
+  const mayWatch = (threadId: string) => {
+    const row = rowOf(threadId);
+    return (
+      row !== undefined &&
+      !row.archivedAt &&
+      row.settledOverride !== "settled" &&
+      row.lineage?.relationshipToParent !== "subagent"
     );
+  };
+
+  const targetOf = ({ host, repository, number, url }: PullRequestLinkTarget) => ({
+    host,
+    repository,
+    number,
+    url,
+  });
+
+  /** Tells the user what a change to a thread's links came to. */
+  const report = (change: Promise<void>, busy: string, done: string) => {
+    kit.status(busy, "busy");
+    void kit.track(
+      change.then(
+        () => kit.status(done, "success"),
+        (error: unknown) => kit.status(printable(reasonText(error)), "error"),
+      ),
+    );
+  };
+
+  const titleOf = (thread: { readonly title: string }) =>
+    printable(thread.title).trim() || "Untitled thread";
+
+  /** Threads of the pull request's own machine, the one used last first, to link it to one. */
+  const pickThread = (entry: PullRequestListEntry) => {
+    const shell = kit.store.getState().shell;
+    const projects = new Map(shell?.projects.map((project) => [project.id as string, project]));
+    const machine = projects.get(entry.projectId)?.machineId;
+    const mayLink = (thread: TuiThreadShell) =>
+      !thread.archivedAt &&
+      thread.lineage?.relationshipToParent !== "subagent" &&
+      !isSideChat(thread);
+    kit.menu({
+      title: `Link ${nameOf(entry)} to a thread`,
+      searchable: true,
+      emptyText: "No threads yet.",
+      options: (shell?.threads ?? [])
+        .filter((row) => mayLink(row) && projects.get(row.projectId)?.machineId === machine)
+        .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .map((row) => ({
+          label: titleOf(row),
+          description: [
+            printable(projects.get(row.projectId)?.title ?? ""),
+            ...(linkOf(row.id, entry) ? ["linked"] : []),
+          ].join(" · "),
+          value: row.id,
+        })),
+      onChoose: (id) => {
+        // The list may have changed while the picker was open.
+        const row = rowOf(id);
+        if (!row || !mayLink(row)) return kit.status("That thread is no longer there.", "warning");
+        const done = `${nameOf(entry)} is linked to ${titleOf(row)}.`;
+        if (linkOf(id, entry)) return kit.status(done, "info");
+        report(kit.client.linkPullRequest(row.id, targetOf(entry)), "Linking…", done);
+      },
+    });
+  };
+
+  /**
+   * The choice to link it, or to take the link back. A new thread's draft has nothing to link
+   * yet, so there it asks for a thread; an open thread without the link has "Watch for changes".
+   */
+  const linkOption = (entry: PullRequestListEntry) => {
+    if (kit.state.get("newThread")) {
+      return {
+        label: "Link to this thread",
+        description: "This one is not sent yet: choose a thread to link.",
+        value: "link",
+        run: () => pickThread(entry),
+      };
+    }
+    const { selection } = kit.store.getState();
+    if (selection?.kind !== "thread" || !linkOf(selection.id, entry)) return null;
+    const threadId = selection.id as ThreadId;
+    return {
+      label: "Unlink from this thread",
+      description: "The thread no longer shows it, and its news wakes nothing.",
+      value: "link",
+      run: () =>
+        report(
+          kit.client.unlinkPullRequest(threadId, targetOf(entry)),
+          "Unlinking…",
+          `${nameOf(entry)} is no longer linked.`,
+        ),
+    };
   };
 
   /** The choice to start or end the watch, for the thread open now; none where the MC refuses one. */
   const watchOption = (entry: PullRequestListEntry) => {
     const { selection } = kit.store.getState();
-    if (selection?.kind !== "thread") return null;
+    // Over a new thread's draft the selection is the thread behind it.
+    if (selection?.kind !== "thread" || kit.state.get("newThread")) return null;
     const threadId = selection.id as ThreadId;
     const link = linkOf(threadId, entry);
     const watching = link !== undefined && watched(link);
-    const row = rowOf(threadId);
-    const mayStart =
-      row !== undefined &&
-      !row.archivedAt &&
-      row.settledOverride !== "settled" &&
-      row.lineage?.relationshipToParent !== "subagent";
-    if (!watching && !mayStart) return null;
+    if (!watching && !mayWatch(threadId)) return null;
 
-    const run = () => {
-      const target = {
-        host: entry.host,
-        repository: entry.repository,
-        number: entry.number,
-        url: entry.url,
-      };
-      kit.status(watching ? "Ending the watch…" : "Starting the watch…", "busy");
-      void kit.track(
+    const run = () =>
+      report(
         // It may have been linked, or unlinked, while the menu was open.
-        (watching || linkOf(threadId, entry)
-          ? kit.client.watchPullRequest(threadId, target, !watching)
-          : kit.client.linkPullRequest(threadId, target)
-        ).then(
-          () =>
-            kit.status(
-              watching ? `No longer watching ${nameOf(entry)}.` : `Watching ${nameOf(entry)}.`,
-              "success",
-            ),
-          (error: unknown) => kit.status(printable(reasonText(error)), "error"),
-        ),
+        watching || linkOf(threadId, entry)
+          ? kit.client.watchPullRequest(threadId, targetOf(entry), !watching)
+          : kit.client.linkPullRequest(threadId, targetOf(entry)),
+        watching ? "Ending the watch…" : "Starting the watch…",
+        watching ? `No longer watching ${nameOf(entry)}.` : `Watching ${nameOf(entry)}.`,
       );
-    };
     return watching
       ? { label: "Stop watching", description: "Its news wakes this thread.", value: "watch", run }
       : {
@@ -100,7 +182,7 @@ export function pullRequestThreads(
           const live = here.filter((thread) => thread.settled !== true);
           const settled = here.filter((thread) => thread.settled === true);
           const optionOf = (description: string) => (thread: (typeof here)[number]) => ({
-            label: printable(thread.title) || "Untitled thread",
+            label: titleOf(thread),
             description,
             value: `open:${thread.id}`,
           });
@@ -150,5 +232,18 @@ export function pullRequestThreads(
     );
   };
 
-  return { watchOption, continueIn };
+  return {
+    linkOption,
+    watchOption,
+    continueIn,
+    nameOf,
+    titleOf,
+    rowOf,
+    linksOf,
+    linkOf,
+    targetOf,
+    mayWatch,
+    report,
+  };
 }
+export type PullRequestThreads = ReturnType<typeof pullRequestThreads>;

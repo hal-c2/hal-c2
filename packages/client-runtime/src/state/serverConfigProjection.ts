@@ -54,6 +54,7 @@ export function applyServerConfigProjection(
         config: {
           ...projection.config,
           keybindings: event.payload.keybindings,
+          keybindingRules: event.payload.keybindingRules ?? [],
           issues: event.payload.issues,
         },
         latestEvent: event,

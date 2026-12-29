@@ -1404,7 +1404,11 @@ async fn connection(mut stream: TcpStream, port: u16, io: Arc<Io>) {
         .map(|(_, handler)| handler.clone());
     if let Some(handler) = download {
         read_request(&mut stream).await;
-        let answer = handler(&target);
+        // Off the I/O thread: a handler may hold its answer back, and the
+        // socket goes on meanwhile.
+        let Ok(answer) = tokio::task::spawn_blocking(move || handler(&target)).await else {
+            return;
+        };
         let head = format!(
             "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             answer.status,

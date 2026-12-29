@@ -951,7 +951,9 @@ defmodule HalC2.Workspace do
       Path.type(home) != :absolute ->
         shown = normalize(directory)
 
-        with {:ok, path} <- inside(root, shown, fn _, message -> error.(message) end),
+        # `shown` has a Windows host's backslashes as slashes; one left is part of a name, of a
+        # folder called `..\archive` too. Reads and saves are kept from such a name.
+        with {:ok, path} <- inside(root, shown, fn _, message -> error.(message) end, ["/"]),
              do: {:ok, path, shown, root}
 
       ".." in Path.split(home) or mc_protected?(home) ->
@@ -1796,13 +1798,13 @@ defmodule HalC2.Workspace do
   end
 
   # A path under the root, which must stay under it once symlinks resolve.
-  defp inside(root, relative, error) do
+  defp inside(root, relative, error, separators \\ ["/", "\\"]) do
     relative = normalize(relative)
 
     # A `..` between backslashes is refused where they are part of a name too: what reads
     # the path next may take them for separators.
     cond do
-      Path.type(relative) != :relative or ".." in String.split(relative, ["/", "\\"]) ->
+      Path.type(relative) != :relative or ".." in String.split(relative, separators) ->
         error.("workspace_path_outside_root", "'#{relative}' is outside the workspace.")
 
       not within?(real(root), real(Path.join(root, relative))) ->

@@ -150,7 +150,7 @@ What a running plugin adds reaches every app connected to that machine:
 
 - **Pages** are tabs next to **Threads** at the top of the window. Switch with a
   click, the command palette or **Ctrl+Alt+]** and **Ctrl+Alt+[** (**⌘⌥]** and
-  **⌘⌥[** on macOS; **Ctrl+PgDn** and **Ctrl+PgUp** in the terminal client, where
+  **⌘⌥[** on macOS; **Ctrl+PageDown** and **Ctrl+PageUp** in the terminal client, where
   **Esc** also goes back to the threads). A plugin on several machines has one
   tab when they run the same version with the same page. Otherwise each different
   page has its own tab, named with its machines. On a phone the tabs sit above

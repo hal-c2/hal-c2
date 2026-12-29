@@ -277,6 +277,72 @@ step("the price cannot be saved until that is resolved", async (ctx: SettingsWor
   expect(documentAt(ctx, "server").writes).toEqual([]);
 });
 
+// providers/usage.feature: models that count as another, on the same page.
+
+/** Stages what the model counts as; empty is itself. The page is left at the list. */
+async function countAs(ctx: SettingsWorld, model: string, target: string) {
+  const listed = pageText(ctx)
+    .split("\n")
+    .some((line) => line.trim().startsWith(`${model} `));
+  // Its own row, not that of a model that counts as it.
+  if (listed) await chooseRow(ctx, `  ${model} `);
+  else {
+    await chooseRow(ctx, "Add model");
+    await fillField(ctx, model);
+  }
+  await chooseRow(ctx, "Count as");
+  await fillField(ctx, target);
+  await pressKey(ctx, "Esc");
+}
+
+const mappingsAt = (ctx: SettingsWorld) => documentAt(ctx, "laptop").settings.usageModelAliases;
+
+step(
+  "the model prices map {string} to {string}",
+  (ctx: SettingsWorld, model: string, target: string) => {
+    documentAt(ctx, "laptop").settings = { usageModelAliases: { [model]: target } };
+  },
+);
+step("the user maps {string} to {string}", async (ctx: SettingsWorld, from: string, to: string) => {
+  await openPrices(ctx);
+  expect(rowOf(ctx, to)).toBe(`${to} counts as ${from}`);
+  await countAs(ctx, from, to);
+});
+step("the mapping says it would loop", async (ctx: SettingsWorld) => {
+  expect(rowOf(ctx, "model-b")).toStartWith("model-b counts as model-a · would loop");
+  expect(await paneWords(ctx)).toContain(
+    "model-b would loop on laptop: model-b → model-a → model-b. Count one of them as itself first.",
+  );
+});
+step("the model prices cannot be saved until the loop is removed", async (ctx: SettingsWorld) => {
+  await chooseRow(ctx, "Save");
+  expect(documentAt(ctx, "laptop").writes).toEqual([]);
+  // Around three models, and a model as itself, are loops too.
+  await countAs(ctx, "model-b", "model-c");
+  expect(pageText(ctx)).not.toContain("loop");
+  await countAs(ctx, "model-c", "model-a");
+  expect(pageText(ctx).replace(/\s+/g, " ")).toContain("model-b → model-c → model-a → model-b");
+  await countAs(ctx, "model-c", "model-c");
+  expect(pageText(ctx).replace(/\s+/g, " ")).toContain("model-c → model-c");
+  await chooseRow(ctx, "Save");
+  expect(documentAt(ctx, "laptop").writes).toEqual([]);
+  await countAs(ctx, "model-c", "");
+  await countAs(ctx, "model-b", "model-a");
+  expect(rowOf(ctx, "model-b")).toContain("would loop");
+});
+step(
+  "clearing {string} to {string} and mapping {string} to {string} in one save is accepted",
+  async (ctx: SettingsWorld, cleared: string, _was: string, model: string, target: string) => {
+    await countAs(ctx, cleared, "");
+    expect(pageText(ctx)).not.toContain("loop");
+    await chooseRow(ctx, "Save");
+    await settle(ctx);
+    expect(mappingsAt(ctx)).toEqual({ [model]: target });
+    expect(documentAt(ctx, "laptop").writes).toHaveLength(1);
+    expect(rowOf(ctx, model)).toBe(`${model} counts as ${target}`);
+  },
+);
+
 step("the user is adding a price for a model", async (ctx: SettingsWorld) => {
   documentAt(ctx, "laptop");
   await openPrices(ctx);

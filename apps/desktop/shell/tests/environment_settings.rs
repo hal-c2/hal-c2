@@ -408,38 +408,51 @@ fn one_failing_target_does_not_hide_the_others_saves() {
 }
 
 #[test]
-fn a_target_that_has_not_answered_is_not_connected() {
+fn a_target_whose_settings_have_not_arrived_is_saved_and_an_unreachable_one_says_why() {
     let engine = ljos::engine();
-    let mc = ScriptedMc::new(|_, method, _| match method {
-        "hal-c2.readSettings" => Ok(json!({ "settings": {}, "version": 1 })),
+    let mc = ScriptedMc::new(|env, method, _| match (env, method) {
+        ("c", _) => Err(McError::new("Build box is offline.")),
+        (_, "hal-c2.readSettings") => Ok(json!({ "settings": { "y": 2 }, "version": 1 })),
         _ => Ok(json!({})),
     });
     let scope = EnvironmentSettings::new(mc.clone());
-    scope.set_targets(&ids(&["a", "b"]));
+    scope.set_targets(&ids(&["a", "b", "c"]));
     mc.send(
         &engine,
         &shape("a"),
-        json!({ "t": "config.settings", "settings": {} }),
+        json!({ "t": "config.settings", "settings": { "y": 2 } }),
     );
     let outcome = Rc::new(RefCell::new(None));
     scope.change(set("x", json!(1)), collect(&outcome)).unwrap();
     mc.deliver(&engine);
     let outcome = outcome.borrow().clone().unwrap();
-    assert_eq!(outcome.saved, 1);
-    assert_eq!(outcome.failed["b"], "Not connected.");
-    assert!(!mc.calls.borrow().iter().any(|(env, ..)| env == "b"));
+    assert_eq!(outcome.saved, 2);
+    assert_eq!(
+        outcome.failed.into_iter().collect::<Vec<_>>(),
+        [("c".to_string(), "Build box is offline.".to_string())]
+    );
+    // The edit is made on what the MC holds, not on the empty document here.
+    let written: Vec<_> = mc
+        .payloads("hal-c2.writeSettings")
+        .into_iter()
+        .map(|payload| payload["settings"].clone())
+        .collect();
+    assert_eq!(written, vec![json!({ "x": 1, "y": 2 }); 2]);
+}
 
-    // With nobody to write, the outcome comes back at once and `done` never runs.
+#[test]
+fn without_a_target_the_outcome_comes_back_at_once() {
+    let engine = ljos::engine();
+    let mc = idle();
     let nobody = EnvironmentSettings::new(mc.clone());
-    nobody.set_targets(&ids(&["z"]));
     let outcome = Rc::new(RefCell::new(None));
     let err = nobody
         .change(set("x", json!(1)), collect(&outcome))
         .unwrap_err();
-    assert_eq!(err.saved, 0);
-    assert_eq!(err.failed["z"], "Not connected.");
+    assert_eq!(err, Outcome::default());
     mc.deliver(&engine);
     assert!(outcome.borrow().is_none());
+    assert!(mc.calls.borrow().is_empty());
 }
 
 #[test]

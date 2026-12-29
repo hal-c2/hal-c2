@@ -13,6 +13,7 @@ import {
   ExternalLauncherError,
   ExternalLauncherUnknownEditorError,
   FilesLocalPathError,
+  ForwardCompatibleArray,
   FilesystemBrowseError,
   GitCommandError,
   GitManagerError,
@@ -35,6 +36,7 @@ import {
   ProjectWriteFileError,
   type ProjectWriteFileInput,
   ProviderAuthState,
+  ProviderInstallState,
   ProviderSetupError,
   PullRequestOperationError,
   PullRequestUnavailableError,
@@ -53,6 +55,7 @@ import {
   DiscoveredLocalServerList,
   PreviewError,
   ResourceTelemetrySnapshot,
+  SavedKeybindingRule,
   SpacePresenceStreamEvent,
   PreviewEvent,
   PreviewInvalidUrlError,
@@ -90,6 +93,7 @@ import {
   ProviderUploadFeedbackError,
   type PreviewAutomationHost,
   type McSettingsDocument,
+  type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
   type PluginEntry,
   type AwsStatus,
@@ -118,10 +122,12 @@ import {
   type ConnectionAttemptError,
   type PreparedConnection,
 } from "../connection/model.ts";
+import { refusalExplanation } from "../operations/refusalExplanation.ts";
 import { EarlierTurnsUnavailableError, type RpcSession } from "../rpc/session.ts";
 import type { EntityStreamFrame } from "../state/streamEntities.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import {
+  ClusterDisconnectedError,
   ClusterRpcError,
   ClusterSocket,
   type ClusterSocketOptions,
@@ -137,6 +143,7 @@ import { ThreadShapeFold, type ShapeEvent, type ShapeRow } from "./threadShape.t
 
 const decodeServerConfig = Schema.decodeUnknownSync(Schema.toCodecJson(ServerConfig));
 const decodeKeybindingRule = Schema.decodeUnknownOption(KeybindingRule);
+const decodeSavedRules = Schema.decodeUnknownSync(ForwardCompatibleArray(SavedKeybindingRule));
 const decodeLauncherError = Schema.decodeUnknownOption(ExternalLauncherError);
 
 /** An MC's keybinding rules, merged with the defaults and compiled. */
@@ -171,6 +178,7 @@ const decodeUsageLimitSources = Schema.decodeUnknownSync(
 );
 const decodeUsageLimitSourceError = Schema.decodeUnknownOption(UsageLimitSourceError);
 const decodeAuthState = Schema.decodeUnknownSync(Schema.toCodecJson(ProviderAuthState));
+const decodeInstallState = Schema.decodeUnknownSync(Schema.toCodecJson(ProviderInstallState));
 const decodeWorktreeSetup = Schema.decodeUnknownSync(Schema.toCodecJson(WorktreeSetupStreamEvent));
 const decodeScheduledTasks = Schema.decodeUnknownSync(Schema.toCodecJson(ScheduledTaskListResult));
 const decodeScheduledTaskError = Schema.decodeUnknownOption(ScheduledTaskError);
@@ -211,9 +219,35 @@ function settingsError(
  * the MC and of other clients (load balancing, for one), which a write leaves as they are.
  */
 function unknownSettings(document: unknown): Record<string, unknown> {
-  if (typeof document !== "object" || document === null) return {};
   return Object.fromEntries(
-    Object.entries(document).filter(([key]) => !(key in ServerSettings.fields)),
+    settingsEntries(document).filter(([key]) => !(key in ServerSettings.fields)),
+  );
+}
+
+function settingsEntries(document: unknown): Array<[string, unknown]> {
+  return typeof document === "object" && document !== null ? Object.entries(document) : [];
+}
+
+/**
+ * `document` without the settings the MC's `saved` one does not hold and this write leaves as
+ * they were `before`: they are defaults, which a write must not keep from following a later
+ * version's.
+ */
+function withoutUnsavedDefaults(
+  document: unknown,
+  saved: unknown,
+  before: unknown,
+  patch: ServerSettingsPatch,
+): Record<string, unknown> {
+  const held = new Map(settingsEntries(saved));
+  const unchanged = new Map(settingsEntries(before));
+  return Object.fromEntries(
+    settingsEntries(document).filter(
+      ([key, value]) =>
+        held.has(key) ||
+        key in patch ||
+        JSON.stringify(value) !== JSON.stringify(unchanged.get(key)),
+    ),
   );
 }
 
@@ -453,7 +487,7 @@ const SETTLED_MOST = 100;
  * An `RpcSession` for one MC of a protocol-3 cluster, carried over a shared
  * `ClusterSocket`. The shell and thread subscriptions and the server config are
  * served from shapes, so the environment state code runs unchanged; every other
- * RPC fails as unsupported until the MC serves it.
+ * RPC goes to the MC, but a stream fails as unsupported until it has a shape here.
  */
 export function makeV3Session(input: {
   readonly socket: ClusterSocket;
@@ -511,6 +545,27 @@ export function makeV3Session(input: {
       ),
     );
 
+    // What this MC last heard of another machine's shell, which it has while that machine
+    // is away too. It is read out of the rows held only while someone asks for it.
+    const peerListeners = new Set<(mc: string | null) => void>();
+    const peerShell = (environmentId: string) =>
+      Stream.callback<OrchestrationV2ShellSnapshot>((queue) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            const tell = (changed: string | null) => {
+              const peer = shellRows.peer(environmentId);
+              if (peer === null || (changed !== null && changed !== peer.mc)) return;
+              const [item] = new ShellShapeFold(peer.mc).shell(peer.rows);
+              if (item?.kind === "snapshot") Queue.offerAllUnsafe(queue, [item.snapshot]);
+            };
+            peerListeners.add(tell);
+            tell(null);
+            return tell;
+          }),
+          (tell) => Effect.sync(() => peerListeners.delete(tell)),
+        ),
+      );
+
     // Asks an MC that can read them out to leave the older settled threads out of the
     // shell. What it left out is asked for one request at a time, each going on from the
     // last, and the threads read reach every open shell as if the MC had sent them.
@@ -557,6 +612,8 @@ export function makeV3Session(input: {
       const onFrame = (frame: ShapeFrame): ReadonlyArray<OrchestrationV2ShellStreamItem> => {
         if (frame.t === "shell.mc" || frame.t === "shell.environment") {
           if (frame.t === "shell.mc" && frame.removed === true) shellRows.forget(String(frame.mc));
+          if (frame.t === "shell.environment")
+            shellRows.serves(String(frame.mc), frame.environment);
           for (const listener of memberListeners) listener();
           return [];
         }
@@ -591,6 +648,8 @@ export function makeV3Session(input: {
             const unsubscribe = socket.subscribeShell(
               (frame) => {
                 Queue.offerAllUnsafe(queue, onFrame(frame));
+                for (const tell of peerListeners)
+                  tell(frame.t === "shell" ? null : String(frame.mc));
                 if (shellRows.unsure(mc).size > 0) void checkUnsure();
               },
               () => shellRows.have(),
@@ -745,7 +804,11 @@ export function makeV3Session(input: {
               {
                 version: 1 as const,
                 type: "keybindingsUpdated" as const,
-                payload: { keybindings: resolveKeybindings(frame.rules), issues: [] },
+                payload: {
+                  keybindings: resolveKeybindings(frame.rules),
+                  keybindingRules: decodeSavedRules(frame.rules),
+                  issues: [],
+                },
               },
             ];
           if (frame.t === "config.providers")
@@ -869,12 +932,15 @@ export function makeV3Session(input: {
 
     const launchThread = forward(
       ORCHESTRATION_V2_WS_METHODS.launchThread,
-      (request: { readonly commandId: string; readonly projectId: string }, message) =>
-        new OrchestrationV2ThreadLaunchError({
+      (request: { readonly commandId: string; readonly projectId: string }, message, cause) => {
+        const explanation = refusalExplanation(cause)?.explanation;
+        return new OrchestrationV2ThreadLaunchError({
           commandId: request.commandId as never,
           projectId: request.projectId as never,
           message,
-        }),
+          ...(explanation === undefined ? {} : { explanation }),
+        });
+      },
     );
 
     const mutateProject = forward(
@@ -1294,6 +1360,14 @@ export function makeV3Session(input: {
         (frame) => setupError(request.instanceId, "subscribe", String(frame.reason), frame.detail),
       );
 
+    const providerInstallSubscribe = (request: { readonly instanceId: string }) =>
+      shapeStream(
+        socket,
+        { type: "providerInstall", mc, instanceId: request.instanceId },
+        (frame) => (frame.t === "providerInstall" ? [decodeInstallState(frame.state)] : []),
+        (frame) => setupError(request.instanceId, "subscribe", String(frame.reason), frame.detail),
+      );
+
     // ACP Registry search and installs run on the MC that will run the agent.
     const acpRegistryCommand = (tag: string) =>
       forward(tag, (_request: object, message, cause) =>
@@ -1454,7 +1528,12 @@ export function makeV3Session(input: {
         const next = mutation === undefined ? patched : withProviderInstance(patched, mutation);
         const document = Object.assign(
           unknownSettings(current.settings),
-          yield* encodeSettings(next),
+          withoutUnsavedDefaults(
+            yield* encodeSettings(next),
+            current.settings,
+            yield* encodeSettings(settings),
+            request.patch,
+          ),
         );
         // The MC applies a change of these itself, and one it is not sent leaves them as they
         // are: `next` says only that a token is saved.
@@ -1781,6 +1860,7 @@ export function makeV3Session(input: {
       ),
       [WS_METHODS.subscribeWorktreeSetup]: worktreeSetup,
       [WS_METHODS.worktreeSetupCancel]: cancelWorktreeSetup,
+      [WS_METHODS.providerInstallSubscribe]: providerInstallSubscribe,
       [WS_METHODS.providerAuthSubscribe]: providerAuthSubscribe,
       [WS_METHODS.providerAuthStart]: providerAuthCommand(WS_METHODS.providerAuthStart, "start"),
       [WS_METHODS.providerAuthRespond]: providerAuthCommand(
@@ -1832,15 +1912,32 @@ export function makeV3Session(input: {
       [WS_METHODS.subscribeServerLifecycle]: serverLifecycle,
     };
 
-    // Every other method fails in the shape its callers expect: a stream or an effect.
+    // A method with nothing of its own to do here is the MC's to answer, or to refuse: with the
+    // contract's error, else in its own words. What streams needs a shape of its own.
+    const asked = (tag: string, rpc: { readonly errorSchema: Schema.Top }) => {
+      const decode = Schema.decodeUnknownOption(
+        Schema.toCodecJson(rpc.errorSchema as Schema.Codec<unknown, unknown>),
+      );
+      return forward(tag, (_request: object, message, cause) =>
+        decode(cause instanceof ClusterRpcError ? cause.detail : undefined).pipe(
+          Option.getOrElse(() =>
+            cause instanceof ClusterRpcError || cause instanceof ClusterDisconnectedError
+              ? cause
+              : new ClusterRpcError(message, undefined, { cause }),
+          ),
+        ),
+      );
+    };
+    // Every method not served above.
     const client = new Proxy(served, {
       get(target, tag) {
         if (typeof tag !== "string") return undefined;
         const handler = target[tag];
         if (handler !== undefined) return handler;
         const rpc = WsRpcGroup.requests.get(tag);
-        const streaming = rpc !== undefined && RpcSchema.isStreamSchema(rpc.successSchema);
-        return () => (streaming ? Stream.fail(unsupported(tag)) : Effect.fail(unsupported(tag)));
+        if (rpc !== undefined && RpcSchema.isStreamSchema(rpc.successSchema))
+          return () => Stream.fail(unsupported(tag));
+        return rpc === undefined ? () => Effect.fail(unsupported(tag)) : asked(tag, rpc);
       },
     }) as unknown as WsRpcProtocolClient;
 
@@ -1873,6 +1970,7 @@ export function makeV3Session(input: {
               : new ClusterRpcError(String(cause), undefined, { cause }),
         }),
       mcMembers,
+      peerShell,
       subscribeStream,
       subscribeStoreSpace,
       subscribeAws,
@@ -1955,6 +2053,7 @@ export const connectV3Session = (
         Effect.map((session): RpcSession => ({
           ...session,
           closed: Deferred.await(closed),
+          busy: () => socket.busy(),
           forEnvironment,
         })),
       );

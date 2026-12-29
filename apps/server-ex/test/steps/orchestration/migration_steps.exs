@@ -825,6 +825,221 @@ defmodule HalC2.Steps.Orchestration.Migration do
     )
   end
 
+  # --- what the earlier install chose or settled by itself --------------------------
+
+  # The last activity is the end of the agent's turn, three minutes in; the rename and
+  # the idle session closing after it are none.
+  step "the snapshot settled {string} automatically at a sweep time long after its last activity",
+       %{args: [id]} = context do
+    sweep = @start + 5 * 86_400_000
+    session = &%{"session" => %{"status" => &1, "activeTurnId" => &2, "updatedAt" => iso(&3)}}
+
+    events = [
+      {"thread.created", Map.merge(thread(id), %{"threadId" => id, "updatedAt" => iso(@start)}),
+       @start},
+      {"thread.message-sent",
+       "m1"
+       |> message("user", "Hello", %{})
+       |> Map.merge(%{
+         "createdAt" => iso(@start + 60_000),
+         "updatedAt" => iso(@start + 60_000)
+       }), @start + 60_000},
+      {"thread.session-set", session.("running", "turn-1", @start + 61_000), @start + 61_000},
+      {"thread.session-set", session.("ready", nil, @start + 180_000), @start + 180_000},
+      {"thread.meta-updated", %{"title" => "Named", "updatedAt" => iso(@start + 600_000)},
+       @start + 600_000},
+      {"thread.session-set", session.("stopped", nil, @start + 900_000), @start + 900_000},
+      {"thread.settled", %{"settledAt" => iso(sweep), "updatedAt" => iso(sweep)}, sweep}
+    ]
+
+    # The background's thread has version 2 history, which that install's own
+    # repair had already corrected.
+    context
+    |> Map.update!(:snapshot, fn snapshot ->
+      Enum.reject(snapshot, &(elem(&1, 1) == id)) ++
+        for {type, payload, at} <- events,
+            do: {"thread", id, type, Map.put(payload, "threadId", id), at}
+    end)
+    |> Map.merge(%{v1_streams: [id], sweep: iso(sweep), last_activity: iso(@start + 180_000)})
+    |> damage("ALTER TABLE orchestration_events ADD COLUMN actor_kind TEXT", [])
+    |> damage("ALTER TABLE orchestration_events ADD COLUMN command_id TEXT", [])
+    |> damage(
+      """
+      UPDATE orchestration_events
+      SET actor_kind = 'server', command_id = 'server:auto-settle:' || stream_id
+      WHERE event_type = 'thread.settled' AND stream_id = ?1
+      """,
+      [id]
+    )
+  end
+
+  step "{string} is settled at the time of its last user message or turn activity",
+       %{args: [id]} = context do
+    assert %{"settledOverride" => "settled", "settledAt" => at} = entity(id, "thread", id)
+    assert at == context.last_activity
+    assert {"thread", %{"settledAt" => ^at}} = HalC2.Shell.row(node(), id)
+    Map.put(context, :settled_thread, id)
+  end
+
+  step "it is not settled at the sweep time", context do
+    id = context.settled_thread
+    refute entity(id, "thread", id)["settledAt"] == context.sweep
+    context
+  end
+
+  # With a second project, whose default the user did set.
+  step "the snapshot holds a project whose default model was set only when it was created",
+       context do
+    automatic = %{"instanceId" => "codex", "model" => "gpt-6-astra"}
+    chosen = %{"instanceId" => "claudeAgent", "model" => "opus"}
+
+    ~w(p-automatic p-chosen)
+    |> Enum.reduce(context, fn id, context ->
+      event(context, "project", id, "project.created", %{
+        "projectId" => id,
+        "title" => id,
+        "workspaceRoot" => Mc.tmp_dir(context.mc, id),
+        "scripts" => [],
+        "defaultModelSelection" => automatic
+      })
+    end)
+    |> event("project", "p-chosen", "project.meta-updated", %{
+      "projectId" => "p-chosen",
+      "defaultModelSelection" => chosen
+    })
+    |> Map.put(:chosen_model, chosen)
+  end
+
+  # Its later update is about something else.
+  step "the user never changed that default", context do
+    event(context, "project", "p-automatic", "project.meta-updated", %{
+      "projectId" => "p-automatic",
+      "title" => "Renamed"
+    })
+  end
+
+  step "the project has no default model", context do
+    assert %{"title" => "Renamed", "defaultModelSelection" => nil} =
+             entity("p-automatic", "project", "p-automatic")
+
+    assert {"project", %{"defaultModelSelection" => nil}} =
+             HalC2.Shell.row(node(), "p-automatic")
+
+    context
+  end
+
+  step "a project whose default model the user set keeps it", context do
+    chosen = context.chosen_model
+    assert entity("p-chosen", "project", "p-chosen")["defaultModelSelection"] == chosen
+
+    assert {"project", %{"defaultModelSelection" => ^chosen}} =
+             HalC2.Shell.row(node(), "p-chosen")
+
+    context
+  end
+
+  # In both forms an earlier install kept: activities on a version 1 thread, and
+  # requests on a version 2 one. Nothing in a version 2 log says a request is stale: it
+  # stays pending there, its provider gone. The question beside them can be answered.
+  step "the snapshot holds an approval request that was already answered or that the provider reported as stale",
+       context do
+    activity = fn kind, payload ->
+      %{"activity" => %{"kind" => kind, "payload" => payload, "createdAt" => iso(@start)}}
+    end
+
+    request = fn id, kind, status ->
+      %{
+        "id" => id,
+        "nodeId" => "node-#{id}",
+        "kind" => kind,
+        "status" => status,
+        "responseCapability" => %{"type" => "live", "providerSessionId" => "ps-1"},
+        "createdAt" => iso(@start),
+        "resolvedAt" => if(status != "pending", do: iso(@start + 1_000))
+      }
+    end
+
+    context = v1_thread(context, [{"user", "Fix the cart", []}])
+
+    context =
+      for {kind, payload} <- [
+            {"approval.requested", %{"requestId" => "answered"}},
+            {"approval.resolved", %{"requestId" => "answered", "decision" => "accept"}},
+            {"approval.requested", %{"requestId" => "stale"}},
+            {"provider.approval.respond.failed",
+             %{"requestId" => "stale", "detail" => "Unknown pending approval request: stale"}}
+          ],
+          reduce: context do
+        context ->
+          event(
+            context,
+            "thread",
+            "v1-thread",
+            "thread.activity-appended",
+            activity.(kind, payload)
+          )
+      end
+
+    for {id, kind, status} <- [
+          {"answered", "command", "pending"},
+          {"answered", "command", "resolved"},
+          {"stale", "command", "pending"},
+          {"question", "user_input", "pending"}
+        ],
+        reduce: context do
+      context ->
+        event(
+          context,
+          "thread",
+          "t1",
+          "runtime-request.updated",
+          request.(id, kind, status)
+        )
+    end
+  end
+
+  step "an approval answer with no request before it", context do
+    context
+    |> event("thread", "v1-thread", "thread.approval-response-requested", %{
+      "requestId" => "never-asked",
+      "decision" => "accept"
+    })
+    |> event("thread", "t1", "runtime-request.updated", %{
+      "id" => "never-asked",
+      "nodeId" => "node-never-asked",
+      "kind" => "command",
+      "status" => "resolved",
+      "createdAt" => iso(@start),
+      "resolvedAt" => iso(@start)
+    })
+  end
+
+  step "the thread shows no pending approval for them", context do
+    # The history around them came along, so nothing pending is not nothing imported.
+    assert World.thread(context, "Legacy work")["historyOrigin"] == "v1_import"
+    assert entity("t1", "runtime-request", "answered")["status"] == "resolved"
+    assert pending("v1-thread") == []
+    assert pending("t1") == ["question"]
+    context
+  end
+
+  step "its needs-attention count agrees with the approvals it still shows", context do
+    for id <- ["v1-thread", "t1"] do
+      assert {"thread", row} = HalC2.Shell.row(node(), id)
+      # The row lists them only when there are several.
+      asked = row["pendingRuntimeRequests"] || List.wrap(row["pendingRuntimeRequest"])
+      assert Enum.map(asked, & &1["id"]) == pending(id)
+    end
+
+    context
+  end
+
+  defp pending(thread_id) do
+    for %{"status" => "pending", "id" => id} <-
+          HalC2.StreamState.list(state(thread_id), "runtime-request"),
+        do: id
+  end
+
   # The events after `thread.created` for each unusable detail.
   defp unusable("a blank title"), do: [v1("thread.meta-updated", %{"title" => "  "})]
 

@@ -614,7 +614,7 @@ Feature: Claude
   # Upstream #27034: Ultracode became its own on/off option beside Fast at any effort, as in
   # Claude Desktop, instead of an effort that always ran extra high.
   # Upstream #30781: Sonnet 5.5 and Haiku 5.5 offer it too; Sonnet 5 does not.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Ultracode is its own option on <model>
     When the user opens the options for <model>
     Then <offered>
@@ -706,7 +706,7 @@ Feature: Claude
     And the same marker reads "Context compacted" with the token counts when it ends
 
   # Upstream #24176: on Linux with TMPDIR set, a running Bash command's output was looked for under /tmp and showed only once it finished.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A running Claude command shows its output on Linux when TMPDIR is set
     Given the MC runs on Linux with TMPDIR set to a folder other than "/tmp"
     And Claude is running a foreground Bash command that prints as it goes
@@ -730,7 +730,7 @@ Feature: Claude
   # Upstream #27935: the phone compacts a long idle Claude thread before sending, as the desktop does.
   # Upstream #34263: the phone compacted before sending without saying so; it now shows the same
   # choice, and dismissing it keeps the full history for one send.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Sending to a long idle Claude thread compacts it first
     Given a Claude thread with 140,000 tokens of history that has been idle for 2 hours
     Then the composer offers "Compact 140k" for the next send
@@ -739,16 +739,14 @@ Feature: Claude
     And "Carry on" is sent once compaction finishes
 
   # Upstream #25818: switched off, the chip reads "Keep" with the same token count.
-  # Blocked on "Sending to a long idle Claude thread compacts it first" (#1378).
-  @backlog @blocked @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Switching the compact chip to the full history keeps it for one send
     Given the composer offers "Compact 140k" on a long idle Claude thread
     When the user switches it to "Keep 140k" and sends "Carry on"
     Then "Carry on" is sent with the full history and nothing is compacted
     And the choice is cleared once that turn starts
 
-  # Blocked on "Sending to a long idle Claude thread compacts it first" (#1378).
-  @backlog @blocked @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-mc
   Scenario: A send that fails keeps the compact choice
     Given the user switched the compact chip to "Keep 140k" on a long idle Claude thread
     When the send fails
@@ -768,9 +766,7 @@ Feature: Claude
 
   # Upstream #25986: switching a cold idle Claude thread to another provider still triggered Claude
   # compaction before handing off.
-  # Blocked on "Sending to a long idle Claude thread compacts it first" (#1378): the MC has no
-  # compaction before a send and no compact chip yet, so there is nothing to switch away from.
-  @backlog @blocked @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Switching a cold idle Claude thread to another provider sends without compacting first
     Given a long idle Claude thread that would compact before its next Claude send
     When the user switches the thread's model to Codex
@@ -778,7 +774,7 @@ Feature: Claude
     When the user sends a message
     Then the thread hands off to Codex immediately without compacting Claude first
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A Claude thread that is not long and idle sends without compacting
     Given a Claude thread with <history> of history that has been idle for <idle>
     Then the composer offers no compact chip
@@ -790,8 +786,7 @@ Feature: Claude
       | 140,000 tokens | 10 minutes |
 
   # Upstream #24008: an instructed /compact ran a bare compaction before its own.
-  # Blocked on "Sending to a long idle Claude thread compacts it first" (#1378).
-  @backlog @blocked @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Only an ordinary message compacts first on a long idle Claude thread
     Given the composer offers "Compact 140k" on a long idle Claude thread
     When the user sends <message>
@@ -804,8 +799,7 @@ Feature: Claude
 
   # Upstream #24334: a compaction HAL-C2 starts showed a /compact bubble, a working row and a
   # divider, and the one before the cache expires sent a Done notification on every idle thread.
-  # Blocked on "Sending to a long idle Claude thread compacts it first" (#1378).
-  @backlog @blocked @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Compacting before a message on an idle Claude thread reads as one status
     Given the composer offers "Compact 140k" on a long idle Claude thread
     When the user sends "Carry on"
@@ -815,8 +809,7 @@ Feature: Claude
 
   # Upstream #25122: the MC's own compaction still turned threads Working everywhere their state
   # is listed, and moved them to the top when it ended.
-  # Blocked on compacting idle Claude threads before their prompt cache expires (#1378).
-  @backlog @blocked @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A compaction before the cache expires stays quiet
     Given idle Claude threads are compacted before their prompt cache expires
     When the MC compacts the idle thread "t1"
@@ -825,8 +818,7 @@ Feature: Claude
     And the timeline of "t1" shows "Context automatically compacted before cache expiry" with the token counts
 
   # Upstream #25122
-  # Blocked on compacting idle Claude threads before their prompt cache expires (#1378).
-  @backlog @blocked @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A compaction the MC started that fails still surfaces
     Given idle Claude threads are compacted before their prompt cache expires
     When the MC's compaction of the idle thread "t1" fails
@@ -834,8 +826,7 @@ Feature: Claude
 
   # Upstream #25122: the hidden "/compact" restarted the auto-settle clock and counted as the
   # thread's latest message.
-  # Blocked on compacting idle Claude threads before their prompt cache expires (#1378).
-  @backlog @blocked @mc
+  @mc
   Scenario: A compaction the MC started does not count as the thread's latest activity
     Given idle Claude threads are compacted before their prompt cache expires
     And the user's last message in "t1" was "Ship it"
@@ -844,8 +835,7 @@ Feature: Claude
     And "t1" settles on its own as if the compaction had not run
 
   # Upstream #25286: Mark unread rewound to the compaction's run, which came after the user's turn.
-  # Blocked on compacting idle Claude threads before their prompt cache expires (#1378).
-  @backlog @blocked @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A thread the MC compacted can still be marked unread
     Given idle Claude threads are compacted before their prompt cache expires
     And the user has read "t1"
@@ -854,7 +844,7 @@ Feature: Claude
     Then "t1" is unread on every device
 
   # Upstream #25122
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A "/compact" the user types is an ordinary turn
     When the user sends "/compact" to the idle Claude thread "t1"
     Then "t1" shows as Working until the compaction ends
@@ -1120,7 +1110,7 @@ Feature: Claude
     And a model in the catalog keeps the catalog's window
 
   # Upstream #36417: Claude hides the automatic compaction threshold when disabled.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Claude hides the automatic compaction threshold when disabled
     Given Claude has automatic compaction turned off
     When the user checks context usage
@@ -1143,7 +1133,7 @@ Feature: Claude
 
   # Upstream #29220: a compaction size set in Claude's own settings, not in HAL-C2, was not read,
   # so a 500,000-token setting looked like the model's whole window.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario Outline: The Claude context meter uses a compaction size set in Claude's <settings>
     Given HAL-C2 sets no compaction size for Claude
     And Claude's <settings> set it to compact at 500,000 tokens on a model with a larger window
@@ -1746,14 +1736,14 @@ Feature: Claude
     Then the subagent stays completed with "3 files"
 
   # Upstream #20856: workflow members stream their thinking and tool calls into their threads
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Claude workflow member's thread shows its work in order
     Given a Claude workflow is running with an agent "researcher"
     When "researcher" thinks, calls tools and replies
     Then the thread of "researcher" shows its thinking, its tool calls with their results and its replies in the order they happened
 
   # Upstream #20856: a member's tool call still open when it settles is marked interrupted
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A workflow member's tool call left open when it finishes is marked interrupted
     Given the Claude workflow agent "researcher" has a tool call that has not returned
     When "researcher" finishes
@@ -2222,7 +2212,7 @@ Feature: Claude
     And the thread does not stay busy afterwards
 
   # Upstream #19583: a /compact stopped by the usage limit fails on the limit
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A /compact stopped by the usage limit ends on the limit
     Given the user sent "/compact" to a Claude thread with a queued message after it
     When Claude stops the compaction because the usage limit was reached
@@ -2615,7 +2605,7 @@ Feature: Claude
     Then that message fails and the running background work is untouched
 
   # Upstream #16486: a background subagent keeps working after its parent's turn ended.
-  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile
   Scenario: A background Claude subagent's work shows while its parent is idle
     Given a Claude turn started a background subagent and ended
     When the subagent runs tools and writes its answer
@@ -2749,7 +2739,7 @@ Feature: Claude
 
   # Upstream #23037: compacting idle threads is a choice of three, the default for every Claude
   # instance; "When you return" is what Claude did before.
-  @backlog @mc @shared @plugin-claude
+  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile
   Scenario Outline: The idle compaction setting decides when a long idle Claude thread compacts
     Given idle Claude threads are set to compact "<when>"
     And a Claude thread with 140,000 tokens of history has been idle for 2 hours
@@ -2764,7 +2754,7 @@ Feature: Claude
 
   # Upstream #28532: "Before the cache expires" falls back to "When you return" when the thread
   # was not compacted in time, for example while the MC was not running.
-  @backlog @mc @shared @plugin-claude
+  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile
   Scenario: A thread that missed its compaction before the cache expired is offered it on return
     Given idle Claude threads are set to compact "Before the cache expires"
     And a long idle Claude thread was not compacted before its prompt cache expired
@@ -2954,7 +2944,9 @@ Feature: Claude
     And the skills of a disabled plugin are not
 
   # Upstream #18392: a Claude task list vanished from the composer as soon as a turn settled.
-  @backlog @shared @plugin-claude
+  # Client-only: the MC sends each task as Claude left it, and the composer tells from the run
+  # and the thread's provider what to show of it, so the feature's @mc keeps @backlog-mc.
+  @shared @backlog-mc @backlog-desktop @backlog-mobile @plugin-claude
   Scenario: Claude's unfinished task list stays with the composer between turns
     Given a Claude turn ended with tasks still unfinished
     Then the composer still shows the task list
@@ -3052,7 +3044,7 @@ Feature: Claude
     And a Stop hook warning or one that stops the agent continuing is still shown
   # Upstream #17042: a Claude subagent whose agent definition sets its own effort showed the
   # parent's effort, which it might never use.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Claude subagent shows only an effort it was started with or reported
     Given the agent of "t1" starts a Claude subagent whose agent definition sets its own effort
     And "t1" runs with effort "high"
@@ -3069,7 +3061,7 @@ Feature: Claude
 
   # Upstream #23629: with a maximum effort set in Claude Code's own settings, the composer still
   # offered and showed Max while the turn ran at the lower level.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Effort levels above Claude Code's own maximum are marked as capped
     Given Claude Code's own settings cap the effort at "xhigh"
     When the user opens the effort choices for a Claude model
@@ -3098,7 +3090,7 @@ Feature: Claude
 
   # Upstream #23648: a thread whose Claude scheduled its own wakeup and ended the turn left
   # Working as if done.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Claude thread waiting on a wakeup it scheduled stays working
     Given Claude scheduled a wakeup in ten minutes and ended its turn
     Then the thread is still shown as working
@@ -3301,6 +3293,16 @@ Feature: Claude
     And the user reverts to the turn before the /clear
     Then the next Claude process resumes the cleared session at that turn's message
 
+  # Claude looks a session up among those of the folder it runs in, so a thread whose project
+  # had moved to another folder started a new session, without the conversation.
+  @mc @plugin-claude
+  Scenario: A Claude thread keeps its conversation after its project moved to another folder
+    Given a Claude thread is running on an existing Claude session
+    And its project's folder was changed since
+    When the user sends the moved thread a message
+    Then Claude continues the conversation in the project's current folder
+    And the messages after it continue there too
+
   # Upstream #33806: Claude context meter honours CLAUDE_CODE_AUTO_COMPACT_WINDOW.
   @shared @priority-high
   Scenario: Claude's context meter follows its environment window
@@ -3309,7 +3311,7 @@ Feature: Claude
     Then the compaction marker uses the 150000 token window
 
   # Upstream #26668: Claude background commands show how long they have run.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Claude background commands show elapsed time
     When the user checks a command Claude is running in the background
     Then the user sees how long it has been running
@@ -3371,7 +3373,7 @@ Feature: Claude
     Then the thread shows those subagents as interrupted
 
   # Upstream #35333: subagent hover cards show reasoning effort again.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Claude subagents show their own reasoning effort
     Given a Claude subagent uses a different effort from its parent without an explicit effort in the Agent call
     When the user inspects the completed subagent
@@ -3391,14 +3393,14 @@ Feature: Claude
     Then the pool's cooldown ends in 5 minutes
 
   # Upstream #26732: include managed Claude skills in the skill menu.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Managed Claude skills take precedence
     Given Claude's system skills include a skill also defined by the user and project
     When the user chooses that skill in the composer
     Then the managed version is offered and used
 
   # Upstream #28024: honor custom Claude thinking choices.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Custom Claude models honour explicit thinking choices
     Given a custom Claude model is absent from the model catalogue
     When the user explicitly enables or disables thinking
@@ -3421,7 +3423,7 @@ Feature: Claude
     Then the parent stays asleep and its task stays open
 
   # Upstream #37019: show monitor commands in background work details.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Claude monitor keeps its launch command
     Given Claude started a monitor with a description and a shell command
     When the user inspects its background work after newer monitors finish
@@ -3449,7 +3451,7 @@ Feature: Claude
     Then it can display the structured data without waiting for the missing image
 
   # Upstream #34775: rename the native session when the thread title changes.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A changed thread title reaches the native Claude session
     Given the user renamed a thread with an existing Claude session
     When the next turn starts
@@ -3470,7 +3472,7 @@ Feature: Claude
     Then the new provider starts without requiring a force stop
 
   # Upstream #36879: Claude /rename now retitles the T3 thread.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A successful Claude rename updates the thread title
     When Claude confirms "/rename Fix checkout" in the current thread
     Then the thread is titled "Fix checkout"

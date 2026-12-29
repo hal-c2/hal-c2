@@ -36,13 +36,36 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   that says so takes the URL and the secret away. A task that becomes a webhook again
   gets a URL it never had before, and a signature with no secret is refused unless the
   webhook it stays keeps one. A task deleted and made again under the same id has a
-  new URL and starts with nothing counted, logged or seen. While the MC advertises a
+  new URL and starts with nothing counted, logged or seen.
+
+  A task may group its requests: one that names an item (`{{body.item}}`) and gets
+  through the checks above opens the item's window, or joins the open one, however busy
+  the task is. Its run starts once, at the deadline the first request set, with the
+  newest request and the prompt saved by then, whatever was edited meanwhile, restarts
+  and time with the MC down included; one cut short starts again with the same key
+  unless its flow had taken it (`cut/1`), and is then failed. A window whose task is
+  paused, made timed or due while the MC runs nothing on its own is dropped, logged as
+  paused, and its duplicate keys are let go. As many requests are on disk as windows are
+  open, none once they closed. A request that names no item runs at once.
+
+  The MC starts again with a policy that turns webhook tasks off, or without one
+  (`policy/1`). Under it every request on the task's URL is refused (403) and leaves no
+  trace, a window that comes due is dropped as one of a paused task is, and a save that
+  makes a webhook or leaves one on is refused and changes nothing, while one that keeps it
+  off, or takes the webhook away, is not. What the task was stays, and it lets requests
+  through again once the policy is gone.
+
+  An edit made on a schedule that another save changed since is refused and changes
+  nothing (`race/6`), and one on a task deleted since does not make it anew.
+
+  While the MC advertises a
   valid address for its webhooks (`webhookBaseUrl`, set, changed and cleared as the
   rest goes on) the URL it answers with after a save or a rotation is that address
   before the path, and with none or an invalid one it answers with the path alone
   (#2872).
 
-  Runs go to a fake that reports each firing to the test and returns at once, and
+  Runs go to a fake that reports each firing, with the prompt filled in for it, to the
+  test and returns at once, and
   each command waits for a started run to be recorded, so no request finds the task
   still running but the second of a `busy` pair, sent while the first one's run is
   held. The clock is the model's.
@@ -54,6 +77,7 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
 
   alias HalC2.ScheduledTasks
   alias HalC2.ScheduledTasks.Webhook
+  alias HalC2.Test.Policy
 
   @moduletag timeout: :infinity
 
@@ -105,6 +129,7 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
 
   defp setup do
     home = HalC2.Prop.scratch_home("scheduled-task-webhooks")
+    unlimited()
     :persistent_term.put(@clock, DateTime.to_unix(@start, :millisecond))
     Process.delete(@token)
     Process.put(@tokens, [])
@@ -120,8 +145,8 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
 
     # Returns at once, or, while `@hang` is set, reports its process and waits to be
     # released, or killed, a run the service stops during.
-    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _record, _key ->
-      send(test, :fired)
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn record, key ->
+      send(test, {:fired, key, prompt_of(record["webhookPrompt"])})
 
       if :persistent_term.get(@hang) do
         send(test, {:hung, self()})
@@ -148,6 +173,7 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
 
   defp teardown do
     HalC2.Prop.stop_services()
+    unlimited()
     :persistent_term.erase(@clock)
     :persistent_term.erase(@hang)
     Application.delete_env(:hal_c2, :scheduled_tasks_clock)
@@ -156,17 +182,27 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
     Application.delete_env(:hal_c2, :auto_actions)
   end
 
+  # The saved prompt's version and the request's text a filled-in prompt shows.
+  defp prompt_of(prompt) do
+    [_, version, text] = Regex.run(~r/^(v\d) .*>(\d)<\/request-data/s, prompt)
+    {version, String.to_integer(text)}
+  end
+
   # --- model ------------------------------------------------------------------
 
-  # task: nil, or what it was saved with (signed, filtered, replay, enabled) and whether
-  # it is still a webhook (webhook), not replaced by a timed schedule.
+  # task: nil, or what it was saved with (signed, filtered, replay, group: its window's
+  # seconds or nil, enabled, prompt) and whether it is still a webhook (webhook), not
+  # replaced by a timed schedule.
   # secret: whether a signing secret is stored. auto: whether the MC runs tasks itself.
   # hits: when requests passed the checks this minute (kept in memory).
   # logged: when ignored requests were written this minute (kept in memory).
   # keys: duplicate key => when it was seen. accepted: the accepted log's run statuses,
-  # newest first (≤ 50).
-  # ignored: the ignored log's outcomes, newest first (≤ 20).
+  # each with when its request came, as written, last first (≤ 50).
+  # ignored: the ignored log's outcomes, likewise (≤ 20).
+  # windows: item => its open window: opened, closes, the newest request's text and the
+  # duplicate keys of its requests.
   # running: whether a request's run is in flight (only within `busy`).
+  # allowed: whether the machine's policy lets webhook tasks run.
   # base: the address the MC advertises for its webhooks, nil when none is valid.
   def initial_state do
     %{
@@ -178,19 +214,20 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
       keys: %{},
       secret: false,
       auto: true,
+      allowed: true,
       accepted: [],
       ignored: [],
+      windows: %{},
       running: false
     }
   end
 
   def command(state) do
-    save =
-      {:call, __MODULE__, :save,
-       [oneof([false, true, :kept]), bool(), bool(), frequency([{4, true}, {1, false}])]}
+    save = {:call, __MODULE__, :save, settings()}
 
     auto = {:call, __MODULE__, :auto, [frequency([{3, true}, {1, false}])]}
     advertise = {:call, __MODULE__, :advertise, [oneof(Map.keys(@addresses))]}
+    policy = {:call, __MODULE__, :policy, [bool()]}
 
     cond do
       state.task == nil ->
@@ -198,140 +235,201 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
           {5, save},
           {1, {:call, __MODULE__, :advance, [advance()]}},
           {1, auto},
-          {1, advertise}
+          {1, advertise},
+          {1, policy}
         ])
 
       not state.task.webhook ->
-        frequency([{5, save}, {1, auto}, {1, advertise}, {1, {:call, __MODULE__, :delete, []}}])
+        frequency([
+          {5, save},
+          {1, auto},
+          {1, advertise},
+          {1, policy},
+          {1, {:call, __MODULE__, :delete, []}}
+        ])
 
       true ->
-        webhook_commands(save, auto, advertise)
+        # Turned off, it is soon back on: little gets through meanwhile.
+        weight = if state.allowed, do: 1, else: 6
+        [{weight, policy} | webhook_commands(state, save, auto, advertise)] |> frequency()
     end
   end
 
-  defp webhook_commands(save, auto, advertise) do
-    frequency([
+  # A save's signature, filter, duplicate key, window and whether the task is on.
+  defp settings do
+    [
+      oneof([false, true, :kept]),
+      bool(),
+      bool(),
+      oneof([nil, 60, 90]),
+      frequency([{4, true}, {1, false}])
+    ]
+  end
+
+  defp webhook_commands(state, save, auto, advertise) do
+    cut = if cut?(state), do: [{6, {:call, __MODULE__, :cut, [bool()]}}], else: []
+
+    [
       {2, save},
       {1, auto},
       {1, advertise},
-      {2, {:call, __MODULE__, :edit, [oneof([:as_read, :omitted, :timed, :replace])]}},
-      {10, {:call, __MODULE__, :deliver, [oneof([:match, :miss, :forged]), key()]}},
-      {2, {:call, __MODULE__, :busy, [key(), key()]}},
+      {3, {:call, __MODULE__, :edit, [oneof([:as_read, :omitted, :timed, :replace]), prompt()]}},
+      {2, {:call, __MODULE__, :race, [prompt() | settings()]}},
+      {12,
+       {:call, __MODULE__, :deliver,
+        [frequency([{4, :match}, {1, :miss}, {1, :forged}]), key(), item(), text()]}},
+      {2, {:call, __MODULE__, :busy, [key(), key(), item(), text()]}},
       {1, {:call, __MODULE__, :burst, []}},
       {3, {:call, __MODULE__, :advance, [advance()]}},
-      {2, {:call, __MODULE__, :restart, []}},
+      {2, {:call, __MODULE__, :restart, [oneof([0, 0, 30_000, 61_000])]}},
       {1, {:call, __MODULE__, :stopped, [key()]}},
-      {3, {:call, __MODULE__, :unsaved, [key()]}},
+      {3, {:call, __MODULE__, :unsaved, [key(), item(), text()]}},
       {1,
        {:call, __MODULE__, :rotate,
         [oneof([:current, :stale]), frequency([{3, :up}, {1, :down}])]}},
       {1, {:call, __MODULE__, :delete, []}}
-    ])
+      | cut
+    ]
   end
 
   defp key, do: oneof(["k1", "k2", "k3"])
+  defp prompt, do: oneof(["v1", "v2"])
+  # What a request is about; an empty one is about nothing a window can group by.
+  defp item, do: oneof(["a", "b", ""])
+  defp text, do: integer(1, 9)
   defp advance, do: oneof([1_000, 30_000, 61_000, 8 * 86_400_000])
 
   def precondition(_state, {:call, _, :save, _}), do: true
   def precondition(_state, {:call, _, :advance, _}), do: true
   def precondition(_state, {:call, _, :auto, _}), do: true
   def precondition(_state, {:call, _, :advertise, _}), do: true
+  def precondition(_state, {:call, _, :policy, _}), do: true
   def precondition(%{task: task}, {:call, _, :delete, _}), do: task != nil
+  def precondition(state, {:call, _, :cut, _}), do: webhook?(state) and cut?(state)
   def precondition(state, _call), do: webhook?(state)
 
-  def next_state(state, _result, {:call, _, :save, [signed, filtered, replay, enabled]}) do
-    if refused_save?(state, signed) do
-      state
-    else
-      %{
-        state
-        | task: %{
-            signed: signed != false,
-            filtered: filtered,
-            replay: replay,
-            enabled: enabled,
-            webhook: true
-          },
-          # A secret sent is kept, one left out stays as stored while the task stays a
-          # webhook; one that becomes a webhook starts with none.
-          secret: signed != false or (webhook?(state) and state.secret)
-      }
-    end
-  end
+  def next_state(state, _result, {:call, _, :save, settings}), do: saved(state, settings)
 
   def next_state(state, _result, {:call, _, :auto, [on]}), do: %{state | auto: on}
 
   def next_state(state, _result, {:call, _, :advertise, [address]}),
     do: %{state | base: @addresses[address]}
 
-  def next_state(state, _result, {:call, _, :edit, [:replace]}),
-    do: %{state | task: %{state.task | webhook: false}, secret: false}
+  # The MC starts under the policy, which forgets the minute's counts.
+  def next_state(state, _result, {:call, _, :policy, [allowed]}),
+    do: elem(advanced(%{state | allowed: allowed, hits: [], logged: []}, 0), 0)
 
-  def next_state(state, _result, {:call, _, :deliver, [kind, key]}),
-    do: elem(delivered(state, kind, key), 0)
+  def next_state(state, _result, {:call, _, :edit, [:replace, prompt]}),
+    do: settled(%{state | task: %{state.task | webhook: false, prompt: prompt}, secret: false})
 
-  def next_state(state, _result, {:call, _, :busy, [first, second]}),
-    do: elem(busy_model(state, first, second), 0)
+  def next_state(state, _result, {:call, _, :edit, [:timed, _prompt]}), do: state
+
+  def next_state(state, _result, {:call, _, :edit, [_kind, prompt]}),
+    do: if(kept_on?(state), do: state, else: put_in(state.task.prompt, prompt))
+
+  def next_state(state, _result, {:call, _, :race, [prompt | settings]}),
+    do: elem(race_model(state, prompt, settings), 0)
+
+  def next_state(state, _result, {:call, _, :deliver, [kind, key, item, text]}),
+    do: elem(delivered(state, kind, key, item, text), 0)
+
+  def next_state(state, _result, {:call, _, :busy, args}), do: elem(busy_model(state, args), 0)
 
   def next_state(state, _result, {:call, _, :burst, []}), do: burst_model(state)
-  def next_state(state, _result, {:call, _, :advance, [ms]}), do: %{state | now: state.now + ms}
-  def next_state(state, _result, {:call, _, :restart, []}), do: %{state | hits: [], logged: []}
+  def next_state(state, _result, {:call, _, :advance, [ms]}), do: elem(advanced(state, ms), 0)
+
+  def next_state(state, _result, {:call, _, :restart, [ms]}),
+    do: elem(advanced(%{state | hits: [], logged: []}, ms), 0)
+
+  def next_state(state, _result, {:call, _, :cut, [taken]}), do: elem(cut_model(state, taken), 0)
 
   def next_state(state, _result, {:call, _, :stopped, [key]}),
     do: elem(stopped_model(state, key), 0)
 
-  def next_state(state, _result, {:call, _, :unsaved, [key]}),
-    do: elem(unsaved_model(state, key), 0)
+  def next_state(state, _result, {:call, _, :unsaved, args}),
+    do: elem(unsaved_model(state, args), 0)
 
   # A rotation with the scheduler down restarts it, which forgets the minute's counts.
   def next_state(state, _result, {:call, _, :rotate, [_seen, :down]}),
     do: %{state | hits: [], logged: []}
 
   def next_state(state, _result, {:call, _, :rotate, _}), do: state
-  def next_state(state, _result, {:call, _, :edit, _}), do: state
 
   def next_state(state, _result, {:call, _, :delete, []}),
-    do: %{initial_state() | now: state.now, auto: state.auto, base: state.base}
+    do: Map.merge(initial_state(), Map.take(state, [:now, :auto, :allowed, :base]))
 
   # Watchers are told when the request wrote an entry, and only then; no URL the task
   # had before gets in.
-  def postcondition(state, {:call, _, :deliver, [kind, key]}, {outcome, fired, log, told, old}) do
-    {next, expected} = delivered(state, kind, key)
+  def postcondition(
+        state,
+        {:call, _, :deliver, [kind, key, item, text]},
+        {outcome, fired, log, told, old}
+      ) do
+    {next, expected} = delivered(state, kind, key, item, text)
 
-    outcome == expected and fired == if(expected == :accepted, do: 1, else: 0) and
+    outcome == expected and fired == runs(state, [{expected, text}]) and
       log == log_of(next) and told == written?(state, next, expected) and
       Enum.all?(old, &(&1 == :not_found))
   end
 
   # The second request comes while the first one's run is held, and tells watchers as
   # the one above does.
-  def postcondition(state, {:call, _, :busy, [first, second]}, {outcomes, fired, log, told}) do
-    {next, [expected_first, expected_second], during, after_second} =
-      busy_model(state, first, second)
+  def postcondition(
+        state,
+        {:call, _, :busy, [_, _, _, text] = args},
+        {outcomes, fired, log, told}
+      ) do
+    {next, [expected_first, expected_second] = expected, during, after_second} =
+      busy_model(state, args)
 
-    outcomes == [expected_first, expected_second] and
-      fired == Enum.count(outcomes, &(&1 == :accepted)) and log == log_of(next) and
-      told == written?(during, after_second, expected_second)
+    outcomes == expected and
+      fired == runs(state, [{expected_first, 0}, {expected_second, text}]) and
+      log == log_of(next) and told == written?(during, after_second, expected_second)
   end
 
   def postcondition(state, {:call, _, :burst, []}, {outcomes, fired, log}) do
     {next, expected} = burst_outcomes(state)
 
-    outcomes == expected and fired == Enum.count(expected, &(&1 == :accepted)) and
+    outcomes == expected and fired == runs(state, Enum.map(expected, &{&1, 0})) and
       log == log_of(next)
   end
 
-  def postcondition(state, {:call, _, :restart, []}, log), do: log == log_of(state)
+  # The windows due by then ran, or were dropped, once each and no other.
+  def postcondition(state, {:call, _, :advance, [ms]}, {fired, log}) do
+    {next, expected} = advanced(state, ms)
+    fired == expected and log == log_of(next)
+  end
+
+  def postcondition(state, {:call, _, :policy, [allowed]}, {fired, log}) do
+    {next, expected} = advanced(%{state | allowed: allowed}, 0)
+    fired == expected and log == log_of(next)
+  end
+
+  def postcondition(state, {:call, _, :restart, [ms]}, {fired, log}) do
+    {next, expected} = advanced(state, ms)
+    fired == expected and log == log_of(next)
+  end
+
+  # A window's run cut short by a restart: started again under its key, unless its flow
+  # had taken it.
+  def postcondition(state, {:call, _, :cut, [taken]}, {keys, fired, log}) do
+    {next, expected} = cut_model(state, taken)
+    length(Enum.uniq(keys)) == 1 and fired == expected and log == log_of(next)
+  end
 
   def postcondition(state, {:call, _, :stopped, [key]}, {outcome, log}) do
     {next, expected} = stopped_model(state, key)
     outcome == expected and log == log_of(next)
   end
 
-  def postcondition(state, {:call, _, :unsaved, [key]}, {outcomes, fired, log}) do
-    {next, expected} = unsaved_model(state, key)
+  def postcondition(
+        state,
+        {:call, _, :unsaved, [_, _, text] = args},
+        {outcomes, fired, log}
+      ) do
+    {next, expected} = unsaved_model(state, args)
 
-    outcomes == expected and fired == Enum.count(expected, &(&1 == :accepted)) and
+    outcomes == expected and fired == runs(state, Enum.map(expected, &{&1, text})) and
       log == log_of(next)
   end
 
@@ -342,23 +440,27 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   # still works. (Whether it told anyone is not checked: a run an earlier command killed
   # may tell watchers at any moment.)
   def postcondition(state, {:call, _, :rotate, [:current, scheduler]}, result) do
-    match?({:rotated, :not_found, :not_found, :ok, _, _}, result) and
+    match?({:rotated, :not_found, :not_found, _, _, _}, result) and
+      elem(result, 3) == works(state) and
       elem(result, 4) in if(scheduler == :up, do: [:clean], else: [:clean, :untold]) and
       elem(result, 5) == state.base
   end
 
-  def postcondition(_state, {:call, _, :rotate, [:stale, _]}, result),
-    do: match?({:refused, :ok, told} when told != :leaked, result)
+  def postcondition(state, {:call, _, :rotate, [:stale, _]}, result),
+    do:
+      match?({:refused, _, told} when told != :leaked, result) and elem(result, 1) == works(state)
 
   # The deleted task's URL is gone. One made again under its id starts empty: the model
   # forgets everything, so anything the service kept shows in the next request's answer.
-  def postcondition(_state, {:call, _, :delete, []}, old), do: old == :not_found
+  # The requests of its windows are off the disk, and an edit made on it is refused.
+  def postcondition(_state, {:call, _, :delete, []}, result),
+    do: result == {:not_found, 0, :refused, false}
 
   # A save keeps the URL of a task that is a webhook already and gives any other one a
   # URL never seen before. A signature with no secret is refused unless one is stored.
-  def postcondition(state, {:call, _, :save, [signed | _]}, result) do
+  def postcondition(state, {:call, _, :save, [signed, _, _, _, enabled]}, result) do
     cond do
-      refused_save?(state, signed) -> result == :refused
+      refused_save?(state, signed, enabled) -> result == :refused
       webhook?(state) -> result == {:ok, :same, state.base}
       true -> result == {:ok, :fresh, state.base}
     end
@@ -367,18 +469,138 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   # Saved unless it sent a timed schedule without saying it replaces the webhook; the
   # URL runs the task unless the webhook was replaced. The deliveries after it check the
   # rest is kept.
-  def postcondition(_state, {:call, _, :edit, [kind]}, result),
-    do: result == {kind != :timed, kind != :replace}
+  def postcondition(state, {:call, _, :edit, [kind, _prompt]}, result) do
+    saved? = kind == :replace or (kind != :timed and not kept_on?(state))
+    result == {saved?, if(kind == :replace, do: :not_found, else: works(state))}
+  end
+
+  def postcondition(state, {:call, _, :race, [prompt | settings]}, result) do
+    {next, edited?} = race_model(state, prompt, settings)
+
+    result ==
+      {if(refused_save?(state, hd(settings), List.last(settings)), do: :refused, else: :ok),
+       edited?, log_of(next)}
+  end
 
   def postcondition(_state, _call, _result), do: true
 
   defp webhook?(state), do: state.task != nil and state.task.webhook
 
-  defp refused_save?(state, signed),
-    do: signed == :kept and not (webhook?(state) and state.secret)
+  # What a request on the task's own URL finds.
+  defp works(state), do: if(state.allowed, do: :ok, else: :blocked)
+
+  # Whether an edit that leaves the task on is refused.
+  defp kept_on?(state), do: not state.allowed and state.task.enabled
+
+  defp refused_save?(state, signed, enabled) do
+    (signed == :kept and not (webhook?(state) and state.secret)) or
+      (not state.allowed and (enabled or not webhook?(state)))
+  end
+
+  defp saved(state, [signed, filtered, replay, group, enabled]) do
+    if refused_save?(state, signed, enabled) do
+      state
+    else
+      settled(%{
+        state
+        | task: %{
+            signed: signed != false,
+            filtered: filtered,
+            replay: replay,
+            group: group,
+            enabled: enabled,
+            prompt: "v0",
+            webhook: true
+          },
+          # A secret sent is kept, one left out stays as stored while the task stays a
+          # webhook; one that becomes a webhook starts with none.
+          secret: signed != false or (webhook?(state) and state.secret)
+      })
+    end
+  end
+
+  # A client reads the task, another saves it, and the first then saves its edit of the
+  # prompt with the schedule it read, made on that one: only if it is still the task's.
+  defp race_model(%{task: read} = state, prompt, settings) do
+    next = saved(state, settings)
+    schedule = &Map.take(&1, [:signed, :filtered, :replay, :group])
+
+    if schedule.(next.task) == schedule.(read) and (next.allowed or not read.enabled),
+      do: {settled(%{next | task: %{read | prompt: prompt}}), true},
+      else: {next, false}
+  end
+
+  # A task that is paused or no webhook drops its open windows.
+  defp settled(state) do
+    if webhook?(state) and state.task.enabled,
+      do: state,
+      else: dropped(state, Map.keys(state.windows))
+  end
+
+  # Windows that run nothing are logged as paused, and their duplicate keys let go.
+  defp dropped(state, items) do
+    {gone, windows} = Map.split(state.windows, items)
+
+    %{
+      state
+      | windows: windows,
+        keys: Map.drop(state.keys, Enum.flat_map(gone, fn {_, window} -> window.keys end)),
+        ignored:
+          Enum.take(for({_, window} <- gone, do: {window.opened, "paused"}) ++ state.ignored, 20)
+    }
+  end
+
+  # The clock moved on: what the windows due by then do, and the runs they start.
+  defp advanced(state, ms) do
+    state = %{state | now: state.now + ms}
+
+    due =
+      state.windows
+      |> Enum.filter(fn {_, window} -> window.closes <= state.now end)
+      |> Enum.sort_by(fn {_, window} -> window.closes end)
+
+    items = Enum.map(due, &elem(&1, 0))
+
+    if state.auto and state.allowed do
+      ran = for {_, window} <- due, do: {window.opened, "succeeded"}
+
+      {%{
+         state
+         | windows: Map.drop(state.windows, items),
+           accepted: Enum.take(Enum.reverse(ran) ++ state.accepted, 50)
+       }, Enum.sort(for {_, window} <- due, do: {state.task.prompt, window.text})}
+    else
+      {dropped(state, items), []}
+    end
+  end
+
+  # Whether one window is the next to close, and would run.
+  defp cut?(state) do
+    closes = state.windows |> Enum.map(fn {_, window} -> window.closes end) |> Enum.sort()
+    state.auto and state.allowed and closes != [] and closes == Enum.uniq(closes)
+  end
+
+  defp cut_model(state, taken) do
+    {item, window} = Enum.min_by(state.windows, fn {_, window} -> window.closes end)
+    status = if taken, do: "failed", else: "succeeded"
+    run = {state.task.prompt, window.text}
+
+    {%{
+       state
+       | now: window.closes,
+         hits: [],
+         logged: [],
+         windows: Map.delete(state.windows, item),
+         accepted: Enum.take([{window.opened, status} | state.accepted], 50)
+     }, if(taken, do: [run], else: [run, run])}
+  end
+
+  # The runs requests started at once, given the outcome and text of each.
+  defp runs(state, requests),
+    do: Enum.sort(for {:accepted, text} <- requests, do: {state.task.prompt, text})
 
   # What one request does to the model, and its outcome.
-  defp delivered(state, kind, key) do
+  defp delivered(state, kind, key, item \\ "", text \\ 0) do
     task = state.task
     now = state.now
     hits = recent(state.hits, now)
@@ -386,6 +608,9 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
     state = %{state | hits: hits, keys: keys}
 
     cond do
+      not state.allowed ->
+        {state, :blocked}
+
       task.signed and kind == :forged ->
         {ignore(state, "rejected"), :unauthorized}
 
@@ -407,30 +632,50 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
       task.replay and map_size(keys) >= @keys ->
         {ignore(%{state | hits: [now | hits]}, "rateLimited"), :rate_limited}
 
+      task.group && item != "" ->
+        state = %{state | hits: [now | hits]}
+        state = if task.replay, do: put_in(state.keys[key], now), else: state
+        opened = %{opened: now, closes: now + task.group * 1_000, keys: []}
+        window = Map.get(state.windows, item, opened)
+
+        window =
+          Map.merge(window, %{
+            text: text,
+            keys: if(task.replay, do: [key | window.keys], else: window.keys)
+          })
+
+        joined = %{state | windows: Map.put(state.windows, item, window)}
+
+        if is_map_key(state.windows, item),
+          do: {ignore(joined, "duplicate"), :coalesced},
+          else: {joined, :opened}
+
       state.running ->
         {ignore(%{state | hits: [now | hits]}, "busy"), :busy}
 
       true ->
         keys = if task.replay, do: Map.put(keys, key, now), else: keys
 
-        accepted = Enum.take(["succeeded" | state.accepted], 50)
+        accepted = Enum.take([{now, "succeeded"} | state.accepted], 50)
         {%{state | hits: [now | hits], keys: keys, accepted: accepted}, :accepted}
     end
   end
 
-  # Whether a request that took the model from `state` to `next` wrote a log entry.
-  defp written?(_state, _next, :accepted), do: true
+  # Whether a request that took the model from `state` to `next` told the watchers: it
+  # wrote a log entry, or joined a window.
+  defp written?(_state, _next, outcome) when outcome in [:accepted, :opened, :coalesced],
+    do: true
 
   defp written?(state, next, _outcome),
     do: length(next.logged) > length(recent(state.logged, state.now))
 
-  # Two matching requests in one instant, the second while the first's run (if it
-  # started one) is still in flight; that run then ends. Also gives the model just
-  # before and after the second, to say whether it wrote an entry.
-  defp busy_model(state, first, second) do
+  # Two matching requests in one instant, the first about no item, the second while the
+  # first's run (if it started one) is still in flight; that run then ends. Also gives the
+  # model just before and after the second, to say whether it wrote an entry.
+  defp busy_model(state, [first, second, item, text]) do
     {after_first, expected_first} = delivered(state, :match, first)
     during = %{after_first | running: expected_first == :accepted}
-    {after_second, expected_second} = delivered(during, :match, second)
+    {after_second, expected_second} = delivered(during, :match, second, item, text)
 
     {%{after_second | running: false}, [expected_first, expected_second], during, after_second}
   end
@@ -444,7 +689,7 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
       else: %{
         state
         | logged: [state.now | logged],
-          ignored: Enum.take([outcome | state.ignored], 20)
+          ignored: Enum.take([{state.now, outcome} | state.ignored], 20)
       }
   end
 
@@ -466,34 +711,49 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
 
     next =
       if outcome == :accepted,
-        do: %{next | accepted: ["failed" | tl(next.accepted)]},
+        do: %{next | accepted: [{state.now, "failed"} | tl(next.accepted)]},
         else: next
 
     {%{next | hits: [], logged: []}, outcome}
   end
 
   # Two matching requests with one key while the file cannot be written: the first finds
-  # it out, the second comes with that known.
-  defp unsaved_model(state, key) do
+  # it out, the second comes with that known. One that would have joined a window leaves
+  # it its request, the newest there is, though its sender is to send it again.
+  defp unsaved_model(state, [key, item, text]) do
     Enum.reduce(1..2, {state, []}, fn _, {state, outcomes} ->
-      {next, outcome} = delivered(state, :match, key)
+      {next, outcome} = delivered(state, :match, key, item, text)
 
-      if outcome == :accepted and state.task.replay,
-        do: {%{state | hits: next.hits}, outcomes ++ [:unsaved]},
-        else: {next, outcomes ++ [outcome]}
+      cond do
+        outcome == :coalesced ->
+          state = put_in(state.windows[item].text, text)
+          {%{state | hits: next.hits}, outcomes ++ [:unsaved]}
+
+        outcome == :opened or (outcome == :accepted and state.task.replay) ->
+          {%{state | hits: next.hits}, outcomes ++ [:unsaved]}
+
+        true ->
+          {next, outcomes ++ [outcome]}
+      end
     end)
   end
 
   defp recent(times, now), do: Enum.filter(times, &(now - &1 < @minute))
 
-  defp log_of(state), do: {state.accepted, state.ignored}
+  # The log as it is read, by when each request came, an open window among those let in,
+  # and how many requests are on disk: one of each open window.
+  defp log_of(state) do
+    open = for {_, window} <- state.windows, do: {window.opened, nil}
+    by_time = &for {_, shown} <- Enum.sort_by(&1, fn {at, _} -> at end, :desc), do: shown
+    {by_time.(state.accepted ++ open), by_time.(state.ignored), map_size(state.windows)}
+  end
 
   # --- the service -------------------------------------------------------------
 
   # A save with no signature, one with its secret, or one leaving the secret as stored
   # (`:kept`). `{:ok, :same | :fresh | :reused, base}` says whether the URL's token is the one
   # before the save, one never seen, or an older one; `:refused` when it is not saved.
-  def save(signed, filtered, replay, enabled) do
+  def save(signed, filtered, replay, group, enabled) do
     flush()
 
     signature = %{"header" => "X-Hub-Signature-256", "encoding" => "hex", "prefix" => "sha256="}
@@ -511,14 +771,18 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
           do: [%{"path" => "body.action", "op" => "equals", "value" => "opened"}],
           else: []
         ),
-      "dedupe" => if(replay, do: %{"replayKey" => "{{headers.x-request-id}}"}, else: %{})
+      "dedupe" => %{
+        "replayKey" => if(replay, do: "{{headers.x-request-id}}"),
+        "coalesceKey" => if(group, do: "{{body.item}}"),
+        "coalesceWindowSeconds" => group
+      }
     }
 
     result =
       ScheduledTasks.upsert(%{
         "id" => @id,
         "title" => "Hook",
-        "prompt" => "Triage {{body.action}}",
+        "prompt" => "v0 {{body.text}}",
         "enabled" => enabled,
         "schedule" => schedule,
         "projectId" => "p1",
@@ -549,6 +813,24 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
     :ok
   end
 
+  # The MC stopped, its policy turning webhook tasks off or gone, and started again.
+  def policy(allowed) do
+    flush()
+    restarted(fn -> if allowed, do: unlimited(), else: limit() end)
+    {fired(), log()}
+  end
+
+  defp limit do
+    policy = Policy.document(%{}, %{"limits" => %{"webhookTasks" => false}})
+    Policy.write(Application.fetch_env!(:hal_c2, :home), policy)
+    :ok = HalC2.ManagedPolicy.load()
+  end
+
+  defp unlimited do
+    Policy.remove()
+    :ok = HalC2.ManagedPolicy.load()
+  end
+
   # The MC's webhook address as a user saves it, or none.
   def advertise(:unset), do: HalC2.Settings.update(&Map.delete(&1, "webhookBaseUrl"))
   def advertise(address), do: HalC2.Settings.update(&Map.put(&1, "webhookBaseUrl", address))
@@ -564,19 +846,10 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   # A client's edit of the task as it lists it: a new title, and the schedule as read,
   # none, the daily one a client without webhook forms would show, or a daily one that
   # says it replaces the webhook.
-  def edit(kind) do
+  def edit(kind, prompt) do
     flush()
     {:ok, %{"tasks" => [task]}} = ScheduledTasks.list()
-
-    input = %{
-      "id" => @id,
-      "requireExisting" => true,
-      "title" => "Renamed",
-      "prompt" => task["prompt"],
-      "enabled" => task["enabled"],
-      "projectId" => "p1",
-      "threadId" => nil
-    }
+    input = edited(task, prompt)
 
     input =
       case kind do
@@ -587,38 +860,67 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
       end
 
     saved = match?({:ok, _}, ScheduledTasks.upsert(input))
-    {saved, match?({:ok, _}, ScheduledTasks.webhook(@id, Process.get(@token)))}
+    {saved, found(Process.get(@token))}
+  end
+
+  # What a request on the URL of `token` finds.
+  defp found(token) do
+    case ScheduledTasks.webhook(@id, token) do
+      {:ok, _} -> :ok
+      {:refused, 403, _} -> :blocked
+      :not_found -> :not_found
+    end
+  end
+
+  defp edited(task, prompt) do
+    %{
+      "id" => @id,
+      "requireExisting" => true,
+      "title" => "Renamed",
+      "prompt" => prompt <> " {{body.text}}",
+      "enabled" => task["enabled"],
+      "projectId" => "p1",
+      "threadId" => nil
+    }
+  end
+
+  # An edit made on the task as it was read before another client's save.
+  def race(prompt, signed, filtered, replay, group, enabled) do
+    {:ok, %{"tasks" => [task]}} = ScheduledTasks.list()
+    saved = with {:ok, :same, _base} <- save(signed, filtered, replay, group, enabled), do: :ok
+    edited? = match?({:ok, _}, ScheduledTasks.upsert(on_read(task, prompt)))
+    {saved, edited?, log()}
+  end
+
+  defp on_read(task, prompt) do
+    task
+    |> edited(prompt)
+    |> Map.merge(%{
+      "schedule" => task["schedule"],
+      "baseScheduleRevision" => task["scheduleRevision"]
+    })
   end
 
   # The request, then one on each URL the task had before, none of which may get in.
-  def deliver(kind, key) do
+  def deliver(kind, key, item, text) do
     flush()
-    outcome = request(kind, key)
+    outcome = request(signed_request(kind, key, item, text))
     told = told?()
     {outcome, fired(), log(), told, old_requests()}
   end
 
   # A matching request whose run is held, then a second one while it runs; the
   # first's run is then let go.
-  def busy(first, second) do
+  def busy(first, second, item, text) do
     flush()
     :persistent_term.put(@hang, true)
-    outcome = request(:match, first, false)
-
-    run =
-      if outcome == :accepted do
-        receive do
-          {:hung, pid} -> pid
-        after
-          5_000 -> nil
-        end
-      end
-
+    outcome = request(signed_request(:match, first), false)
+    run = if outcome == :accepted, do: hung()
     :persistent_term.put(@hang, false)
     # The first request's telling is in the mailbox before its answer.
     flush()
     # Runs only when the first did not, and is waited for like any other.
-    second_outcome = request(:match, second)
+    second_outcome = request(signed_request(:match, second, item, text))
     told = told?()
 
     if run do
@@ -631,52 +933,102 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
 
   def burst do
     flush()
-    outcomes = for _ <- 1..61, do: request(:match, "burst")
+    outcomes = for _ <- 1..61, do: request(signed_request(:match, "burst"))
     {outcomes, fired(), log()}
   end
 
   def advance(ms) do
-    :persistent_term.put(@clock, :persistent_term.get(@clock) + ms)
-    :ok
+    flush()
+    clock(ms)
+    close_due()
+    {fired(), log()}
   end
 
-  def restart do
+  defp clock(ms), do: :persistent_term.put(@clock, :persistent_term.get(@clock) + ms)
+
+  # The windows due by now run, one after the other: two at most, one an item, and one
+  # tick more finds none.
+  defp close_due do
+    for _ <- 1..3 do
+      send(ScheduledTasks, :tick)
+      :sys.get_state(ScheduledTasks)
+      settle()
+    end
+  end
+
+  # The service stopped, `ms` passing, and started again.
+  def restart(ms) do
+    flush()
+    restarted(fn -> clock(ms) end)
+    {fired(), log()}
+  end
+
+  defp restarted(down) do
     sup = Process.get({HalC2.Prop, :services})
     :ok = Supervisor.terminate_child(sup, ScheduledTasks)
+    down.()
     {:ok, _} = Supervisor.restart_child(sup, ScheduledTasks)
     {:ok, _} = ScheduledTasks.subscribe(self())
-    log()
+    close_due()
+  end
+
+  # The service stopped while the run of the window next to close was in flight, after its
+  # flow took the run or before, and started again.
+  def cut(taken) do
+    flush()
+    :persistent_term.put(@hang, true)
+    windows = :sys.get_state(ScheduledTasks).tasks |> Map.values() |> hd()
+    [window | _] = HalC2.ScheduledTasks.Windows.waiting(windows)
+    {:ok, closes, _} = DateTime.from_iso8601(window["closesAt"])
+    :persistent_term.put(@clock, DateTime.to_unix(closes, :millisecond))
+    send(ScheduledTasks, :tick)
+    run = hung()
+
+    if taken do
+      send(ScheduledTasks, {:run_taken, run})
+      :sys.get_state(ScheduledTasks)
+    end
+
+    restarted(fn ->
+      Process.exit(run, :kill)
+      :persistent_term.put(@hang, false)
+    end)
+
+    fired = firings()
+    {Enum.map(fired, &elem(&1, 0)), Enum.map(fired, &elem(&1, 1)), log()}
+  end
+
+  defp hung do
+    receive do
+      {:hung, pid} -> pid
+    after
+      5_000 -> nil
+    end
   end
 
   # A matching request whose run hangs, then a restart while it is in flight.
   def stopped(key) do
     flush()
     :persistent_term.put(@hang, true)
-    outcome = request(:match, key, false)
+    outcome = request(signed_request(:match, key), false)
+    run = if outcome == :accepted, do: hung()
 
-    run =
-      if outcome == :accepted do
-        receive do
-          {:hung, pid} -> pid
-        after
-          5_000 -> nil
-        end
-      end
+    restarted(fn ->
+      if run, do: Process.exit(run, :kill)
+      :persistent_term.put(@hang, false)
+    end)
 
-    log = restart()
-    if run, do: Process.exit(run, :kill)
-    :persistent_term.put(@hang, false)
     fired()
-    {outcome, log}
+    {outcome, log()}
   end
 
   # The same matching request twice while a directory is in the way of the tasks file,
   # which is then writable again, and written.
-  def unsaved(key) do
+  def unsaved(key, item, text) do
     flush()
     in_the_way = Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json.tmp")
     File.mkdir!(in_the_way)
-    outcomes = for _ <- 1..2, do: request(:match, key)
+    outcomes = for _ <- 1..2, do: request(signed_request(:match, key, item, text))
     File.rmdir!(in_the_way)
     send(ScheduledTasks, :tick)
     :sys.get_state(ScheduledTasks)
@@ -715,13 +1067,11 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
         told = told(Process.get(@tokens))
 
         {:rotated, ScheduledTasks.webhook(@id, old),
-         ScheduledTasks.deliver(@id, old, signed_request()),
-         if(match?({:ok, _}, ScheduledTasks.webhook(@id, new)), do: :ok, else: :error), told,
+         ScheduledTasks.deliver(@id, old, signed_request()), found(new), told,
          shown_base(rotated)}
 
       {:error, _} ->
-        still = if match?({:ok, _}, ScheduledTasks.webhook(@id, old)), do: :ok, else: :error
-        {:refused, still, told(Process.get(@tokens))}
+        {:refused, found(old), told(Process.get(@tokens))}
     end
   end
 
@@ -750,17 +1100,25 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
 
   def delete do
     old = Process.get(@token)
+    {:ok, %{"tasks" => [task]}} = ScheduledTasks.list()
     {:ok, _} = ScheduledTasks.delete(%{"id" => @id})
-    ScheduledTasks.webhook(@id, old)
+    edited = with {:error, _} <- ScheduledTasks.upsert(on_read(task, "v1")), do: :refused
+    {:ok, %{"tasks" => tasks}} = ScheduledTasks.list()
+    {ScheduledTasks.webhook(@id, old), stored(), edited, tasks != []}
   end
+
+  defp stored, do: length(HalC2.Secrets.names("scheduled-task-window-"))
 
   # One request to the task's URL, as the endpoint makes it, and its outcome once a
   # run it started is recorded.
-  defp request(kind, key, settle? \\ true) do
-    case ScheduledTasks.deliver(@id, Process.get(@token), signed_request(kind, key)) do
-      {:accepted, _} ->
+  defp request(request, settle? \\ true) do
+    case ScheduledTasks.deliver(@id, Process.get(@token), request) do
+      {:accepted, id} ->
         if settle?, do: settle()
-        :accepted
+        if id in open(), do: :opened, else: :accepted
+
+      {:ignored, "coalesced", _} ->
+        :coalesced
 
       {:ignored, "filtered", _} ->
         :filtered
@@ -773,6 +1131,9 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
 
       {:refused, 401, _} ->
         :unauthorized
+
+      {:refused, 403, _} ->
+        :blocked
 
       {:refused, 429, _} ->
         :rate_limited
@@ -788,8 +1149,15 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
     end
   end
 
-  defp signed_request(kind \\ :match, key \\ "stale") do
-    body = JSON.encode!(%{"action" => if(kind == :miss, do: "closed", else: "opened")})
+  # The windows open now, as the log lists them.
+  defp open do
+    {:ok, %{"deliveries" => deliveries}} = ScheduledTasks.webhook_deliveries(%{"id" => @id})
+    for %{"outcome" => "accepted", "status" => nil} = entry <- deliveries, do: entry["id"]
+  end
+
+  defp signed_request(kind \\ :match, key \\ "stale", item \\ "", text \\ 0) do
+    action = if kind == :miss, do: "closed", else: "opened"
+    body = JSON.encode!(%{"action" => action, "item" => item, "text" => text})
     mac = :crypto.mac(:hmac, :sha256, if(kind == :forged, do: "wrong", else: @secret), body)
 
     headers = [
@@ -802,18 +1170,28 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
 
   defp daily, do: %{"type" => "fixed_time", "timeOfDay" => "09:00"}
 
-  # The task's log: the accepted runs' statuses and the ignored outcomes, newest first.
+  # The task's log: the accepted runs' statuses and the ignored outcomes, newest first,
+  # and how many windows' requests are on disk.
   defp log do
-    {:ok, %{"deliveries" => deliveries}} = ScheduledTasks.webhook_deliveries(%{"id" => @id})
+    deliveries =
+      case ScheduledTasks.webhook_deliveries(%{"id" => @id}) do
+        {:ok, %{"deliveries" => deliveries}} -> deliveries
+        # No task.
+        {:error, _} -> []
+      end
+
     {accepted, ignored} = Enum.split_with(deliveries, &(&1["outcome"] == "accepted"))
-    {Enum.map(accepted, & &1["status"]), Enum.map(ignored, & &1["outcome"])}
+    {Enum.map(accepted, & &1["status"]), Enum.map(ignored, & &1["outcome"]), stored()}
   end
 
-  defp fired(n \\ 0) do
+  # What was run since last asked: the prompt's version and the request's text of each.
+  defp fired, do: Enum.sort(for {_key, prompt} <- firings(), do: prompt)
+
+  defp firings do
     receive do
-      :fired -> fired(n + 1)
+      {:fired, key, prompt} -> [{key, prompt} | firings()]
     after
-      0 -> n
+      0 -> []
     end
   end
 

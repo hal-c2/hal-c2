@@ -318,7 +318,7 @@ Feature: Carrying threads and context across servers and agents
     When the agent needs the whole of a cut part
     Then the agent can read it through the thread-reading tool
 
-  @backlog @mc
+  @mc
   Scenario: A handoff that cannot fit at all fails clearly
     Given even the references to earlier history do not fit the agent's context
     When the user sends a message after switching agents

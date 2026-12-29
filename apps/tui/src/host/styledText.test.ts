@@ -484,6 +484,14 @@ describe("inlineMarkdown", () => {
       expect(linked(url)).toBe(false);
   });
 
+  const chipsOf = (markdown: string) =>
+    Object.fromEntries(
+      inlineMarkdown(markdown, THEME).flatMap((part) => {
+        const file = chipFile(part);
+        return file ? [[part.text, file.path]] : [];
+      }),
+    );
+
   it("makes a chip of a link to a file, and of nothing else", () => {
     const file = (destination: string) => {
       const named = fileLink(destination);
@@ -515,8 +523,29 @@ describe("inlineMarkdown", () => {
       "docs",
     ])
       expect(file(other)).toBeNull();
-    const chips = inlineMarkdown("[[id].tsx](a/[id].tsx) ![x](a.png) [y](b.dev/)", THEME);
-    expect(chips.flatMap((part) => (chipFile(part) ? [part.text] : []))).toEqual(["[id].tsx"]);
+    expect(chipsOf("[[id].tsx](a/[id].tsx) [y](b.dev/)")).toEqual({ "[id].tsx": "a/[id].tsx" });
+  });
+
+  it("makes a chip of an image that is a file of the MC's machine", () => {
+    expect(chipsOf("![x](a.png) ![](<C:/Users/ana/a b%231.png>)")).toEqual({
+      x: "a.png",
+      "a b#1.png": "C:/Users/ana/a b#1.png",
+    });
+    // The one address on a share is an image's; a link to one is no link, nor is a bare path there.
+    expect(chipsOf("![](<file://host/share/fox.png>)")).toEqual({
+      "fox.png": String.raw`\\host\share\fox.png`,
+    });
+    // A name's line break draws no second line.
+    expect(Object.keys(chipsOf("![](a%0Ab.png)"))).toEqual(["a b.png"]);
+    for (const other of [
+      "[a](file://host/share/fox.png)",
+      "![a](//host/share/fox.png)",
+      "![a](file://host/share/%1b%5D8.png)",
+      "![a](file:///share/fox.png)",
+      "![a](https://example.com/fox.png)",
+      "![a](data:image/png;base64,AAAA.png)",
+    ])
+      expect(chipsOf(other)).toEqual({});
   });
 
   it("makes a chip of inline code that cites a file's line, and of no other code", () => {

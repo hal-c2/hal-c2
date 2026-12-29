@@ -47,6 +47,14 @@ Feature: Searching threads
     When the user clears the filter
     Then "Fix OAuth loop" and "Add dark mode" are listed
 
+  # As the palette's "Choosing a message match opens the thread at that message" (upstream #24343).
+  @tui
+  Scenario: Choosing a thread found by a message opens it at that message
+    Given an older message of "Add dark mode" says "the palette reads prefers-color-scheme"
+    When the user filters the thread list by "prefers-color-scheme"
+    And the user opens the thread found
+    Then "Add dark mode" is open at that message, with "prefers-color-scheme" marked
+
   @desktop
   Scenario: Searching from the thread list opens the command palette
     When the user starts a search from the thread list
@@ -102,7 +110,7 @@ Feature: Searching threads
     When the user types "da"
     Then threads whose messages contain "da" are added below the title matches
 
-  @backlog @desktop
+  @desktop
   Scenario Outline: Threads are found by their linked pull requests
     Given "Fix OAuth loop" is linked to pull request 12 "Rotate refresh tokens" of "acme/app"
     When the user searches threads for "<query>"
@@ -136,7 +144,7 @@ Feature: Searching threads
     When the user searches threads for "#12"
     Then the result for "Fix OAuth loop" shows "Stack of 5 pull requests" as its row in the thread list does
 
-  @backlog @desktop @priority-low
+  @desktop @priority-low
   Scenario: Threads matching by title or pull request come before threads matching by message
     Given "Add dark mode" has a message containing "oauth"
     When the user searches threads for "oauth"

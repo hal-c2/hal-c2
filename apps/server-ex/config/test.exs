@@ -17,6 +17,8 @@ config :hal_c2, machine_files: false
 # A test with no `:home` of its own would note its file saves in this machine's MC, and
 # sweep that one's (`HalC2.FileSave`); tests of the notes set both.
 config :hal_c2, file_save_notes: false
+# Nor would its remembered pull request reads (`HalC2.PullRequests.SavedReads`).
+config :hal_c2, save_pull_request_reads: false
 config :logger, level: :warning
 
 # Editor launches never ask this machine's systemd for a desktop session; tests of that
@@ -114,6 +116,9 @@ config :hal_c2, mermaid_font_cache: Path.join(System.tmp_dir!(), "hal-c2-test-me
 # A turn's diff shows everything when git takes too long to say what a pull brought in;
 # on a loaded machine a test would see that instead of what it checks.
 config :hal_c2, checkpoint_turn_start_timeout_ms: 60_000
+
+# Which models Pi writes text with is left unknown after 5 s, which a busy CI runner can take.
+config :hal_c2, pi_text_models_ms: 60_000
 
 # An OpenCode 2 fake that lists no models is asked again at once.
 config :hal_c2, opencode_catalog_pause_ms: 10

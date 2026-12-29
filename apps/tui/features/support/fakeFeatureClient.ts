@@ -12,6 +12,9 @@ import {
   type PullRequestAction,
   type PullRequestListEntry,
   type ProviderInstanceMutation,
+  type ReviewCommit,
+  type ReviewCommitLinkResult,
+  ReviewCommitUnavailableError,
   type ServerProvider,
   type ServerSettings,
   type VcsStatusResult,
@@ -19,6 +22,15 @@ import {
 
 import type { OrchestrationShellSnapshot } from "../../src/connection.ts";
 import type { ReviewDiff, TuiFeatureClient } from "../../src/featureClient.ts";
+
+/** The MC's refusal of a commit the checkout does not have (`HalC2.Review.Commits`). */
+const commitNotFound = (cwd: string, hash: string) =>
+  new ReviewCommitUnavailableError({
+    operation: "review.getCommitDiff",
+    cwd,
+    reason: "commit-not-found",
+    detail: `This checkout does not have the commit ${hash}.`,
+  });
 
 /** What the fake MC holds for the feature areas. */
 export interface FakeServer {
@@ -39,6 +51,10 @@ export interface FakeServer {
   worktrees: Array<{ path: string; refName: string }>;
   /** The diff against a base, by `<baseRef>:all` or `<baseRef>:no-whitespace`; a text is whole. */
   readonly reviewDiffs: Map<string, string | ReviewDiff>;
+  /** The branch's commits, newest first, with each one's diff; an Error is what the MC refuses with. */
+  branchCommits: Array<ReviewCommit & { readonly diff: string | Error }>;
+  /** What the MC says each link is of; one not here is no commit's. */
+  readonly commitLinks: Map<string, NonNullable<ReviewCommitLinkResult["link"]>>;
   readonly pullRequestActions: FakePullRequestActions;
   /** Pull requests on the provider, found by number from any reference. */
   pullRequests: Array<{
@@ -191,6 +207,8 @@ export function fakeFeatureClient(shell: FakeShellPort): {
       labels: [],
     },
     reviewDiffs: new Map(),
+    branchCommits: [],
+    commitLinks: new Map(),
   };
   let previewCount = 0;
   const status = () => {
@@ -214,6 +232,19 @@ export function fakeFeatureClient(shell: FakeShellPort): {
       const diff = server.reviewDiffs.get(scope) ?? "";
       return typeof diff === "string" ? { diff, truncated: false, files: [] } : diff;
     },
+    branchCommits: async () => ({
+      commits: server.branchCommits.map(({ diff: _diff, ...commit }) => commit),
+      truncated: false,
+      baseRef: "main" as never,
+    }),
+    commitDiff: async (cwd, sha) => {
+      const found = server.branchCommits.find((commit) => commit.sha.startsWith(sha));
+      if (!found) throw commitNotFound(cwd, sha);
+      if (found.diff instanceof Error) throw found.diff;
+      const { diff, ...commit } = found;
+      return { commit, diff: { diff, truncated: false, files: [] } };
+    },
+    commitLink: async (_cwd, url) => server.commitLinks.get(url) ?? null,
     createRef: async (_cwd, refName) => {
       shell.setVcs({ ...status(), refName, isDefaultRef: false, hasUpstream: false } as never);
       return refName;
@@ -263,6 +294,7 @@ export function fakeFeatureClient(shell: FakeShellPort): {
     },
     linkedThreads: async () => ({ threads: [] }) as never,
     linkPullRequest: async () => {},
+    unlinkPullRequest: async () => {},
     watchPullRequest: async () => {},
     pullRequestDiff: async () => {
       const { diff } = server.pullRequestActions;

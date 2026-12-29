@@ -26,6 +26,7 @@ import {
   selectRow,
   type SettingsWorld,
 } from "../settingsWorld.ts";
+import { statusText } from "../threadUi.ts";
 import { pressKey, settle, type World } from "../world.ts";
 
 interface FakeTasks {
@@ -48,6 +49,8 @@ interface FakeTasks {
   owner: string;
   /** The label of the machine the followed task is on, when it is not this one. */
   ownerLabel: string | null;
+  /** The name of the MC's time zone, which it gives with a fixed-time task; null when it cannot tell. */
+  timeZone: string | null;
 }
 
 interface TasksWorld extends SettingsWorld {
@@ -59,6 +62,25 @@ interface TasksWorld extends SettingsWorld {
 }
 
 const words = (text: string) => text.replace(/\s+/g, " ");
+
+/** The tasks as the MC gives them, with the facts it makes for a client. */
+const given = (fake: FakeTasks, tasks: ReadonlyArray<ScheduledTask>) =>
+  tasks.map((known) => ({
+    ...known,
+    scheduleRevision: JSON.stringify(known.schedule),
+    ...(fake.timeZone !== null && known.schedule.type === "fixed_time"
+      ? { timeZone: fake.timeZone }
+      : {}),
+  }));
+
+/** The MC tells the clients watching its tasks how they are now. */
+const tellWatchers = (ctx: TasksWorld, environmentId?: string) =>
+  mc(ctx).emitScheduledTasks(
+    given(fakeTasks(ctx), stored(ctx, environmentId ?? "")),
+    environmentId,
+  );
+
+const dayTime = (schedule: unknown) => JSON.stringify(schedule).replace(/"(\d:\d\d)"/, '"0$1"');
 
 function fakeTasks(ctx: TasksWorld): FakeTasks {
   if (ctx.fakeTasks) return ctx.fakeTasks;
@@ -73,6 +95,7 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     runs: new Map(),
     owner: "",
     ownerLabel: null,
+    timeZone: null,
   };
   ctx.fakeTasks = fake;
   const server = mc(ctx);
@@ -83,20 +106,31 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
   };
   // The MC tells its watchers after every change to its own tasks.
   const broadcast = (environmentId?: string) =>
-    server.emitScheduledTasks([...tasksOf(environmentId)], environmentId);
+    server.emitScheduledTasks(given(fake, tasksOf(environmentId)), environmentId);
   server.onScheduledTasksSubscribe = broadcast;
   server.on("scheduledTasks.list", (_payload, environmentId) => ({
-    tasks: [...tasksOf(environmentId)],
+    tasks: given(fake, tasksOf(environmentId)),
   }));
   const upsert = (payload: Record<string, unknown>, environmentId: string | undefined) => {
     const tasks = tasksOf(environmentId);
     const at = tasks.findIndex((task) => task.id === payload.id);
     if (at < 0 && payload.requireExisting === true) throw new Error("Schedule task not found.");
-    const { requireExisting: _requireExisting, threadId: _threadId, ...fields } = payload;
+    const {
+      requireExisting: _requireExisting,
+      threadId: _threadId,
+      baseScheduleRevision: base,
+      ...fields
+    } = payload;
     // Where the MC keeps the thread: a save naming one binds it; one that says where runs go
     // but names none keeps the stored one (a first run may have bound it since the form
     // opened) unless it picks a new thread each run; an older save without either unbinds.
     const stored = at < 0 ? undefined : tasks[at];
+    // `ScheduledTasks.on_base/2`
+    if (base !== undefined && base !== JSON.stringify(stored?.schedule)) {
+      throw new Error(
+        "This task's schedule changed since it was shown. Look at the task again before you save.",
+      );
+    }
     const says = "threadMode" in payload || "unbindThread" in payload;
     const keeps =
       typeof payload.threadId !== "string" &&
@@ -116,10 +150,22 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
       fields.workspaceStrategy = { type: "root" };
     }
     // A webhook's omitted fields keep their stored values (`ScheduledTasks.webhook_input/3`).
-    const trigger = fields.schedule as { type?: string } | undefined;
+    const trigger = fields.schedule as { type?: string; dedupe?: object } | undefined;
     if (trigger?.type === "webhook" && stored?.schedule.type === "webhook") {
-      fields.schedule = { ...stored.schedule, ...trigger };
+      // Its grouping too, unlike the key that drops a repeat (`ScheduledTasks.keeping_group/2`).
+      const { replayKey: _replayKey, ...group } = stored.schedule.dedupe ?? {};
+      const dedupe = Object.entries({ ...group, ...trigger.dedupe }).filter(
+        ([, value]) => value !== null,
+      );
+      fields.schedule = {
+        ...stored.schedule,
+        ...trigger,
+        ...(trigger.dedupe ? { dedupe: Object.fromEntries(dedupe) } : {}),
+      };
     }
+    // A schedule that fires at the same times keeps its pending run.
+    const pending =
+      stored?.nextRunAt && dayTime(fields.schedule ?? stored.schedule) === dayTime(stored.schedule);
     const task = {
       lastRunStatus: "never",
       lastRunError: null,
@@ -128,12 +174,12 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
       ...fields,
       threadId,
       id: payload.id ?? `task-${++fake.next}`,
-      nextRunAt: payload.enabled ? "2099-01-01T09:00:00.000Z" : null,
+      nextRunAt: !payload.enabled ? null : pending ? stored.nextRunAt : "2099-01-01T09:00:00.000Z",
     } as unknown as ScheduledTask;
     if (at < 0) tasks.push(task);
     else tasks[at] = task;
     broadcast(environmentId);
-    return { task };
+    return { task: given(fake, [task])[0] };
   };
   server.on("scheduledTasks.upsert", (payload, environmentId) => {
     if (fake.held === null) return upsert(payload, environmentId);
@@ -190,7 +236,7 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     const why = payload.enabled ? fake.cannotStart.get(String(payload.id)) : undefined;
     tasks[at] = { ...task, enabled: payload.enabled, ...(why ? { triggerError: why } : {}) };
     broadcast(environmentId);
-    return { task: tasks[at] };
+    return { task: given(fake, [tasks[at]!])[0] };
   });
   return fake;
 }
@@ -224,7 +270,7 @@ function runTask(ctx: TasksWorld, id: string, request?: unknown): void {
     runCount: current.runCount + 1,
     lastRunStatus: "succeeded",
   } as ScheduledTask;
-  mc(ctx).emitScheduledTasks([...tasks], fake.owner || undefined);
+  tellWatchers(ctx, fake.owner || undefined);
 }
 
 function task(
@@ -465,7 +511,7 @@ step("the flow of {string} starts", async (ctx: TasksWorld, title: string) => {
   const { triggerError: _triggerError, ...started } = tasks[at]!;
   fake.cannotStart.delete(started.id);
   tasks[at] = started as ScheduledTask;
-  mc(ctx).emitScheduledTasks([...tasks]);
+  tellWatchers(ctx);
   await settle(ctx);
 });
 
@@ -747,12 +793,17 @@ step("a task saved by an older version that runs every 10 seconds", (ctx: TasksW
   );
 });
 
-step("the user edits it", async (ctx: TasksWorld) => {
+/** Open the editor of the scenario's one task from the list. */
+async function editTheTask(ctx: TasksWorld): Promise<void> {
   await openTasks(ctx);
-  expect(words(pageText(ctx))).toContain("Every 10 sec");
-  await chooseRow(ctx, "Poll");
-  expect(sectionState(ctx).title).toBe("scheduled tasks · Poll");
-});
+  expect(stored(ctx)).toHaveLength(1);
+  const { title } = stored(ctx)[0]!;
+  await chooseRow(ctx, title);
+  expect(sectionState(ctx).title).toBe(`scheduled tasks · ${title}`);
+}
+
+step("the user edits it", editTheTask);
+step("the user edits the task", editTheTask);
 
 step("the editor says saving raises the interval to a minute", async (ctx: TasksWorld) => {
   const message =
@@ -900,7 +951,7 @@ step(
       ...(fake.logs.get("task-sentry") ?? []),
     ] as ScheduledTaskWebhookDelivery[]);
     // The MC tells its watchers the tasks changed; nothing reopens the editor.
-    mc(ctx).emitScheduledTasks([...stored(ctx)]);
+    tellWatchers(ctx);
   },
 );
 
@@ -960,7 +1011,7 @@ step("its next run on its schedule comes on {string}", async (ctx: TasksWorld, l
   ] as ScheduledTaskWebhookDelivery[]);
   // The machine's MC tells its watchers the tasks changed; nothing reopens the editor.
   const environmentId = linkMachine(ctx, label).id;
-  mc(ctx).emitScheduledTasks([...stored(ctx, environmentId)], environmentId);
+  tellWatchers(ctx, environmentId);
 });
 
 step(
@@ -1196,7 +1247,7 @@ const TOO_BIG =
 step("the MC refuses the send", async (ctx: TasksWorld) => {
   const tasks = stored(ctx);
   tasks[0] = { ...tasks[0]!, lastRunStatus: "failed", lastRunError: TOO_BIG } as ScheduledTask;
-  mc(ctx).emitScheduledTasks([...tasks]);
+  tellWatchers(ctx);
   await settle(ctx);
 });
 
@@ -1689,8 +1740,13 @@ step(
     const hooked = structuredClone(stored(ctx)[0]!) as unknown as { schedule: typeof WEBHOOK };
     hooked.schedule.filters.push({ path: "body.draft", op: "equals", value: "false" });
     fakeTasks(ctx).byMachine.set("", [hooked as unknown as ScheduledTask]);
-    mc(ctx).emitScheduledTasks([hooked as never]);
+    tellWatchers(ctx);
     await settle(ctx);
+    // The user is told first; both filters show, and saving again keeps both.
+    await save(ctx);
+    expect(words(pageText(ctx))).toContain("The task's schedule was changed elsewhere");
+    expect(words(pageText(ctx))).toContain("Filter 2 body.draft equals false");
+    expect(words(pageText(ctx))).toContain(`Filter 3 ${path} equals ${value}`);
     await save(ctx);
   },
 );
@@ -1740,4 +1796,248 @@ step("beside it the user is told a repeated key is dropped for seven days", asyn
   expect(await paneWords(ctx)).toContain(
     "A request whose key was seen in the last seven days is dropped.",
   );
+});
+
+// Upstream #22234: the key that drops a repeat, and the pair that groups requests into one run.
+const REPLAY_KEY = "{{body.delivery}}";
+const COALESCE_KEY = "{{body.pull_request.number}}";
+
+step(
+  /^the user sets its replay key, its coalesce key and a (\d+) second window, and saves$/,
+  async (ctx: TasksWorld, seconds: string) => {
+    await editTheTask(ctx);
+    expect(words(pageText(ctx))).toContain(
+      "Group requests by — Each request runs the task on its own.",
+    );
+    await setField(ctx, "Duplicate request key", REPLAY_KEY);
+    await setField(ctx, "Group requests by", COALESCE_KEY);
+    // Half a pair is not sent; the form says what is missing.
+    await save(ctx);
+    expect(mc(ctx).callsTo("scheduledTasks.upsert")).toHaveLength(0);
+    expect(words(pageText(ctx))).toContain("Requests are grouped for a time: give the window");
+    await setField(ctx, "Wait (seconds)", seconds);
+    await save(ctx);
+  },
+);
+
+step(
+  /^repeated deliveries are dropped and deliveries for the same item wait (\d+) seconds to run once$/,
+  async (ctx: TasksWorld, seconds: string) => {
+    // What the MC drops and groups by, beside the filter and signature the task had.
+    const dedupe = {
+      replayKey: REPLAY_KEY,
+      coalesceKey: COALESCE_KEY,
+      coalesceWindowSeconds: Number(seconds),
+    };
+    expect(savedTask(ctx).schedule as unknown).toMatchObject({
+      signature: WEBHOOK.signature,
+      filters: [{ path: "headers.x-github-event", op: "equals", value: "pull_request" }],
+      dedupe,
+    });
+    expect(lastUpsert(ctx).schedule).toEqual({ type: "webhook", dedupe });
+    // Opened again, the editor says so.
+    await editTheTask(ctx);
+    const page = words(pageText(ctx));
+    expect(page).toContain(
+      `Duplicate request key ${REPLAY_KEY} A request whose key was seen in the last seven days is dropped.`,
+    );
+    expect(page).toContain(
+      `Group requests by ${COALESCE_KEY} Wait (seconds) ${seconds} Requests with the same key run the task once`,
+    );
+    await selectRow(ctx, "Wait (seconds)");
+    expect(await paneWords(ctx)).toContain(`Wait (seconds) ${seconds}`);
+  },
+);
+
+// HAL-C2 #4408: what a grouping task's run log says.
+const WINDOW_AT = "2026-06-01T09:00:00.000Z";
+const JOINED_AT = "2026-06-01T09:01:00.000Z";
+
+step(
+  /^a webhook task that groups requests, whose last run was filled in from "([^"]+)"$/,
+  (ctx: TasksWorld, prompt: string) => {
+    ctx.hostOptions = { ...ctx.hostOptions, origin: ORIGIN };
+    const dedupe = { coalesceKey: COALESCE_KEY, coalesceWindowSeconds: 300 };
+    const schedule = { ...WEBHOOK, dedupe };
+    seed(ctx, task("task-hook", "Triage", "api", { schedule, nextRunAt: null }));
+    fakeTasks(ctx).logs.set("task-hook", [
+      {
+        id: "ran",
+        receivedAt: LAST_RUN_AT,
+        outcome: "accepted",
+        trigger: "webhook",
+        detail: null,
+        prompt,
+        status: "succeeded",
+        error: null,
+      },
+    ] as ScheduledTaskWebhookDelivery[]);
+  },
+);
+
+step("a request opened a window that another joined", (ctx: TasksWorld) => {
+  const { logs } = fakeTasks(ctx);
+  logs.set("task-hook", [
+    {
+      id: "joined",
+      receivedAt: JOINED_AT,
+      outcome: "duplicate",
+      detail: "Grouped into the run of an earlier request.",
+      coalescedInto: "window",
+      status: null,
+      error: null,
+    },
+    {
+      id: "window",
+      receivedAt: WINDOW_AT,
+      outcome: "accepted",
+      trigger: "webhook",
+      detail: null,
+      status: null,
+      error: null,
+    },
+    ...logs.get("task-hook")!,
+  ] as ScheduledTaskWebhookDelivery[]);
+});
+
+step(
+  "the first request waits for its window to close and the second is grouped with it",
+  async (ctx: TasksWorld) => {
+    const runs = await recentRuns(ctx);
+    const at = (iso: string) => localDateTime(new Date(iso));
+    expect(runs).toContain(
+      `Webhook · Grouped · ${at(JOINED_AT)} It came in while an earlier request was waiting, and one run is for both.`,
+    );
+    expect(runs).toContain(
+      `Webhook · Waiting · ${at(WINDOW_AT)} It runs once its grouping window closes`,
+    );
+    expect(runs).not.toContain("Running");
+    expect(runs).not.toContain("Duplicate");
+  },
+);
+
+step(/^the run says it was filled in from "([^"]+)"$/, async (ctx: TasksWorld, prompt: string) => {
+  const line = `Webhook · Succeeded · ${localDateTime(new Date(LAST_RUN_AT))} Prompt: ${prompt}`;
+  expect(await recentRuns(ctx)).toContain(line);
+});
+
+// HAL-C2 #4408: the MC refuses a schedule made on one that is no longer the task's.
+step(
+  /^the user changes its time to "([^"]+)" while another client changes it to "([^"]+)", and saves$/,
+  async (ctx: TasksWorld, mine: string, theirs: string) => {
+    await editTheTask(ctx);
+    await setField(ctx, "Time", mine);
+    const schedule = { type: "fixed_time", timeOfDay: theirs };
+    fakeTasks(ctx).byMachine.set("", [{ ...stored(ctx)[0]!, schedule } as ScheduledTask]);
+    await save(ctx);
+  },
+);
+
+step(
+  /^the user is told it now runs "([^"]+)", and their "([^"]+)" is still in the editor$/,
+  async (ctx: TasksWorld, now: string, mine: string) => {
+    expect(mc(ctx).callsTo("scheduledTasks.upsert")).toHaveLength(1);
+    const page = words(pageText(ctx));
+    expect(page).toContain("The task's schedule was changed elsewhere");
+    expect(page).toContain(`It is now "${now}".`);
+    expect(page).toContain(`Time ${mine}`);
+    // On screen where the user is: the row they saved from, and the status row.
+    expect(await paneWords(ctx)).toContain(`It is now "${now}".`);
+    expect(statusText(ctx)).toContain("The task's schedule was changed elsewhere");
+  },
+);
+
+step(
+  /^the user can open the task as it is now, or save their "([^"]+)" over it$/,
+  async (ctx: TasksWorld, mine: string) => {
+    await chooseRow(ctx, "Open the task as it is now");
+    expect(ctx.host!.state.get("mode")).toBe("sectionConfirm");
+    await pressKey(ctx, "n");
+    await save(ctx);
+    expect(savedTask(ctx).schedule).toMatchObject({ timeOfDay: mine });
+    // From the start again, taking the task as it is this time.
+    const theirs = { type: "fixed_time", timeOfDay: "07:00" };
+    await editTheTask(ctx);
+    await setField(ctx, "Time", "08:00");
+    fakeTasks(ctx).byMachine.set("", [{ ...stored(ctx)[0]!, schedule: theirs } as ScheduledTask]);
+    await save(ctx);
+    await chooseRow(ctx, "Open the task as it is now");
+    await pressKey(ctx, "y");
+    expect(words(pageText(ctx))).toContain("Time 07:00");
+    expect(stored(ctx)[0]!.schedule).toMatchObject(theirs);
+  },
+);
+
+// Upstream #26658: the editor says where the task's runs go.
+step(
+  /^the task "([^"]+)" (?:is bound to "([^"]+)"|starts a new thread for each run)$/,
+  (ctx: TasksWorld, title: string, thread: string | undefined) => {
+    if (thread) fixture(ctx).threads = [["api", thread]];
+    const bound = thread ? { threadId: `thread-${thread}`, threadMode: "continue" } : {};
+    seed(ctx, task("task-sentry", title, "api", bound));
+  },
+);
+
+step(
+  /^the editor says (?:its runs go to "([^"]+)"|each run starts a new thread)$/,
+  async (ctx: TasksWorld, thread: string | undefined) => {
+    const says = thread ? `Destination One thread: ${thread}` : "Destination New thread each run";
+    expect(words(pageText(ctx))).toContain(says);
+    await selectRow(ctx, "Destination");
+    expect(await paneWords(ctx)).toContain(says);
+  },
+);
+
+// Upstream #29851: an agent may save a time without its hour's leading zero.
+const NEXT_RUN = "2099-06-01T07:05:00.000Z";
+
+step(/^an agent scheduled a daily task at "([^"]+)"$/, (ctx: TasksWorld, timeOfDay: string) => {
+  const schedule = { type: "fixed_time", timeOfDay };
+  seed(ctx, task("task-sentry", "Check Sentry", "api", { schedule, nextRunAt: NEXT_RUN }));
+});
+
+step(/^its time reads "([^"]+)"$/, async (ctx: TasksWorld, time: string) => {
+  expect(words(pageText(ctx))).toContain(`Time ${time} `);
+  await chooseRow(ctx, "Time");
+  expect(sectionState(ctx).input?.value).toBe(time);
+  await pressKey(ctx, "Esc");
+});
+
+step("saving it without changes keeps its next run", async (ctx: TasksWorld) => {
+  await save(ctx);
+  expect(String(savedTask(ctx).nextRunAt)).toBe(NEXT_RUN);
+  expect(savedTask(ctx).schedule).toEqual({ type: "fixed_time", timeOfDay: "9:05" });
+});
+
+// Upstream #23111: the zone a task's time is in is its MC's, and the MC names it.
+step(
+  /^the MC's time zone is "America\/Los_Angeles" and a task runs daily at (\d\d:\d\d)$/,
+  (ctx: TasksWorld, timeOfDay: string) => {
+    fakeTasks(ctx).timeZone = "PDT";
+    seed(
+      ctx,
+      task("task-sentry", "Check Sentry", "api", { schedule: { type: "fixed_time", timeOfDay } }),
+    );
+    seed(
+      ctx,
+      task("task-poll", "Poll", "api", { schedule: { type: "interval", everyMs: 900_000 } }),
+    );
+  },
+);
+
+step("the user looks at the task from a client in another time zone", async (ctx: TasksWorld) => {
+  // No name this machine could give its own zone is the MC's.
+  const here = new Date().toLocaleTimeString("en-US", { timeZoneName: "short" }).split(" ").at(-1);
+  expect(here).not.toBe("PDT");
+  await openTasks(ctx);
+});
+
+step(/^the task reads "([^"]+)"$/, async (ctx: TasksWorld, says: string) => {
+  expect(words(taskLines(ctx, "Check Sentry").join(" "))).toContain(`· ${says} ·`);
+  expect(await paneWords(ctx)).toContain(says);
+  // A task that runs every so often is in no time zone.
+  expect(words(taskLines(ctx, "Poll").join(" "))).toContain("· Every 15 min ·");
+  // The editor's time is in the same zone.
+  await chooseRow(ctx, "Check Sentry");
+  expect(words(pageText(ctx))).toContain("Time 16:31 PDT");
 });

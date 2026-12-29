@@ -64,6 +64,7 @@ const KEY: Record<string, string> = {
   "composer.effortPicker.toggle": "composer.effortPicker.toggle",
   "composer.focus": "composer.focus",
   "composer.interactionMode.toggle": "composer.interactionMode.toggle",
+  "composer.compactFirst.toggle": "composer.compactFirst.toggle",
   "composer.modelPicker.toggle": "composer.modelPicker.toggle",
   "composer.runtimePicker.toggle": "composer.runtimePicker.toggle",
   "git.log.dismiss": "git.log.dismiss",
@@ -71,6 +72,7 @@ const KEY: Record<string, string> = {
   "palette.run": "palette.run",
   "project.add.action": "project.add.action",
   "sidebar.filter.focus": "sidebar.filter.focus",
+  "sideChat.switch": "sideChat.switch",
   "section.activate": "section.activate",
   // Dragging a Gantt bar: Enter on it opens its week earlier, week later and Due rows
   // (plannerDrag.test.ts drives them from the keyboard).
@@ -105,24 +107,31 @@ const KEY: Record<string, string> = {
   "composer.run.resume": "leader.run.r",
   "thread.heavy.stop": "leader.run.h",
   "agents.parent": "agents.parent",
+  // Tab goes to the request a click on its label shows.
+  "userInput.card.show": "userInput.nextQuestion",
   // Ctrl+PageDown / Ctrl+PageUp cycle the plugin page tabs.
   "pluginTabs.select": "tabs.next",
 };
 /** A palette entry: a command that dispatches this action is defined. */
 const PALETTE: Record<string, string> = {
   "composer.fresh.dismiss": "composer.fresh.dismiss",
+  "newThread.open": "newThread.open",
   "composer.attachment.remove": "composer.attachment.remove",
   "composer.attachment.retry": "composer.attachment.retry",
   "composer.branchPicker.toggle": "composer.branchPicker.toggle",
   "composer.workspacePicker.toggle": "composer.workspacePicker.toggle",
   "composer.optionsPicker.toggle": "composer.optionsPicker.toggle",
   "composer.reference.remove": "composer.reference.remove",
+  "userInput.skill.remove": "userInput.skill.remove",
+  "userInput.signIn.open": "userInput.signIn.open",
+  "userInput.reference": "userInput.reference",
   "composer.context.remove": "composer.context.remove",
   "composer.citation.remove": "composer.citation.remove",
   "composer.fallback.useDefault": "composer.fallback.useDefault",
   "composer.fallback.dismiss": "composer.fallback.dismiss",
   "citation.comment": "citation.comment",
   "project.add": "project.add",
+  "repo.threadPullRequests": "repo.threadPullRequests",
   "sidebar.scopePicker.toggle": "sidebar.scopePicker.toggle",
   "sidebar.section.toggle": "sidebar.section.toggle",
   "terminal.close": "terminal.close",
@@ -290,7 +299,13 @@ step("every action is still reachable from the keyboard", async (ctx: MouseWorld
   ctx.fake!.emitShell({
     ...current,
     threads: current.threads.map((row) =>
-      row.id === "t2" ? { ...row, hasPendingApprovals: true } : row,
+      row.id === "t2"
+        ? {
+            ...row,
+            hasPendingApprovals: true,
+            openRequests: [{ id: "r1", kind: "approval" }],
+          }
+        : row,
     ),
   } as never);
   await settle(ctx);

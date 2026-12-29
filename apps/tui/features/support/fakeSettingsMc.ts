@@ -7,15 +7,22 @@ import type {
   AuthAccessStreamEvent,
   AwsStatus,
   EnvironmentTheme,
+  LowDrive,
   OpenShellOperationState,
   ResourceTelemetrySnapshot,
   ProviderAuthState,
+  ProviderInstallState,
+  SavedKeybindingRule,
   ScheduledTask,
   ServerSettings,
   SpacePresenceViewer,
   StoreSpaceStatus,
 } from "@hal-c2/contracts";
 
+import {
+  compileResolvedKeybindingsConfig,
+  mergeWithDefaultKeybindings,
+} from "@hal-c2/shared/keybindings";
 import type { EntityStreamFrame } from "@hal-c2/client-runtime/state/stream-entities";
 
 import type { TuiSettingsClient, UsageLimitsSnapshot } from "../../src/settingsClient.ts";
@@ -92,6 +99,12 @@ export interface FakeSettingsMc {
   readonly usageLimitWatchers: () => number;
   /** The themes this machine publishes; set them, then `emitEnvironmentThemes`. */
   environmentThemes: ReadonlyArray<EnvironmentTheme>;
+  /** The shortcuts the user saved on the MC, as any client saved them. */
+  keybindingRules: ReadonlyArray<SavedKeybindingRule>;
+  /** Shortcuts as the MC resolves them, beside those of `keybindingRules`. */
+  resolvedKeybindings: ReadonlyArray<unknown>;
+  /** Tell whoever follows the shortcuts what `keybindingRules` holds now. */
+  readonly emitKeybindings: () => void;
   /** Tell whoever follows the published themes what `environmentThemes` holds now. */
   readonly emitEnvironmentThemes: () => void;
   /** The settings last pushed, which a new theme subscriber starts from. */
@@ -102,6 +115,15 @@ export interface FakeSettingsMc {
   readonly emitProviders: (providers: ReadonlyArray<unknown>, environmentId?: string) => void;
   /** What a follower of another machine's entries is told at once; one with none sends nothing. */
   readonly memberProviders: Map<string, ReadonlyArray<unknown>>;
+  /**
+   * What each machine's config says of itself ("" is this machine's); one with none sends
+   * nothing. Set it, then `emitConfig`.
+   */
+  readonly configs: Map<string, FakeConfig>;
+  /** Send a machine's config ("" is this one's) to whoever follows it (`subscribeConfig`). */
+  readonly emitConfig: (environmentId: string) => void;
+  /** How many follow a machine's config right now ("" is this one's). */
+  readonly configWatchers: (environmentId: string) => number;
   /** The AWS connections as the MC holds them; set them, then `emitAws`. */
   aws: AwsStatus;
   /** Tell whoever follows the AWS connections what `aws` holds now. */
@@ -144,6 +166,10 @@ export interface FakeSettingsMc {
   providerAuth:
     | ((instanceId: string, onState: (state: ProviderAuthState) => void) => () => void)
     | null;
+  /** Serves `subscribeProviderInstall`: returns the leaving of it. Unset, no state is ever told. */
+  providerInstall:
+    | ((instanceId: string, onState: (state: ProviderInstallState) => void) => () => void)
+    | null;
   /** Serves `subscribeSpacePresence`: returns the leaving of the page. Unset, nobody else is on it. */
   presence:
     | ((
@@ -165,6 +191,16 @@ export interface FakeSettingsMc {
     | null;
 }
 
+/** The part of a machine's config the client reads from its stream. */
+export interface FakeConfig {
+  lowDrives?: ReadonlyArray<LowDrive>;
+  environment?: {
+    capabilities?: Record<string, unknown>;
+    installation?: string;
+    platform?: { os: string; arch: string };
+  };
+}
+
 export function fakeSettingsMc(): FakeSettingsMc {
   const handlers = new Map<string, FakeMcHandler>();
   const calls: FakeMcCall[] = [];
@@ -184,6 +220,20 @@ export function fakeSettingsMc(): FakeSettingsMc {
   const awsWatchers = new Set<(status: AwsStatus) => void>();
   const settingsWatchers = new Set<(settings: ServerSettings) => void>();
   const providerWatchers = new Map<(providers: ReadonlyArray<any>) => void, string | undefined>();
+  const configWatchers = new Map<(config: any) => void, string>();
+  const keybindingWatchers = new Set<
+    Parameters<NonNullable<TuiSettingsClient["subscribeKeybindings"]>>[0]
+  >();
+  // As the client decodes them: the rules, and those merged with the desktop's defaults.
+  const keybindings = () => ({
+    keybindings: [
+      ...mergeWithDefaultKeybindings(
+        compileResolvedKeybindingsConfig(fake.keybindingRules as never),
+      ),
+      ...(fake.resolvedKeybindings as never[]),
+    ],
+    keybindingRules: fake.keybindingRules,
+  });
   const themeWatchers = new Set<(themes: ReadonlyArray<EnvironmentTheme>) => void>();
   const openShellWatchers = new Set<(state: OpenShellOperationState) => void>();
   const storeWatchers = new Set<{
@@ -222,6 +272,11 @@ export function fakeSettingsMc(): FakeSettingsMc {
           watcher.onStatus(fake.storeSpace.get(environmentId) ?? null);
     },
     storeSpaceWatchers: () => [...storeWatchers].map((watcher) => watcher.environmentId),
+    keybindingRules: [],
+    resolvedKeybindings: [],
+    emitKeybindings: () => {
+      for (const watcher of keybindingWatchers) watcher(keybindings());
+    },
     environmentThemes: [],
     emitEnvironmentThemes: () => {
       for (const watcher of themeWatchers) watcher(fake.environmentThemes);
@@ -237,6 +292,15 @@ export function fakeSettingsMc(): FakeSettingsMc {
         if (followed === environmentId) watcher(structuredClone(providers) as any);
     },
     memberProviders: new Map(),
+    configs: new Map(),
+    emitConfig: (environmentId) => {
+      const config = fake.configs.get(environmentId);
+      if (!config) return;
+      for (const [watcher, followed] of configWatchers)
+        if (followed === environmentId) watcher(structuredClone(config));
+    },
+    configWatchers: (environmentId) =>
+      [...configWatchers.values()].filter((followed) => followed === environmentId).length,
     aws: { connections: [], profiles: [], signIn: null },
     emitAws: () => {
       for (const watcher of awsWatchers) watcher(fake.aws);
@@ -302,6 +366,7 @@ export function fakeSettingsMc(): FakeSettingsMc {
     },
     presence: null,
     providerAuth: null,
+    providerInstall: null,
     streams: null,
     capabilitiesOf: () => null,
     client: {
@@ -355,10 +420,15 @@ export function fakeSettingsMc(): FakeSettingsMc {
         };
       },
       // Nothing at once: the host reads the settings with `getServerConfig`, which steps fake.
-      subscribeServerSettings: (onSettings) => {
+      subscribeServerSettings: (onSettings, onProviders) => {
         settingsWatchers.add(onSettings);
+        // The config stream decodes its providers, so each one has a list of models.
+        const heard = (providers: ReadonlyArray<any>) =>
+          onProviders?.(providers.map((provider) => ({ models: [], ...provider })));
+        providerWatchers.set(heard, undefined);
         return () => {
           settingsWatchers.delete(onSettings);
+          providerWatchers.delete(heard);
         };
       },
       // Nothing at once either: the page reads its first list with `getServerConfig`.
@@ -369,6 +439,22 @@ export function fakeSettingsMc(): FakeSettingsMc {
         if (said) onProviders(structuredClone(said) as any);
         return () => {
           providerWatchers.delete(onProviders);
+        };
+      },
+      subscribeConfig: (onConfig, environmentId = "") => {
+        configWatchers.set(onConfig, environmentId);
+        const said = fake.configs.get(environmentId);
+        if (said) onConfig(structuredClone(said) as any);
+        return () => {
+          configWatchers.delete(onConfig);
+        };
+      },
+      // Like the config stream, a subscriber gets the shortcuts at once.
+      subscribeKeybindings: (onKeybindings) => {
+        keybindingWatchers.add(onKeybindings);
+        onKeybindings(keybindings());
+        return () => {
+          keybindingWatchers.delete(onKeybindings);
         };
       },
       // Like the config stream, a subscriber gets the published set at once.
@@ -453,6 +539,8 @@ export function fakeSettingsMc(): FakeSettingsMc {
       },
       subscribeProviderAuth: (instanceId, onState) =>
         fake.providerAuth?.(instanceId, onState) ?? (() => {}),
+      subscribeProviderInstall: (instanceId, onState) =>
+        fake.providerInstall?.(instanceId, onState) ?? (() => {}),
       subscribeSpacePresence: (_spaceId, pageId, onViewers) =>
         fake.presence?.(pageId, onViewers) ?? (() => {}),
     },

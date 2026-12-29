@@ -89,6 +89,32 @@ export const UsageTokenTotals = Schema.Struct({
 });
 export type UsageTokenTotals = typeof UsageTokenTotals.Type;
 
+/** What each kind of token cost at one speed. A kind that cost nothing is absent. */
+export const UsageTokenCosts = Schema.Struct({
+  uncachedInputUsd: Schema.optionalKey(Schema.Number),
+  cachedInputUsd: Schema.optionalKey(Schema.Number),
+  cacheCreationUsd: Schema.optionalKey(Schema.Number),
+  outputUsd: Schema.optionalKey(Schema.Number),
+});
+export type UsageTokenCosts = typeof UsageTokenCosts.Type;
+
+/**
+ * A bucket's `costUsd` by the speed its requests ran at, then by token type. Every amount
+ * here, `unsplitUsd` included, adds up to `costUsd`, and one that is zero is absent.
+ * `standard` includes requests whose history names no speed, which are priced as standard.
+ */
+export const UsageCostParts = Schema.Struct({
+  standard: Schema.optionalKey(UsageTokenCosts),
+  fast: Schema.optionalKey(UsageTokenCosts),
+  ultrafast: Schema.optionalKey(UsageTokenCosts),
+  /**
+   * Cost known only as a total: reported by the provider, or saved before the MC split
+   * costs. Show it as not split; never estimate its parts.
+   */
+  unsplitUsd: Schema.optionalKey(Schema.Number),
+});
+export type UsageCostParts = typeof UsageCostParts.Type;
+
 /**
  * One `(day, hourStart?, provider, model)` cell. `hourStart` is the UTC start
  * instant of a rolling bucket and is present only for hourly requests.
@@ -105,6 +131,8 @@ export const UsageBucket = Schema.Struct({
   model: TrimmedNonEmptyString,
   totals: UsageTokenTotals,
   costUsd: Schema.Number,
+  /** Absent when `costUsd` is 0, and from older servers, whose cost is all unsplit. */
+  costParts: Schema.optionalKey(UsageCostParts),
   /**
    * What the cached input would have cost at full input rates minus what it
    * actually cost. Requires the rate table, so it is computed alongside cost

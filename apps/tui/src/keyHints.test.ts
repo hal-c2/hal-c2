@@ -8,8 +8,8 @@ import * as NodePath from "node:path";
 
 const ROOT = NodePath.resolve(import.meta.dir, "..");
 
-/** "^K", "^↑", "^PgDn", "^X a", "Ctrl+Enter", "Alt+R", "Shift+Tab". */
-const CHORD = /\^(?:[A-Z↑↓←→⇧]|PgUp|PgDn|End|Home|Enter)|\b(?:Ctrl|Alt|Shift)\+/;
+/** "^K", "^↑", "^PageDown", "^X a", "Ctrl+Enter", "Alt+R", "Shift+Tab". */
+const CHORD = /\^(?:[A-Z↑↓←→⇧]|PageUp|PageDown|PgUp|PgDn|End|Home|Enter)|\b(?:Ctrl|Alt|Shift)\+/;
 
 /** keymap.ts is the reference itself; the rest say why the chord is not a binding. */
 const ALLOWED: ReadonlyArray<readonly [file: string, literal: string]> = [

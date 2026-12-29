@@ -5,7 +5,7 @@ import { clip } from "../format.ts";
 import { THEME } from "../theme.ts";
 import type { TuiMode } from "./layoutState.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
-import { DEFAULT_KEY_NAMES, keyed, type KeyNameOf } from "../keymap.ts";
+import { DEFAULT_KEY_NAMES, keyed, type KeyNameOf, SEND_AND_START_NEW } from "../keymap.ts";
 import type { ProjectPinning } from "./projectCheckouts.ts";
 import { idFromKey } from "./sidebarState.ts";
 
@@ -69,6 +69,8 @@ export interface TuiPaletteState {
 export interface PaletteContext {
   /** A new-thread draft is open (workspace and branch pickers apply). */
   readonly newDraft: boolean;
+  /** A new-thread draft that is not the open one waits in the thread list. */
+  readonly waitingDraft: boolean;
   /** A Space page has the prompt (the ask's project and block kind pickers apply). */
   readonly page: boolean;
   readonly workspaceMode: "current" | "new-worktree" | null;
@@ -104,6 +106,8 @@ export interface PaletteContext {
   readonly fallbackFor?: string | null | undefined;
   /** The open thread's next message starts a fresh session. */
   readonly startsFresh?: boolean | undefined;
+  /** What the prompt's compact chip switches to; null without one. */
+  readonly compactChoice?: string | null | undefined;
   /** Where a new thread can start, as the options of "New thread in...". */
   readonly projects: ReadonlyArray<PaletteOption>;
   readonly attachmentCount: number;
@@ -122,6 +126,16 @@ export interface PaletteContext {
 export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] {
   const list: PaletteCommand[] = [
     { id: "new", title: "New thread", keyOf: "thread.new", action: "thread.new" },
+    ...(context.waitingDraft
+      ? [
+          {
+            id: "waiting-draft",
+            title: "Open the next unsent draft",
+            keywords: "new thread failed waiting",
+            action: "newThread.open",
+          },
+        ]
+      : []),
     ...(context.projects.length > 0
       ? [
           {
@@ -275,6 +289,15 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       action: "composer.interrupt",
     });
   }
+  if ((context.threadId !== null || context.newDraft) && !context.editingQueued) {
+    list.push({
+      id: "send-and-start-new",
+      title: "Send and start a new thread",
+      keyOf: SEND_AND_START_NEW,
+      keywords: "send background message next compose",
+      action: SEND_AND_START_NEW,
+    });
+  }
   // As the desktop's send menu: a message that waits for the running turn.
   if (context.threadId !== null && context.running && !context.editingQueued) {
     list.push({
@@ -378,6 +401,15 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       action: "composer.fresh.dismiss",
     });
   }
+  if (context.compactChoice) {
+    list.push({
+      id: "compact-first",
+      title: context.compactChoice,
+      keyOf: "composer.compactFirst.toggle",
+      keywords: "idle claude history context tokens summary next message",
+      action: "composer.compactFirst.toggle",
+    });
+  }
   if (context.threadId !== null && context.allowableHost) {
     list.push({
       id: "allow-host",
@@ -395,7 +427,7 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       action: "composer.reference.remove",
     });
   }
-  if (composing && !context.page) {
+  if (composing) {
     list.push({
       id: "attach-file",
       title: "Attach a file…",

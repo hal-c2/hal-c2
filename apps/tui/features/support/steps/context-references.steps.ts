@@ -18,9 +18,9 @@ import {
 import type { TuiComposerState, TuiSelectState } from "../../../src/host/composerState.ts";
 import { flattenModelOptions } from "../../../src/models.ts";
 import { step } from "../../steps.ts";
-import { ENVIRONMENT_ID } from "../environment.ts";
-import { PROVIDERS } from "../fakeClient.ts";
-import { chooseCommand, clickText } from "../threadUi.ts";
+import { addProject, addThread, env, ENVIRONMENT_ID, threadNamed, ui } from "../environment.ts";
+import { PROVIDERS, thread } from "../fakeClient.ts";
+import { chooseCommand, clickText, selectThread } from "../threadUi.ts";
 import {
   deferred,
   hostState,
@@ -33,6 +33,7 @@ import {
 import {
   clickObject,
   findObject,
+  pasteText,
   pressKey,
   settle,
   snapshot,
@@ -182,6 +183,112 @@ step("the mention menu offers only files", async (ctx: World) => {
   await typeText(ctx, "u");
   await settle(ctx);
   expect(labels(ctx)).toEqual(["✻ Aurora 1"]);
+});
+
+// --- a thread on another machine of the cluster ----------------------------------------------
+
+const HERE = "laptop";
+const machineId = (label: string) => `env-${label}`;
+const linkOf = (ctx: World, title: string) =>
+  `[${title}](hal-c2://thread/${machineId(threadNamed(ctx, title).machine!)}/${threadNamed(ctx, title).id})`;
+
+/** "Fix the cart" is open here, and `title` is a thread on `machine`. */
+async function openBeside(ctx: World, title: string, machine: string) {
+  env(ctx).machines = [HERE, machine].map((label) => ({
+    id: machineId(label),
+    label,
+    online: true,
+  }));
+  for (const [name, label] of [
+    ["Fix the cart", HERE],
+    [title, machine],
+  ] as const) {
+    addThread(ctx, name, { projectId: addProject(ctx, "shop", label).id, machine: label });
+  }
+  await ui(ctx);
+  await selectThread(ctx, "Fix the cart");
+  const { id, projectId } = threadNamed(ctx, "Fix the cart");
+  ctx.fake!.emitThread({
+    ...thread(),
+    id,
+    projectId,
+    title: "Fix the cart",
+    messages: [],
+  } as never);
+  await settle(ctx);
+}
+
+step(
+  "the machine {string} is in the MC's cluster and has a thread {string}",
+  (ctx: World, machine: string, title: string) => openBeside(ctx, title, machine),
+);
+
+step("the user types {string} in a draft on this machine", async (ctx: World, typed: string) => {
+  // A file of that name comes first: Enter on what is typed fast still takes the file.
+  holdFiles(ctx, "deploy.sh");
+  await typeText(ctx, "@");
+  await settle(ctx);
+  await typeText(ctx, typed.slice(1));
+  await settle(ctx);
+});
+
+step(
+  "{string} is offered as a thread on {string}",
+  async (ctx: World, title: string, machine: string) => {
+    expect(select(ctx).options.map(({ label, description }) => [label, description])).toEqual([
+      ["deploy.sh", ""],
+      [title, `Thread on ${machine}`],
+    ]);
+    const rows = (await snapshot(ctx)).split("\n");
+    const about = rows.findIndex((line) => line.includes(`Thread on ${machine}`));
+    expect(rows[about - 1]).toContain(title);
+    await pressKey(ctx, "Down");
+  },
+);
+
+step(
+  "the user copied a reference to {string} on the cluster machine {string}",
+  async (ctx: ReferenceWorld, title: string, machine: string) => {
+    await openBeside(ctx, title, machine);
+    ctx.reference = linkOf(ctx, title);
+  },
+);
+
+step("the user pastes it into a draft on this machine", async (ctx: ReferenceWorld) => {
+  await pasteText(ctx, ctx.reference!);
+  await settle(ctx);
+});
+
+step(
+  "the draft references {string} on {string}",
+  async (ctx: World, title: string, machine: string) => {
+    expect(composer(ctx).text).toBe("");
+    expect(composer(ctx).contexts.map((record) => record.label)).toEqual([`${title} · ${machine}`]);
+    const screen = await snapshot(ctx);
+    expect(screen).toContain(`× ${title} · ${machine}`);
+    // The user knows what the agent gets of it before sending.
+    expect(composer(ctx).noticeLines.join(" ")).toBe(
+      `“${title}” is on ${machine}: the agent gets its title and link, and reads its history there.`,
+    );
+  },
+);
+
+/** It goes out as the link it is, which names the thread to an agent whose MC can read it there. */
+async function sendReference(ctx: World) {
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+  const [call, ...more] = recorded(ctx, "sendReply");
+  expect(more).toEqual([]);
+  expect(call![1]).toBe(linkOf(ctx, "Deploy the API"));
+  expect(JSON.stringify(call)).not.toContain("records");
+  expect(composer(ctx).contexts).toEqual([]);
+}
+
+step("the message can be sent", sendReference);
+
+step("it is not marked as unreadable", async (ctx: World) => {
+  // The link leads to the thread, and nothing holds the message back.
+  await sendReference(ctx);
 });
 
 // --- an answer to an earlier search ---------------------------------------------------------

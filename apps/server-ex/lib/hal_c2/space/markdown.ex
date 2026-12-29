@@ -380,12 +380,16 @@ defmodule HalC2.Space.Markdown do
 
   @doc "The blocks of `markdown`, a title at the top being an ordinary level 1 heading."
   @spec blocks(String.t()) :: [map]
-  def blocks(markdown) do
-    markdown
-    |> unix()
-    |> String.split("\n")
-    |> segments([], [])
-    |> specs()
+  def blocks(markdown), do: markdown |> parts() |> elem(1) |> specs()
+
+  @doc """
+  The lines of `markdown` and the parts they make, each `{blank lines above it, what,
+  its lines}`. What is inside a collapsed section comes between its `:details` and its
+  `:details_end`. For what reads Markdown its own way (`HalC2.Space.Slides`).
+  """
+  def parts(markdown) do
+    lines = markdown |> unix() |> String.split("\n")
+    {lines, segments(lines, [], [])}
   end
 
   # --- reading ------------------------------------------------------------------------

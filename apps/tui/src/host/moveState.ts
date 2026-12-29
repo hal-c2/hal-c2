@@ -168,7 +168,8 @@ export function createMoveController(ctx: {
 
   return {
     /** Whether there is another machine to move to at all. */
-    available: () => (store.getState().shell?.machines?.length ?? 0) > 1,
+    available: () =>
+      (store.getState().shell?.machines ?? []).filter((machine) => !machine.off).length > 1,
     /** Ask which machine `thread` moves to, then move it. */
     start: (thread: MoveThread) => {
       let labels = new Map<string, string>();

@@ -294,11 +294,6 @@ Feature: Forking a thread and merging work back
     Examples:
       | source                     | transfer                                                     |
       | its fork "f1" since run 2  | the user merges "f1" back into "t1" and sends "Continue" to it |
-
-    # The MC has no side chats yet.
-    @backlog
-    Examples:
-      | source                     | transfer                                                     |
       | "t1"                       | the user asks a question in a side chat of "t1"              |
 
   @mc

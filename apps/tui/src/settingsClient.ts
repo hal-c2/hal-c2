@@ -15,8 +15,10 @@ import {
   type PluginEntry,
   type ProviderInstanceId,
   type ProviderAuthState,
+  type ProviderInstallState,
   type ResourceTelemetrySnapshot,
   type ScheduledTask,
+  type ServerConfig,
   type ServerProvider,
   type ServerSettings,
   type SpaceId,
@@ -146,9 +148,21 @@ export interface TuiSettingsClient {
   ) => () => void;
   /**
    * This machine's server settings: as they are on each (re)connection, then
-   * whenever any client changes them.
+   * whenever any client changes them. The same stream carries its provider entries.
    */
-  readonly subscribeServerSettings: (onSettings: (settings: ServerSettings) => void) => () => void;
+  readonly subscribeServerSettings: (
+    onSettings: (settings: ServerSettings) => void,
+    onProviders?: (providers: ReadonlyArray<ServerProvider>) => void,
+  ) => () => void;
+  /**
+   * The user's keybindings: as they are on each (re)connection, then whenever any client
+   * changes them. `keybindingRules` are the rules the user saved, which the machines of a
+   * cluster share; `keybindings` holds the desktop's defaults too. Absent on a client of
+   * its own making (a test's), which has none.
+   */
+  readonly subscribeKeybindings?: (
+    onKeybindings: (config: Pick<ServerConfig, "keybindings" | "keybindingRules">) => void,
+  ) => () => void;
   /**
    * The themes this machine publishes (its `themes` folder): the whole set on
    * each (re)connection, then whenever a file is added, changed or removed.
@@ -174,6 +188,15 @@ export interface TuiSettingsClient {
    */
   readonly subscribeProviders?: (
     onProviders: (providers: ReadonlyArray<ServerProvider>) => void,
+    environmentId?: string,
+  ) => () => void;
+  /**
+   * A machine's config each time its MC sends it whole (`environmentId` as for
+   * `subscribeUsageLimits`): on each (re)connection, and when a fact in it that has no event
+   * of its own changes, as a drive falling low (`lowDrives`).
+   */
+  readonly subscribeConfig?: (
+    onConfig: (config: ServerConfig) => void,
     environmentId?: string,
   ) => () => void;
   /**
@@ -253,6 +276,11 @@ export interface TuiSettingsClient {
     instanceId: string,
     onState: (state: ProviderAuthState) => void,
   ) => () => void;
+  /** Where the install of the runtime an instance's MC manages stands: at once, then on every change. */
+  readonly subscribeProviderInstall: (
+    instanceId: string,
+    onState: (state: ProviderInstallState) => void,
+  ) => () => void;
 }
 
 /** The first wait before a cluster member that could not be reached is tried again. */
@@ -286,7 +314,7 @@ export function readBodyWithin(
 
 export function makeTuiSettingsClient(
   runtime: ManagedRuntime.ManagedRuntime<EnvironmentSupervisor, never>,
-  origin = "",
+  origin: () => string = () => "",
 ): TuiSettingsClient {
   const drain = <A>(stream: Stream.Stream<A, unknown, EnvironmentSupervisor>): (() => void) => {
     const fiber = runtime.runFork(Stream.runDrain(stream));
@@ -327,6 +355,12 @@ export function makeTuiSettingsClient(
         );
       }),
     );
+  const configEvents = (environmentId: string | undefined) =>
+    environmentId === undefined
+      ? subscribe(WS_METHODS.subscribeServerConfig, {})
+      : onMachine(environmentId, (session) =>
+          session.subscribeServerConfig({}).pipe(Stream.catchCause(() => Stream.empty)),
+        );
   const callMc = <T>(method: string, payload: unknown, environmentId?: string) =>
     Effect.gen(function* () {
       const supervisor = yield* EnvironmentSupervisor;
@@ -355,7 +389,7 @@ export function makeTuiSettingsClient(
           return yield* SubscriptionRef.get(supervisor.prepared);
         }),
       );
-      const baseUrl = Option.isSome(prepared) ? prepared.value.httpBaseUrl : origin;
+      const baseUrl = Option.isSome(prepared) ? prepared.value.httpBaseUrl : origin();
       if (!baseUrl) return null;
       const auth = Option.isSome(prepared) ? prepared.value.httpAuthorization : null;
       // Without a DPoP proof signer here, querying `/api/auth/session` would
@@ -404,7 +438,7 @@ export function makeTuiSettingsClient(
         }),
       ),
     uploadToMc: (relativeUrl, bytes, mimeType) =>
-      uploadToMc(new URL(relativeUrl, origin || undefined), bytes, mimeType),
+      uploadToMc(new URL(relativeUrl, origin() || undefined), bytes, mimeType),
     subscribeScheduledTasks: (onTasks, environmentId) =>
       drain(
         (environmentId === undefined
@@ -416,14 +450,29 @@ export function makeTuiSettingsClient(
             )
         ).pipe(Stream.tap((result) => Effect.sync(() => onTasks(result.tasks)))),
       ),
-    subscribeServerSettings: (onSettings) =>
+    subscribeServerSettings: (onSettings, onProviders) =>
       drain(
         // `subscribe` follows the supervisor's session, so a new connection starts on its snapshot.
         subscribe(WS_METHODS.subscribeServerConfig, {}).pipe(
           Stream.tap((event) =>
             Effect.sync(() => {
-              if (event.type === "snapshot") onSettings(event.config.settings);
+              if (event.type === "snapshot") {
+                onSettings(event.config.settings);
+                onProviders?.(event.config.providers);
+              }
               if (event.type === "settingsUpdated") onSettings(event.payload.settings);
+              if (event.type === "providerStatuses") onProviders?.(event.payload.providers);
+            }),
+          ),
+        ),
+      ),
+    subscribeKeybindings: (onKeybindings) =>
+      drain(
+        subscribe(WS_METHODS.subscribeServerConfig, {}).pipe(
+          Stream.tap((event) =>
+            Effect.sync(() => {
+              if (event.type === "snapshot") onKeybindings(event.config);
+              if (event.type === "keybindingsUpdated") onKeybindings(event.payload);
             }),
           ),
         ),
@@ -486,14 +535,19 @@ export function makeTuiSettingsClient(
         ),
       );
     },
+    subscribeConfig: (onConfig, environmentId) =>
+      drain(
+        configEvents(environmentId).pipe(
+          Stream.tap((event) =>
+            Effect.sync(() => {
+              if (event.type === "snapshot") onConfig(event.config);
+            }),
+          ),
+        ),
+      ),
     subscribeProviders: (onProviders, environmentId) =>
       drain(
-        (environmentId === undefined
-          ? subscribe(WS_METHODS.subscribeServerConfig, {})
-          : onMachine(environmentId, (session) =>
-              session.subscribeServerConfig({}).pipe(Stream.catchCause(() => Stream.empty)),
-            )
-        ).pipe(
+        configEvents(environmentId).pipe(
           Stream.tap((event) =>
             Effect.sync(() => {
               if (event.type === "snapshot") onProviders(event.config.providers);
@@ -563,6 +617,14 @@ export function makeTuiSettingsClient(
       drain(
         subscribe(
           WS_METHODS.providerAuthSubscribe,
+          { instanceId: instanceId as ProviderInstanceId },
+          { onExpectedFailure: () => Effect.void },
+        ).pipe(Stream.tap((state) => Effect.sync(() => onState(state)))),
+      ),
+    subscribeProviderInstall: (instanceId, onState) =>
+      drain(
+        subscribe(
+          WS_METHODS.providerInstallSubscribe,
           { instanceId: instanceId as ProviderInstanceId },
           { onExpectedFailure: () => Effect.void },
         ).pipe(Stream.tap((state) => Effect.sync(() => onState(state)))),

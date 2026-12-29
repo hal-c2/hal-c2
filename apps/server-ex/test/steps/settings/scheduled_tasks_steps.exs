@@ -1598,6 +1598,215 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     context
   end
 
+  # --- webhook grouping -----------------------------------------------------------------
+
+  step ~r/^a webhook task whose coalesce key is "(?<key>[^"]+)" with a (?<seconds>\d+) second window$/,
+       %{args: [key, seconds]} = context do
+    save_hook(context, grouping(key, seconds), %{
+      "prompt" => "Review this: {{body.pull_request.title}}"
+    })
+  end
+
+  step ~r/^three deliveries for pull request (?<number>\d+) arrive (?<seconds>\d+) seconds apart$/,
+       %{args: [number, seconds]} = context do
+    context = Map.merge(context, %{number: String.to_integer(number), opened: now()})
+
+    answers =
+      for {title, wait} <- [{"first", 0}, {"second", seconds}, {"third", seconds}] do
+        tick_after(wait)
+        {202, _, answer} = deliver_pull_request(context, title).response
+        answer
+      end
+
+    Map.put(context, :answers, answers)
+  end
+
+  step ~r/^one run starts (?<seconds>\d+) seconds after the first delivery, with the third delivery's payload$/,
+       %{args: [seconds]} = context do
+    closes = DateTime.add(context.opened, String.to_integer(seconds), :second)
+    tick_at(DateTime.add(closes, -1, :second))
+    assert run_threads(context) == []
+    tick_at(closes)
+    assert [_thread] = run_threads(context)
+    assert last_prompt(context) =~ ">third</request-data-"
+    refute last_prompt(context) =~ "first"
+    context = pass(context, 5)
+    assert [_thread] = run_threads(context)
+    assert %{"runCount" => 1, "lastRunStatus" => "succeeded"} = task(context)
+    context
+  end
+
+  # The log calls them duplicates, which every client can read, and names the delivery
+  # whose run they are part of; the sender is told they were coalesced.
+  step "the later two are logged as coalesced", context do
+    assert [%{"outcome" => "accepted", "deliveryId" => first}, second, third] = context.answers
+    assert [%{"outcome" => "coalesced"}, %{"outcome" => "coalesced"}] = [second, third]
+
+    assert [
+             %{"outcome" => "duplicate", "coalescedInto" => ^first} = last,
+             %{"outcome" => "duplicate", "coalescedInto" => ^first} = middle,
+             %{"id" => ^first, "outcome" => "accepted", "status" => "succeeded"}
+           ] = deliveries(context)
+
+    assert [middle["id"], last["id"]] == [second["deliveryId"], third["deliveryId"]]
+    context
+  end
+
+  # Each run prepares a worktree with a setup script that fails until the scenario lets
+  # it pass, so that the run can be retried.
+  step ~r/^a webhook task with the prompt "(?<prompt>[^"]+)" and a (?<seconds>\d+) second coalesce window$/,
+       %{args: [prompt, seconds]} = context do
+    context = start(context)
+    # The worktree services bring a fake Codex of their own, which logs no prompts.
+    codex = Application.get_env(:hal_c2, :codex_command)
+    World.worktree_services()
+    World.put_app_env(:codex_command, codex)
+    project = World.project(context, "api")
+
+    scripts = [
+      %{
+        "id" => "setup",
+        "name" => "Setup",
+        "command" => ~S(test -e "$HAL_C2_PROJECT_ROOT/.setup-may-pass"),
+        "icon" => "configure",
+        "runOnWorktreeCreate" => true,
+        "async" => false
+      }
+    ]
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => project.id,
+        "scripts" => scripts
+      })
+
+    World.await_row(project.id, &(&1["scripts"] == scripts))
+
+    save_hook(context, grouping("{{body.pull_request.number}}", seconds), %{
+      "prompt" => prompt,
+      "workspaceStrategy" => %{
+        "type" => "worktree",
+        "baseRef" => "main",
+        "startFromOrigin" => false
+      }
+    })
+  end
+
+  step "a delivery opened a window", context do
+    context = Map.merge(context, %{number: 42, opened: now()})
+    context = deliver_pull_request(context, "first")
+    assert {202, _, %{"outcome" => "accepted", "deliveryId" => id}} = context.response
+    assert [%{"id" => ^id, "status" => nil}] = deliveries(context)
+    Map.put(context, :window, id)
+  end
+
+  step ~r/^the user saves the prompt "(?<prompt>[^"]+)" before the window closes$/,
+       %{args: [prompt]} = context do
+    tick_after(30)
+    context = edit(context, %{"prompt" => prompt})
+    assert {:ok, %{"task" => %{"prompt" => ^prompt}}} = context.reply
+    assert run_threads(context) == []
+    context
+  end
+
+  step ~r/^the run's message and its delivery log both say "(?<prompt>[^"]+)"$/,
+       %{args: [prompt]} = context do
+    tick_after(30)
+    assert [thread] = run_threads(context)
+    assert last_prompt(context) == prompt
+    window = context.window
+    assert [%{"id" => ^window, "prompt" => ^prompt}] = deliveries(context)
+    Map.merge(context, %{setup_thread: thread, prompt: prompt})
+  end
+
+  # The task's prompt is another by the time of the retry, which is of that run.
+  step "a retry of that run sends the same prompt again", context do
+    first = HalC2.WorktreeSetup.subscribe(context.setup_thread, self())
+    context = Map.put(context, :setup_snapshots, List.wrap(first))
+    {failed, context} = World.await_setup(context, &(&1["phase"] != "running"))
+    assert failed["phase"] == "failed"
+    assert World.provider_prompts(context, "codex") == []
+
+    context = edit(context, %{"prompt" => "Use the next instructions."})
+    assert {:ok, _} = context.reply
+    File.write!(Path.join(World.project(context, "api").root, ".setup-may-pass"), "")
+
+    {reply, context} =
+      World.call(context, "worktreeSetup.retry", %{"threadId" => context.setup_thread})
+
+    assert {:ok, %{"retried" => true}} = reply
+
+    World.await_stream(context.setup_thread, fn state ->
+      match?([%{"status" => "completed"}], HalC2.StreamState.list(state, "run"))
+    end)
+
+    assert World.provider_prompts(context, "codex") == [context.prompt]
+    context
+  end
+
+  step "a webhook task with a coalesce key", context do
+    save_hook(context, grouping("{{body.number}}", 10), %{
+      "prompt" => String.duplicate("{{body.text}} ", 3)
+    })
+  end
+
+  # Three deliveries that run are in the log first.
+  step ~r/^(?<count>\d+) coalescing windows each close with a filled-in prompt longer than the provider allows$/,
+       %{args: [count]} = context do
+    ran = for n <- 1..3, do: close_window(context, n, "fine")
+    long = String.duplicate("a", 800_000)
+    for n <- 1..String.to_integer(count), do: close_window(context, 100 + n, long)
+    Map.merge(context, %{ran: ran, closed: String.to_integer(count)})
+  end
+
+  step ~r/^at most (?<most>\d+) of those deliveries are kept, failed with "(?<error>[^"]+)"$/,
+       %{args: [most, error]} = context do
+    failed = Enum.filter(deliveries(context), &(&1["status"] == "failed"))
+    assert length(failed) == String.to_integer(most)
+    assert Enum.all?(failed, &(&1["error"] == error))
+    assert task(context)["runCount"] == context.closed + length(context.ran)
+    context
+  end
+
+  step "deliveries that ran are not pushed out of the log", context do
+    ran = for %{"status" => "succeeded", "id" => id} <- deliveries(context), do: id
+    assert Enum.sort(ran) == Enum.sort(context.ran)
+    context
+  end
+
+  step ~r/^a coalescing window for pull request (?<number>\d+) opened (?<ago>\d+) seconds ago with a (?<seconds>\d+) second window$/,
+       %{args: [number, ago, seconds]} = context do
+    context =
+      save_hook(context, grouping("{{body.pull_request.number}}", seconds), %{
+        "prompt" => "Review this: {{body.pull_request.title}}"
+      })
+
+    context = Map.put(context, :number, String.to_integer(number))
+    assert {202, _, %{"outcome" => "accepted"}} = deliver_pull_request(context, "first").response
+    tick_after(ago)
+    context
+  end
+
+  step ~r/^the run for pull request \d+ starts (?<seconds>\d+) seconds later$/,
+       %{args: [seconds]} = context do
+    tick_after(String.to_integer(seconds) - 1)
+    assert run_threads(context) == []
+    tick_after(1)
+    assert [_thread] = run_threads(context)
+    assert last_prompt(context) =~ ">first</request-data-"
+    context
+  end
+
+  step "it starts only once", context do
+    context = pass(context, 3)
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    context = pass(context, 3)
+    assert [_thread] = run_threads(context)
+    assert %{"runCount" => 1, "lastRunStatus" => "succeeded"} = task(context)
+    context
+  end
+
   # --- webhook duplicates ---------------------------------------------------------------
 
   step "a webhook task whose replay key is {string}", %{args: [key]} = context do
@@ -1759,7 +1968,8 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
   # --- webhook helpers -------------------------------------------------------------------
 
   # Saves a webhook task and keeps its URL's path; `schedule` is merged into its schedule.
-  defp save_hook(context, schedule, fields \\ %{}) do
+  @doc "A saved webhook task, with its URL's path as `:hook`."
+  def save_hook(context, schedule, fields \\ %{}) do
     context =
       save_task(context, Map.put(fields, "schedule", Map.put(schedule, "type", "webhook")))
 
@@ -1806,7 +2016,8 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
 
   # POSTs `body` as JSON to the task's URL, signed when the task wants a signature, and
   # waits for any run it started.
-  defp deliver(context, body, headers \\ []) do
+  @doc "Sends the webhook task's URL a request; the answer is `:response`, once what it ran ended."
+  def deliver(context, body, headers \\ []) do
     raw = JSON.encode!(body)
 
     signed =
@@ -1820,6 +2031,32 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     response = Mc.request(context.mc, :post, context.hook, headers: headers ++ signed, body: raw)
     settle()
     Map.put(context, :response, response)
+  end
+
+  defp grouping(key, seconds),
+    do: %{"dedupe" => %{"coalesceKey" => key, "coalesceWindowSeconds" => seconds(seconds)}}
+
+  defp seconds(text) when is_binary(text), do: String.to_integer(text)
+  defp seconds(seconds), do: seconds
+
+  defp deliver_pull_request(context, title),
+    do: deliver(context, %{"pull_request" => %{"number" => context.number, "title" => title}})
+
+  # One delivery whose window closes with nothing joining it; its id in the log.
+  defp close_window(context, number, text) do
+    {202, _, answer} = deliver(context, %{"number" => number, "text" => text}).response
+    assert %{"outcome" => "accepted", "deliveryId" => id} = answer
+    tick_after(10)
+    id
+  end
+
+  defp tick_after(seconds), do: tick_at(DateTime.add(now(), seconds(seconds), :second))
+
+  # Time jumps to `at`, and what is due by then has run.
+  defp tick_at(at) do
+    set_clock(at)
+    send(HalC2.ScheduledTasks, :tick)
+    settle()
   end
 
   # "path op value", as the scenarios write a filter; an `in` filter's values are
@@ -1850,7 +2087,8 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     context
   end
 
-  defp deliveries(context) do
+  @doc "The task's log, newest first."
+  def deliveries(context) do
     {reply, _client} =
       World.call(context, "scheduledTasks.listWebhookDeliveries", %{"id" => context.task["id"]})
 
@@ -1931,7 +2169,8 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     |> start()
   end
 
-  defp input(context, fields) do
+  @doc "What a client saves for a new task, with `fields` over it."
+  def input(context, fields) do
     Map.merge(
       %{
         "title" => "Check Sentry",
@@ -1981,7 +2220,8 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
   end
 
   # The scenario's task as the MC lists it now.
-  defp task(context) do
+  @doc "The scenario's task as clients list it."
+  def task(context) do
     context = start(context)
     {{:ok, %{"tasks" => tasks}}, _client} = World.call(context, "scheduledTasks.list")
     Enum.find(tasks, &(&1["id"] == context.task["id"])) || flunk("the task is not listed")

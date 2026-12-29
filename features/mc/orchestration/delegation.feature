@@ -134,6 +134,7 @@ Feature: Delegating tasks to subagents
     Then the subagent thread works in a new worktree other than "/work/p"
     And that worktree has the caller's commit
     And the task's status reports that worktreePath and branch
+    And the task in "parent" says the subagent works there
     And the subagent's first turn starts in it, after it was prepared
 
   @mc
@@ -212,6 +213,17 @@ Feature: Delegating tasks to subagents
     And the subagent never ran
     And retrying the subagent's setup is refused
 
+  # hal-c2/hal-c2#4372: the follow-up only said it was queued, and nothing would start it.
+  @mc
+  Scenario: A follow-up to a subagent whose worktree failed says so, and its caller can retry
+    Given adding the next worktree fails
+    And the agent in "parent" delegated a task with workspace "{'type':'worktree'}"
+    And the task ends "failed" with the result "Workspace preparation failed"
+    When "parent" sends the subagent "Carry on" in the same child thread
+    Then the answer and the follow-up's status say the worktree is missing and what to do
+    When adding a worktree works again and the agent resumes the subagent's queue
+    Then the subagent works on "Carry on" in a worktree of its own
+
   @mc
   Scenario: Cancelling a worktree's preparation ends the task
     Given the next worktree is held while it is prepared
@@ -259,6 +271,20 @@ Feature: Delegating tasks to subagents
       | the task names a provider this MC does not have                   | provider_unavailable               |
       | the task asks for full access while "parent" is approval-required | runtime_mode_escalation_denied     |
       | the task asks for default mode while "parent" is in plan mode     | interaction_mode_escalation_denied |
+
+  # The turn's mode counts, not the thread's: the user may have gone on in another
+  # while it works (hal-c2#4315).
+  @mc
+  Scenario: A turn that plans delegates no building once the user has switched its thread to build
+    Given the running turn of "parent" was sent in "plan" mode, and the user has switched it to "default" since
+    When the agent in "parent" delegates a task in "default" mode
+    Then the tool fails with code "interaction_mode_escalation_denied"
+
+  @mc
+  Scenario: A turn that builds may delegate building after the user has switched its thread to plan
+    Given the running turn of "parent" was sent in "default" mode, and the user has switched it to "plan" since
+    When the agent in "parent" delegates a task in "default" mode
+    Then the subagent works in "default" mode
 
   @mc
   Scenario: A task asking for an access mode its provider lacks is refused with the modes it has
@@ -1738,7 +1764,7 @@ Feature: Delegating tasks to subagents
     And the task starts on "muse-wonder-1.0"
 
   # Upstream #33420: a run an agent stopped read "Stopped by user".
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A run an agent stops says an agent stopped it
     Given the agent of "lead" stops the run of "worker" with the reason "superseded"
     When the user looks at the run of "worker"
@@ -1968,7 +1994,9 @@ Feature: Delegating tasks to subagents
 
   # Upstream #30334: subagents spawned by a remotely delegated thread inherited delegatedFrom and
   # falsely displayed the remote parent as their own parent.
-  @backlog @mc
+  # Dropped: HAL-C2 has no linked environments (connections/links.feature), so no thread carries
+  # a "delegatedFrom" reference to inherit.
+  @dropped @mc
   Scenario: Subagent threads do not inherit the remote parent their parent thread was delegated from
     Given a linked environment delegated a thread to this environment with a "delegatedFrom" reference
     When that delegated thread spawns a local subagent child thread

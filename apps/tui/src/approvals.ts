@@ -4,6 +4,7 @@ import type {
   ProviderApprovalOption,
 } from "@hal-c2/contracts";
 
+import { askedAt } from "./requestKey.ts";
 import { isStalePendingRequestFailureDetail } from "./staleRequest.ts";
 import { DEFAULT_KEY_NAMES, keyed, type KeyNameOf } from "./keymap.ts";
 
@@ -170,7 +171,7 @@ export function derivePendingApprovals(
       open.set(requestId, {
         requestId,
         requestKind,
-        createdAt: activity.createdAt,
+        createdAt: askedAt(activity),
         ...(detail ? { detail } : {}),
         options: parseOptions(payload?.options),
         ...(typeof payload?.reason === "string" && payload.reason !== ""

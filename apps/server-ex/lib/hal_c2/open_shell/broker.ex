@@ -14,7 +14,9 @@ defmodule HalC2.OpenShell.Broker do
   It listens on its own port, started with the first review (`listen/0`), on loopback
   on rootless Podman and on every interface on Docker. Where it listens and where the
   sandbox reaches it is `config :hal_c2, :openshell_broker` (`host`, `ips`, `bind`,
-  `port`), defaulting to the container runtime's name for this machine.
+  `port`), defaulting to the container runtime's name for this machine. Where the
+  machine's policy lets no other device connect it listens on loopback alone, whatever
+  that says, and a sandbox of Docker Desktop, which comes from elsewhere, cannot report.
   """
 
   @behaviour Plug
@@ -33,7 +35,12 @@ defmodule HalC2.OpenShell.Broker do
   """
   def listen do
     config = Application.get_env(:hal_c2, :openshell_broker, [])
-    bind = Keyword.get_lazy(config, :bind, &default_bind/0)
+
+    bind =
+      if HalC2.ManagedPolicy.Limits.remote_refusal(),
+        do: "127.0.0.1",
+        else: Keyword.get_lazy(config, :bind, &default_bind/0)
+
     {:ok, ip} = :inet.parse_address(String.to_charlist(bind))
 
     with {:ok, pid} <-

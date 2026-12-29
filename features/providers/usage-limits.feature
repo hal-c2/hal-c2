@@ -722,7 +722,7 @@ Feature: Subscription limits
     And only after three failed reads is it reported as unconfirmed
   # Upstream #35427: pooled usage limits averaged every account equally instead of weighting
   # each account by its plan capacity (e.g. ChatGPT Pro 20x vs Plus 1x, or Claude Max/Ultra vs Pro).
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Pooled usage limits weight remaining quota and reset recovery by plan capacity
     Given a usage pool combines an exhausted ChatGPT Pro 200 (20x) account and an unused Plus (1x) account
     When the user views the pooled limits
@@ -768,20 +768,20 @@ Feature: Subscription limits
     Then the plan is shown as a single unified meter rather than duplicated across pools
 
   # Upstream #36561: distinct email-less hub accounts no longer collapse.
-  @plugin-cliproxyapi @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @plugin-cliproxyapi @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Anonymous hub accounts stay distinct across origins
     Given two CLIProxyAPI hubs have accounts without email sharing a filename and source identifier
     When the hubs have different remote origins or run locally on different machines
     Then Usage Limits shows both quotas
 
   # Upstream #36561: distinct email-less hub accounts no longer collapse.
-  @plugin-cliproxyapi @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @plugin-cliproxyapi @mc @shared @backlog-desktop @backlog-mobile
   Scenario: One shared remote hub contributes an anonymous account once
     When two environments report the same email-less account from the same remote hub
     Then Usage Limits counts its quota once
 
   # Upstream #36238: a proxied usage limit follows the hub's reset time.
-  @mc @shared @plugin-cliproxyapi @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-cliproxyapi @backlog-desktop @backlog-mobile
   Scenario: A proxied usage limit follows the hub's reset time
     Given the CLIProxyAPI hub reports that all accounts are cooling down for an hour
     When a turn hits that limit

@@ -70,9 +70,9 @@ defmodule HalC2.RollbackWorktreePropTest do
     ordinals = Enum.uniq([0 | Enum.to_list(state.start..(state.n - 1))])
 
     frequency(
-      if(state.checkout == :gone and not state.branch,
-        do: [],
-        else: [{5, {:call, __MODULE__, :turn, [state.n, name(), saves()]}}]
+      if(state.checkout == :there or state.branch,
+        do: [{5, {:call, __MODULE__, :turn, [state.n, name(), saves()]}}],
+        else: []
       ) ++
         if(state.checkout == :gone,
           do: [],
@@ -99,7 +99,7 @@ defmodule HalC2.RollbackWorktreePropTest do
   defp name, do: oneof(~w(a.txt b.txt src/c.txt))
 
   def precondition(state, {:call, _, :turn, [n, _, _]}),
-    do: n == state.n and (state.checkout != :gone or state.branch)
+    do: n == state.n and (state.checkout == :there or state.branch)
 
   def precondition(state, {:call, _, :edit, _}), do: state.checkout != :gone
 
@@ -114,9 +114,12 @@ defmodule HalC2.RollbackWorktreePropTest do
   def precondition(state, {:call, _, _, []}), do: state.checkout == :there
 
   # The baseline before a turn is the checkpoint of the run before it, when that has no files
-  # yet. A turn makes a folder that is gone again, as the branch has it.
+  # yet. A turn makes a folder that is gone again, as the branch has it, and gives one that
+  # lost its checkout that again first, around the files in it (#4369): it works on the
+  # thread's branch, and its files can be rewound.
   def next_state(state, _seen, {:call, _, :turn, [n, name, saves?]}) do
-    state = if state.checkout == :gone, do: %{state | checkout: :there, files: %{}}, else: state
+    state = if state.checkout == :gone, do: %{state | files: %{}}, else: state
+    state = %{state | checkout: :there}
     state = if state.saved[n - 1] == nil, do: save(state, n - 1), else: state
     state = put_in(state.files[name], written(n, name))
     state = %{state | n: n + 1, runs: state.runs ++ [n]}
@@ -157,8 +160,7 @@ defmodule HalC2.RollbackWorktreePropTest do
     end
   end
 
-  defp save(%{checkout: :there} = state, n), do: put_in(state.saved[n], state.files)
-  defp save(state, _n), do: state
+  defp save(state, n), do: put_in(state.saved[n], state.files)
 
   defp rewound(state, n) do
     dropped = Enum.filter(state.runs, &(&1 > n))

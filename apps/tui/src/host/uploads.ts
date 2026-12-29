@@ -47,6 +47,8 @@ export interface Uploads {
   ) => ReadonlyArray<ChatFileAttachment> | null;
   /** How far a file is; undefined for one nobody holds yet. */
   readonly status: (id: string) => OutboxUpload | undefined;
+  /** The MC has these for good, with what was sent: they are forgotten, not discarded. */
+  readonly taken: (files: ReadonlyArray<DraftFile>) => void;
   readonly retry: (id: string) => void;
   readonly send: (message: OutgoingMessage) => void;
   /** Goes on with a message an earlier composer sent, ahead of any sent here. */
@@ -164,6 +166,7 @@ export function createUploads(options: {
     },
     attachments,
     status: (id) => outbox.uploads.get(id),
+    taken: (taken) => tell({ type: "taken", files: taken.map(({ id }) => id) }),
     retry: (id) => tell({ type: "retry", file: id }),
     hold: look,
     send: (message) => {

@@ -61,6 +61,15 @@ export const escapesLines = (field: SpaceField): boolean => {
   return field.type === "body" || (field.type === "slide" && field.part === "body");
 };
 
+/**
+ * An edit of the table as `block` has it: its row and column are places there, so the MC refuses
+ * it once the table is at another revision.
+ */
+export const tableChange = (block: SpaceBlock, edit: object): SpaceBlockChange => ({
+  method: WS_METHODS.spaceBlockEditTable,
+  input: { edit, baseRevision: block.revision ?? 0 },
+});
+
 /** What saving `text` in `field` changes on a block or slide, or why it changes nothing. */
 export function fieldChange(
   field: SpaceField,
@@ -85,7 +94,7 @@ export function fieldChange(
       const found = findCell(field.shown, block.table?.rows ?? [], field.row, field.column);
       if (!found) return MOVED;
       const edit = { type: "setCell", ...found, text };
-      return { method: WS_METHODS.spaceBlockEditTable, input: { edit } };
+      return tableChange(block, edit);
     }
     case "title":
     case "body":

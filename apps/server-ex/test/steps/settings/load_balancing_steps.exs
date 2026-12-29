@@ -25,6 +25,7 @@ defmodule HalC2.Steps.Settings.LoadBalancing do
   @instance "claudeAgent"
   @fake_claude Path.expand("../../support/fake_claude.py", __DIR__)
   @memory 16_000_000_000
+  @gib 1024 * 1024 * 1024
   # A first message sent to two models at once, each a thread of its own from one base.
   @models [
     %{"instanceId" => "claudeAgent", "model" => "claude-opus-4-6"},
@@ -44,6 +45,75 @@ defmodule HalC2.Steps.Settings.LoadBalancing do
     assert host["cpuUtilization"] <= 1.0
     assert host["availableMemoryBytes"] > 0
     assert host["availableMemoryBytes"] <= host["totalMemoryBytes"]
+    context
+  end
+
+  # --- in a container ---------------------------------------------------------------------
+
+  # The container's process is in a cgroup of its own below the one that holds the limits,
+  # as systemd or a supervisor in the container puts it. The machine is a tenth busy; the
+  # container uses all it may, which its CPU time says between the two readings.
+  step "an MC runs inside a Linux container with cgroup v2 CPU and memory limits smaller than the host's",
+       context do
+    root = Mc.tmp_dir(context.mc, "container")
+    container = "sys/fs/cgroup/docker/c1"
+
+    files = %{
+      "proc/meminfo" => "MemTotal: 64000000 kB\nMemAvailable: 48000000 kB\n",
+      "proc/self/cgroup" => "0::/docker/c1/init\n",
+      "sys/fs/cgroup/cgroup.controllers" => "cpu memory\n",
+      "#{container}/cpu.max" => "100000 100000\n",
+      "#{container}/cpu.stat" => "usage_usec 5000000\nuser_usec 1\n",
+      "#{container}/memory.max" => "#{4 * @gib}\n",
+      "#{container}/memory.current" => "#{3 * @gib}\n",
+      "#{container}/memory.stat" => "anon #{@gib}\ninactive_file #{2 * @gib}\n",
+      "#{container}/init/cpu.max" => "max 100000\n",
+      "#{container}/init/memory.max" => "max\n",
+      "#{container}/init/memory.current" => "#{@gib}\n"
+    }
+
+    for {file, text} <- files do
+      path = Path.join(root, file)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, text)
+    end
+
+    readings = :counters.new(1, [])
+
+    World.put_app_env(:cpu_counters, fn ->
+      n = :counters.get(readings, 1)
+      :counters.add(readings, 1, 1)
+
+      # An hour of CPU time since the reading before: more than the container's one CPU.
+      File.write!(
+        Path.join([root, container, "cpu.stat"]),
+        "usage_usec #{5_000_000 + (n + 1) * 3_600_000_000}\n"
+      )
+
+      {:ok, {n * 90, n * 100, 16}}
+    end)
+
+    World.put_app_env(:host_root, root)
+    context
+  end
+
+  step "the MC reports its host resources for load balancing", context do
+    {reply, context} = World.call(context, "server.getHostResources")
+    Map.put(context, :reply, reply)
+  end
+
+  step "it reports the container's cgroup limits rather than the host machine's totals",
+       context do
+    assert {:ok, host} = context.reply
+    assert host["cpuCount"] == 1
+    assert host["cpuUtilization"] == 1.0
+    assert host["totalMemoryBytes"] == 4 * @gib
+    assert host["availableMemoryBytes"] == 3 * @gib
+
+    # What the MC offers another machine that places a thread is the same.
+    assert Map.delete(HalC2.Diagnostics.host_reading(), "sampledAt") ==
+             Map.delete(host, "sampledAt")
+
     context
   end
 

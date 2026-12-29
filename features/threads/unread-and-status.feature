@@ -58,7 +58,7 @@ Feature: Unread and status in the thread list
       | is waiting for an answer to a question | Needs answer   |
       | has hit a usage limit                  | Limited        |
       | had its last run fail                  | Failed         |
-      | woke early from a snooze               | Woke           |
+      | woke from a snooze                     | Woke           |
       | finished work the user has not seen    | Done           |
 
   # Upstream #21394: the phone's rows name the same states as the desktop's.
@@ -72,7 +72,7 @@ Feature: Unread and status in the thread list
       | state                               | word    |
       | has an agent working                | Working |
       | has a queued turn waiting to start  | Queued  |
-      | woke early from a snooze            | Woke    |
+      | woke from a snooze                  | Woke    |
 
   # Upstream #21394: Working counts from when the run started, Waiting from when the last
   # one finished, and only the time changes, once a second.

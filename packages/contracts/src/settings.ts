@@ -847,7 +847,11 @@ export const ProjectSettingsOverrides = Schema.Struct({
   disabledMcpConnectors: Schema.optionalKey(Schema.Array(Schema.String)),
   agentSandbox: Schema.optionalKey(AgentSandboxTierSetting),
   agentSandboxAllowedHosts: Schema.optionalKey(Schema.Array(TrimmedString)),
-} satisfies Record<ProjectScopedServerSettingKey, unknown>);
+  /** Provider instances switched on or off for this project; the rest of each is the environment's. */
+  providerInstances: ForwardCompatibleOptional(
+    Schema.Record(Schema.String, Schema.Struct({ enabled: Schema.optionalKey(Schema.Boolean) })),
+  ),
+} satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
 /**
@@ -1030,9 +1034,10 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("provider" as const)),
   ),
   enableProviderUpdateChecks: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  // Retain the update-era key; recovery now needs an environment-owned opt-in.
+  // The key is from when only updates continued threads. The MC has the same default
+  // (`HalC2.Settings.continue_threads?/1`).
   continueThreadsAfterServerUpdate: Schema.Boolean.pipe(
-    Schema.withDecodingDefault(Effect.succeed(false)),
+    Schema.withDecodingDefault(Effect.succeed(true)),
   ),
   /**
    * The computer does not go to sleep on its own while agents work. The MC holds idle
@@ -1566,13 +1571,52 @@ export const ServerSettingsPatch = Schema.Struct({
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 
 /**
+ * What a policy limits beyond the settings. The MC refuses what goes past it.
+ * `maxRuntimeMode` is the most permission a thread may run with. `providers.allowedDrivers`
+ * are the only providers that may run. `providers.lockedInstanceFields` names, per driver,
+ * what of its instances the policy sets: `config.<field>`, `environment.<NAME>`, or
+ * `environment` for every variable. Modes and drivers are plain strings, so a client reads
+ * the settings of an MC that knows one it doesn't.
+ *
+ * `webhookTasks`, `browserCookieImport` and `telemetry` are off where `false`. Without
+ * `"remote"` in `clients`, only clients on the MC's machine connect: no pairing links are
+ * made and it is in no cluster. `updates.mode` `"off"` means HAL-C2 is not updated from
+ * within, and `allowNightly: false` that it takes stable releases alone; the MC holds to
+ * both for itself, and the desktop app has to for its own updates.
+ */
+export const ManagedPolicyLimits = Schema.Struct({
+  maxRuntimeMode: Schema.optionalKey(Schema.String),
+  providers: Schema.optionalKey(
+    Schema.Struct({
+      allowedDrivers: Schema.optionalKey(Schema.Array(Schema.String)),
+      lockedInstanceFields: Schema.optionalKey(
+        Schema.Record(Schema.String, Schema.Array(Schema.String)),
+      ),
+    }),
+  ),
+  webhookTasks: Schema.optionalKey(Schema.Boolean),
+  browserCookieImport: Schema.optionalKey(Schema.Boolean),
+  telemetry: Schema.optionalKey(Schema.Boolean),
+  clients: Schema.optionalKey(Schema.Array(Schema.String)),
+  updates: Schema.optionalKey(
+    Schema.Struct({
+      mode: Schema.String,
+      allowNightly: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+});
+export type ManagedPolicyLimits = typeof ManagedPolicyLimits.Type;
+
+/**
  * The policy an organization put on the MC's machine. The MC refuses a write that changes
- * one of `lockedSettings` (settings document keys), for a project too.
+ * one of `lockedSettings` (settings document keys), for a project too. `limits` is there
+ * only when the policy sets some.
  */
 export const ManagedPolicy = Schema.Struct({
   organization: TrimmedNonEmptyString,
   supportUrl: Schema.optionalKey(TrimmedNonEmptyString),
   lockedSettings: Schema.Array(Schema.String),
+  limits: Schema.optionalKey(ManagedPolicyLimits),
 });
 export type ManagedPolicy = typeof ManagedPolicy.Type;
 

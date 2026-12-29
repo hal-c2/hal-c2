@@ -14,11 +14,13 @@ defmodule HalC2.Orchestration.TurnWriter do
   alias HalC2.Orchestration.{
     CommandOutput,
     CommandTail,
+    Compact,
     ContinuationRetry,
     Entities,
     NativeSubagent,
     Recovery,
     SecretRequests,
+    SideChat,
     TurnWatch,
     Unrecorded,
     UserFacingErrors
@@ -1791,6 +1793,8 @@ defmodule HalC2.Orchestration.TurnWriter do
   # What follows a run ending, once it has.
   defp finished(state, status, failure, queue?, opts) do
     ids = state.turn.ids
+    # A compaction the MC started is no turn of the thread's to tell of, unless it failed.
+    quiet? = status != "failed" and Compact.idle?(ids[:message])
     TurnWatch.release(ids.run)
     # A command the run left running has no more output to show, unless it is Claude's
     # background work.
@@ -1840,15 +1844,14 @@ defmodule HalC2.Orchestration.TurnWriter do
         else: Orchestration.release_marked(thread_id)
 
       # Notification channels hear about turns nobody was watching end.
-      HalC2.Plugins.turn_finished(thread_id, status, failure)
+      unless quiet?, do: HalC2.Plugins.turn_finished(thread_id, status, failure)
     end)
 
     HalC2.Space.Presence.agent_done(thread_id)
 
     # An agent that asked to settle its thread has it settled by now.
     if at = opts[:finished_at],
-      do:
-        HalC2.Streams.Tasks.start(fn -> Orchestration.close_settled_terminals(thread_id, at) end)
+      do: HalC2.Streams.Tasks.start(fn -> Orchestration.thread_settled(thread_id, at) end)
 
     # A delegated task reports back to the thread that asked for it, apart from the
     # rest so their failures cannot lose the report.
@@ -1865,7 +1868,7 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     # Flows watching turns hear this one end, whether or not any plugin is observing.
     # Only the turn triggers armed as the end committed (`turn_triggers/0`) hear it.
-    armed = Keyword.get_lazy(opts, :armed, &turn_triggers/0)
+    armed = if quiet?, do: [], else: Keyword.get_lazy(opts, :armed, &turn_triggers/0)
     _heard = notify_flows(thread_id, ids.run, status, armed, Keyword.get(opts, :finished_at))
     :ok
   end
@@ -2362,6 +2365,7 @@ defmodule HalC2.Orchestration.TurnWriter do
         run_ordinal: run["ordinal"],
         sandbox: sandbox,
         review_sandbox: review_sandbox,
+        side_chat: SideChat.side_chat?(thread),
         started_ms: started_ms(attempt["startedAt"] || run["startedAt"]),
         model: get_in(run, ["modelSelection", "model"])
       }
@@ -2635,7 +2639,16 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   defp stopped_by(nil, reason) when is_binary(reason), do: reason
   defp stopped_by(nil, _reason), do: "Stopped by the provider"
-  defp stopped_by(%{"forcedAt" => at}, _reason) when is_binary(at), do: "Force stopped by user"
+
+  # A process other threads share stays while they work in it. Clients know a Force stop by
+  # how this begins.
+  defp stopped_by(%{"forcedAt" => at} = request, _reason) when is_binary(at) do
+    case request["stillServes"] do
+      nil -> "Force stopped by user"
+      1 -> "Force stopped by user. Its agent's process still serves 1 working thread."
+      n -> "Force stopped by user. Its agent's process still serves #{n} working threads."
+    end
+  end
 
   # The agent never confirmed the stop, so the MC stopped its process.
   defp stopped_by(request, :unacknowledged),
@@ -2663,7 +2676,7 @@ defmodule HalC2.Orchestration.TurnWriter do
            turn.ids.thread,
            "checkpoint.capture",
            %{
-             "cwd" => turn.cwd,
+             "cwd" => captured_folder(turn),
              "scopeId" => scope_id,
              "runOrdinal" => turn.run_ordinal,
              "runId" => turn.ids.run,
@@ -2680,9 +2693,14 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   defp capture_checkpoint(_turn, _at), do: nil
 
+  # A side chat's checkpoints hold no files, as outside git, so it can rewind only its
+  # conversation: the folder is its parent's to restore, and git would snapshot it twice
+  # for every turn both work in.
+  defp captured_folder(turn), do: if(Map.get(turn, :side_chat) != true, do: turn.cwd)
+
   defp baselines(turn, at) do
     HalC2.Checkpoint.baselines(
-      turn.cwd,
+      captured_folder(turn),
       turn.scope_id,
       turn.run_ordinal,
       turn.ids.root_node,
@@ -2773,8 +2791,10 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   @doc "Buffers streamed `delta` for an item's `field`; written as an append on flush."
   def buffer(state, native, field, delta) do
-    buffer = Map.update(state.buffer, {native, field}, delta, &(&1 <> delta))
-    flush_soon(%{state | buffer: buffer})
+    key = {native, field}
+    buffer = Map.update(state.buffer, key, delta, &(&1 <> delta))
+    heard = state |> Map.get(:heard_at, %{}) |> Map.put(key, monotonic())
+    state |> Map.merge(%{buffer: buffer, heard_at: heard}) |> flush_soon()
   end
 
   @doc """
@@ -2790,7 +2810,8 @@ defmodule HalC2.Orchestration.TurnWriter do
   Writes buffered text. `:all` (item ends, prompts, the turn's end) writes
   everything; `:timer` holds assistant and reasoning text back by the project's
   `responseStreamingMode`: "paragraph" writes finished
-  paragraphs and closed code blocks at most every 400 ms, "turn" writes nothing
+  paragraphs and closed code blocks at most every 400 ms, and the paragraph being
+  written once the agent has added nothing to it for 800 ms; "turn" writes nothing
   until a boundary. Tool output and plans stream as they come.
   """
   def flush(state, how \\ :all)
@@ -2798,9 +2819,13 @@ defmodule HalC2.Orchestration.TurnWriter do
   def flush(%{buffer: buffer} = state, _how) when map_size(buffer) == 0, do: state
 
   def flush(state, how) do
-    now = System.monotonic_time(:millisecond)
+    now = monotonic()
     mode = Map.get(state.turn || %{}, :streaming_mode, "paragraph")
     streamed = Map.get(state, :streamed, %{})
+    # When each buffered text last grew. One an earlier MC left counts from its first look.
+    heard = Map.merge(Map.new(state.buffer, &{elem(&1, 0), now}), Map.get(state, :heard_at, %{}))
+    pause = Application.get_env(:hal_c2, :paragraph_pause_ms, 800)
+    paused? = &(now - heard[&1] >= pause)
 
     {writes, held, streamed} =
       Enum.reduce(state.buffer, {[], %{}, streamed}, fn {key, pending},
@@ -2812,11 +2837,12 @@ defmodule HalC2.Orchestration.TurnWriter do
           how == :all or not prose?(state, native, field) ->
             {[{key, pending} | writes], held, Map.put(streamed, key, committed <> pending)}
 
-          mode == "turn" or recent?(state, now) ->
+          mode == "turn" or (recent?(state, now) and not paused?.(key)) ->
             {writes, Map.put(held, key, pending), streamed}
 
           true ->
-            {ready, _rest} = split_ready(committed <> pending)
+            text = committed <> pending
+            {ready, _rest} = if paused?.(key), do: split_paused(text), else: split_ready(text)
 
             if byte_size(ready) > byte_size(committed) do
               out =
@@ -2854,15 +2880,29 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     wrote_prose = Enum.any?(writes, fn {{native, field}, _} -> prose?(state, native, field) end)
 
-    # Held paragraphs get another look once the throttle allows one.
+    # Held text gets another look once the throttle allows one or its pause is over. What
+    # a pause leaves held (a title, an open code block) waits for more text, not a timer.
+    waits =
+      for {key, _} <- held,
+          mode == "paragraph",
+          not paused?.(key),
+          do: heard[key] + pause - now
+
     timer =
-      if held != %{} and mode == "paragraph",
-        do: Process.send_after(self(), :flush, @text_ms)
+      if waits != [],
+        do: Process.send_after(self(), :flush, min(@text_ms, Enum.min(waits)))
 
     state
-    |> Map.merge(%{buffer: held, flush_timer: timer, streamed: streamed})
+    |> Map.merge(%{
+      buffer: held,
+      flush_timer: timer,
+      streamed: streamed,
+      heard_at: Map.take(heard, Map.keys(held))
+    })
     |> then(&if(wrote_prose and how == :timer, do: Map.put(&1, :text_at, now), else: &1))
   end
+
+  defp monotonic, do: System.monotonic_time(:millisecond)
 
   defp recent?(state, now) do
     case Map.get(state, :text_at) do
@@ -2901,8 +2941,9 @@ defmodule HalC2.Orchestration.TurnWriter do
 
         # A backtick later in the line makes the leading ones inline code, not a fence.
         case Regex.run(~r/^( *)(`{3,}(?!.*`)|~{3,})/, line) do
+          # A block ends the paragraph right above it.
           [_, indent, marker] when fence == nil ->
-            {boundary, {marker, byte_size(indent)}, next, false, title}
+            {title || offset, {marker, byte_size(indent)}, next, false, title}
 
           [_, indent, marker] ->
             {open, open_indent} = fence
@@ -2926,6 +2967,14 @@ defmodule HalC2.Orchestration.TurnWriter do
       end)
 
     {binary_part(text, 0, boundary), binary_part(text, boundary, byte_size(text) - boundary)}
+  end
+
+  # What is ready of `text` when the agent has paused after it: the paragraph it stopped
+  # in counts as finished. A title or an open code block is still held.
+  defp split_paused(text) do
+    {ready, _rest} = split_ready(text <> "\n\n")
+    size = min(byte_size(ready), byte_size(text))
+    {binary_part(text, 0, size), binary_part(text, size, byte_size(text) - size)}
   end
 
   defp blank?(line), do: Regex.match?(~r/^[ \t]*$/, line)

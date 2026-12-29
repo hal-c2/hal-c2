@@ -10,6 +10,8 @@ import {
 } from "./shared.ts";
 import {
   applyPriceDrafts,
+  mappingLoop,
+  mappingsOf,
   parseRate,
   PRICE_FIELDS,
   type PriceDraft,
@@ -26,11 +28,12 @@ const COULD_NOT_SAVE = "Could not save. Try again.";
 const HAS_ROW = "This model already has a row. Edit its prices there.";
 
 /**
- * The model prices page of usage: the user's own prices (`usagePriceOverrides`) and the
- * models usage has no price for. Changes are staged, and saved together to the environments
- * chosen, each reporting its own result. A save reads an environment again and replaces only
- * the staged rates, so another client's change to another rate stays. What failed stays
- * staged, and a retry goes only where it failed. Leaving the page forgets what is staged.
+ * The model prices page of usage: the user's own prices (`usagePriceOverrides`), the models
+ * that count as another (`usageModelAliases`) and those usage has no price for. Changes are
+ * staged, and saved together to the environments chosen, each reporting its own result. A save
+ * reads an environment again and replaces only what is staged, so another client's change to
+ * another rate stays. What failed stays staged, and a retry goes only where it failed. Leaving
+ * the page forgets what is staged.
  */
 export function createPriceEditor(
   host: SectionHost,
@@ -46,11 +49,15 @@ export function createPriceEditor(
   let open = false;
   /** The model whose rates are on the page; null is the list. */
   let editing: string | null = null;
+  /** Whether the page opened at that model: Esc leaves from it, past no list. */
+  let direct = false;
   let machines: ReadonlyArray<Machine> = [];
   /** The environments a save goes to; null is all of them, those still to come included. */
   let picked: ReadonlySet<string> | null = null;
   const held = new Map<string, Held>();
   const drafts = new Map<string, PriceDraft>();
+  /** The models staged to count as another, or as themselves again (null). */
+  const mappings = new Map<string, string | null>();
   /** How the last save went by environment: null while it runs, "" once saved, else why not. */
   const results = new Map<string, { readonly label: string; readonly error: string | null }>();
   let generation = 0;
@@ -60,6 +67,8 @@ export function createPriceEditor(
   const online = (machine: Machine) => machine.online && options.connected();
   const isPicked = (id: string) => picked === null || picked.has(id);
   const targets = () => machines.filter((machine) => isPicked(machine.id));
+  /** The models with anything staged. */
+  const staged = () => new Set([...drafts.keys(), ...mappings.keys()]);
   const saving = () => [...results.values()].some((result) => result.error === null);
   const failed = () => [...results].filter(([, result]) => result.error).map(([id]) => id);
 
@@ -91,29 +100,80 @@ export function createPriceEditor(
 
   const forget = () => {
     editing = null;
+    direct = false;
     drafts.clear();
+    mappings.clear();
     results.clear();
   };
 
-  /** Stages a model's change, or drops it (null). The last save's results are about others. */
-  const stage = (model: string, draft: PriceDraft | null) => {
+  /** Changes what is staged. The last save's results are about others. */
+  const change = (apply: () => void) => {
     if (saving()) return;
-    if (draft === null) drafts.delete(model);
-    else drafts.set(model, draft);
+    apply();
     results.clear();
     host.refresh();
   };
 
-  /** Each chosen environment's own rate: undefined where it has no price for the model. */
-  const rates = (model: string, field: PriceField) => {
-    const found: Array<number | null | undefined> = [];
+  /** Stages a model's prices, or drops them (null). */
+  const stage = (model: string, draft: PriceDraft | null) =>
+    change(() => (draft === null ? drafts.delete(model) : drafts.set(model, draft)));
+
+  /** What every chosen environment's settings say alike, "mixed" where they differ. */
+  const shared = <T>(read: (settings: SettingsDocument["settings"]) => T) => {
+    const found: T[] = [];
     for (const machine of targets()) {
       const settings = held.get(machine.id);
       if (typeof settings !== "object") return "unavailable" as const;
-      const price = pricesOf(settings).get(model);
-      found.push(price && rateOf(price, field));
+      found.push(read(settings));
     }
-    return found.every((rate) => rate === found[0]) ? { rate: found[0] } : ("mixed" as const);
+    return found.every((value) => value === found[0]) ? { value: found[0] } : ("mixed" as const);
+  };
+
+  /** Each chosen environment's own rate: undefined where it has no price for the model. */
+  const rates = (model: string, field: PriceField) =>
+    shared((settings) => {
+      const price = pricesOf(settings).get(model);
+      return price && rateOf(price, field);
+    });
+
+  /** The model each chosen environment counts this one as; null for itself. */
+  const savedTarget = (model: string) =>
+    shared((settings) => mappingsOf(settings).get(model) ?? null);
+
+  const loops = (model: string): boolean =>
+    (mappings.get(model) ?? null) !== null &&
+    targets().some((machine) => {
+      const settings = held.get(machine.id);
+      return typeof settings === "object" && mappingLoop(settings, mappings, model) !== null;
+    });
+
+  /** What a model counts as, in words; null when it counts as itself everywhere. */
+  const countsAs = (model: string): string | null => {
+    const wanted = mappings.get(model);
+    if (wanted === null) return null;
+    if (wanted !== undefined) return `${printable(wanted)}${loops(model) ? " · would loop" : ""}`;
+    const own = savedTarget(model);
+    if (typeof own === "string") return own === "mixed" ? "Mixed" : "Unavailable";
+    return own.value ? printable(own.value) : null;
+  };
+
+  const askTarget = (model: string) => {
+    const own = savedTarget(model);
+    const saved = typeof own === "object" ? (own.value ?? null) : null;
+    host.ask(
+      {
+        label: `Count ${printable(model)} as`,
+        value: (mappings.has(model) ? mappings.get(model) : saved) ?? "",
+        placeholder: "a model ID; empty counts it as itself",
+      },
+      (text) => {
+        const target = text === "" ? null : text;
+        // An empty field over environments that differ was left as it was.
+        const untouched =
+          typeof own === "object" ? target === saved : target === null && !mappings.has(model);
+        change(() => (untouched ? mappings.delete(model) : mappings.set(model, target)));
+      },
+    );
   };
 
   /** A rate as the page shows it: `value` when there is one to edit, else what stands for it. */
@@ -124,7 +184,7 @@ export function createPriceEditor(
     const own = rates(model, field);
     if (typed === undefined && own === "unavailable") return { value: "", text: "Unavailable" };
     if (typed === undefined && own === "mixed") return { value: "", text: "Mixed" };
-    const rate = typed !== undefined ? typed : typeof own === "object" ? own.rate : null;
+    const rate = typed !== undefined ? typed : typeof own === "object" ? own.value : null;
     if (typeof rate === "number") return { value: String(rate), text: String(rate) };
     if (rate === undefined && draft === undefined) return { value: "", text: "Automatic" };
     return { value: "", text: field.optional ? "Input rate" : "Required" };
@@ -147,7 +207,7 @@ export function createPriceEditor(
         // An empty field over rates that differ, or none, was left as it was.
         const untouched =
           typeof own === "object"
-            ? rate === (own.rate ?? null)
+            ? rate === (own.value ?? null)
             : rate === null && (!field.optional || !cells.has(field.key));
         if (untouched) cells.delete(field.key);
         else cells.set(field.key, rate);
@@ -161,15 +221,16 @@ export function createPriceEditor(
     host.select(`rate:${PRICE_FIELDS[0].key}`);
   };
 
-  /** The models with a price of their own, or one staged. */
+  /** The models with a price or a mapping of their own, or one staged. */
   const listed = (): string[] => {
     const models = new Set<string>();
     for (const machine of targets()) {
       const settings = held.get(machine.id);
       if (typeof settings === "object")
-        for (const model of pricesOf(settings).keys()) models.add(model);
+        for (const model of [...pricesOf(settings).keys(), ...mappingsOf(settings).keys()])
+          models.add(model);
     }
-    return [...[...models].toSorted(), ...[...drafts.keys()].filter((model) => !models.has(model))];
+    return [...[...models].toSorted(), ...[...staged()].filter((model) => !models.has(model))];
   };
 
   const add = () =>
@@ -187,7 +248,7 @@ export function createPriceEditor(
       if (settings === "reading") return `The prices of ${machine.label} are still being read.`;
       if (typeof settings !== "object") continue;
       try {
-        applyPriceDrafts(settings, drafts, machine.label);
+        applyPriceDrafts(settings, drafts, machine.label, mappings);
       } catch (error) {
         return errorText(error);
       }
@@ -201,7 +262,8 @@ export function createPriceEditor(
     const refused = problem(ids);
     if (refused !== null) return host.status(printable(refused), "warning");
     const mine = visit;
-    const staged = new Map(drafts);
+    const wanted = new Map(drafts);
+    const remapped = new Map(mappings);
     const labels = new Map(
       ids.map((id) => [
         id,
@@ -214,6 +276,7 @@ export function createPriceEditor(
       host.refresh();
     };
     editing = null;
+    direct = false;
     for (const id of ids) land(id, null);
     const reasons: string[] = [];
     const write = async (id: string, machine: Machine | undefined): Promise<void> => {
@@ -225,7 +288,7 @@ export function createPriceEditor(
       if (!online(machine)) return fail("Offline");
       try {
         await changeSettings(host.client, machine, (settings) =>
-          applyPriceDrafts(settings, staged, machine.label),
+          applyPriceDrafts(settings, wanted, machine.label, remapped),
         );
         land(id, "");
       } catch (error) {
@@ -252,16 +315,19 @@ export function createPriceEditor(
           else host.status(printable(`Prices not saved on ${reasons.join("; ")}`), "error");
           if (reasons.length < ids.length && host.isOpen()) options.saved();
           if (mine !== visit) return;
-          if (reasons.length === 0) drafts.clear();
+          if (reasons.length === 0) {
+            drafts.clear();
+            mappings.clear();
+          }
           load();
         }),
     );
   };
 
   const saveRows = (): SectionItem[] => {
-    if (drafts.size === 0 || saving()) return [];
+    if (staged().size === 0 || saving()) return [];
     const again = failed();
-    const staged = plural(drafts.size, "change");
+    const changes = plural(staged().size, "change");
     return [
       { kind: "blank" },
       again.length > 0
@@ -269,7 +335,7 @@ export function createPriceEditor(
             kind: "row",
             id: "save",
             label: "Retry failed saves",
-            value: staged,
+            value: changes,
             tone: "accent",
             run: () => save(again),
           }
@@ -277,7 +343,7 @@ export function createPriceEditor(
             kind: "row",
             id: "save",
             label: "Save",
-            value: staged,
+            value: changes,
             tone: "accent",
             run: () => save(targets().map((machine) => machine.id)),
           },
@@ -321,6 +387,10 @@ export function createPriceEditor(
   };
 
   const summary = (model: string): string => {
+    const own = mappings.has(model) ? null : savedTarget(model);
+    if (own === "mixed") return "counts as another model on some environments";
+    const other = own === "unavailable" ? null : countsAs(model);
+    if (other !== null) return `counts as ${other}`;
     const cells = PRICE_FIELDS.map((field) => ({ field, text: cell(model, field).text }));
     if (cells.every(({ text }) => text === cells[0]!.text && Number.isNaN(Number(text))))
       return cells[0]!.text;
@@ -331,13 +401,13 @@ export function createPriceEditor(
     kind: "row",
     id: `model:${model}`,
     label: printable(model),
-    value: drafts.has(model) ? `${value} · not saved yet` : value,
-    ...(drafts.has(model) ? { tone: "warning" as const } : {}),
+    value: staged().has(model) ? `${value} · not saved yet` : value,
+    ...(staged().has(model) ? { tone: "warning" as const } : {}),
     ...(saving() ? {} : { run: () => edit(model) }),
   });
 
   const warning = (): SectionItem[] => {
-    const text = drafts.size === 0 || saving() ? null : problem(targets().map(({ id }) => id));
+    const text = staged().size === 0 || saving() ? null : problem(targets().map(({ id }) => id));
     return text === null ? [] : [{ kind: "blank" }, { kind: "note", tone: "warning", text }];
   };
 
@@ -355,13 +425,30 @@ export function createPriceEditor(
     }));
     const priced = PRICE_FIELDS.some((field) => {
       const own = rates(model, field);
-      return typeof own !== "object" || own.rate !== undefined;
+      return typeof own !== "object" || own.value !== undefined;
+    });
+    items.push({
+      kind: "row",
+      id: "counts-as",
+      label: "Count as",
+      value: countsAs(model) ?? "Itself",
+      ...(mappings.has(model) ? { tone: "warning" as const } : {}),
+      run: () => askTarget(model),
     });
     items.push({ kind: "blank" });
     if (draft === "reset")
       items.push({ kind: "note", text: "Goes back to automatic pricing once saved." });
-    if (draft !== undefined)
-      items.push({ kind: "row", id: "undo", label: "Undo", run: () => stage(model, null) });
+    if (staged().has(model))
+      items.push({
+        kind: "row",
+        id: "undo",
+        label: "Undo",
+        run: () =>
+          change(() => {
+            drafts.delete(model);
+            mappings.delete(model);
+          }),
+      });
     if (draft !== "reset" && priced)
       items.push({
         kind: "row",
@@ -414,14 +501,21 @@ export function createPriceEditor(
 
   return {
     isOpen: () => open,
-    /** Shows the page over the environments the usage page is reading (`scope`; null is all). */
-    open: (scope: string | null) => {
+    /**
+     * Shows the page over the environments the usage page is reading (`scope`; null is all),
+     * at the list or at `model`'s own rates.
+     */
+    open: (scope: string | null, model?: string) => {
       open = true;
       visit += 1;
       forget();
       held.clear();
       machines = [];
       picked = scope === null ? null : new Set([scope]);
+      if (model !== undefined) {
+        edit(model);
+        direct = true;
+      }
       load();
     },
     close: () => {
@@ -431,14 +525,17 @@ export function createPriceEditor(
       forget();
     },
     machinesChanged: load,
-    /** Esc: from a model to the list, and from the list out, asking first when prices are staged. */
+    /**
+     * Esc: from a model to the list, and from the list (or the model it opened at) out,
+     * asking first when prices are staged.
+     */
     back: (left: () => void) => {
-      if (editing !== null) {
+      if (editing !== null && !direct) {
         const model = editing;
         editing = null;
         host.select(`model:${model}`);
-      } else if (drafts.size > 0 && !saving())
-        host.confirm(`Leave without saving ${plural(drafts.size, "price change")}?`, left);
+      } else if (staged().size > 0 && !saving())
+        host.confirm(`Leave without saving ${plural(staged().size, "price change")}?`, left);
       else left();
     },
     page: (): SectionPage => {
@@ -450,7 +547,7 @@ export function createPriceEditor(
           tone: "warning",
           text: "Connect an environment to set model prices.",
         });
-      if (!options.connected() && drafts.size === 0) return { title, items };
+      if (!options.connected() && staged().size === 0) return { title, items };
       items.push({
         kind: "note",
         text: "US dollars per million tokens. An empty cache price uses the input rate.",

@@ -10,6 +10,7 @@ defmodule HalC2.Space.Schedule do
   fails, or finds its page in the trash, leaves the page as it was.
   """
 
+  alias HalC2.Orchestration.SideChat
   alias HalC2.{Patch, ScheduledTasks, Shell, Space, Streams, TextGeneration}
   alias HalC2.Space.{Blocks, Markdown, Pages}
   alias HalC2.TextGeneration.Prompts
@@ -170,6 +171,7 @@ defmodule HalC2.Space.Schedule do
       for {{_mc, id}, {"thread", row}} <-
             Shell.query(mc: :local, kind: "thread", present: "updatedAt"),
           row["deletedAt"] == nil and row["archivedAt"] == nil,
+          not SideChat.side_chat?(row),
           is_binary(row["updatedAt"]) and row["updatedAt"] >= since,
           do: {id, row}
 

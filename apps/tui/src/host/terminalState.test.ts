@@ -3,8 +3,13 @@ import type { TerminalAttachStreamEvent } from "@hal-c2/contracts";
 
 import type { TuiClient } from "../connection.ts";
 import { fakeClient } from "../../features/support/fakeClient.ts";
+import type { Store } from "../store.ts";
 import { createHost } from "./host.ts";
-import { terminalNumber, type TuiTerminalState } from "./terminalState.ts";
+import {
+  createTerminalController,
+  terminalNumber,
+  type TuiTerminalState,
+} from "./terminalState.ts";
 
 function boot(rows = 40) {
   const fake = fakeClient();
@@ -157,5 +162,152 @@ describe("terminal drawer", () => {
     expect(resized().at(-1)).toBe("term-2");
     expect(resized().filter((id) => id === "term-1")).toHaveLength(1);
     host.destroy();
+  });
+});
+
+describe("an action that stops when its thread settles", () => {
+  const dev = { name: "Dev", command: "bun dev", stopOnSettle: true };
+
+  /** A controller on one thread, and the MC's list of what runs in it. */
+  function drawer() {
+    const fake = fakeClient();
+    const statuses: string[] = [];
+    let state!: TuiTerminalState;
+    const controller = createTerminalController({
+      client: fake.client,
+      store: {
+        getState: () => ({ shell: null }),
+        setStatus: (text: string) => void statuses.push(text),
+      } as unknown as Store,
+      thread: () => ({ threadId: "t1", title: "One", cwd: "/w", worktreePath: null }),
+      width: () => 120,
+      rows: () => 20,
+      layoutChanged: () => {},
+      isFocused: () => false,
+      setFocused: () => {},
+      copyToClipboard: () => true,
+      publish: (next) => void (state = next),
+    });
+    return {
+      controller,
+      statuses,
+      ids: () => state.tabs.map((tab) => tab.id),
+      active: () => state.activeId,
+      /** The last open: where, and whether what runs there stops as the thread settles. */
+      opened: () => {
+        const input = fake.calls.findLast((call) => call.method === "terminalOpen")!.args[0] as {
+          terminalId: string;
+          stopOnSettle: boolean;
+        };
+        return [input.terminalId, input.stopOnSettle];
+      },
+      /** Whether a shell started by attaching to `id` would be marked. */
+      attachMarks: (id: string) =>
+        (
+          fake.terminals.get(`t1:${id}`)!.attach as { stopsOnSettle: () => boolean }
+        ).stopsOnSettle(),
+      list: (busy: Record<string, boolean>) =>
+        fake.emitTerminalMetadata({
+          type: "snapshot",
+          terminals: Object.entries(busy).map(([terminalId, hasRunningSubprocess]) => ({
+            threadId: "t1",
+            terminalId,
+            cwd: "/w",
+            worktreePath: null,
+            status: "running",
+            hasRunningSubprocess,
+          })),
+        } as never),
+      remove: (terminalId: string) =>
+        fake.emitTerminalMetadata({ type: "remove", threadId: "t1", terminalId } as never),
+    };
+  }
+
+  it("never takes a terminal it did not start, one the drawer has not shown included", () => {
+    const { controller, list, opened, attachMarks, active } = drawer();
+    list({ "term-1": false });
+    controller.runAction(dev);
+    expect(opened()).toEqual(["term-2", true]);
+    expect(attachMarks("term-2")).toBe(true);
+    expect(attachMarks("term-1")).toBe(false);
+    // Its own is taken again once it is idle, and not before.
+    list({ "term-1": false, "term-2": true });
+    controller.runAction(dev);
+    expect(opened()).toEqual(["term-3", true]);
+    list({ "term-1": false, "term-2": false, "term-3": true });
+    controller.select("term-1");
+    controller.runAction(dev);
+    expect(opened()).toEqual(["term-2", true]);
+    expect(active()).toBe("term-2");
+    controller.dispose();
+  });
+
+  it("hands its terminal over to an action that keeps running", () => {
+    const { controller, list, opened, attachMarks, remove, ids } = drawer();
+    controller.runAction(dev);
+    expect(opened()).toEqual(["term-1", true]);
+    list({ "term-1": false });
+    controller.runAction({ name: "Test", command: "bun test" });
+    expect(opened()).toEqual(["term-1", false]);
+    expect(attachMarks("term-1")).toBe(false);
+    // Closed elsewhere, it is gone: its output is not one the MC kept.
+    remove("term-1");
+    controller.runAction({ name: "Test", command: "bun test" });
+    controller.newTab();
+    expect(ids()).toEqual(["term-1", "term-2"]);
+    controller.dispose();
+  });
+
+  it("makes a terminal the user restarts the user's own", () => {
+    const { controller, opened, attachMarks } = drawer();
+    controller.runAction(dev);
+    controller.restart();
+    expect(attachMarks("term-1")).toBe(false);
+    controller.runAction(dev);
+    expect(opened()).toEqual(["term-2", true]);
+    controller.dispose();
+  });
+
+  it("shows what a stopped one printed when the drawer opens again", () => {
+    const { controller, list, remove, ids, opened, attachMarks } = drawer();
+    controller.open();
+    controller.runAction(dev);
+    list({ "term-1": false, "term-2": true });
+    remove("term-2");
+    expect(ids()).toEqual(["term-1"]);
+    // A new terminal does not come up with the old one's output in it.
+    controller.newTab();
+    expect(ids()).toEqual(["term-1", "term-3"]);
+    controller.toggle();
+    controller.toggle();
+    expect(ids()).toEqual(["term-1", "term-2", "term-3"]);
+    // Shown again, its shell is the user's: another run gets a terminal of its own.
+    expect(attachMarks("term-2")).toBe(false);
+    controller.runAction(dev);
+    expect(opened()).toEqual(["term-4", true]);
+    controller.dispose();
+  });
+
+  it("runs again where it was stopped", () => {
+    const { controller, list, remove, ids, opened } = drawer();
+    controller.runAction(dev);
+    list({ "term-1": true });
+    remove("term-1");
+    expect(ids()).toEqual([]);
+    controller.runAction(dev);
+    expect(opened()).toEqual(["term-1", true]);
+    expect(ids()).toEqual(["term-1"]);
+    controller.dispose();
+  });
+
+  it("says when the thread has no room for another terminal", () => {
+    const { controller, list, statuses, ids, opened } = drawer();
+    list(Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`term-${n}`, false])));
+    controller.open();
+    controller.runAction(dev);
+    expect(statuses.at(-1)).toMatch(/^At most \d+ terminals per thread\.$/);
+    expect(ids()).toHaveLength(6);
+    expect(opened).toThrow();
+    controller.dispose();
   });
 });

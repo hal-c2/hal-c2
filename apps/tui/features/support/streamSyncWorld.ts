@@ -99,7 +99,7 @@ export const connectTo = (mc: FakeThreadMc, environmentId: string): TuiClient =>
       environmentId,
       orchestrationProtocolVersion: 3,
     }),
-    mc.origin,
+    () => mc.origin,
   );
 
 /** Reply text of `count` paragraphs, numbered from `from`. */

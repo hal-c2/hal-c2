@@ -617,24 +617,31 @@ defmodule HalC2.CodexLateResetTest do
       assert told() == []
     end
 
-    test "fails its task once when the MC restarts while it waits",
-         %{pid: pid, runtime: runtime} do
-      stop_on_limit(pid, runtime)
-      assert %{} = held(pid)
+    # Continued after the restart, or not where the user turned that off.
+    for {continued, status} <- [{true, "completed"}, {false, "interrupted"}] do
+      test "ends its task once as #{status} when the MC restarts while it waits",
+           %{pid: pid, runtime: runtime} do
+        {settings, version} = HalC2.Settings.get()
+        settings = Map.put(settings, "continueThreadsAfterServerUpdate", unquote(continued))
+        {:ok, _} = HalC2.Settings.put(settings, version)
 
-      # The MC goes with the runtime, so nothing settles the run before the next boot.
-      stop_supervised!(TurnWatch)
-      ref = Process.monitor(pid)
-      Process.exit(pid, :kill)
-      assert_receive {:DOWN, ^ref, _, _, _}, 5_000
-      refute ended_run?(runtime)
+        stop_on_limit(pid, runtime)
+        assert %{} = held(pid)
 
-      for id <- ["p", @tid], do: :ok = HalC2.Streams.flush_shell(id)
-      Recovery.run()
-      Recovery.continue()
-      assert %{"status" => "interrupted"} = await(&ended_task/0)
-      assert [_] = told()
-      refute resumes?()
+        # The MC goes with the runtime, so nothing settles the run before the next boot.
+        stop_supervised!(TurnWatch)
+        ref = Process.monitor(pid)
+        Process.exit(pid, :kill)
+        assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+        refute ended_run?(runtime)
+
+        for id <- ["p", @tid], do: :ok = HalC2.Streams.flush_shell(id)
+        Recovery.run()
+        Recovery.continue()
+        assert %{"status" => unquote(status)} = await(&ended_task/0)
+        assert [_] = told()
+        refute resumes?()
+      end
     end
   end
 

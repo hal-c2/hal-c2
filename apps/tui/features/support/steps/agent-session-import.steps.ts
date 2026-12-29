@@ -87,7 +87,10 @@ function session(
   const codex = options.source === "codex";
   const file = NodePath.join(
     ctx.agentHome,
-    codex ? ".codex/sessions/2026/09/20" : `.claude/projects/p${n}`,
+    // Claude names a project's folder after its path; elsewhere the session counts as moved.
+    codex
+      ? ".codex/sessions/2026/09/20"
+      : `.claude/projects/${NodeFS.realpathSync(cwd).replace(/[^A-Za-z0-9]/g, "-")}`,
     codex ? `rollout-${n}.jsonl` : `${id}.jsonl`,
   );
   const records = codex

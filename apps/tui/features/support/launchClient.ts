@@ -62,6 +62,6 @@ export function clientOver(
   );
   return makeTuiClient(
     ManagedRuntime.make(Layer.merge(supervisor, crypto)) as unknown as TuiRuntime,
-    origin,
+    () => origin ?? "",
   );
 }

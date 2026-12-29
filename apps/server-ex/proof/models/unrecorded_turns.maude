@@ -719,3 +719,14 @@ mod UNRECORDED-TURNS-PROPS is
   eq { unrec(R) C } |= failing(R) = true .
   eq { C } |= failing(R) = false [owise] .
 endm
+
+--- A fault that never comes: whether anything but a fault can happen in a state does not
+--- depend on how many are left (only `exposed` reads them, for what [commit] leads to), so
+--- a state stuck but for its faults is stuck here once it has given them up, and the search
+--- for one needs only the final states (HalC2.Proof.refute_deadlock/4, `spent:`).
+mod UNRECORDED-TURNS-SPENT is
+  including UNRECORDED-TURNS .
+  var F : Nat .
+  var C : Conf .
+  rl [spend] : { faults(s F) C } => { faults(F) C } .
+endm

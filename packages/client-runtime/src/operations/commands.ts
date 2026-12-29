@@ -199,6 +199,8 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly dispatchMode?: "auto" | "queue" | "steer" | "restart" | "start";
   /** Start a new provider conversation with this message; only where `threadFreshSessions` is reported. */
   readonly freshSession?: boolean;
+  /** The user left on the offer to compact the long idle thread first (`state/compact-offer`). */
+  readonly compactFirst?: boolean;
 }
 
 export interface InterruptThreadTurnInput extends ThreadCommandInput {
@@ -244,6 +246,14 @@ export interface ForkThreadFromRunInput extends CommandMetadata {
   readonly targetThreadId: ThreadId;
   readonly runId: RunId;
   readonly title?: string;
+}
+
+export interface StartSideChatInput extends CommandMetadata {
+  readonly sourceThreadId: ThreadId;
+  readonly targetThreadId: ThreadId;
+  /** What it runs on and in, where that is not what its thread does. */
+  readonly modelSelection?: ModelSelection;
+  readonly interactionMode?: ProviderInteractionMode;
 }
 
 export interface MergeThreadBackInput extends CommandMetadata {
@@ -805,6 +815,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       ? { deliveryIntent: requestedMode }
       : {}),
     ...(input.freshSession ? { freshSession: true } : {}),
+    ...(input.compactFirst ? { compactFirst: true } : {}),
     dispatchMode,
   });
 });
@@ -1042,6 +1053,24 @@ export const forkThreadFromRun = Effect.fn("EnvironmentCommands.forkThreadFromRu
     targetThreadId: input.targetThreadId,
     sourcePoint: { type: "run", runId: input.runId },
     ...(input.title === undefined ? {} : { title: input.title }),
+  });
+});
+
+/** Fork a side chat off a thread's last finished run (`capabilities.sideChats`). */
+export const startSideChat = Effect.fn("EnvironmentCommands.startSideChat")(function* (
+  input: StartSideChatInput,
+) {
+  return yield* dispatch({
+    type: "thread.fork",
+    commandId: yield* allocateCommandId(input),
+    createdBy: "user",
+    creationSource: input.creationSource ?? "web",
+    sourceThreadId: input.sourceThreadId,
+    targetThreadId: input.targetThreadId,
+    sourcePoint: { type: "latest_stable" },
+    sideChat: true,
+    ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
+    ...(input.interactionMode === undefined ? {} : { interactionMode: input.interactionMode }),
   });
 });
 

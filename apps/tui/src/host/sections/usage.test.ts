@@ -1,4 +1,5 @@
 import type { UsageSummary } from "@hal-c2/contracts";
+import { formatDateTimeShort } from "@hal-c2/shared/usageFormat";
 import { describe, expect, it } from "bun:test";
 const test = it;
 
@@ -146,6 +147,16 @@ describe("the tokens a cost leaves out", () => {
     // 10 in and 90 out over four responses, one of them without a price.
     expect(of({ unpricedRecords: 1 })).toBe(25);
     expect(of({ records: 0 })).toBe(0);
+  });
+
+  it("are summed for each model over its days", () => {
+    const day = (extra: object) => ({ ...bucket("codex", 90, 1, 4), model: "m", ...extra });
+    const [total] = usageByProvider(
+      summary([], [day({ unpricedRecords: 2, unpricedTokens: 7 }), day({ unpricedRecords: 1 })]),
+    );
+    const [[name, model]] = [...total!.models] as [[string, object]];
+    expect(name).toBe("m");
+    expect(model).toMatchObject({ tokens: 200, costUsd: 2, unpriced: false, unpricedTokens: 32 });
   });
 });
 
@@ -342,6 +353,61 @@ describe("a window read from several machines", () => {
     expect(usage.text()).not.toContain("$3.00");
     expect(usage.text()).toContain("a could not report usage.");
     expect(usage.text()).toContain("b could not report usage.");
+  });
+});
+
+describe("the page of each hour", () => {
+  test("the past 24 hours add up by the hour, the newest first", async () => {
+    const pending: Promise<unknown>[] = [];
+    const used = (provider: string, costUsd: number, hourStart?: string) => ({
+      ...bucket(provider, 5, costUsd),
+      day: "2026-09-23",
+      model: "m",
+      ...(hourStart === undefined ? {} : { hourStart }),
+    });
+    const [eight, nine] = ["2026-09-23T08:00:00.000Z", "2026-09-23T09:00:00.000Z"] as const;
+    const host = {
+      client: {
+        mcRead: async () => ({
+          contractVersion: 6,
+          sources: [],
+          buckets: [
+            used("codex", 1, eight),
+            used("codex", 2, nine),
+            used("codex", 3, nine),
+            used("claude", 4, eight),
+            // One that does not say its hour is listed by its day.
+            used("codex", 7),
+          ],
+        }),
+      },
+      machines: async () => [{ id: "a", label: "a", local: true, online: true }],
+      refresh: () => {},
+      track: <T>(promise: Promise<T>) => {
+        pending.push(promise);
+        return promise;
+      },
+      now: () => Date.parse("2026-09-23T10:00:00.000Z"),
+    } as unknown as SectionHost;
+    const view = memoryUsageView({ ...DEFAULT_USAGE_VIEW, metric: "cost", days: 1 });
+    const section = usageSection(host, view);
+    section.open({});
+    while (pending.length > 0) await pending.shift();
+    const rows = () =>
+      section.page().items.filter((item) => item.kind === "row") as unknown as {
+        id: string;
+        label: string;
+        value: string;
+        run: () => void;
+      }[];
+    const each = rows().find(({ label }) => label === "Each hour")!;
+    each.run();
+    expect(section.page().title).toBe("usage · each hour");
+    expect(rows().map(({ label, value }) => [label, value])).toEqual([
+      [formatDateTimeShort(nine), "Claude $0.00 · Codex $5.00"],
+      [formatDateTimeShort(eight), "Claude $4.00 · Codex $1.00"],
+      ["2026-09-23", "Claude $0.00 · Codex $7.00"],
+    ]);
   });
 });
 

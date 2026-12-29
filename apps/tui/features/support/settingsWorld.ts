@@ -113,6 +113,7 @@ export function syncMembers(ctx: SettingsWorld): void {
     addresses: [`${link.id}.example:47730`],
     version: link.serverVersion,
     connected: link.online,
+    off: false,
   }));
 }
 

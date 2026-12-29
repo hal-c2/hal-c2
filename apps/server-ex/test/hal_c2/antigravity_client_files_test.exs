@@ -50,6 +50,19 @@ defmodule HalC2.AntigravityClientFilesTest do
     assert File.ls!(ctx.ws) == ["d"]
   end
 
+  test "a `..` after a link past a missing folder leaves where the link leads", ctx do
+    File.mkdir_p!(Path.join(ctx.outside, "deep"))
+    File.ln_s!("..", Path.join(ctx.ws, "b"))
+    File.ln_s!(Path.join(ctx.outside, "deep"), Path.join(ctx.ws, "d"))
+
+    assert outside?(write(ctx.ws, "a/../b/.."))
+    assert outside?(write(ctx.ws, "a/../b/../x"))
+    assert outside?(write(ctx.ws, "a/../d/../planted.txt"))
+    assert outside?(ClientFiles.read(ctx.ws, %{"path" => "a/../d/../x"}))
+    assert File.ls!(ctx.outside) == ["deep"]
+    assert Enum.sort(File.ls!(ctx.ws)) == ["b", "d"]
+  end
+
   # Each link's target passes through a folder that does not exist, so each `..`
   # leads on to the next link; every one of them is followed, to the end.
   test "a chain of links through missing folders cannot read or write outside", ctx do

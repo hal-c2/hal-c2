@@ -18,6 +18,8 @@ const environment = (key: string, more: Partial<KnownEnvironment> = {}): KnownEn
   current: false,
   removable: true,
   extendable: false,
+  learned: [],
+  origins: [`https://${key}`],
   ...more,
 });
 const target = (key: string) => ({ environmentId: key, label: key }) as McTarget;
@@ -242,6 +244,41 @@ describe("the environments page", () => {
     t.host.dispatch("section.confirm.yes");
     await t.settle();
     expect(t.page()).not.toContain("beast");
+    t.host.destroy();
+  });
+
+  it("copies the MCP address once it is known how the environment is reached", async () => {
+    const copied: string[] = [];
+    const t = boot(["beast"], { copyToClipboard: (text) => copied.push(text) > 0 });
+    t.host.dispatch("settings.environments");
+    await t.settle();
+    await t.choose("environment-mcp-beast");
+    expect(copied).toEqual([]);
+    expect(t.get("status").text).toBe("Finding how beast is reached…");
+    t.asked[0]!.answer({ ...target("beast"), origin: "http://10.0.0.5:3773" });
+    await t.settle();
+    expect(copied).toEqual(["http://10.0.0.5:3773/mcp"]);
+    // The one in use is on the address of its connection.
+    await t.choose("environment-mcp-desk");
+    expect(copied[1]).toBe("https://desk/mcp");
+    expect(t.page().match(/Copy this command/g)).toHaveLength(1);
+    t.host.destroy();
+  });
+
+  it("copies nothing for a page that closed, and says when the terminal cannot copy", async () => {
+    const copied: string[] = [];
+    const t = boot(["beast"], { copyToClipboard: (text) => copied.push(text) < 0 });
+    t.host.dispatch("settings.environments");
+    await t.settle();
+    await t.choose("environment-mcp-beast");
+    t.host.dispatch("settings.environments");
+    await t.settle();
+    for (const { answer } of t.asked) answer(target("beast"));
+    await t.settle();
+    expect(copied).toEqual([]);
+    await t.choose("environment-mcp-beast");
+    expect(t.get("status").text).toContain("cannot copy");
+    expect(t.page()).toContain("claude mcp add");
     t.host.destroy();
   });
 

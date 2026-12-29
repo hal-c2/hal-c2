@@ -361,10 +361,6 @@ pub fn register(steps: &mut Steps) {
         &format!("{Q} woke from a snooze and the user has not seen it since"),
         |world, c, _| woke_unseen(world, &c[0]),
     );
-    steps.step(&format!("the user is shown {Q}"), |world, c, _| {
-        let key = key_of(world, &c[0])?;
-        open(world, &key)
-    });
     steps.step(
         &format!("the thread says {Q} and to send a message to continue"),
         |world, c, _| expect_notice(world, &c[0], "Send a message to continue", "Dismiss"),

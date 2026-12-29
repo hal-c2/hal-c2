@@ -405,7 +405,7 @@ Feature: Snoozing threads
   @desktop
   Scenario: A thread that woke says so in the conversation until dismissed
     Given "Refactor cart" woke from a snooze and the user has not seen it since
-    When the user is shown "Refactor cart"
+    When the user opens "Refactor cart"
     Then the thread says "Thread woke from snooze" and to send a message to continue
     When the user dismisses that notice
     Then "Refactor cart" is no longer marked as woke in the thread list either

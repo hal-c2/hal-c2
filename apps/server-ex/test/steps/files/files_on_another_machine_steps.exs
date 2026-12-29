@@ -166,13 +166,18 @@ defmodule HalC2.Steps.Files.FilesOnAnotherMachine do
     Map.put(context, :options, Helper.mount_options(context.machine_files))
   end
 
+  # Also what a managed policy does not allow.
   step "it is refused", context do
-    {uid, 0} = System.cmd("id", ["-u"])
-    assert context.options =~ "user_id=#{String.trim(uid)}"
-    refute context.options =~ "allow_other"
-    parent = Path.dirname(context.machine_files)
-    assert Bitwise.band(File.stat!(parent).mode, 0o077) == 0
-    context
+    if context[:policy_refusals] do
+      HalC2.Steps.Settings.ManagedPolicy.refused(context)
+    else
+      {uid, 0} = System.cmd("id", ["-u"])
+      assert context.options =~ "user_id=#{String.trim(uid)}"
+      refute context.options =~ "allow_other"
+      parent = Path.dirname(context.machine_files)
+      assert Bitwise.band(File.stat!(parent).mode, 0o077) == 0
+      context
+    end
   end
 
   # --- a machine that stops answering or leaves ----------------------------------------

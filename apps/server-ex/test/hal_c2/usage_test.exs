@@ -611,7 +611,7 @@ defmodule HalC2.UsageTest do
       table = Pricing.parse(%{"claude-opus-4-5" => entry})
       totals = elem(executor, 3)
 
-      {cost, "modelPriced", _} =
+      {cost, "modelPriced", _, _} =
         Pricing.price(table, %{}, "claude-opus-4-5", totals, nil, nil, elem(executor, 7))
 
       cost
@@ -640,17 +640,17 @@ defmodule HalC2.UsageTest do
       Pricing.price(table, %{}, "gpt-6-sol", totals, nil, speed)
     end
 
-    assert {at, "modelPriced", _} = cost.(entry, {272_000, 0, 0, 10, 0}, nil)
+    assert {at, "modelPriced", _, _} = cost.(entry, {272_000, 0, 0, 10, 0}, nil)
     assert_in_delta at, 272_000 * 2.0e-6 + 10 * 1.0e-5, 1.0e-9
 
     # Cached and written tokens are part of the prompt; the cache keeps its ratio to input.
-    assert {above, _, savings} = cost.(entry, {200_000, 72_000, 1, 10, 0}, nil)
+    assert {above, _, savings, _} = cost.(entry, {200_000, 72_000, 1, 10, 0}, nil)
     expected = 200_000 * 4.0e-6 + 72_000 * 4.0e-7 + 4.0e-6 + 10 * 1.5e-5
     assert_in_delta above, expected, 1.0e-9
     assert_in_delta savings, 72_000 * (4.0e-6 - 4.0e-7), 1.0e-9
 
     # A speed the size does not list keeps its own rate, and lists one of its own if any.
-    assert {fast, _, _} = cost.(entry, {300_000, 0, 0, 0, 0}, "fast")
+    assert {fast, _, _, _} = cost.(entry, {300_000, 0, 0, 0, 0}, "fast")
     assert_in_delta fast, 300_000 * 5.0e-6, 1.0e-9
 
     priority =
@@ -659,7 +659,7 @@ defmodule HalC2.UsageTest do
         "output_cost_per_token_above_272k_tokens_priority" => 3.0e-5
       })
 
-    assert {fast, _, _} = cost.(priority, {300_000, 0, 0, 0, 0}, "fast")
+    assert {fast, _, _, _} = cost.(priority, {300_000, 0, 0, 0, 0}, "fast")
     assert_in_delta fast, 300_000 * 9.0e-6, 1.0e-9
 
     # The largest size below the prompt counts, and an output rate left out stays.
@@ -668,7 +668,7 @@ defmodule HalC2.UsageTest do
       |> Map.delete("output_cost_per_token_above_272k_tokens")
       |> Map.put("input_cost_per_token_above_1000k_tokens", 8.0e-6)
 
-    assert {most, _, _} = cost.(sizes, {1_000_001, 0, 0, 10, 0}, nil)
+    assert {most, _, _, _} = cost.(sizes, {1_000_001, 0, 0, 10, 0}, nil)
     assert_in_delta most, 1_000_001 * 8.0e-6 + 10 * 1.0e-5, 1.0e-9
   end
 
@@ -753,7 +753,7 @@ defmodule HalC2.UsageTest do
       })
 
     price = &Pricing.price(table, %{}, &1, {1_000_000, 0, 0, 0, 0}, nil, nil)
-    assert {cost, "modelPriced", _} = price.("claude-mythos-5-2")
+    assert {cost, "modelPriced", _, _} = price.("claude-mythos-5-2")
     assert_in_delta cost, 5.0, 1.0e-9
     # Regional ids alone, which cost more, give the bare name no price.
     only = Pricing.parse(%{"us.anthropic.claude-mythos-5-2" => regional})
@@ -1291,6 +1291,66 @@ defmodule HalC2.UsageTest do
     restart_usage()
     assert %{"status" => "cached", "knownModels" => 2} = summary()["pricing"]
     assert {:ok, %{"status" => "cached"}} = HalC2.Usage.refresh_rates(%{})
+  end
+
+  test "a bucket's cost is split by speed and token type, and a total alone is not", ctx do
+    rates = Path.join(ctx.tmp_dir, "rates.json")
+
+    entry = %{
+      "input_cost_per_token" => 0.001,
+      "output_cost_per_token" => 0.01,
+      "cache_read_input_token_cost" => 0.0001,
+      "provider_specific_entry" => %{"fast" => 2}
+    }
+
+    File.write!(rates, JSON.encode!(%{"anthropic/claude-fable-5" => entry}))
+    Env.put_app(:usage_rates_url, rates)
+
+    File.write!(
+      Path.join(ctx.claude, "a.jsonl"),
+      claude_line(1, 100, cached: 1000) <>
+        claude_line(2, 200, usage: %{"speed" => "fast"}) <>
+        claude_line(3, 100, cost: 0.5) <>
+        claude_line(4, 100, model: "claude-unknown")
+    )
+
+    start(ctx.home, ctx.settings)
+    [fable, unknown] = summary()["buckets"]
+
+    # Nothing was written to the cache, and nothing fast was read from it.
+    assert %{"standard" => standard, "fast" => fast, "unsplitUsd" => 0.5} = fable["costParts"]
+    assert map_size(fable["costParts"]) == 3
+    assert Enum.sort(Map.keys(standard)) == ~w(cachedInputUsd outputUsd uncachedInputUsd)
+    assert_in_delta standard["uncachedInputUsd"], 0.01, 1.0e-9
+    assert_in_delta standard["cachedInputUsd"], 0.1, 1.0e-9
+    assert_in_delta standard["outputUsd"], 1.0, 1.0e-9
+    assert Enum.sort(Map.keys(fast)) == ~w(outputUsd uncachedInputUsd)
+    assert_in_delta fast["uncachedInputUsd"], 0.02, 1.0e-9
+    assert_in_delta fast["outputUsd"], 4.0, 1.0e-9
+    assert_in_delta fable["costUsd"], 0.01 + 0.1 + 1.0 + 0.02 + 4.0 + 0.5, 1.0e-9
+
+    # No cost, no parts.
+    refute is_map_key(unknown, "costParts")
+
+    # Saved totals keep their parts; those an older MC saved have only the sum.
+    assert [%{"costParts" => saved}, _] =
+             summary(Map.put(@window, "provisional", true))["buckets"]
+
+    assert saved == fable["costParts"]
+
+    path = HalC2.Usage.Saved.path()
+
+    {_, older} =
+      path
+      |> File.read!()
+      |> JSON.decode!()
+      |> pop_in(["entries", Access.all(), "buckets", Access.all(), "costParts"])
+
+    File.write!(path, JSON.encode!(older))
+
+    assert [held, unpriced] = summary(Map.put(@window, "provisional", true))["buckets"]
+    assert held["costParts"] == %{"unsplitUsd" => held["costUsd"]}
+    refute is_map_key(unpriced, "costParts")
   end
 
   test "hourly windows bucket by the hour from their start", ctx do

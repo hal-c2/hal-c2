@@ -15,7 +15,7 @@ defmodule HalC2.Mcp.Tools do
 
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Projection.Timeline
-  alias HalC2.Orchestration.Entities
+  alias HalC2.Orchestration.{AwaitedWorktree, Entities, SideChat}
 
   @implemented ~w(hal_c2_thread_list hal_c2_thread_read hal_c2_thread_send hal_c2_thread_wait hal_c2_thread_interrupt
                   hal_c2_thread_search hal_c2_environment_read hal_c2_environment_preferences_update
@@ -325,7 +325,7 @@ defmodule HalC2.Mcp.Tools do
                   nil -> {:error, "capability_denied", "#{name} is not available on this MC."}
                   area -> area.run(name, args, Map.put(caller, :row, outside_row(caller)))
                 end),
-             do: {:ok, with_urls(result)}
+             do: {:ok, with_urls(result, get_in(result, ["thread", "environmentId"]))}
 
       known? ->
         {:error, "thread_required", needs_thread(name)}
@@ -429,15 +429,29 @@ defmodule HalC2.Mcp.Tools do
   outside HAL-C2 can open or hand to its user (`thread_link/2` is the Markdown link the
   clients draw).
   """
-  def thread_url(id), do: "hal-c2://thread/#{HalC2.Environment.id()}/#{id}"
+  def thread_url(id, environment \\ nil),
+    do: "hal-c2://thread/#{environment || HalC2.Environment.id()}/#{id}"
 
-  # Each thread in a result, wherever it sits, with the URL that opens it.
-  defp with_urls(%{"threadId" => id} = map) when is_binary(id),
-    do: map |> Map.new(fn {k, v} -> {k, with_urls(v)} end) |> Map.put("threadUrl", thread_url(id))
+  # Each thread in a result, wherever it sits, with the URL that opens it, on the machine
+  # `environment` for a read of another machine's thread.
+  defp with_urls(result, environment \\ nil)
 
-  defp with_urls(%{} = map), do: Map.new(map, fn {k, v} -> {k, with_urls(v)} end)
-  defp with_urls(list) when is_list(list), do: Enum.map(list, &with_urls/1)
-  defp with_urls(other), do: other
+  defp with_urls(%{} = map, environment) do
+    urls = Map.new(map, fn {k, v} -> {k, with_urls(v, environment)} end)
+
+    case map do
+      %{"threadId" => id} when is_binary(id) ->
+        Map.put(urls, "threadUrl", thread_url(id, environment))
+
+      _ ->
+        urls
+    end
+  end
+
+  defp with_urls(list, environment) when is_list(list),
+    do: Enum.map(list, &with_urls(&1, environment))
+
+  defp with_urls(other, _environment), do: other
 
   # --- threads ---------------------------------------------------------------------
 
@@ -506,8 +520,7 @@ defmodule HalC2.Mcp.Tools do
   end
 
   def run("hal_c2_thread_read", args, %{row: me} = caller) do
-    with {:ok, row} <- named_thread(me, args["threadId"], :look),
-         :here <- on_owner(row, "hal_c2_thread_read", args, caller) do
+    with {:here, row} <- place(named_thread(me, args["threadId"], :look), args, caller) do
       view = args["view"] || "messages"
       limit = args["limit"] || @read_page
       max_chars = args["maxCharsPerItem"] || @read_chars
@@ -1374,12 +1387,12 @@ defmodule HalC2.Mcp.Tools do
     end
   end
 
-  @doc "A project's threads that are not deleted, most recently updated first."
+  @doc "A project's threads that are not deleted, nor side chats, most recently updated first."
   def project_threads(project_id) do
     for(
       {{_mc, _}, {"thread", row}} <-
         HalC2.Shell.query(mc: :local, kind: "thread", where: %{"projectId" => project_id}),
-      row["deletedAt"] == nil,
+      row["deletedAt"] == nil and not SideChat.side_chat?(row),
       do: row
     )
     |> Enum.sort_by(&(&1["updatedAt"] || ""), :desc)
@@ -1488,11 +1501,11 @@ defmodule HalC2.Mcp.Tools do
     end
   end
 
-  @doc "Every thread on this MC that is not deleted, most recently updated first."
+  @doc "Every thread on this MC but side chats and deleted ones, most recently updated first."
   def all_threads do
     for(
       {{_mc, _}, {"thread", row}} <- HalC2.Shell.query(mc: :local, kind: "thread"),
-      row["deletedAt"] == nil,
+      row["deletedAt"] == nil and not SideChat.side_chat?(row),
       do: row
     )
     |> Enum.sort_by(&(&1["updatedAt"] || ""), :desc)
@@ -1862,14 +1875,15 @@ defmodule HalC2.Mcp.Tools do
     state = stream(thread_id)
 
     case StreamState.get(state, "run")[run_id] || run do
-      %{"status" => "queued"} = run -> queued(state, run)
+      %{"status" => "queued"} = run -> queued(state, thread_id, run)
       run -> %{"status" => run["status"]}
     end
   end
 
   defp waiting(_thread_id, _run), do: %{}
 
-  defp queued(state, run) do
+  defp queued(state, thread_id, run) do
+    stuck = AwaitedWorktree.stuck?(state, StreamState.get(state, "thread")[thread_id])
     runs = StreamState.list(state, "run")
     queued = runs |> Enum.filter(&(&1["status"] == "queued"))
     active = Enum.find(runs, &(&1["status"] in ~w(preparing starting running waiting)))
@@ -1895,7 +1909,12 @@ defmodule HalC2.Mcp.Tools do
       "activeRunId" => active && active["id"],
       "activeRunStartedAt" => active && (active["startedAt"] || active["createdAt"]),
       "blockedOn" => blocked && %{"requestId" => blocked["id"], "kind" => blocked["kind"]},
-      "next" => queued_next(run, blocked)
+      "worktreeMissing" => if(stuck, do: true),
+      "next" =>
+        if(stuck,
+          do: HalC2.Orchestration.Delegation.worktree_missing_next(),
+          else: queued_next(run, blocked)
+        )
     }
     |> Map.reject(fn {_key, value} -> value == nil end)
   end
@@ -2051,16 +2070,30 @@ defmodule HalC2.Mcp.Tools do
     end
   end
 
-  # A thread that moved to another MC of the cluster lives there: what is asked of it
-  # runs on that MC, in the project it moved into. `:here` for a thread that did not move.
-  defp on_owner(%{"movedTo" => %{"mc" => mc, "projectId" => project}}, name, args, caller)
-       when is_binary(mc) and is_binary(project) do
-    caller = remote_caller(caller, project)
-    on_mc(mc, __MODULE__, :run, [name, args, caller], owner_timeout(name, args, caller))
+  # Where a thread to read is, from what `named_thread/3` says of it here: `{:here, row}`,
+  # or the answer of the machine of the cluster that has it (`HalC2.Mcp.Tools.Elsewhere`).
+  # That machine answers for itself only (`for_machine`). A caller kept to its project,
+  # which is a record of this MC, is told nothing of threads this MC has no row of.
+  defp place({:ok, %{"movedTo" => %{"mc" => mc}}}, args, caller) when is_binary(mc),
+    do: elsewhere(args, {:error, "thread_not_found", "The thread was not found."}, caller)
+
+  defp place({:ok, row}, _args, _caller), do: {:here, row}
+
+  defp place({:error, "thread_not_found", _} = missing, %{"threadId" => id} = args, caller) do
+    if kept_to_project?(caller.row) or HalC2.Shell.row(node(), id) != nil,
+      do: missing,
+      else: elsewhere(args, missing, caller)
   end
 
-  defp on_owner(_row, _name, _args, _caller), do: :here
+  defp place(error, _args, _caller), do: error
 
+  defp elsewhere(_args, missing, %{for_machine: true}), do: missing
+
+  defp elsewhere(args, missing, _caller),
+    do: HalC2.Mcp.Tools.Elsewhere.read(args, missing, @read_bytes)
+
+  # A thread that moved to another MC of the cluster lives there: a wait for it runs on
+  # that MC, in the project it moved into.
   defp remote_caller(caller, project) do
     caller
     |> Map.put(:row, Map.put(caller.row, "projectId", project))
@@ -2069,10 +2102,8 @@ defmodule HalC2.Mcp.Tools do
 
   # How long the other MC has to answer: a wait for as long as it may wait, and a
   # little more, so its own timeout answers first.
-  defp owner_timeout("hal_c2_thread_wait", args, caller),
+  defp owner_timeout(args, caller),
     do: wait_limit(args["timeoutMs"], caller) + :timer.seconds(30)
-
-  defp owner_timeout(_name, _args, _caller), do: @owner_timeout
 
   defp on_mc(mc, module, fun, args, timeout) do
     :erpc.call(mc_node(mc), module, fun, args, timeout)
@@ -2130,7 +2161,7 @@ defmodule HalC2.Mcp.Tools do
 
   defp begin_remote_thread_wait(mc, project, args, caller, outside?) do
     caller = remote_caller(caller, project)
-    timeout = owner_timeout("hal_c2_thread_wait", args, caller)
+    timeout = owner_timeout(args, caller)
     deadline = System.monotonic_time(:millisecond) + timeout
 
     req_id =

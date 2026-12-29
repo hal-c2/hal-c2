@@ -694,7 +694,7 @@ Feature: Background activity and the background service
       Given the background service yielded because another server owned the HAL-C2 home
       When that other server exits and releases ownership
       Then the background service launcher detects ownership has cleared and restarts the active MC runtime
-      And any pending update keeps its database backup while yielding and resumes once ownership clears
+      And any pending update resumes once ownership clears
 
   Rule: Running the background service on Windows
 

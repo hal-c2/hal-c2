@@ -1087,7 +1087,7 @@ Feature: The thread list
     Then the mark is refused as unsupported
     And only the thread's subagents keep it Working
 
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Project order is a setting
     When the user picks a Project order in General settings
     Then the sidebar sorts projects that way
@@ -1268,7 +1268,7 @@ Feature: The thread list
 
   # Upstream #33783: a new thread was listed as a draft, then idle, then Working, because it is
   # created a moment before its first run; the phone also listed it under "Unsent" while sending.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A new thread moves from draft to Working in one step
     Given the user is connected to the environment
     When the user sends the first message of a new thread
@@ -1277,7 +1277,7 @@ Feature: The thread list
   # Upstream #34878: after a thread's worktree folder was deleted, its sidebar row still displayed
   # its saved branch name and worktree icon; missing worktrees now clear branch and icon while a
   # real detached-HEAD repository keeps its worktree status.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A thread whose worktree folder was deleted drops its branch label and worktree icon
     Given a thread points at a worktree folder that has been deleted from disk
     When the sidebar refreshes the thread's branch status
@@ -1346,7 +1346,7 @@ Feature: The thread list
     Then the highlight follows the visible title text
 
   # Upstream #33435: opening a thread from a draft only renders its sidebar row.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Opening a thread from a draft redraws only that thread in the list
     Given a draft is open beside four listed threads
     When the user opens a listed thread

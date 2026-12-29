@@ -218,6 +218,18 @@ Feature: Streaming the agent's reply
       | after 40 seconds       | You stopped after 40s     |
       | before it did any work | You stopped this response |
 
+  # The MC says "Stopped by the provider", or the provider's reason, when nobody asked for it.
+  @shared @backlog-desktop @backlog-mobile
+  Scenario Outline: A turn the provider stopped by itself does not say the user did
+    Given the provider stopped a turn by itself after 40 seconds, <reason>
+    When the turn settles
+    Then its work folds behind "<label>"
+
+    Examples:
+      | reason                      | label                                                 |
+      | giving no reason            | Stopped by the provider after 40s                     |
+      | saying "Turn limit reached" | Stopped by the provider after 40s: Turn limit reached |
+
   # Upstream #22783: each steer splits a finished turn's folded work; the first fold says how
   # long the whole turn took and opens only the work before the first steer.
   @shared @backlog-desktop @backlog-mobile
@@ -583,7 +595,7 @@ Feature: Streaming the agent's reply
 
   # Upstream #28221: a paragraph the agent finished stayed hidden until the next one began, so a
   # pause in a long turn left the last finished paragraph unseen.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-mc
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A finished paragraph shows once the agent pauses
     Given the agent has written a paragraph and stopped writing mid-turn
     When about 800 milliseconds pass with nothing new

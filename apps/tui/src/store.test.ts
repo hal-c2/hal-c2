@@ -9,7 +9,7 @@ import type {
 import { memoryProjectFilter } from "./host/projectFilterSetting.ts";
 import { memoryProjectFolders } from "./host/projectFoldersSetting.ts";
 import { SIDEBAR_SETTLED_SECTION_ID } from "./sidebar.logic.ts";
-import { createStore, outcomeLines } from "./store.ts";
+import { createStore, outcomeLines, saidFor } from "./store.ts";
 
 /** A fake TuiClient that captures the shell/thread callbacks so the test can drive them. */
 function fakeClient() {
@@ -32,6 +32,7 @@ function fakeClient() {
     subscribeVcsStatus: () => () => {},
     runGitStackedAction: () => Promise.resolve(),
     runGitPull: () => Promise.resolve(),
+    searchMessages: () => Promise.resolve({ matches: [], unasked: [] }),
   } as unknown as TuiClient;
   return {
     client,
@@ -438,7 +439,9 @@ describe("project folders", () => {
       return { id, title: id, projectId, updatedAt: "2020-01-01T00:00:00.000Z" };
     }),
   );
-  const start = (projectFolders = memoryProjectFolders({ on: true, closed: [] })) => {
+  const start = (
+    projectFolders = memoryProjectFolders({ on: true, order: "manual", closed: [] }),
+  ) => {
     const f = fakeClient();
     const store = createStore(f.client, { projectFolders });
     store.start();
@@ -510,12 +513,133 @@ describe("project folders", () => {
   it("Given the setting, when it and a folder change, then both are kept on this device", () => {
     const { store, kept } = start();
     store.toggleFolder("p1");
-    expect(kept.load()).toEqual({ on: true, closed: ["p1"] });
+    expect(kept.load()).toEqual({ on: true, order: "manual", closed: ["p1"] });
+    store.setProjectOrder("created_at");
     store.setProjectFolders(false);
-    expect(kept.load()).toEqual({ on: false, closed: ["p1"] });
+    expect(kept.load()).toEqual({ on: false, order: "created_at", closed: ["p1"] });
     expect(store.foldList("out")).toBe(false);
     store.setProjectFolders(true);
-    expect([...start(kept).store.getState().closedFolders]).toEqual(["p1"]);
+    const next = start(kept).store.getState();
+    expect([...next.closedFolders]).toEqual(["p1"]);
+    expect(next.projectOrder).toBe("created_at");
+  });
+});
+
+describe("threads found by what was said in them", () => {
+  const at = "2020-01-01T00:00:00.000Z";
+  type Found = Awaited<ReturnType<TuiClient["searchMessages"]>>;
+  const threads = ["Fix cart", "Rollout", "Old"].map((title, index) => ({
+    id: `t${index + 1}`,
+    title,
+    projectId: "p1",
+    updatedAt: at,
+    ...(title === "Old" ? { archivedAt: at } : {}),
+  }));
+  /** A store whose MC answers each search when the test says so. */
+  const searching = (snapshot = shell([{ id: "p1", title: "Shop" }], threads)) => {
+    const f = fakeClient();
+    const asked: Array<{ query: string; answer: PromiseWithResolvers<Found> }> = [];
+    const read: unknown[] = [];
+    const searchMessages = (query: string) => {
+      const answer = Promise.withResolvers<Found>();
+      asked.push({ query, answer });
+      return answer.promise;
+    };
+    const readSettledThreads = async (ask: unknown) => (read.push(ask), []);
+    const store = createStore({ ...f.client, searchMessages, readSettledThreads } as TuiClient);
+    store.start();
+    f.pushShell(snapshot);
+    /** The MC finds the words in these threads. */
+    const finds = async (index: number, ids: string[], unasked: string[] = []) => {
+      const matches = ids.map((threadId) => ({ threadId, snippet: `says so in ${threadId}` }));
+      asked[index]!.answer.resolve({ matches, unasked });
+      await Bun.sleep(0);
+    };
+    const said = () => [...saidFor(store.getState())];
+    return { store, asked, read, finds, said, queries: () => asked.map(({ query }) => query) };
+  };
+
+  it("are asked for one search at a time, and only the last words typed are shown", async () => {
+    const { store, finds, said, queries } = searching();
+    for (const filter of ["r", "ra", "rat", "rate"]) store.setFilter(filter);
+    // One letter is too little to search messages for.
+    expect(queries()).toEqual(["ra"]);
+    await finds(0, ["t1"]);
+    expect(said()).toEqual([]);
+    expect(queries()).toEqual(["ra", "rate"]);
+    await finds(1, ["t2"]);
+    expect(said()).toEqual([["t2", "says so in t2"]]);
+    // Nothing names a thread so, and the one found is the one Enter opens.
+    expect(store.getState().selection).toEqual({ kind: "thread", id: "t2" });
+    store.setFilter("rates");
+    expect(said()).toEqual([]);
+  });
+
+  it("keep which message it was, where the MC says", async () => {
+    const { store, asked } = searching();
+    store.setFilter("rate");
+    const found = { snippet: "the rate", messageCreatedAt: at };
+    const matches = [
+      { ...found, threadId: "t1", source: "user" },
+      { ...found, threadId: "t2", source: "assistant", messageCreatedAt: null },
+      { threadId: "t3", snippet: "the rate" },
+    ];
+    asked[0]!.answer.resolve({ matches, unasked: [] });
+    await Bun.sleep(0);
+    expect([...store.getState().messageMatches.places]).toEqual([
+      ["t1", { role: "user", createdAt: at, query: "rate" }],
+    ]);
+  });
+
+  it("are forgotten when the search is left before its answer", async () => {
+    const { store, finds, said, queries } = searching();
+    store.setFilter("rate");
+    store.setFilter("");
+    const { selection } = store.getState();
+    await finds(0, ["t2"]);
+    expect(said()).toEqual([]);
+    expect(store.getState().selection).toEqual(selection);
+    expect(queries()).toEqual(["rate"]);
+  });
+
+  it("leave the selection on a thread the filter names", async () => {
+    const { store, finds } = searching();
+    store.setFilter("cart");
+    expect(store.getState().selection).toEqual({ kind: "thread", id: "t1" });
+    await finds(0, ["t2", "t1"]);
+    expect(store.getState().selection).toEqual({ kind: "thread", id: "t1" });
+  });
+
+  it("are read when the list left them out", async () => {
+    const snapshot = Object.assign(shell([{ id: "p1", title: "Shop" }], threads), {
+      settledLeftOut: [{ projectId: "p1", plugin: false, count: 9 }],
+    });
+    const { store, finds, read } = searching(snapshot);
+    store.setFilter("rate");
+    await finds(0, ["t2", "t9"]);
+    expect(read).toContainEqual({ threadIds: ["t9"] });
+  });
+
+  it("say what could not be searched, and are searched again for the next words", async () => {
+    const { store, asked, finds, queries } = searching();
+    store.setFilter("rate");
+    await finds(0, [], ["work"]);
+    expect(store.getState()).toMatchObject({
+      status: "The messages on work could not be searched.",
+      statusKind: "warning",
+    });
+    store.setFilter("rates");
+    asked[1]!.answer.reject(new Error("no answer"));
+    await Bun.sleep(0);
+    expect(store.getState().status).toBe("Messages could not be searched: no answer");
+    store.setFilter("rates ");
+    expect(queries()).toEqual(["rate", "rates", "rates"]);
+    // Nobody waits for the answer any more.
+    store.setFilter("");
+    store.setStatus("Copied.");
+    asked[2]!.answer.reject(new Error("no answer"));
+    await Bun.sleep(0);
+    expect(store.getState().status).toBe("Copied.");
   });
 });
 
@@ -599,5 +723,48 @@ describe("settled threads the shell left out", () => {
     store.setFilter("bill");
     store.select({ kind: "thread", id: "gone" });
     expect(asks()).toEqual([]);
+  });
+});
+
+describe("a side chat", () => {
+  const plan = { id: "plan", projectId: "p1", updatedAt: "2020-01-01T00:00:00.000Z" };
+  const lineage = { parentThreadId: "plan", relationshipToParent: "fork", sideChat: true };
+  const aside = { ...plan, id: "aside", title: "Why clamp?", lineage };
+  const other = { ...plan, id: "other", updatedAt: "2020-01-02T00:00:00.000Z" };
+  const open = () => {
+    const f = fakeClient();
+    const store = createStore(f.client);
+    store.start();
+    f.pushShell(shell([{ id: "p1", title: "P1" }], [other, plan, aside]));
+    store.select({ kind: "thread", id: "aside" });
+    return { ...f, store, selected: () => store.getState().selection?.id };
+  };
+
+  it("stays open through the list's updates, and leaves the user in its thread once it is gone", () => {
+    const { pushShell, selected } = open();
+    pushShell(shell([{ id: "p1", title: "P1" }], [other, plan, aside]));
+    expect(selected()).toBe("aside");
+    pushShell(shell([{ id: "p1", title: "P1" }], [other, plan]));
+    expect(selected()).toBe("plan");
+  });
+
+  it("steps to the threads around its own in the list", () => {
+    const { store, selected } = open();
+    store.moveThreadSelection(-1);
+    expect(selected()).toBe("other");
+  });
+
+  it("has on its row what its thread says of it, for as long as the list says nothing", () => {
+    const { store, pushShell, pushThread } = open();
+    const read = { id: "aside", title: "Clamp", runtimeMode: "approval-required" };
+    pushThread(read as unknown as OrchestrationThread, null);
+    const row = () => store.getState().shell!.threads.find(({ id }) => id === "aside");
+    expect(row()).toMatchObject({ title: "Clamp", runtimeMode: "approval-required" });
+    pushShell(shell([{ id: "p1", title: "P1" }], [other, plan, aside]));
+    expect(row()).toMatchObject({ title: "Clamp", runtimeMode: "approval-required" });
+    // The next word of a reply changes nothing the row shows, so the list is not drawn again.
+    const { shell: before } = store.getState();
+    pushThread({ ...read, messages: [{}] } as unknown as OrchestrationThread, null);
+    expect(store.getState().shell).toBe(before);
   });
 });

@@ -22,11 +22,18 @@ defmodule HalC2.PullRequests.Reads do
   At most 500 answers and 32 MiB are kept, the oldest going first; an answer over 1 MiB
   is returned and not kept. Times are milliseconds from the caller's clock. With the
   service down every read asks the host.
+
+  A clean stop saves what is kept for the next start (`HalC2.PullRequests.SavedReads`),
+  with its ages, which the system clock counts on. What is dropped once that is saved
+  takes all of it along. While what an earlier MC saved can be neither read once and for
+  all nor removed, a later one might be given it, so a pull request's change could not be
+  told: nothing is kept then, until a drop manages to remove it.
   """
 
   use GenServer
 
-  alias HalC2.PullRequests.Reply
+  alias HalC2.PullRequests
+  alias HalC2.PullRequests.{Reply, SavedReads}
 
   @max_entries 500
   @max_bytes 32 * 1024 * 1024
@@ -91,31 +98,33 @@ defmodule HalC2.PullRequests.Reads do
   repository's listings, or with no number everything of the repository.
   """
   def forget(host, repository, number \\ nil),
-    do: call({:drop, :forget, {lower(host), lower(repository), number}}, :ok)
+    do: drop({:drop, :forget, {lower(host), lower(repository), number}})
 
   @doc """
   As `forget/3`, but what the host's `reply` to an action asked for at `asked_at` can
   bring up to date is kept with it (`HalC2.PullRequests.Reply.kept/6`).
   """
   def follow(host, repository, number, reply, asked_at),
-    do: call({:follow, {lower(host), lower(repository), number}, reply, asked_at}, :ok)
+    do: drop({:follow, {lower(host), lower(repository), number}, reply, asked_at})
 
   @doc "Drops what is kept of one pull request's `kinds` (`what`, or its first element)."
   def forget_kinds(host, repository, number, kinds),
-    do: call({:drop, :forget, {lower(host), lower(repository), number, kinds}}, :ok)
+    do: drop({:drop, :forget, {lower(host), lower(repository), number, kinds}})
 
   @doc "As `forget_kinds/4`, of every pull request."
-  def forget_kinds(kinds), do: call({:drop, :forget, {:every, kinds}}, :ok)
+  def forget_kinds(kinds), do: drop({:drop, :forget, {:every, kinds}})
 
   @doc "As `forget/3`, for a reader who wants the host asked again (see the moduledoc)."
   def expire(host, repository, number \\ nil),
-    do: call({:drop, :expire, {lower(host), lower(repository), number}}, :ok)
+    do: drop({:drop, :expire, {lower(host), lower(repository), number}})
 
-  def expire_all, do: call({:drop, :expire, :all}, :ok)
-  def forget_all, do: call({:drop, :forget, :all}, :ok)
+  def expire_all, do: drop({:drop, :expire, :all})
+  def forget_all, do: drop({:drop, :forget, :all})
 
   @doc "Whether anything is kept or being read, so a caller can skip working out what to forget."
-  def holding?, do: call(:holding?, false)
+  def holding? do
+    with :down <- call(:holding?, :down), do: SavedReads.any?()
+  end
 
   @doc "How many answers are kept, and their bytes."
   def size, do: call(:size, {0, 0})
@@ -146,7 +155,7 @@ defmodule HalC2.PullRequests.Reads do
 
   defp entry(key, at, value), do: {rank(key, value), at, :erlang.term_to_binary(value)}
 
-  # Only ever a body `entry/3` made, in this VM.
+  # Only ever a body `entry/3` made, in this VM or in one before it (`restore/2`).
   # sobelow_skip ["Misc.BinToTerm"]
   defp value(body), do: :erlang.binary_to_term(body)
 
@@ -163,26 +172,72 @@ defmodule HalC2.PullRequests.Reads do
     :exit, _ -> down
   end
 
+  # The service may have saved what it kept and stopped.
+  defp drop(message) do
+    with :down <- call(message, :down), do: SavedReads.withdraw()
+    :ok
+  end
+
   defp lower(nil), do: ""
   defp lower(text), do: String.downcase(text)
 
   # `kept`: `%{key => {rank, at, body}}`; `expired`: the kept keys only `last_good/3`
   # answers from. `flights`: `%{ref => {key, waiting}}`, the ref monitoring its reader.
   # `current`: the flight a new reader of a key joins. `epochs`: how often
-  # answers of a kind were dropped, those of every kind under `:all`. `now`: the clock as
-  # callers last told it.
+  # answers of a kind were dropped, those of every kind under `:all`, and `:run`, which no
+  # other run of this service has. `now`: the clock as callers last told it. `stuck`: what
+  # was saved could not be withdrawn, so nothing is kept.
   @impl true
   def init(nil) do
-    {:ok,
-     %{
-       kept: %{},
-       expired: MapSet.new(),
-       bytes: 0,
-       flights: %{},
-       current: %{},
-       epochs: %{},
-       now: 0
-     }}
+    Process.flag(:trap_exit, true)
+
+    state = %{
+      kept: %{},
+      expired: MapSet.new(),
+      bytes: 0,
+      flights: %{},
+      current: %{},
+      epochs: %{run: make_ref()},
+      now: 0,
+      stuck: false
+    }
+
+    case SavedReads.take() do
+      :stuck -> {:ok, %{state | stuck: true}}
+      saved -> {:ok, saved |> Enum.reduce(state, &restore/2) |> evict()}
+    end
+  end
+
+  defp restore({key, {_rank, _at, body} = entry, expired?}, state) do
+    SavedReads.decode(body)
+
+    %{
+      state
+      | kept: Map.put(state.kept, key, entry),
+        expired: if(expired?, do: MapSet.put(state.expired, key), else: state.expired),
+        bytes: state.bytes + byte_size(body)
+    }
+  rescue
+    ArgumentError -> state
+  end
+
+  @impl true
+  def terminate(reason, state) do
+    clean? = reason in [:normal, :shutdown] or match?({:shutdown, _}, reason)
+
+    if state.stuck, do: SavedReads.withdraw()
+
+    if clean? do
+      state = prune(%{state | now: PullRequests.now()})
+      SavedReads.save(for {key, entry} <- state.kept, do: {key, entry, key in state.expired})
+    end
+  end
+
+  # From a version that saved nothing.
+  @impl true
+  def code_change(_old, state, _extra) do
+    Process.flag(:trap_exit, true)
+    {:ok, Map.put_new(state, :stuck, false)}
   end
 
   @impl true
@@ -236,7 +291,7 @@ defmodule HalC2.PullRequests.Reads do
 
   def handle_call({:put, key, {_, at, _} = entry, token}, _from, state) do
     state = %{state | now: max(state.now, at)}
-    kinds = [:all, kind(elem(key, 4))]
+    kinds = [:run, :all, kind(elem(key, 4))]
     current? = token != nil and Map.take(token, kinds) == Map.take(state.epochs, kinds)
     {:reply, :ok, if(current?, do: keep(state, key, entry), else: state)}
   end
@@ -260,7 +315,7 @@ defmodule HalC2.PullRequests.Reads do
   end
 
   def handle_call(:holding?, _from, state),
-    do: {:reply, state.kept != %{} or state.flights != %{}, state}
+    do: {:reply, state.kept != %{} or state.flights != %{} or state.stuck, state}
 
   def handle_call(:size, _from, state), do: {:reply, {map_size(state.kept), state.bytes}, state}
 
@@ -319,6 +374,8 @@ defmodule HalC2.PullRequests.Reads do
         state
     end
   end
+
+  defp keep(%{stuck: true} = state, _key, _entry), do: state
 
   defp keep(state, key, {rank, at, body} = entry) do
     state = prune(state)
@@ -379,7 +436,9 @@ defmodule HalC2.PullRequests.Reads do
       state
       | expired: Enum.into(lasting, state.expired),
         current: Map.reject(state.current, fn {key, _} -> within?(key, scope) end),
-        epochs: Enum.reduce(kinds(scope), state.epochs, &Map.update(&2, &1, 1, fn n -> n + 1 end))
+        epochs:
+          Enum.reduce(kinds(scope), state.epochs, &Map.update(&2, &1, 1, fn n -> n + 1 end)),
+        stuck: state.stuck and not SavedReads.withdraw()
     }
   end
 

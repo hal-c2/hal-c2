@@ -178,6 +178,46 @@ step("the user scoped the list to {string} and {string}", async (ctx: World, a, 
 
 step("the user searches threads for {string}", (ctx: World, query: string) => filterBy(ctx, query));
 
+// --- Searching by branch ----------------------------------------------------------------
+
+interface BranchWorld extends World {
+  /** What each search of the last step listed, by what was typed. */
+  foundBy?: Record<string, string[]>;
+}
+
+step(
+  "a thread {string} in project {string} runs on the flat temporary branch {string}",
+  async (ctx: World, title: string, project: string, branch: string) => {
+    const { threads } = env(ctx);
+    addProject(ctx, project);
+    addThread(ctx, title, { project, branch });
+    // One that names what is typed, so a search is seen to work.
+    addThread(ctx, "Leave t3", { project, branch: "main" });
+    expect(threads.length).toBeGreaterThan(1);
+    await ui(ctx);
+  },
+);
+
+for (const words of ["searches threads for", "searches for"])
+  step(`the user ${words} {string} or {string}`, async (ctx: BranchWorld, ...queries: string[]) => {
+    ctx.foundBy = {};
+    for (const query of queries) {
+      if (sidebar(ctx).filter !== "") await pressKey(ctx, "Esc");
+      await filterBy(ctx, query);
+      expect(sidebar(ctx).filter).toBe(query);
+      ctx.foundBy[query] = listedTitles(ctx);
+    }
+  });
+
+step("{string} is not matched by its temporary branch prefix", (ctx: BranchWorld) => {
+  expect(Object.values(ctx.foundBy!)).toEqual([["Leave t3"], ["Leave t3"]]);
+});
+
+step("{string} is found by the hex part of its branch", async (ctx: BranchWorld, title: string) => {
+  expect(Object.values(ctx.foundBy!)).toEqual([[title], [title]]);
+  expect(await snapshot(ctx)).toContain(title);
+});
+
 step("only matching threads from {string} and {string} are found", (ctx: World, a, b) =>
   expectFrom(ctx, [a, b], (thread) => thread.title.includes("cart")),
 );
@@ -193,19 +233,18 @@ step(
     );
     expect(sidebar(ctx).settledTotal).toBe(2);
 
-    // A draft starts in the filter's first project, and one of another project is not counted.
-    for (const [project, drafts] of [
-      [a, 1],
-      ["shop", 0],
-    ] as const) {
+    // A draft in one of the filter's projects is counted, and still is once it is left; one of
+    // another project is not.
+    const counted = `local:${projectNamed(ctx, a).id}`;
+    for (const project of [a, "shop"]) {
       const { id } = projectNamed(ctx, project);
       ctx.host!.dispatch("thread.new", { projectKey: `local:${id}` });
       await settle(ctx);
       await typeText(ctx, "Half written");
       await settle(ctx);
       expect(ctx.host!.state.get("newThread")).toMatchObject({ projectName: project });
-      expect(sidebar(ctx).drafts).toHaveLength(drafts);
-      expect((await snapshot(ctx)).includes(`New thread · ${project}`)).toBe(drafts === 1);
+      expect(sidebar(ctx).drafts.map((draft) => draft.projectKey)).toEqual([counted]);
+      expect((await snapshot(ctx)).includes(`New thread · ${project}`)).toBe(project === a);
       ctx.host!.dispatch("newThread.cancel");
       await settle(ctx);
     }

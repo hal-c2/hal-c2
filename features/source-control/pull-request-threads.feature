@@ -811,7 +811,7 @@ Feature: Threads that work on or link pull requests
 
   # An address may escape any character of a name, and the MC names the repository with one
   # spelling of it.
-  @shared @backlog-tui
+  @shared
   Scenario: A pull request link whose address escapes its repository's name belongs to that project
     Given the environment also has the Azure DevOps project "dev.azure.com/acme/my%20shop/_git/web-app"
     When the user links "https://dev.azure.com/acme/My%20Shop/_git/web%2Dapp/pullrequest/1"

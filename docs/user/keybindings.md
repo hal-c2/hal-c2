@@ -20,6 +20,10 @@ background and opens a fresh composer. Change either shortcut in
 **Composer: Start in Background**. These bindings take priority over the send
 shortcut. Click the send button to use the configured follow-up behavior.
 
+In the terminal client, `Ctrl+X` and then `u` sends what you wrote, in an existing thread too,
+and opens a fresh new thread in the same project. A shortcut saved for **Composer: Start in
+Background** does the same there.
+
 When an active turn has queued messages, `mod+Shift+Enter` sends the first as a
 steer. Change it under **Queue: Send First Queued Message as Steer** in Keybindings.
 
@@ -73,10 +77,12 @@ It is a JSON array of rules:
 ]
 ```
 
-HAL-C2 creates the file with its defaults and adds new defaults on later startups.
-New defaults do not replace commands you customized. If a new default overlaps one
-of your shortcuts, [rule order](#precedence) decides which runs.
+The file holds only your own rules. It does not exist until you change a shortcut in
+Settings or create it yourself, and the defaults stay out of it. When an update brings a
+default that overlaps one of your shortcuts, [rule order](#precedence) decides which runs.
 Changes you save to the file apply within a few seconds, without a restart.
+A change made in Settings writes only the rule it is about; the rest of the file stays as
+you wrote it.
 Invalid rules are ignored and stay in the file. If the file cannot be parsed, HAL-C2 uses
 defaults and leaves the file alone: changes made in Settings are refused until you
 fix or remove it.
@@ -117,6 +123,13 @@ Combine keys with `!` for not, `&&` for and, `||` for or, and parentheses:
 The last rule whose key and condition both match wins, even if it belongs to a
 different command. Put a more specific rule after a general one when they share
 a shortcut.
+
+## In the terminal client
+
+The terminal client has its own default keys, and also uses the shortcuts you save
+here, with `mod` as Ctrl. Its `keymap.json`, which **Rebind a key…** in its command
+palette writes, goes before them. Its **Settings** page lists your saved
+shortcuts and says why one does not work there.
 
 ## Commands with special behavior
 

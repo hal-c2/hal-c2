@@ -42,6 +42,7 @@ defmodule HalC2.PullRequestSeenCommitPropTest do
               HalC2.Streams,
               HalC2.Shell,
               HalC2.PullRequests.Refreshes,
+              HalC2.PullRequests.Reads,
               {Pull, files: Map.new(@paths, &{&1, "x"})}
             ])
 
@@ -222,7 +223,8 @@ defmodule HalC2.PullRequestSeenCommitPropTest do
     reply = asking(fault, fn -> PullRequests.set_files_viewed(input) end)
     # The marks are read with nothing moving.
     Pull.push_waiting()
-    {:ok, nil} = PullRequests.invalidate(%{})
+    # Only the marks are read again: what is remembered of the files' versions stays.
+    {:ok, nil} = PullRequests.invalidate(%{"filesViewedOnly" => true})
     {:ok, %{"files" => marks}} = PullRequests.files_viewed(Pull.ref(host))
     {reply, Map.new(marks, &{&1["path"], &1["state"]}), Pull.state()}
   end

@@ -116,7 +116,7 @@ static ROWS: &[Row] = rows![
     "nativeSubagents", false, "provider";
     "idleCompaction", false, "onReturn";
     "enableProviderUpdateChecks", false, true;
-    "continueThreadsAfterServerUpdate", false, false;
+    "continueThreadsAfterServerUpdate", false, true;
     "keepAwakeWhileAgentsWork", false, true;
     "newWorktreesStartFromOrigin", false, true;
     "addProjectBaseDirectory", false, "";

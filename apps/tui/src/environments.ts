@@ -1,18 +1,26 @@
+// @effect-diagnostics globalErrorInEffectCatch:off globalErrorInEffectFailure:off - an EnvironmentError is thrown on to the caller as is.
 import type { EnvironmentMachineKind } from "@hal-c2/contracts";
+import * as Effect from "effect/Effect";
 
+import type { TuiOptions } from "./connection.ts";
 import {
   EnvironmentError,
   findLocalMc,
+  findMc,
   forgetSessions,
+  LaunchError,
+  learnRoutes,
   type Io,
   type McTarget,
   pairWithEnvironment,
   type PairingInput,
   readRuntimeRecord,
   readSavedSessions,
-  resumeSession,
   type SavedSession,
+  savedRoutes,
+  signIn,
 } from "./mcDiscovery.ts";
+import { type LearnedRoute, routeRank, walkRoutes } from "./routes.ts";
 import { hostedHere, loopbackHost } from "./thisMachine.ts";
 
 // The environments this terminal client can connect to: the MC on this machine
@@ -35,6 +43,10 @@ export interface KnownEnvironment {
   readonly removable: boolean;
   /** It was paired and said who it is, so another address can be added to it. */
   readonly extendable: boolean;
+  /** Where else it is tried: the addresses it reported that its session may be used at. */
+  readonly learned: ReadonlyArray<LearnedRoute>;
+  /** Every address it is known at, `origin` too. */
+  readonly origins: ReadonlyArray<string>;
 }
 
 export interface Environments {
@@ -50,6 +62,30 @@ export interface Environments {
   readonly remove: (key: string) => void;
   /** Connects the client to a target `reach` or `pair` gave, leaving the current environment. */
   readonly open: (target: McTarget) => void;
+}
+
+/**
+ * What a connection to a paired environment knows of its other addresses, for `connectTui`:
+ * where to look for it, and the ones it reports, which are kept for the next time.
+ * This machine's own MC is only reached here, with the token in its files.
+ */
+export function savedAddresses(
+  target: McTarget,
+  options: Pick<Parameters<typeof createEnvironments>[0], "credentialsPath" | "onTailnet">,
+): Pick<TuiOptions, "routes" | "onEndpoints"> {
+  if (target.local) return {};
+  const routes = () =>
+    savedRoutes(options.credentialsPath, target.environmentId, options.onTailnet);
+  return {
+    routes,
+    // A session that was replaced meanwhile says nothing of the one that took its place.
+    onEndpoints: ({ origin, bearerToken }, endpoints) => {
+      const over = routes().find(
+        (route) => route.origin === origin && route.bearerToken === bearerToken,
+      );
+      if (over !== undefined) learnRoutes(options.credentialsPath, over, endpoints);
+    },
+  };
 }
 
 interface Address extends Partial<SavedSession> {
@@ -76,6 +112,8 @@ export function createEnvironments(
     readonly open: (target: McTarget) => void;
     readonly thisMachineId: () => Promise<string | null>;
     readonly isAlive?: (pid: number) => boolean;
+    /** Whether this machine is on a tailnet; asked of its network interfaces by default. */
+    readonly onTailnet?: () => boolean;
   } & Io,
 ): Environments {
   // What this machine's MC last said about itself, by origin; its sessions are not saved.
@@ -108,6 +146,14 @@ export function createEnvironments(
     return environments;
   };
 
+  const learnedOf = (addresses: ReadonlyArray<Address>) => {
+    const id = addresses.find((address) => address.environmentId !== undefined)?.environmentId;
+    if (id === undefined) return [];
+    return savedRoutes(options.credentialsPath, id, options.onTailnet).flatMap((route) =>
+      route.kind === undefined ? [] : [{ ...route, kind: route.kind }],
+    );
+  };
+
   const routeOf = ({ origin, machineId }: Address, ours: string | null): EnvironmentRoute => {
     if (hostedHere({ ours, theirs: machineId, own: true, origin })) return "thisMachine";
     return loopbackHost(new URL(origin).hostname) ? "ssh" : "link";
@@ -125,6 +171,7 @@ export function createEnvironments(
         );
         const shown = (current && addresses.find((a) => a.origin === at.origin)) || addresses[0]!;
         const route = routes.includes("thisMachine") ? "thisMachine" : routeOf(shown, ours);
+        const learned = learnedOf(addresses);
         return {
           key,
           label: named?.label ?? (route === "thisMachine" ? "This machine" : shown.origin),
@@ -134,6 +181,10 @@ export function createEnvironments(
           current,
           removable: !current && isPaired(addresses),
           extendable: extendable(addresses),
+          origins: [...addresses, ...learned].map(({ origin }) => origin),
+          learned: learned
+            .filter(({ origin }) => origin !== shown.origin)
+            .map(({ origin, kind }) => ({ origin, kind })),
         };
       });
       const rank = (environment: KnownEnvironment) => (environment.route === "thisMachine" ? 0 : 1);
@@ -142,18 +193,41 @@ export function createEnvironments(
     reach: async (key) => {
       const addresses = known().get(key);
       if (!addresses) throw new EnvironmentError("unpaired", "That environment was removed.");
-      let failure: unknown;
-      for (const { origin, local } of addresses) {
-        try {
-          if (!local) return await resumeSession({ ...options, origin });
-          const mc = await findLocalMc(options);
-          seen.set(mc.origin, mc);
-          return mc;
-        } catch (error) {
-          if (failure === undefined || (tells(error) && !tells(failure))) failure = error;
-        }
+      const own = addresses.map(({ origin, local }) => ({
+        origin,
+        paired: origin,
+        local,
+        rank: routeRank(origin),
+      }));
+      const learned = learnedOf(addresses)
+        .filter((route) => !addresses.some(({ origin }) => origin === route.origin))
+        .map((route) => ({ ...route, local: false }));
+      const routes = [...own, ...learned].sort((a, b) => a.rank - b.rank);
+      const attempt = <A>(work: () => Promise<A>) =>
+        Effect.tryPromise({
+          try: work,
+          catch: (error) => (error instanceof LaunchError ? error : new LaunchError(String(error))),
+        });
+      const walked = await Effect.runPromise(
+        Effect.result(
+          walkRoutes(routes, {
+            probe: ({ origin, local }) =>
+              attempt(() => (local ? findLocalMc(options) : findMc([origin], options))),
+            use: ({ paired, local }, mc) =>
+              attempt(async () => (local ? mc : signIn(mc, paired, options))),
+            ends: (error) =>
+              error instanceof EnvironmentError &&
+              error.problem === "incompatible" &&
+              error.environmentId === key,
+          }),
+        ),
+      );
+      if (walked._tag === "Failure") {
+        const errors = walked.failure.map(({ error }) => error);
+        throw errors.find(tells) ?? errors[0];
       }
-      throw failure;
+      if (walked.success.local) seen.set(walked.success.origin, walked.success);
+      return walked.success;
     },
     pair: (pair, addTo) =>
       pairWithEnvironment({

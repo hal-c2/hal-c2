@@ -217,6 +217,13 @@ defmodule HalC2.Settings.ModelPreferences do
     end
   end
 
+  @doc "Whether the user hid the model `selection` names in `settings`."
+  @spec hidden?(map, term) :: boolean
+  def hidden?(settings, %{"instanceId" => provider, "model" => model}),
+    do: model in of(settings, provider).hidden
+
+  def hidden?(_settings, _selection), do: false
+
   @doc """
   The user's slugs for the provider instance `provider` in `settings`: those they hid, their
   favourites, and the order they put models in (one it leaves out follows).

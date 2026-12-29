@@ -8,8 +8,10 @@ import {
   removeCheckouts,
   renameCheckouts,
 } from "../projectCheckouts.ts";
+import { actionTimes } from "../../projectActions.ts";
 import { plainText, type StyledText } from "../styledText.ts";
 import { previewAddressProblem } from "./previewAddress.ts";
+import { isSideChat } from "../../orchestrationV2Adapter.ts";
 import { settledLeftOut } from "../../sidebar.logic.ts";
 import { soleProjectScope } from "../../store.ts";
 import { errorText, payloadField, type Feature, type FeatureKit } from "./kit.ts";
@@ -89,8 +91,9 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
     const checkouts = checkoutsOf(state.shell?.projects ?? [], current);
     const ids = new Set(checkouts.map((checkout) => checkout.id));
     const threads =
-      (state.shell?.threads ?? []).filter((thread) => ids.has(thread.projectId)).length +
-      settledLeftOut(state.shell, (id) => ids.has(id as ProjectId));
+      (state.shell?.threads ?? []).filter(
+        (thread) => ids.has(thread.projectId) && !isSideChat(thread),
+      ).length + settledLeftOut(state.shell, (id) => ids.has(id as ProjectId));
     const several = checkouts.length > 1;
     const clears =
       threads === 0
@@ -182,7 +185,7 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
       searchable: true,
       options: all.map((script) => ({
         label: script.name,
-        description: script.command,
+        description: `${script.command}${actionTimes(script)}`,
         value: script.id,
       })),
       index: Math.max(

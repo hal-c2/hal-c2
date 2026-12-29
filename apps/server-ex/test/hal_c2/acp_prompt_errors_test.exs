@@ -162,7 +162,7 @@ defmodule HalC2.Acp.PromptErrorsTest do
       assert [%{"status" => "completed"}] = Acp.await_runs(thread, 1)
 
       File.write!(Path.join(Acp.dir(ctx), "acme.busy"), "")
-      launched = length(Acp.launches(ctx, "acme"))
+      launched = length(Acp.session_launches(ctx, "acme"))
       Acp.follow_up(ctx, "Acme", "Never read")
       Acp.await_log(ctx, "acme", fn _ -> length(prompts(ctx)) >= 3 end)
       [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, thread)
@@ -172,7 +172,7 @@ defmodule HalC2.Acp.PromptErrorsTest do
 
       assert [_, %{"status" => "failed", "unsent" => true} = run] = Acp.await_runs(thread, 2)
       assert run["failure"] =~ "SIGKILL"
-      assert length(Acp.launches(ctx, "acme")) == launched
+      assert length(Acp.session_launches(ctx, "acme")) == launched
       File.rm!(Path.join(Acp.dir(ctx), "acme.busy"))
     end
 

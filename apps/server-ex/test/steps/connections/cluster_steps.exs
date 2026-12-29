@@ -1434,6 +1434,7 @@ defmodule HalC2.Steps.Connections.Cluster do
     context =
       second_member(context, home, [
         {~c"ANDROID_HOME", to_charlist(sdk)},
+        {~c"SERVE_EMU_FFMPEG", to_charlist(Path.expand("../../support/fake_ffmpeg.sh", __DIR__))},
         {~c"FAKE_HUB_SIMULATORS", to_charlist(JSON.encode!([@simulator]))}
       ])
 

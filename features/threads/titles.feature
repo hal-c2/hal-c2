@@ -81,7 +81,7 @@ Feature: Thread titles
 
   # Upstream #23171: an untouched rename in the header wrote back the title it started from over
   # a newer one set elsewhere.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Leaving an untouched rename keeps a title that changed meanwhile
     Given the user started renaming "New thread" in the header
     And the thread was renamed to "Fix login redirect" on another device
@@ -150,6 +150,18 @@ Feature: Thread titles
     When the user asks for a new title
     Then the thread keeps its title
     And the thread is no longer marked as regenerating
+
+  @shared @backlog-desktop @backlog-mobile
+  Scenario Outline: A title that could not be made is told from one that was kept
+    Given the user asked for a new title for "Fix login"
+    When the MC <outcome>
+    Then the user is told "<told>"
+    And the thread is still listed as "Fix login"
+
+    Examples:
+      | outcome                | told                                                         |
+      | could not make a title | Failed to regenerate thread title: the MC could not make one |
+      | made the same title    | Title unchanged: “Fix login”.                                |
 
   # Upstream #29606: the title writer was started in the removed worktree and failed as if
   # Codex were not installed, so the title never changed.
@@ -257,7 +269,7 @@ Feature: Thread titles
     Then the thread is first listed with the cited words and the start of the comment, cut short and ending in "..."
 
   # Upstream #33418: generated titles repeated the project's name, which the sidebar already shows.
-  @backlog @mc
+  @mc
   Scenario: A generated thread title leaves out the project's name
     Given the project "FireForge" has a thread about source mode and patches
     When the thread's title is generated
@@ -301,7 +313,7 @@ Feature: Thread titles
     Then a single summary toast reports "Failed to regenerate 2 of 2 thread titles"
 
   # Upstream #36637: regenerate titles on fresh run forks.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A new fork can regenerate its title from inherited conversation
     Given a fork has inherited messages and no follow-up yet
     When the user regenerates its title

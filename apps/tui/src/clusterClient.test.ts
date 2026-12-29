@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
 
-import type { ClusterStatus } from "@hal-c2/contracts";
+import type { ClusterMember, ClusterStatus } from "@hal-c2/contracts";
 
-import { makeClusterClient } from "./clusterClient.ts";
+import { filesOnMachine, makeClusterClient } from "./clusterClient.ts";
 import {
   makeTuiClient,
   type OrchestrationShellSnapshot,
@@ -25,6 +25,7 @@ const shell = (
 function machine(name: string, status?: () => ClusterStatus) {
   let onShell: ((snapshot: OrchestrationShellSnapshot) => void) | null = null;
   let onPhase: ((phase: TuiConnectionPhase) => void) | null = null;
+  const onPeers = new Map<string, (snapshot: OrchestrationShellSnapshot) => void>();
   const calls: string[] = [];
   const threadSubs = new Set<string>();
   const onThreads = new Map<string, (thread: Row) => void>();
@@ -38,6 +39,13 @@ function machine(name: string, status?: () => ClusterStatus) {
       return () => {
         onShell = null;
       };
+    },
+    subscribePeerShell: (
+      environmentId: string,
+      callback: (snapshot: OrchestrationShellSnapshot) => void,
+    ) => {
+      onPeers.set(environmentId, callback);
+      return () => onPeers.delete(environmentId);
     },
     subscribeConnection: (callback: typeof onPhase) => {
       onPhase = callback;
@@ -63,10 +71,18 @@ function machine(name: string, status?: () => ClusterStatus) {
     },
     clusterStatus: () =>
       status ? Promise.resolve(status()) : Promise.reject(new Error("no cluster")),
+    clusterSwitch: (id: string, on: boolean) => {
+      calls.push(`clusterSwitch ${id} ${on}`);
+      return Promise.resolve(status!());
+    },
     findThread: (threadId: string, _environmentId: string, signal?: AbortSignal) => {
       calls.push(`find ${threadId}`);
       if (signal?.aborted) return Promise.reject(signal.reason);
       return Promise.resolve("open");
+    },
+    startSideChat: (threadId: string) => {
+      calls.push(`startSideChat ${threadId}`);
+      return Promise.resolve(`side-of-${threadId}`);
     },
     readSettledThreads: (ask: unknown) => {
       calls.push(`readSettled ${JSON.stringify(ask)}`);
@@ -80,10 +96,17 @@ function machine(name: string, status?: () => ClusterStatus) {
       calls.push(`searchThread ${input.threadId} ${input.query}`);
       return Promise.resolve({ totalMatches: 0 });
     },
+    searchMessages: (query: string) => {
+      calls.push(`searchMessages ${query}`);
+      const matches = [{ threadId: `on-${name}`, snippet: query }];
+      return local.answers.then(() => ({ matches, unasked: [] }));
+    },
     getServerConfig: () => {
       calls.push("getServerConfig");
       return Promise.resolve({ availableEditors: [], environment: { capabilities } });
     },
+    getAttachmentUrl: (id: string, file?: { readonly fileName: string }) =>
+      Promise.resolve(`https://${name}/${id}${file ? `?${file.fileName}` : ""}`),
     listRefs: (cwd: string) => {
       calls.push(`listRefs ${cwd}`);
       return Promise.resolve([]);
@@ -127,6 +150,10 @@ function machine(name: string, status?: () => ClusterStatus) {
     },
     linkPullRequest: (threadId: string, link: { readonly number: number }) => {
       calls.push(`linkPullRequest ${threadId} ${link.number}`);
+      return Promise.resolve();
+    },
+    unlinkPullRequest: (threadId: string, link: { readonly number: number }) => {
+      calls.push(`unlinkPullRequest ${threadId} ${link.number}`);
       return Promise.resolve();
     },
     watchPullRequest: (threadId: string, link: { readonly number: number }, watching: boolean) => {
@@ -187,6 +214,18 @@ function machine(name: string, status?: () => ClusterStatus) {
       calls.push(`browseFilesystem ${partialPath}`);
       return Promise.resolve({ parentPath: partialPath, entries: [] });
     },
+    branchCommits: (cwd: string) => {
+      calls.push(`branchCommits ${cwd}`);
+      return Promise.resolve({ commits: [], truncated: false, baseRef: null });
+    },
+    commitDiff: (cwd: string, sha: string) => {
+      calls.push(`commitDiff ${cwd} ${sha}`);
+      return Promise.resolve(null);
+    },
+    commitLink: (cwd: string, url: string) => {
+      calls.push(`commitLink ${cwd} ${url}`);
+      return Promise.resolve(null);
+    },
     publishRepository: (input: { readonly cwd: string }) => {
       calls.push(`publishRepository ${input.cwd}`);
       return Promise.resolve({});
@@ -232,6 +271,9 @@ function machine(name: string, status?: () => ClusterStatus) {
     local,
     capabilities,
     pushShell: (snapshot: OrchestrationShellSnapshot) => onShell?.(snapshot),
+    /** What this machine's MC last heard of `environmentId`. */
+    pushPeer: (environmentId: string, snapshot: OrchestrationShellSnapshot) =>
+      onPeers.get(environmentId)?.(snapshot),
     pushThread: (thread: Row) => onThreads.get(thread.id)?.(thread),
     onTerminals,
     pushTerminals: (event: unknown) => {
@@ -241,7 +283,7 @@ function machine(name: string, status?: () => ClusterStatus) {
   };
 }
 
-const member = (id: string, label: string, connected: boolean, off = false) => ({
+const member = (id: string, label: string, connected: boolean, off = false): ClusterMember => ({
   id,
   label,
   addresses: [],
@@ -299,7 +341,7 @@ const PAIRED_MC = "is about the MC this client is paired with, not a thread or p
 const HOME_ON_PURPOSE: Partial<Record<keyof TuiClient, string>> = {
   hostPlatform: "is the machine this client runs on",
   uploadToMc: "goes to the address an MC signed",
-  subscribeSpacePresence: "the MC this client is paired with serves the Spaces it shows",
+  subscribeSpacePresence: "is asked of the client `machineOf` finds for the page",
   mcCall: NAMES_ITS_MACHINE,
   mcRead: NAMES_ITS_MACHINE,
   subscribeScheduledTasks: NAMES_ITS_MACHINE,
@@ -315,6 +357,7 @@ const HOME_ON_PURPOSE: Partial<Record<keyof TuiClient, string>> = {
   subscribeConnection: PAIRED_MC,
   retryNow: PAIRED_MC,
   subscribeCluster: PAIRED_MC,
+  subscribePeerShell: PAIRED_MC,
   clusterInvite: PAIRED_MC,
   clusterUpdate: PAIRED_MC,
   readSettings: PAIRED_MC,
@@ -325,10 +368,13 @@ const HOME_ON_PURPOSE: Partial<Record<keyof TuiClient, string>> = {
   updateProvider: PAIRED_MC,
   getSessionScopes: PAIRED_MC,
   subscribeServerSettings: PAIRED_MC,
+  subscribeKeybindings: PAIRED_MC,
   subscribeEnvironmentThemes: PAIRED_MC,
   subscribeUsageLimits: PAIRED_MC,
+  subscribeConfig: NAMES_ITS_MACHINE,
   subscribeProviders: PAIRED_MC,
   subscribeProviderAuth: PAIRED_MC,
+  subscribeProviderInstall: PAIRED_MC,
   subscribeAuthAccess: PAIRED_MC,
   subscribeOpenShellOperation: PAIRED_MC,
   subscribeResourceTelemetry: PAIRED_MC,
@@ -369,6 +415,29 @@ describe("makeClusterClient", () => {
     expect(shells.at(-1)).toBe(alone);
   });
 
+  it("Given a subagent on another machine, when it asks for an approval, then its parent says so until it is answered", async () => {
+    const { laptop, desktop, last } = await clustered();
+    const row = { archivedAt: null, hasPendingApprovals: false, hasPendingUserInput: false };
+    const lineage = {
+      rootThreadId: "alpha",
+      parentThreadId: "alpha",
+      relationshipToParent: "subagent",
+    };
+    const child = { ...row, id: "beta", lineage, session: { status: "running" } };
+    const parent = () => last().threads.find((thread) => thread.id === "alpha");
+
+    laptop.pushShell(shell([], [{ ...row, id: "alpha" }]));
+    desktop.pushShell(shell([], [{ ...child, hasPendingApprovals: true }]));
+    expect(parent()).toMatchObject({
+      hasPendingApprovals: true,
+      childRequest: { threadId: "beta", kind: "approval" },
+    });
+
+    desktop.pushShell(shell([], [child]));
+    expect(parent()).toMatchObject({ hasPendingApprovals: false });
+    expect(parent()).not.toHaveProperty("childRequest");
+  });
+
   it("Given a cluster, when each machine's shell arrives, then the rows name their machine", async () => {
     const { laptop, desktop, last, connected } = await clustered();
 
@@ -398,6 +467,91 @@ describe("makeClusterClient", () => {
     setStatus(cluster([member("env-desktop", "desktop", true), server(false)]));
     await client.clusterStatus();
     expect(last().machines?.map((entry) => entry.off)).toEqual([undefined, undefined, undefined]);
+  });
+
+  describe("switching a machine off", () => {
+    const desk = (off: boolean, connected = !off) =>
+      cluster([
+        { ...member("env-desktop", "desktop", connected), off },
+        member("env-server", "server", false),
+      ]);
+    const lists = async () => {
+      const made = await clustered();
+      made.setStatus(desk(false));
+      await made.client.clusterStatus();
+      made.laptop.pushShell(shell([{ id: "p1" }], [{ id: "alpha" }]));
+      made.desktop.pushShell(shell([{ id: "p1" }], [{ id: "beta" }]));
+      expect(rows(made.last())).toEqual(["alpha@laptop", "beta@desktop"]);
+      made.connected.length = 0;
+      return made;
+    };
+
+    it("takes its rows away and leaves it alone, until it is switched back on", async () => {
+      const { laptop, desktop, client, last, connected, setStatus } = await lists();
+      setStatus(desk(true));
+      await client.clusterSwitch("env-desktop", false);
+      expect(laptop.calls).toEqual(["clusterSwitch env-desktop false"]);
+      expect(desktop.calls).toEqual(["dispose"]);
+      expect(rows(last())).toEqual(["alpha@laptop"]);
+      expect(last().projects.map(({ id }) => String(id))).toEqual(["p1"]);
+      // Whatever its MC says of it, the user's choice stands.
+      setStatus(desk(true, true));
+      await client.clusterStatus();
+      expect(connected).toEqual([]);
+      expect(last().machines?.[1]).toEqual({
+        id: "env-desktop",
+        label: "desktop",
+        online: true,
+        off: true,
+      });
+
+      setStatus(desk(false));
+      await client.clusterSwitch("env-desktop", true);
+      expect(connected).toEqual(["env-desktop"]);
+      desktop.pushShell(shell([{ id: "p1" }], [{ id: "beta" }]));
+      expect(rows(last())).toEqual(["alpha@laptop", "beta@desktop"]);
+    });
+
+    it("refuses what is asked of it with why, and searches the others without naming it", async () => {
+      const { client, setStatus } = await lists();
+      setStatus(desk(true));
+      await client.clusterSwitch("env-desktop", false);
+      await expect(
+        client.updateProject("env-desktop:p1" as never, { title: "New" } as never),
+      ).rejects.toThrow("desktop is switched off.");
+      expect((await client.searchMessages("cart")).unasked).toEqual(["server"]);
+    });
+
+    // Reads the client had out when the user switched it off, answered in every order.
+    it.each([
+      ["before", "after"],
+      ["after", "before"],
+      ["after", "after"],
+    ])(
+      "stays off when a read asked earlier answers %s it and another %s it",
+      async (...answered) => {
+        const { laptop, client, last, connected, setStatus } = await lists();
+        const out = answered.map(() => Promise.withResolvers<ClusterStatus>());
+        const reads = out.map(({ promise }) => {
+          Object.assign(laptop.client, { clusterStatus: () => promise });
+          return client.clusterStatus();
+        });
+        const answer = async (when: string) => {
+          for (const [at, moment] of answered.entries()) {
+            if (moment !== when) continue;
+            out[at]!.resolve(desk(false));
+            await reads[at];
+          }
+        };
+        await answer("before");
+        setStatus(desk(true));
+        await client.clusterSwitch("env-desktop", false);
+        await answer("after");
+        expect(connected).toEqual([]);
+        expect(rows(last())).toEqual(["alpha@laptop"]);
+        expect(last().machines?.[1]?.off).toBe(true);
+      },
+    );
   });
 
   it("Given a member whose MC learns to keep project pins and start fresh sessions, when it comes back, then its machine says so", async () => {
@@ -558,6 +712,21 @@ describe("makeClusterClient", () => {
     expect(laptop.calls).toEqual(["interrupt alpha"]);
   });
 
+  it("Given a cluster with a machine out of reach, when messages are searched, then the others answer and it is named", async () => {
+    const { laptop, desktop, client } = await clustered();
+    const search = async () => {
+      const { matches, unasked } = await client.searchMessages("cart");
+      return { found: matches.map(({ threadId }) => threadId), unasked };
+    };
+    expect(await search()).toEqual({ found: ["on-laptop", "on-desktop"], unasked: ["server"] });
+
+    desktop.local.answers = Promise.reject(new Error("no answer"));
+    expect(await search()).toEqual({ found: ["on-laptop"], unasked: ["desktop", "server"] });
+
+    laptop.local.answers = Promise.reject(new Error("no answer here"));
+    await expect(client.searchMessages("cart")).rejects.toThrow("no answer here");
+  });
+
   it("Given two machines that left settled threads out, when they are read, then each reads its own", async () => {
     const { laptop, desktop, client, last } = await clustered();
     type Ask = Parameters<TuiClient["readSettledThreads"]>[0];
@@ -606,6 +775,17 @@ describe("makeClusterClient", () => {
     // One that names no machine asks this one.
     await client.findThread("other" as typeof made, "");
     expect(laptop.calls).toEqual(["find other"]);
+  });
+
+  it("Given a thread on another machine, when a side chat of it starts, then that machine makes it and is asked about it before its list has it", async () => {
+    const { laptop, desktop, client } = await clustered();
+    laptop.pushShell(shell([], [{ id: "alpha" }]));
+    desktop.pushShell(shell([], [{ id: "beta" }]));
+    const on = (id: string) => id as Parameters<TuiClient["interrupt"]>[0];
+    await client.interrupt(await client.startSideChat(on("beta"), {}));
+    expect(desktop.calls).toEqual(["startSideChat beta", "interrupt side-of-beta"]);
+    await client.interrupt(await client.startSideChat(on("alpha"), {}));
+    expect(laptop.calls).toEqual(["startSideChat alpha", "interrupt side-of-alpha"]);
   });
 
   it("Given a link's thread is looked for on another machine, when the caller stops looking, then that machine is told", async () => {
@@ -743,6 +923,20 @@ describe("makeClusterClient", () => {
     expect(laptop.calls).toEqual(["listRefs /src/shop"]);
   });
 
+  it("Given an attachment of one name on two machines, when it is read, then its own thread's machine is asked", async () => {
+    const { laptop, desktop, client } = await clustered();
+    laptop.pushShell(shell([{ id: "p-laptop", workspaceRoot: "/src/site" }], [{ id: "alpha" }]));
+    desktop.pushShell(shell([{ id: "p-desktop", workspaceRoot: "/src/shop" }], [{ id: "beta" }]));
+    const file = { fileName: "notes.md", mimeType: "text/plain" };
+
+    client.subscribeThread("beta" as Parameters<TuiClient["subscribeThread"]>[0], () => {});
+    expect(await client.getAttachmentUrl("notes", file)).toBe("https://desktop/notes?notes.md");
+    client.subscribeThread("alpha" as Parameters<TuiClient["subscribeThread"]>[0], () => {});
+    expect(await client.getAttachmentUrl("notes", file)).toBe("https://laptop/notes?notes.md");
+    // One copied from the other thread is still that thread's.
+    expect(await client.getAttachmentUrl("notes", undefined, "beta")).toBe("https://desktop/notes");
+  });
+
   describe("localPathFor", () => {
     const withShop = async () => {
       const setup = await clustered();
@@ -844,6 +1038,12 @@ describe("makeClusterClient", () => {
     await client.listRefs("/src/shop");
     expect(desktop.calls).toEqual(["createThread p1", "listRefs /src/shop"]);
 
+    // A folder of the same path on both: the project says whose providers and settings to read.
+    await client.getServerConfig("/src/shop", theirs!.id);
+    expect(desktop.calls.splice(2)).toEqual(["getServerConfig"]);
+    await client.getServerConfig("/src/shop", mine!.id);
+    expect(laptop.calls.splice(1)).toEqual(["getServerConfig"]);
+
     // The MC this terminal is paired with places a thread, and a move answers, in the machine's own ids.
     const placed = await client.placeThread({
       environmentId: "env-desktop",
@@ -917,12 +1117,14 @@ describe("makeClusterClient", () => {
       expect(threads.map((thread) => thread.projectId as string)).toEqual([THEIRS]);
       await client.linkPullRequest(beta, link);
       await client.watchPullRequest(beta, link, false);
+      await client.unlinkPullRequest(beta, link);
 
       expect(desktop.calls).toEqual([
         "listPullRequests p1 all tax",
         "linkedThreads p1 42",
         "linkPullRequest beta 42",
         "watchPullRequest beta 42 false",
+        "unlinkPullRequest beta 42",
       ]);
       expect(laptop.calls).toEqual([]);
     });
@@ -942,6 +1144,23 @@ describe("makeClusterClient", () => {
         "followRefs /src/shop",
         "createWorktree /src/shop main tax",
         "removeWorktree /src/shop /trees/tax",
+      ]);
+      expect(laptop.calls).toEqual([]);
+    });
+
+    it("Given its checkout is in the same folder as this machine's, when its commits are read, then its machine does it", async () => {
+      const { laptop, desktop, client } = await clustered();
+      laptop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], [{ id: "alpha" }]));
+      desktop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], [{ id: "beta" }]));
+
+      await client.branchCommits("/src/shop", THEIRS);
+      await client.commitDiff("/src/shop", "a1b2c3d", false, THEIRS);
+      await client.commitLink("/src/shop", "https://x.dev/c/a1b2c3d", THEIRS);
+
+      expect(desktop.calls).toEqual([
+        "branchCommits /src/shop",
+        "commitDiff /src/shop a1b2c3d",
+        "commitLink /src/shop https://x.dev/c/a1b2c3d",
       ]);
       expect(laptop.calls).toEqual([]);
     });
@@ -1040,17 +1259,20 @@ describe("makeClusterClient", () => {
     });
 
     it.each([
-      ["was never reachable", "env-server", "server"],
-      ["has left the cluster", "env-desktop", "desktop"],
+      ["was never reachable", "env-server", "server is offline."],
+      [
+        "has left the cluster",
+        "env-desktop",
+        "This project's MC cannot be reached: desktop has left the cluster.",
+      ],
     ])(
       "Given a machine that %s, when its project is asked for, then the call says so and this machine is not asked",
-      async (_why, machineId, label) => {
+      async (_why, machineId, reason) => {
         const { laptop, desktop, client, setStatus } = await withProjects();
         setStatus(cluster([member("env-server", "server", false)]));
         await client.clusterStatus();
         desktop.calls.length = 0;
         const theirs = `${machineId}:p1` as Ref["projectId"];
-        const reason = `This project's MC cannot be reached: ${label} has left the cluster.`;
 
         await expect(client.updateProject(theirs, { title: "Shop" })).rejects.toThrow(reason);
         await expect(client.deleteProject(theirs)).rejects.toThrow(reason);
@@ -1122,6 +1344,75 @@ describe("makeClusterClient", () => {
       null,
     ]);
     expect([...desktop.threadSubs]).toEqual(["beta"]);
+  });
+
+  type ThreadId = Parameters<TuiClient["subscribeThread"]>[0];
+  const offlineRows = (snapshot: OrchestrationShellSnapshot) =>
+    snapshot.threads.map((thread) => `${thread.id}@${thread.machine}${thread.offline ? "!" : ""}`);
+
+  it("Given a member that is offline from the start, when it connects, then its threads are listed all along and only asked for from then on", async () => {
+    const { laptop, desktop, client, connected, last, setStatus } = await clustered();
+    laptop.pushShell(shell([], [{ id: "alpha" }]));
+    desktop.pushShell(shell([], []));
+    laptop.pushPeer("env-server", shell([{ id: "p1" }], [{ id: "gamma", projectId: "p1" }]));
+
+    expect(offlineRows(last())).toEqual(["alpha@laptop", "gamma@server!"]);
+    expect(last().threads[1]!.projectId).toBe("env-server:p1" as never);
+    expect(client.peekThread("gamma" as ThreadId)).toBeNull();
+    const until = "2026-12-30T00:00:00.000Z";
+    await expect(client.snoozeThread("gamma" as ThreadId, until)).rejects.toThrow(
+      "server is offline.",
+    );
+    expect(laptop.calls.filter((call) => call.startsWith("snooze"))).toEqual([]);
+
+    setStatus(cluster([member("env-server", "server", true)]));
+    await client.clusterStatus();
+    expect(connected).toEqual(["env-desktop", "env-server"]);
+    // Its own list has not come yet: what was heard of it stands, once.
+    expect(offlineRows(last())).toEqual(["alpha@laptop", "gamma@server"]);
+    await client.snoozeThread("gamma" as ThreadId, until);
+    expect(desktop.calls).toContain(`snoozeThread gamma ${until}`);
+
+    // The machine's own list replaces it, and nothing heard later does.
+    desktop.pushShell(shell([], [{ id: "delta" }]));
+    laptop.pushPeer("env-server", shell([], [{ id: "gamma" }]));
+    expect(offlineRows(last())).toEqual(["alpha@laptop", "delta@server"]);
+  });
+
+  it("Given a member that goes offline, when its thread is acted on, then it is refused by the machine's name while the thread stays readable", async () => {
+    const { laptop, desktop, client, last, setStatus } = await clustered();
+    laptop.pushShell(shell([], []));
+    desktop.pushShell(shell([], [{ id: "beta" }]));
+    const read: string[] = [];
+    client.subscribeThread("beta" as ThreadId, (thread) => read.push(thread.id));
+    desktop.calls.length = 0;
+
+    setStatus(cluster([member("env-desktop", "desktop", false)]));
+    await client.clusterStatus();
+    desktop.pushThread({ id: "beta" });
+
+    expect(offlineRows(last())).toEqual(["beta@desktop!"]);
+    expect(read).toEqual(["beta"]);
+    await expect(client.interrupt("beta" as ThreadId)).rejects.toThrow("desktop is offline.");
+    expect([laptop.calls, desktop.calls].flat()).not.toContain("interrupt beta");
+
+    setStatus(cluster([member("env-desktop", "desktop", true)]));
+    await client.clusterStatus();
+    await client.interrupt("beta" as ThreadId);
+    expect(offlineRows(last())).toEqual(["beta@desktop"]);
+    expect(desktop.calls).toContain("interrupt beta");
+  });
+
+  it("Given a thread that moved off a machine before it was heard of again, when both list it, then the machine in reach has it", async () => {
+    const { laptop, desktop, client, last } = await clustered();
+    laptop.pushShell(shell([], []));
+    laptop.pushPeer("env-server", shell([], [{ id: "beta" }]));
+    expect(offlineRows(last())).toEqual(["beta@server!"]);
+    desktop.pushShell(shell([], [{ id: "beta" }]));
+
+    expect(offlineRows(last())).toEqual(["beta@desktop"]);
+    await client.interrupt("beta" as ThreadId);
+    expect(desktop.calls).toContain("interrupt beta");
   });
 
   it("Given a member that left the cluster, when the cluster is read again, then its rows and its client go", async () => {
@@ -1217,6 +1508,52 @@ describe("makeClusterClient", () => {
 
     desktop.pushTerminals({ type: "remove", ...id });
     expect(told.at(-1)).toEqual({ type: "remove", ...id });
+  });
+
+  it("Given a project or Space by the merged list's name for it, when its machine is asked for, then it is that machine's client and own id, as it is now", async () => {
+    const { laptop, client, desktop, setStatus } = await clustered();
+    const { machineOf } = client;
+    expect(machineOf!("p1")).toEqual({ client: laptop.client, id: "p1", machine: null });
+    const theirs = machineOf!("env-desktop:p1");
+    expect(theirs).toMatchObject({
+      id: "p1",
+      machine: { id: "env-desktop", label: "desktop", online: true },
+    });
+    expect(theirs.client).toBe(desktop.client);
+    expect(machineOf!("env-server:p1").machine).toMatchObject({ label: "server", online: false });
+    // An id with a colon of its own is this machine's unless a machine is called that.
+    expect(machineOf!("odd:p1")).toMatchObject({ id: "odd:p1", machine: null });
+
+    setStatus(cluster([member("env-desktop", "workstation", false)]));
+    await client.clusterStatus();
+    expect(machineOf!("env-desktop:p1").machine).toMatchObject({
+      label: "workstation",
+      online: false,
+    });
+    setStatus(cluster([]));
+    await client.clusterStatus();
+    const left = machineOf!("env-desktop:p1");
+    expect(left).toMatchObject({ id: "p1", machine: { label: "workstation", online: false } });
+    await expect(left.client.mcCall("space.list", {})).rejects.toThrow("has left the cluster.");
+  });
+
+  it("Given projects at the same path on two machines, when a file of one is written or opened, then it is that project's machine's", async () => {
+    const { laptop, desktop, client } = await clustered();
+    laptop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], []));
+    desktop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], []));
+    let project: string | null = "env-desktop:p1";
+    const files = filesOnMachine(client, () => project);
+
+    await files.writeFile("/src/shop", "a.md", "words");
+    await files.localPathFor("/src/shop");
+    expect(desktop.calls.splice(0)).toEqual(["writeFile /src/shop a.md", "localPathFor /src/shop"]);
+    expect(laptop.calls).toEqual([]);
+
+    project = "p1";
+    await files.writeFile("/src/shop", "a.md", "words");
+    await files.localPathFor("/src/shop");
+    expect(laptop.calls).toEqual(["writeFile /src/shop a.md", "localPathFor /src/shop"]);
+    expect(desktop.calls).toEqual([]);
   });
 
   it("Given every request the client can make, when one is not sent to the machine it is about, then it is listed here with why", () => {

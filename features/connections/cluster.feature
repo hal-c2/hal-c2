@@ -601,10 +601,8 @@ Feature: Clustering one person's machines
     Then the terminal says to open a thread of the searched project
     And no file is read
 
-  # The terminal follows each connected machine with a client of its own, so the rows of a
-  # machine it has not reached since it started are missing, and those of one that went
-  # offline since are listed as if it were there. The MC's sidebar carries both (shell.ex).
-  @backlog @tui
+  # The rows of a machine not reached yet are what this machine's MC last heard of it.
+  @tui
   Scenario: Threads on an offline machine are listed as unavailable in the terminal
     Given this machine is clustered with "laptop", which is offline
     When the terminal starts
@@ -778,7 +776,7 @@ Feature: Clustering one person's machines
     Then the first gives it the new version over the cluster
     And the second moves to it and connects without anyone pairing with it
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A member on another version says so where the cluster is listed
     Given the cluster lists a connected member that runs another HAL-C2 version
     When the user looks at the cluster in settings

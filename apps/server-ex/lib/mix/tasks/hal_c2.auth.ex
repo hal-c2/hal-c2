@@ -40,6 +40,7 @@ defmodule Mix.Tasks.HalC2.Auth do
         store |> in_store(&HalC2.Auth.list_sessions/1) |> list_sessions()
 
       ["session", "issue", subject] ->
+        with {:error, message} <- HalC2.Pair.allowed(), do: Mix.raise(message)
         store |> in_store(&HalC2.Auth.issue_session(&1, subject)) |> issue(subject, opts)
 
       ["session", "revoke", id] ->

@@ -19,6 +19,40 @@ defmodule HalC2.SourceControl.CloneAddress do
 
   @host ~S"(\[[0-9a-f:.]+\]|[^\[\]/?#:@\\\s]+)"
 
+  # The repository's path before a page of one of its branches or files, by host. The
+  # client suggests the folder by the same rules (`repositoryOfPage` in
+  # packages/client-runtime/src/operations/projects.ts).
+  @forgejo_ref "src/(?:branch|tag|commit)"
+  @pages [
+    {~S"\A(?:www\.)?github\.com\z", ~S"\A(/[^/]+/[^/]+)/(?:tree|blob)/[^/]"},
+    {~S"\Abitbucket\.org\z", ~S"\A(/[^/]+/[^/]+)/src/[^/]"},
+    {~S"\A(?:codeberg\.org|(?:forgejo|gitea)\..+)\z",
+     ~S"\A(?!.*\.git/?\z)(/[^/]+/[^/]+)/" <> @forgejo_ref <> "/[^/]"},
+    {~S"\Agitlab\.", ~S"\A((?:/[^/]+){2,}?)/-/(?:tree|blob)/[^/]"},
+    # GitLab runs on hosts of any name, and `-` is never a group or a repository there.
+    {"",
+     ~S"\A(?!.*\.git/?\z)(?!.*/" <>
+       @forgejo_ref <> ~S"/)((?:/[^/]+){2,}?)/-/(?:tree|blob)/[^/]"}
+  ]
+
+  @doc """
+  The address of the repository whose branch or file page `address` is, as a browser shows
+  it, and any other address as it is. Only a page's path that is no repository's on its host
+  counts, so what git can clone reaches it unchanged.
+  """
+  @spec repository(String.t()) :: String.t()
+  def repository(address) do
+    url = ~r"\A(https?://(?:[^/?#]*@)?(\[[^\]/?#]*\]|[^/?#:@]+)(?::\d*)?)(/[^?#]*)"i
+
+    with [_, origin, host, path] <- Regex.run(url, String.trim(address)),
+         {_, page} <- Enum.find(@pages, fn {known, _} -> host =~ Regex.compile!(known, "i") end),
+         [_, repository] <- Regex.run(Regex.compile!(page), path) do
+      origin <> repository
+    else
+      _ -> address
+    end
+  end
+
   @doc "`address` over `protocol`. As it is for `auto` or none, or when it is already one."
   @spec over(String.t(), String.t() | nil) :: {:ok, String.t()} | {:error, String.t()}
   def over(address, protocol) when protocol in ["ssh", "https"] do

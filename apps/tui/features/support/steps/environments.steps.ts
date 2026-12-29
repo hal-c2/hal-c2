@@ -7,6 +7,7 @@ import { expect } from "bun:test";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { makeClusterClient } from "../../../src/clusterClient.ts";
 import { createEnvironments } from "../../../src/environments.ts";
 import { findLocalMc, type McTarget, pairWithEnvironment } from "../../../src/mcDiscovery.ts";
 import { THEME } from "../../../src/theme.ts";
@@ -30,8 +31,9 @@ import {
   type SettingsWorld,
 } from "../settingsWorld.ts";
 import { cellAt, expectColour, textAt } from "../design.ts";
-import { settle, snapshot } from "../world.ts";
-import { runPaletteCommand } from "./controls.steps.ts";
+import { fakeClient } from "../fakeClient.ts";
+import { settle, snapshot, useClient } from "../world.ts";
+import { closeClient, runPaletteCommand } from "./controls.steps.ts";
 
 interface EnvironmentsWorld extends LaunchWorld, SettingsWorld {
   local?: FakeMc;
@@ -46,6 +48,8 @@ interface EnvironmentsWorld extends LaunchWorld, SettingsWorld {
   opened?: McTarget[];
   /** The code the environment shows. */
   code?: string;
+  /** The protocol the server of "switched off" speaks, and which machines the client connected to. */
+  switchedOff?: { readonly mc: { protocol: number }; readonly connectedTo: string[] };
 }
 
 const CODE = "K7QX2MRP9TWD";
@@ -412,6 +416,75 @@ step(
   },
 );
 
+// --- The MCP address of an environment ----------------------------------------------
+
+/** "studio", paired with at `origins` before, whatever `network` lets answer now. */
+async function studioAt(ctx: EnvironmentsWorld, origins: string[]): Promise<void> {
+  // A background may have started a client that knows no environments.
+  if (ctx.app) await closeClient(ctx);
+  await onThisMachine(ctx);
+  const studio = (ctx.remote = elsewhere(ctx, { environmentId: "env-studio", label: "studio" }));
+  for (const origin of origins) {
+    ctx.lan = { ...ctx.lan, [new URL(origin).host]: studio };
+    studio.pairingTokens.add("before");
+    await pairWithEnvironment({
+      pair: { pairingUrl: `${origin}/pair#token=before` },
+      credentialsPath: saved(ctx),
+      addTo: "env-studio",
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        const { pathname, search } = new URL(request.url);
+        return fetch(new Request(studio.origin + pathname + search, request));
+      }) as typeof fetch,
+    });
+  }
+  expect(Object.keys(savedSessions(ctx)).toSorted()).toEqual(origins.toSorted());
+}
+
+step("the user has an environment saved", async (ctx: EnvironmentsWorld) => {
+  await studioAt(ctx, ["http://studio.lan:3773"]);
+});
+
+step(
+  /^the user's environment "studio" is reached over (.+)$/,
+  async (ctx: EnvironmentsWorld, routes: string) => {
+    await studioAt(
+      ctx,
+      [...routes.matchAll(/"([^"]+)"/g)].map(([, origin]) => origin!),
+    );
+    // On this network nothing answers over HTTPS, and plain HTTP does while the MC runs.
+    if (routes.endsWith("neither connected")) ctx.remote!.stop();
+  },
+);
+
+step("the user chooses to copy its MCP address", async (ctx: EnvironmentsWorld) => {
+  await openList(ctx);
+  await chooseRow(ctx, "Copy the MCP address of studio");
+});
+
+step(
+  /^the copied address is on (?:the first ranked of them, )?"([^"]+)"$/,
+  async (ctx: EnvironmentsWorld, origin: string) => {
+    expect(ctx.clipboard).toEqual([`${origin}/mcp`]);
+    expect(status(ctx)).toBe(`Copied ${origin}/mcp.`);
+    expect(await paneWords(ctx)).toContain(`'${origin}/mcp'`);
+  },
+);
+
+step(
+  "the address is copied with an example command for adding it to an agent",
+  async (ctx: EnvironmentsWorld) => {
+    const address = "http://studio.lan:3773/mcp";
+    expect(ctx.clipboard).toEqual([address]);
+    const command = `claude mcp add --transport http hal-c2-studio '${address}' --header "Authorization: Bearer <credential>"`;
+    expect(await paneWords(ctx)).toContain(command);
+    await chooseRow(ctx, "Copy this command");
+    expect(ctx.clipboard).toEqual([address, command]);
+    // The session of this client is no agent's.
+    expect(await paneWords(ctx)).not.toContain(ctx.remote!.sessions[0]!.bearerToken);
+  },
+);
+
 // --- A real client that leaves one environment for another --------------------------
 
 const KEYS = { palette: "\x0b", filter: "\x06", enter: "\r", down: "\x1b[B", escape: "\x1b" };
@@ -530,4 +603,77 @@ step("connects to it", async (ctx: EnvironmentsWorld) => {
   await ctx.local!.until(() => ctx.local!.openSockets() === 0, "the old connection to close");
   expect(ctx.remote!.openSockets()).toBe(1);
   expect(ctx.remote!.ticketBearers.at(-1)).toBe(ctx.remote!.sessions[0]!.bearerToken);
+});
+
+// --- Switched off -------------------------------------------------------------------
+
+const SERVER = "server:3780";
+const askedServer = (ctx: EnvironmentsWorld) =>
+  ctx.asked!.filter((origin) => origin === `http://${SERVER}`);
+
+// A machine of this MC's cluster that the client is also paired with, so there are two ways
+// it could be connected to: over this MC, and at its own address.
+step("the user switched {string} off", async (ctx: EnvironmentsWorld, label: string) => {
+  await onThisMachine(ctx);
+  const mc = { environmentId: `env-${label}`, label, protocol: 3 };
+  await pairedBefore(ctx, elsewhere(ctx, mc), SERVER);
+  mc.protocol = 1;
+  const fake = ctx.fake ?? useClient(ctx);
+  fake.cluster.members = [
+    { id: mc.environmentId, label, addresses: [], connected: false, off: false },
+  ];
+  const connectedTo: string[] = [];
+  ctx.switchedOff = { mc, connectedTo };
+  ctx.hostClient = makeClusterClient(fake.client, (environmentId) => {
+    connectedTo.push(environmentId);
+    return fakeClient().client;
+  });
+  await openList(ctx);
+  expect(await paneWords(ctx)).toContain(`${label} another version · Remote link`);
+  await chooseRow(ctx, "Enter switches it off");
+  expect(status(ctx)).toBe(`Switched ${label} off.`);
+});
+
+step("{string} becomes reachable and compatible", async (ctx: EnvironmentsWorld, label: string) => {
+  ctx.switchedOff!.mc.protocol = 3;
+  ctx.asked = [];
+  // Not even an MC that says it is connected to it changes what the user chose.
+  const { cluster } = ctx.fake!;
+  cluster.members = cluster.members.map((member) => ({ ...member, connected: true }));
+  ctx.fake!.emitCluster();
+  await settle(ctx);
+  expect(await paneWords(ctx)).toContain(`${label} switched off · Enter switches it on`);
+});
+
+step("the client does not connect to {string}", async (ctx: EnvironmentsWorld, label: string) => {
+  const { connectedTo } = ctx.switchedOff!;
+  const leftAlone = async () => {
+    const page = await paneWords(ctx);
+    expect(page).toContain(`${label} switched off · Remote link`);
+    expect(page).toContain(`${label} switched off · Enter switches it on`);
+    await chooseRow(ctx, "switched off · Remote link");
+    expect(status(ctx)).toBe(`${label} is switched off. Switch it on first.`);
+    expect(askedServer(ctx)).toEqual([]);
+    expect(ctx.opened).toEqual([]);
+    expect(connectedTo).toEqual([]);
+  };
+  await leftAlone();
+  // The terminal client starts again: its MC still says the machine is off.
+  ctx.app!.destroy();
+  ctx.host!.destroy();
+  delete ctx.app;
+  delete ctx.host;
+  ctx.hostClient = makeClusterClient(ctx.fake!.client, (environmentId) => {
+    connectedTo.push(environmentId);
+    return fakeClient().client;
+  });
+  await openList(ctx);
+  await leftAlone();
+  // The way back: it is connected to over this MC, and asked at its own address.
+  await chooseRow(ctx, "Enter switches it on");
+  await settle(ctx);
+  expect(status(ctx)).toBe(`Switched ${label} on.`);
+  expect(connectedTo).toEqual([`env-${label}`]);
+  expect(askedServer(ctx)).not.toEqual([]);
+  expect(await paneWords(ctx)).toContain(`${label} reachable · Remote link`);
 });

@@ -50,14 +50,14 @@ export const planImplementationPrompt = (planMarkdown: string) =>
   `PLEASE IMPLEMENT THIS PLAN:\n${planMarkdown.trim()}`;
 
 /** Write `name` into `dir` without overwriting: `plan.md`, then `plan (2).md`, … */
-export function writeNewFile(dir: string, name: string, text: string): string {
+export function writeNewFile(dir: string, name: string, contents: string | Uint8Array): string {
   NodeFS.mkdirSync(dir, { recursive: true });
   const ext = NodePath.extname(name);
   const stem = name.slice(0, name.length - ext.length);
   for (let n = 1; ; n += 1) {
     const file = NodePath.join(dir, n === 1 ? name : `${stem} (${n})${ext}`);
     try {
-      NodeFS.writeFileSync(file, text, { flag: "wx" });
+      NodeFS.writeFileSync(file, contents, { flag: "wx" });
       return file;
     } catch (error) {
       if ((error as { code?: string }).code !== "EEXIST") throw error;
@@ -70,16 +70,34 @@ export interface PlansOptions {
   readonly downloadsDir: string;
 }
 
-function latestSteps(detail: OrchestrationThread) {
+/**
+ * The steps the agent still has to finish, whichever turn listed them: an unfinished list stays
+ * between turns, with no step being worked on while none runs. A list that is done is gone, and
+ * so is one of a provider the thread has since left.
+ */
+function openSteps(detail: OrchestrationThread) {
   const update = detail.activities.findLast((activity) => activity.kind === "turn.plan.updated");
-  const plan = (update?.payload as { plan?: unknown } | undefined)?.plan;
+  const { plan, providerInstanceId } = (update?.payload ?? {}) as {
+    plan?: unknown;
+    providerInstanceId?: string;
+  };
   if (!Array.isArray(plan)) return [];
-  return plan.flatMap((entry: { step?: unknown; status?: unknown }) =>
+  if (providerInstanceId && providerInstanceId !== detail.modelSelection.instanceId) return [];
+  const working = detail.latestTurn?.state === "running";
+  const steps = plan.flatMap((entry: { step?: unknown; status?: unknown }) =>
     typeof entry.step === "string" &&
     (entry.status === "pending" || entry.status === "inProgress" || entry.status === "completed")
-      ? [{ step: entry.step, status: entry.status as StepStatus }]
+      ? [
+          {
+            step: entry.step,
+            status: (entry.status === "inProgress" && !working
+              ? "pending"
+              : entry.status) as StepStatus,
+          },
+        ]
       : [],
   );
+  return steps.every((step) => step.status === "completed") ? [] : steps;
 }
 
 /**
@@ -111,7 +129,7 @@ export function createPlansFeature(kit: FeatureKit, options: PlansOptions): Feat
   const build = (): TuiPlanStatusState | null => {
     const current = detail();
     if (!current) return null;
-    const steps = latestSteps(current);
+    const steps = openSteps(current);
     const link = implementedIn();
     if (steps.length === 0 && link === null) return null;
     const lines: Array<TuiPlanStatusState["lines"][number]> = [];

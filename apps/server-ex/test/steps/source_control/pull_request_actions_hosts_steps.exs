@@ -43,9 +43,11 @@ defmodule HalC2.Steps.SourceControl.PullRequestActionsHosts do
     |> serve(opts)
   end
 
-  # A project on bitbucket.org with pull request 7, `pull` and `routes` being what
-  # `FakeBitbucketPull.start/2` takes.
-  defp bitbucket(context, pull \\ %{}, routes \\ %{}) do
+  @doc """
+  A project on bitbucket.org with pull request 7, `pull` and `routes` being what
+  `FakeBitbucketPull.start/2` takes.
+  """
+  def bitbucket(context, pull \\ %{}, routes \\ %{}) do
     context = World.create_project(context, @repository)
     root = World.project(context, @repository).root
     World.git!(root, ["remote", "add", "origin", "git@bitbucket.org:#{@repository}.git"])

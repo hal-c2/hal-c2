@@ -34,7 +34,8 @@ defmodule HalC2.UsagePropTest do
   Pricing: a request is priced at the rate of the tier that served it, the one its
   rollout recorded or else the one HAL-C2 asked for its turn, and at the standard rate
   when the model has no rate for that tier; above a context size the model lists, at that
-  size's rates, and its hour-long cache writes at their own. A bare name its resellers
+  size's rates, and its hour-long cache writes at their own. A bucket's cost is also split
+  by that tier and by token type, and the parts add up to it. A bare name its resellers
   list takes each tier from whichever has it, and no price when two differ. The table is
   asked for when it is a day old (a minute, on a refresh), never within a minute of a
   failed ask.
@@ -1095,11 +1096,36 @@ defmodule HalC2.UsagePropTest do
           acc
         end)
 
-      cost = acc |> Aggregator.finish() |> Enum.map(& &1["costUsd"]) |> Enum.sum()
-      expected = records |> Enum.map(&modelled_cost(entry, asked, &1)) |> Enum.sum()
+      buckets = Aggregator.finish(acc)
+      cost = buckets |> Enum.map(& &1["costUsd"]) |> Enum.sum()
+      expected = records |> Enum.map(&(entry |> modelled_cost(asked, &1) |> sum())) |> Enum.sum()
 
-      (abs(cost - expected) <= 1.0e-9 * max(1, abs(expected)))
-      |> when_fail(IO.puts("Cost #{cost}, modelled #{expected}"))
+      # The same cost by speed and token type, without what cost nothing.
+      parts =
+        for %{"costParts" => parts} <- buckets,
+            {speed, costs} <- parts,
+            {type, usd} <- costs,
+            reduce: %{},
+            do: (acc -> Map.update(acc, {speed, type}, usd, &(&1 + usd)))
+
+      split =
+        for {speed, _, _, _} = record <- records,
+            speed = with({:asked, turn} <- speed, do: asked[turn]) || "standard",
+            {type, usd} <-
+              Enum.zip(
+                ~w(uncachedInputUsd cachedInputUsd cacheCreationUsd outputUsd),
+                entry |> modelled_cost(asked, record) |> Tuple.to_list()
+              ),
+            usd > 0,
+            reduce: %{},
+            do: (acc -> Map.update(acc, {speed, type}, usd, &(&1 + usd)))
+
+      (near?(cost, expected) and near?(cost, parts |> Map.values() |> Enum.sum()) and
+         Map.keys(parts) == Map.keys(split) and
+         Enum.all?(parts, fn {part, usd} -> near?(usd, split[part]) end))
+      |> when_fail(
+        IO.puts("Cost #{cost}, modelled #{expected}\n#{inspect(parts)}\n#{inspect(split)}")
+      )
       |> aggregate(for record <- records, do: if(context(entry, record), do: :long, else: :base))
     end
   end
@@ -1136,6 +1162,9 @@ defmodule HalC2.UsagePropTest do
   end
 
   defp same?(values), do: Enum.min(values) == Enum.max(values)
+
+  defp near?(a, b), do: abs(a - b) <= 1.0e-9 * max(1, abs(b))
+  defp sum(parts), do: parts |> Tuple.to_list() |> Enum.sum()
 
   # Time is moved by making the loaded rates older. The model is when prices last arrived
   # and when asking for them last failed, in seconds ago.
@@ -1342,7 +1371,7 @@ defmodule HalC2.UsagePropTest do
     {uncached, cached, creation, output, _} = totals
     {i, o, r, w, h} = rate
     one_hour = min(one_hour, creation)
-    uncached * i + cached * r + (creation - one_hour) * w + one_hour * h + output * o
+    {uncached * i, cached * r, (creation - one_hour) * w + one_hour * h, output * o}
   end
 
   # The rates of the largest listed size the prompt is above, on average when the record

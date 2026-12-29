@@ -197,6 +197,26 @@ step(
   },
 );
 
+// Which of Claude's settings files says it is the MC's to read; the client is told one threshold.
+step("HAL-C2 sets no compaction size for Claude", (ctx: ClaudeRestWorld) => {
+  delete ctx.compactAt;
+});
+
+step(
+  /^Claude's (?:user|project|launch) settings set it to compact at ([\d,]+) tokens on a model with a larger window$/,
+  async (ctx: ClaudeRestWorld, size: string) => {
+    // Until a turn reports it, the model's whole window is all there is to say.
+    await reportClaudeUsage(ctx, null);
+    expect(meter(ctx)).toBe("context  ▓░░░░░░░ 12% · 120k/1m");
+    ctx.compactAt = Number(size.replaceAll(",", ""));
+  },
+);
+
+step("a Claude turn runs and the user looks at the context meter", async (ctx: ClaudeRestWorld) => {
+  await startRun(ctx);
+  await reportClaudeUsage(ctx, ctx.compactAt!);
+});
+
 step("the user checks Claude's context meter", async (ctx: ClaudeRestWorld) => {
   await reportClaudeUsage(ctx, ctx.compactAt!);
 });
@@ -254,10 +274,14 @@ async function setGoal(ctx: TurnWorld, goal: Record<string, unknown> | null) {
   await sync(ctx);
 }
 
-const goalRow = (ctx: TurnWorld) => itemsOf(ctx, "goal").flatMap(linesOf);
+export const goalRow = (ctx: TurnWorld) => itemsOf(ctx, "goal").flatMap(linesOf);
 
 /** Type a command into the prompt and send it; the MC's answer is the override's. */
-async function sendCommand(ctx: ClaudeRestWorld, input: string, answer: () => Promise<void>) {
+export async function sendCommand(
+  ctx: ClaudeRestWorld,
+  input: string,
+  answer: () => Promise<void>,
+) {
   const sent = deferred();
   ctx.fake!.override("sendReply", async (...args: unknown[]) => {
     ctx.goalSent = JSON.stringify(args);

@@ -175,6 +175,7 @@ defmodule HalC2.GitActions do
               not tracks_itself?(cwd, branch) or republish != nil))
 
     pr? = action in ~w(create_pr commit_push_pr)
+    host_off = if pr? and status["isRepo"], do: host_plugin_refusal(cwd)
 
     cond do
       not status["isRepo"] ->
@@ -185,6 +186,10 @@ defmodule HalC2.GitActions do
 
       not feature? and (push? or pr?) and branch == nil ->
         fail!("Cannot #{if pr?, do: "create a pull request", else: "push"} from detached HEAD.")
+
+      # Ahead of all that asks the host, and of the commit and the push before a pull request.
+      host_off ->
+        fail!(host_off)
 
       # A merge is not on the branch until it is committed. `commit_push_pr` commits it
       # first; ahead of the rule below, which a merge with changed files fails too.
@@ -1386,6 +1391,15 @@ defmodule HalC2.GitActions do
 
       _ ->
         github_pull_request(cwd, branch, "github", target, pushed?)
+    end
+  end
+
+  # Why no pull request is opened while the plugin of the host it would go to is off. A
+  # host nothing tells the kind of is `gh`'s (`pull_request/4`).
+  defp host_plugin_refusal(cwd) do
+    with %{kind: kind} <- pr_target(cwd) do
+      kind = if kind == "unknown", do: "github", else: kind
+      PullRequests.host_plugin_refusal(kind, "a pull request cannot be created")
     end
   end
 

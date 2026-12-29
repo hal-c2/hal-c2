@@ -103,6 +103,80 @@ defmodule HalC2.Orchestration.NewThreadTest do
            )
   end
 
+  test "a project's hidden default model gives way to the MC's, and stays stored" do
+    providers_read(unknown_providers(), [@ready])
+    sonnet = %{"instanceId" => "claudeAgent", "model" => "sonnet"}
+    haiku = %{"instanceId" => "claudeAgent", "model" => "haiku"}
+    hide = &%{"providerModelPreferences" => %{"claudeAgent" => %{"hiddenModels" => &1}}}
+    override = %{"p1" => %{"defaultModelSelection" => haiku}}
+
+    put_settings(%{
+      "defaultModelSelection" => sonnet,
+      "projectSettingsOverrides" => override
+    })
+
+    # One from before overrides keeps its model on the project itself.
+    Shell.put_row("p2", {"project", %{"id" => "p2", "defaultModelSelection" => haiku}})
+    put_project("p1")
+
+    models = fn ->
+      :ok = Shell.sync()
+
+      for id <- ~w(p1 p2) do
+        {"project", row} = Shell.row(node(), id)
+        created = NewThread.complete(%{"projectId" => id})["modelSelection"]
+        assert row["newThreadModelSelection"] == created
+        created
+      end
+    end
+
+    assert models.() == [haiku, haiku]
+
+    put_settings(hide.(["haiku"]))
+    assert models.() == [sonnet, sonnet]
+    assert HalC2.Settings.for_project("p1")["defaultModelSelection"] == sonnet
+    assert HalC2.Settings.settings()["projectSettingsOverrides"] == override
+
+    # The MC's own default is what is left to fall back to: hidden, it still stands.
+    put_settings(hide.(["haiku", "sonnet"]))
+    assert models.() == [sonnet, sonnet]
+
+    put_settings(hide.([]))
+    assert models.() == [haiku, haiku]
+    assert HalC2.Settings.for_project("p1")["defaultModelSelection"] == haiku
+  end
+
+  test "a create right after a project's model was hidden does not take it from the row" do
+    providers_read(unknown_providers(), [@ready])
+    picked = %{"instanceId" => "claudeAgent", "model" => "haiku"}
+    put_settings(%{"projectSettingsOverrides" => %{"p1" => %{"defaultModelSelection" => picked}}})
+    assert put_project("p1")["newThreadModelSelection"] == picked
+    :ok = :sys.suspend(Shell)
+    on_exit(fn -> if pid = Process.whereis(Shell), do: :sys.resume(pid) end)
+
+    put_settings(%{
+      "providerModelPreferences" => %{"claudeAgent" => %{"hiddenModels" => ["haiku"]}}
+    })
+
+    assert NewThread.complete(%{"projectId" => "p1"})["modelSelection"] != picked
+    :ok = :sys.resume(Shell)
+  end
+
+  test "a row does not keep a hidden model while the list that names another is unread" do
+    unknown_providers()
+    picked = %{"instanceId" => "claudeAgent", "model" => "haiku"}
+    put_settings(%{"projectSettingsOverrides" => %{"p1" => %{"defaultModelSelection" => picked}}})
+    assert put_project("p1")["newThreadModelSelection"] == picked
+
+    put_settings(%{
+      "providerModelPreferences" => %{"claudeAgent" => %{"hiddenModels" => ["haiku"]}}
+    })
+
+    :ok = Shell.sync()
+    {"project", row} = Shell.row(node(), "p1")
+    refute Map.has_key?(row, "newThreadModelSelection")
+  end
+
   # The shell redecorates its rows after a settings notice; a create does not wait on it.
   test "a create goes by the settings as they are now, not as the row last showed them" do
     providers_read(unknown_providers(), [@ready])

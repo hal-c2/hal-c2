@@ -53,7 +53,7 @@ defmodule HalC2.Orchestration.Effects do
   @replay_safe ~w(provider-runtime.continue provider-session.detach
                   provider-thread.rollback checkpoint.capture terminal.cleanup
                   attachment.cleanup device.cleanup scheduled-tasks.cleanup
-                  thread-title.generate)
+                  side-chats.cleanup thread-title.generate)
   @process_ended "Cancelled because the server process ended before the effect completed."
   @max_attempts 5
   @base_delay_ms 100

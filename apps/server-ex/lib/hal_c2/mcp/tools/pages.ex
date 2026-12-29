@@ -7,7 +7,7 @@ defmodule HalC2.Mcp.Tools.Pages do
   """
 
   alias HalC2.{Space, StreamState}
-  alias HalC2.Space.{Decks, Files, Pages, Presence}
+  alias HalC2.Space.{Decks, Files, Images, Pages, Presence}
 
   @tools ~w(hal_c2_page_list hal_c2_page_read hal_c2_page_search hal_c2_page_links
             hal_c2_space_dead_links hal_c2_page_block_insert hal_c2_page_block_update
@@ -98,9 +98,9 @@ defmodule HalC2.Mcp.Tools.Pages do
   end
 
   def run("hal_c2_page_open_file", %{"relativePath" => path} = args, caller) do
-    with {:ok, %{"spaceId" => s, "page" => page} = opened} <-
-           Space.open_file(project(args, caller), path, author(caller)) do
-      touched(caller, s, page["id"])
+    with {:ok, opened} <- Space.open_file(project(args, caller), path, author(caller)) do
+      # Only a page shows who is on it.
+      with %{"spaceId" => s, "page" => page} <- opened, do: touched(caller, s, page["id"])
       {:ok, opened}
     end
     |> reply()
@@ -130,8 +130,10 @@ defmodule HalC2.Mcp.Tools.Pages do
   # --- slide decks ---------------------------------------------------------------------
 
   def run("hal_c2_deck_read", %{"spaceId" => s, "deckId" => d}, _caller) do
-    with {:ok, %{deck: deck, slides: slides}} <- Space.deck(s, d) do
-      {:ok, %{"deck" => deck, "slides" => slides}}
+    with {:ok, %{deck: deck, slides: slides}} <- Space.deck(s, d),
+         {:ok, state} <- Space.state(s) do
+      images = for image <- Images.live(state), do: Map.take(image, ~w(id name))
+      {:ok, %{"deck" => deck, "slides" => slides, "images" => images}}
     end
     |> reply()
   end
@@ -143,29 +145,27 @@ defmodule HalC2.Mcp.Tools.Pages do
     do: s |> Space.create_deck(title, author(caller)) |> made(s)
 
   def run("hal_c2_deck_slide_insert", %{"spaceId" => s, "deckId" => d} = args, caller) do
-    spec = Map.take(args, ~w(title body))
+    spec = Map.take(args, ~w(title body imageId))
 
     s
     |> Space.insert_slide(d, spec, Map.get(args, "afterSlideId", :last), author(caller))
-    |> slide()
+    |> edited("slide")
   end
 
-  def run("hal_c2_deck_slide_update", %{"spaceId" => s, "slideId" => id} = args, caller),
-    do: s |> Space.update_slide(id, Map.take(args, ~w(title body)), author(caller)) |> slide()
+  def run("hal_c2_deck_slide_update", %{"spaceId" => s, "slideId" => id} = args, caller) do
+    fields = Map.take(args, ~w(title body imageId))
+    s |> Space.update_slide(id, fields, author(caller)) |> edited("slide")
+  end
 
   def run(
         "hal_c2_deck_slide_move",
         %{"spaceId" => s, "slideId" => id, "afterSlideId" => after_id},
         caller
       ),
-      do: s |> Space.move_slide(id, after_id, author(caller)) |> slide()
+      do: s |> Space.move_slide(id, after_id, author(caller)) |> edited("slide")
 
-  def run("hal_c2_deck_slide_delete", %{"spaceId" => s, "slideId" => id}, caller) do
-    with {:ok, id} <- Space.delete_slide(s, id, author(caller)) do
-      {:ok, %{"slideId" => id}}
-    end
-    |> reply()
-  end
+  def run("hal_c2_deck_slide_delete", %{"spaceId" => s, "slideId" => id}, caller),
+    do: s |> Space.delete_slide(id, author(caller)) |> edited("slideId")
 
   def run(name, _args, _caller),
     do: {:error, "invalid_request", "#{name} is missing a required argument."}
@@ -331,7 +331,17 @@ defmodule HalC2.Mcp.Tools.Pages do
 
   defp ref(space, deck), do: %{"spaceId" => space, "deckId" => deck["id"]}
 
-  defp slide(result), do: with({:ok, slide} <- result, do: {:ok, %{"slide" => slide}}) |> reply()
+  # An edit of a deck. One the deck's file won over is nowhere: a deck keeps no versions.
+  defp edited({:ok, result, :file_won}, key) do
+    note =
+      "The deck is a project file that had changed, and the file won: this edit was not made. " <>
+        "Read the deck again before you edit it."
+
+    {:ok, %{key => result, "fileWon" => true, "note" => note}}
+  end
+
+  defp edited({:ok, result}, key), do: {:ok, %{key => result}}
+  defp edited(refused, _key), do: reply(refused)
 
   defp block(result, caller, space) do
     with {:ok, block} <- result do

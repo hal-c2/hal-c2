@@ -20,14 +20,24 @@ defmodule HalC2.SpaceSitesTest do
   @page %{"id" => "p", "spaceId" => "s", "title" => "Roadmap", "trashedAt" => nil}
 
   # Found by the Space property: the empty patch crashed the Space's stream.
-  test "publishing again in the same instant with nothing changed writes nothing" do
+  test "publishing again with nothing changed writes nothing and keeps the date" do
     state = state_with([{"page", "p", @page}])
     at = "2026-11-01T00:00:00.000Z"
+    later = "2026-11-02T00:00:00.000Z"
 
-    {[{"site", token, patch}], {:ok, site}} = Sites.publish(state, "p", @reached, at: at)
+    page = {:page, "p"}
+    {:ok, taken} = Sites.take(state, page)
+    {[{"site", token, patch}], {:ok, site}} = Sites.publish(state, page, @reached, taken, at: at)
     state = StreamState.apply_event(state, %{seq: 2, kind: "site", entity: token, patch: patch})
 
-    assert {[], {:ok, ^site}} = Sites.publish(state, "p", @reached, at: at)
+    assert {[], {:ok, ^site}} = Sites.publish(state, page, @reached, taken, at: at)
+    assert {[], {:ok, ^site}} = Sites.publish(state, page, @reached, taken, at: later)
+
+    # Moving the link is a change.
+    moved = %{@reached | "address" => "http://other.test:1"}
+
+    assert {[{"site", ^token, _}], {:ok, %{"publishedAt" => ^later}}} =
+             Sites.publish(state, page, moved, taken, at: later, move: true)
   end
 
   test "a footnote shows its label, and each collapsed section is closed once" do
@@ -48,5 +58,37 @@ defmodule HalC2.SpaceSitesTest do
 
     assert main =~
              "<p><sup>1</sup> A &lt;note&gt;</p><details><summary>Logs</summary><p>Inside</p></details></main>"
+  end
+
+  test "a deck fills the window slide by slide, stepping by links and no script" do
+    slides = [
+      %{"title" => "One <b>", "body" => "Why\nnow"},
+      %{"title" => "", "body" => ""},
+      %{"title" => "Three", "body" => ""}
+    ]
+
+    site = %{
+      "snapshot" => %{"title" => "Pitch", "slides" => slides},
+      "publishedAt" => "2026-11-01T00:00:00.000Z"
+    }
+
+    html = site |> Sites.html() |> IO.iodata_to_binary()
+    assert [_, one, two, three] = String.split(html, "<section id=")
+    assert one =~ ~s("s1"><h1>One &lt;b&gt;</h1><p>Why\nnow</p>)
+    assert one =~ "<span>1 / 3</span>"
+    assert Regex.scan(~r/href="([^"]*)"/, one, capture: :all_but_first) == [["#s2"]]
+    assert Regex.scan(~r/href="([^"]*)"/, two, capture: :all_but_first) == [["#s1"], ["#s3"]]
+    assert Regex.scan(~r/href="([^"]*)"/, three, capture: :all_but_first) == [["#s2"]]
+    refute html =~ "<script"
+
+    blank = put_in(site, ["snapshot", "slides"], [])
+
+    assert blank |> Sites.html() |> IO.iodata_to_binary() =~
+             "<main><section><h1>Pitch</h1></section></main>"
+  end
+
+  test "only a site with pictures may load any, and only from the MC" do
+    refute Sites.policy(%{}) =~ "img-src"
+    assert Sites.policy(%{"pictures" => [%{"id" => "x"}]}) =~ ~r/; img-src 'self'$/
   end
 end

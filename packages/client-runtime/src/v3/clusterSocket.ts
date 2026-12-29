@@ -54,6 +54,11 @@ export type ProviderAuthShape = {
   readonly mc: string;
   readonly instanceId: string;
 };
+export type ProviderInstallShape = {
+  readonly type: "providerInstall";
+  readonly mc: string;
+  readonly instanceId: string;
+};
 export type WorktreeSetupShape = {
   readonly type: "worktreeSetup";
   readonly mc: string;
@@ -139,6 +144,7 @@ export type Shape =
   | GitActionShape
   | ServerUpdateShape
   | ProviderAuthShape
+  | ProviderInstallShape
   | WorktreeSetupShape;
 
 /** A failed RPC or subscription; `detail` is the contract error as `{_tag, ...fields}`. */
@@ -310,6 +316,19 @@ export class ClusterSocket {
       this.calls.set(id, { resolve, reject });
       this.send({ t: "rpc", id, environment, method, payload });
     });
+  }
+
+  /**
+   * Whether something asked over this socket is still running: a call that was not answered,
+   * or a git action or an update of the MC, whose outcome only this socket hears.
+   */
+  busy(): boolean {
+    return (
+      this.calls.size > 0 ||
+      [...this.subscriptions.values()].some(
+        ({ shape }) => shape.type === "gitAction" || shape.type === "serverUpdate",
+      )
+    );
   }
 
   /** The MC this socket is connected to, once it said hello. */

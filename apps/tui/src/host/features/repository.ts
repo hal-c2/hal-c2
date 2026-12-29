@@ -17,19 +17,49 @@ import {
 import { resolveBranchSelectionTarget } from "@hal-c2/shared/git";
 import * as Option from "effect/Option";
 
-import { errorText, type Feature, type FeatureKit, type FeatureWorkspace } from "./kit.ts";
+import {
+  errorText,
+  payloadField,
+  type Feature,
+  type FeatureKit,
+  type FeatureWorkspace,
+} from "./kit.ts";
+import { behindReviewMenu, offersCommits, pickCommit } from "./commits.ts";
 import { printable } from "../../controlCharacters.ts";
 import { sigil } from "../../linkNames.ts";
 import { isWorking } from "../../timeline.ts";
 import type { DraftCheckout, PickRequest } from "../composerState.ts";
 import { checkoutsOf, type CheckoutRow } from "../projectCheckouts.ts";
+import { hostPluginOffText } from "../hostPlugins.ts";
 import { projectKey } from "../sidebarState.ts";
 import { linkedPullRequests, stateOf } from "./linkedPullRequests.ts";
 import { pullRequestList, refOf } from "./pullRequestList.ts";
+import { pullRequestNews } from "./pullRequestNews.ts";
 import { pullRequestThreads } from "./pullRequestThreads.ts";
 import { hasReviewThreads, reviewThreadsMenu } from "./reviewThreads.ts";
+import { threadPullRequests } from "./threadPullRequests.ts";
 
 const NEW = "__new__";
+
+/** What a project offers of its host's pull requests, while the plugin that serves them runs. */
+const pullRequestCommands = [
+  {
+    id: "repo.pullRequest",
+    title: "Check out a pull request…",
+    keywords: "pr review url",
+    action: "repo.pullRequest",
+  },
+  {
+    id: "repo.pullRequestActions",
+    title: "Pull request actions…",
+    keywords: "pr merge close draft ready reopen revert auto-merge maintainer edits",
+    action: "repo.pullRequestActions",
+  },
+];
+const PULL_REQUEST_ACTIONS = new Set([
+  "repo.threadPullRequests",
+  ...pullRequestCommands.map(({ action }) => action),
+]);
 
 /** A worktree of one of a project's checkouts, or, with no path, a checkout that was not read. */
 interface WorktreeRow {
@@ -214,6 +244,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     void refsMenu(where, "branches", (listed) => ({
       title: "compare against",
       searchable: true,
+      returnMode: behindReviewMenu(kit),
       options: listed.refs
         .filter((ref) => !ref.current)
         .map((ref) => ({
@@ -228,6 +259,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
       onChoose: (base) =>
         kit.menu({
           title: `changes since ${base}`,
+          returnMode: behindReviewMenu(kit),
           options: [
             { label: "Every change", description: "Whitespace included.", value: "all" },
             {
@@ -251,6 +283,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     if (!where) return;
     kit.menu({
       title: "uncommitted changes",
+      returnMode: behindReviewMenu(kit),
       options: [
         { label: "Every change", description: "Whitespace included.", value: "all" },
         {
@@ -814,6 +847,8 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
       description: "Open one that works on it, or start a new one.",
       value: "threads-on-it",
     });
+    const link = threads.linkOption(entry);
+    if (link) options.push(link);
     const watch = open ? threads.watchOption(entry) : null;
     if (watch) options.push(watch);
     const state = stateOf(detail);
@@ -822,6 +857,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
       options,
       onChoose: (value) => {
         if (value === "watch") return watch?.run();
+        if (value === "link") return link?.run();
         if (value === "threads-on-it") return threads.continueIn(entry, workspace);
         if (value === "code") {
           return kit.showDiff({
@@ -906,6 +942,8 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
   };
   const pullRequestActions = pullRequestList(kit, openPullRequest, reasonText);
   const threads = pullRequestThreads(kit, startThreadOn, reasonText);
+  const news = pullRequestNews(kit, threads);
+  const ofThread = threadPullRequests(kit, threads, news);
 
   // --- providers and publishing ------------------------------------------------
 
@@ -1024,11 +1062,16 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
   };
 
   return {
-    sync: linked.sync,
+    sync: () => {
+      linked.sync();
+      news.sync();
+    },
     commands: () => {
       if (cwd() === null) return [];
       const repo = isRepo();
+      const offered = kit.hostPluginOff() === null;
       return [
+        ...(offered ? ofThread.commands() : []),
         ...(repo
           ? [
               {
@@ -1038,18 +1081,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                 action: "repo.switch",
               },
               { id: "repo.worktrees", title: "Worktrees…", action: "repo.worktrees" },
-              {
-                id: "repo.pullRequest",
-                title: "Check out a pull request…",
-                keywords: "pr review url",
-                action: "repo.pullRequest",
-              },
-              {
-                id: "repo.pullRequestActions",
-                title: "Pull request actions…",
-                keywords: "pr merge close draft ready reopen revert auto-merge maintainer edits",
-                action: "repo.pullRequestActions",
-              },
+              ...(offered ? pullRequestCommands : []),
               {
                 id: "repo.review",
                 title: "Review changes against a base…",
@@ -1062,6 +1094,16 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                 keywords: "diff working tree dirty untracked whitespace",
                 action: "repo.reviewWorkingTree",
               },
+              ...(offersCommits(kit)
+                ? [
+                    {
+                      id: "repo.reviewCommit",
+                      title: "Review one commit…",
+                      keywords: "diff branch commits hash sha history log",
+                      action: "repo.reviewCommit",
+                    },
+                  ]
+                : []),
             ]
           : [
               {
@@ -1089,13 +1131,27 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
         },
       ];
     },
-    dispatch: (action) => {
+    dispatch: (action, payload) => {
+      // The palette may have been open since before the plugin was turned off.
+      const off = PULL_REQUEST_ACTIONS.has(action) ? kit.hostPluginOff() : null;
+      if (off) {
+        kit.status(hostPluginOffText(off), "info");
+        return true;
+      }
       switch (action) {
+        case "repo.threadPullRequests": {
+          const key = payloadField(payload, "key");
+          ofThread.open(typeof key === "string" ? key : undefined);
+          return true;
+        }
         case "repo.review":
           review();
           return true;
         case "repo.reviewWorkingTree":
           reviewWorkingTree();
+          return true;
+        case "repo.reviewCommit":
+          void kit.track(pickCommit(kit));
           return true;
         case "repo.switch":
           switchRef();

@@ -19,15 +19,20 @@ import {
   newProjectHosts,
   normalizePastedCloneUrl,
   refusedFolderOwner,
+  repositoryOfPage,
   resolveAddProjectPath,
   sortAddProjectProviderSources,
 } from "./projects.ts";
+import repositoryPages from "./repositoryPages.fixture.json" with { type: "json" };
 import type { EnvironmentProject } from "../state/models.ts";
 import {
   ensureBrowseDirectoryPath,
   getBrowseParentPath,
   inferProjectTitleFromPath,
 } from "../state/projects.ts";
+
+// The MC has the same rules and reads the same table (clone_address_test.exs).
+const { pages: REPOSITORY_PAGES, addresses: CLONE_ADDRESSES } = repositoryPages;
 
 describe("newProjectHosts", () => {
   const host = (kind: string, account: string | null, over: object = {}) => ({
@@ -132,6 +137,17 @@ describe("add project shared logic", () => {
         sshUrl: "git@gitlab.com:group/project.git",
       }),
     ).toBe("git@gitlab.com:group/project.git");
+  });
+
+  it("names the repository of a branch or file page", () => {
+    for (const [page, repository] of REPOSITORY_PAGES) {
+      expect(repositoryOfPage(page!)).toBe(repository!);
+      expect(getCloneDirectoryName(page!)).toBe("shop");
+    }
+  });
+
+  it("leaves an address git may clone as it is", () => {
+    for (const address of CLONE_ADDRESSES) expect(repositoryOfPage(address!)).toBe(address!);
   });
 
   it("derives the clone folder name from any pasted clone URL", () => {

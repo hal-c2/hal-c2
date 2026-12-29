@@ -42,6 +42,11 @@ defmodule HalC2.Cluster do
   member's records go to the others whenever they connect, every half minute and
   whenever they change here (`share_settings/0`). Only members are told them and only
   a member's are taken up, so a removed machine stops sharing with the rest at once.
+
+  A member's clients act here with no session of their own, so where the machine's policy
+  lets no other device connect the cluster is off: distribution starts, as the MC's name
+  comes with it, but on loopback, where no certificate is admitted. The members are kept
+  for when the policy goes.
   """
 
   require Logger
@@ -289,6 +294,14 @@ defmodule HalC2.Cluster do
   def describe(:not_booted_for_clustering),
     do: "The MC was not started for clustering; start it as the app or service does."
 
+  # A command beside the MC has not read the policy (`HalC2.Cluster.Command`).
+  def describe(:managed_policy),
+    do:
+      HalC2.ManagedPolicy.Limits.remote_refusal() ||
+        "The machine's managed policy does not allow connecting to other machines."
+
+  def describe({:policy, message}), do: message
+
   def describe(:link_lacks_access),
     do: "The pairing link cannot add machines to a cluster; make a cluster invite instead."
 
@@ -342,7 +355,7 @@ defmodule HalC2.Cluster do
   def describe(reason), do: to_string(reason)
 
   # Reasons that crossed the wire as strings.
-  @reasons ~w(cannot_switch_off_self not_switched_off switched_off not_booted_for_clustering link_lacks_access link_invalid invalid_link
+  @reasons ~w(managed_policy cannot_switch_off_self not_switched_off switched_off not_booted_for_clustering link_lacks_access link_invalid invalid_link
     cannot_remove_self not_a_member invalid_member wrong_machine not_an_invite
     other_version busy)a
   defp describe_string(reason) do
@@ -357,6 +370,7 @@ defmodule HalC2.Cluster do
   def reason({:other_version, _joining, _inviting}), do: "other_version"
   def reason({:unreachable, _}), do: "unreachable"
   def reason({:tailscale, _}), do: "tailscale"
+  def reason({:policy, _}), do: "managed_policy"
   def reason(reason), do: to_string(reason)
 
   @doc "What a refusal says beyond its reason, for the machine that asked."
@@ -580,7 +594,12 @@ defmodule HalC2.Cluster do
       transport: transport
     }
 
+    closed? = HalC2.ManagedPolicy.Limits.remote_refusal() != nil
+
     case transport.start(dir, id) do
+      _started when closed? ->
+        {:ok, %{state | off: :managed_policy}}
+
       :ok ->
         {:ok, %{state | gossip: schedule_gossip()} |> refresh_own() |> commit()}
 

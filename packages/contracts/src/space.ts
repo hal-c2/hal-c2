@@ -26,8 +26,8 @@ import { ScheduledTaskRunStatus, ScheduledTaskTimedUpsertSchedule } from "./sche
  * read them from streams, the same subscribe/resume path as projects and threads:
  * `SPACES_STREAM_ID` holds one `space` entity per Space and one `projectSpace` per project
  * whose files were opened as pages (`SpaceProjectSpace`), and `spaceStreamId(id)` holds that
- * Space's `page`, `block`, `comment`, `image`, `site`, `deck`, `slide`, `pageAgent`
- * and `deckAgent` entities. The RPCs below change them. An image's bytes are never on a stream: fetch them on
+ * Space's `page`, `block`, `comment`, `image`, `site`, `deck`, `slide`, `deckSite`,
+ * `pageAgent` and `deckAgent` entities. The RPCs below change them. An image's bytes are never on a stream: fetch them on
  * demand from the address `assets.createUrl` signs for a `space-image`.
  */
 export const SPACES_STREAM_ID = "spaces";
@@ -112,6 +112,27 @@ export const SpacePageFile = Schema.Struct({
   conflictAt: Schema.NullOr(IsoDateTime),
 });
 export type SpacePageFile = typeof SpacePageFile.Type;
+
+/** The project's Markdown file a deck is, its slides the parts between `---` lines. */
+export const SpaceDeckFile = Schema.Struct({
+  ...SpacePageFile.fields,
+  /** What the file has before its first slide and after its last, such as front matter. */
+  head: Schema.optional(Schema.String),
+  foot: Schema.optional(Schema.String),
+});
+export type SpaceDeckFile = typeof SpaceDeckFile.Type;
+
+/** The project's image file an image is. The image follows it, and nothing writes it. */
+export const SpaceImageFile = Schema.Struct({
+  projectId: ProjectId,
+  path: TrimmedNonEmptyString,
+  /** The SHA-256 of the image as last read, in lowercase hex. */
+  hash: Schema.String,
+  size: NonNegativeInt,
+  /** True while the file is gone; the image shows as it last was. */
+  missing: Schema.Boolean,
+});
+export type SpaceImageFile = typeof SpaceImageFile.Type;
 
 export const SpacePage = Schema.Struct({
   id: SpacePageId,
@@ -397,6 +418,8 @@ export const SpaceDeck = Schema.Struct({
   title: TrimmedNonEmptyString,
   /** Set while the deck is in the trash. */
   trashedAt: Schema.NullOr(IsoDateTime),
+  /** The project file the deck is, if it is one. */
+  file: Schema.optional(Schema.NullOr(SpaceDeckFile)),
   /**
    * Who made the deck, and who last renamed it or deleted a slide of it; its slides name
    * who changed them. None on one from before they were kept.
@@ -415,6 +438,13 @@ export const SpaceSlide = Schema.Struct({
   title: Schema.String,
   /** Plain text, its lines apart by line breaks. */
   body: Schema.String,
+  /** The Space's image it shows, null or left out for none. It may be in the trash or gone. */
+  imageId: Schema.optional(Schema.NullOr(SpaceImageId)),
+  /**
+   * How a slide of a deck that is a file is written there, where that is not the usual
+   * way. The MC's own: a client passes it over.
+   */
+  form: Schema.optional(Schema.Unknown),
   /** Sorts the deck's slides as `SpaceBlock.order` sorts a page's blocks. */
   order: Schema.String,
   createdBy: Schema.optional(SpaceAuthor),
@@ -453,6 +483,8 @@ export const SpaceImage = Schema.Struct({
   generatedBy: Schema.NullOr(SpaceImageSelection),
   /** Set while the image is in the trash. */
   trashedAt: Schema.NullOr(IsoDateTime),
+  /** The project file the image is, if it is one. */
+  file: Schema.optional(Schema.NullOr(SpaceImageFile)),
   createdBy: SpaceAuthor,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -515,6 +547,13 @@ export type SpacePageMoveInput = typeof SpacePageMoveInput.Type;
 export const SpacePageRef = Schema.Struct({ spaceId: SpaceId, pageId: SpacePageId });
 export type SpacePageRef = typeof SpacePageRef.Type;
 
+/** Where a block or slide of a site has its picture from, when it has one. */
+const SpaceSitePictureSource = {
+  imageId: Schema.optional(SpaceImageId),
+  /** An address in the page's own project. */
+  url: Schema.optional(Schema.String),
+};
+
 /** A block as a published site shows it. A link to another page is only that page's title. */
 export const SpaceSiteBlock = Schema.Struct({
   kind: SpaceBlockKind,
@@ -529,14 +568,29 @@ export const SpaceSiteBlock = Schema.Struct({
   number: Schema.optional(Schema.Int),
   alert: Schema.optional(SpaceCalloutAlert),
   label: Schema.optional(SpaceFootnoteLabel),
+  ...SpaceSitePictureSource,
 });
 export type SpaceSiteBlock = typeof SpaceSiteBlock.Type;
 
 /**
+ * A picture a site shows, for the blocks and slides naming the same `imageId` or `url`.
+ * It is the site's own copy from when it was published, at `<url of the site>/<id>`, so
+ * changing or deleting the image does not reach the site.
+ */
+export const SpaceSitePicture = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  ...SpaceSitePictureSource,
+  mimeType: Schema.String,
+  width: Schema.Int,
+  height: Schema.Int,
+});
+export type SpaceSitePicture = typeof SpaceSitePicture.Type;
+
+/**
  * A page published as a site, one per page, in the Space's stream. `id` is the secret in
  * `url`: anyone holding the link reads `snapshot`, the page as it was at `publishedAt`,
- * and nothing else. `behind` says the page has changed since. `localOnly` says only the
- * MC's own machine can open `url`.
+ * its `pictures`, left out when it has none, and nothing else. `behind` says the page has
+ * changed since. `localOnly` says only the MC's own machine can open `url`.
  */
 export const SpaceSite = Schema.Struct({
   id: TrimmedNonEmptyString,
@@ -550,8 +604,32 @@ export const SpaceSite = Schema.Struct({
     title: TrimmedNonEmptyString,
     blocks: Schema.Array(SpaceSiteBlock),
   }),
+  pictures: Schema.optional(Schema.Array(SpaceSitePicture)),
 });
 export type SpaceSite = typeof SpaceSite.Type;
+
+/** A deck published as a site, as `SpaceSite` is a page: a `deckSite`, one per deck. */
+export const SpaceDeckSite = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  spaceId: SpaceId,
+  deckId: SpaceDeckId,
+  url: TrimmedNonEmptyString,
+  localOnly: Schema.Boolean,
+  publishedAt: IsoDateTime,
+  behind: Schema.Boolean,
+  snapshot: Schema.Struct({
+    title: TrimmedNonEmptyString,
+    slides: Schema.Array(
+      Schema.Struct({
+        title: Schema.String,
+        body: Schema.String,
+        imageId: Schema.optional(SpaceImageId),
+      }),
+    ),
+  }),
+  pictures: Schema.optional(Schema.Array(SpaceSitePicture)),
+});
+export type SpaceDeckSite = typeof SpaceDeckSite.Type;
 
 /**
  * Publishes a live page, or brings its site up to date under the same link. The link is
@@ -605,12 +683,12 @@ export const SpacePageCopyInput = Schema.Struct({
 });
 export type SpacePageCopyInput = typeof SpacePageCopyInput.Type;
 
-// Project files as pages
+// Project files as pages, decks and images
 
 /**
  * The page of a project file, made in the project's Space when the file has none, or the
  * page it already is (brought back from the trash and read again). Only files the
- * project's `spaces` section counts open. `relativePath` is in the project's folder.
+ * project's `spaces` section counts as pages open. `relativePath` is in the project's folder.
  */
 export const SpacePageOpenFileInput = Schema.Struct({
   projectId: ProjectId,
@@ -626,15 +704,45 @@ export const SpacePageOpenFileResult = Schema.Struct({
 });
 export type SpacePageOpenFileResult = typeof SpacePageOpenFileResult.Type;
 
+/**
+ * `space.files.open`: a project file of any kind, as what the `spaces` section says it is.
+ * An older MC does not have it, and opens pages alone (`space.page.openFile`).
+ */
+export const SpaceFileOpenInput = Schema.Struct({
+  projectId: ProjectId,
+  relativePath: TrimmedNonEmptyString,
+});
+export type SpaceFileOpenInput = typeof SpaceFileOpenInput.Type;
+
+/** What the file opened as is under its `kind`: one of `page`, `deck` and `image`. */
+export const SpaceFileOpenResult = Schema.Struct({
+  /** The project's Space, where it is. */
+  spaceId: SpaceId,
+  /** `page`, `deck` or `image`; a newer MC may have more. */
+  kind: Schema.String,
+  created: Schema.Boolean,
+  page: Schema.optional(SpacePage),
+  deck: Schema.optional(SpaceDeck),
+  image: Schema.optional(SpaceImage),
+});
+export type SpaceFileOpenResult = typeof SpaceFileOpenResult.Type;
+
 /** Which of a project's files are Space content: `space.files.list`, `space.files.scan`. */
 export const SpaceFilesProjectInput = Schema.Struct({ projectId: ProjectId });
 export type SpaceFilesProjectInput = typeof SpaceFilesProjectInput.Type;
 
-/** A Space file kind the `spaces` section of hal-c2.json can name. */
+/**
+ * The kind of a file in the lists of pages. It stays `page`: a client reads none of an
+ * answer with a kind it does not know, so files of other kinds have lists of their own.
+ */
 export const SpaceFileKind = Schema.Literals(["page"]);
 export type SpaceFileKind = typeof SpaceFileKind.Type;
 
-/** One entry of the `spaces` section: a path glob (`*`, `**`, `?`) and its kind. */
+/** A Space file kind the `spaces` section of hal-c2.json can name. */
+export const SpaceSectionFileKind = Schema.Literals(["page", "deck", "image"]);
+export type SpaceSectionFileKind = typeof SpaceSectionFileKind.Type;
+
+/** One entry of the `spaces` section for pages: a path glob (`*`, `**`, `?`) and its kind. */
 export const SpaceFileEntry = Schema.Struct({ path: Schema.String, kind: SpaceFileKind });
 export type SpaceFileEntry = typeof SpaceFileEntry.Type;
 
@@ -667,7 +775,34 @@ export const SpaceFilesListResult = Schema.Struct({
       }),
     ),
   ),
-  /** The project's Space, where its files' pages are; null before one was opened. */
+  /**
+   * The project's files that are slide decks and images, each with what it opened as, if
+   * it was; `missing` when that is still there and its file is gone. `space.files.open`
+   * opens the others. Left out by an older MC, which has neither.
+   */
+  decks: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        relativePath: Schema.String,
+        missing: Schema.Boolean,
+        deck: Schema.NullOr(
+          Schema.Struct({ spaceId: SpaceId, deckId: SpaceDeckId, title: Schema.String }),
+        ),
+      }),
+    ),
+  ),
+  images: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        relativePath: Schema.String,
+        missing: Schema.Boolean,
+        image: Schema.NullOr(
+          Schema.Struct({ spaceId: SpaceId, imageId: SpaceImageId, name: Schema.String }),
+        ),
+      }),
+    ),
+  ),
+  /** The project's Space, where its files are; null before one was opened. */
   spaceId: Schema.NullOr(SpaceId),
 });
 export type SpaceFilesListResult = typeof SpaceFilesListResult.Type;
@@ -687,6 +822,13 @@ export type SpaceFilesScanInput = typeof SpaceFilesScanInput.Type;
 export const SpaceFilesScanResult = Schema.Struct({
   status: Schema.Literals(["written", "current", "kept", "empty"]),
   entries: Schema.Array(SpaceFileEntry),
+  /**
+   * The section's own entries for decks and images, which the scan never proposes and
+   * leaves above the pages; left out when there are none.
+   */
+  others: Schema.optional(
+    Schema.Array(Schema.Struct({ path: Schema.String, kind: Schema.String })),
+  ),
 });
 export type SpaceFilesScanResult = typeof SpaceFilesScanResult.Type;
 
@@ -842,6 +984,12 @@ export const SpaceBlockEditTableInput = Schema.Struct({
   spaceId: SpaceId,
   blockId: SpaceBlockId,
   edit: SpaceTableEdit,
+  /**
+   * The block revision the edit's row and column were read from. Named, an edit of a
+   * table that changed since is refused as a `conflict`, for its rows and columns may be
+   * elsewhere. Left out, it edits the table as it is.
+   */
+  baseRevision: Schema.optional(NonNegativeInt),
 });
 export type SpaceBlockEditTableInput = typeof SpaceBlockEditTableInput.Type;
 
@@ -989,12 +1137,26 @@ export const SpacePageAgentTarget = Schema.Struct({
 });
 export type SpacePageAgentTarget = typeof SpacePageAgentTarget.Type;
 
+// The ask a stop or a dismissal means, as the `threadId` of the agent the user saw. Once
+// that ask is over the MC refuses and leaves the agent there now alone. Left out, or on an
+// older MC, whichever ask is there is meant.
+const namedAsk = { threadId: Schema.optional(ThreadId) };
+
 /** Names a page for `space.page.stopAgent` and `space.page.dismissAgent`. */
 export const SpacePageAgentRef = Schema.Struct({
   spaceId: SpaceId,
   pageId: SpacePageId,
+  ...namedAsk,
 });
 export type SpacePageAgentRef = typeof SpacePageAgentRef.Type;
+
+/** Names a deck for `space.deck.stopAgent` and `space.deck.dismissAgent`. */
+export const SpaceDeckAgentRef = Schema.Struct({
+  spaceId: SpaceId,
+  deckId: SpaceDeckId,
+  ...namedAsk,
+});
+export type SpaceDeckAgentRef = typeof SpaceDeckAgentRef.Type;
 
 export const SpacePageAgentResult = Schema.Struct({ agent: SpacePageAgent });
 export type SpacePageAgentResult = typeof SpacePageAgentResult.Type;
@@ -1174,18 +1336,42 @@ export const SpaceDeckRenameInput = Schema.Struct({
 export type SpaceDeckRenameInput = typeof SpaceDeckRenameInput.Type;
 
 /**
- * Names one deck for `space.deck.trash`, `space.deck.restore`, `space.deck.delete`,
- * `space.deck.stopAgent` and `space.deck.dismissAgent`. Only a deck in the trash can be
- * deleted; its slides go with it.
+ * Names one deck for `space.deck.trash`, `space.deck.restore`, `space.deck.delete` and
+ * `space.deck.unpublish`. Only a deck in the trash can be deleted; its slides go with it.
  */
 export const SpaceDeckRef = Schema.Struct({ spaceId: SpaceId, deckId: SpaceDeckId });
 export type SpaceDeckRef = typeof SpaceDeckRef.Type;
 
-export const SpaceDeckResult = Schema.Struct({ deck: SpaceDeck });
+/**
+ * True when the deck is a project's file that had changed and won over this very edit: the
+ * deck reads as the file, what was sent is nowhere in it, and a deck keeps no versions. The
+ * result beside it is then what was asked for, not what is there. Left out for every edit
+ * that was made, and by an older MC, which does not tell.
+ */
+const wonOver = { fileWon: Schema.optional(Schema.Boolean) };
+
+/** `fileWon` is an answer to `space.deck.rename` alone. */
+export const SpaceDeckResult = Schema.Struct({ deck: SpaceDeck, ...wonOver });
 export type SpaceDeckResult = typeof SpaceDeckResult.Type;
 
 export const SpaceDeckDeleteResult = Schema.Struct({ deckId: SpaceDeckId });
 export type SpaceDeckDeleteResult = typeof SpaceDeckDeleteResult.Type;
+
+/** Publishes a live deck, or brings its site up to date, as `space.page.publish` does a page. */
+export const SpaceDeckPublishInput = Schema.Struct({
+  spaceId: SpaceId,
+  deckId: SpaceDeckId,
+  baseUrl: Schema.optional(TrimmedNonEmptyString),
+  tailscale: Schema.optional(Schema.Boolean),
+});
+export type SpaceDeckPublishInput = typeof SpaceDeckPublishInput.Type;
+
+export const SpaceDeckPublishResult = Schema.Struct({ site: SpaceDeckSite });
+export type SpaceDeckPublishResult = typeof SpaceDeckPublishResult.Type;
+
+/** Takes the deck's site down for good: publishing later makes a new link. */
+export const SpaceDeckUnpublishResult = Schema.Struct({ deckId: SpaceDeckId });
+export type SpaceDeckUnpublishResult = typeof SpaceDeckUnpublishResult.Type;
 
 // Slides
 
@@ -1195,21 +1381,26 @@ export type SpaceDeckDeleteResult = typeof SpaceDeckDeleteResult.Type;
  */
 const AfterSlideId = Schema.optional(Schema.NullOr(SpaceSlideId));
 
+/** The live image of the Space a slide shows, or null for none. */
+const SlideImageId = Schema.optional(Schema.NullOr(SpaceImageId));
+
 export const SpaceSlideInsertInput = Schema.Struct({
   spaceId: SpaceId,
   deckId: SpaceDeckId,
   title: Schema.optional(Schema.String),
   body: Schema.optional(Schema.String),
+  imageId: SlideImageId,
   afterSlideId: AfterSlideId,
 });
 export type SpaceSlideInsertInput = typeof SpaceSlideInsertInput.Type;
 
-/** Changes what is given of a slide's title and body. */
+/** Changes what is given of a slide's title, body and image. */
 export const SpaceSlideUpdateInput = Schema.Struct({
   spaceId: SpaceId,
   slideId: SpaceSlideId,
   title: Schema.optional(Schema.String),
   body: Schema.optional(Schema.String),
+  imageId: SlideImageId,
 });
 export type SpaceSlideUpdateInput = typeof SpaceSlideUpdateInput.Type;
 
@@ -1223,10 +1414,10 @@ export type SpaceSlideMoveInput = typeof SpaceSlideMoveInput.Type;
 export const SpaceSlideDeleteInput = Schema.Struct({ spaceId: SpaceId, slideId: SpaceSlideId });
 export type SpaceSlideDeleteInput = typeof SpaceSlideDeleteInput.Type;
 
-export const SpaceSlideResult = Schema.Struct({ slide: SpaceSlide });
+export const SpaceSlideResult = Schema.Struct({ slide: SpaceSlide, ...wonOver });
 export type SpaceSlideResult = typeof SpaceSlideResult.Type;
 
-export const SpaceSlideDeleteResult = Schema.Struct({ slideId: SpaceSlideId });
+export const SpaceSlideDeleteResult = Schema.Struct({ slideId: SpaceSlideId, ...wonOver });
 export type SpaceSlideDeleteResult = typeof SpaceSlideDeleteResult.Type;
 
 // Images
@@ -1376,14 +1567,43 @@ export const SpacePresenceSubscribeInput = Schema.Struct({
 export type SpacePresenceSubscribeInput = typeof SpacePresenceSubscribeInput.Type;
 
 /**
+ * Says which block of a page this client has open it is at, and whether the user is typing
+ * there; `blockId` null is at none. It holds for this connection's own subscription, so say
+ * it again after following the page anew. Typing lapses 6 seconds after it was last said:
+ * while the user types, say it again every 3 seconds or so, not for every key. An MC from
+ * before this answers `not served by this MC yet`, and a client goes without.
+ */
+export const SpacePresenceUpdateInput = Schema.Struct({
+  spaceId: SpaceId,
+  pageId: SpacePageId,
+  blockId: Schema.NullOr(SpaceBlockId),
+  typing: Schema.optional(Schema.Boolean),
+});
+export type SpacePresenceUpdateInput = typeof SpacePresenceUpdateInput.Type;
+
+export const SpacePresenceUpdateResult = Schema.Struct({});
+export type SpacePresenceUpdateResult = typeof SpacePresenceUpdateResult.Type;
+
+/** A block one of the user's other devices is at, and whether they type there. */
+export const SpacePresencePlace = Schema.Struct({
+  device: TrimmedNonEmptyString,
+  blockId: SpaceBlockId,
+  typing: Schema.optional(Schema.Boolean),
+});
+export type SpacePresencePlace = typeof SpacePresencePlace.Type;
+
+/**
  * Someone else on the page. HAL-C2 has no accounts, so every paired device is the one
  * user: `devices` names the user's other devices on the page, and there is at most one
- * such viewer. An agent is on the page it last read or wrote while its turn runs.
+ * such viewer. `places` says where those of them that said so are; left out when none
+ * did, and by an MC from before it. An agent is on the page it last read or wrote while
+ * its turn runs.
  */
 export const SpacePresenceViewer = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("user"),
     devices: Schema.Array(TrimmedNonEmptyString),
+    places: Schema.optional(Schema.Array(SpacePresencePlace)),
   }),
   Schema.Struct({
     type: Schema.Literal("agent"),

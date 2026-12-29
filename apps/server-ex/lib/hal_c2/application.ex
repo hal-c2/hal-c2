@@ -225,6 +225,8 @@ defmodule HalC2.Application do
       HalC2.BackgroundPolicy,
       # Holds off idle sleep while agents work.
       HalC2.KeepAwake,
+      # Tells clients that lost their connection when the machine froze.
+      HalC2.Freezes,
       HalC2.EnvironmentThemes,
       # Before the checks at boot, so a login that changes under one is seen to.
       HalC2.Codex.LoginWatch,
@@ -288,6 +290,10 @@ defmodule HalC2.Application do
       # Overrides a project removed with the MC stopped left behind are dropped.
       Supervisor.child_spec({Task, &HalC2.Projects.drop_deleted_overrides/0},
         id: :drop_deleted_overrides
+      ),
+      # Pictures a publish cut off by a stop copied, and no site shows.
+      Supervisor.child_spec({Task, &HalC2.Space.Sites.remove_leftovers/0},
+        id: :site_leftovers
       ),
       # Projects that ask for it are brought up to date.
       Supervisor.child_spec({Task, &HalC2.Projects.auto_pull/0}, id: :auto_pull),

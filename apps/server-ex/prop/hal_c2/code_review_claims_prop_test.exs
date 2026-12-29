@@ -184,7 +184,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
     apps =
       ~w(gh_command codex_command settings_check_ms home cluster_transport cluster_listen github_clock
-         code_review_poll_message code_review_take_ms code_review_untake_again_ms)a
+         code_review_poll_message code_review_take_ms code_review_untake_again_ms
+         plugin_compile_cache)a
 
     previous_apps = Map.new(apps, &{&1, Application.fetch_env(:hal_c2, &1)})
 
@@ -209,6 +210,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     ])
 
     Application.put_env(:hal_c2, :settings_check_ms, nil)
+    # Every case loads the plugin afresh, whose source compiles once for the module.
+    Application.put_env(:hal_c2, :plugin_compile_cache, true)
     # The cluster keeps its member table and leaves the connections to the test.
     Application.put_env(:hal_c2, :cluster_transport, HalC2.Test.ClusterTable)
     Application.put_env(:hal_c2, :cluster_listen, "127.0.0.1")
@@ -3474,7 +3477,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       HalC2.Plugins
     ])
 
-    # Its start compiles the plugin, which a loaded machine takes its time over.
+    # The first case's start compiles the plugin, which a loaded machine takes its time over.
     :sys.get_state(HalC2.Plugins, :infinity)
 
     {:ok, _} =

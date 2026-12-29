@@ -46,6 +46,34 @@ defmodule HalC2.GitTest do
     end
   end
 
+  # Upstream #35589: a run past its limit lost what the other side had said.
+  @tag :tmp_dir
+  test "a fetch past its limit says what it had printed, and any other git only that it is late",
+       %{tmp_dir: dir} do
+    git = Path.join(dir, "fake-git")
+
+    File.write!(git, """
+    #!/bin/sh
+    echo "refs so far"
+    printf '%03000d\\n' 0 >&2
+    echo "remote: down for maintenance" >&2
+    exec sleep 60
+    """)
+
+    install_fake_git(dir, git)
+    HalC2.Test.OverdueGit.after_printing(["refs so far", "maintenance"])
+
+    assert {:error, "git fetch timed out after 60000 ms. It had printed:\n" <> said} =
+             HalC2.Git.run(dir, ["fetch"], timeout: 60_000)
+
+    # The end of each output, stderr first.
+    assert said =~ ~r/\A0+\nremote: down for maintenance\nrefs so far\z/
+    assert byte_size(said) < 2_100
+
+    assert HalC2.Git.run(dir, ["status"], timeout: 50) ==
+             {:error, "git status timed out after 50 ms"}
+  end
+
   # `:git_command` is the whole VM's, so a git the MC runs in the background meanwhile
   # (a pull request sweep, a storage cleanup) would run the fake too: a `yes` one spins
   # until the VM exits. The installed command runs `fake` only for a git whose working
@@ -871,6 +899,75 @@ defmodule HalC2.GitTest do
     git.(work, ~w(checkout -q -b feature/tax upstream/develop))
 
     assert HalC2.Git.base_branch(work, "feature/tax") == "upstream/develop"
+  end
+
+  # Upstream #15393: beside a fork that lags, the base was the fork's branch.
+  test "a branch is compared with what the default branch tracks, and merges into the fork's",
+       %{tmp_dir: dir} do
+    git = fn cwd, args ->
+      {out, 0} =
+        System.cmd("git", ["-c", "user.name=t", "-c", "user.email=t@t" | args],
+          cd: cwd,
+          stderr_to_stdout: true,
+          env: [{"GIT_CONFIG_COUNT", nil}, {"GIT_CONFIG_GLOBAL", "/dev/null"}]
+        )
+
+      out
+    end
+
+    work = Path.join(dir, "work")
+    File.mkdir_p!(work)
+    git.(work, ~w(init -q -b main))
+    git.(work, ~w(commit -q --allow-empty -m init))
+
+    for remote <- ~w(origin upstream) do
+      bare = Path.join(dir, "#{remote}.git")
+      File.mkdir_p!(bare)
+      git.(bare, ~w(init -q --bare -b main))
+      git.(work, ["remote", "add", remote, bare])
+      git.(work, ["push", "-q", remote, "main", "main:develop", "main:trunk"])
+    end
+
+    git.(work, ~w(branch -q --set-upstream-to=upstream/main main))
+    git.(work, ~w(checkout -q -b feature))
+
+    bases = fn ->
+      {HalC2.Git.compared_base(work, "feature"), HalC2.Git.base_branch(work, "feature")}
+    end
+
+    # Whether the default branch is known, or guessed.
+    assert bases.() == {"upstream/main", "origin/main"}
+    git.(work, ~w(remote set-head origin main))
+    assert bases.() == {"upstream/main", "origin/main"}
+
+    # A base remembered by its bare name is still the default branch; any other base stands.
+    for {configured, compared, merged} <- [
+          {"main", "upstream/main", "origin/main"},
+          {"origin/main", "origin/main", "origin/main"},
+          {"develop", "origin/develop", "origin/develop"}
+        ] do
+      git.(work, ["config", "branch.feature.gh-merge-base", configured])
+      assert {configured, bases.()} == {configured, {compared, merged}}
+    end
+
+    git.(work, ~w(config --unset branch.feature.gh-merge-base))
+
+    # So does the branch it was cut from.
+    git.(work, ~w(branch -q --set-upstream-to=origin/main feature))
+    assert bases.() == {"origin/main", "origin/main"}
+    git.(work, ~w(branch -q --unset-upstream feature))
+
+    # Under another name there, a pull request still targets this remote's own.
+    git.(work, ~w(branch -q --set-upstream-to=upstream/trunk main))
+    assert bases.() == {"upstream/trunk", "origin/main"}
+
+    # Tracking a branch that is gone, a local one, or none says nothing.
+    git.(work, ~w(update-ref -d refs/remotes/upstream/trunk))
+    assert bases.() == {"origin/main", "origin/main"}
+    git.(work, ~w(branch -q --set-upstream-to=feature main))
+    assert bases.() == {"origin/main", "origin/main"}
+    git.(work, ~w(branch -q --unset-upstream main))
+    assert bases.() == {"origin/main", "origin/main"}
   end
 
   # Review of #1837: `color.ui=false` does not win over a checkout's

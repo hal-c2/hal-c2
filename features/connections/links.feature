@@ -510,7 +510,9 @@ Feature: Linking an MC to environments outside its cluster
     Then the agent points the user to Settings > Labs to enable linked environments
 
   # Upstream #28876: linked-environment MCP calls had no handshake deadline and hung for five minutes while Settings still showed the peer as reachable.
-  @backlog @mc
+  # Dropped with linked environments above: MCs in a cluster forward no MCP calls to each other,
+  # so there is no handshake to stall.
+  @dropped @mc
   Scenario: Peer MCP calls fail fast when a peer stalls the MCP handshake
     Given a peer MC accepts a connection for a forwarded MCP call but stalls before answering the handshake
     When an agent invokes a tool targeting that peer

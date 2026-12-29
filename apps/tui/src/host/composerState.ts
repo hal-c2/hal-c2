@@ -4,6 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
+  COMPOSER_CONTEXT_LABEL_MAX_CHARS,
   DEFAULT_SERVER_SETTINGS,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   type AssistantCitation,
@@ -13,7 +14,6 @@ import {
   type ModelSelection,
   type OrchestrationThread,
   ProjectId,
-  PROVIDER_DISPLAY_NAMES,
   type ProviderInteractionMode,
   type RuntimeMode,
   type ServerProvider,
@@ -25,15 +25,19 @@ import {
   type VcsRef,
 } from "@hal-c2/contracts";
 import { selectionStaleRefusal, type SelectionStale } from "@hal-c2/client-runtime/operations";
+import { offeredCompaction, waitsForCompaction } from "@hal-c2/client-runtime/state/compact-offer";
 import { createModelSelection, modelSelectionsEqual } from "@hal-c2/shared/model";
-import { resolveProjectSettings } from "@hal-c2/shared/projectSettings";
+import { projectDefaultModel, resolveProjectSettings } from "@hal-c2/shared/projectSettings";
 import {
   collectLimitAccounts,
   collectLimitNotices,
   collectLimitPools,
   formatResetsIn,
+  type LimitAccount,
+  type LimitPoolMember,
   hasProviderUsageLimits,
   isUsageLimitsCommand,
+  remainingPercent,
   USAGE_LIMITS_COMMAND,
   withUsageLimitsCommands,
 } from "@hal-c2/shared/usageLimits";
@@ -60,11 +64,14 @@ import {
   countWrappedComposerLines,
 } from "../layout.ts";
 import type { TuiClient, TuiCreateThreadInput, TuiSendIds } from "../connection.ts";
+import { formatTokens } from "../contextWindow.ts";
 import { pathLine, printable } from "../controlCharacters.ts";
-import { clip, wrapCells } from "../format.ts";
+import { clip, oneLine, plainLines, wrapCells } from "../format.ts";
 import { CONTINUE_PROMPT, limitedRun } from "../limitedThread.ts";
 import {
   drawnMessageText,
+  isSideChat,
+  isSubagentThread,
   projectLabel,
   type TuiProjectShell,
   type TuiQueuedMessage,
@@ -80,6 +87,7 @@ import {
   type ProjectPinning,
 } from "./projectCheckouts.ts";
 import {
+  getReasoningEffort,
   interactionModeLabel,
   RUNTIME_MODE_META,
   RUNTIME_MODES,
@@ -90,17 +98,19 @@ import { sentByOther } from "../sentByOthers.ts";
 import {
   defaultModelSlug,
   effortReadout,
-  flattenModelOptions,
   fallbackModelSlug,
   modelOptionStates,
   isModelFavorite,
   isModelHidden,
+  flattenModelOptions,
   modelPickerRows,
+  modelsBehindUpdates,
   modelSelectionForOption,
   nextPick,
   ownChangeAhead,
   pickOn,
   promptEffort,
+  providerName,
   providerReady,
   reasoningChoicesForSelection,
   resolveModelSelection,
@@ -116,13 +126,22 @@ import {
   type ModelOptionState,
 } from "../models.ts";
 import { withoutFileLinks } from "../fileMentions.ts";
+import { parseThreadReference } from "../threadLinks.ts";
 import {
   matchModels,
+  namedBy,
   modelChip,
   modelMentions,
   modelsIn,
   type ModelMention,
 } from "../modelMentions.ts";
+import {
+  idOnItsMachine,
+  modelsInProject,
+  providersInProject,
+  providerSwitches,
+  type ProviderSwitches,
+} from "../projectProviders.ts";
 import {
   newThreadValidationMessage,
   resolveInitialBranch,
@@ -147,8 +166,14 @@ import {
   WAIT_FOR_UPLOADS,
 } from "./uploads.ts";
 import { formatUpcomingTimestamp, type TimestampFormat } from "../timestampFormat.ts";
-import { fitHint, DEFAULT_KEY_NAMES, keyPair, type KeyNameOf } from "../keymap.ts";
-import { THEME, type Palette } from "../theme.ts";
+import {
+  fitHint,
+  DEFAULT_KEY_NAMES,
+  keyPair,
+  type KeyNameOf,
+  SEND_AND_START_NEW,
+} from "../keymap.ts";
+import { readableColour, THEME, type Palette } from "../theme.ts";
 import { isWorking } from "../timeline.ts";
 import { derivePendingUserInputs } from "../userInput.ts";
 import {
@@ -162,6 +187,7 @@ import {
   holdsAnything,
   mergeDrafts,
   messageOf,
+  threadsElsewhere,
   withoutAttachment,
   withoutSent,
   type Draft,
@@ -172,14 +198,19 @@ import {
 } from "./draft.ts";
 import { openMentionMenu } from "./mentionMenu.ts";
 import { openPullRequestMenu } from "./pullRequestMenu.ts";
+import type { CopiedImage } from "./copiedImages.ts";
 import { createFallbackDismissals, spentDefaultKey } from "./fallbackDismissals.ts";
 import { composerSurfaceWidth, type TuiMode } from "./layoutState.ts";
+import { linkedThreads } from "./linkedThread.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import { liftItem, nestItem, newLineInList, type EditPrompt } from "./promptLists.ts";
 import { createPromptStash, type PromptStashStore, type StashPrompt } from "./promptStash.ts";
 import { answerInTime, SendUnanswered } from "./sendDeadline.ts";
+import { type SentAttachment, sendingAttachments } from "./sentAttachments.ts";
+import { limitColour } from "./sections/usageLimits.ts";
 import { idFromKey, projectKey, threadKey } from "./sidebarState.ts";
-import { chunk, styled, type StyledText } from "./styledText.ts";
+import { SIDE_CHAT_COMMANDS, type SideChats, sideQuestion, START_SIDE_CHAT } from "./sideChats.ts";
+import { chunk, plainText, styled, type StyledText } from "./styledText.ts";
 
 // The composer, its pickers and the new-thread flow. Owns the drafts (per
 // target), the per-thread control overrides and the one select overlay, and
@@ -197,6 +228,16 @@ const FRESH_COMMAND = {
   description: "Start a fresh session with the next message",
 };
 
+/** Whether "/<name>" is one of the commands that ask in a side chat. */
+const sideCommand = (name: string) =>
+  SIDE_CHAT_COMMANDS.some((command) => command.name === name.toLowerCase());
+
+/** Do what the mode's key does. An agent's own commands of these names give way to them. */
+const MODE_COMMANDS = [
+  { name: "plan", description: "Switch the thread to planning", mode: "plan" },
+  { name: "default", description: "Switch the thread back to building", mode: "default" },
+] as const;
+
 export interface ComposerOptions {
   readonly client: TuiClient;
   readonly store: Store;
@@ -204,6 +245,8 @@ export interface ComposerOptions {
   readonly mode: () => TuiMode;
   readonly setMode: (mode: TuiMode) => void;
   readonly chatWidth: () => number;
+  /** Whether the plugin that serves a project's pull requests is off: "#" lists none then. */
+  readonly pullRequestsOff?: (projectId: string) => boolean;
   /** "Add project" in the new thread's project picker. */
   readonly addProject?: () => void;
   /** `VISUAL` / `EDITOR` for Ctrl+G. */
@@ -220,6 +263,8 @@ export interface ComposerOptions {
   readonly onTextCompleted?: (text: string) => void;
   /** Pastes into the prompt at its cursor; returns the text ahead of it, null without a prompt. */
   readonly pasteAtCursor?: (text: string) => string | null;
+  /** The images a paste of this text stands for, copied here from a message; null for none. */
+  readonly copiedImages?: (text: string) => ReadonlyArray<CopiedImage> | null;
   /** Edits the prompt around its cursor; false when the edit has nothing to do there. */
   readonly editAtCursor?: (edit: EditPrompt) => boolean;
   /** A new-thread draft opened or closed: the sidebar row and the page follow it. */
@@ -245,6 +290,8 @@ export interface ComposerOptions {
   readonly offline?: () => boolean;
   /** The thread's MC can start a fresh session in it: "/clear" is offered there. */
   readonly startsFresh?: (threadId: string) => boolean;
+  /** Side chats beside the open thread (`sideChats.ts`). */
+  readonly sideChats?: Pick<SideChats, "has" | "refusal" | "offered" | "open" | "sending">;
   /** The popover's inner width and content rows; an open picker windows to them. */
   readonly popover?: () => { readonly width: number; readonly maxRows: number };
   /** How the picker's hint spells the chord that runs `action` there (keymap.json included); null when none does. */
@@ -287,6 +334,8 @@ export interface ComposerOptions {
   readonly onUploads?: () => void;
   /** The models a message can name changed. */
   readonly onModels?: () => void;
+  /** Opens the settings of one provider. */
+  readonly openProvider?: (instanceId: string) => void;
   /** Attachment chips carry an 8×3 preview (the terminal draws inline images). */
   readonly inlineImages?: boolean;
   readonly palette?: Palette;
@@ -301,11 +350,15 @@ export interface ComposerOptions {
  * project for each page; the page decides what the words become (a block, a chart, an ask).
  */
 export interface ComposerPage {
+  /** A slide deck's prompt only asks an agent; a page's writes on it too. */
+  readonly on: "page" | "deck";
   /** Its draft's key, never a thread's. */
   readonly key: string;
   readonly title: string;
   /** What plain words write, as "writes a paragraph" (or what "/" chose). */
   readonly writes: string;
+  /** The machine it is on, where an ask runs and its files go; null for this environment. */
+  readonly machineId: string | null;
   /** Its agent is running or stopping: Esc in an empty prompt stops it. */
   readonly agentActive: boolean;
   /** Where an ask runs unless the user picks another project (null: nowhere yet). */
@@ -330,7 +383,10 @@ export interface ComposerPage {
 /** What the page's prompt sends: its words, and what an ask runs with. */
 export interface PagePrompt {
   readonly text: string;
-  readonly attachments: ReadonlyArray<ComposerImageAttachment["upload"]>;
+  readonly attachments: DraftMessage["attachments"];
+  /** The threads it mentions, which `text` ends with links to; `mentions` when there are any. */
+  readonly context?: DraftMessage["context"];
+  readonly mentions?: boolean;
   readonly projectId: string | null;
   readonly modelSelection: ModelSelection | null;
   readonly runtimeMode: RuntimeMode;
@@ -458,6 +514,8 @@ export interface TuiComposerState {
     readonly access: StyledText;
     readonly mode: StyledText;
     readonly compactModel: StyledText;
+    /** "Compact 140k", or "Keep 140k" switched off: what the next message does with a long idle thread. */
+    readonly compact: StyledText | null;
     readonly showOptions: boolean;
     readonly primary: StyledText;
   };
@@ -488,6 +546,8 @@ export interface TuiComposerState {
   } | null;
   /** What "/usage-limits" answered, until the next message is sent: one entry per row. */
   readonly limitLines: ReadonlyArray<string>;
+  /** The same rows as they are drawn, each account's limits in its own colour. */
+  readonly limitRows: ReadonlyArray<StyledText>;
   /** The next message starts a fresh session ("/clear"), until it is sent or dismissed. */
   readonly freshNotice: string | null;
   /** Rows besides the editor: borders, footer, question, attachments, context row. */
@@ -548,16 +608,25 @@ export interface TuiSelectState {
 /** The question an answer is for. */
 export interface AnswerOwner {
   readonly threadId: string;
-  readonly requestId: string;
+  /** The request by its key: asked again, one can have the id it had. */
+  readonly requestKey: string;
   readonly questionId: string;
+}
+
+/** The text of one question's answer. */
+export interface AnswerField {
+  /** Null once the question is no longer the open one. */
+  readonly text: () => string | null;
+  /** Does nothing once the question is no longer the open one. */
+  readonly set: (text: string) => void;
 }
 
 /** What a composer holds that is not in a thread yet: a later one on the same environment starts with it. */
 export interface KeptDrafts {
   readonly drafts: ReadonlyMap<string, Draft>;
   readonly newDraft: NewDraft | null;
-  /** A first message that was not sent, for the next new-thread draft. */
-  readonly unsent: Draft | null;
+  /** The new-thread drafts that are not the open one. */
+  readonly waiting: ReadonlyArray<WaitingDraft>;
   /** Messages the MC was asked to take and never answered for: it may have them. */
   readonly unsettled: ReadonlyArray<UnsettledSend>;
 }
@@ -610,6 +679,17 @@ interface NewDraft {
   readonly checkout?: DraftCheckout | undefined;
   /** Sent: its thread is being made, which takes as long as its worktree does. */
   readonly sending?: boolean;
+  /** The id its thread is being made under, once it is sent. */
+  readonly threadId?: string;
+}
+
+/**
+ * A new thread's draft that is not the open one: its start failed after the user moved on, or
+ * the user went elsewhere. The thread list has a row for it.
+ */
+interface WaitingDraft {
+  readonly draft: NewDraft;
+  readonly content: Draft;
 }
 
 /** What opens a menu of what the prompt can name, typed at a word's start. */
@@ -695,6 +775,8 @@ export type PickUpdate = (
 let citationSeq = 0;
 const nextCitationId = () => `citation-${(citationSeq += 1)}`;
 
+/** Percent of an allowance left at which a limit above the composer warns. */
+const NEARLY_SPENT = 10;
 const BAR_HEIGHTS = "▁▂▃▄▅▆▇█";
 /** `count` bars rising to full height, one cell each. */
 const barGlyphs = (count: number) =>
@@ -709,6 +791,11 @@ const SCOPE_IDS = "\n";
 const NEW_TARGET = "new";
 // The new thread's project picker's last option.
 const ADD_PROJECT = "__add-project__";
+
+/** Before a thread's id in the "@" menu: no file's mention and no model's starts so. */
+const THREAD_VALUE = "thread:";
+/** How many threads one "@" search lists. */
+const MOST_THREADS = 20;
 
 const threadTarget = (threadId: string) => `thread:${threadId}`;
 
@@ -749,7 +836,17 @@ export interface Composer {
     readonly projectId: string | null;
     /** The draft holds text or an image (an empty one is not listed in the sidebar). */
     readonly hasContent: boolean;
+    /** Set while it is being sent: the thread it becomes. */
+    readonly threadId: string | null;
   } | null;
+  /** The new-thread drafts that are not the open one, for their sidebar rows. */
+  readonly waitingDrafts: () => ReadonlyArray<{
+    readonly draftId: string;
+    /** Null once the project is gone. */
+    readonly projectId: string | null;
+    /** Its first line. */
+    readonly label: string;
+  }>;
   /**
    * Add text and context to the end of a thread's draft. While a queued message
    * of that thread is edited, they join the draft once the edit ends.
@@ -775,6 +872,10 @@ export interface Composer {
   readonly agentName: (instanceId: string | null) => string | undefined;
   /** The model a message's reference (`model:claude/opus`) names, by icon and name; null for none. */
   readonly modelLabel: (reference: string) => string | null;
+  /** An answer reads other than `before`: a "$" just typed there offers the skills. */
+  readonly answerTyped: (before: string, answer: AnswerField) => void;
+  /** Whether the provider the next turn runs on has the skill, in the folder it works in. */
+  readonly offersSkill: (name: string) => boolean;
   /** What "Edit from here" asks of the composer. */
   readonly rewind: {
     /** The thread's provider cannot forget what came after the rewind point. */
@@ -828,6 +929,8 @@ export interface Composer {
   /** For the palette: what the composer can offer right now. */
   readonly context: () => {
     readonly newDraft: boolean;
+    /** A new-thread draft that is not the open one holds something. */
+    readonly waitingDraft: boolean;
     readonly page: boolean;
     readonly workspaceMode: NewThreadWorkspaceMode | null;
     readonly threadId: string | null;
@@ -847,6 +950,8 @@ export interface Composer {
     readonly fallbackFor: string | null;
     /** The next message starts a fresh session. */
     readonly startsFresh: boolean;
+    /** What the compact chip switches to; null without one. */
+    readonly compactChoice: string | null;
   };
 }
 
@@ -857,6 +962,8 @@ export interface OutgoingRow {
   /** What it waits for. */
   readonly note: string;
   readonly canTakeBack: boolean;
+  /** What is sent with it, for the message to show meanwhile. */
+  readonly attachments: ReadonlyArray<SentAttachment>;
 }
 
 /** The thread's model changed elsewhere before a message arrived; the text says to what. */
@@ -910,7 +1017,7 @@ type ThreadKey = OrchestrationThread["id"];
 /** What a thread runs on. */
 type RunsOn = Pick<
   OrchestrationThread,
-  "id" | "modelSelection" | "interactionMode" | "selectionRevision"
+  "id" | "projectId" | "modelSelection" | "interactionMode" | "selectionRevision"
 >;
 
 /** A message or a resume not taken by the MC yet, with what was shown when the user asked. */
@@ -937,6 +1044,8 @@ type ReplyTo = RunsOn &
   Pick<OrchestrationThread, "runtimeMode"> &
   Partial<Pick<OrchestrationThread, "messages">>;
 
+type HistoryChoice = "compact" | "keep";
+
 /** A reply after Enter, with all it takes to send it, to ask again and to give it back. */
 interface SentReply {
   readonly kind: "reply";
@@ -950,13 +1059,15 @@ interface SentReply {
   readonly dispatchMode: "queue" | undefined;
   /** It starts a fresh session ("/clear"). */
   readonly startsOver: boolean;
+  /** What the user chose of the compaction they were offered before it; null for no offer. */
+  readonly history: HistoryChoice | null;
 }
 
 /** A new thread's first message with files, after Enter. */
 interface SentThread {
   readonly kind: "thread";
   readonly ids: TuiSendIds;
-  readonly draftId: string;
+  readonly draft: NewDraft;
   readonly content: DraftContent;
   readonly input: Omit<TuiCreateThreadInput, "attachments">;
   /** The MC was asked for the thread, and may have made it. */
@@ -1195,10 +1306,45 @@ export function createComposer(options: ComposerOptions): Composer {
     lastUsedModels.delete(selection.instanceId);
     lastUsedModels.set(selection.instanceId, selection);
   };
+  /** The models the environment's own providers offer. */
+  let listedModels: ReadonlyArray<ModelOption> = [];
+  /** Those, and the ones of a provider that only some project has on. */
   let modelOptions: ReadonlyArray<ModelOption> = [];
   let settings: ServerSettings = DEFAULT_SERVER_SETTINGS;
   // Every configured provider (signed out and disabled ones too), for the composer's notice.
   let providers: ReadonlyArray<ServerProvider> = [];
+  /** The MC has pushed its providers: they are newer than any `listModels` or config read. */
+  let providersPushed = false;
+  /** Whether the MC checks for new models alone; an older one would read every provider again. */
+  let catalogRefresh = false;
+  /** The provider switches of projects on other machines, as those last said (`askProviders`). */
+  const switchesThere = new Map<string, ProviderSwitches>();
+  const isElsewhere = (project: ProjectRow) =>
+    project.machineId !== undefined &&
+    project.machineId !== store.getState().shell?.machines?.[0]?.id;
+  const switchesIn = (projectId: string | null): ProviderSwitches => {
+    if (projectId === null) return {};
+    const project = projects().find((candidate) => candidate.id === projectId);
+    return project && isElsewhere(project)
+      ? (switchesThere.get(projectId) ?? {})
+      : providerSwitches(settings, projectId);
+  };
+  /** The providers as they stand for a project, its own switches applied. */
+  const providersIn = (projectId: string | null) =>
+    providersInProject(providers, switchesIn(projectId));
+  /** The models the prompt's project can be given. */
+  const offeredModels = () =>
+    modelsInProject(listedModels, providers, switchesIn(promptProjectId()));
+  /** Lists the models again after the providers or a project's switches changed. */
+  const relistModels = () => {
+    const own = Object.keys(settings.projectSettingsOverrides ?? {}).map((id) =>
+      providerSwitches(settings, id),
+    );
+    const on = [...own, ...switchesThere.values()].flatMap((switches) =>
+      Object.entries(switches).filter(([, enabled]) => enabled),
+    );
+    modelOptions = modelsInProject(listedModels, providers, Object.fromEntries(on));
+  };
   let named = {
     options: modelOptions,
     providers,
@@ -1215,6 +1361,12 @@ export function createComposer(options: ComposerOptions): Composer {
   >();
   /** The accounts the MC's usage hubs report, as its config last said. */
   let usageSources: UsageLimitSourceSnapshots = [];
+  const readConfig = (config: Awaited<ReturnType<typeof client.getServerConfig>>) => {
+    settings = config.settings;
+    if (!providersPushed) providers = config.providers ?? [];
+    usageSources = config.usageLimitSources ?? [];
+    catalogRefresh = config.environment?.capabilities?.modelCatalogRefresh === true;
+  };
   /** "/usage-limits" was asked in this thread: the driver whose limits show above the prompt. */
   let limitsShown: { readonly key: string; readonly driver: ServerProvider["driver"] } | null =
     null;
@@ -1236,13 +1388,56 @@ export function createComposer(options: ComposerOptions): Composer {
       options.startsFresh?.(selection.id) === true
     );
   };
+  /**
+   * What the draft asks in a side chat; null when it is an ordinary message. On an MC that has no
+   * side chats the command is the provider's where it has one of the name, else it is refused.
+   */
+  const askedBeside = (draft: Draft): string | null => {
+    const { selection } = store.getState();
+    if (newDraft || openPage() || draft.editing || selection?.kind !== "thread") return null;
+    const question = options.sideChats ? sideQuestion(draft.text) : null;
+    if (question === null || options.sideChats?.has(selection.id) === true) return question;
+    const name = /^\/(\S+)/.exec(draft.text.trim())?.[1]?.toLowerCase();
+    const active = activeProvider();
+    const own = active ? providerInFolder(active, skillsCwd()).slashCommands : [];
+    return own?.some((command) => command.name.toLowerCase() === name) ? null : question;
+  };
   const startsFresh = (key: string | null) => key !== null && fresh.has(key) && canStartFresh();
+  /** Threads whose next message goes with the full history, though compacting is offered. */
+  const keepsHistory = new Set<string>();
+  /** What compacting a long idle thread before the prompt's message would summarise, or null. */
+  const compactChip = (): number | null => {
+    const detail = newDraft || openPage() ? null : selectedDetail();
+    const key = target();
+    if (!detail || key === null || startsFresh(key) || draftFor(key).editing || isWorking(detail))
+      return null;
+    return offeredCompaction(rowOf(detail.id)?.compactOffer, activeProvider(), nowMs());
+  };
+  const toggleCompactFirst = () => {
+    const key = target();
+    if (key === null || compactChip() === null) {
+      store.setStatus("There is nothing to compact before this message.", "info");
+      return;
+    }
+    if (!keepsHistory.delete(key)) keepsHistory.add(key);
+    publish();
+  };
   /** Answer "/clear": nothing is sent, and the thread's next message starts over. */
   const armFresh = (key: string) => {
     fresh.add(key);
     setDraft(key, (current) => ({ ...current, text: "" }));
     store.setStatus("The next message starts a fresh session.", "info");
     publish();
+  };
+  const modeCommand = (name: string) =>
+    MODE_COMMANDS.find((entry) => entry.name === name.toLowerCase());
+  /** Answers "/plan" and "/default": the mode switches, and nothing is sent. */
+  const switchMode = (name: string): boolean => {
+    const command = modeCommand(name);
+    if (!command) return false;
+    setDraft(target(), (current) => ({ ...current, text: "" }));
+    setInteractionMode(command.mode);
+    return true;
   };
   /** Whether there was one to dismiss: the next message goes on in the session as it is. */
   const dismissFresh = (): boolean => {
@@ -1253,6 +1448,11 @@ export function createComposer(options: ComposerOptions): Composer {
     publish();
     return true;
   };
+  /** Whether "/<name>" asks in a side chat on the open thread's MC, not in the thread. */
+  const offersBeside = (name: string) => {
+    const threadId = selectedDetail()?.id;
+    return sideCommand(name) && threadId !== undefined && options.sideChats?.has(threadId) === true;
+  };
   /**
    * A provider's own commands, with "/usage-limits" where the MC knows its limits. Never its
    * "/clear": that would end a session HAL-C2 still takes to be running.
@@ -1260,7 +1460,7 @@ export function createComposer(options: ComposerOptions): Composer {
   const providerCommands = (provider: ServerProvider | undefined) =>
     (
       withUsageLimitsCommands(provider ? [provider] : [], usageSources)[0]?.slashCommands ?? []
-    ).filter((command) => command.name.toLowerCase() !== FRESH_COMMAND.name);
+    ).filter(({ name }) => name.toLowerCase() !== FRESH_COMMAND.name && !offersBeside(name));
   /** The models a message can name, by what it holds; read again when one of the lists changes. */
   const namedModels = () => {
     if (named.options !== modelOptions || named.providers !== providers) {
@@ -1291,8 +1491,21 @@ export function createComposer(options: ComposerOptions): Composer {
     publish();
   };
   const nowMs = () => options.nowMs?.() ?? Date.now();
-  /** The limits of one driver's accounts (this machine's and its hubs'), a row each. */
-  const limitRows = (driver: ServerProvider["driver"]): string[] => {
+  /** An account's window in its colour, or the warning's once nearly spent, which it says too. */
+  const limitPart = (text: string, member: LimitPoolMember) =>
+    remainingPercent(member.window) <= NEARLY_SPENT
+      ? chunk(`${text} · nearly spent`, { fg: palette.warning })
+      : chunk(text, { fg: readableColour(limitColour(member.account)) ?? palette.dim });
+  /** An account by its name; one known only by an email stays unnamed, as it is hidden here. */
+  const limitName = ({ displayName }: LimitAccount, at: number) =>
+    displayName === null || displayName.includes("@")
+      ? `account ${at + 1}`
+      : printable(displayName);
+  /**
+   * The limits of one driver's accounts (this machine's and its hubs'): a row for each window,
+   * and one for each account when they are several.
+   */
+  const limitRows = (driver: ServerProvider["driver"]): StyledText[] => {
     const now = nowMs();
     const shown = new Map([
       [
@@ -1307,31 +1520,53 @@ export function createComposer(options: ComposerOptions): Composer {
     const pool = collectLimitPools(collectLimitAccounts(shown as never), now).find(
       (candidate) => candidate.driver === driver,
     );
-    const rows = [...collectLimitNotices(shown as never)];
-    if (!pool) return [...rows, `${label}: no limits reported.`];
+    const plain = (text: string) => styled(chunk(text, { fg: palette.dim }));
+    const rows = collectLimitNotices(shown as never).map(plain);
+    if (!pool) return [...rows, plain(`${label}: no limits reported.`)];
+    const several = pool.accounts.length > 1;
     for (const window of pool.windows) {
       const resets = window.members
         .map((member) => formatResetsIn(member.window, now))
         .find(Boolean);
+      const left = `${label} ${window.label}: ${window.remainingPercent}% left`;
       rows.push(
-        [`${label} ${window.label}: ${window.remainingPercent}% left`, resets]
-          .filter(Boolean)
-          .join(" · "),
+        styled(
+          several ? chunk(left, { fg: palette.dim }) : limitPart(left, window.members[0]!),
+          resets ? chunk(` · ${resets}`, { fg: palette.dim }) : null,
+        ),
       );
     }
+    if (several)
+      pool.accounts.forEach((account, at) => {
+        const parts = pool.windows.flatMap((window) =>
+          window.members.flatMap((member) =>
+            member.account === account
+              ? [
+                  chunk(" · ", { fg: palette.dim }),
+                  limitPart(`${window.label} ${remainingPercent(member.window)}% left`, member),
+                ]
+              : [],
+          ),
+        );
+        rows.push(styled(chunk(`  ${limitName(account, at)}`, { fg: palette.dim }), ...parts));
+      });
     return rows;
   };
   // No draft this composer opens is number 0, so nothing asked for one of them lands here.
+  const revived = (draft: NewDraft, draftId: string): NewDraft => ({
+    ...draft,
+    draftId,
+    originKey: null,
+    sending: false,
+    // The composer that asked is gone, and its answer with it: `resumeNewThread` asks again.
+    ...(draft.providersThere !== undefined && { providersThere: "unasked" }),
+  });
   let newDraft: NewDraft | null = options.kept?.newDraft
-    ? {
-        ...options.kept.newDraft,
-        draftId: "draft-0",
-        originKey: null,
-        sending: false,
-        // The composer that asked is gone, and its answer with it: `resumeNewThread` asks again.
-        ...(options.kept.newDraft.providersThere !== undefined && { providersThere: "unasked" }),
-      }
+    ? revived(options.kept.newDraft, "draft-0")
     : null;
+  let waiting: ReadonlyArray<WaitingDraft> = (options.kept?.waiting ?? []).map(
+    ({ draft, content }, at) => ({ draft: revived(draft, `kept-${at}`), content }),
+  );
   let picker: Picker | null = null;
   /** The chrome rows by source, so a one-line prompt or a popover can drop some (ChatView). */
   let chromeParts = {
@@ -1362,8 +1597,6 @@ export function createComposer(options: ComposerOptions): Composer {
   /** The last mode change on each thread that failed, so a resume waiting on one knows. */
   const failedModes = new Map<string, { readonly reason: string }>();
   const sendingDraft = () => newDraft?.sending === true;
-  /** A first message that was not sent, waiting for the draft it goes back into. */
-  let unsent: Draft | null = options.kept?.unsent ?? null;
   /**
    * The threads being made without files, a draft closed meanwhile included: under no ids of
    * their own, they cannot be asked for again.
@@ -1388,6 +1621,8 @@ export function createComposer(options: ComposerOptions): Composer {
 
   /** Edited queued messages being saved: their files stay until the MC has answered. */
   const savingEdits = new Set<DraftContent>();
+  /** Asks from pages on their way: they name their files, whatever the draft holds by now. */
+  const asking = new Set<{ readonly content: DraftContent; readonly place: string }>();
   /** Every file still wanted, and the machine whose MC is to have it (null: not known yet). */
   const heldFiles = () => {
     const held: Array<{ file: DraftFile; place: string | null }> = [];
@@ -1395,17 +1630,25 @@ export function createComposer(options: ComposerOptions): Composer {
       for (const file of content?.files ?? []) held.push({ file, place });
     };
     const project = newDraft ? newProject() : null;
+    const page = openPage();
+    if (page) pagePlaces.set(page.key, pagePlace(page));
     for (const [key, draft] of drafts) {
       const place =
         key === NEW_TARGET
           ? project && machineOf(project)
-          : (threadMachine(key.slice(threadTarget("").length)) ?? "");
+          : key.startsWith(threadTarget(""))
+            ? (threadMachine(key.slice(threadTarget("").length)) ?? "")
+            : (pagePlaces.get(key) ?? null);
       hold(draft, place);
       hold(draft.editing?.stashed, place);
       hold(draft.editing?.returned, place);
     }
-    hold(unsent, null);
+    for (const { draft, content } of waiting) {
+      const itsProject = projects().find(({ id }) => id === draft.projectId);
+      hold(content, itsProject ? machineOf(itsProject) : null);
+    }
     for (const edit of savingEdits) hold(edit, null);
+    for (const { content, place } of asking) hold(content, place);
     // A message that waits goes to the machine its thread is on by then.
     for (const { lane, content } of uploads.outgoing())
       hold(content, sentThread(lane) ? null : (threadMachine(lane) ?? ""));
@@ -1414,6 +1657,9 @@ export function createComposer(options: ComposerOptions): Composer {
         held.push({ file, place: threadMachine(threadId) ?? "" });
     return held;
   };
+  // Where the files of each page's draft go: a page that is not open says nothing of itself.
+  const pagePlaces = new Map<string, string>();
+  const pagePlace = (page: ComposerPage) => page.machineId ?? threadMachine("") ?? "";
   const uploads = createUploads({
     client,
     online: !options.offline?.(),
@@ -1431,6 +1677,12 @@ export function createComposer(options: ComposerOptions): Composer {
   const projects = () => store.getState().shell?.projects ?? [];
   const rowOf = (threadId: string) =>
     store.getState().shell?.threads.find((thread) => thread.id === threadId);
+  /** The machine of the selected thread while it is away; null when it can be reached. */
+  const awayMachine = (): string | null => {
+    const { selection } = store.getState();
+    const row = selection?.kind === "thread" ? rowOf(selection.id) : undefined;
+    return row?.offline ? printable(row.machine ?? "Its machine") : null;
+  };
   const selectedDetail = (): OrchestrationThread | null => {
     const current = store.getState();
     const selection = current.selection;
@@ -1514,8 +1766,9 @@ export function createComposer(options: ComposerOptions): Composer {
    * A started thread never comes here: it shows what it runs (`threadModel`).
    */
   const runnable = (selection: ModelSelection | null): ModelSelection | null => {
+    const accounts = providersIn(promptProjectId());
     const chosen = selection
-      ? providers.find((provider) => provider.instanceId === selection.instanceId)
+      ? accounts.find((provider) => provider.instanceId === selection.instanceId)
       : undefined;
     // An account the config has not named (or not yet loaded) is taken at its word.
     if (selection && (!chosen || providerReady(chosen))) return selection;
@@ -1525,14 +1778,14 @@ export function createComposer(options: ComposerOptions): Composer {
         createModelSelection(instanceId, model, keptFor(instanceId, model) ?? picked?.options),
       );
     if (selection && chosen) {
-      for (const candidate of providers) {
+      for (const candidate of accounts) {
         if (!providerReady(candidate) || candidate.driver !== chosen.driver) continue;
         if (candidate.instanceId === chosen.instanceId) continue;
         const slug = fallbackModelSlug(candidate, selection.model);
         if (slug !== null) return on(candidate.instanceId, slug, selection);
       }
     }
-    for (const candidate of providers) {
+    for (const candidate of accounts) {
       const slug = providerReady(candidate) ? defaultModelSlug(candidate) : null;
       if (slug !== null) return on(candidate.instanceId, slug);
     }
@@ -1541,6 +1794,11 @@ export function createComposer(options: ComposerOptions): Composer {
   /** What a started thread's composer shows: the user's pick, else what it runs, never another account. */
   const threadModel = (detail: RunsOn): ModelSelection | null =>
     modelOverrides.get(detail.id)?.selection ?? ownModel(detail.modelSelection);
+  /** A subagent whose agent has not said its effort: the model's default would be a guess. */
+  const effortUnreported = (detail: RunsOn): boolean =>
+    !modelOverrides.has(detail.id) &&
+    isSubagentThread(rowOf(detail.id) ?? {}) &&
+    getReasoningEffort(detail.modelSelection) === null;
   /** A thread's selection on its own account, a model saved under an alias ("5.4") named as listed. */
   const ownModel = (selection: ModelSelection | null | undefined): ModelSelection | null => {
     if (!selection) return null;
@@ -1556,7 +1814,9 @@ export function createComposer(options: ComposerOptions): Composer {
   const handsOff: Composer["handsOff"] = (detail) => {
     const next = threadModel(detail)?.instanceId;
     if (detail.ranOnInstance === undefined || next === detail.ranOnInstance) return false;
-    return providers.some((account) => account.instanceId === next && providerReady(account));
+    return providersIn(detail.projectId).some(
+      (account) => account.instanceId === next && providerReady(account),
+    );
   };
   /** Whether the draft's project's machine can run a picked model. */
   const runsThere = (draft: NewDraft, selection: ModelSelection): boolean => {
@@ -1591,6 +1851,8 @@ export function createComposer(options: ComposerOptions): Composer {
     draft.pickedRuntime ?? newThreadRuntime(draft.projectId, newProject());
   /** Only the newest question counts: an earlier one may be answered after it was asked again. */
   let providerAsks = 0;
+  const stillAsking = (project: { readonly title: string } | null | undefined) =>
+    `Still asking ${project?.title}'s machine what it can run.`;
   /** Asks a cluster member's project which accounts its machine has. */
   const askProviders = (draftId: string, project: ReturnType<typeof projects>[number]) => {
     if (!project.machineId) return;
@@ -1599,15 +1861,37 @@ export function createComposer(options: ComposerOptions): Composer {
       if (ask !== providerAsks) return;
       if (newDraft?.draftId !== draftId || newDraft.projectId !== project.id) return;
       newDraft = { ...newDraft, providersThere: there };
+      if (store.getState().status === stillAsking(project)) store.setStatus("");
       publish();
     };
     void track(
-      client.getServerConfig(project.workspaceRoot).then(
-        (config) => answered(config.providers),
+      client.getServerConfig(project.workspaceRoot, project.id).then(
+        (config) => {
+          const switches = providerSwitches(config.settings, idOnItsMachine(project));
+          switchesThere.set(project.id, switches);
+          relistModels();
+          answered(config.providers && providersInProject(config.providers, switches));
+        },
         // The MC refuses an account a machine lacks, but not a model: the thread
         // would be made and its run fail. A pick is not sent until this is known.
         () => answered("unasked"),
       ),
+    );
+  };
+  /** Reads what a project on another machine turned off there; nothing to ask for one here. */
+  const askSwitches = async (projectId: string | null): Promise<void> => {
+    const project = projects().find((candidate) => candidate.id === projectId);
+    if (!project || !isElsewhere(project)) return;
+    const machine = store.getState().shell?.machines?.find(({ id }) => id === project.machineId);
+    if (machine?.online === false) return;
+    await client.getServerConfig(project.workspaceRoot, project.id).then(
+      (config) => {
+        switchesThere.set(project.id, providerSwitches(config.settings, idOnItsMachine(project)));
+        relistModels();
+        refreshModelPicker();
+      },
+      // Unread, the last answer stands: the MC refuses a turn on one that is off.
+      () => {},
     );
   };
   // A page's ask runs where the user picked, else where the MC says; on the model a new
@@ -1621,14 +1905,12 @@ export function createComposer(options: ComposerOptions): Composer {
   /**
    * The model new threads in a project start on: what the MC that owns the project
    * says, else the project's own, even on an account that is off (`runnable` falls
-   * back from it, keeping its options, upstream #23957), else the environment's.
+   * back from it, keeping its options, upstream #23957) but not one the user hid, else
+   * the environment's.
    */
   const newThreadModel = (projectId: string | null, project: ProjectRow | null | undefined) => {
     if (project?.newThreadModelSelection) return project.newThreadModelSelection;
-    const resolved = resolveProjectSettings(settings, projectId as never, project);
-    return (
-      resolved.overrides.defaultModelSelection ?? resolved.settings.defaultModelSelection ?? null
-    );
+    return projectDefaultModel(settings, projectId as never, project);
   };
   /** The access new threads in a project start with: the owning MC's word, else the settings here. */
   const newThreadRuntime = (
@@ -1803,6 +2085,19 @@ export function createComposer(options: ComposerOptions): Composer {
     );
   };
 
+  /**
+   * The folder whose skills and commands are offered. A worktree that was removed (the MC
+   * finds no checkout there) is made again from its project before the next turn, so its
+   * project's stand in for it.
+   */
+  const skillsCwd = () => {
+    const detail = newDraft || openPage() ? null : selectedDetail();
+    if (!detail?.worktreePath || store.getState().vcsStatus?.isRepo !== false) return composerCwd();
+    return (
+      projects().find((project) => project.id === detail.projectId)?.workspaceRoot ?? composerCwd()
+    );
+  };
+
   // ── Publishing ───────────────────────────────────────────────────────────
 
   const autoRows = (text: string) => {
@@ -1825,8 +2120,9 @@ export function createComposer(options: ComposerOptions): Composer {
     // An effort the prompt asks for (Ultrathink) is the one shown.
     const effort =
       promptEffort(modelOptions, model, draft.text)?.value ??
-      reasoningChoicesForSelection(modelOptions, model)?.selectedId ??
-      null;
+      (detail && effortUnreported(detail)
+        ? null
+        : (reasoningChoicesForSelection(modelOptions, model)?.selectedId ?? null));
     const readout = model && effort ? effortReadout(modelOptions, model, effort) : null;
     const effortBars =
       (options.effortDisplay?.() ?? "label") === "bars" ? (readout?.bars ?? null) : null;
@@ -1839,7 +2135,12 @@ export function createComposer(options: ComposerOptions): Composer {
             chunk(barGlyphs(effortBars.count).slice(effortBars.filled), { fg: palette.dim }),
             chunk(" ▾", { fg: palette.text }),
           )
-        : footerChip("effort", readout?.label ?? effort ?? "—", { muted: !effort, dropdown: true });
+        : footerChip(
+            "effort",
+            // "Max (capped to Extra High)" would push the permissions off a narrow footer.
+            (readout?.label ?? effort ?? "—").replace(/ \(capped to (.+)\)$/, " → $1"),
+            { muted: !effort, dropdown: true },
+          );
     const interactionMode: ProviderInteractionMode = newDraft
       ? newDraft.interactionMode
       : page
@@ -1853,21 +2154,26 @@ export function createComposer(options: ComposerOptions): Composer {
         ? pageRuntime(page)
         : (detail?.runtimeMode ?? "full-access");
     const project = newProject();
+    const away = awayMachine();
     const placeholder = newDraft
       ? project
         ? `What should we build in ${project.title}?`
         : "What should we build?"
       : page
-        ? `Write on ${page.title}, / for a kind of block, or @agent to ask an agent`
+        ? page.on === "deck"
+          ? `Ask an agent about the deck ${page.title}`
+          : `Write on ${page.title}, / for a kind of block, or @agent to ask an agent`
         : detail
           ? "Ask anything, @tag files/folders, $use skills, or / for commands"
           : store.getState().selection?.kind === "project"
             ? threadKeys()
               ? `Enter to expand · ${threadKeys()} to pick a thread`
               : "Enter to expand, then pick a thread"
-            : threadKeys()
-              ? `Select a thread with ${threadKeys()} or click`
-              : "Click a thread to select it";
+            : away
+              ? `${away} is offline`
+              : threadKeys()
+                ? `Select a thread with ${threadKeys()} or click`
+                : "Click a thread to select it";
     const surfaceWidth = composerSurfaceWidth(options.chatWidth());
     const compact = surfaceWidth < COMPACT_SURFACE_WIDTH;
     // A page's agent asks its questions in its thread.
@@ -1930,11 +2236,17 @@ export function createComposer(options: ComposerOptions): Composer {
       token: model.token,
       label: modelChip(model),
     }));
-    const contexts = (draft.contexts ?? []).map((record) => ({
-      id: record.contextId as string,
-      kind: record.kind as string,
-      label: clip(record.label, 32),
-    }));
+    const elsewhere = threadsElsewhere(draft, promptMachine());
+    const contexts = (draft.contexts ?? []).map((record) => {
+      const away = elsewhere.find((thread) => thread === record);
+      return {
+        id: record.contextId as string,
+        kind: record.kind as string,
+        label: away
+          ? `${clip(record.label, 24)} · ${clip(machineLabel(away.environmentId), 16)}`
+          : clip(record.label, 32),
+      };
+    });
     const citations = (draft.citations ?? []).map(({ id, citation }) => ({
       id,
       label: clip(`“${citation.comment ?? citation.text}”`.replace(/\s+/g, " "), 32),
@@ -1951,7 +2263,9 @@ export function createComposer(options: ComposerOptions): Composer {
           ? "editing queued message · Esc to cancel"
           : failedUpload
             ? `${failedUpload} ↻ uploads it again.`
-            : ((key === null ? undefined : resumeRefusal(key, detail)) ?? providerNotice(model));
+            : ((key === null ? undefined : resumeRefusal(key, detail)) ??
+              providerNotice(model) ??
+              elsewhereNotice(elsewhere));
     // Wrapped to the box by word, so the way to fix it is never cut off.
     const noticeRoom = Math.max(8, surfaceWidth - 6);
     const noticeLines: string[] = [];
@@ -1970,20 +2284,28 @@ export function createComposer(options: ComposerOptions): Composer {
     const asked = detail ? childRequestOf(detail.id) : undefined;
     const childQuestion = asked ? (options.childQuestion?.() ?? null) : null;
     const askedOpen = asked?.kind === "approval" ? "Review" : "Answer";
-    const childRequest = asked &&
-      !childQuestion?.open && {
-        text: clip(
-          childQuestion?.text.replace(/\s+/g, " ") ??
-            (asked.kind === "approval"
-              ? "A subagent needs approval"
-              : "A subagent needs an answer"),
-          Math.max(8, noticeRoom - askedOpen.length - 3),
-        ),
-        open: askedOpen,
-        action: childQuestion ? ("userInput.reopen" as const) : ("thread.open" as const),
-        payload: { key: threadKey(asked.threadId) },
-      };
-    const limitLines =
+    const besideAsks = !asked && detail ? rowOf(detail.id)?.sideChatRequest : undefined;
+    const childRequest =
+      (besideAsks && {
+        text: `Side chat needs ${besideAsks.kind === "approval" ? "approval" : "an answer"}`,
+        open: besideAsks.kind === "approval" ? "Review" : "Answer",
+        action: "thread.open" as const,
+        payload: { key: threadKey(besideAsks.threadId) },
+      }) ||
+      (asked &&
+        !childQuestion?.open && {
+          text: clip(
+            childQuestion?.text.replace(/\s+/g, " ") ??
+              (asked.kind === "approval"
+                ? "A subagent needs approval"
+                : "A subagent needs an answer"),
+            Math.max(8, noticeRoom - askedOpen.length - 3),
+          ),
+          open: askedOpen,
+          action: childQuestion ? ("userInput.reopen" as const) : ("thread.open" as const),
+          payload: { key: threadKey(asked.threadId) },
+        });
+    const shownLimits =
       limitsShown !== null && limitsShown.key === key ? limitRows(limitsShown.driver) : [];
     const freshNotice = startsFresh(key) ? "The next message starts a fresh session" : null;
     chromeParts = {
@@ -1995,7 +2317,7 @@ export function createComposer(options: ComposerOptions): Composer {
         noticeLines.length +
         (childRequest ? 1 : 0) +
         (fallback ? fallback.lines.length + 1 : 0) +
-        limitLines.length +
+        shownLimits.length +
         (freshNotice ? 1 : 0),
       references:
         references.length + models.length + contexts.length + citations.length > 0 ? 1 : 0,
@@ -2008,8 +2330,12 @@ export function createComposer(options: ComposerOptions): Composer {
       chromeParts.context +
       chromeParts.notice +
       chromeParts.references;
+    // What is asked in a side chat neither stops nor steers the turn that runs here.
+    const stops = working && askedBeside(draft) === null;
     const footerWidth = Math.max(1, surfaceWidth - 2);
     const showOptions = footerWidth >= 24;
+    const compacts = compactChip();
+    const keeps = key !== null && keepsHistory.has(key);
     return {
       target: key,
       routeKind: newDraft ? "draft" : "server",
@@ -2030,7 +2356,7 @@ export function createComposer(options: ComposerOptions): Composer {
       // The legacy footer lets Stop win, which hides Submit answer behind a
       // running turn (a question always arrives mid-turn) and labels Esc as
       // stop while Esc defers the question; the open question wins here.
-      primaryAction: answering ? "Submit answer" : working ? "Stop" : "Send",
+      primaryAction: answering ? "Submit answer" : stops ? "Stop" : "Send",
       selectedInstanceId: model?.instanceId ?? null,
       selectedModel: model?.model ?? null,
       effort,
@@ -2052,8 +2378,12 @@ export function createComposer(options: ComposerOptions): Composer {
       surfaceWidth,
       inputFocused,
       answering,
-      caption: answering
-        ? styled(chunk("pick an option above, then Enter to submit", { fg: palette.dim }))
+      caption: question
+        ? styled(
+            question.visibleOptions > 0
+              ? chunk("pick an option above, then Enter to submit", { fg: palette.dim })
+              : null,
+          )
         : styled(
             chunk(promptKey(), { fg: palette.accent }),
             draft.text.length > 0
@@ -2089,6 +2419,14 @@ export function createComposer(options: ComposerOptions): Composer {
           chunk(" ▾", { fg: palette.dim }),
         ),
         showOptions,
+        compact:
+          compacts === null
+            ? null
+            : footerChip(
+                keyName("composer.compactFirst.toggle"),
+                `${keeps ? "Keep" : "Compact"} ${formatTokens(compacts)}`,
+                { active: !keeps, muted: keeps },
+              ),
         primary: answering
           ? styled(
               chunk(`▸ ${question?.primary ?? "Submit answer"}`, {
@@ -2096,7 +2434,7 @@ export function createComposer(options: ComposerOptions): Composer {
               }),
               chunk(" ⏎", { fg: palette.dim }),
             )
-          : working
+          : stops
             ? styled(chunk("■ Stop", { fg: palette.error }), chunk(" Esc", { fg: palette.dim }))
             : styled(
                 chunk("▸ Send", { fg: hasText ? palette.accent : palette.dim }),
@@ -2108,7 +2446,8 @@ export function createComposer(options: ComposerOptions): Composer {
       noticeLines,
       childRequest: childRequest || null,
       fallback,
-      limitLines,
+      limitLines: shownLimits.map(plainText),
+      limitRows: shownLimits,
       freshNotice,
       chromeRows,
     };
@@ -2123,11 +2462,6 @@ export function createComposer(options: ComposerOptions): Composer {
     return option?.buttonLabel ?? option?.label ?? model.model;
   };
 
-  const providerName = (provider: ServerProvider) =>
-    provider.displayName ??
-    PROVIDER_DISPLAY_NAMES[provider.driver] ??
-    provider.driver ??
-    provider.instanceId;
   /** The account a selection runs on, as the user knows it. */
   const providerLabel = (model: ModelSelection): string => {
     const provider = providers.find((candidate) => candidate.instanceId === model.instanceId);
@@ -2192,11 +2526,15 @@ export function createComposer(options: ComposerOptions): Composer {
 
   /** Why the selected model's provider cannot run a turn right now, and how to fix it. */
   const providerNotice = (model: ModelSelection | null): string | null => {
+    const projectId = promptProjectId();
     const provider = model
-      ? providers.find((candidate) => candidate.instanceId === model.instanceId)
+      ? providersIn(projectId).find((candidate) => candidate.instanceId === model.instanceId)
       : undefined;
     if (!provider) return null;
     const name = providerName(provider);
+    if (switchesIn(projectId)[provider.instanceId] === false) {
+      return `${name} is turned off for this project: turn it on in Project settings, or pick another model.`;
+    }
     const palette = keyName("palette.open");
     const then = `then ${palette === null ? "" : `${palette} → `}Refresh providers`;
     if (provider.enabled === false) {
@@ -2651,9 +2989,10 @@ export function createComposer(options: ComposerOptions): Composer {
   const loadModels = () =>
     track(
       client.listModels().then((models) => {
-        modelOptions = models;
+        if (!providersPushed) listedModels = models;
+        relistModels();
         publish();
-        return models;
+        return modelOptions;
       }),
     );
 
@@ -2680,8 +3019,22 @@ export function createComposer(options: ComposerOptions): Composer {
       value: JSON.stringify({ instanceId: option.instanceId, model: option.model }),
     };
   };
+  /** What an update of its provider brings: choosing one goes to that provider's settings. */
+  const behindUpdateRows = (needle: string): SelectOption[] =>
+    modelsBehindUpdates(providers)
+      .filter(({ label, providerLabel }) =>
+        [label, providerLabel].some((text) => text.toLowerCase().includes(needle)),
+      )
+      .map(({ instanceId, label, providerLabel, minVersion }) => ({
+        label,
+        description: `update ${providerLabel} to v${minVersion} or newer to use it · settings ▸`,
+        value: JSON.stringify({ updateOf: instanceId, label }),
+      }));
   const modelPickerOptions = (models: ReadonlyArray<ModelOption>): SelectOption[] => {
     const needle = modelQuery.trim().toLowerCase();
+    return [...offeredModelRows(models, needle), ...behindUpdateRows(needle)];
+  };
+  const offeredModelRows = (models: ReadonlyArray<ModelOption>, needle: string): SelectOption[] => {
     if (needle !== "") {
       return models
         .filter((option) =>
@@ -2720,7 +3073,7 @@ export function createComposer(options: ComposerOptions): Composer {
   const searchModels = (query: string) => {
     modelQuery = query;
     updatePicker("model", (current) => {
-      const options = modelPickerOptions(modelOptions);
+      const options = modelPickerOptions(offeredModels());
       return {
         ...current,
         query,
@@ -2733,8 +3086,9 @@ export function createComposer(options: ComposerOptions): Composer {
   /** Rebuild the open model picker's rows, the highlight staying on the same row when it is still listed. */
   const refreshModelPicker = (focus?: string) => {
     updatePicker("model", (current) => {
+      if (current.status === "loading") return current;
       const at = focus ?? current.options[current.index]?.value;
-      const options = modelPickerOptions(modelOptions);
+      const options = modelPickerOptions(offeredModels());
       const row = options.findIndex((option) => option.value === at);
       return {
         ...current,
@@ -2794,9 +3148,25 @@ export function createComposer(options: ComposerOptions): Composer {
     return true;
   };
 
+  /**
+   * Has the MC look for models published since it last did. What it finds arrives as any other
+   * change of its providers does, and the open picker lists it.
+   */
+  const checkForNewModels = () => {
+    if (!catalogRefresh) return;
+    // A check that fails leaves the models that are listed.
+    void track(
+      client.mcCall("server.refreshProviders", { modelCatalogOnly: true }).then(
+        () => {},
+        () => {},
+      ),
+    );
+  };
+
   const openModelPicker = () => {
     if (toggles("model")) return;
     if (!newDraft && !openPage() && !selectedDetail()) return;
+    checkForNewModels();
     const selection = activeModel();
     modelQuery = "";
     openPicker({
@@ -2806,9 +3176,13 @@ export function createComposer(options: ComposerOptions): Composer {
       options: [],
       index: 0,
     });
-    // Reload on every open: the server's provider list may have changed.
+    // Reload on every open: the server's provider list may have changed, and so may what a
+    // project on another machine has turned off there. That machine may be slow to answer, so
+    // the list does not wait for it.
+    void track(askSwitches(promptProjectId()));
     void loadModels().then(
-      (models) => {
+      () => {
+        const models = offeredModels();
         // An older model that is the selection opens with its provider's older models shown.
         const chosen = models.find(
           (model) => model.instanceId === selection?.instanceId && model.model === selection.model,
@@ -2825,7 +3199,7 @@ export function createComposer(options: ComposerOptions): Composer {
           : -1;
         updatePicker("model", (current) => ({
           ...current,
-          status: models.length > 0 ? "ready" : "empty",
+          status: options.length > 0 ? "ready" : "empty",
           options,
           index: Math.max(0, at),
         }));
@@ -3182,7 +3556,7 @@ export function createComposer(options: ComposerOptions): Composer {
   // ── Controls ─────────────────────────────────────────────────────────────
 
   const setModel = (instanceId: string, model: string) => {
-    const option = modelOptions.find(
+    const option = offeredModels().find(
       (candidate) => candidate.instanceId === instanceId && candidate.model === model,
     );
     if (!option) return;
@@ -3265,12 +3639,16 @@ export function createComposer(options: ComposerOptions): Composer {
       if (!detail) return;
       pickOnThread(detail, next);
     }
-    const label =
-      modelOptionStates(modelOptions, selection).find((option) => option.id === id)?.label ??
-      "Effort";
+    const trait = modelOptionStates(modelOptions, selection).find((option) => option.id === id);
     const reasoning = reasoningChoicesForSelection(modelOptions, selection)?.descriptorId === id;
+    const chosen =
+      typeof value === "boolean"
+        ? value
+          ? "on"
+          : "off"
+        : (trait?.choices.find((choice) => choice.id === value)?.label ?? value);
     store.setStatus(
-      `${reasoning ? "Effort" : label} → ${typeof value === "boolean" ? (value ? "on" : "off") : value} ${whenPickRuns(next)}`,
+      `${reasoning ? "Effort" : (trait?.label ?? "Effort")} → ${chosen} ${whenPickRuns(next)}`,
       "success",
     );
     publish();
@@ -3327,11 +3705,14 @@ export function createComposer(options: ComposerOptions): Composer {
       store.setStatus("This model has no options.", "info");
       return;
     }
+    // Fast mode not chosen is off; whether a model thinks is then the model's own default.
     const shown = (trait: ModelOptionState) =>
       trait.type === "boolean"
         ? trait.value === true
           ? "on"
-          : "off"
+          : trait.value === null && trait.id === "thinking"
+            ? "default"
+            : "off"
         : (trait.choices.find((choice) => choice.id === trait.value)?.label ?? "—");
     pick({
       title: "options",
@@ -3664,7 +4045,7 @@ export function createComposer(options: ComposerOptions): Composer {
    * workspace (port of ChatView's `openNewThread`). The payload's `checkout` is where it
    * works instead; a draft already open moves there with what is typed in it.
    */
-  const openNewThread = (payload: unknown) => {
+  const openNewThread = (payload: unknown, content?: Draft) => {
     const checkout = field(payload, "checkout") as DraftCheckout | undefined;
     // One that is already sent goes on being made behind the fresh one.
     if (newDraft && !newDraft.sending) {
@@ -3676,6 +4057,12 @@ export function createComposer(options: ComposerOptions): Composer {
       publish();
       return;
     }
+    // The last one left is opened again, unless the user asks for another project.
+    const wanted = field(payload, "projectKey");
+    const left = waiting.findLast(
+      ({ draft }) => typeof wanted !== "string" || draft.projectId === idFromKey(wanted),
+    );
+    if (left && !checkout && !content) return openWaiting(left);
     const current = store.getState();
     const selection = current.selection;
     const detail = selection?.kind === "thread" ? selectedDetail() : null;
@@ -3729,9 +4116,8 @@ export function createComposer(options: ComposerOptions): Composer {
       tied: false,
       ...(checkout && onCheckout(checkout)),
     };
-    drafts.delete(NEW_TARGET);
-    if (unsent) drafts.set(NEW_TARGET, unsent);
-    unsent = null;
+    if (content) drafts.set(NEW_TARGET, content);
+    else drafts.delete(NEW_TARGET);
     closePicker();
     options.setMode("newThread");
     publish();
@@ -3763,6 +4149,44 @@ export function createComposer(options: ComposerOptions): Composer {
     }
   };
 
+  /** The open draft makes room: what it holds waits in the thread list. */
+  const setAside = () => {
+    const content = drafts.get(NEW_TARGET);
+    // One already sent comes back by itself if it fails.
+    if (newDraft && !newDraft.sending && content)
+      waiting = [...waiting, { draft: newDraft, content }];
+  };
+
+  const openWaiting = (next: WaitingDraft | undefined) => {
+    if (!next) return;
+    if (switchPending) {
+      store.setStatus("Wait for the branch switch to finish.", "info");
+      return;
+    }
+    if (newDraft && !newDraft.sending && waitsForImage("Open it")) return;
+    setAside();
+    waiting = waiting.filter((entry) => entry !== next);
+    closePicker();
+    stopFollowingClone();
+    newDraft = null;
+    // Its project was removed meanwhile: the text goes on where a new thread would.
+    if (!projects().some(({ id }) => id === next.draft.projectId)) {
+      openNewThread({}, next.content);
+      return;
+    }
+    newDraft = next.draft;
+    drafts.set(NEW_TARGET, next.content);
+    options.setMode("newThread");
+    resumeNewThread(selectionKey(store.getState().selection));
+    publish();
+  };
+
+  /** The user goes elsewhere: the draft closes, and waits if it holds anything. */
+  const leaveNewThread = () => {
+    setAside();
+    closeNewThread();
+  };
+
   const closeNewThread = () => {
     if (!newDraft) return;
     newDraft = null;
@@ -3792,7 +4216,7 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     if (draft.pickedModel && draft.providersThere === null) {
-      store.setStatus(`Still asking ${project?.title}'s machine what it can run.`, "info");
+      store.setStatus(stillAsking(project), "info");
       return;
     }
     if (project && draft.pickedModel && draft.providersThere === "unasked") {
@@ -3808,7 +4232,12 @@ export function createComposer(options: ComposerOptions): Composer {
     const sent = draftFor(NEW_TARGET);
     const { text, images, files = [] } = sent;
     const typed = text.trim();
-    const message = typed;
+    const { context, ...referencing } = messageOf(
+      { ...EMPTY_DRAFT, contexts: sent.contexts ?? [] },
+      [],
+      promptMachine(),
+    );
+    const message = [typed, referencing.text].filter(Boolean).join("\n\n");
     const modelSelection = newModel();
     const invalid = validateNewThread({
       hasProject: !!project,
@@ -3827,17 +4256,21 @@ export function createComposer(options: ComposerOptions): Composer {
     // user may open another draft or change a setting.
     const atSubmit = settings;
     const runtimeMode = draftRuntime(draft);
-    newDraft = { ...draft, sending: true };
+    // Asked again under it after a lost connection, the MC answers with the thread it made;
+    // the thread list knows by it that the draft has become a thread.
+    const threadId = draft.checkout?.threadId ?? NodeCrypto.randomUUID();
+    newDraft = { ...draft, sending: true, threadId };
     if (files.length === 0) creating += 1;
     // The user may have started another draft since: this one's answer leaves it alone.
     const stillShown = () => newDraft?.draftId === draft.draftId;
     store.setStatus("Creating thread and starting its first turn…", "busy");
     publish();
     const createWorktree = draft.workspaceMode === "new-worktree";
-    // A draft the user tied to this machine, or that inherited a worktree here, starts here.
+    // A draft the user tied to this machine, or that inherited a worktree or references a
+    // thread here, starts here.
     // Its files are uploaded to the MC of the project it was written for.
     const placing =
-      draft.tied || draft.worktreePath !== null || files.length > 0
+      draft.tied || draft.worktreePath !== null || context || files.length > 0
         ? Promise.resolve(project)
         : placeNewThread({
             projects: projects(),
@@ -3846,9 +4279,6 @@ export function createComposer(options: ComposerOptions): Composer {
             instanceId: modelSelection.instanceId,
             place: client.placeThread,
           });
-    // Asked again under these after a lost connection, the MC answers with the thread it made.
-    const threadId =
-      draft.checkout?.threadId ?? (files.length > 0 ? NodeCrypto.randomUUID() : undefined);
     const ids =
       files.length > 0
         ? { messageId: NodeCrypto.randomUUID(), commandId: NodeCrypto.randomUUID() }
@@ -3858,13 +4288,17 @@ export function createComposer(options: ComposerOptions): Composer {
       // Placed in another checkout, the thread gets no more access than either allows.
       const there = elsewhere ? newThreadRuntime(placed.id, placed, atSubmit) : runtimeMode;
       return {
-        threadId: threadId as ThreadId | undefined,
+        threadId: threadId as ThreadId,
         ids,
         projectId: placed.id,
         projectCwd: placed.workspaceRoot,
-        title: typed.length > 0 ? truncate(typed) : (files[0]?.name ?? "Image attachment"),
+        title:
+          typed.length > 0
+            ? truncate(typed)
+            : (files[0]?.name ?? sent.contexts?.[0]?.label ?? "Image attachment"),
         modelSelection,
         firstMessage: message,
+        ...(context ? { context } : {}),
         runtimeMode:
           RUNTIME_MODES.indexOf(there) < RUNTIME_MODES.indexOf(runtimeMode) ? there : runtimeMode,
         interactionMode: draft.interactionMode,
@@ -3893,7 +4327,7 @@ export function createComposer(options: ComposerOptions): Composer {
           {
             kind: "thread",
             ids: ids!,
-            draftId: draft.draftId,
+            draft,
             content: contentOf(sent),
             input: input(project),
             asked: false,
@@ -3930,27 +4364,22 @@ export function createComposer(options: ComposerOptions): Composer {
           let kept = "";
           if (stillShown()) {
             newDraft = { ...newDraft!, sending: false };
-            // An earlier message that could not be sent joins it.
-            const earlier = unsent;
-            unsent = null;
-            if (earlier) setDraft(NEW_TARGET, (current) => mergeDrafts(earlier, current));
-          } else kept = giveNewThread(sent);
+          } else kept = giveNewThread(draft, sent);
           if (error === null) store.setStatus(`Taken back.${kept}`, "info");
-          else store.setStatus(`create failed: ${String(error)}${kept}`, "error");
+          else store.setStatus(`create failed: ${errorText(error)}${kept}`, "error");
           publish();
         },
       ),
     );
   };
-  /** Gives back a first message whose own draft is gone; what to add to the status about it. */
-  const giveNewThread = (sent: DraftContent): string => {
-    if (newDraft && !newDraft.sending) {
-      setDraft(NEW_TARGET, (current) => mergeDrafts(sent, current));
-      return "";
-    }
-    // No draft is open, or the one that is will be dropped once it is sent.
-    unsent = unsent ? mergeDrafts(unsent, sent) : sent;
-    return " (It is in the new-thread draft.)";
+  /**
+   * Gives a first message back to its own draft, which is not the open one any more; what to
+   * add to the status about it.
+   */
+  const giveNewThread = (draft: NewDraft, content: DraftContent): string => {
+    waiting = [...waiting, { draft: { ...draft, sending: false }, content }];
+    options.onDraftChange?.();
+    return " (Its draft is in the thread list.)";
   };
   /** Each message after Enter that `uploads` has, by its id, for `kept` to keep. */
   const onTheWay = new Map<string, SentReply | SentThread>();
@@ -3963,7 +4392,7 @@ export function createComposer(options: ComposerOptions): Composer {
     onTheWay.set(sent.ids.messageId, sent);
     return {
       id: sent.ids.messageId,
-      lane: `${NEW_TARGET}:${sent.draftId}`,
+      lane: `${NEW_TARGET}:${sent.draft.draftId}`,
       content: sent.content,
       deliver: async (uploaded) => {
         sent.asked = true;
@@ -3984,8 +4413,14 @@ export function createComposer(options: ComposerOptions): Composer {
   // ── Replies ──────────────────────────────────────────────────────────────
 
   /** Why the account cannot run a turn now, and what to do about it; null while it can. */
-  const cannotRun = (selection: ModelSelection | null, to: "send" | "resume"): string | null => {
-    const account = providers.find((candidate) => candidate.instanceId === selection?.instanceId);
+  const cannotRun = (
+    selection: ModelSelection | null,
+    to: "send" | "resume",
+    projectId: string | null,
+  ): string | null => {
+    const account = providersIn(projectId).find(
+      (candidate) => candidate.instanceId === selection?.instanceId,
+    );
     if (!account || providerReady(account)) return null;
     const picker = keyName("composer.modelPicker.toggle");
     return `${providerName(account)} cannot run a turn now. Pick a model${picker ? ` (${picker})` : ""} to ${to}.`;
@@ -4000,11 +4435,40 @@ export function createComposer(options: ComposerOptions): Composer {
   /** The machine a thread is on, by its id in the cluster; this environment outside one. */
   const threadMachine = (threadId: string): string | null => {
     const { shell } = store.getState();
-    const label = shell?.threads.find((thread) => thread.id === threadId)?.machine;
-    const id = shell?.machines?.find((machine) => machine.label === label)?.id;
+    const row = shell?.threads.find((thread) => thread.id === threadId);
+    // Two machines may share a label, so the project's machine says it first.
+    const project = shell?.projects.find((candidate) => candidate.id === row?.projectId);
+    const id =
+      project?.machineId ?? shell?.machines?.find((machine) => machine.label === row?.machine)?.id;
     const home = shell?.machines?.[0]?.id;
     // Home is named the same whether or not the environment is in a cluster (`machineOf`).
     return id === undefined || id === home ? (options.environmentId?.() ?? home ?? null) : id;
+  };
+
+  /** The machine the prompt's message goes to. */
+  const promptMachine = (): string | null => {
+    const page = openPage();
+    if (page) return pagePlace(page);
+    if (!newDraft) return threadMachine(store.getState().selection?.id ?? "");
+    const project = newProject();
+    return project ? machineOf(project) : null;
+  };
+
+  const machineLabel = (id: string): string => {
+    const machines = store.getState().shell?.machines;
+    const named =
+      machines?.find((machine) => machine.id === id) ??
+      (id === options.environmentId?.() ? machines?.[0] : undefined);
+    return (named && oneLine(plainLines(named.label)).trim()) || "another machine";
+  };
+
+  /** What the agent gets of the referenced threads on other machines, which it reads there. */
+  const elsewhereNotice = (threads: ReturnType<typeof threadsElsewhere>): string | null => {
+    const [first, ...more] = threads;
+    if (!first) return null;
+    return more.length === 0
+      ? `“${first.label}” is on ${machineLabel(first.environmentId)}: the agent gets its title and link, and reads its history there.`
+      : `${threads.length} threads are on other machines: the agent gets their titles and links, and reads their history there.`;
   };
 
   /** The machine, unless it is this environment. */
@@ -4092,6 +4556,7 @@ export function createComposer(options: ComposerOptions): Composer {
         readonly held: HeldSend;
         readonly ids: TuiSendIds;
         readonly startsOver: boolean;
+        readonly history: HistoryChoice | null;
         readonly waited: boolean;
         /** It is given back when the MC does not answer in time; told of an answer after that. */
         readonly late?: (taken: boolean) => void;
@@ -4149,6 +4614,7 @@ export function createComposer(options: ComposerOptions): Composer {
             declined ? "steer" : send.dispatchMode,
             send.reply?.ids,
             send.reply?.startsOver || undefined,
+            send.reply?.history === "compact" || undefined,
           ];
         }
         const [, , , selection, , base] = held.asked;
@@ -4157,6 +4623,7 @@ export function createComposer(options: ComposerOptions): Composer {
             id: detail.id,
             selectionRevision: base ?? lastHeard(detail).selectionRevision,
           });
+        options.sideChats?.sending(detail.id);
         const revision = await inTime(client.sendReply(...held.asked), late);
         answered(revision);
         if (held.by === "send") rememberModel(selection ?? threadModel(detail));
@@ -4195,11 +4662,13 @@ export function createComposer(options: ComposerOptions): Composer {
     declines: boolean,
     dispatchMode: "queue" | undefined,
     startsOver: boolean,
+    history: HistoryChoice | null,
     ids: TuiSendIds,
   ) => {
     uploads.hold();
     // Its own from here on: the message after it goes on in the session it starts.
     if (startsOver) fresh.delete(key);
+    keepsHistory.delete(key);
     setDraft(key, (current) => withoutSent(current, draft));
     const content = draft;
     const held = holdSend(detail);
@@ -4214,6 +4683,7 @@ export function createComposer(options: ComposerOptions): Composer {
         declines,
         dispatchMode,
         startsOver,
+        history,
       }),
     );
   };
@@ -4223,7 +4693,7 @@ export function createComposer(options: ComposerOptions): Composer {
   });
   /** A message to a thread, as `uploads` sends it. */
   const replyMessage = (sent: SentReply): OutgoingMessage => {
-    const { ids, to, key, content, held, declines, dispatchMode, startsOver } = sent;
+    const { ids, to, key, content, held, declines, dispatchMode, startsOver, history } = sent;
     onTheWay.set(ids.messageId, sent);
     // Asked again after a lost connection, the approvals are declined already.
     let first = true;
@@ -4239,10 +4709,10 @@ export function createComposer(options: ComposerOptions): Composer {
         const again = !first;
         first = false;
         store.setStatus("Sending reply…", "busy");
-        await transmit(to, messageOf(content, uploaded), {
+        await transmit(to, messageOf(content, uploaded, threadMachine(to.id)), {
           declines: declines && !again,
           dispatchMode: declines && again ? "steer" : dispatchMode,
-          reply: { held, ids, startsOver, waited: true },
+          reply: { held, ids, startsOver, history, waited: true },
         });
         over();
         sayReplySent();
@@ -4251,6 +4721,7 @@ export function createComposer(options: ComposerOptions): Composer {
         over();
         if (deleted.has(key)) return;
         if (startsOver) fresh.add(key);
+        if (history === "keep") keepsHistory.add(key);
         setDraft(key, (current) =>
           current.editing ? giveTo(current, content) : mergeDrafts(content, current),
         );
@@ -4299,13 +4770,13 @@ export function createComposer(options: ComposerOptions): Composer {
       } else {
         message = threadMessage(
           // Its draft is gone, and a new one can have the id that draft had.
-          { ...sent, draftId: sent.ids.messageId },
+          { ...sent, draft: { ...sent.draft, draftId: sent.ids.messageId } },
           () => {
             rememberModel(sent.input.modelSelection);
             store.setStatus("Thread created.", "success");
           },
           (reason) => {
-            const where = giveNewThread(sent.content);
+            const where = giveNewThread(revived(sent.draft, sent.ids.messageId), sent.content);
             store.setStatus(`create failed: ${reason}${where}`, "error");
           },
         );
@@ -4314,17 +4785,90 @@ export function createComposer(options: ComposerOptions): Composer {
     }
   };
 
-  const sendReply = (dispatchMode?: "queue") => {
-    const ahead = uploads.outgoing();
+  /**
+   * Opens a side chat of the thread and asks it what `question` holds: nothing goes to the thread
+   * itself. It runs on what the thread's prompt shows, sent there or not. Without `typed`, the
+   * draft the question was written in, the thread's prompt stays as it is.
+   */
+  const askBeside = (detail: OrchestrationThread, question: Draft, typed: Draft | null) => {
+    const key = threadTarget(detail.id);
+    const beside = options.sideChats;
+    if (!beside) return;
     if (replyPending) return stillSending();
+    const refused = (reason: string) => {
+      if (typed) sendFailures.set(key, reason);
+      store.setStatus(`No side chat: ${reason}`, "warning");
+      publish();
+    };
+    const why = beside.refusal(detail.id);
+    if (why !== null) return refused(why);
+    if (attachmentCount(question) > 0)
+      return refused("a side chat takes text only. Take the files off, or ask in the thread.");
+    sendFailures.delete(key);
+    replyPending = true;
+    replyKey = key;
+    store.setStatus("Starting a side chat…", "busy");
+    publish();
+    const start = async () => {
+      // A mode or model the user changed here is the thread's by the time it is copied.
+      await ownChangesSettled(detail.id);
+      const interactionMode = threadInteraction(detail);
+      const picked = modelOverrides.get(detail.id)?.selection;
+      const chat = await beside.open(detail.id, {
+        interactionMode,
+        ...(picked ? { modelSelection: picked } : {}),
+      });
+      if (typed) setDraft(key, (current) => withoutSent(current, typed));
+      if (!holdsAnything(question)) return store.setStatus("Side chat opened.", "success");
+      // The question is the side chat's from here on: refused, it waits in its prompt.
+      const there = threadTarget(chat);
+      setDraft(there, () => contentOf(question));
+      const { text, context } = messageOf(question, [], threadMachine(detail.id));
+      try {
+        beside.sending(chat);
+        await client.sendReply(
+          { id: chat, runtimeMode: detail.runtimeMode, interactionMode },
+          text,
+          [],
+          undefined,
+          context,
+          undefined,
+          undefined,
+          sendIds(),
+        );
+        setDraft(there, (current) => withoutSent(current, contentOf(question)));
+        store.setStatus("Asked in a side chat.", "success");
+      } catch (error) {
+        sendFailures.set(there, errorText(error));
+        store.setStatus(`Not sent: ${errorText(error)}`, "error");
+      }
+    };
+    void track(
+      start()
+        .catch((error: unknown) => refused(errorText(error)))
+        .finally(() => {
+          replyPending = false;
+          publish();
+        }),
+    );
+  };
+
+  /** Sends the prompt to the open thread; true once the message is on its way. */
+  const sendReply = (dispatchMode?: "queue"): boolean | undefined => {
+    const ahead = uploads.outgoing();
+    if (replyPending) return void stillSending();
     const detail = selectedDetail();
     const key = target();
     const draft = draftFor(key);
     const typed = draft.text.trim();
     if (!holdsAnything(draft)) return;
     if (!detail || !key) {
+      const away = awayMachine();
       store.setStatus(
-        `Select a thread (${threadKeys() ? `${threadKeys()} or ` : ""}click) to send a message.`,
+        away
+          ? `${away} is offline.`
+          : `Select a thread (${threadKeys() ? `${threadKeys()} or ` : ""}click) to send a message.`,
+        away ? "warning" : "info",
       );
       return;
     }
@@ -4360,7 +4904,7 @@ export function createComposer(options: ComposerOptions): Composer {
       publish();
       return;
     }
-    const message = messageOf(draft);
+    const message = messageOf(draft, [], threadMachine(detail.id));
     const { text, attachments } = message;
     const files = draft.files ?? [];
     // "/usage-limits" is answered here, from what the MC knows: no turn runs for it.
@@ -4376,11 +4920,16 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     closeLimits();
-    const reason = cannotRun(threadModel(detail), "send");
+    const reason = cannotRun(threadModel(detail), "send", detail.projectId);
     if (reason) {
       sendFailures.set(key, reason);
       store.setStatus(`Not sent: ${reason}`, "error");
       publish();
+      return;
+    }
+    const question = askedBeside(draft);
+    if (question !== null) {
+      askBeside(detail, { ...draft, text: question }, draft);
       return;
     }
     // A message sent while approvals wait redirects the agent: they are declined first, and it
@@ -4389,6 +4938,12 @@ export function createComposer(options: ComposerOptions): Composer {
     const startsOver = startsFresh(key);
     const declines = dispatchMode !== "queue" && !startsOver;
     const redirects = declines && derivePendingApprovals(detail.activities).length > 0;
+    const history: HistoryChoice | null =
+      compactChip() === null || !waitsForCompaction(text)
+        ? null
+        : keepsHistory.has(key)
+          ? "keep"
+          : "compact";
     const waits =
       uploads.attachments(files) === null || ahead.some(({ lane }) => lane === detail.id);
     // A declined approval cannot be undone, so it never waits for a file that may yet fail.
@@ -4404,8 +4959,9 @@ export function createComposer(options: ComposerOptions): Composer {
     unanswered.delete(key);
     const ids = before && Bun.deepEquals(before.message, message) ? before.ids : sendIds();
     if (files.length > 0 || ahead.length > 0) {
-      sendLater(detail, key, contentOf(draft), redirects, dispatchMode, startsOver, ids);
-      return;
+      const content = contentOf(draft);
+      sendLater(detail, key, content, redirects, dispatchMode, startsOver, history, ids);
+      return true;
     }
     replyPending = true;
     replyKey = key;
@@ -4414,9 +4970,12 @@ export function createComposer(options: ComposerOptions): Composer {
     const held = holdSend(detail);
     const to = detail;
     const content = contentOf(draft);
-    direct = { kind: "reply", ids, to, key, content, held, declines, dispatchMode, startsOver };
+    const how = { declines, dispatchMode, startsOver, history };
+    direct = { kind: "reply", ids, to, key, content, held, ...how };
     const sent = () => {
       if (startsOver) fresh.delete(key);
+      // The choice was for this message; one that failed keeps it.
+      if (history !== null) keepsHistory.delete(key);
       // Clear only what was sent; text typed while sending stays, and goes on where it was.
       setDraft(key, (current) => withoutSent(current, draft));
       const { text: rest } = draftFor(key);
@@ -4436,7 +4995,7 @@ export function createComposer(options: ComposerOptions): Composer {
       transmit(detail, message, {
         declines,
         dispatchMode,
-        reply: { held, ids, startsOver, waited: false, late },
+        reply: { held, ids, startsOver, history, waited: false, late },
       }).then(
         () => {
           replyPending = false;
@@ -4458,21 +5017,33 @@ export function createComposer(options: ComposerOptions): Composer {
         },
       ),
     );
+    return true;
   };
 
-  /** Sends to the page; a refusal keeps the words and images, and says why in the prompt. */
+  /** Sends to the page; a refusal keeps all the prompt holds, and says why in it. */
   const submitPage = (page: ComposerPage) => {
     if (replyPending) return stillSending();
     const key = page.key;
     const submitted = draftFor(key);
-    const typed = submitted.text.trim();
-    if (typed.length === 0 && submitted.images.length === 0) return;
+    if (!holdsAnything(submitted)) return;
     if (options.offline?.()) {
       sendFailures.set(key, OFFLINE_REASON);
       store.setStatus("Not sent: not connected.", "error");
       publish();
       return;
     }
+    uploads.hold();
+    const uploaded = uploads.attachments(submitted.files ?? []);
+    if (uploaded === null) {
+      store.setStatus(WAIT_FOR_UPLOADS, "warning");
+      return;
+    }
+    // A file's `@path` goes as it was typed, for plain words are written on the page.
+    const sent = { ...contentOf(submitted), references: [] };
+    const place = pagePlace(page);
+    const { text, attachments, context } = messageOf(sent, uploaded, place);
+    const ask = { content: sent, place };
+    asking.add(ask);
     sendFailures.delete(key);
     resumeRefusals.delete(key);
     replyPending = true;
@@ -4481,8 +5052,10 @@ export function createComposer(options: ComposerOptions): Composer {
     void track(
       page
         .submit({
-          text: typed,
-          attachments: submitted.images.map((image) => image.upload),
+          text,
+          attachments,
+          context,
+          mentions: !!submitted.contexts?.length,
           projectId: pageProjectId(page),
           modelSelection: pageModel(page),
           runtimeMode: pageRuntime(page),
@@ -4495,10 +5068,15 @@ export function createComposer(options: ComposerOptions): Composer {
         .then((refused) => {
           replyPending = false;
           if (refused !== null) {
+            // The files are the draft's alone again: one taken off it meanwhile can go.
+            asking.delete(ask);
+            uploads.sync();
             sendFailures.set(key, refused);
             publish();
             return;
           }
+          uploads.taken(submitted.files ?? []);
+          asking.delete(ask);
           // Clear only what was sent; text typed while sending stays.
           setDraft(key, (current) => withoutSent(current, submitted));
         }),
@@ -4517,7 +5095,13 @@ export function createComposer(options: ComposerOptions): Composer {
       if (leftRunning(detail)) stopLeftRunning(detail.id);
       return;
     }
-    void track(client.interrupt(detail.id).catch(() => {}));
+    void track(
+      client
+        .interrupt(detail.id)
+        .catch((error: unknown) =>
+          store.setStatus(`Failed to stop the turn. ${errorText(error)}`, "error"),
+        ),
+    );
     if (detail.latestTurn) options.onInterrupt?.(detail.latestTurn.turnId);
     store.setStatus("Interrupt sent.", "success");
   };
@@ -4633,6 +5217,7 @@ export function createComposer(options: ComposerOptions): Composer {
           returned: draft.editing?.returned,
         },
       }));
+      options.onTextCompleted?.(draftFor(target()).text);
       store.setStatus("Editing the queued message. Send saves it, Esc cancels.", "info");
       return;
     }
@@ -4718,7 +5303,7 @@ export function createComposer(options: ComposerOptions): Composer {
       store.setStatus(WAIT_FOR_UPLOADS, "warning");
       return;
     }
-    const { text, attachments, context } = messageOf(edit, uploaded);
+    const { text, attachments, context } = messageOf(edit, uploaded, promptMachine());
     const parts = editChanges(edit, editing.original).parts
       ? {
           messageId: editing.messageId as MessageId,
@@ -4792,7 +5377,7 @@ export function createComposer(options: ComposerOptions): Composer {
       ? `it is moving to ${row.moving.label}. Resume it once it has arrived.`
       : options.offline?.()
         ? `${OFFLINE_REASON}.`
-        : cannotRun(pick?.selection ?? shown.modelSelection, "resume");
+        : cannotRun(pick?.selection ?? shown.modelSelection, "resume", row.projectId);
     if (reason) return failed(reason);
     resumedLimits.set(row.id, runId);
     const failedBefore = failedModes.get(row.id);
@@ -5112,6 +5697,86 @@ export function createComposer(options: ComposerOptions): Composer {
     );
   };
 
+  /** Copied images go back in the prompt they are pasted in, in their order. */
+  const pasteCopied = (images: ReadonlyArray<CopiedImage>) => {
+    const key = target();
+    for (const { id, name, mimeType, read } of images) {
+      if (!canAttach(key)) return;
+      const load = startImageLoad(key);
+      store.setStatus(`Adding ${name}…`, "busy");
+      void track(
+        read()
+          // Under its id, so that two images of one name both go in, and one pasted twice once.
+          .then((bytes) => prepareComposerImageBytes(`${id}/${name}`, mimeType, bytes, decode))
+          .then(
+            (image) => {
+              load.add(image);
+              store.setStatus(`Attached ${name}.`, "success");
+            },
+            (error) => store.setStatus(`Could not attach ${name}: ${errorText(error)}`, "error"),
+          )
+          .finally(load.end),
+      );
+    }
+  };
+
+  /** The threads an "@" search names, latest first. */
+  const mentionableThreads = (query: string): ReadonlyArray<TuiThreadShell> => {
+    const { shell, selection } = store.getState();
+    // The thread behind a page is not the one its prompt writes to.
+    const own = newDraft || openPage() ? undefined : selection?.id;
+    const names = namedBy(query);
+    return (shell?.threads ?? [])
+      .filter(
+        (thread) =>
+          names(thread.title) &&
+          !thread.archivedAt &&
+          thread.lineage?.relationshipToParent !== "subagent" &&
+          !isSideChat(thread) &&
+          thread.id !== own,
+      )
+      .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, MOST_THREADS);
+  };
+
+  /** Puts a listed thread on the draft, whichever of the cluster's machines it is on. */
+  const referenceThread = (key: string, thread: Pick<TuiThreadShell, "id" | "title">): boolean => {
+    const environmentId = threadMachine(thread.id);
+    const away = awayOn(environmentId);
+    const contextId = `thread_${thread.id}${away ? `_${away}` : ""}`;
+    if (!environmentId || !/^[\w-]{1,128}$/.test(contextId)) return false;
+    const label =
+      truncate(oneLine(plainLines(thread.title)), COMPOSER_CONTEXT_LABEL_MAX_CHARS - 3) ||
+      "Untitled thread";
+    const record = {
+      version: 1,
+      contextId,
+      kind: "thread",
+      label,
+      environmentId,
+      threadId: thread.id,
+      title: label,
+    } as KnownComposerContextRecord;
+    setDraft(key, (draft) => ({
+      ...draft,
+      contexts: [
+        ...(draft.contexts ?? []).filter((held) => held.contextId !== record.contextId),
+        record,
+      ],
+    }));
+    return true;
+  };
+
+  /** A pasted reference to a thread in the list becomes the message's; any other stays a link. */
+  const pasteThread = (text: string): boolean => {
+    const link = parseThreadReference(text);
+    const key = target();
+    const answering = !newDraft && !openPage() && (options.question?.() ?? null) !== null;
+    if (!link || !key || answering) return false;
+    const found = linkedThreads(store.getState().shell, options.environmentId?.() ?? null)(link);
+    return found.kind === "listed" && referenceThread(key, found.thread);
+  };
+
   /**
    * A paste that names an image: the rest of its text goes in the prompt at once, ahead of what
    * is typed while the image is read, and so does the whole of it when it cannot be attached.
@@ -5155,16 +5820,12 @@ export function createComposer(options: ComposerOptions): Composer {
   const attachFile = async (path: string) => {
     const key = target();
     const name = NodePath.basename(path);
-    if (openPage()) {
-      store.setStatus("A page's prompt takes images only.", "warning");
-      return;
-    }
     if (!key) {
       store.setStatus("Select a thread before attaching a file.", "warning");
       return;
     }
     // With a question open the file belongs to its answer.
-    const answer = newDraft ? null : (options.answers?.open() ?? null);
+    const answer = newDraft || openPage() ? null : (options.answers?.open() ?? null);
     const draftId = newDraft?.draftId;
     if (!answer) {
       if (imageMimeTypeForPath(path)) {
@@ -5230,8 +5891,10 @@ export function createComposer(options: ComposerOptions): Composer {
   /** The models a message can name, those the user hid left out. */
   const mentionable = () =>
     modelMentions(
-      modelOptions.filter(({ instanceId, model }) => !isModelHidden(settings, instanceId, model)),
-      providers,
+      offeredModels().filter(
+        ({ instanceId, model }) => !isModelHidden(settings, instanceId, model),
+      ),
+      providersIn(promptProjectId()),
     );
 
   /** The trigger just typed: "/" opening the prompt, "$", "@" or "#" opening a word. */
@@ -5244,11 +5907,14 @@ export function createComposer(options: ComposerOptions): Composer {
     return before === "" || /\s$/.test(before) ? typed : null;
   };
 
-  /** Put `token` where the trigger character was typed (the end of the prompt). */
+  /** `text` with `token` where the trigger character was typed (its end). */
+  const completed = (text: string, trigger: string, token: string) =>
+    `${text.endsWith(trigger) ? text.slice(0, -1) : text}${token} `;
+
   const completeTrigger = (trigger: string, token: string, reference?: string) => {
     setDraft(target(), (draft) => ({
       ...draft,
-      text: `${draft.text.endsWith(trigger) ? draft.text.slice(0, -1) : draft.text}${token} `,
+      text: completed(draft.text, trigger, token),
       ...(reference ? { references: [...new Set([...(draft.references ?? []), reference])] } : {}),
     }));
     options.onTextCompleted?.(draftFor(target()).text);
@@ -5258,11 +5924,12 @@ export function createComposer(options: ComposerOptions): Composer {
    * "/" lists the provider's commands, "$" its skills, "@" the workspace's files and
    * the models and "#" the project's open pull requests, each in a searchable picker.
    * Esc leaves the character as typed.
+   * With `answer`, a "$" typed there goes on there.
    */
-  const openTriggerPicker = (trigger: Trigger) => {
+  const openTriggerPicker = (trigger: Trigger, answer?: AnswerField) => {
     if (trigger === "#") {
       const projectId = promptProjectId();
-      if (projectId === null) return;
+      if (projectId === null || options.pullRequestsOff?.(projectId)) return;
       openPullRequestMenu({
         pick,
         list: () => track(client.listPullRequests(ProjectId.make(projectId))),
@@ -5276,14 +5943,21 @@ export function createComposer(options: ComposerOptions): Composer {
     const entry = providers.find((candidate) => candidate.instanceId === model?.instanceId);
     if (trigger === "@") {
       // On a page, "@agent" leads the list: an ask, not a file.
-      const asking = openPage() !== null && draftFor(target()).text === "@";
+      const page = openPage();
+      const asking = page !== null && draftFor(target()).text === "@";
       const cwd = composerCwd();
       openMentionMenu({
         pick,
         search: (query, limit) => track(client.searchEntries(cwd, query, limit)),
         above: (query) => [
           ...(asking && "@agent".includes(query.toLowerCase())
-            ? [{ label: "@agent", description: "Ask an agent about this page", value: "@agent" }]
+            ? [
+                {
+                  label: "@agent",
+                  description: `Ask an agent about this ${page?.on}`,
+                  value: "@agent",
+                },
+              ]
             : []),
           ...matchModels(mentionable(), query).map((model) => ({
             label: modelChip(model),
@@ -5291,10 +5965,28 @@ export function createComposer(options: ComposerOptions): Composer {
             value: model.token,
           })),
         ],
-        onChoose: (value) =>
-          value.startsWith("@") && !(asking && value === "@agent")
-            ? completeTrigger("@", value, value.slice(1))
-            : completeTrigger("@", value),
+        below: (query) =>
+          mentionableThreads(query).map((thread) => ({
+            label: oneLine(plainLines(thread.title)),
+            description: thread.machine
+              ? `Thread on ${machineLabel(threadMachine(thread.id) ?? "")}`
+              : "Thread",
+            value: `${THREAD_VALUE}${thread.id}`,
+          })),
+        onChoose: (value) => {
+          const picked = value.startsWith(THREAD_VALUE)
+            ? rowOf(value.slice(THREAD_VALUE.length))
+            : undefined;
+          const key = target();
+          if (picked && key && referenceThread(key, picked)) {
+            setDraft(key, (draft) => ({ ...draft, text: draft.text.replace(/@$/, "") }));
+            options.onTextCompleted?.(draftFor(key).text);
+          } else if (value.startsWith(THREAD_VALUE)) {
+            store.setStatus("That thread is no longer in the list.", "warning");
+          } else if (value.startsWith("@") && !(asking && value === "@agent")) {
+            completeTrigger("@", value, value.slice(1));
+          } else completeTrigger("@", value);
+        },
       });
       return;
     }
@@ -5310,7 +6002,7 @@ export function createComposer(options: ComposerOptions): Composer {
     // providers no longer have them (it restarted). With nothing to offer
     // until the first read answers, the picker opens then, if the character is
     // still the last thing typed; otherwise it opens now on what there is.
-    const cwd = composerCwd();
+    const cwd = skillsCwd();
     const folder = entry && cwd ? `${entry.instanceId}\n${cwd}` : null;
     const asked = folder ? foldersAsked.get(folder) : undefined;
     if (
@@ -5328,9 +6020,8 @@ export function createComposer(options: ComposerOptions): Composer {
       const key = target();
       const answered = (kept: boolean, after: number) => {
         foldersAsked.set(folder, { reading: false, kept, stands: Date.now() + after });
-        if (waits && target() === key && picker === null && draftFor(key).text.endsWith(trigger)) {
-          openTriggerPicker(trigger);
-        }
+        const text = answer ? answer.text() : target() === key ? draftFor(key).text : null;
+        if (waits && picker === null && text?.endsWith(trigger)) openTriggerPicker(trigger, answer);
       };
       void track(
         client
@@ -5382,11 +6073,18 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     if (trigger === "/") {
       // A provider whose limits the MC knows also answers "/usage-limits" (here, not in a turn).
-      const commands = [...providerCommands(provider), ...(canStartFresh() ? [FRESH_COMMAND] : [])];
+      const commands = [
+        ...providerCommands(provider).filter(({ name }) => !modeCommand(name)),
+        ...MODE_COMMANDS,
+        ...(options.sideChats?.offered(selectedDetail()?.id ?? null) ? SIDE_CHAT_COMMANDS : []),
+        ...(canStartFresh() ? [FRESH_COMMAND] : []),
+      ];
       if (commands.length === 0) return;
       pick({
         title: "commands",
         searchable: true,
+        // What follows "/side" is the question.
+        leaves: (query) => query.includes(" ") && offersBeside(query.split(" ")[0]!),
         options: commands.map((command) => ({
           label: `/${command.name}`,
           description: command.description ?? "",
@@ -5395,6 +6093,7 @@ export function createComposer(options: ComposerOptions): Composer {
         onChoose: (name) => {
           // Answered here and takes no arguments: picking it is running it.
           const key = target();
+          if (switchMode(name)) return;
           if (name === FRESH_COMMAND.name && key !== null && canStartFresh()) {
             armFresh(key);
             return;
@@ -5425,7 +6124,10 @@ export function createComposer(options: ComposerOptions): Composer {
           description: skill.shortDescription ?? skill.description ?? "",
           value: skill.name,
         })),
-      onChoose: (name) => completeTrigger("$", `$${name}`),
+      onChoose: (name) =>
+        answer
+          ? answer.set(completed(answer.text() ?? "", "$", `$${name}`))
+          : completeTrigger("$", `$${name}`),
     });
   };
 
@@ -5521,10 +6223,16 @@ export function createComposer(options: ComposerOptions): Composer {
     const { value } = option;
     // The model picker's "Show more" row stays open on itself.
     if (current.kind === "model") {
-      const { legacy, hiddenModels } = JSON.parse(value) as {
+      const { legacy, hiddenModels, updateOf } = JSON.parse(value) as {
         legacy?: string;
         hiddenModels?: boolean;
+        updateOf?: string;
       };
+      if (updateOf !== undefined) {
+        closePicker();
+        options.openProvider?.(updateOf);
+        return;
+      }
       if (legacy !== undefined) {
         toggleLegacyModels(legacy);
         return;
@@ -5601,7 +6309,7 @@ export function createComposer(options: ComposerOptions): Composer {
       // The user went elsewhere: the draft closes. When the row it was opened from only
       // left the list (a project's first thread arrived), it stays.
       if (current.movedByList) newDraft = { ...newDraft, originKey: key };
-      else closeNewThread();
+      else leaveNewThread();
     }
     leaveRemovedProject();
     const detail = selectedDetail();
@@ -5658,9 +6366,20 @@ export function createComposer(options: ComposerOptions): Composer {
       case "composer.submit": {
         const page = openPage();
         if (waitsForImage()) return true;
+        const draft = draftFor(target());
+        const typed = draft.text.trim();
+        const alone = !draft.editing && !holdsAnything({ ...draft, text: "" });
+        if (alone && typed.startsWith("/") && switchMode(typed.slice(1))) return true;
         if (newDraft) submitNewThread();
         else if (page) submitPage(page);
         else sendReply();
+        return true;
+      }
+      case START_SIDE_CHAT: {
+        const detail = newDraft || openPage() ? null : selectedDetail();
+        if (!detail) store.setStatus("Open a thread to start a side chat beside it.", "info");
+        else if (options.offline?.()) store.setStatus("Not started: not connected.", "error");
+        else askBeside(detail, EMPTY_DRAFT, null);
         return true;
       }
       case "composer.submit.queue": {
@@ -5668,6 +6387,16 @@ export function createComposer(options: ComposerOptions): Composer {
         const detail = selectedDetail();
         if (newDraft || openPage() || !detail || !isWorking(detail)) return true;
         if (!waitsForImage()) sendReply("queue");
+        return true;
+      }
+      case SEND_AND_START_NEW: {
+        // What was sent goes on behind a fresh draft in the same project, and comes back to its
+        // own prompt if it fails. What is no message to the thread ("/usage-limits") stays here.
+        if (openPage() || waitsForImage()) return true;
+        const projectId = newDraft?.projectId ?? selectedDetail()?.projectId;
+        if (newDraft) submitNewThread();
+        const sent = newDraft ? newDraft.sending : sendReply();
+        if (sent && projectId) openNewThread({ projectKey: projectKey(projectId) }, EMPTY_DRAFT);
         return true;
       }
       case "composer.page.ask": {
@@ -5720,6 +6449,9 @@ export function createComposer(options: ComposerOptions): Composer {
       case "composer.fallback.dismiss":
         dismissFallback();
         return true;
+      case "composer.compactFirst.toggle":
+        toggleCompactFirst();
+        return true;
       case "composer.fresh.dismiss":
         dismissFresh();
         return true;
@@ -5738,7 +6470,11 @@ export function createComposer(options: ComposerOptions): Composer {
           return true;
         }
         const text = field(payload, "text");
-        return typeof text === "string" && pastePath(text);
+        if (typeof text !== "string") return false;
+        const copied = options.copiedImages?.(text);
+        if (!copied) return pasteThread(text) || pastePath(text);
+        pasteCopied(copied);
+        return true;
       }
       case "composer.attach": {
         const path = field(payload, "path");
@@ -5835,13 +6571,15 @@ export function createComposer(options: ComposerOptions): Composer {
         stepEffort(-1);
         return true;
       case "composer.providers.reload":
-        void loadModels().catch(() => {});
+        void loadModels().then(
+          () => refreshModelPicker(),
+          () => {},
+        );
         void track(
           client.getServerConfig().then(
             (config) => {
-              settings = config.settings;
-              providers = config.providers ?? [];
-              usageSources = config.usageLimitSources ?? [];
+              readConfig(config);
+              relistModels();
               refreshModelPicker();
               publish();
             },
@@ -5849,10 +6587,22 @@ export function createComposer(options: ComposerOptions): Composer {
           ),
         );
         return true;
+      // The MC pushed its providers: the models, the open picker and the notice follow.
+      case "composer.providers.changed":
+        if (Array.isArray(payload)) {
+          providers = payload as ReadonlyArray<ServerProvider>;
+          providersPushed = true;
+          listedModels = flattenModelOptions(providers);
+          relistModels();
+          refreshModelPicker();
+          publish();
+        }
+        return true;
       // The MC pushed new settings: the defaults and the sandbox chip follow.
       case "composer.settings.changed":
         if (payload && typeof payload === "object") {
           settings = payload as ServerSettings;
+          relistModels();
           refreshModelPicker();
           publish();
         }
@@ -5895,8 +6645,16 @@ export function createComposer(options: ComposerOptions): Composer {
         return true;
       }
       case "newThread.cancel":
-        closeNewThread();
+        leaveNewThread();
         return true;
+      // A draft in the thread list; without an id, the one that waited longest.
+      case "newThread.open": {
+        const id = field(payload, "draftId");
+        openWaiting(
+          typeof id === "string" ? waiting.find(({ draft }) => draft.draftId === id) : waiting[0],
+        );
+        return true;
+      }
       case "select.next":
         move(1);
         return true;
@@ -5951,9 +6709,8 @@ export function createComposer(options: ComposerOptions): Composer {
   void track(
     client.getServerConfig().then(
       (config) => {
-        settings = config.settings;
-        providers = config.providers ?? [];
-        usageSources = config.usageLimitSources ?? [];
+        readConfig(config);
+        relistModels();
         publish();
       },
       () => {},
@@ -5999,10 +6756,7 @@ export function createComposer(options: ComposerOptions): Composer {
       // other would not be sent once this composer is gone: it is a draft again.
       const back = new Map(drafts);
       let draft = newDraft;
-      let first = unsent;
-      const keepFirst = (content: DraftContent) => {
-        first = first ? mergeDrafts(content, first) : content;
-      };
+      const aside = [...waiting];
       const asked = ({ sent }: Pick<UnsettledSend, "sent">) =>
         sent.kind === "reply" ? sent.held.asked !== undefined : sent.asked;
       const without = (key: string, content: DraftContent) => {
@@ -6029,25 +6783,25 @@ export function createComposer(options: ComposerOptions): Composer {
       }
       for (const { id, lane, content } of uploads.outgoing().toReversed()) {
         const sent = onTheWay.get(id)!;
-        const shown = sent.kind === "thread" && sent.draftId === newDraft?.draftId;
+        const shown = sent.kind === "thread" && sent.draft.draftId === newDraft?.draftId;
         if (asked({ sent })) {
           keep(sent);
           if (!shown) continue;
           // What was written in its draft since is the next one's.
           without(NEW_TARGET, content);
           const rest = back.get(NEW_TARGET);
-          if (rest) keepFirst(rest);
+          if (rest) aside.push({ draft: newDraft!, content: rest });
           back.delete(NEW_TARGET);
           draft = null;
         } else if (sent.kind === "thread") {
-          if (!shown) keepFirst(content);
+          if (!shown) aside.push({ draft: sent.draft, content });
         } else {
           const key = threadTarget(lane);
           const current = back.get(key) ?? EMPTY_DRAFT;
           back.set(key, current.editing ? giveTo(current, content) : mergeDrafts(content, current));
         }
       }
-      return { drafts: back, newDraft: draft, unsent: first, unsettled: maybeSent };
+      return { drafts: back, newDraft: draft, waiting: aside, unsettled: maybeSent };
     },
     uploads,
     outgoing: (threadId) =>
@@ -6069,6 +6823,7 @@ export function createComposer(options: ComposerOptions): Composer {
                   ? "Waiting for the message before it…"
                   : "Waiting to be sent…",
             canTakeBack: !gone,
+            attachments: sendingAttachments(id, content),
           };
         }),
     sending: () => replyPending || creating > 0 || uploads.outgoing().length > 0,
@@ -6079,8 +6834,15 @@ export function createComposer(options: ComposerOptions): Composer {
             draftId: newDraft.draftId,
             projectId: newDraft.projectId,
             hasContent: drafts.has(NEW_TARGET),
+            threadId: (newDraft.sending && newDraft.threadId) || null,
           }
         : null,
+    waitingDrafts: () =>
+      waiting.map(({ draft, content }) => ({
+        draftId: draft.draftId,
+        projectId: projects().some(({ id }) => id === draft.projectId) ? draft.projectId : null,
+        label: printable(content.text.trim().split("\n")[0]!) || "New thread",
+      })),
     giveBack: (threadId, text, records, files = []) =>
       setDraft(threadTarget(threadId), (draft) =>
         giveTo(draft, { text, images: [], contexts: records, files }),
@@ -6095,6 +6857,18 @@ export function createComposer(options: ComposerOptions): Composer {
       return model ? modelChip(model) : null;
     },
     handsOff,
+    answerTyped: (before, answer) => {
+      if (typedTrigger(before, answer.text() ?? "") === "$") openTriggerPicker("$", answer);
+    },
+    offersSkill: (name) => {
+      const entry = activeProvider();
+      return (
+        entry !== undefined &&
+        (providerInFolder(entry, skillsCwd()).skills ?? []).some(
+          (skill) => skill.enabled && skill.name === name,
+        )
+      );
+    },
     cannotResume: (instanceId) =>
       providers.some(
         (provider) => provider.instanceId === instanceId && provider.resumesStoppedTurns === false,
@@ -6111,6 +6885,8 @@ export function createComposer(options: ComposerOptions): Composer {
         const key = threadTarget(threadId);
         const give = (given: DraftContent) => setDraft(key, (draft) => giveTo(draft, given));
         give({ ...withoutFileLinks(prompt), images: [] });
+        // The user goes on after the prompt that came back, not in front of it.
+        if (key === target()) options.onTextCompleted?.(draftFor(key).text);
         const loads = images.map(() => startImageLoad(key));
         for (const [at, file] of images.entries()) {
           try {
@@ -6152,7 +6928,14 @@ export function createComposer(options: ComposerOptions): Composer {
       return {
         fallbackFor: spent ? newThreadModelLabel(spent.model) : null,
         startsFresh: startsFresh(target()),
+        compactChoice:
+          compactChip() === null
+            ? null
+            : keepsHistory.has(target()!)
+              ? "Compact before the next message"
+              : "Keep the full history for the next message",
         newDraft: newDraft !== null,
+        waitingDraft: waiting.length > 0,
         page: page !== null,
         workspaceMode: newDraft?.workspaceMode ?? null,
         threadId: detail?.id ?? null,

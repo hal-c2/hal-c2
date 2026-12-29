@@ -65,6 +65,14 @@ Feature: Usage and limits
       When a client asks for the usage summary
       Then the summary has tokens, cache savings and estimated cost per model
 
+    # The clients' half is "Cost breaks down by token type and speed" below.
+    @mc
+    Scenario: The summary splits each cost by speed and token type
+      Given Claude Code has history at standard and Fast speed, and a turn whose cost it reported itself
+      When a client asks for the usage summary
+      Then each speed's cost is split by token type, and the parts add up to the model's cost
+      And the reported cost is named as not split
+
     # Upstream #22443: Muse Code history was not counted.
     @backlog @mc @plugin-muse @priority-low
     Scenario: Muse Code history counts in usage
@@ -647,7 +655,7 @@ Feature: Usage and limits
       And an account signed in on a provider instance shows that instance's badge instead
 
     # Upstream #24940: the ChatGPT usage card never said which connected accounts it covered.
-    @backlog @shared @priority-low
+    @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario: The ChatGPT usage card names the connected accounts it covers
       Given two Codex instances "Work" and "Personal" connected with ChatGPT on "studio"
       When the user views limits
@@ -655,7 +663,7 @@ Feature: Usage and limits
 
     # Upstream #24630: limit bars took the provider's colour even when the account had an accent of
     # its own, in Limits and in the limits shown above the composer.
-    @backlog @shared @priority-low
+    @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario Outline: An account's limits are drawn in the account's accent colour
       Given two Claude accounts, one with a blue accent and one with no accent
       When the user views <where>
@@ -668,7 +676,7 @@ Feature: Usage and limits
         | the limits shown above the composer |
 
     # Upstream #24630: the low-allowance warning colours win over the account's accent.
-    @backlog @shared @priority-low
+    @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario: A nearly spent limit above the composer warns in place of the account colour
       Given a Claude account with a blue accent that has 10% of its 5-hour allowance left
       When the user views the limits shown above the composer
@@ -733,7 +741,7 @@ Feature: Usage and limits
       Then usage says "No provider on the selected environments reports subscription limits."
 
     # Upstream #22936: an environment switched off in Connections kept its last limits on screen.
-    @shared @backlog
+    @shared @backlog-desktop @backlog-mobile
     Scenario: Limits leave out an environment that is switched off
       Given the environments "laptop" and "server" each report Codex limits
       When the user switches "server" off in Connections
@@ -890,9 +898,18 @@ Feature: Usage and limits
       When the user types "t"
       Then the Usage page still shows cost
 
-  @backlog @shared
-  Scenario: Cost breaks down by token type, speed and model
+  # The MC's half passes: "The summary splits each cost by speed and token type" above.
+  @shared @backlog-desktop @backlog-mobile
+  Scenario: Cost breaks down by token type and speed
+    Given Claude ran at standard and Fast speed, Codex at standard, and "server" does not split its costs
     When the user opens the Usage tab
     Then cost is split by token type, and by speed when Fast or Ultrafast was used
-    And opening a model shows its cost, tokens, cost per million tokens, cache hit rate and trend
+    And what is only known as a total is named as not split, and the parts add up to the total
+
+  @shared @backlog-desktop @backlog-mobile
+  Scenario: Cost breaks down by model
+    Given a model with priced usage on two days, and one without a known price
+    When the user opens the Usage tab
+    Then opening a model shows its cost, tokens, cost per million tokens, cache hit rate and trend
+    And what is not counted by token type or speed is named, not estimated
     And an unpriced model offers Set price

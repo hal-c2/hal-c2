@@ -1018,7 +1018,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     path = mkdir(dir(context, "~/code/app"))
     id = HalC2.Environment.uuid4()
     session(context, path, source: "claude", id: id)
-    session(context, path, source: "claude", id: id)
+    session(context, path, source: "claude", id: id, folder: "-a-copy")
     project(context, title, path)
   end
 
@@ -2538,7 +2538,9 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
           head = %{"type" => "system", "cwd" => cwd, "sessionId" => id}
 
           home = opts[:home] || Path.join(context.agent_home, ".claude")
-          file = Path.join([home, "projects/p#{n}", "#{id || "none"}.jsonl"])
+          # In any other folder the MC takes it for a session of a project that moved.
+          folder = opts[:folder] || HalC2.PortableSessions.claude_folder(cwd)
+          file = Path.join([home, "projects", folder, "#{id || "none-#{n}"}.jsonl"])
 
           {file, [head | records]}
 

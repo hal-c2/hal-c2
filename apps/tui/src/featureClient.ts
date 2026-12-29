@@ -32,6 +32,9 @@ import {
   type PullRequestRef,
   type PullRequestThreadReplyInput,
   type PullRequestThreadResolutionInput,
+  type ReviewBranchCommitsResult,
+  type ReviewCommit,
+  type ReviewCommitLinkResult,
   type ReviewDiffFileStat,
   type ReviewDiffPreviewSource,
   type SourceControlPublishRepositoryInput,
@@ -44,6 +47,7 @@ import {
 import {
   deleteProject,
   linkThreadPullRequest,
+  unlinkThreadPullRequest,
   updateProject,
   watchThreadPullRequest,
 } from "@hal-c2/client-runtime/operations";
@@ -60,6 +64,12 @@ export type PullRequestLinkTarget = Pick<
   ThreadPullRequestLink,
   "host" | "repository" | "number" | "url"
 >;
+
+/** The kinds of news that wake a thread; `notifyPassing` adds checks that pass, not only fail. */
+export interface PullRequestNews {
+  readonly notify: NonNullable<ThreadPullRequestLink["notify"]>;
+  readonly notifyPassing: boolean;
+}
 
 /** A listing as the terminal needs it: rows, projects the MC could not read, and hosts it cannot reach. */
 export interface PullRequestListing {
@@ -155,11 +165,13 @@ export interface TuiFeatureClient {
   readonly linkedThreads: (ref: PullRequestRef) => Promise<PullRequestLinkedThreadsResult>;
   /** Links the pull request to the thread, whose news then wakes it (`thread.pull-request.link`). */
   readonly linkPullRequest: (threadId: ThreadId, link: PullRequestLinkTarget) => Promise<void>;
-  /** Starts or ends the watch on one already linked (`thread.pull-request-link.notify`). */
+  readonly unlinkPullRequest: (threadId: ThreadId, link: PullRequestLinkTarget) => Promise<void>;
+  /** Chooses the news of a linked one that wakes the thread (`thread.pull-request-link.notify`). */
   readonly watchPullRequest: (
     threadId: ThreadId,
     link: PullRequestLinkTarget,
-    watching: boolean,
+    /** All of it, none of it, or what the user chose. */
+    news: boolean | PullRequestNews,
   ) => Promise<void>;
   /** One pull request with what its host and this viewer allow (`pullRequests.detail`). */
   readonly pullRequestDetail: (ref: PullRequestRef) => Promise<PullRequestDetail>;
@@ -205,6 +217,28 @@ export interface TuiFeatureClient {
     baseRef: string | null,
     ignoreWhitespace: boolean,
   ) => Promise<ReviewDiff>;
+  /*
+   * One commit at a time, only from an MC with the capability `commitDiffs`. `projectId` says
+   * whose machine `cwd` is on: two can have the same path.
+   */
+  /** The commits the checkout's branch has over its base (`review.getBranchCommits`). */
+  readonly branchCommits: (
+    cwd: string,
+    projectId: string | null,
+  ) => Promise<ReviewBranchCommitsResult>;
+  /** What one commit changed (`review.getCommitDiff`); rejects with what the MC says is amiss. */
+  readonly commitDiff: (
+    cwd: string,
+    sha: string,
+    ignoreWhitespace: boolean,
+    projectId: string | null,
+  ) => Promise<{ readonly commit: ReviewCommit; readonly diff: ReviewDiff }>;
+  /** The commit of the checkout's repository `url` is the address of (`review.getCommitLink`). */
+  readonly commitLink: (
+    cwd: string,
+    url: string,
+    projectId: string | null,
+  ) => Promise<ReviewCommitLinkResult["link"]>;
 }
 
 const text = (value: string) => TrimmedNonEmptyString.make(value);
@@ -359,14 +393,18 @@ export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
           source: "manual",
         }).pipe(Effect.asVoid),
       ),
-    watchPullRequest: (threadId, { host, repository, number }, watching) =>
+    unlinkPullRequest: (threadId, { host, repository, number }) =>
+      runtime.runPromise(
+        unlinkThreadPullRequest({ threadId, host, repository, number }).pipe(Effect.asVoid),
+      ),
+    watchPullRequest: (threadId, { host, repository, number }, news) =>
       runtime.runPromise(
         watchThreadPullRequest({
           threadId,
           host,
           repository,
           number,
-          notify: watching ? null : [],
+          ...(typeof news === "boolean" ? { notify: news ? null : [] } : news),
         }).pipe(Effect.asVoid),
       ),
     pullRequestDetail: (ref) => runtime.runPromise(request(WS_METHODS.pullRequestsDetail, ref)),
@@ -414,6 +452,28 @@ export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
           ...(baseRef === null ? {} : { baseRef: text(baseRef) }),
           ignoreWhitespace,
         }).pipe(Effect.map(({ sources }) => reviewSourceDiff(sources, baseRef))),
+      ),
+    branchCommits: (cwd) =>
+      runtime.runPromise(request(WS_METHODS.reviewGetBranchCommits, { cwd: FolderPath.make(cwd) })),
+    commitDiff: (cwd, sha, ignoreWhitespace) =>
+      runtime.runPromise(
+        request(WS_METHODS.reviewGetCommitDiff, {
+          cwd: FolderPath.make(cwd),
+          sha: text(sha),
+          ignoreWhitespace,
+        }).pipe(
+          Effect.map(({ commit, source }) => ({
+            commit,
+            // No file of a commit is untracked, so none is left out unsaid.
+            diff: { diff: source.diff, truncated: source.truncated, files: source.files ?? [] },
+          })),
+        ),
+      ),
+    commitLink: (cwd, url) =>
+      runtime.runPromise(
+        request(WS_METHODS.reviewGetCommitLink, { cwd: FolderPath.make(cwd), url }).pipe(
+          Effect.map(({ link }) => link),
+        ),
       ),
   };
 }

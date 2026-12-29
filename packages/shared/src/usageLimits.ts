@@ -21,6 +21,8 @@ import {
 
 import * as DateTime from "effect/DateTime";
 
+import { isLoopbackHost } from "./preview.ts";
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -56,6 +58,27 @@ export type LimitPresentations = ReadonlyMap<
 function accountKey(driver: ServerProvider["driver"], email: string | undefined): string | null {
   const normalizedEmail = email?.trim().toLowerCase();
   return normalizedEmail ? `${driver}:${normalizedEmail}` : null;
+}
+
+/**
+ * What tells a hub's account without an email from every other: the hub it is on, and its id
+ * there. A remote hub is one hub from every environment that reads it, and one at a loopback
+ * address is its environment's own. An older server does not say where its hub is, so the
+ * source's id has to do.
+ */
+function hubAccountKey(
+  environmentId: EnvironmentId,
+  source: UsageLimitSourceSnapshots[number],
+  accountId: string,
+): string {
+  const host = source.endpoint && URL.parse(source.endpoint)?.hostname;
+  const hub =
+    host === undefined || host === null || host === ""
+      ? source.id
+      : isLoopbackHost(host)
+        ? `${environmentId}:${source.id}`
+        : source.endpoint;
+  return `${hub}:${accountId}`;
 }
 
 /** One kind of banked reset the account offers, used on its own. */
@@ -246,8 +269,9 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
         : source.label;
       for (const account of source.accounts) {
         if (limitsNotice(account.usageLimits) !== null) continue;
-        merge(accountKey(account.driver, account.email) ?? `${source.id}:${account.id}`, {
-          key: `${source.id}:${account.id}`,
+        const key = hubAccountKey(environmentId, source, account.id);
+        merge(accountKey(account.driver, account.email) ?? key, {
+          key,
           driver: account.driver,
           displayName: account.email ? null : account.id.replace(/\.json$/i, ""),
           email: account.email,
@@ -323,6 +347,7 @@ export interface LimitPoolMember {
 
 /**
  * One window id across every account that reports it: the pooled share left,
+ * each account counting by its plan's capacity where every plan's is known, the
  * pace against the clock, and the resets in the order they will land, each
  * with the share of the pool it hands back.
  */
@@ -342,7 +367,7 @@ export interface LimitPoolWindow {
   readonly resets: ReadonlyArray<{
     readonly member: LimitPoolMember;
     readonly at: number;
-    /** Points of the pool the reset restores: what the member gets back over the member count. */
+    /** Points of the pool the reset restores: what the member gets back, by its share of the pool. */
     readonly restoresPercent: number;
   }>;
 }
@@ -457,6 +482,42 @@ function usableWindows(account: LimitAccount, now: number): readonly LimitPoolMe
   });
 }
 
+/**
+ * How much a plan allows, in Plus or Pro allowances, by the label the MC gives the plan.
+ * Only published multipliers are here: a plan missing from them has an unknown size.
+ */
+const CODEX_CAPACITY: ReadonlyMap<string, number> = new Map([
+  ["ChatGPT Plus Subscription", 1],
+  ["ChatGPT Pro 100 Subscription", 5],
+  ["ChatGPT Pro 200 Subscription", 20],
+]);
+/** Claude's multipliers describe the session allowance only, not the week's. */
+const CLAUDE_SESSION_CAPACITY: ReadonlyMap<string, number> = new Map([
+  ["Claude Pro Subscription", 1],
+  ["Claude Max Subscription", 5],
+  ["Claude Ultra Subscription", 20],
+]);
+
+function planCapacity({ account, window }: LimitPoolMember): number | undefined {
+  if (account.plan === undefined) return undefined;
+  if (account.driver === "codex" && (window.kind === "session" || window.kind === "weekly"))
+    return CODEX_CAPACITY.get(account.plan);
+  if (account.driver === "claudeAgent" && window.kind === "session")
+    return CLAUDE_SESSION_CAPACITY.get(account.plan);
+  return undefined;
+}
+
+/**
+ * Each member's share of the pool, adding up to 1: by plan capacity, or the same for all
+ * when the capacity of any one is unknown.
+ */
+function poolShares(members: readonly LimitPoolMember[]): ReadonlyMap<LimitPoolMember, number> {
+  const known = members.map(planCapacity);
+  const weights = known.every((capacity) => capacity !== undefined) ? known : members.map(() => 1);
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  return new Map(members.map((member, index) => [member, weights[index]! / total]));
+}
+
 function poolWindows(
   accounts: readonly LimitAccount[],
   windowsOf: (account: LimitAccount) => readonly LimitPoolMember[],
@@ -474,17 +535,22 @@ function poolWindows(
   const pools = [...byKey.values()].map((members): LimitPoolWindow => {
     const memberByAccount = new Map(members.map((member) => [member.account.key, member]));
     const first = members[0]!.window;
-    const usedPercent = members.reduce((sum, m) => sum + m.window.usedPercent, 0) / members.length;
+    const shares = poolShares(members);
+    const usedPercent = members.reduce((sum, m) => sum + m.window.usedPercent * shares.get(m)!, 0);
     // Pace compares spend against the clock, so it is judged only over the
     // members that have a clock; a window with no reset would otherwise
     // count as spend with no time elapsed and skew the verdict.
     const timed = members.flatMap((m) => {
       const share = elapsedShare(m.window, now);
-      return share === null ? [] : [{ used: m.window.usedPercent, elapsed: share }];
+      const weight = shares.get(m)!;
+      return share === null ? [] : [{ used: m.window.usedPercent, elapsed: share, weight }];
     });
-    const timedUsed = timed.reduce((sum, t) => sum + t.used, 0) / timed.length;
+    const timedWeight = timed.reduce((sum, t) => sum + t.weight, 0);
+    const timedUsed = timed.reduce((sum, t) => sum + t.used * t.weight, 0) / timedWeight;
     const meanElapsed =
-      timed.length > 0 ? timed.reduce((sum, t) => sum + t.elapsed, 0) / timed.length : null;
+      timed.length > 0
+        ? timed.reduce((sum, t) => sum + t.elapsed * t.weight, 0) / timedWeight
+        : null;
     const resets = members
       .flatMap((member) => {
         const at = resetMillis(member.window);
@@ -494,7 +560,7 @@ function poolWindows(
               {
                 member,
                 at,
-                restoresPercent: Math.round(member.restores / members.length),
+                restoresPercent: Math.round(member.restores * shares.get(member)!),
               },
             ];
       })

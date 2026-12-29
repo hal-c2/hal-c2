@@ -311,7 +311,7 @@ Feature: Keybindings settings
       Then "script.test.run" has no shortcut
 
     # Upstream #25556: a rule written in another spelling than the page shows could not be removed or replaced.
-    @backlog @desktop @mc
+    @desktop @mc @backlog-desktop
     Scenario Outline: A binding written by hand in another spelling can be removed or changed
       Given the keybindings file binds "chat.new" with the key "<key>" and the condition "<when>"
       When the user <action> that binding in Settings
@@ -327,7 +327,7 @@ Feature: Keybindings settings
     # Upstream #24494: saving or removing any shortcut dropped every rule in the file this version
     # could not read, such as a typo or a command only a newer version knows, and still said
     # "Keybindings updated".
-    @backlog @desktop @mc @priority-high
+    @desktop @mc @backlog-desktop @priority-high
     Scenario: Changing a shortcut keeps the rules this version cannot read
       Given the keybindings file holds a rule for a command this version does not know
       When the user rebinds "diff.toggle" to mod+shift+y in Settings

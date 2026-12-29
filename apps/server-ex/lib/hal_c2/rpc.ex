@@ -375,6 +375,9 @@ defmodule HalC2.Rpc do
   def handle("agentSessions.import", input), do: HalC2.AgentSessions.import_project(input)
   def handle("review.getDiffPreview", input), do: HalC2.Review.diff_preview(input)
   def handle("review.getDiffFileContents", input), do: HalC2.Review.file_contents(input)
+  def handle("review.getBranchCommits", input), do: HalC2.Review.branch_commits(input)
+  def handle("review.getCommitDiff", input), do: HalC2.Review.commit_diff(input)
+  def handle("review.getCommitLink", input), do: HalC2.Review.commit_link(input)
   def handle("pullRequests." <> method, input), do: HalC2.PullRequests.handle(method, input)
   def handle("plugins." <> method, input), do: HalC2.Plugins.handle(method, input)
 
@@ -593,7 +596,7 @@ defmodule HalC2.Rpc do
     else
       {:error, :invalid_scope} -> {:error, "invalid pairing link scopes"}
       {:error, :busy} -> {:error, HalC2.Auth.describe(:busy)}
-      {:error, {:tailscale, message}} -> {:error, message}
+      {:error, {why, message}} when why in [:tailscale, :policy] -> {:error, message}
     end
   end
 
@@ -660,7 +663,7 @@ defmodule HalC2.Rpc do
     agentSessions.scan
     assets.createUrl mcpApps.toolInfo mcpApps.readResource vcs.refreshStatus vcs.listRefs preview.list device.list device.detail
     slack.status slack.manifest integrations.aws.status space.list space.files.list space.page.exportMarkdown space.page.history
-    space.page.version space.image.providers mermaid.render
+    space.page.version space.image.providers space.presence.update mermaid.render
     flow.nodeTypes flow.run.value flow.mermaid speech.backends mcpConnectors.projectConfigs
   )
   @pull_request_writes ~w(
@@ -904,7 +907,9 @@ defmodule HalC2.Rpc do
   end
 
   # Publishing over Tailscale opens the whole MC to the tailnet, as a pairing link there does.
-  def required_scope("space.page.publish", %{"tailscale" => true}), do: "access:write"
+  def required_scope(method, %{"tailscale" => true})
+      when method in ~w(space.page.publish space.deck.publish),
+      do: "access:write"
 
   def required_scope(method, _payload), do: required_scope(method)
 

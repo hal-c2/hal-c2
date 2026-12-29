@@ -43,6 +43,41 @@ defmodule HalC2.CloneAddressPropTest do
     end
   end
 
+  property "a branch or file page names the repository it is in, and a repository names itself",
+    numtests: HalC2.Prop.numtests(500),
+    max_size: 20 do
+    forall {repository, page, ref} <- {hosted(), page(), non_empty(list(name()))} do
+      ref = Enum.map_join(ref, "/", &escape/1)
+      {address, route} = page.(repository)
+
+      (CloneAddress.repository("#{address}#{route}/#{ref}") == address and
+         CloneAddress.repository(address) == address and
+         CloneAddress.repository(address <> ".git") == address <> ".git")
+      |> when_fail(IO.inspect({address, route, ref}, label: "page"))
+    end
+  end
+
+  defp hosted, do: {name(), name(), oneof([[], [name()]])}
+
+  # Where each host shows a repository, and what it puts before a branch.
+  defp page do
+    oneof(
+      for {host, routes, groups?} <- [
+            {"github.com", ["/tree", "/blob"], false},
+            {"codeberg.org", ["/src/branch", "/src/tag", "/src/commit"], false},
+            {"bitbucket.org", ["/src"], false},
+            {"gitlab.com", ["/-/tree", "/-/blob"], true},
+            {"git.example.org", ["/-/tree", "/-/blob"], true}
+          ],
+          route <- routes do
+        exactly(fn {one, two, more} ->
+          names = [one, two] ++ if(groups?, do: more, else: [])
+          {"https://#{host}/#{Enum.map_join(names, "/", &escape/1)}", route}
+        end)
+      end
+    )
+  end
+
   defp address do
     let {host, one, two, rest} <- {host(), name(), name(), oneof([[], [name()]])} do
       [one, two | rest] = Enum.map([one, two | rest], &escape/1)

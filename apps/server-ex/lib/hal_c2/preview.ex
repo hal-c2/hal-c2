@@ -27,7 +27,11 @@ defmodule HalC2.Preview do
          do: GenServer.call(__MODULE__, {:navigate, input})
   end
 
-  def report_status(input), do: GenServer.call(__MODULE__, {:report_status, input})
+  @doc """
+  What the page showing a tab did. A page names itself whatever and whenever it likes, so
+  a title too long for the clients is cut, not refused: the rest of the report still counts.
+  """
+  def report_status(input), do: GenServer.call(__MODULE__, {:report_status, cut_title(input)})
 
   def resize(input) do
     with :ok <- validate_viewport(input["viewport"]),
@@ -238,6 +242,24 @@ defmodule HalC2.Preview do
   end
 
   defp validate_title(_), do: :ok
+
+  # A copy, so a tab doesn't hold on to the whole of a title it cut.
+  defp cut_title(%{"navStatus" => %{"title" => title} = status} = input) when is_binary(title) do
+    kept = title |> binary_part(0, fitting(title, @title_max, 0)) |> :binary.copy()
+    %{input | "navStatus" => %{status | "title" => kept}}
+  end
+
+  defp cut_title(input), do: input
+
+  # The bytes of `title`'s whole characters that fit `left` UTF-16 units.
+  defp fitting(<<char::utf8, rest::binary>>, left, bytes) do
+    case units(<<char::utf8>>) do
+      units when units <= left -> fitting(rest, left - units, bytes + byte_size(<<char::utf8>>))
+      _ -> bytes
+    end
+  end
+
+  defp fitting("", _left, bytes), do: bytes
 
   defp validate_viewport(%{"width" => w, "height" => h}) when is_integer(w) and is_integer(h) do
     cond do

@@ -720,6 +720,13 @@ defmodule HalC2.Web.Socket do
     "message" => "paired clients are managed on the MC the caller's session belongs to"
   }
 
+  # Where this client is on a page it has open. Said from here, which knows what it has
+  # open and keeps the order it says it in.
+  defp run_rpc(state, id, environment, "space.presence.update" = method, payload) do
+    reply_traced(id, method, System.system_time(:millisecond), place(state, environment, payload))
+    state
+  end
+
   defp run_rpc(state, id, environment, method, payload) do
     socket = self()
     timeout = rpc_timeout(method)
@@ -739,6 +746,21 @@ defmodule HalC2.Web.Socket do
 
     state
   end
+
+  defp place(state, environment, %{"spaceId" => space, "pageId" => page, "blockId" => block} = i)
+       when is_binary(block) or is_nil(block) do
+    mc = HalC2.Shell.mc_for(environment)
+
+    if Enum.any?(state.subs, &match?({_, {:space_presence, ^mc, ^space, ^page, _}}, &1)) do
+      HalC2.Space.Presence.place(mc, self(), space, page, block, i["typing"] == true)
+      {:ok, %{}}
+    else
+      HalC2.Space.Rpc.handle("presence.update", i)
+    end
+  end
+
+  defp place(_state, _environment, payload),
+    do: HalC2.Space.Rpc.handle("presence.update", payload)
 
   # Reading diagnostics would otherwise fill the trace with the reads of it.
   @untraced_methods ~w(server.getTraceDiagnostics server.getProcessDiagnostics
@@ -834,6 +856,11 @@ defmodule HalC2.Web.Socket do
         # A shared terminal is as large as its smallest client, this socket one of them.
         method == "terminal.resize" ->
           {HalC2.Terminal, :resize, [payload || %{}, socket]}
+
+        # One client answers a program's questions for all who show the terminal. An older
+        # MC passes over who writes.
+        method == "terminal.write" ->
+          {HalC2.Rpc, :handle, [method, Map.put(payload || %{}, :client, socket)]}
 
         true ->
           {HalC2.Rpc, :handle, [method, payload || %{}]}
@@ -2844,12 +2871,21 @@ defmodule HalC2.Web.Socket do
   defp device_key(%{session: nil}), do: inspect(self())
   defp device_key(%{session: session}), do: session
 
-  # Everyone on the page but this device; all of the user's devices are one viewer.
-  defp space_viewers(%{devices: devices, agents: agents}, own) do
+  # Everyone on the page but this device; all of the user's devices are one viewer. A
+  # member from before places sends none.
+  defp space_viewers(%{devices: devices, agents: agents} = view, own) do
     labels = for(device <- devices, device.key != own, uniq: true, do: device.label)
-    user = if labels != [], do: [%{"type" => "user", "devices" => Enum.sort(labels)}], else: []
 
-    user ++
+    places =
+      for %{key: key} = place when key != own <- Map.get(view, :places, []) do
+        at = %{"device" => place.label, "blockId" => place.block}
+        if place.typing, do: Map.put(at, "typing", true), else: at
+      end
+
+    user = %{"type" => "user", "devices" => Enum.sort(labels)}
+    user = if places == [], do: user, else: Map.put(user, "places", places)
+
+    if(labels != [], do: [user], else: []) ++
       for agent <- agents,
           do: %{"type" => "agent", "threadId" => agent.thread_id, "title" => agent.title}
   end

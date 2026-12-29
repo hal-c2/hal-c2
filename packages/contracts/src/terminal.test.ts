@@ -43,6 +43,14 @@ describe("TerminalCwdNotFoundError", () => {
     expect(message({})).toBe("Terminal cwd does not exist: /work/feature");
     expect(message({ reason: "The branch is gone." })).toBe("The branch is gone.");
   });
+
+  it("carries what to do about it, which an older server leaves out", () => {
+    const missing = { _tag: "TerminalCwdNotFoundError", cwd: "/work/feature" };
+    const advice = "Restore the folder.";
+
+    expect(decodeTerminalError(missing)).not.toHaveProperty("advice");
+    expect(decodeTerminalError({ ...missing, advice })).toMatchObject({ advice });
+  });
 });
 
 describe("TerminalProviderEnvironmentError", () => {

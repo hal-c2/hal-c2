@@ -408,7 +408,8 @@ step("the subagent's result is shown", async (ctx: TurnWorld) => {
 
 step("its background work is still shown as running", async (ctx: TurnWorld) => {
   expect(ctx.thread!.latestTurn?.state).toBe("completed");
-  expect(linesOf(lastOf(ctx, "background"))).toEqual(["● Running: npm run dev"]);
+  // With how long it has run, from the launch the subagent's own items hold.
+  expect(linesOf(lastOf(ctx, "background"))).toEqual(["● Running: npm run dev · 59s"]);
   expect(await snapshot(ctx)).toContain("Running: npm run dev");
 });
 

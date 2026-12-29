@@ -7,9 +7,11 @@ import {
   typeIntoPrompt,
   type ComposerWorld,
 } from "../../features/support/steps/composer.steps.ts";
-import { shell } from "../../features/support/fakeClient.ts";
+import { projectTwo, shell, thread } from "../../features/support/fakeClient.ts";
 import { findObject, pressKey, settle } from "../../features/support/world.ts";
+import type { TuiNewThreadState } from "./composerState.ts";
 import { mergeDrafts } from "./draft.ts";
+import { threadKey, type TuiSidebarState } from "./sidebarState.ts";
 
 const worlds: ComposerWorld[] = [];
 
@@ -44,18 +46,27 @@ async function sendNewThread(message: string) {
   return { ctx, fail };
 }
 
+const waiting = (ctx: ComposerWorld) =>
+  (ctx.host!.state.get("sidebar") as TuiSidebarState).drafts.map(({ label }) => label);
+
 describe("a first message that fails after another draft was started", () => {
-  it("goes back into the draft on screen, above what was typed there", async () => {
+  it("goes back into its own draft, and leaves the one on screen alone", async () => {
     const { ctx, fail } = await sendNewThread("Build the cart");
     await pressKey(ctx, "Ctrl+N");
     await settle(ctx);
     await typeIntoPrompt(ctx, "Then the tests");
     await fail();
-    expect(promptText(ctx)).toContain("Build the cart");
-    expect(promptText(ctx)).toContain("Then the tests");
+    expect(promptText(ctx)).toBe("Then the tests");
+    expect(waiting(ctx)).toEqual(["New thread", "Build the cart"]);
+    // The palette goes through them, and each keeps what it held.
+    for (const text of ["Build the cart", "Then the tests", "Build the cart"]) {
+      ctx.host!.dispatch("newThread.open");
+      await settle(ctx);
+      expect(promptText(ctx)).toBe(text);
+    }
   });
 
-  it("goes into the next draft when none is open", async () => {
+  it("is the next draft when none is open", async () => {
     const { ctx, fail } = await sendNewThread("Build the cart");
     await pressKey(ctx, "Ctrl+N");
     await settle(ctx);
@@ -65,6 +76,48 @@ describe("a first message that fails after another draft was started", () => {
     await pressKey(ctx, "Ctrl+N");
     await settle(ctx);
     expect(promptText(ctx)).toBe("Build the cart");
+    expect(waiting(ctx)).toEqual(["New thread"]);
+  });
+
+  it("keeps its text when its project is gone by the time it is opened", async () => {
+    const { ctx, fail } = await sendNewThread("Build the cart");
+    await pressKey(ctx, "Ctrl+N");
+    await settle(ctx);
+    await fail();
+    ctx.fake!.emitShell(shell([], [projectTwo] as never));
+    await settle(ctx);
+    expect(waiting(ctx)).toEqual(["Build the cart"]);
+    ctx.host!.dispatch("newThread.open");
+    await settle(ctx);
+    expect(promptText(ctx)).toBe("Build the cart");
+    expect((ctx.host!.state.get("newThread") as TuiNewThreadState).projectName).toBe(
+      projectTwo.title,
+    );
+  });
+});
+
+describe("a draft the user leaves for a thread", () => {
+  it("waits with what was typed, and an empty one does not", async () => {
+    const ctx = { tags: [], cleanups: [] } as unknown as ComposerWorld;
+    worlds.push(ctx);
+    const detail = thread();
+    await openOnThread(ctx, detail);
+    const leave = async () => {
+      ctx.host!.dispatch("thread.open", { key: threadKey(detail.id) });
+      await settle(ctx);
+    };
+    await pressKey(ctx, "Ctrl+N");
+    await leave();
+    expect(waiting(ctx)).toEqual([]);
+    await pressKey(ctx, "Ctrl+N");
+    await settle(ctx);
+    await typeIntoPrompt(ctx, "Build the cart\nand more");
+    await leave();
+    expect(waiting(ctx)).toEqual(["Build the cart"]);
+    expect(promptText(ctx)).toBe("");
+    await pressKey(ctx, "Ctrl+N");
+    await settle(ctx);
+    expect(promptText(ctx)).toContain("and more");
   });
 });
 
@@ -96,19 +149,19 @@ describe("first messages that fail while another is being sent", () => {
   it("survives the second one being made, and says where it went", async () => {
     const { ctx, fail, finishSecond } = await sendTwo();
     await fail();
-    expect(status(ctx)).toContain("It is in the new-thread draft.");
+    expect(status(ctx)).toContain("Its draft is in the thread list.");
     await finishSecond(true);
     await pressKey(ctx, "Ctrl+N");
     await settle(ctx);
     expect(promptText(ctx)).toBe("Build the cart");
   });
 
-  it("joins the second one when that fails too", async () => {
+  it("waits beside the second one when that fails too", async () => {
     const { ctx, fail, finishSecond } = await sendTwo();
     await fail();
     await finishSecond(false);
-    expect(promptText(ctx)).toContain("Build the cart");
-    expect(promptText(ctx)).toContain("Then the tests");
+    expect(promptText(ctx)).toBe("Then the tests");
+    expect(waiting(ctx)).toEqual(["New thread", "Build the cart"]);
   });
 
   it("keeps both when no draft is open", async () => {
@@ -118,10 +171,7 @@ describe("first messages that fail while another is being sent", () => {
     await settle(ctx);
     await fail();
     await finishSecond(false);
-    await pressKey(ctx, "Ctrl+N");
-    await settle(ctx);
-    expect(promptText(ctx)).toContain("Build the cart");
-    expect(promptText(ctx)).toContain("Then the tests");
+    expect(waiting(ctx)).toEqual(["Build the cart", "Then the tests"]);
   });
 });
 

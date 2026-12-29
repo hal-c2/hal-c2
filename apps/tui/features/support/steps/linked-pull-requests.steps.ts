@@ -5,7 +5,7 @@ import type { ThreadPullRequestLink } from "@hal-c2/contracts";
 
 import type { LinkedPullRequests } from "../../../src/host/features/linkedPullRequests.ts";
 import { step } from "../../steps.ts";
-import { focusPanel, settle, vcsStatus } from "../gitWorld.ts";
+import { focusPanel, scm, setDetail, settle, vcsStatus } from "../gitWorld.ts";
 import { goTo, openThreads, type ThreadIn } from "../twoThreads.ts";
 import { pressKey, type World } from "../world.ts";
 import { openPullRequest, world } from "./pull-request-actions.steps.ts";
@@ -103,3 +103,48 @@ step(
     expect(await settle(ctx)).toContain(`◰ PR #${number} merging… Change ${number}`);
   },
 );
+
+// --- through a reconnect ------------------------------------------------------------------------
+
+step(
+  "{string} is linked to pull request {int}",
+  async (ctx: LinkedWorld, title: string, number: number) => {
+    ctx.threads = [threadOn(title, link(number, github(number)))];
+    ctx.columns = 160;
+    await openThreads(ctx, ctx.threads);
+    ctx.fake!.setVcsStatus(vcsStatus());
+    await focusPanel(ctx);
+    expect(await settle(ctx)).toContain(`◰ PR #${number} open Change ${number}`);
+  },
+);
+
+step(
+  "the client reconnects and the thread's title or status has changed meanwhile",
+  async (ctx: LinkedWorld) => {
+    const [open] = ctx.threads!;
+    const shown = linked(ctx);
+    const stays = async () => {
+      await settle(ctx);
+      expect(linked(ctx)).toEqual(shown);
+    };
+    ctx.fake!.emitConnection("reconnecting");
+    await stays();
+    ctx.fake!.emitConnection("connected");
+    // The list catches up first: the open thread is still the one from before the drop.
+    const title = "Cart totals and tax";
+    const list = ctx.fake!.latestShell();
+    const threads = [{ ...list.threads[0]!, title, settledOverride: "settled" }];
+    ctx.fake!.emitShell({ ...list, threads } as never);
+    await stays();
+    // Then the thread itself.
+    setDetail(ctx, { ...scm(ctx).detail, title });
+    await stays();
+    ctx.threads = [{ ...open!, title }];
+  },
+);
+
+step("{string} still shows pull request {int}", async (ctx: LinkedWorld, _: string, n: number) => {
+  const screen = await settle(ctx);
+  expect(screen).toContain(ctx.threads![0]!.title);
+  expect(screen).toContain(`◰ PR #${n} open Change ${n}`);
+});
