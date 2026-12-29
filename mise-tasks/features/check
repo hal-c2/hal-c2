@@ -18,7 +18,7 @@ scope fails here too, as that run fails it (missing).
 
 A line of a desktop or phone scenario that two of its runner's step
 definitions match fails here as well (runner_steps), and so does the
-MC's (ambiguous_steps).
+MC's, or one the MC runs that none matches (ambiguous_steps).
 
 Exit 1 while such a scenario remains; --fix writes the missing
 '@backlog-<surface>' tags (at the widest true scope: the scenario, its
@@ -542,7 +542,8 @@ def runner_steps(all_rows: dict[str, list[Row]]) -> list[str]:
 
 def ambiguous_steps() -> int:
     """The MC's step definitions are checked by the MC (`mix features.ambiguous`: no
-    MC boot, one line two definitions match is a failure). A machine without Elixir,
+    MC boot; a line two definitions match is a failure, as is one of a scenario it runs
+    that none does). A machine without Elixir,
     CI's Ledger job, leaves it to mc_check, which runs the same task."""
     server = ROOT / "apps/server-ex"
     if shutil.which("mise"):

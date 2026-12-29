@@ -27,6 +27,7 @@ export function questionLines(
   rtl: boolean,
   palette: Palette,
   most = QUESTION_ROWS,
+  commitDiffs = false,
 ): QuestionLines {
   const lines: TimelineLine[] = [];
   let widest = 1;
@@ -43,11 +44,15 @@ export function questionLines(
     if (cut) {
       const [last = []] = wrapChunks(rows[left - 1]!, width - 2);
       const shown = [...rows.slice(0, left - 1), [...last, chunk(" …", { fg: palette.dim })]];
-      lines.push(...shown.map((chunks) => textLine({ ...block, text: { chunks: [...chunks] } })));
+      lines.push(
+        ...shown.map((chunks) =>
+          textLine({ ...block, text: { chunks: [...chunks] } }, commitDiffs),
+        ),
+      );
       left = 0;
       break;
     }
-    lines.push(textLine(block));
+    lines.push(textLine(block, commitDiffs));
     left -= rows.length;
   }
   return {

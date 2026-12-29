@@ -1,50 +1,61 @@
 defmodule HalC2.Test.AmbiguousSteps do
   @moduledoc """
-  Finds step lines that two or more MC step definitions match, and definitions written twice.
+  Finds step lines that two or more MC step definitions match, lines of the scenarios
+  `mix features` runs that none does, and definitions written twice.
 
   The cucumber library matches a step against the registry only when its scenario
   runs, so a new definition that also matches an older one's line (#2322's
   `^"(?<id>[^"]+)" is off$` against `"Auto-settle inactive threads" is off`) fails
-  with `Cucumber.AmbiguousStepError` in someone else's scenario. This reads the
-  definitions and matches every `@mc` step line against them without running
-  anything: no MC, no database. `mix features.ambiguous` runs it over the ledger
-  (`mise run features:check` does).
+  with `Cucumber.AmbiguousStepError` in someone else's scenario. So does a scenario that
+  loses its `@backlog` for a client while its feature's `@mc` still has the MC run it: no
+  step of the MC's answers it. This reads the definitions and matches every `@mc` step
+  line against them without running anything: no MC, no database.
+  `mix features.ambiguous` runs it over the ledger (`mise run features:check` does).
   """
 
   alias Cucumber.Discovery
 
   @doc """
-  Lines matched by two or more definitions, as
-  `%{text: step text, step: {feature file, line}, definitions: [{pattern, file, line}]}`.
+  The definitions each distinct step text matches, as `%{text => registry keys}`.
 
   `steps` are `{feature file, line, text}`; `registry` is a discovery step registry.
   """
-  def find(steps, registry, parameter_types \\ %{}) do
+  def matches(steps, registry, parameter_types \\ %{}) do
     index = index(registry)
 
-    ambiguous =
-      steps
-      |> Enum.map(&elem(&1, 2))
-      |> Enum.uniq()
-      # In chunks: each task is sent the index, which is not small.
-      |> Enum.chunk_every(700)
-      |> Task.async_stream(
-        fn texts -> for text <- texts, do: {text, matching(text, index, parameter_types)} end,
-        ordered: false,
-        timeout: :infinity
-      )
-      |> Enum.flat_map(fn {:ok, matches} ->
-        for {text, [_, _ | _] = keys} <- matches, do: {text, keys}
-      end)
-      |> Map.new()
+    steps
+    |> Enum.map(&elem(&1, 2))
+    |> Enum.uniq()
+    # In chunks: each task is sent the index, which is not small.
+    |> Enum.chunk_every(700)
+    |> Task.async_stream(
+      fn texts -> for text <- texts, do: {text, matching(text, index, parameter_types)} end,
+      ordered: false,
+      timeout: :infinity
+    )
+    |> Enum.flat_map(fn {:ok, matches} -> matches end)
+    |> Map.new()
+  end
 
-    for {file, line, text} <- steps, keys = ambiguous[text] do
+  @doc """
+  The `steps` matched by two or more definitions, by `matches/3`, as
+  `%{text: step text, step: {feature file, line}, definitions: [{pattern, file, line}]}`.
+  """
+  def ambiguous(steps, registry, matches) do
+    for {file, line, text} <- steps, [_, _ | _] = keys <- [matches[text]] do
       %{
         text: text,
         step: {file, line},
         definitions: keys |> Enum.map(&definition(&1, registry)) |> Enum.sort()
       }
     end
+  end
+
+  @doc "The `steps` no definition matches, by `matches/3`, in the shape of `ambiguous/3`."
+  def undefined(steps, matches) do
+    for {file, line, text} <- steps,
+        matches[text] == [],
+        do: %{text: text, step: {file, line}, definitions: []}
   end
 
   # Matching every line against every definition is minutes of work. A definition that
@@ -115,9 +126,9 @@ defmodule HalC2.Test.AmbiguousSteps do
   defp display(source), do: source
 
   @doc """
-  Every distinct step line of the `@mc` scenarios (backlog ones too: they become
-  scenarios the day the MC grows the behaviour) in `features`, outline rows filled in.
-  Background steps count once per scenario, so they are reported at their own line.
+  Every distinct step line of the scenarios in `features` (`features/2`), outline rows
+  filled in. Background steps count once per scenario, so they are reported at their own
+  line.
   """
   def steps(features) do
     features
@@ -131,13 +142,20 @@ defmodule HalC2.Test.AmbiguousSteps do
   end
 
   @doc """
-  The `@mc` features under `globs` (relative to `features/`), parsed.
+  The features under `globs` (relative to `features/`), parsed.
   """
   def features(globs) do
     patterns = Enum.map(globs, &Path.join(HalC2.Test.Features.root(), &1))
-
     Discovery.discover(features: patterns, steps: [], support: []).features
-    |> Enum.map(&HalC2.Test.Features.select_mc_scenarios(&1, true))
+  end
+
+  @doc """
+  Of `features`, the scenarios `mix features` runs; with `backlog?` those it leaves out
+  too, which become scenarios the day the MC grows the behaviour.
+  """
+  def select(features, backlog?) do
+    features
+    |> Enum.map(&HalC2.Test.Features.select_mc_scenarios(&1, backlog?))
     |> Enum.reject(&(&1.scenarios == [] and &1.rules == []))
     |> Enum.map(
       &%{&1 | file: Path.relative_to(&1.file, Path.dirname(HalC2.Test.Features.root()))}
@@ -280,6 +298,9 @@ defmodule HalC2.Test.AmbiguousSteps do
   defp literal(_pattern), do: :error
 
   @doc "A finding as the lines `mix features.ambiguous` prints."
+  def format(%{text: text, step: {file, line}, definitions: []}),
+    do: "#{file}:#{line}: step #{inspect(text)} matches no definition"
+
   def format(%{text: text, step: {file, line}, definitions: definitions}) do
     [
       "#{file}:#{line}: step #{inspect(text)} matches #{length(definitions)} definitions:"
@@ -293,7 +314,7 @@ defmodule HalC2.Test.AmbiguousSteps do
 end
 
 defmodule Mix.Tasks.Features.Ambiguous do
-  @shortdoc "Fails on step lines that two MC step definitions match"
+  @shortdoc "Fails on step lines that two MC step definitions match, or none"
   @moduledoc """
   `mix features.ambiguous [glob ...]` (globs relative to `features/`, default all).
   See `HalC2.Test.AmbiguousSteps`. Runs in the test environment; starts nothing.
@@ -306,20 +327,32 @@ defmodule Mix.Tasks.Features.Ambiguous do
   def run(args) do
     Mix.Task.run("compile")
 
-    steps =
-      AmbiguousSteps.steps(
-        AmbiguousSteps.features(if args == [], do: ["**/*.feature"], else: args)
-      )
+    features = AmbiguousSteps.features(if args == [], do: ["**/*.feature"], else: args)
+    # A backlog scenario needs no definition yet, but must not match two.
+    steps = features |> AmbiguousSteps.select(true) |> AmbiguousSteps.steps()
+    run = features |> AmbiguousSteps.select(false) |> AmbiguousSteps.steps()
 
     registry = AmbiguousSteps.registry(Path.wildcard("test/steps/**/*_steps.exs"))
+    matches = AmbiguousSteps.matches(steps, registry)
 
-    case AmbiguousSteps.find(steps, registry) do
-      [] ->
-        Mix.shell().info("#{length(steps)} step lines, none matched by two definitions")
+    ambiguous = AmbiguousSteps.ambiguous(steps, registry, matches)
+    undefined = AmbiguousSteps.undefined(run, matches)
+    Enum.each(ambiguous ++ undefined, &Mix.shell().error(AmbiguousSteps.format(&1)))
 
-      found ->
-        Enum.each(found, &Mix.shell().error(AmbiguousSteps.format(&1)))
-        Mix.raise("#{length(found)} ambiguous step line(s)")
+    if ambiguous ++ undefined == [] do
+      Mix.shell().info(
+        "#{length(steps)} step lines, none matched by two definitions; " <>
+          "of the #{length(run)} the MC runs, each by one"
+      )
+    else
+      if undefined != [],
+        do:
+          Mix.shell().error(
+            "A scenario the MC runs needs its steps in test/steps; one that is only a " <>
+              "client's keeps @backlog-mc under a feature tagged @mc."
+          )
+
+      Mix.raise("#{length(ambiguous)} ambiguous and #{length(undefined)} undefined step line(s)")
     end
   end
 end

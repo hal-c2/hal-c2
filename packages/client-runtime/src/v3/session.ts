@@ -127,6 +127,7 @@ import { EarlierTurnsUnavailableError, type RpcSession } from "../rpc/session.ts
 import type { EntityStreamFrame } from "../state/streamEntities.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import {
+  ClusterDisconnectedError,
   ClusterRpcError,
   ClusterSocket,
   type ClusterSocketOptions,
@@ -486,7 +487,7 @@ const SETTLED_MOST = 100;
  * An `RpcSession` for one MC of a protocol-3 cluster, carried over a shared
  * `ClusterSocket`. The shell and thread subscriptions and the server config are
  * served from shapes, so the environment state code runs unchanged; every other
- * RPC fails as unsupported until the MC serves it.
+ * RPC goes to the MC, but a stream fails as unsupported until it has a shape here.
  */
 export function makeV3Session(input: {
   readonly socket: ClusterSocket;
@@ -1911,15 +1912,32 @@ export function makeV3Session(input: {
       [WS_METHODS.subscribeServerLifecycle]: serverLifecycle,
     };
 
-    // Every other method fails in the shape its callers expect: a stream or an effect.
+    // A method with nothing of its own to do here is the MC's to answer, or to refuse: with the
+    // contract's error, else in its own words. What streams needs a shape of its own.
+    const asked = (tag: string, rpc: { readonly errorSchema: Schema.Top }) => {
+      const decode = Schema.decodeUnknownOption(
+        Schema.toCodecJson(rpc.errorSchema as Schema.Codec<unknown, unknown>),
+      );
+      return forward(tag, (_request: object, message, cause) =>
+        decode(cause instanceof ClusterRpcError ? cause.detail : undefined).pipe(
+          Option.getOrElse(() =>
+            cause instanceof ClusterRpcError || cause instanceof ClusterDisconnectedError
+              ? cause
+              : new ClusterRpcError(message, undefined, { cause }),
+          ),
+        ),
+      );
+    };
+    // Every method not served above.
     const client = new Proxy(served, {
       get(target, tag) {
         if (typeof tag !== "string") return undefined;
         const handler = target[tag];
         if (handler !== undefined) return handler;
         const rpc = WsRpcGroup.requests.get(tag);
-        const streaming = rpc !== undefined && RpcSchema.isStreamSchema(rpc.successSchema);
-        return () => (streaming ? Stream.fail(unsupported(tag)) : Effect.fail(unsupported(tag)));
+        if (rpc !== undefined && RpcSchema.isStreamSchema(rpc.successSchema))
+          return () => Stream.fail(unsupported(tag));
+        return rpc === undefined ? () => Effect.fail(unsupported(tag)) : asked(tag, rpc);
       },
     }) as unknown as WsRpcProtocolClient;
 

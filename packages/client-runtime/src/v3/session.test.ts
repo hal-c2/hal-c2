@@ -151,6 +151,72 @@ describe("makeV3Session", () => {
     }),
   );
 
+  it.effect("asks the MC for a method it has nothing of its own to do for", () =>
+    Effect.gen(function* () {
+      const commit = {
+        sha: "a1b2c3d",
+        subject: "Round the tax",
+        authorName: "Sam",
+        committedAt: "2026-01-02T03:04:05+00:00",
+      };
+      const listed = { commits: [commit], truncated: false, baseRef: "main" };
+      const { socket, calls } = socketAnswering(() => Promise.resolve(listed));
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      const input = { cwd: "/work/shop" };
+
+      const commits = yield* session.client[WS_METHODS.reviewGetBranchCommits](input as never);
+
+      expect(commits).toEqual(listed);
+      const [method, payload] = [WS_METHODS.reviewGetBranchCommits, input];
+      expect(calls).toEqual([{ environment: ENVIRONMENT, method, payload }]);
+    }),
+  );
+
+  it.effect("sends the MC what the terminal asks of a call, a project and a setup", () =>
+    Effect.gen(function* () {
+      const { socket, calls } = socketAnswering(() => Promise.resolve(null));
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      const methods = [
+        ORCHESTRATION_V2_WS_METHODS.getCommandOutput,
+        ORCHESTRATION_V2_WS_METHODS.getFileChangeDiff,
+        WS_METHODS.projectsCreateNew,
+        WS_METHODS.worktreeSetupRetry,
+      ] as const;
+
+      for (const method of methods)
+        yield* Effect.exit(session.client[method]({} as never) as Effect.Effect<unknown, Error>);
+
+      expect(calls.map(({ method }) => method)).toEqual([...methods]);
+    }),
+  );
+
+  it.effect("keeps the contract's own error of such a method, else the MC's words", () =>
+    Effect.gen(function* () {
+      const detail = {
+        _tag: "ReviewCommitUnavailableError",
+        operation: "review.getCommitDiff",
+        cwd: "/work/shop",
+        reason: "parent-missing",
+        detail: "The clone ends at a1b2c3d.",
+      };
+      let failure: Error = new ClusterRpcError("refused", detail);
+      const { socket } = socketAnswering(() => Promise.reject(failure));
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      const ask = session.client[WS_METHODS.reviewGetCommitDiff]({} as never);
+
+      expect(yield* Effect.flip(ask)).toMatchObject({
+        _tag: "ReviewCommitUnavailableError",
+        reason: "parent-missing",
+        message: "The clone ends at a1b2c3d.",
+      });
+      for (failure of [
+        new ClusterRpcError("the MC's words", undefined),
+        new ClusterDisconnectedError("disconnected", true),
+      ])
+        expect(yield* Effect.flip(ask)).toBe(failure as never);
+    }),
+  );
+
   it.effect("tells a call the connection was lost under from one the MC refused", () =>
     Effect.gen(function* () {
       const lost = new ClusterDisconnectedError("disconnected");

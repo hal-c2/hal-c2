@@ -64,11 +64,17 @@ defmodule HalC2.Test.Machines do
             host: ~c"127.0.0.1",
             longnames: true,
             args: [~c"-setcookie", ~c"#{Node.get_cookie()}" | args],
-            env: env
+            env: env,
+            exec: String.to_charlist(erlang("erl"))
           }
 
         :alone ->
-          %{connection: :standard_io, args: args, env: env}
+          %{
+            connection: :standard_io,
+            args: args,
+            env: env,
+            exec: String.to_charlist(erlang("erl"))
+          }
       end
 
     {:ok, peer, mc} =
@@ -504,10 +510,14 @@ defmodule HalC2.Test.Machines do
     ]
   end
 
+  # A program of the Erlang this VM runs. A scenario's `PATH` may leave out the folder it
+  # is in, as one with only the system's own does (`HalC2.Test.Dispatcher.path/1`).
+  defp erlang(program), do: Path.join([:code.root_dir(), "bin", program])
+
   # Makes this VM a named MC, as a clustered MC boots.
   defp distribute do
     unless :erlang.is_alive() do
-      {_, 0} = System.cmd("epmd", ["-daemon"])
+      {_, 0} = System.cmd(erlang("epmd"), ["-daemon"])
 
       {:ok, _} =
         :net_kernel.start(:"hal_c2_machines#{System.unique_integer([:positive])}@127.0.0.1", %{

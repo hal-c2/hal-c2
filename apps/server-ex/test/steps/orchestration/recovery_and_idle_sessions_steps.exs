@@ -3240,9 +3240,12 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
       context |> Map.put(:stops, stops) |> World.providers() |> World.named_thread(thread)
 
     claude = %{"modelSelection" => %{"instanceId" => "claudeAgent", "model" => "sonnet"}}
-    context = World.dispatch_message(context, thread, "wait for it", claude)
+    context = World.dispatch_message(context, thread, "start and wait for it", claude)
     assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
     World.await_latest_run(context, thread, "running")
+    # Claude has a subagent only once it reads its prompt; asked to stop one before that,
+    # the request waits behind the prompt and the stop goes unconfirmed.
+    World.await_claude(context, thread, &World.prompt_started?/1)
 
     for message <- [
           claude_tool_use(nil, "agent-own", "Agent", %{"prompt" => "Survey the repo"}),

@@ -63,6 +63,7 @@ import { memoryColourTheme, type ColourThemeStore } from "./colourThemeSetting.t
 import { revertableCheckpoints } from "../timeline.ts";
 import { createAddProjectController } from "./addProjectState.ts";
 import { createAsk } from "./askState.ts";
+import { showsCommits } from "./features/commits.ts";
 import { createFeatures, type FeatureOptions } from "./features/index.ts";
 import { createClientActivity } from "./clientActivity.ts";
 import { withFreshRefs } from "./freshRefs.ts";
@@ -705,6 +706,10 @@ export function createHost(given: HostOptions): Host {
     offersSkill: (name) => composer?.offersSkill(name) ?? false,
     agentName: (instanceId) => composer?.agentName(instanceId),
     modelLabel: (reference) => composer?.modelLabel(reference) ?? null,
+    commitDiffs: () => {
+      const { detail, shell } = store.getState();
+      return showsCommits(machineFacts, shell, detail?.projectId ?? null);
+    },
     cannotResume: (instanceId) => composer?.cannotResume(instanceId) ?? false,
     handsOff: (detail) => composer?.handsOff(detail) ?? false,
     rewind: () => composer?.rewind,
@@ -2622,6 +2627,7 @@ export function createHost(given: HostOptions): Host {
   // What a machine says of itself shows in the alerts and in what a thread's menu offers.
   machineFacts.follow(() => {
     threadView.alertsChanged();
+    threadView.modelsChanged();
     sourceControl.publish(store.getState(), store.getState());
     features.sync();
     palette.sync();
