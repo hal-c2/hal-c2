@@ -71,6 +71,21 @@ defmodule HalC2.SettingsKnownKeysTest do
     }
   }
 
+  test "a client from before the offered source control hosts keeps the switches" do
+    switches = %{"gitlab" => true}
+    store(%{"offeredSourceControlProviders" => switches})
+    raw(&Map.put(&1, "environmentIcon", "a"))
+
+    saved =
+      schema(
+        &(&1
+          |> Map.delete("offeredSourceControlProviders")
+          |> Map.put("environmentIcon", "b"))
+      )
+
+    assert %{"environmentIcon" => "b", "offeredSourceControlProviders" => ^switches} = saved
+  end
+
   test "an override the client does not know stays, one it knows can be reset" do
     store(@stored)
 

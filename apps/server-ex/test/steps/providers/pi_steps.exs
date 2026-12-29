@@ -10,6 +10,7 @@ defmodule HalC2.Steps.Providers.Pi do
 
   import ExUnit.Assertions
 
+  alias HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn, as: BuiltIn
   alias HalC2.StreamState
   alias HalC2.Test.{FakeAcp, PiExtension}
   alias HalC2.Test.Mc.World
@@ -166,7 +167,10 @@ defmodule HalC2.Steps.Providers.Pi do
   end
 
   step "Pi is not started", context do
-    assert FakeAcp.starts(context) |> Enum.filter(&("rpc" in &1["argv"])) == []
+    if context[:provider_starts],
+      do: BuiltIn.not_started(context),
+      else: assert(Enum.filter(FakeAcp.starts(context), &("rpc" in &1["argv"])) == [])
+
     context
   end
 

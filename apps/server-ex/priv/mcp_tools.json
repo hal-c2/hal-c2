@@ -4714,7 +4714,7 @@
   },
   {
     "name": "hal_c2_page_list",
-    "description": "List the Spaces of this environment and the pages in each, outside the trash. Pages are shared documents the user and agents write together.",
+    "description": "List the Spaces of this environment and the pages and slide decks in each, outside the trash. They are shared documents the user and agents write together.",
     "inputSchema": {
       "type": "object",
       "properties": { "spaceId": { "type": "string", "description": "Only this Space." } },
@@ -4917,6 +4917,117 @@
         "blockId": { "type": "string" }
       },
       "required": ["spaceId", "blockId"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "hal_c2_page_comment_reply",
+    "description": "Answer a comment on a page in its thread, written as this thread. A page in the trash takes no answer.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spaceId": { "type": "string", "description": "The Space's id, from hal_c2_page_list." },
+        "commentId": { "type": "string", "description": "A comment's id, from hal_c2_page_read." },
+        "body": { "type": "string" }
+      },
+      "required": ["spaceId", "commentId", "body"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "hal_c2_deck_read",
+    "description": "Read a slide deck of a Space: the deck and its slides in order, each with its title and text.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spaceId": { "type": "string", "description": "The Space's id, from hal_c2_page_list." },
+        "deckId": { "type": "string", "description": "The deck's id, from hal_c2_page_list." }
+      },
+      "required": ["spaceId", "deckId"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "hal_c2_deck_create",
+    "description": "Make a slide deck in a Space, written as this thread. Give a title for a deck with one blank slide, or fromPageId for a copy of a page with a slide for each of its headings. Returns the deck and its slides.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spaceId": { "type": "string", "description": "The Space's id, from hal_c2_page_list." },
+        "title": { "type": "string" },
+        "fromPageId": { "type": "string" }
+      },
+      "required": ["spaceId"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "hal_c2_deck_slide_insert",
+    "description": "Add a slide to a deck, written as this thread. Placed at the end unless afterSlideId is given. A deck in the trash cannot be written.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spaceId": { "type": "string", "description": "The Space's id, from hal_c2_page_list." },
+        "deckId": { "type": "string" },
+        "title": { "type": "string", "description": "The slide's title." },
+        "body": {
+          "type": "string",
+          "description": "The slide's text: plain text, a line for each point."
+        },
+        "afterSlideId": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "description": "The slide to place it after; null puts it first."
+        }
+      },
+      "required": ["spaceId", "deckId"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "hal_c2_deck_slide_update",
+    "description": "Change a slide's title, its text, or both, written as this thread. What is given replaces what the slide has, so read the deck right before.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spaceId": { "type": "string", "description": "The Space's id, from hal_c2_page_list." },
+        "slideId": { "type": "string" },
+        "title": { "type": "string", "description": "The slide's title." },
+        "body": {
+          "type": "string",
+          "description": "The slide's text: plain text, a line for each point."
+        }
+      },
+      "required": ["spaceId", "slideId"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "hal_c2_deck_slide_move",
+    "description": "Move a slide within its deck, written as this thread.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spaceId": { "type": "string", "description": "The Space's id, from hal_c2_page_list." },
+        "slideId": { "type": "string" },
+        "afterSlideId": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "description": "The slide to place it after; null puts it first."
+        }
+      },
+      "required": ["spaceId", "slideId", "afterSlideId"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "hal_c2_deck_slide_delete",
+    "description": "Delete a slide of a deck. It cannot be undone, and the deck names this thread as the last to change it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spaceId": { "type": "string", "description": "The Space's id, from hal_c2_page_list." },
+        "slideId": { "type": "string" }
+      },
+      "required": ["spaceId", "slideId"],
       "additionalProperties": true
     }
   },

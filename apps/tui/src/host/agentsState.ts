@@ -141,26 +141,40 @@ function modelName(driver: string, model: string): string {
     : named;
 }
 
+/** The effort chosen for each worker's thread and the model it goes with, by child thread id. */
+export type AgentEfforts = ReadonlyMap<string, { readonly model: string; readonly effort: string }>;
+
 /** What a worker runs with; a workflow's member leaves the provider to the workflow's row. */
-function ranWith({ driver, model, member }: TuiSubagent): string {
+function ranWith(
+  { driver, model, member, childThreadId }: TuiSubagent,
+  efforts?: AgentEfforts,
+): string {
   const named = model && modelName(driver, model);
-  return (member ? [named, member.effort, member.speed] : [providerName(driver), named])
+  const chosen = childThreadId ? efforts?.get(childThreadId) : undefined;
+  // A provider's own subagent may run another model than the thread that stands for it.
+  const effort = chosen?.model === model ? chosen?.effort : null;
+  return (member ? [named, member.effort, member.speed] : [providerName(driver), named, effort])
     .filter(Boolean)
     .join(" · ");
 }
 
-/** The title the user gave it, else its prompt's first line (formatSubagentDisplayTitle). */
-export function agentTitle(agent: Pick<TuiSubagent, "title" | "prompt">): string {
-  const given = agent.title?.trim().replace(/^Subagent:\s*/i, "") ?? "";
+/** A provider's name for a subagent as people say it: without its prefix, a Codex task path as words. */
+export function displayTitle(title: string): string {
+  const given = title.trim().replace(/^Subagent:\s*/i, "");
   const path = /^\/root\/(?:[^/]+\/)*([^/]+)\/?$/u.exec(given);
-  const named = path
+  return path
     ? path[1]!
         .replace(/[_\s]+/gu, " ")
         .trim()
         .replace(/(^|\s)\S/gu, (l) => l.toUpperCase())
     : given;
-  if (named) return named;
-  return agent.prompt.trim().split("\n")[0]?.trim() || "Subagent";
+}
+
+/** The title the user gave it, else its prompt's first line (formatSubagentDisplayTitle). */
+export function agentTitle(agent: Pick<TuiSubagent, "title" | "prompt">): string {
+  return (
+    displayTitle(agent.title ?? "") || agent.prompt.trim().split("\n")[0]?.trim() || "Subagent"
+  );
 }
 
 function agentState(agent: TuiSubagent, block: AgentBlock | undefined): AgentState {
@@ -257,6 +271,7 @@ export function buildTuiAgentsState(input: {
   readonly blocks: ReadonlyMap<string, AgentBlock>;
   /** The branch of each worker's own thread that is not its parent's, by child thread id. */
   readonly branches?: ReadonlyMap<string, string>;
+  readonly efforts?: AgentEfforts;
   readonly selectedId: string | null;
   readonly nowMs: number;
   /** The panel's width in cells, border included. */
@@ -322,7 +337,7 @@ export function buildTuiAgentsState(input: {
     const worked = workedMs(agent, input.nowMs);
     const elapsed = worked === null ? "" : formatElapsed(worked);
     const label = stateLabel(state, block);
-    const meta = agent.member ? memberDetail(agent.member) : ranWith(agent);
+    const meta = agent.member ? memberDetail(agent.member) : ranWith(agent, input.efforts);
     const title = agent.member ? `└ ${agentTitle(agent)}` : agentTitle(agent);
     const titleWidth = inner - 2 - (elapsed ? Bun.stringWidth(elapsed) + 1 : 0);
     const labelText = clip(label, inner - 2);

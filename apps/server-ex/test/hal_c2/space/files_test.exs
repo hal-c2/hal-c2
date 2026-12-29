@@ -65,6 +65,28 @@ defmodule HalC2.Space.FilesTest do
     assert File.read!(Path.join(home, "access-token")) == "master-token\n"
   end
 
+  test "the list names a page whose file is gone, apart from the files", %{root: root} do
+    a = open!(root, "a.md", "# A\n\nalpha\n")
+    b = open!(root, "b.md", "# B\n\nbeta\n")
+    c = open!(root, "c.md", "# C\n\ngamma\n")
+    space = space()
+    {:ok, _} = Space.trash_page(space, c)
+    for path <- ~w(a.md c.md), do: File.rm!(Path.join(root, path))
+    # A link that leads nowhere is no file to open either.
+    File.ln_s!("nowhere.md", Path.join(root, "a.md"))
+
+    page = %{"spaceId" => space, "pageId" => a, "title" => "A"}
+    {:ok, list} = Files.list("demo")
+    assert list["missing"] == [%{"relativePath" => "a.md", "kind" => "page", "page" => page}]
+    assert [%{"relativePath" => "b.md", "page" => %{"pageId" => ^b}}] = list["files"]
+
+    File.rm!(Path.join(root, "a.md"))
+    File.write!(Path.join(root, "a.md"), "# A\n\nback\n")
+    {:ok, list} = Files.list("demo")
+    assert list["missing"] == []
+    assert Enum.map(list["files"], & &1["relativePath"]) == ~w(a.md b.md)
+  end
+
   test "an open sent in the shape before authors still opens the file", %{root: root} do
     File.write!(Path.join(root, "old.md"), "# Old\n\nqueued\n")
     files = Process.whereis(Files)
@@ -219,5 +241,137 @@ defmodule HalC2.Space.FilesTest do
 
     assert File.read!(Path.join(root, "a.md")) == doc.("b")
     assert hd(texts(space, a)) == para.("b", 1)
+  end
+
+  describe "an image beside a page's file" do
+    @png <<0x89, "PNG\r\n", 0x1A, "\n", 13::32, "IHDR", 3::32, 2::32, 8, 6, 0, 0, 0>>
+    @shown {200, "image/png", @png}
+
+    setup %{root: root, tmp_dir: dir} do
+      # The key that signs an address is the home's: this test's own.
+      home = Application.get_env(:hal_c2, :home)
+      Application.put_env(:hal_c2, :home, Path.join(dir, "home"))
+      on_exit(fn -> Application.put_env(:hal_c2, :home, home) end)
+
+      for folder <- ~w(docs/img media), do: File.mkdir_p!(Path.join(root, folder))
+
+      for path <- ["docs/img/a cat.png", "docs/100%.png", "media/logo.png"],
+          do: File.write!(Path.join(root, path), @png)
+
+      File.write!(Path.join(dir, "secret.png"), @png)
+      %{page: open!(root, "docs/plan.md", "# Plan\n\n![A](img/a%20cat.png)\n")}
+    end
+
+    defp signed(page, url) do
+      tag = "space-page-image"
+      resource = %{"_tag" => tag, "spaceId" => space(), "pageId" => page, "url" => url}
+
+      with {:ok, %{"relativeUrl" => address}} <-
+             HalC2.Attachments.create_url(%{"resource" => resource}) do
+        [token, name] = address |> String.trim_leading("/api/assets/") |> String.split("/")
+        {:ok, token, URI.decode(name)}
+      end
+    end
+
+    defp shown({:ok, token, name}) do
+      with {:ok, status, headers, {:stream, pid, ref}} <-
+             HalC2.Attachments.serve(token, %{}, name) do
+        send(pid, {ref, :start, self()})
+        assert_receive {^ref, :chunk, bytes}
+        send(pid, {ref, :ack})
+        {status, :proplists.get_value("content-type", headers), bytes}
+      end
+    end
+
+    defp shown(refused), do: refused
+
+    test "is what its address leads to from the file, in the project", %{page: page} do
+      for url <- [
+            "img/a%20cat.png",
+            "./img/a%20cat.png?raw=true#top",
+            "../media/logo.png",
+            "%2e%2e/media/logo.png",
+            "100%.png",
+            "100%25.png"
+          ],
+          do: assert({url, shown(signed(page, url))} == {url, @shown})
+    end
+
+    test "is nothing outside the project, however its address is written", c do
+      secret = Path.join(c.tmp_dir, "secret.png")
+      File.ln_s!(secret, Path.join(c.root, "docs/link.png"))
+      File.ln_s!(c.tmp_dir, Path.join(c.root, "docs/up"))
+      # A link inside the project is followed.
+      File.ln_s!("../media/logo.png", Path.join(c.root, "docs/logo.png"))
+      assert shown(signed(c.page, "logo.png")) == @shown
+
+      for url <- [
+            "../../secret.png",
+            "%2e%2e/%2E%2E/secret.png",
+            "..%2f..%2fsecret.png",
+            "img/../../../secret.png",
+            "link.png",
+            "up/secret.png",
+            secret,
+            "/media/logo.png",
+            URI.encode(secret, &(&1 != ?/)),
+            "file://" <> secret,
+            "FILE:" <> secret,
+            "https://example.com/cat.png",
+            "//example.com/cat.png",
+            "img/a%20cat.png%00.txt",
+            "%ff.png",
+            "?a",
+            "",
+            "."
+          ],
+          do:
+            assert(
+              {^url, {:error, %{"_tag" => "AssetWorkspaceAssetNotFoundError"}}} =
+                {url, signed(c.page, url)}
+            )
+    end
+
+    test "is an image by its bytes, whatever it is called", %{root: root, page: page} do
+      docs = Path.join(root, "docs")
+      File.write!(Path.join(docs, "x.svg"), ~s(<svg xmlns="http://www.w3.org/2000/svg"/>))
+      File.write!(Path.join(docs, "page.png"), "<script>alert(1)</script>")
+      File.write!(Path.join(docs, "big.png"), @png)
+      {_, 0} = System.cmd("truncate", ["-s", "11M", Path.join(docs, "big.png")])
+      File.write!(Path.join(docs, "named.html"), @png)
+
+      for url <- ~w(x.svg page.png big.png plan.md img gone.png),
+          do: assert({^url, {:error, _}} = {url, signed(page, url)})
+
+      assert shown(signed(page, "named.html")) == @shown
+    end
+
+    test "is not the file or folder a link put in its place leads to", c do
+      image = Path.join(c.root, "docs/img/a cat.png")
+      token = signed(c.page, "img/a%20cat.png")
+      outside = Path.join(c.tmp_dir, "outside")
+      File.mkdir_p!(outside)
+      # The same file by another name, so only where the path leads tells them apart.
+      File.ln!(image, Path.join(outside, "a cat.png"))
+
+      File.rm!(image)
+      File.ln_s!(Path.join(outside, "a cat.png"), image)
+      assert {:error, 404, _} = shown(token)
+
+      File.rm_rf!(Path.join(c.root, "docs/img"))
+      File.ln_s!(outside, Path.join(c.root, "docs/img"))
+      assert {:error, 404, _} = shown(token)
+      assert {:error, _} = signed(c.page, "img/a%20cat.png")
+    end
+
+    test "is only for a page that is a file, and not in the trash", %{root: root, page: page} do
+      {:ok, other} = Space.create("Mine")
+      {:ok, own} = Space.create_page(other["id"], "Own", nil)
+      assert {:error, :invalid, _} = Files.beside(other["id"], own["id"], "media/logo.png")
+      assert {:error, _, _} = Files.beside(space(), "nothing", "media/logo.png")
+      assert Files.beside(space(), page, "100%.png") == {:ok, Path.join(root, "docs/100%.png")}
+      {:ok, _} = Space.trash_page(space(), page)
+      assert {:error, :trashed, _} = Files.beside(space(), page, "100%.png")
+    end
   end
 end

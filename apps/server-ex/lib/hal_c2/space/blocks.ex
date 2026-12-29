@@ -747,9 +747,31 @@ defmodule HalC2.Space.Blocks do
     with {:ok, _} <- Pages.fetch_live(state, page_id),
          :ok <- on_page(state, block_id, page_id),
          {:ok, body} <- body(body) do
-      at = Entities.now()
+      new_comment(page_id, block_id, body, author, %{})
+    end
+    |> Pages.refused()
+  end
 
-      comment = %{
+  @doc """
+  Answers the comment `id`: a comment of its own, on the same block, whose `replyTo` names
+  the comment that began the thread. It is as resolved as that one is.
+  """
+  def reply(state, id, body, author) do
+    with {:ok, comment} <- fetch_comment(state, id),
+         {:ok, first} <- fetch_comment(state, comment["replyTo"] || id),
+         {:ok, _} <- Pages.fetch_live(state, first["pageId"]),
+         {:ok, body} <- body(body) do
+      fields = %{"replyTo" => first["id"], "resolvedAt" => first["resolvedAt"]}
+      new_comment(first["pageId"], first["blockId"], body, author, fields)
+    end
+    |> Pages.refused()
+  end
+
+  defp new_comment(page_id, block_id, body, author, fields) do
+    at = Entities.now()
+
+    comment =
+      %{
         "id" => HalC2.Environment.uuid4(),
         "pageId" => page_id,
         "blockId" => block_id,
@@ -759,27 +781,39 @@ defmodule HalC2.Space.Blocks do
         "createdAt" => at,
         "updatedAt" => at
       }
+      |> Map.merge(fields)
 
-      {[{"comment", comment["id"], Patch.diff(nil, comment)}], {:ok, comment}}
-    end
-    |> Pages.refused()
+    {[{"comment", comment["id"], Patch.diff(nil, comment)}], {:ok, comment}}
   end
 
   def resolve(state, id), do: set_resolved(state, id, Entities.now())
   def reopen(state, id), do: set_resolved(state, id, nil)
 
-  # Resolving a resolved comment (or reopening an open one) changes nothing.
+  # Resolving a resolved comment (or reopening an open one) changes nothing. The comment
+  # that began a thread takes its answers with it.
   defp set_resolved(state, id, at) do
-    with %{} = comment <- StreamState.get(state, "comment")[id] || not_found("comment", id),
+    with {:ok, comment} <- fetch_comment(state, id),
          {:ok, _} <- Pages.fetch_live(state, comment["pageId"]) do
-      if comment["resolvedAt"] == nil == (at == nil) do
-        {[], {:ok, comment}}
-      else
-        next = %{comment | "resolvedAt" => at, "updatedAt" => Entities.now()}
-        {[{"comment", id, Patch.diff(comment, next)}], {:ok, next}}
-      end
+      now = Entities.now()
+      answers = for c <- StreamState.list(state, "comment"), c["replyTo"] == id, do: c
+
+      changes =
+        for c <- [comment | answers],
+            c["resolvedAt"] == nil != (at == nil),
+            next = %{c | "resolvedAt" => at, "updatedAt" => now},
+            do: {{"comment", c["id"], Patch.diff(c, next)}, next}
+
+      reply = Enum.find_value(changes, comment, fn {_, next} -> next["id"] == id && next end)
+      {Enum.map(changes, &elem(&1, 0)), {:ok, reply}}
     end
     |> Pages.refused()
+  end
+
+  defp fetch_comment(state, id) do
+    case StreamState.get(state, "comment")[id] do
+      nil -> not_found("comment", id)
+      comment -> {:ok, comment}
+    end
   end
 
   # --- helpers ----------------------------------------------------------------------

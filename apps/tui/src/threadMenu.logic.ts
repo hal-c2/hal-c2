@@ -21,6 +21,7 @@ export type ThreadContextMenuAction =
   | "copy-thread-link"
   | "move"
   | "archive"
+  | "heavy-stop"
   | "delete";
 
 export const FIND_IN_THREAD_LABEL = "Find in thread";
@@ -41,6 +42,8 @@ export function buildThreadContextMenuItems(input: {
   readonly canMarkUnread?: boolean;
   /** A usage limit stopped the thread, and it can go on now (`limitedRun`). */
   readonly canResume?: boolean;
+  /** What the stop of a thread that uses a lot is called; null or absent when it uses none. */
+  readonly heavyStop?: string | null;
   /** The cluster has another machine the thread could move to. */
   readonly canMove?: boolean;
   /** The menu is the open thread's title's, so it can find text in the thread. */
@@ -96,6 +99,9 @@ export function buildThreadContextMenuItems(input: {
       disabled: row.thread.session?.status === "running",
       separatorBefore: !input.canMove,
     },
+    ...(input.heavyStop
+      ? [{ id: "heavy-stop" as const, label: `${input.heavyStop}…`, destructive: true }]
+      : []),
     { id: "delete", label: "Delete", destructive: true },
   ];
   if (!input.canFind) return items;

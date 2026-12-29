@@ -308,6 +308,8 @@ defmodule HalC2.Steps.Space.Pages do
   end
 
   step "the comment {string} on the block {string}", %{args: [body, text]} = context do
+    # One that asks an agent starts it, on the fake provider.
+    context = if Space.PageAgent.asks?(body), do: World.providers(context), else: context
     {_, context} = World.call!(context, "space.comment.add", comment_input(context, text, body))
     context
   end

@@ -728,7 +728,7 @@ jobs:
       # Ubuntu's AppArmor blocks the unprivileged user namespaces bubblewrap makes, so
       # that is lifted for the run. The sandbox's scenarios skip, saying so, without them.
       - name: Install bubblewrap and socat
-        if: contains(matrix.dirs, 'settings')
+        if: contains(matrix.dirs, 'settings') || contains(matrix.dirs, 'agent-code-review')
         timeout-minutes: 10
         run: |
           "$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh bubblewrap socat

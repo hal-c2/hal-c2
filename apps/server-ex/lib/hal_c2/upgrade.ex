@@ -58,6 +58,28 @@ defmodule HalC2.Upgrade do
   def release_root, do: System.get_env("RELEASE_ROOT")
 
   @doc """
+  How this MC was installed, for the descriptor: `"release"` when it runs where the
+  published file unpacks it (`rel/hal-c2-mc.sh`), `"checkout"` under `mix`, and `"unknown"`
+  for a release something else put in place.
+  """
+  @spec installation() :: String.t()
+  def installation do
+    case HalC2.Subprocess.Env.release_root() do
+      nil ->
+        "checkout"
+
+      root ->
+        if same?(root, Path.join(HalC2.Paths.data_dir(), "release")),
+          do: "release",
+          else: "unknown"
+    end
+  end
+
+  # The launcher and the runtime may name one folder by different links.
+  defp same?(a, b), do: real(a) == real(b)
+  defp real(path), do: HalC2.Paths.canonical(path) || Path.expand(path)
+
+  @doc """
   `serverSelfUpdate` for the descriptor: the desktop app that started this MC updates
   it, and otherwise only a release can install a version.
   """

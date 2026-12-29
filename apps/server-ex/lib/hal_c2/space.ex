@@ -4,8 +4,8 @@ defmodule HalC2.Space do
   (`features/space/`).
 
   The `spaces` stream indexes the Spaces, one `space` entity each, and each Space's
-  own `space:<id>` stream holds its `page`, `block`, `comment`, `image`, `site`, `deck`, `slide`
-  and `pageAgent` entities. A project's files are pages in the project's own Space, a
+  own `space:<id>` stream holds its `page`, `block`, `comment`, `image`, `site`, `deck`, `slide`,
+  `pageAgent` and `deckAgent` entities. A project's files are pages in the project's own Space, a
   `projectSpace` entity in the index carrying its `projectId` (`project_space/2`): the
   project's, not the user's, so `list/0` and the clients' Space lists leave it out.
   Every change is a `HalC2.Streams.transact/3` on one of them, so the
@@ -561,26 +561,44 @@ defmodule HalC2.Space do
   def resolve_comment(space_id, id), do: transact(space_id, &Blocks.resolve(&1, id))
   def reopen_comment(space_id, id), do: transact(space_id, &Blocks.reopen(&1, id))
 
-  def create_deck(space_id, title), do: transact(space_id, &Decks.create(&1, space_id, title))
+  @doc "Answers the comment `id` in its thread."
+  def reply_to_comment(space_id, id, body, author),
+    do: transact(space_id, &Blocks.reply(&1, id, body, author))
 
-  def create_deck_from_page(space_id, page_id),
-    do: transact(space_id, &Decks.create_from_page(&1, space_id, page_id))
+  def create_deck(space_id, title, author \\ @user),
+    do: transact(space_id, &Decks.create(&1, space_id, title, author))
 
-  def rename_deck(space_id, id, title), do: transact(space_id, &Decks.rename(&1, id, title))
+  def create_deck_from_page(space_id, page_id, author \\ @user),
+    do: transact(space_id, &Decks.create_from_page(&1, space_id, page_id, author))
+
+  def rename_deck(space_id, id, title),
+    do: transact(space_id, &Decks.rename(&1, id, title, @user))
+
+  @doc "A deck with its slides in order, trashed or not."
+  def deck(space_id, id) do
+    with {:ok, state} <- state(space_id) do
+      case Decks.get(state, id) do
+        nil -> {:error, :not_found, "There is no deck #{id} in this Space."}
+        deck -> {:ok, %{deck: deck, slides: Decks.slides(state, id)}}
+      end
+    end
+  end
+
   def trash_deck(space_id, id), do: transact(space_id, &Decks.trash(&1, id))
   def restore_deck(space_id, id), do: transact(space_id, &Decks.restore(&1, id))
   def delete_deck(space_id, id), do: transact(space_id, &Decks.delete(&1, id))
 
-  def insert_slide(space_id, deck_id, spec, after_id \\ :last),
-    do: transact(space_id, &Decks.insert_slide(&1, deck_id, spec, after_id))
+  def insert_slide(space_id, deck_id, spec, after_id \\ :last, author \\ @user),
+    do: transact(space_id, &Decks.insert_slide(&1, deck_id, spec, after_id, author))
 
-  def update_slide(space_id, id, fields),
-    do: transact(space_id, &Decks.update_slide(&1, id, fields))
+  def update_slide(space_id, id, fields, author \\ @user),
+    do: transact(space_id, &Decks.update_slide(&1, id, fields, author))
 
-  def move_slide(space_id, id, after_id),
-    do: transact(space_id, &Decks.move_slide(&1, id, after_id))
+  def move_slide(space_id, id, after_id, author \\ @user),
+    do: transact(space_id, &Decks.move_slide(&1, id, after_id, author))
 
-  def delete_slide(space_id, id), do: transact(space_id, &Decks.delete_slide(&1, id))
+  def delete_slide(space_id, id, author \\ @user),
+    do: transact(space_id, &Decks.delete_slide(&1, id, author))
 
   @doc "A page with its blocks and comments, trashed or not."
   def page(space_id, page_id) do
@@ -631,16 +649,25 @@ defmodule HalC2.Space do
     end
   end
 
-  # --- the agent of a page ----------------------------------------------------------------
+  # --- the agent of a page or a deck ------------------------------------------------------
 
   @doc "See `HalC2.Space.PageAgent.ask/5`."
   defdelegate ask_page_agent(space_id, page_id, request, choices \\ %{}), to: PageAgent, as: :ask
 
-  @doc "See `HalC2.Space.PageAgent.stop/2`."
-  defdelegate stop_page_agent(space_id, page_id), to: PageAgent, as: :stop
+  @doc "See `HalC2.Space.PageAgent.ask_deck/5`."
+  defdelegate ask_deck_agent(space_id, deck_id, request, choices \\ %{}),
+    to: PageAgent,
+    as: :ask_deck
 
-  @doc "See `HalC2.Space.PageAgent.dismiss/2`."
-  defdelegate dismiss_page_agent(space_id, page_id), to: PageAgent, as: :dismiss
+  @doc "See `HalC2.Space.PageAgent.ask_in_comment/6`."
+  def ask_agent_in_comment(space_id, page_id, block_id, body, author \\ @user),
+    do: PageAgent.ask_in_comment(space_id, page_id, block_id, body, author)
+
+  @doc "Stops the agent of a page or a deck; see `HalC2.Space.PageAgent.stop/2`."
+  defdelegate stop_page_agent(space_id, id), to: PageAgent, as: :stop
+
+  @doc "Takes away what a page or a deck says of its agent (`HalC2.Space.PageAgent.dismiss/2`)."
+  defdelegate dismiss_page_agent(space_id, id), to: PageAgent, as: :dismiss
 
   # --- images --------------------------------------------------------------------------
 
@@ -785,6 +812,10 @@ defmodule HalC2.Space do
   end
 
   def import_markdown(_, _, _, _, _, _), do: {:error, :invalid, "markdown is a string."}
+
+  @doc "Copies a page into the Space `to` as an ordinary page (`HalC2.Space.Copy`)."
+  def copy_page(space_id, page_id, to, author \\ @user),
+    do: HalC2.Space.Copy.page(space_id, page_id, to, author)
 
   @doc "`state` as if `changes` were committed, to decide what follows them in one step."
   def with_changes(state, changes), do: StreamState.with_changes(state, changes)

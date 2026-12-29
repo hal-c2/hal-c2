@@ -877,17 +877,46 @@ Feature: Storage cleanup
       Then each shows its thread, its size and whether it will go
       And the one that stays says why
 
+    @mc
+    Scenario: The MC says which registered directories will go, without waiting for their sizes
+      Given one registered directory that will go and one with an open pull request
+      When a client asks for the registered directories
+      Then each comes with its thread, and as not measured yet
+      And only the one that stays is judged already, and says why
+      When they have been measured and the client asks again
+      Then each has its size and whether it will go, as an agent is told
+
     @shared @backlog
     Scenario: A thread shows the total size of its directories
       Given a thread with a worktree of 2 GB and a registered directory of 5 GB
       When the user opens the thread's details
       Then they say its directories take 7 GB
 
+    @mc
+    Scenario: The MC adds up what a thread keeps on disk once all of it is measured
+      Given a thread "build" whose agent is at work in a worktree
+      And its agent registers a directory holding 3 files of 1,000 bytes
+      When a client asks for the thread's directories
+      Then it gets the worktree and the registered directory, without a total
+      When they have been measured and the client asks again
+      Then the total is the size of both
+
     @shared @backlog
     Scenario: A drive below its limit shows on every client
       Given a drive with a limit of 50 GB
       When it falls to 40 GB free
       Then the user sees which machine's drive is low and that it has 40 GB free
+
+    @mc
+    Scenario: The MC tells its clients when a drive falls below its limit and when it recovers
+      Given a thread "build" whose agent asked to be woken below 50 GB free on a drive with 80 GB free
+      And a client that was told of no low drive
+      When the drive falls to 40 GB free
+      Then the client is told the drive is low, with its 40 GB free and the limit
+      When the drive goes on to 30 GB free
+      Then the client is told nothing
+      When the drive recovers to 90 GB free
+      Then the client is told that no drive is low
 
   Rule: Storage settings
 

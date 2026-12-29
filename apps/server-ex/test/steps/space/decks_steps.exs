@@ -39,6 +39,28 @@ defmodule HalC2.Steps.Space.Decks do
     request(context, "space.deck.create", %{"spaceId" => context.space, "title" => title})
   end
 
+  # The scenario names no thread before this one, so it is made here.
+  step "the agent in {string} makes the deck {string}", %{args: [thread, title]} = context do
+    context = World.create_thread(context, thread)
+    tool = &World.mcp_tool(context, thread, &1, Map.put(&2, "spaceId", context.space))
+    thread_id = World.thread_id(context, thread)
+
+    assert {:ok, %{"deck" => %{"id" => id}, "slides" => [first]}} =
+             tool.("hal_c2_deck_create", %{"title" => title})
+
+    edit = %{"slideId" => first["id"], "title" => "Opening", "body" => "Why now"}
+    assert {:ok, _} = tool.("hal_c2_deck_slide_update", edit)
+    assert {:ok, _} = tool.("hal_c2_deck_slide_insert", %{"deckId" => id, "title" => "Close"})
+
+    assert %{"createdBy" => %{"threadId" => ^thread_id}} = deck(context, title)
+    [opening, close] = slides(context, title)
+    assert %{"title" => "Opening", "body" => "Why now"} = opening
+    assert opening["updatedBy"]["threadId"] == thread_id
+    assert %{"title" => "Close", "createdBy" => %{"threadId" => ^thread_id}} = close
+
+    context
+  end
+
   step "the user makes a deck from the page {string}", %{args: [title]} = context do
     page =
       Enum.find(Map.values(StreamState.get(state(context), "page")), &(&1["title"] == title))

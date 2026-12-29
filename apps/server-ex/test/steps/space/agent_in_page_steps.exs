@@ -440,6 +440,124 @@ defmodule HalC2.Steps.Space.AgentInPage do
     remember(context, title, id, thread_id)
   end
 
+  # --- its agent waits for the user ----------------------------------------------------
+
+  # As a user whose provider asks before it runs a command: the app-server's own request.
+  step "the agent of {string} asks the user for an approval", %{args: [title]} = context do
+    context = ask(context, "tidy this and wait", title, %{"runtimeMode" => "approval-required"})
+    {pid, runtime} = World.codex_runtime(context, thread(title))
+
+    approval = %{
+      "threadId" => runtime.native_thread_id,
+      "turnId" => runtime.turn.native_turn_id,
+      "itemId" => "cmd-1",
+      "command" => "npm publish"
+    }
+
+    request = {:request, "approval-1", "item/commandExecution/requestApproval", approval}
+    send(pid, {:json_rpc, runtime.conn, request})
+    context
+  end
+
+  # What a client has to say it with: the page's agent is at work in a thread, and the row
+  # of that thread, which every client holds, has the question, open in the thread itself.
+  step "{string} says its agent is waiting for the user and links to the question",
+       %{args: [title]} = context do
+    %{"threadId" => id} = await_agent(context, title, &(&1["status"] == "running"))
+    %{"pendingRuntimeRequest" => waiting} = World.await_row(id, & &1["pendingRuntimeRequest"])
+    assert %{"id" => request_id, "kind" => "command"} = waiting
+
+    assert %{"status" => "pending"} =
+             World.state(context, thread(title))
+             |> StreamState.get("runtime-request")
+             |> Map.fetch!(request_id)
+
+    assert agent(context, title)["status"] == "running"
+    context
+  end
+
+  # --- asked from a comment -------------------------------------------------------------
+
+  # The comment is on "Draft" of "Roadmap" and its agent is the fake one, so the step makes
+  # the calls the agent was told to make.
+  step "an agent answers in the comment's thread and edits the block", context do
+    title = "Roadmap"
+    asked = Enum.find(StreamState.list(state(context), "comment"), &(&1["replyTo"] == nil))
+    block_id = asked["blockId"]
+    agent = await_agent(context, title, &(&1["commentId"] == asked["id"]))
+    assert asked["body"] == "@agent " <> agent["request"]
+
+    context = remember(context, title, page_id(context, title), agent["threadId"])
+    launched(context, title)
+    %{"text" => told} = first_message(context, title)
+    assert String.starts_with?(told, agent["request"])
+
+    for known <- [asked["id"], block_id, "Draft", "hal_c2_page_comment_reply"],
+        do: assert(told =~ known)
+
+    edit = %{"spaceId" => context.space, "blockId" => block_id, "text" => "Reworded"}
+    answer = %{"spaceId" => context.space, "commentId" => asked["id"], "body" => "Done"}
+
+    assert {:ok, _} = World.mcp_tool(context, thread(title), "hal_c2_page_block_update", edit)
+    assert {:ok, _} = World.mcp_tool(context, thread(title), "hal_c2_page_comment_reply", answer)
+
+    thread_id = agent["threadId"]
+    state = state(context)
+
+    assert %{"text" => "Reworded", "updatedBy" => %{"threadId" => ^thread_id}} =
+             StreamState.get(state, "block")[block_id]
+
+    assert [%{"body" => "Done", "blockId" => ^block_id, "author" => %{"threadId" => ^thread_id}}] =
+             Enum.filter(StreamState.list(state, "comment"), &(&1["replyTo"] == asked["id"]))
+
+    context
+  end
+
+  # --- asked on a slide deck ------------------------------------------------------------
+
+  step "the user asks {string} on the slide deck {string}", %{args: [request, title]} = context do
+    context = World.providers(context)
+
+    {%{"deck" => deck}, context} =
+      World.call!(context, "space.deck.create", %{"spaceId" => context.space, "title" => title})
+
+    payload = %{"spaceId" => context.space, "deckId" => deck["id"], "request" => request}
+    {%{"agent" => agent}, context} = World.call!(context, "space.deck.askAgent", payload)
+    assert %{"status" => "running", "request" => ^request, "edited" => false} = agent
+
+    context
+    |> remember(title, deck["id"], agent["threadId"])
+    |> Map.put(:asked_deck, %{id: deck["id"], title: title})
+  end
+
+  step "an agent edits the deck and its edits name its thread", context do
+    %{id: deck_id, title: title} = context.asked_deck
+    launched(context, title)
+    %{"text" => told} = first_message(context, title)
+    for known <- [deck_id, title, "hal_c2_deck_read"], do: assert(told =~ known)
+
+    ref = %{"spaceId" => context.space, "deckId" => deck_id}
+    call = &World.mcp_tool(context, thread(title), &1, &2)
+    assert {:ok, %{"slides" => [slide]}} = call.("hal_c2_deck_read", ref)
+
+    edit = %{"spaceId" => context.space, "slideId" => slide["id"], "title" => "Tight"}
+    assert {:ok, _} = call.("hal_c2_deck_slide_update", edit)
+    assert {:ok, _} = call.("hal_c2_deck_slide_insert", Map.put(ref, "title", "New"))
+
+    thread_id = World.thread_id(context, thread(title))
+    [tight, new] = HalC2.Space.Decks.slides(state(context), deck_id)
+    assert %{"title" => "Tight", "createdBy" => %{"type" => "user"}} = tight
+    assert %{"title" => "New", "createdBy" => %{"threadId" => ^thread_id}} = new
+    for slide <- [tight, new], do: assert(slide["updatedBy"]["threadId"] == thread_id)
+
+    # And the deck says so itself, for whoever has it open.
+    World.await_stream(Space.stream_id(context.space), fn state ->
+      match?(%{"edited" => true}, StreamState.get(state, "deckAgent")[deck_id])
+    end)
+
+    context
+  end
+
   # --- what the page says -------------------------------------------------------------
 
   step "{string} says its agent is working on {string}", %{args: [title, request]} = context do

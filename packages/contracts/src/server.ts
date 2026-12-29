@@ -30,6 +30,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { ServerProviderUsageLimits, UsageLimitSourceSnapshots } from "./providerUsageLimits.ts";
 import { PluginProviderInstanceSetting } from "./plugin.ts";
 import { ServerSettings } from "./settings.ts";
+import { LowDrive } from "./storage.ts";
 
 const KeybindingsMalformedConfigIssue = Schema.Struct({
   kind: Schema.Literal("keybindings.malformed-config"),
@@ -806,6 +807,12 @@ export const ServerConfig = Schema.Struct({
    * servers that predate the field, empty on one bound to loopback only.
    */
   directEndpoints: Schema.optionalKey(ForwardCompatibleArray(ServerDirectEndpoint)),
+  /**
+   * The machine's drives below a limit one of its threads set, empty when none is. The
+   * server sends its config again when one falls below its limit or recovers. Absent on
+   * servers that predate the field.
+   */
+  lowDrives: Schema.optionalKey(Schema.Array(LowDrive)),
   observability: ServerObservability,
   settings: ServerSettings,
   /** Whether shell subscriptions can emit an opt-in catch-up completion marker. */

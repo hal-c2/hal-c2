@@ -3,7 +3,7 @@ defmodule HalC2.SpacePropTest do
   A state machine over the pages, blocks and comments of one Space (`HalC2.Space`):
   pages made, moved, trashed, restored and deleted for good; blocks inserted, moved,
   ticked, edited (a heading's level, a list item's depth, a callout's alert, a footnote's
-  label and a table's cells too) and deleted; comments added, resolved and reopened; versions of a page
+  label and a table's cells too) and deleted; comments added, answered, resolved and reopened; versions of a page
   remembered and restored; decks made blank or from a page, trashed, restored and deleted;
   slides added, edited, moved and deleted; images added, placed, trashed, restored and
   deleted for good; and the Space's streams restarting, which reads everything back from
@@ -75,9 +75,10 @@ defmodule HalC2.SpacePropTest do
 
   @pages ~w(p1 p2 p3 p4)
   @blocks ~w(b1 b2 b3 b4 b5 b6 b7 b8)
-  @comments ~w(c1 c2 c3)
+  @comments ~w(c1 c2 c3 c4)
   @saves ~w(s1 s2)
   @decks ~w(d1 d2 d3)
+  @user %{"type" => "user"}
   @slides ~w(s1 s2 s3 s4)
   @images ~w(i1 i2 i3)
   # The kinds of block whose text an edit may write.
@@ -96,33 +97,7 @@ defmodule HalC2.SpacePropTest do
     numtests: HalC2.Prop.numtests(100),
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
-      trap_exit do
-        HalC2.Prop.explain(
-          fn ->
-            home = HalC2.Prop.scratch_home("space")
-
-            HalC2.Prop.start_services([
-              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-              HalC2.Streams
-            ])
-
-            {:ok, space} = Space.create("Prop")
-            Process.put(:space, space["id"])
-            File.mkdir_p!(HalC2.Attachments.dir())
-            Process.put(:names, %{})
-            Process.put(:saves, %{})
-            Process.delete(:links)
-            Process.delete(:tokens)
-            {history, state, result} = run_commands(__MODULE__, cmds)
-            HalC2.Prop.stop_services()
-
-            (result == :ok)
-            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-            |> aggregate(command_names(cmds))
-          end,
-          fn -> %{cmds: cmds} end
-        )
-      end
+      follows(cmds)
     end
   end
 
@@ -167,33 +142,47 @@ defmodule HalC2.SpacePropTest do
     numtests: HalC2.Prop.numtests(500),
     max_size: 60 do
     forall cmds <- commands(__MODULE__, Map.put(initial_state(), :focus, :links)) do
-      trap_exit do
-        HalC2.Prop.explain(
-          fn ->
-            home = HalC2.Prop.scratch_home("space")
+      follows(cmds)
+    end
+  end
 
-            HalC2.Prop.start_services([
-              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-              HalC2.Streams
-            ])
+  # And those of comments: a thread resolved with its answers in it is rare among them all.
+  property "a page's comments and their answers follow the model",
+    numtests: HalC2.Prop.numtests(100),
+    max_size: 40 do
+    forall cmds <- commands(__MODULE__, Map.put(initial_state(), :focus, :comments)) do
+      follows(cmds)
+    end
+  end
 
-            {:ok, space} = Space.create("Prop")
-            Process.put(:space, space["id"])
-            File.mkdir_p!(HalC2.Attachments.dir())
-            Process.put(:names, %{})
-            Process.put(:saves, %{})
-            Process.delete(:links)
-            Process.delete(:tokens)
-            {history, state, result} = run_commands(__MODULE__, cmds)
-            HalC2.Prop.stop_services()
+  # Runs `cmds` on a Space of their own, against the model.
+  defp follows(cmds) do
+    trap_exit do
+      HalC2.Prop.explain(
+        fn ->
+          home = HalC2.Prop.scratch_home("space")
 
-            (result == :ok)
-            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-            |> aggregate(command_names(cmds))
-          end,
-          fn -> %{cmds: cmds} end
-        )
-      end
+          HalC2.Prop.start_services([
+            {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+            HalC2.Streams
+          ])
+
+          {:ok, space} = Space.create("Prop")
+          Process.put(:space, space["id"])
+          File.mkdir_p!(HalC2.Attachments.dir())
+          Process.put(:names, %{})
+          Process.put(:saves, %{})
+          Process.delete(:links)
+          Process.delete(:tokens)
+          {history, state, result} = run_commands(__MODULE__, cmds)
+          HalC2.Prop.stop_services()
+
+          (result == :ok)
+          |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+          |> aggregate(command_names(cmds))
+        end,
+        fn -> %{cmds: cmds} end
+      )
     end
   end
 
@@ -226,11 +215,12 @@ defmodule HalC2.SpacePropTest do
 
   # pages: name => %{parent, trashed, update}, `update` whether it updates itself; order: page => its block names in order;
   # blocks: name => %{page, kind, checked, text, chart} and a heading's `level`, a list
-  # item's `depth`, a callout's `alert` and a footnote's `label` once one is set; a table is one cell, the block's name until it is edited; comments: name => %{page, block, resolved};
+  # item's `depth`, a callout's `alert` and a footnote's `label` once one is set; a table is one cell, the block's name until it is edited; comments: name => %{page, block, resolved, first}, first the comment it answers;
   # used: every block name so far, since a restore brings a deleted block back under its
   # own; saves: name => %{page, order, blocks}, the page as it stood when remembered;
-  # decks: name => %{title, trashed}; deck_order: deck => its slide names in order;
-  # slides: name => %{deck, title, body}. A slide a deck is made with is "<deck>.<n>".
+  # decks: name => %{title, trashed, by}, by who changed it last; deck_order: deck => its slide names in order;
+  # slides: name => %{deck, title, body, made_by, by}, by a list as a move
+  # to where it is may or may not change it (`fit/2`). A slide a deck is made with is "<deck>.<n>".
   # sites: page => %{shown, behind}, `shown` being what `view/2` said when it published.
   # images: name => %{trashed}. ran: the blocks a page's update has written, which a
   # delete may first stamp as its deleter's (the model does not hold who wrote last).
@@ -289,6 +279,42 @@ defmodule HalC2.SpacePropTest do
              {:call, __MODULE__, :edit_block,
               [elements(blocks), elements(Map.keys(@wikilinks)), nil, nil, nil, :keep, nil]}},
             {1, {:call, __MODULE__, :delete_block, [elements(blocks)]}}
+          ]
+        )
+    )
+  end
+
+  def command(%{focus: :comments} = s) do
+    pages = Map.keys(s.pages)
+    blocks = Map.keys(s.blocks)
+    comments = Map.keys(s.comments)
+
+    frequency(
+      [{1, {:call, __MODULE__, :create_page, [elements(@pages), nil]}}] ++
+        if(pages == [],
+          do: [],
+          else: [
+            {1, {:call, __MODULE__, :trash_page, [elements(pages)]}},
+            {2, {:call, __MODULE__, :restore_page, [in_trash(s, pages)]}},
+            {1, {:call, __MODULE__, :delete_page, [in_trash(s, pages)]}},
+            {2,
+             {:call, __MODULE__, :insert_block,
+              [elements(@blocks), elements(pages), "paragraph", false, :last]}}
+          ]
+        ) ++
+        if(blocks == [],
+          do: [],
+          else: [
+            {1, {:call, __MODULE__, :delete_block, [elements(blocks)]}},
+            {4, {:call, __MODULE__, :add_comment, [elements(@comments), elements(blocks)]}}
+          ]
+        ) ++
+        if(comments == [],
+          do: [],
+          else: [
+            {6, {:call, __MODULE__, :reply, [elements(@comments), elements(comments)]}},
+            {4, {:call, __MODULE__, :resolve_comment, [elements(comments)]}},
+            {3, {:call, __MODULE__, :reopen_comment, [elements(comments)]}}
           ]
         )
     )
@@ -384,6 +410,7 @@ defmodule HalC2.SpacePropTest do
         if(comments == [],
           do: [],
           else: [
+            {2, {:call, __MODULE__, :reply, [elements(@comments), elements(comments)]}},
             {2, {:call, __MODULE__, :resolve_comment, [elements(comments)]}},
             {2, {:call, __MODULE__, :reopen_comment, [elements(comments)]}}
           ]
@@ -407,17 +434,18 @@ defmodule HalC2.SpacePropTest do
             {1, {:call, __MODULE__, :delete_deck, [elements(decks)]}},
             {3,
              {:call, __MODULE__, :insert_slide,
-              [elements(@slides), elements(decks), after_slide(slides)]}}
+              [elements(@slides), elements(decks), after_slide(slides), author()]}}
           ]
         ) ++
         if(slides == [],
           do: [],
           else: [
-            {3, {:call, __MODULE__, :move_slide, [elements(slides), after_slide(slides)]}},
+            {3,
+             {:call, __MODULE__, :move_slide, [elements(slides), after_slide(slides), author()]}},
             {2,
              {:call, __MODULE__, :update_slide,
-              [elements(slides), oneof([nil, "x", ""]), oneof([nil, "y", ""])]}},
-            {1, {:call, __MODULE__, :delete_slide, [elements(slides)]}}
+              [elements(slides), oneof([nil, "x", ""]), oneof([nil, "y", ""]), author()]}},
+            {1, {:call, __MODULE__, :delete_slide, [elements(slides), author()]}}
           ]
         ) ++
         [{2, {:call, __MODULE__, :add_image, [elements(@images)]}}] ++
@@ -551,6 +579,9 @@ defmodule HalC2.SpacePropTest do
            ],
       do: Map.has_key?(s.blocks, name)
 
+  def precondition(s, {:call, _, :reply, [name, to]}),
+    do: not Map.has_key?(s.comments, name) and Map.has_key?(s.comments, to)
+
   def precondition(s, {:call, _, cmd, [name]}) when cmd in [:resolve_comment, :reopen_comment],
     do: Map.has_key?(s.comments, name)
 
@@ -570,12 +601,12 @@ defmodule HalC2.SpacePropTest do
       when cmd in [:trash_deck, :restore_deck, :delete_deck],
       do: Map.has_key?(s.decks, name)
 
-  def precondition(s, {:call, _, :insert_slide, [name, deck, after_id]}),
+  def precondition(s, {:call, _, :insert_slide, [name, deck, after_id, _by]}),
     do:
       not Map.has_key?(s.slides, name) and Map.has_key?(s.decks, deck) and
         (after_id in [:last, nil] or Map.has_key?(s.slides, after_id))
 
-  def precondition(s, {:call, _, :move_slide, [name, after_id]}),
+  def precondition(s, {:call, _, :move_slide, [name, after_id, _by]}),
     do:
       Map.has_key?(s.slides, name) and
         (after_id in [:last, nil] or Map.has_key?(s.slides, after_id))
@@ -605,8 +636,8 @@ defmodule HalC2.SpacePropTest do
       ordered
   end
 
-  # The model with each block's revision as the Space has it, where that is one the model
-  # allows.
+  # The model with each block's revision, and each slide's last author, as the Space has
+  # it, where that is one the model allows.
   defp fit(model, real) do
     blocks =
       Map.new(model.blocks, fn {name, %{rev: {least, most}} = block} ->
@@ -619,7 +650,13 @@ defmodule HalC2.SpacePropTest do
         end
       end)
 
-    %{model | blocks: blocks}
+    slides =
+      Map.new(model.slides, fn {name, %{by: allowed} = slide} ->
+        by = real.slides[name][:by]
+        {name, %{slide | by: if(by in allowed, do: by, else: allowed)}}
+      end)
+
+    %{model | blocks: blocks, slides: slides}
   end
 
   # A command as `step/3` says, then its sites following what it did to their pages,
@@ -987,19 +1024,33 @@ defmodule HalC2.SpacePropTest do
     page = s.blocks[block].page
 
     if live?(s, page),
-      do: {:ok, put_in(s.comments[name], %{page: page, block: block, resolved: false}), 1},
+      do: {:ok, put_in(s.comments[name], comment(page, block, false, nil)), 1},
       else: {:trashed, s, 0}
   end
 
   defp step(s, cmd, [name]) when cmd in [:resolve_comment, :reopen_comment] do
-    comment = s.comments[name]
     resolved = cmd == :resolve_comment
 
-    cond do
-      not live?(s, comment.page) -> {:trashed, s, 0}
-      comment.resolved == resolved -> {:ok, s, 0}
-      true -> {:ok, put_in(s.comments[name].resolved, resolved), 1}
-    end
+    changed =
+      for {key, comment} <- s.comments,
+          key == name or comment.first == name,
+          comment.resolved != resolved,
+          into: %{},
+          do: {key, %{comment | resolved: resolved}}
+
+    if live?(s, s.comments[name].page),
+      do: {:ok, %{s | comments: Map.merge(s.comments, changed)}, map_size(changed)},
+      else: {:trashed, s, 0}
+  end
+
+  # An answer to an answer is one to the comment that began the thread.
+  defp step(s, :reply, [name, to]) do
+    first = s.comments[to].first || to
+    %{page: page, block: block, resolved: resolved} = s.comments[first]
+
+    if live?(s, page),
+      do: {:ok, put_in(s.comments[name], comment(page, block, resolved, first)), 1},
+      else: {:trashed, s, 0}
   end
 
   defp step(s, :save_version, [save, page]) do
@@ -1181,7 +1232,7 @@ defmodule HalC2.SpacePropTest do
     end
   end
 
-  defp step(s, :insert_slide, [name, deck, after_id]) do
+  defp step(s, :insert_slide, [name, deck, after_id, by]) do
     cond do
       s.decks[deck].trashed ->
         {:trashed, s, 0}
@@ -1191,7 +1242,7 @@ defmodule HalC2.SpacePropTest do
 
       true ->
         order = place(s.deck_order[deck], after_id, name)
-        slide = %{deck: deck, title: name, body: ""}
+        slide = %{deck: deck, title: name, body: "", made_by: by, by: [by]}
 
         {:ok,
          %{
@@ -1202,7 +1253,7 @@ defmodule HalC2.SpacePropTest do
     end
   end
 
-  defp step(s, :move_slide, [name, after_id]) do
+  defp step(s, :move_slide, [name, after_id, by]) do
     deck = s.slides[name].deck
 
     cond do
@@ -1217,24 +1268,27 @@ defmodule HalC2.SpacePropTest do
 
       true ->
         order = place(List.delete(s.deck_order[deck], name), after_id, name)
+        moved = put_in(s.deck_order[deck], order)
+
         # A slide moved to where it is gets a new key between the same neighbours.
-        writes = if order == s.deck_order[deck], do: [0, 1], else: 1
-        {:ok, put_in(s.deck_order[deck], order), writes}
+        if order == s.deck_order[deck],
+          do: {:ok, update_in(moved.slides[name].by, &Enum.uniq([by | &1])), [0, 1]},
+          else: {:ok, put_in(moved.slides[name].by, [by]), 1}
     end
   end
 
-  defp step(s, :update_slide, [name, title, body]) do
+  defp step(s, :update_slide, [name, title, body, by]) do
     slide = s.slides[name]
     next = %{slide | title: title || slide.title, body: body || slide.body}
 
     cond do
       s.decks[slide.deck].trashed -> {:trashed, s, 0}
       next == slide -> {:ok, s, 0}
-      true -> {:ok, put_in(s.slides[name], next), 1}
+      true -> {:ok, put_in(s.slides[name], %{next | by: [by]}), 1}
     end
   end
 
-  defp step(s, :delete_slide, [name]) do
+  defp step(s, :delete_slide, [name, by]) do
     deck = s.slides[name].deck
 
     if s.decks[deck].trashed do
@@ -1243,10 +1297,12 @@ defmodule HalC2.SpacePropTest do
       next = %{
         s
         | slides: Map.delete(s.slides, name),
+          decks: Map.update!(s.decks, deck, &%{&1 | by: by}),
           deck_order: %{s.deck_order | deck => List.delete(s.deck_order[deck], name)}
       }
 
-      {:ok, next, 1}
+      # The deck names who took it, unless it does already.
+      {:ok, next, if(s.decks[deck].by == by, do: 1, else: 2)}
     end
   end
 
@@ -1344,18 +1400,21 @@ defmodule HalC2.SpacePropTest do
 
   defp released(entry), do: entry
 
+  defp comment(page, block, resolved, first),
+    do: %{page: page, block: block, resolved: resolved, first: first}
+
   # A deck `name` with a slide for each `{title, body}`, named "<deck>.<n>".
   defp made(s, name, title, specs) do
     named = Enum.with_index(specs, fn spec, n -> {"#{name}.#{n}", spec} end)
 
     slides =
       Map.new(named, fn {slide, {title, body}} ->
-        {slide, %{deck: name, title: title, body: body}}
+        {slide, %{deck: name, title: title, body: body, made_by: @user, by: [@user]}}
       end)
 
     next = %{
       s
-      | decks: Map.put(s.decks, name, %{title: title, trashed: false}),
+      | decks: Map.put(s.decks, name, %{title: title, trashed: false, by: @user}),
         deck_order: Map.put(s.deck_order, name, Enum.map(named, &elem(&1, 0))),
         slides: Map.merge(s.slides, slides)
     }
@@ -1610,6 +1669,9 @@ defmodule HalC2.SpacePropTest do
     act(name, &Space.add_comment(&1, page, id(block), "Comment #{name}"))
   end
 
+  def reply(name, to),
+    do: act(name, &Space.reply_to_comment(&1, id(to), "Answer #{name}", Space.agent("t1")))
+
   def resolve_comment(name), do: act(&Space.resolve_comment(&1, id(name)))
   def reopen_comment(name), do: act(&Space.reopen_comment(&1, id(name)))
 
@@ -1716,17 +1778,23 @@ defmodule HalC2.SpacePropTest do
   def restore_deck(name), do: act(&Space.restore_deck(&1, id(name)))
   def delete_deck(name), do: act(&Space.delete_deck(&1, id(name)))
 
-  def insert_slide(name, deck, after_id),
-    do: act(name, &Space.insert_slide(&1, id(deck), %{"title" => name}, id(after_id)))
-
-  def move_slide(name, after_id), do: act(&Space.move_slide(&1, id(name), id(after_id)))
-
-  def update_slide(name, title, body) do
-    fields = %{"title" => title, "body" => body} |> Map.reject(fn {_, text} -> text == nil end)
-    act(&Space.update_slide(&1, id(name), fields))
+  def insert_slide(name, deck, after_id, by) do
+    act(
+      name,
+      &Space.insert_slide(&1, id(deck), %{"title" => name}, id(after_id), by)
+    )
   end
 
-  def delete_slide(name), do: act(&Space.delete_slide(&1, id(name)))
+  def move_slide(name, after_id, by),
+    do: act(&Space.move_slide(&1, id(name), id(after_id), by))
+
+  def update_slide(name, title, body, by) do
+    fields = %{"title" => title, "body" => body} |> Map.reject(fn {_, text} -> text == nil end)
+    act(&Space.update_slide(&1, id(name), fields, by))
+  end
+
+  def delete_slide(name, by),
+    do: act(&Space.delete_slide(&1, id(name), by))
 
   def add_image(name) do
     upload = "pending-#{HalC2.Environment.uuid4()}"
@@ -1850,19 +1918,31 @@ defmodule HalC2.SpacePropTest do
            %{
              page: name.(comment["pageId"]),
              block: name.(comment["blockId"]),
-             resolved: comment["resolvedAt"] != nil
+             resolved: comment["resolvedAt"] != nil,
+             first: comment["replyTo"] && name.(comment["replyTo"])
            }}
         end),
       decks:
         Map.new(decks, fn deck ->
-          {name.(deck["id"]), %{title: deck["title"], trashed: deck["trashedAt"] != nil}}
+          {name.(deck["id"]),
+           %{
+             title: deck["title"],
+             trashed: deck["trashedAt"] != nil,
+             by: deck["updatedBy"]
+           }}
         end),
       deck_order:
         Map.new(deck_order, fn {deck, slides} -> {deck, Enum.map(slides, &name.(&1["id"]))} end),
       slides:
         Map.new(StreamState.list(state, "slide"), fn slide ->
           {name.(slide["id"]),
-           %{deck: name.(slide["deckId"]), title: slide["title"], body: slide["body"]}}
+           %{
+             deck: name.(slide["deckId"]),
+             title: slide["title"],
+             body: slide["body"],
+             made_by: slide["createdBy"],
+             by: slide["updatedBy"]
+           }}
         end),
       sites:
         Map.new(sites, fn site ->
