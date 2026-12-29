@@ -192,8 +192,10 @@ describe("an action that stops when its thread settles", () => {
       active: () => state.activeId,
       /** The last open: where, and whether what runs there stops as the thread settles. */
       opened: () => {
-        const input = fake.calls.filter((call) => call.method === "terminalOpen").at(-1)!
-          .args[0] as { terminalId: string; stopOnSettle: boolean };
+        const input = fake.calls.findLast((call) => call.method === "terminalOpen")!.args[0] as {
+          terminalId: string;
+          stopOnSettle: boolean;
+        };
         return [input.terminalId, input.stopOnSettle];
       },
       /** Whether a shell started by attaching to `id` would be marked. */
