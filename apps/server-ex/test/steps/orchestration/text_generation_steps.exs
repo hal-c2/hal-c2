@@ -829,6 +829,49 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
     context
   end
 
+  # The source works on after the fork, so a title that read the source would show it.
+  step "a fork has inherited messages and no follow-up yet", context do
+    context
+    |> fork_writer()
+    |> World.create_thread("Sidebar re-renders")
+    |> turn("Sidebar re-renders", "say Memoize the sidebar rows")
+    |> World.fork_thread("Sidebar re-renders", "the fork")
+    |> turn("Sidebar re-renders", "say Sidebar work the fork never saw")
+  end
+
+  step "the user regenerates its title", context do
+    regenerate_fork_title(context)
+  end
+
+  step "the title uses the conversation up to the fork point", context do
+    assert prompt(context) =~ "USER:\nsay Memoize the sidebar rows"
+    assert prompt(context) =~ "ASSISTANT:\nMemoize the sidebar rows"
+    refute prompt(context) =~ "never saw"
+    context
+  end
+
+  step "the project {string} has a thread about source mode and patches",
+       %{args: [project]} = context do
+    context
+    |> World.providers()
+    |> World.text_writers([:codex], %{"title" => "Fix #{project} source mode patches"})
+    |> World.create_project(project)
+    |> World.create_thread("Patches", project)
+    |> turn("Patches", "say Source mode drops the patches in #{project}")
+  end
+
+  step "the thread's title is generated", context do
+    regenerate_title(context, "Patches", "Fix source mode patches")
+  end
+
+  # The step before waited for the whole title, "Fix source mode patches".
+  step "the title does not contain {string}", %{args: [name]} = context do
+    title = HalC2.StreamState.get(World.state(context, "Patches"), "thread")
+    refute title[World.thread_id(context, "Patches")]["title"] =~ name
+    assert prompt(context) =~ "The project is called #{JSON.encode!(name)}"
+    context
+  end
+
   step "{string} rolled a turn back and cancelled a queued message", %{args: [title]} = context do
     context =
       context
@@ -881,22 +924,7 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
   end
 
   step "a title is generated for the fork", context do
-    id = World.thread_id(context, "the fork")
-
-    {:ok, _} =
-      HalC2.Orchestration.dispatch(%{
-        "type" => "thread.metadata.update",
-        "commandId" => "cmd-fork-title",
-        "threadId" => id,
-        "regenerateTitle" => true
-      })
-
-    World.await_state(context, "the fork", fn state ->
-      thread = HalC2.StreamState.get(state, "thread")[id]
-      thread["title"] == "Mobile sidebar re-renders" and thread["titleRegeneration"] == nil
-    end)
-
-    context
+    regenerate_fork_title(context)
   end
 
   step "the writer is given the source's title and its messages up to the fork point, across forks of forks",
@@ -944,6 +972,29 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
 
   defp turn(context, thread, text) do
     assert %{"status" => "completed"} = World.finish_turn(context, thread, text)
+    context
+  end
+
+  defp regenerate_fork_title(context),
+    do: regenerate_title(context, "the fork", "Mobile sidebar re-renders")
+
+  # Regenerates the title of `thread` as a client asks for it, and waits for `title`.
+  defp regenerate_title(context, thread, title) do
+    id = World.thread_id(context, thread)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "commandId" => "cmd-title-#{id}",
+        "threadId" => id,
+        "regenerateTitle" => true
+      })
+
+    World.await_state(context, thread, fn state ->
+      thread = HalC2.StreamState.get(state, "thread")[id]
+      thread["title"] == title and thread["titleRegeneration"] == nil
+    end)
+
     context
   end
 

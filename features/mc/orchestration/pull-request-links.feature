@@ -679,14 +679,14 @@ Feature: Pull requests linked to a thread
     Then the MC refreshes the checks for the agent and open clients before the next sweep
 
   # Upstream #36309: a feature branch does not inherit the fork's main pull request.
-  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: A feature branch does not inherit the fork's main pull request
     Given a feature branch tracks the fork's main branch which has an open pull request
     When the user views the feature branch
     Then the thread does not claim the main branch's pull request
 
   # Upstream #32042: threads show the new branch's pull request after a branch switch.
-  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: Visiting during branch discovery still shows the new pull request
     Given a thread switched branches and the MC is looking up the new branch's pull request
     When the user visits the thread before the lookup returns

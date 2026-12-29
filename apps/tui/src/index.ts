@@ -10,7 +10,7 @@ import { runShell, type ShellApp } from "opentui-qml";
 
 import { bundledAppVersion, resolveAppVersion } from "./appVersion.ts";
 import { connectTui } from "./clusterClient.ts";
-import { createEnvironments } from "./environments.ts";
+import { createEnvironments, savedAddresses } from "./environments.ts";
 import { watchOuterColours } from "./terminalColours.ts";
 import { detectInlineImageTransport, inlineImageProtocol } from "./terminalGraphics.ts";
 import { createHost, type KeptText } from "./host/host.ts";
@@ -245,14 +245,19 @@ async function main(): Promise<void> {
     const { promise: left, resolve: leave } = Promise.withResolvers<McTarget | null>();
     open = leave;
     void done.then(() => leave(null));
-    const { origin, bearerToken, environmentId, orchestrationProtocolVersion } = current;
+    const target = current;
+    const { origin, bearerToken, environmentId, orchestrationProtocolVersion } = target;
     const client = connectTui({
       origin,
       bearerToken,
       environmentId,
       orchestrationProtocolVersion,
-      mintSocketUrl: makeHttpSocketTicketMinter({ origin, bearerToken }),
-      describe: () => describeMc(origin),
+      mintSocketUrl: (at) => makeHttpSocketTicketMinter(at)(),
+      describe: (at) => describeMc(at.origin),
+      ...savedAddresses(target, connection.places),
+      onRoute: ({ origin, bearerToken }) => {
+        if (current.environmentId === environmentId) current = { ...current, origin, bearerToken };
+      },
       logPath,
     });
     renderer.keyInput.on("keypress", quitWhileShellLoads);
@@ -264,7 +269,9 @@ async function main(): Promise<void> {
       client,
       environments,
       kept: kept.get(environmentId),
-      origin,
+      get origin() {
+        return current.origin;
+      },
       size: { columns: renderer.width, rows: renderer.height },
       onQuit: handleExit,
       log: appendLog,

@@ -199,6 +199,15 @@ export function environmentsSection(
       ...(failure?.key === key
         ? [{ kind: "note", text: failure.text, tone: "error", indent: 2 } as const]
         : []),
+      ...environment.learned.map(
+        ({ origin, kind }) =>
+          ({
+            kind: "note",
+            text: `Also at ${origin} (${kind === "lan" ? "local network" : "tailnet"}, found automatically)`,
+            tone: "dim",
+            indent: 2,
+          }) as const,
+      ),
       ...(environment.extendable
         ? [
             {

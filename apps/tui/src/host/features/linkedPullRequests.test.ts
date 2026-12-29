@@ -86,6 +86,16 @@ it("says each state, and shows only the text and web links of a host's answer", 
   expect(`${first!.name} ${first!.state} ${first!.title}`.length).toBeLessThanOrEqual(38);
 });
 
+it("shows one in the merge queue as such, and not a layer the user took off its stack", () => {
+  const { shown } = card([
+    link(1, { mergeQueue: { position: 2 }, autoMergeEnabled: true }),
+    { ...link(2), source: "stack-dismissed" },
+  ]);
+  expect(shown().rows.map(({ key, state }) => [key, state])).toEqual([
+    ["github.com/acme/shop#1", "in the merge queue"],
+  ]);
+});
+
 it("publishes only what changed", () => {
   const { sync, open, published } = card([link(42)]);
   const before = published();

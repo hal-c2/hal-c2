@@ -30,6 +30,7 @@ import {
 import { HEAVY_STOP_ACTION } from "./heavyRuns.ts";
 import type { TuiMode, TuiSize } from "./layoutState.ts";
 import type { PaletteCommand } from "./paletteState.ts";
+import { pullRequestOf } from "./sidebarPullRequest.ts";
 import { idFromKey, projectKey, threadKey } from "./sidebarState.ts";
 import type { MachineFacts } from "./machineFacts.ts";
 import { detailItems, followDirectories, saysDirectories } from "./threadDirectories.ts";
@@ -446,11 +447,9 @@ export function createThreadActions(ctx: ThreadActionsContext) {
 
   /** What the copy-thread key copies: the thread's pull request where it has one. */
   const copyReference = (thread: TuiThreadShell) => {
-    const links = (thread.pullRequests ?? []).filter(
-      ({ source, url }) => source !== "stack-dismissed" && /^https?:\/\/[^\s\p{Cc}]+$/iu.test(url),
+    const link = pullRequestOf(
+      thread.pullRequests?.filter(({ url }) => /^https?:\/\/[^\s\p{Cc}]+$/iu.test(url)),
     );
-    // The one still worked on, else the one linked last.
-    const link = links.findLast(({ snapshot }) => snapshot?.state === "open") ?? links.at(-1);
     if (link) copy(link.url, "Pull request link");
     else runMenuAction(thread, "copy-thread");
   };

@@ -95,6 +95,57 @@ step(
   },
 );
 
+step(
+  "the cluster lists a connected member that runs another HAL-C2 version",
+  async (ctx: World) => {
+    configure(ctx, (cluster) => {
+      cluster.version = "1.4.0";
+      // One that is away says nothing about what it runs now.
+      cluster.members = [
+        { ...member("workshop", true), version: "1.3.0\u001b]0;gone\u0007" },
+        { ...member("attic", false), version: "1.2.0" },
+        { ...member("studio", true), version: "1.4.0" },
+      ];
+    });
+  },
+);
+
+step("the user looks at the cluster in settings", async (ctx: World) => {
+  await boot(ctx);
+  await openSettings(ctx);
+});
+
+step("the member shows as connected with the version it runs", async (ctx: World) => {
+  const value = (label: string) => clusterRows(ctx).find((row) => row.label === label)?.value;
+  expect(value("workshop")).toBe("connected, on 1.3.0");
+  expect(value("studio")).toBe("connected");
+  expect(await settle(ctx)).toMatch(/workshop\s+connected, on 1\.3\.0/);
+});
+
+step("the user is told the two run different versions", async (ctx: World) => {
+  const rows = clusterRows(ctx);
+  expect(rows.find((row) => row.label === "this machine")?.value).toBe("This machine, on 1.4.0");
+  const from = rows.findIndex((row) => row.label === "versions");
+  expect(from).toBeGreaterThan(0);
+  const told = rows.slice(from).map((row) => row.value);
+  expect(told.join(" ")).toStartWith("workshop and this machine run different HAL-C2 versions.");
+  // Whole, on as many lines as it needs, and the way out it names works from this page.
+  const screen = await settle(ctx);
+  for (const line of told) expect(screen).toContain(line);
+  await pressKey(ctx, "Ctrl+K");
+  await settle(ctx);
+  expect(ctx.host!.state.get("palette")).toMatchObject({ open: true });
+  await pressKey(ctx, "Escape");
+  await settle(ctx);
+  expect(ctx.host!.state.get("mode")).toBe("settings");
+  await runPaletteCommand(ctx, "Send this version to the other machines");
+  await settle(ctx);
+  expect(callsTo(ctx, "clusterUpdate")).toHaveLength(1);
+  // Once they run the same, there is nothing to say.
+  await openSettings(ctx);
+  expect(clusterRows(ctx).map((row) => row.label)).not.toContain("versions");
+});
+
 step("the MC is asked to update the other machines", async (ctx: World) => {
   await settle(ctx);
   expect(callsTo(ctx, "clusterUpdate")).toHaveLength(1);
