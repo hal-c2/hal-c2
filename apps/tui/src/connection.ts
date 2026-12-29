@@ -995,6 +995,13 @@ export type ProjectAdder = Pick<
   | "getServerConfig"
 >;
 
+/** The threads with a message that has the words searched for, each with the words around them. */
+export interface MessageSearch {
+  readonly matches: ReadonlyArray<{ readonly threadId: string; readonly snippet: string }>;
+  /** The machines that could not be searched, by name. */
+  readonly unasked: ReadonlyArray<string>;
+}
+
 export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly hostPlatform: NodeJS.Platform;
   /**
@@ -1380,6 +1387,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly searchThread: (
     input: OrchestrationV2SearchThreadInput,
   ) => Promise<OrchestrationV2SearchThreadResult>;
+  /** Find threads by what was said in them, on every machine that can be asked. */
+  readonly searchMessages: (query: string) => Promise<MessageSearch>;
   /** The selectable models reported by the server's configured providers. */
   readonly listModels: () => Promise<ModelOption[]>;
   /**
@@ -2320,6 +2329,13 @@ export function makeTuiClient(
 
     searchThread: (input) =>
       runtime.runPromise(request(ORCHESTRATION_V2_WS_METHODS.searchThread, input)),
+
+    searchMessages: (query) =>
+      runtime.runPromise(
+        request(ORCHESTRATION_V2_WS_METHODS.searchThreads, { query }).pipe(
+          Effect.map(({ matches }) => ({ matches, unasked: [] })),
+        ),
+      ),
 
     getFullThreadDiff: (threadId, toTurnCount) =>
       runtime.runPromise(

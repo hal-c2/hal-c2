@@ -9,14 +9,21 @@ import {
   SpaceCreateInput,
   SpaceDeck,
   SpaceDeckAgent,
+  SpaceDeckAgentRef,
   SpaceDeckAskAgentInput,
   SpaceDeckCreateInput,
   SpaceDeckSite,
+  SpaceFileKind,
+  SpaceFileOpenResult,
   SpaceFilesListResult,
+  SpaceFilesScanResult,
+  SpaceImage,
+  SpacePageAgentRef,
   SpacePageAskAgentInput,
   SpacePageScheduleSetInput,
   SpacePresenceStreamEvent,
   SpacePresenceUpdateInput,
+  SpaceSectionFileKind,
   SpaceSite,
   SpaceSlide,
   SpaceSlideMoveInput,
@@ -221,5 +228,90 @@ describe("Space contracts", () => {
     expect(list.files.map((file) => file.relativePath)).toEqual(["a.md"]);
     expect(list.missing?.map((file) => file.page.title)).toEqual(["Guide"]);
     expect(() => decodeFiles({ ...older, missing: [{ ...gone, page: null }] })).toThrow();
+  });
+
+  it("names the ask a stop or a dismissal means, or none", () => {
+    const page = Schema.decodeUnknownSync(SpacePageAgentRef);
+    const deck = Schema.decodeUnknownSync(SpaceDeckAgentRef);
+    expect(page({ spaceId: "s", pageId: "p" })).not.toHaveProperty("threadId");
+    expect(page({ spaceId: "s", pageId: "p", threadId: "t1" }).threadId as string).toBe("t1");
+    expect(deck({ spaceId: "s", deckId: "d" })).not.toHaveProperty("threadId");
+    expect(deck({ spaceId: "s", deckId: "d", threadId: "t1" }).threadId as string).toBe("t1");
+  });
+
+  it("lists decks and images apart from the pages, and does without them", () => {
+    const older = { config: "project", files: [], spaceId: null };
+    expect(decodeFiles(older)).not.toHaveProperty("decks");
+    expect(decodeFiles(older)).not.toHaveProperty("images");
+
+    const lists = {
+      decks: [{ relativePath: "talk.md", missing: false, deck: null }],
+      images: [
+        {
+          relativePath: "logo.png",
+          missing: true,
+          image: { spaceId: "s", imageId: "i", name: "logo.png" },
+        },
+      ],
+    };
+    expect(decodeFiles({ ...older, ...lists })).toEqual({ ...older, ...lists } as never);
+  });
+
+  it("knows only pages where an older client reads a file's kind", () => {
+    const old = Schema.decodeUnknownSync(SpaceFileKind);
+    expect(old("page")).toBe("page");
+    expect(() => old("deck")).toThrow();
+    const section = Schema.decodeUnknownSync(SpaceSectionFileKind);
+    expect(["page", "deck", "image"].map((kind) => section(kind))).toEqual([
+      "page",
+      "deck",
+      "image",
+    ]);
+    expect(() => section("sheet")).toThrow();
+
+    // The scan names the others beside its pages, whatever their kind.
+    const scan = Schema.decodeUnknownSync(SpaceFilesScanResult);
+    const entries = [{ path: "docs/**/*.md", kind: "page" }];
+    expect(scan({ status: "current", entries })).not.toHaveProperty("others");
+    const others = [{ path: "talk.md", kind: "sheet" }];
+    expect(scan({ status: "current", entries, others }).others).toEqual(others);
+  });
+
+  it("opens a file as a deck or an image that names it, or as a kind yet to come", () => {
+    const at = "2026-12-29T00:00:00.000Z";
+    const file = { projectId: "p", path: "talk.md", hash: "ab", size: 12, missing: false };
+    const text = { ...file, conflictAt: null };
+    const opened = Schema.decodeUnknownSync(SpaceFileOpenResult);
+    const base = { spaceId: "s", created: true };
+    const deck = {
+      id: "d",
+      spaceId: "s",
+      title: "Talk",
+      trashedAt: null,
+      file: { ...text, head: "---\ntheme: x\n---\n" },
+      createdAt: at,
+      updatedAt: at,
+    };
+    expect(opened({ ...base, kind: "deck", deck }).deck).toEqual(deck as never);
+
+    const image = {
+      id: "i",
+      spaceId: "s",
+      name: "logo.png",
+      mimeType: "image/png",
+      width: 3,
+      height: 2,
+      sizeBytes: 12,
+      prompt: null,
+      generatedBy: null,
+      trashedAt: null,
+      createdBy: { type: "user" },
+      createdAt: at,
+      updatedAt: at,
+    };
+    expect(Schema.decodeUnknownSync(SpaceImage)(image)).not.toHaveProperty("file");
+    const followed = { ...image, file: { ...file, path: "logo.png" } };
+    expect(opened({ ...base, kind: "image", image: followed }).image?.file?.path).toBe("logo.png");
+    expect(opened({ ...base, kind: "sheet" }).kind).toBe("sheet");
   });
 });

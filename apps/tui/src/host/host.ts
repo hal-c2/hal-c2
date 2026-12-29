@@ -44,6 +44,7 @@ import type { EditorCommand } from "../promptEditor.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import {
   createStore,
+  saidFor,
   shellSummary,
   soleProjectScope,
   type StatusKind,
@@ -643,6 +644,7 @@ export function createHost(given: HostOptions): Host {
       next.workingShelf,
       next.projectFolders ? next.closedFolders : null,
       next.projectOrder,
+      saidFor(next),
     );
 
   // Republish a key only when what it is derived from changed, so bindings
@@ -908,6 +910,7 @@ export function createHost(given: HostOptions): Host {
       prev.showSettledPluginThreads !== next.showSettledPluginThreads ||
       prev.selection !== next.selection ||
       prev.filter !== next.filter ||
+      prev.messageMatches !== next.messageMatches ||
       prev.projectScopeIds !== next.projectScopeIds ||
       prev.workingShelf !== next.workingShelf ||
       prev.projectFolders !== next.projectFolders ||

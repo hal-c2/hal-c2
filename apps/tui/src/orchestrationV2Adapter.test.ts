@@ -22,6 +22,7 @@ import {
   presentTuiThread,
   waitsOnBackground,
   type TuiQueuedMessage,
+  type AgentStop,
   type TuiThreadExtras,
 } from "./orchestrationV2Adapter.ts";
 import { threadTransitions } from "./host/notificationsState.ts";
@@ -1184,6 +1185,40 @@ describe("orchestration V2 TUI presentation", () => {
       unresponsive: true,
     });
     expect(stopOf("interrupted", "2026-08-11T10:00:15.000Z")).toBeUndefined();
+  });
+
+  it("says an agent stopped the latest run, unless the user forced it or stopped it", () => {
+    const base = projection();
+    const signal = (kind: string, fields: object) => ({
+      ...base.turnItems[0]!,
+      id: TurnItemId.make(`turn-item:run:run-1:signal:${kind}`),
+      runId: RunId.make("run-1"),
+      type: `run_interrupt_${kind}`,
+      ...fields,
+    });
+    const stopOf = (by: string, reason: string, message: string) => {
+      const run = { id: RunId.make("run-1"), threadId, ordinal: 1, status: "interrupted" };
+      const times = { requestedAt: now, startedAt: now, completedAt: now, queuePosition: null };
+      const turnItems = [
+        signal("request", { message: reason, stoppedBy: by }),
+        signal("result", { message }),
+      ];
+      const thread = presentTuiThread({
+        ...base,
+        runs: [{ ...run, ...times }],
+        turnItems,
+      } as never);
+      const { stoppedBy, stopReason } = thread.latestTurn as Partial<AgentStop>;
+      return [stoppedBy, stopReason];
+    };
+    const unsaid = "Interrupt requested";
+    expect(stopOf("agent", "super\nseded", "Stopped by an agent: super\nseded")).toEqual([
+      "agent",
+      "super seded",
+    ]);
+    expect(stopOf("agent", unsaid, "Stopped by an agent")).toEqual(["agent", undefined]);
+    expect(stopOf("agent", unsaid, "Force stopped by user")).toEqual([undefined, undefined]);
+    expect(stopOf("user", unsaid, "Stopped by user")).toEqual([undefined, undefined]);
   });
 
   it("waits for the subagents at the end of the running turn, not for ones it works beside", () => {

@@ -13,7 +13,7 @@ defmodule HalC2.Steps.Space.ProjectFiles do
   import ExUnit.Assertions
 
   alias HalC2.{ProjectFile, Space, StreamState, Streams}
-  alias HalC2.Space.{Blocks, Files, Pages}
+  alias HalC2.Space.{Blocks, Decks, Files, Images, Pages}
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
@@ -48,6 +48,10 @@ defmodule HalC2.Steps.Space.ProjectFiles do
   step "{string} has the file {string} copied from the fixture {string}",
        %{args: [project, path, fixture]} = context do
     put_file(context, project, path, File.read!(Path.join(@fixtures, fixture)))
+  end
+
+  step "{string} has the image file {string}", %{args: [project, path]} = context do
+    context |> put_file(project, path, png("first")) |> Map.put(:image_file, path)
   end
 
   step "{string} of {string} reads {string}", %{args: [path, project, text]} = context do
@@ -675,6 +679,37 @@ defmodule HalC2.Steps.Space.ProjectFiles do
     context
   end
 
+  # The deck of the file last opened, called what the file's first heading says.
+  step "the deck {string} has the slides {string}", %{args: [title, titles]} = context do
+    assert {:ok, %{"kind" => "deck", "deck" => %{"id" => id}, "created" => true}} =
+             context.space_reply
+
+    deck = Decks.get(state(context), id)
+    assert deck["title"] == title
+    assert Enum.map(Decks.slides(state(context), id), & &1["title"]) == names(titles)
+    context
+  end
+
+  # Each is its file: a client gets the bytes the file has, and once the file is another
+  # image the same image is that one.
+  step "the images of the Space of {string} are {string}",
+       %{args: [project, names]} = context do
+    assert context.space == project_space!(context, project)
+    root = root(context, project)
+    images = Images.live(state(context))
+    assert Enum.map(images, & &1["name"]) == names(names)
+
+    for %{"file" => %{"path" => path, "missing" => false}} = image <- images,
+        do: assert(fetched(context, image) == File.read!(Path.join(root, path)))
+
+    put(root, context.image_file, png("second"))
+    context = changed(context, root)
+    assert Enum.map(Images.live(state(context)), & &1["id"]) == Enum.map(images, & &1["id"])
+    image = Enum.find(images, &(&1["file"]["path"] == context.image_file))
+    assert fetched(context, image) == png("second")
+    context
+  end
+
   step "the user deletes every Space they have", context do
     {%{"spaces" => spaces}, context} = World.call!(context, "space.list", %{})
 
@@ -820,8 +855,15 @@ defmodule HalC2.Steps.Space.ProjectFiles do
   defp open(context, project_id, path) do
     context = files(context)
     payload = %{"projectId" => project_id, "relativePath" => path}
+    {listed, context} = World.call(context, "space.files.list", %{"projectId" => project_id})
 
-    {reply, context} = World.call(context, "space.page.openFile", payload)
+    # A page's file is opened as clients have done since pages alone were files.
+    other? =
+      with {:ok, %{"decks" => decks, "images" => images}} <- listed,
+           do: Enum.any?(decks ++ images, &(&1["relativePath"] == path))
+
+    method = if other? == true, do: "space.files.open", else: "space.page.openFile"
+    {reply, context} = World.call(context, method, payload)
 
     context = Map.put(context, :space_reply, reply)
 
@@ -861,6 +903,31 @@ defmodule HalC2.Steps.Space.ProjectFiles do
     Files.changed(root)
     :ok = Files.await(root, seen)
     context
+  end
+
+  # The bytes a client is given for `image`.
+  defp fetched(context, image) do
+    resource = %{
+      "_tag" => "space-image",
+      "spaceId" => context.space,
+      "imageId" => image["id"]
+    }
+
+    {%{"relativeUrl" => url}, _} =
+      World.call!(context, "assets.createUrl", %{"resource" => resource})
+
+    target = String.to_charlist("http://127.0.0.1:#{context.mc.port}#{url}")
+
+    {:ok, {{_, 200, _}, _, body}} =
+      :httpc.request(:get, {target, []}, [timeout: 5_000], body_format: :binary)
+
+    body
+  end
+
+  # Only the headers are real: the MC never decodes the pixels.
+  defp png(marker) do
+    <<0x89, "PNG\r\n", 0x1A, "\n", 13::32, "IHDR", 2::32, 2::32, 8, 6, 0, 0, 0, 0::32,
+      marker::binary>>
   end
 
   defp state(context), do: Streams.state(Space.stream_id(context.space))

@@ -9,7 +9,7 @@ import type {
 import { memoryProjectFilter } from "./host/projectFilterSetting.ts";
 import { memoryProjectFolders } from "./host/projectFoldersSetting.ts";
 import { SIDEBAR_SETTLED_SECTION_ID } from "./sidebar.logic.ts";
-import { createStore, outcomeLines } from "./store.ts";
+import { createStore, outcomeLines, saidFor } from "./store.ts";
 
 /** A fake TuiClient that captures the shell/thread callbacks so the test can drive them. */
 function fakeClient() {
@@ -32,6 +32,7 @@ function fakeClient() {
     subscribeVcsStatus: () => () => {},
     runGitStackedAction: () => Promise.resolve(),
     runGitPull: () => Promise.resolve(),
+    searchMessages: () => Promise.resolve({ matches: [], unasked: [] }),
   } as unknown as TuiClient;
   return {
     client,
@@ -521,6 +522,108 @@ describe("project folders", () => {
     const next = start(kept).store.getState();
     expect([...next.closedFolders]).toEqual(["p1"]);
     expect(next.projectOrder).toBe("created_at");
+  });
+});
+
+describe("threads found by what was said in them", () => {
+  const at = "2020-01-01T00:00:00.000Z";
+  type Found = Awaited<ReturnType<TuiClient["searchMessages"]>>;
+  const threads = ["Fix cart", "Rollout", "Old"].map((title, index) => ({
+    id: `t${index + 1}`,
+    title,
+    projectId: "p1",
+    updatedAt: at,
+    ...(title === "Old" ? { archivedAt: at } : {}),
+  }));
+  /** A store whose MC answers each search when the test says so. */
+  const searching = (snapshot = shell([{ id: "p1", title: "Shop" }], threads)) => {
+    const f = fakeClient();
+    const asked: Array<{ query: string; answer: PromiseWithResolvers<Found> }> = [];
+    const read: unknown[] = [];
+    const searchMessages = (query: string) => {
+      const answer = Promise.withResolvers<Found>();
+      asked.push({ query, answer });
+      return answer.promise;
+    };
+    const readSettledThreads = async (ask: unknown) => (read.push(ask), []);
+    const store = createStore({ ...f.client, searchMessages, readSettledThreads } as TuiClient);
+    store.start();
+    f.pushShell(snapshot);
+    /** The MC finds the words in these threads. */
+    const finds = async (index: number, ids: string[], unasked: string[] = []) => {
+      const matches = ids.map((threadId) => ({ threadId, snippet: `says so in ${threadId}` }));
+      asked[index]!.answer.resolve({ matches, unasked });
+      await Bun.sleep(0);
+    };
+    const said = () => [...saidFor(store.getState())];
+    return { store, asked, read, finds, said, queries: () => asked.map(({ query }) => query) };
+  };
+
+  it("are asked for one search at a time, and only the last words typed are shown", async () => {
+    const { store, finds, said, queries } = searching();
+    for (const filter of ["r", "ra", "rat", "rate"]) store.setFilter(filter);
+    // One letter is too little to search messages for.
+    expect(queries()).toEqual(["ra"]);
+    await finds(0, ["t1"]);
+    expect(said()).toEqual([]);
+    expect(queries()).toEqual(["ra", "rate"]);
+    await finds(1, ["t2"]);
+    expect(said()).toEqual([["t2", "says so in t2"]]);
+    // Nothing names a thread so, and the one found is the one Enter opens.
+    expect(store.getState().selection).toEqual({ kind: "thread", id: "t2" });
+    store.setFilter("rates");
+    expect(said()).toEqual([]);
+  });
+
+  it("are forgotten when the search is left before its answer", async () => {
+    const { store, finds, said, queries } = searching();
+    store.setFilter("rate");
+    store.setFilter("");
+    const { selection } = store.getState();
+    await finds(0, ["t2"]);
+    expect(said()).toEqual([]);
+    expect(store.getState().selection).toEqual(selection);
+    expect(queries()).toEqual(["rate"]);
+  });
+
+  it("leave the selection on a thread the filter names", async () => {
+    const { store, finds } = searching();
+    store.setFilter("cart");
+    expect(store.getState().selection).toEqual({ kind: "thread", id: "t1" });
+    await finds(0, ["t2", "t1"]);
+    expect(store.getState().selection).toEqual({ kind: "thread", id: "t1" });
+  });
+
+  it("are read when the list left them out", async () => {
+    const snapshot = Object.assign(shell([{ id: "p1", title: "Shop" }], threads), {
+      settledLeftOut: [{ projectId: "p1", plugin: false, count: 9 }],
+    });
+    const { store, finds, read } = searching(snapshot);
+    store.setFilter("rate");
+    await finds(0, ["t2", "t9"]);
+    expect(read).toContainEqual({ threadIds: ["t9"] });
+  });
+
+  it("say what could not be searched, and are searched again for the next words", async () => {
+    const { store, asked, finds, queries } = searching();
+    store.setFilter("rate");
+    await finds(0, [], ["work"]);
+    expect(store.getState()).toMatchObject({
+      status: "The messages on work could not be searched.",
+      statusKind: "warning",
+    });
+    store.setFilter("rates");
+    asked[1]!.answer.reject(new Error("no answer"));
+    await Bun.sleep(0);
+    expect(store.getState().status).toBe("Messages could not be searched: no answer");
+    store.setFilter("rates ");
+    expect(queries()).toEqual(["rate", "rates", "rates"]);
+    // Nobody waits for the answer any more.
+    store.setFilter("");
+    store.setStatus("Copied.");
+    asked[2]!.answer.reject(new Error("no answer"));
+    await Bun.sleep(0);
+    expect(store.getState().status).toBe("Copied.");
   });
 });
 

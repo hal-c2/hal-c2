@@ -1065,23 +1065,27 @@ Feature: Project files edited as pages
       Then the sidebar's project sections are "shop"
       And picking "docs/guide.md" in the section of "shop" edits it on that environment
 
-  # A deck from a file of slides, and an image that follows its file, are kinds the spaces
-  # section will take once these pass (#853).
-  @mc @shared @backlog
+  # The spaces section says a file is a deck or an image; a scan proposes pages alone. The
+  # clients do not open them yet (#853).
+  @mc @shared
   Rule: Other kinds of Space file
 
+    # The slides are the parts of the file between its --- lines.
+    @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: A Markdown file of slides opens as a deck
       Given the spaces section of "shop" is set to "slides/*.md deck"
       And "shop" has the file "slides/launch.md" reading "# Launch\n\n---\n\n# Why"
       When the user opens "slides/launch.md" of "shop"
       Then the deck "Launch" has the slides "Launch, Why"
 
+    @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: An image file opens as an image that follows the file
       Given the spaces section of "shop" is set to "assets/*.png image"
       And "shop" has the image file "assets/logo.png"
       When the user opens "assets/logo.png" of "shop"
       Then the images of the Space of "shop" are "logo.png"
 
+    @backlog
     Scenario: A published file-backed page is a site that follows the file
       Given "shop" has the file "docs/guide.md" reading "# Guide\n\nInstall it."
       And the user has opened "docs/guide.md" of "shop"

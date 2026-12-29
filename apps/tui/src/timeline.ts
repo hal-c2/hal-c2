@@ -3,7 +3,7 @@ import type {
   OrchestrationMessage,
   OrchestrationThread,
 } from "@hal-c2/contracts";
-import type { TuiThreadExtras } from "./orchestrationV2Adapter.ts";
+import type { AgentStop, TuiThreadExtras } from "./orchestrationV2Adapter.ts";
 import { splitTurns, type TurnItem } from "./turnFolds.ts";
 import { deriveWorkLogEntries, type WorkLogEntry } from "./worklog.ts";
 
@@ -284,9 +284,13 @@ function settledLabel(latest: LatestTurn, from: string | null, until: string | n
   const duration = elapsedMs !== null ? formatDuration(elapsedMs) : null;
   if (interrupted) {
     // A run the MC cut off at a restart or shutdown was not stopped by the user.
-    const cutOffBy = (latest as { cutOffBy?: string }).cutOffBy;
+    const { cutOffBy, stoppedBy, stopReason } = latest as {
+      cutOffBy?: string;
+    } & Partial<AgentStop>;
     if (cutOffBy) return cutOffBy === "shutdown" ? "Server shut down" : "Server restarted";
-    return duration ? `You stopped after ${duration}` : "You stopped this response";
+    const who = stoppedBy === "agent" ? "An agent" : "You";
+    const stopped = duration ? `${who} stopped after ${duration}` : `${who} stopped this response`;
+    return stopReason ? `${stopped}: ${stopReason}` : stopped;
   }
   if (latest?.state === "error") return duration ? `Failed after ${duration}` : "Failed";
   return duration ? `Worked for ${duration}` : "Worked";

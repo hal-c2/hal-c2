@@ -12,6 +12,7 @@ import {
   rowHeight,
   SIDEBAR_SETTLED_INITIAL_COUNT,
   SIDEBAR_SETTLED_PAGE,
+  SIDEBAR_MESSAGES_SECTION_ID,
   SIDEBAR_SETTLED_SECTION_ID,
   SIDEBAR_SNOOZED_SECTION_ID,
   SIDEBAR_WORKING_SECTION_ID,
@@ -67,6 +68,7 @@ const build = (
     working?: boolean;
     /** The closed folders, with the list grouped by project. */
     closed?: ReadonlyArray<string>;
+    said?: ReadonlyMap<string, string>;
   } = {},
 ) =>
   buildRows(
@@ -81,6 +83,8 @@ const build = (
     undefined,
     input.working ?? false,
     input.closed ? new Set(input.closed) : null,
+    undefined,
+    input.said,
   );
 
 describe("Sidebar V2 row model", () => {
@@ -345,6 +349,39 @@ describe("settled threads the shell left out", () => {
   it("count under a filter only when it names their project", () => {
     expect(shelf({ filter: "alpha" })).toEqual([431, 430]);
     expect(shelf({ filter: "nothing like it" })).toEqual([0, 0]);
+  });
+});
+
+describe("threads found by what was said in them", () => {
+  const rowsFor = (filter: string, said: ReadonlyMap<string, string>) => {
+    const threads = [
+      thread("named", "p1", { title: "Rate limits" }),
+      thread("older", "p1", { title: "Cart" }),
+      thread("newer", "p1", { title: "Tax" }),
+      thread("gone", "p1", { title: "Old", archivedAt: NOW }),
+    ];
+    return build(shell(threads), { filter, said });
+  };
+
+  it("are listed once, below the ones the filter names, as the MC orders them", () => {
+    const said = new Map(
+      ["gone", "newer", "named", "older", "unknown"].map((id) => [id, `in ${id}`]),
+    );
+    const rows = rowsFor("rate", said);
+    expect(rows.map(({ kind, id }) => `${kind} ${id}`)).toEqual([
+      "thread named",
+      `section ${SIDEBAR_MESSAGES_SECTION_ID}`,
+      "thread newer",
+      "thread older",
+    ]);
+    expect(rows[1]).toMatchObject({ title: "In messages", count: 2, expanded: true });
+    expect(rows[2]).toMatchObject({ section: "messages", said: "in newer" });
+  });
+
+  it("have no heading when the filter names them all", () => {
+    expect(rowsFor("rate", new Map([["named", "in named"]])).map(({ id }) => id)).toEqual([
+      "named",
+    ]);
   });
 });
 
