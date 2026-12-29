@@ -1066,19 +1066,19 @@ Feature: Project files edited as pages
       And picking "docs/guide.md" in the section of "shop" edits it on that environment
 
   # The spaces section says a file is a deck or an image; a scan proposes pages alone. The
-  # clients do not open them yet (#853).
+  # desktop and the phone do not open them yet (#853).
   @mc @shared
   Rule: Other kinds of Space file
 
     # The slides are the parts of the file between its --- lines.
-    @backlog-desktop @backlog-mobile @backlog-tui
+    @backlog-desktop @backlog-mobile
     Scenario: A Markdown file of slides opens as a deck
       Given the spaces section of "shop" is set to "slides/*.md deck"
       And "shop" has the file "slides/launch.md" reading "# Launch\n\n---\n\n# Why"
       When the user opens "slides/launch.md" of "shop"
       Then the deck "Launch" has the slides "Launch, Why"
 
-    @backlog-desktop @backlog-mobile @backlog-tui
+    @backlog-desktop @backlog-mobile
     Scenario: An image file opens as an image that follows the file
       Given the spaces section of "shop" is set to "assets/*.png image"
       And "shop" has the image file "assets/logo.png"

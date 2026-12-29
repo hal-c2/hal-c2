@@ -30,6 +30,7 @@ import {
   type SpaceBlockKind,
   type SpaceComment,
   type SpaceDeck,
+  type SpaceFileOpenResult,
   type SpaceFilesListResult,
   type SpaceFilesScanResult,
   type SpaceImage,
@@ -38,7 +39,6 @@ import {
   type SpacePage,
   type SpacePageAgent,
   type SpacePageAgentTarget,
-  type SpacePageFile,
   type SpacePageHistoryResult,
   type SpacePageOpenFileResult,
   type SpacePageSchedule,
@@ -60,6 +60,7 @@ import {
 } from "@hal-c2/client-runtime/state/stream-entities";
 
 import { machineOfProject } from "../clusterClient.ts";
+import { pathLine } from "../controlCharacters.ts";
 import type { TuiClient } from "../connection.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
 import { clip, oneLine } from "../format.ts";
@@ -72,13 +73,14 @@ import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import { scheduleLabel } from "./sections/scheduledTasks.ts";
 import { wrapWords } from "./settingsSections.ts";
 import { agentLine, agentWait, type SpaceThread } from "./spaceAgentLine.ts";
-import { type AskedOn, createSpaceAgents } from "./spaceAgents.ts";
+import { type AskedOn, createSpaceAgents, namedAsk } from "./spaceAgents.ts";
 import { askedNote, commentLines, commentThreads } from "./spaceComments.ts";
 import { chartData, chartLines } from "./spaceChart.ts";
 import { createCodeColours, type CodeColours } from "./codeColours.ts";
 import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.ts";
 import { listItems, markdownFrame, type SpaceListItem } from "./spaceMarkdown.ts";
 import { ALERTS, blockVerbs, type SpaceBlockVerb } from "./spaceBlockMenu.ts";
+import { createSpaceDeckSaves } from "./spaceDeckSaves.ts";
 import type { SpaceDraftStore } from "./spaceDraftStore.ts";
 import {
   createSpaceEdits,
@@ -87,7 +89,23 @@ import {
   type SpaceSaving,
 } from "./spaceEdits.ts";
 import { escapesLines, type SpaceField } from "./spaceFields.ts";
-import { createGoneFiles, type GoneFile, goneFileKey, goneFileText } from "./spaceGoneFiles.ts";
+import {
+  keptEntries,
+  kindName,
+  listedFiles,
+  openedFile,
+  openedText,
+  opensEveryKind,
+  type SpaceFileKind,
+  unknownKindText,
+} from "./spaceFileKinds.ts";
+import {
+  createGoneFiles,
+  type GoneFile,
+  goneFileKey,
+  goneFileNote,
+  goneFileText,
+} from "./spaceGoneFiles.ts";
 import { createSpaceImageView, pageImageAddress, type TuiSpaceImage } from "./spaceImageView.ts";
 import { indentSteps } from "./spaceListIndent.ts";
 import { createSpaceMachines, type SpaceClient } from "./spaceMachines.ts";
@@ -287,10 +305,11 @@ export interface SpaceController {
   readonly machineRemoved: (environmentId: string) => void;
   readonly commands: () => ReadonlyArray<SpaceCommand>;
   /**
-   * Whether the MC counts a project's file as Space content, as it last said. The
-   * first question about a project asks the MC, and `commandsChanged` follows its answer.
+   * What a project's file opens as in its Space, as the MC last said; null when it is not
+   * Space content. The first question about a project asks the MC, and `commandsChanged`
+   * follows its answer.
    */
-  readonly isSpaceFile: (projectId: string, path: string) => boolean;
+  readonly spaceFileKind: (projectId: string, path: string) => SpaceFileKind | null;
   /** Asks the MC again which of a project's files are Space content. */
   readonly refreshSpaceFiles: (projectId: string) => void;
   /** Resolves once the RPCs in flight have answered. */
@@ -315,9 +334,10 @@ const HINTS: Record<TuiSpaceView, string> = {
   pages:
     "  ⏎ open, expand a project · / search · b links · K dead links · n new · s new deck · S deck from page · a subpage · e rename · m move · d trash · r restore · D delete · p present a deck, publish a page · L publish either · i import · t from thread · h history · C copy into a Space · v images · esc back",
   page: "  ⏎ edit, open a section, see an image · . block menu · tab indent · w copy a block · / search · b links · K dead links · n add · g chart · c comment · x tick/resolve · m move · d delete · l link · u update · y copy · C copy into a Space · S deck · p publish · h history · v images · A ask an agent · f its file · esc back",
-  deck: "  ⏎ edit · n add · w copy unsaved text · m move · d delete · i its image · p present · L publish · r restore · v images · A ask an agent · esc back",
+  deck: "  ⏎ edit · n add · w copy unsaved text · m move · d delete · i its image · p present · L publish · r restore · v images · A ask an agent · f its file · esc back",
   present: "  → next · ← back · pgup/pgdn scroll · esc leave",
-  images: "  ⏎ see it · n generate · i add a file · d trash · r restore · D delete · esc back",
+  images:
+    "  ⏎ see it · n generate · i add a file · d trash · r restore · D delete · f its file · esc back",
   image: "  esc or a click back",
   history: "  ⏎ read · r restore · esc back",
   search: "  ⏎ open page · / search again · esc back",
@@ -537,7 +557,13 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   let shownSlideId: string | null = null;
   let shownIndex = 0;
   // The level the images were opened from, where Esc goes back to.
-  let imagesFrom: "pages" | "page" | "deck" = "pages";
+  let imagesFrom: "pages" | "page" | "deck" | "file" = "pages";
+  // The image that was opened as a project's file, which Esc goes back to in its section.
+  let openedImage: { readonly id: string; readonly projectId: string; path: string } | null = null;
+  // An image to select once its Space's stream has it.
+  let imageToSelect: string | null = null;
+  // The Space's image on show, and which bytes of its file: a file replaced is shown anew.
+  let imageOnShow: { readonly id: string; readonly hash: string | undefined } | null = null;
   // The level an image was asked for on, where Esc goes back to.
   let imageFrom: "page" | "version" | "images" | "deck" | "present" = "page";
   const imageView = createSpaceImageView({
@@ -621,9 +647,12 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   let agentTarget: string | null = null;
   let promptSignature = "";
   let pagePrompt: ComposerPage | null = null;
-  // Which files of each project the MC counts as Space content, as it last said; null while
-  // first asked. A Space's pages end with a section for each project that has any.
-  const spaceFiles = new Map<string, ReadonlySet<string> | null>();
+  // Which files of each project the MC counts as Space content and what each opens as, as it
+  // last said; null while first asked. A Space's pages end with a section for each project
+  // that has any.
+  const spaceFiles = new Map<string, ReadonlyMap<string, SpaceFileKind> | null>();
+  // The projects whose machine opens decks and images too, not pages alone.
+  const everyKind = new Set<string>();
   const goneFiles = createGoneFiles();
   const sectionStore = options.projectSections ?? memoryMutedThreads();
   // The projects whose sections the user expanded, and their folders as `<projectId>|<path>`;
@@ -662,14 +691,21 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     );
   const blockById = (id: string) =>
     entityOf(space, "block", id) as unknown as SpaceBlock | undefined;
-  const partById = (id: string | null) =>
-    id === null
+  const slideById = (id: string | undefined) =>
+    id === undefined
       ? undefined
-      : (blockById(id) ?? (entityOf(space, "slide", id) as unknown as SpaceSlide | undefined));
+      : (entityOf(space, "slide", id) as unknown as SpaceSlide | undefined);
+  const partById = (id: string | null) =>
+    id === null ? undefined : (blockById(id) ?? slideById(id));
   const machine = () => options.machineId?.() ?? null;
   const draftStore = options.drafts && machines.drafts(options.drafts, machine);
   const edits = createSpaceEdits({
-    call: (_machine, method, payload) => call(method, payload),
+    call: (_machine, method, payload) => {
+      const { spaceId: of, slideId } = payload as { spaceId: string; slideId?: string };
+      const deck = of === spaceId ? slideById(slideId)?.deckId : undefined;
+      const write = () => call<{ slide: SpaceSlide }>(method, payload);
+      return deck === undefined ? write() : deckSaves.save(of, deck, write);
+    },
     stored: (id, of) => (of === spaceId ? partById(id) : undefined),
     things: (typed) => {
       if (spaceId !== typed.spaceId || !space.ready) return undefined;
@@ -699,6 +735,14 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const deckById = (id: string | null) => decks().find((deck) => deck.id === id);
   /** Whether the Space still has the page or deck, in its trash or not. */
   const isKept = (id: string) => pageById(id) !== undefined || deckById(id) !== undefined;
+  const deckSaves = createSpaceDeckSaves((of, id) =>
+    of !== spaceId || !space.ready
+      ? null
+      : {
+          deck: deckById(id),
+          slide: slideById,
+        },
+  );
   const slidesOf = (id: string | null): SpaceSlide[] =>
     (entitiesOf(space, "slide") as unknown as SpaceSlide[])
       .filter((slide) => slide.deckId === id)
@@ -949,7 +993,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
 
   /** A listed image: its name, and what it was generated from. */
   const imageText = (image: SpaceImage) =>
-    image.prompt ? `${image.name}  · ${image.prompt}` : image.name;
+    [image.name, image.prompt, image.file && fileText(image.file)].filter(Boolean).join("  · ");
 
   /**
    * Markdown the page keeps as written: a row per source line behind a gutter, with
@@ -1237,30 +1281,42 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const known = options.projects?.().find((project) => project.id === projectId);
     return `${known?.title ?? "its project"}${label ? `${on}${label}` : ""}`;
   };
-  /** The project of the open page's file, as the list of projects names it. */
-  const fileProject = (file: SpacePageFile) => machines.keyNear(spaceId ?? "", file.projectId);
+  /** The project of a file something in the open Space is, as the list of projects names it. */
+  const fileProject = (file: { readonly projectId: string }) =>
+    machines.keyNear(spaceId ?? "", file.projectId);
 
-  /** The project file the open page is: its path, that it is gone, and what the file won over. */
-  const fileRows = (page: SpacePage): TuiSpaceRow[] => {
-    const file = page.file;
+  /** The file an image is, beside its name. */
+  const fileText = (file: NonNullable<SpaceImage["file"]>) =>
+    `the file ${pathLine(file.path)} of ${projectTitle(fileProject(file))}${file.missing ? ", gone: it shows as it last was" : ""}`;
+
+  /**
+   * The project file the open page or deck is: its path, that it is gone, and what the file won
+   * over. A deck has no history, so what it won over is kept only as text that was not saved.
+   */
+  const fileRows = ({ file }: SpacePage | SpaceDeck): TuiSpaceRow[] => {
     if (!file) return [];
+    const deck = view === "deck";
     return [
       ...noteRows(
         "file:path",
-        `File: ${file.path} of ${projectTitle(fileProject(file))} · f opens it`,
+        `File: ${pathLine(file.path)} of ${projectTitle(fileProject(file))} · f opens it`,
         palette.dim,
       ),
       ...(file.missing
         ? noteRows(
             "file:missing",
-            "The file is gone: the page keeps what it said, and follows the file when it comes back. · C makes an ordinary page of it in a Space · y copies it",
+            deck
+              ? "The file is gone: the deck keeps what it said, and takes the file as it is when it comes back. A deck has no history, so edits made until then are not kept."
+              : "The file is gone: the page keeps what it said, and follows the file when it comes back. · C makes an ordinary page of it in a Space · y copies it",
             palette.warning,
           )
         : []),
       ...(file.conflictAt
         ? noteRows(
             "file:conflict",
-            `The file changed under your edit (${clockText(file.conflictAt)}): what you typed is a version in the page's history · h`,
+            deck
+              ? `The file changed under an edit (${clockText(file.conflictAt)}), and the deck took the file. A deck has no history: what you typed here stays below as not saved.`
+              : `The file changed under your edit (${clockText(file.conflictAt)}): what you typed is a version in the page's history · h`,
             palette.warning,
           )
         : []),
@@ -1436,19 +1492,18 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       const head = `${expanded ? "▾" : "▸"} ${projectTitle(project.id, " · ")}`;
       const rows = [entryRow(`project:${project.id}`, "project", head, {}, palette.accent)];
       if (!expanded) return rows;
-      const tree = buildFileTree([...paths].map((path) => ({ path, additions: 0, deletions: 0 })));
+      const tree = buildFileTree(
+        [...paths.keys()].map((path) => ({ path, additions: 0, deletions: 0 })),
+      );
       const collapsed = new Set(
         collectDirPaths(tree).filter((path) => !expandedSections.has(`${project.id}|${path}`)),
       );
       for (const node of flattenFileTree(tree, collapsed)) {
         if (node.kind === "file") {
-          rows.push(
-            entryRow(
-              `file:${project.id}|${node.path}`,
-              "file",
-              `${"  ".repeat(node.depth + 1)}${node.name}`,
-            ),
-          );
+          const kind = paths.get(node.path) ?? "page";
+          const is = kind === "page" ? "" : `  · ${kindName(kind)}`;
+          const text = `${"  ".repeat(node.depth + 1)}${pathLine(node.name)}${is}`;
+          rows.push(entryRow(`file:${project.id}|${node.path}`, "file", text));
         } else {
           // The arrow in the indent, so a folder's name lines up with its siblings' files.
           const head = `${"  ".repeat(node.depth)}${node.collapsed ? "▸" : "▾"} ${node.name}/`;
@@ -1567,7 +1622,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     if (view === "deck") {
       const slides = slidesOf(deckId);
       const unsaved = draftRows(deckId ?? "", new Set(slides.map((slide) => slide.id)));
+      const deck = deckById(deckId);
       return [
+        ...(deck ? fileRows(deck) : []),
         ...sites.lines("deck", deckId).map(label),
         ...slides.flatMap((slide, index) => [
           ...slideRows(slide, index),
@@ -1692,7 +1749,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       return `deck · ${deck?.title ?? ""}${deck?.trashedAt ? " · in the trash" : ""}${sites.titled("deck", deckId)}${on}`;
     }
     if (view === "images") return `images · ${name}`;
-    if (view === "image") return `image · ${oneLine(imageView.name())}`;
+    if (view === "image") {
+      const file = imageById(imageOnShow?.id)?.file;
+      return `image · ${oneLine(imageView.name())}${file ? ` · ${fileText(file)}` : ""}`;
+    }
     const page = pageById(pageId);
     if (view === "history") return `history · ${page?.title ?? ""}`;
     if (view === "search") return `search · ${name} · ${searchState?.query ?? ""}`;
@@ -1772,6 +1832,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       return;
     }
     settlePendingReveal();
+    if (imageToSelect !== null && imageById(imageToSelect)) {
+      selected.images = `image:${imageToSelect}`;
+      imageToSelect = null;
+    }
     settleSelection();
     if (view === "page" && space.ready) presence.at(anchorBlock());
     const rows = allRows();
@@ -1918,6 +1982,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       stream: spaceStreamId,
       frame: (frame) => {
         space = foldStreamEntities(space, frame);
+        deckSaves.changed();
         onSpaceChanged();
       },
       failed: (message) => {
@@ -2000,10 +2065,19 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const deckLevel = view === "image" ? imageFrom : view;
     if ((deckLevel === "deck" || deckLevel === "present") && space.ready && !deckById(deckId)) {
       deckId = null;
+      // As for a page: a project's own Space has nothing else to show.
+      if (!spaceList().some((entry) => entry.id === spaceId)) {
+        goHome(null);
+        return;
+      }
       generation += 1;
       view = "pages";
       top = 0;
     } else if (deckLevel === "present") followShownSlide();
+    if (view === "image" && imageOnShow) {
+      const image = imageById(imageOnShow.id);
+      if (image?.file && image.file.hash !== imageOnShow.hash) drawSpaceImage(image);
+    }
     publish();
   };
 
@@ -2025,6 +2099,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   /** Opens a Space at `then`, its pages' selection on `select` when given. */
   const openSpace = (id: string, then: TuiSpaceView = "pages", select: string | null = null) => {
     generation += 1;
+    imageToSelect = null;
     if (spaceList().some((entry) => entry.id === id)) homeSpaceId = id;
     if (spaceId !== id) {
       closeHistory();
@@ -2138,18 +2213,25 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     publish();
   };
 
-  /** Shows an image, asked for by the user: nothing on a page is fetched before that. */
-  const showImage = (name: string, url: () => Promise<string>) => {
-    if (!["page", "version", "images", "deck", "present"].includes(view)) return;
+  /** Gives an image the pane, or says why this terminal cannot. */
+  const canShowImage = (): boolean => {
+    if (!["page", "version", "images", "deck", "present"].includes(view)) return false;
     if (!options.drawsImages) {
       options.status(
         "This terminal cannot draw images; the desktop and the phone show them.",
         "info",
       );
-      return;
+      return false;
     }
     imageFrom = view as typeof imageFrom;
     view = "image";
+    return true;
+  };
+
+  /** Shows an image, asked for by the user: nothing on a page is fetched before that. */
+  const showImage = (name: string, url: () => Promise<string>) => {
+    if (!canShowImage()) return;
+    imageOnShow = null;
     imageView.show(name, url);
     publish();
   };
@@ -2161,13 +2243,19 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     return new URL(relativeUrl, options.origin).href;
   };
 
-  const showSpaceImage = (image: SpaceImage | undefined) => {
-    if (!image) {
-      options.status("This image was deleted.", "info");
-      return;
-    }
+  /** Fetches the Space's image as it is now, in the place of the one on show. */
+  const drawSpaceImage = (image: SpaceImage) => {
+    imageOnShow = { id: image.id, hash: image.file?.hash };
     const resource = { _tag: "space-image", spaceId, imageId: image.id };
-    showImage(image.name, () => signedAddress(resource));
+    imageView.show(image.name, () => signedAddress(resource));
+  };
+
+  const showSpaceImage = (image: SpaceImage | undefined) => {
+    if (!image) options.status("This image was deleted.", "info");
+    else if (canShowImage()) {
+      drawSpaceImage(image);
+      publish();
+    }
   };
 
   const showBlockImage = (block: SpaceBlock) => {
@@ -2272,12 +2360,31 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     publish();
   };
 
+  /** From what a project's file is, back to the user's Space, on the file in its section. */
+  const leaveFile = (
+    kind: SpaceFileKind,
+    id: string,
+    projectId: string,
+    file: { readonly path: string; readonly missing: boolean },
+  ) => {
+    const gone = goneFiles.keyOf(projectId, kind, id);
+    // It went or came back while it was open: the list is behind, and `knowSpaceFiles` takes
+    // the selection along to the row it has in the new one.
+    if (file.missing !== (gone !== null)) refreshSpaceFiles(projectId);
+    goHome(gone ?? `file:${projectId}|${file.path}`);
+  };
+
   /** Esc and ←: up a level; closes from the Spaces. */
   const back = () => {
     if (view === "image") {
       imageView.close();
+      imageOnShow = null;
       view = imageFrom;
       publish();
+    } else if (view === "images" && imagesFrom === "file" && openedImage) {
+      const { id, projectId } = openedImage;
+      const file = imageById(id)?.file ?? { path: openedImage.path, missing: false };
+      leaveFile("image", id, projectId, file);
     } else if (view === "images") {
       view =
         imagesFrom === "page" && pageById(pageId)
@@ -2311,15 +2418,12 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       top = 0;
       publish();
     } else if (view === "page" && pageById(pageId)?.file) {
-      // A project file's page: back to the user's Space, on the file in its section.
       const file = pageById(pageId)!.file!;
-      const projectId = fileProject(file);
-      const gone = goneFiles.keyOf(projectId, pageId!);
-      // It went or came back while the page was open: the list is behind, and `knowSpaceFiles`
-      // takes the selection along to the row it has in the new one.
-      if (file.missing !== (gone !== null)) refreshSpaceFiles(projectId);
-      goHome(gone ?? `file:${projectId}|${file.path}`);
-    } else if (view === "page" && elsewhere() !== null && !space.ready) {
+      leaveFile("page", pageId!, fileProject(file), file);
+    } else if (view === "deck" && deckById(deckId)?.file) {
+      const file = deckById(deckId)!.file!;
+      leaveFile("deck", deckId!, fileProject(file), file);
+    } else if ((view === "page" || view === "deck") && elsewhere() !== null && !space.ready) {
       // Its machine never told the page: there is no tree of that Space to go up to.
       goHome(null);
     } else if (view === "page" || view === "deck") {
@@ -2797,14 +2901,15 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   };
 
   /**
-   * A click on a row: it is selected, a section opens or closes, and an image already
-   * selected is shown, so that no image is fetched by a click that only looked at it.
+   * A click on a row: it is selected, a section opens or closes, and a second click opens
+   * what is listed. An image is shown the same way, so that no image is fetched by a click
+   * that only looked at it.
    */
   const pressKey = (key: unknown) => {
     const before = selected[view];
     selectKey(key);
     if (selected[view] !== key) return;
-    if (view === "images" && before === key) activate();
+    if ((view === "images" || view === "pages") && before === key) activate();
     if (view === "deck" && before === key && selectedSlide()?.imageId) {
       slideImages.see(selectedSlide());
     }
@@ -2873,7 +2978,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     else if (entry.kind === "file") {
       const at = entry.id.indexOf("|");
       openProjectFile(entry.id.slice(0, at), entry.id.slice(at + 1));
-    } else if (entry.kind === "gone") openGonePage(entry.id, goneFiles.at(entry.id));
+    } else if (entry.kind === "gone") openGoneFile(goneFiles.at(entry.id));
     else if (entry.kind === "deck") openDeck(entry.id);
     else if (entry.kind === "draft") edit();
     else if (entry.kind === "decktrash") {
@@ -2972,14 +3077,17 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const asked = generation;
     const near = id === spaceId && slidesOf(deck).some((slide) => slide.id === blockId);
     const after = near ? blockId : null;
-    const result = await call<{ slide: SpaceSlide }>(WS_METHODS.spaceSlideInsert, {
+    const input = {
       spaceId: id,
       deckId: deck,
       title: "",
       body: "",
       [part]: typed.text,
       ...(after === null ? {} : { afterSlideId: after }),
-    });
+    };
+    const result = await deckSaves.save(id, deck, () =>
+      call<{ slide: SpaceSlide }>(WS_METHODS.spaceSlideInsert, input),
+    );
     if (asked === generation && deckId === deck) {
       selected.deck = `slide:${result.slide.id}`;
       publish();
@@ -3566,8 +3674,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     } else if (entry.kind === "comment") {
       options.status("Comments are resolved, not deleted: x resolves or reopens.", "info");
     } else if (entry.kind === "image") {
+      const file = imageById(entry.id)?.file ? " Its file stays in the project." : "";
       void send(WS_METHODS.spaceImageTrash, { spaceId: id, imageId: entry.id }).then((result) => {
-        if (result) options.status("Moved to the trash: r restores it.", "info");
+        if (result) options.status(`Moved to the trash: r restores it.${file}`, "info");
       });
     } else if (entry.kind === "imageTrash") {
       deleteForGood();
@@ -3838,18 +3947,22 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     changed: () => options.commandsChanged?.(),
   });
 
-  /** The page a gone file left, its Space named as this pane names one of the project's machine. */
-  const gonePage = (projectId: string, gone: GoneFile) => ({
-    ...gone.page,
-    spaceId: machines.keyNear(projectId, gone.page.spaceId),
-  });
+  const onlyPages = (path: string, kind: SpaceFileKind) =>
+    options.status(
+      `${pathLine(path)} is ${kind === "image" ? "an" : "a"} ${kindName(kind)}: only a page can be made an ordinary page of.`,
+      "info",
+    );
 
   /** Makes an ordinary page of the open or selected one, or of the selected project file. */
   const copyPage = () => {
     const entry = view === "pages" ? selectedEntry() : null;
     if (entry?.kind === "gone") {
       const gone = goneFiles.at(entry.id);
-      if (gone) pageCopy.copy(gonePage(entry.id, gone));
+      if (gone && gone.kind !== "page") onlyPages(gone.relativePath, gone.kind);
+      else if (gone) {
+        const from = machines.keyNear(gone.projectId, gone.spaceId);
+        pageCopy.copy({ spaceId: from, pageId: gone.id, title: gone.title });
+      }
       return;
     }
     if (entry?.kind === "file") {
@@ -3857,6 +3970,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       const relativePath = entry.id.slice(at + 1);
       const asked = generation;
       const projectId = entry.id.slice(0, at);
+      const kind = spaceFiles.get(projectId)?.get(relativePath) ?? "page";
+      if (kind !== "page") {
+        onlyPages(relativePath, kind);
+        return;
+      }
       call<SpacePageOpenFileResult>(WS_METHODS.spacePageOpenFile, {
         projectId,
         relativePath,
@@ -4231,8 +4349,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   // --- project files ---
 
   const knowSpaceFiles = (projectId: string, result: SpaceFilesListResult) => {
-    const paths = result.files.map((file) => file.relativePath);
-    spaceFiles.set(projectId, new Set(paths));
+    const files = listedFiles(result);
+    const paths = [...files.keys()];
+    spaceFiles.set(projectId, files);
+    if (opensEveryKind(result)) everyKind.add(projectId);
+    else everyKind.delete(projectId);
     const wasGone = goneFiles.of(projectId);
     goneFiles.know(projectId, result);
     followSelectedFile(projectId, wasGone);
@@ -4249,7 +4370,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       .find((gone) => rowOf(gone.relativePath) === selected.pages);
     const back = wasGone.find((gone) => goneFileKey(projectId, gone) === selected.pages);
     if (went) selected.pages = goneFileKey(projectId, went);
-    else if (back && !goneFiles.keyOf(projectId, back.page.pageId)) {
+    else if (back && !goneFiles.keyOf(projectId, back.kind, back.id)) {
       selected.pages = rowOf(back.relativePath);
     }
   };
@@ -4290,53 +4411,78 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const fileRefusalText = (error: unknown, path: string): string => {
     const { tag, reason } = refusal(error);
     if (tag !== "SpaceError") return refusalText(error);
+    const name = pathLine(path);
     if (reason === "notSpaceFile") {
-      return `${path} is not Space content: the spaces section of the project's hal-c2.json does not name it.`;
+      return `${name} is not Space content: the spaces section of the project's hal-c2.json does not name it.`;
     }
-    if (reason === "notFound") return `${path} is not in the project.`;
-    if (reason === "invalid") return `${path} is outside the project.`;
+    if (reason === "notFound") return `${name} is not in the project.`;
+    // The rest says itself what is wrong: a path out of the project, a file that is no image.
     return refusalText(error);
   };
 
-  /** Opens a project's file as a page of the project's own Space and shows it. */
+  /**
+   * Opens a project's file in the project's own Space, as the page, deck or image the MC says
+   * it is, and shows it.
+   */
   const openProjectFile = (projectId: string, path: string) => {
+    const input = { projectId, relativePath: path };
+    const ask = async (): Promise<SpaceFileOpenResult> =>
+      everyKind.has(projectId)
+        ? call<SpaceFileOpenResult>(WS_METHODS.spaceFilesOpen, input)
+        : {
+            kind: "page",
+            ...(await call<SpacePageOpenFileResult>(WS_METHODS.spacePageOpenFile, input)),
+          };
     void track(
-      (async () => {
-        let result: SpacePageOpenFileResult;
-        try {
-          result = await call<SpacePageOpenFileResult>(WS_METHODS.spacePageOpenFile, {
-            projectId,
-            relativePath: path,
-          });
-        } catch (error) {
-          options.status(fileRefusalText(error, path), "error");
-          return;
-        }
-        closeHistory();
-        show();
-        // Back from the page lands on the file, in its folders in its project's section.
-        revealFile(projectId, path);
-        openSpace(machines.keyNear(projectId, result.spaceId));
-        openPage(result.page.id);
-        options.status(
-          result.created
-            ? `Opened ${path} as the page “${result.page.title}”.`
-            : `${path} is the page “${result.page.title}”.`,
-          "info",
-        );
-      })(),
+      ask().then(
+        (result) => {
+          const opened = openedFile(result);
+          if (!opened) {
+            options.status(unknownKindText(path, result.kind), "warning");
+            return;
+          }
+          closeHistory();
+          show();
+          // Back from it lands on the file, in its folders in its project's section.
+          revealFile(projectId, path);
+          const id = machines.keyNear(projectId, opened.spaceId);
+          if (opened.kind === "image") openImageFile(id, projectId, path, opened.thing.id);
+          else openSpace(id);
+          if (opened.kind === "page") openPage(opened.thing.id);
+          else if (opened.kind === "deck") openDeck(opened.thing.id);
+          // Among the Space's images it says which file it is; a terminal that can shows it.
+          else if (options.drawsImages) showSpaceImage(opened.thing);
+          options.status(openedText(path, opened), "info");
+        },
+        (error: unknown) => options.status(fileRefusalText(error, path), "error"),
+      ),
     );
   };
 
-  /** Opens the page a file left behind, as it last read. */
-  const openGonePage = (projectId: string, gone: GoneFile | undefined) => {
+  /** Shows the images of a project's Space, on the one a file is. */
+  const openImageFile = (id: string, projectId: string, path: string, imageId: string) => {
+    openSpace(id, "images");
+    imagesFrom = "file";
+    openedImage = { id: imageId, projectId, path };
+    imageToSelect = imageId;
+    publish();
+  };
+
+  /** Opens what a file left behind, as it last read. */
+  const openGoneFile = (gone: GoneFile | undefined) => {
     if (!gone) return;
-    const { spaceId: id, pageId: page } = gonePage(projectId, gone);
-    openSpace(id);
-    openPage(page);
+    const { projectId, relativePath } = gone;
+    const id = machines.keyNear(projectId, gone.spaceId);
+    if (gone.kind === "image") openImageFile(id, projectId, relativePath, gone.id);
+    else openSpace(id);
+    if (gone.kind === "page") openPage(gone.id);
+    else if (gone.kind === "deck") openDeck(gone.id);
     // `openPage` asks only for a page it knows, and this one's Space is still loading: the
-    // MC looks at the file now, so the page says it is gone, or shows what came back.
-    call(WS_METHODS.spacePageSyncFile, { spaceId: id, pageId: page }).catch(() => {});
+    // MC looks at the file now, so what is open says it is gone, or shows what came back.
+    (gone.kind === "page"
+      ? call(WS_METHODS.spacePageSyncFile, { spaceId: id, pageId: gone.id })
+      : call(WS_METHODS.spaceFilesOpen, { projectId, relativePath })
+    ).catch(() => {});
   };
 
   /** Remembers the expanded sections and folders, of projects still here or on another machine. */
@@ -4405,9 +4551,12 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     void send<SpaceFilesListResult>(WS_METHODS.spaceFilesList, { projectId }).then((result) => {
       if (!result) return;
       knowSpaceFiles(projectId, result);
-      const files = only
-        ? result.files.filter((file) => only.includes(file.relativePath))
-        : result.files;
+      const titles = new Map([
+        ...result.files.map((file) => [file.relativePath, file.page?.title] as const),
+        ...(result.decks ?? []).map((file) => [file.relativePath, file.deck?.title] as const),
+      ]);
+      const files = [...listedFiles(result)].filter(([path]) => !only || only.includes(path));
+      const onlyPagesHere = files.every(([, kind]) => kind === "page");
       const gone = only ? [] : goneFiles.of(projectId);
       const name = projectTitle(projectId);
       if (files.length === 0 && gone.length === 0) {
@@ -4420,21 +4569,28 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           "info",
         );
       } else if (only && files.length === 1) {
-        openProjectFile(projectId, files[0]!.relativePath);
+        openProjectFile(projectId, files[0]![0]);
       } else {
         options.menu({
-          title: `Edit a file of ${name} as a page`,
+          title: onlyPagesHere ? `Edit a file of ${name} as a page` : `Open a file of ${name}`,
           searchable: true,
           options: [
-            ...files.map((file) => ({
-              label: file.relativePath,
-              value: `file:${file.relativePath}`,
-              ...(file.page ? { description: `the page “${file.page.title}”` } : {}),
-            })),
+            ...files.map(([path, kind]) => {
+              const title = titles.get(path);
+              return {
+                label: pathLine(path),
+                value: `file:${path}`,
+                ...(title
+                  ? { description: `the ${kindName(kind)} “${oneLine(title)}”` }
+                  : kind === "page"
+                    ? {}
+                    : { description: kindName(kind) }),
+              };
+            }),
             ...gone.map((file) => ({
-              label: file.relativePath,
+              label: pathLine(file.relativePath),
               value: goneFileKey(projectId, file),
-              description: `gone, its page “${file.page.title}” is kept`,
+              description: goneFileNote(file),
             })),
           ],
           onChoose: (value) => {
@@ -4442,10 +4598,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
             else {
               closeHistory();
               show();
-              openGonePage(
-                projectId,
-                gone.find((file) => goneFileKey(projectId, file) === value),
-              );
+              openGoneFile(gone.find((file) => goneFileKey(projectId, file) === value));
             }
           },
         });
@@ -4473,13 +4626,26 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     } else options.status("That project is on no machine this client reaches now.", "info");
   };
 
-  /** From a page to its file, in the file viewer. */
-  const showPageFile = () => {
-    const file = pageById(pageId)?.file;
+  /** What `f` goes to the file of: the open page or deck, or the selected image. */
+  const fileInView = (): {
+    readonly on: string;
+    readonly file: SpacePage["file"] | SpaceImage["file"];
+  } | null => {
+    if (view === "page") return { on: "page", file: pageById(pageId)?.file };
+    if (view === "deck") return { on: "deck", file: deckById(deckId)?.file };
+    const entry = view === "images" ? selectedEntry() : null;
+    return entry ? { on: "image", file: imageById(entry.id)?.file } : null;
+  };
+
+  /** From a page, a deck or an image to its file, in the file viewer. */
+  const showItsFile = () => {
+    const shown = fileInView();
+    if (!shown) return;
+    const { on, file } = shown;
     if (!file) {
-      options.status("This page is not a project file.", "info");
+      options.status(`This ${on} is not a project file.`, "info");
     } else if (file.missing) {
-      options.status(`${file.path} is gone from the project.`, "info");
+      options.status(`${pathLine(file.path)} is gone from the project.`, "info");
     } else options.showFile?.(fileProject(file), file.path);
   };
 
@@ -4493,21 +4659,33 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       if (!result) return;
       refreshSpaceFiles(projectId);
       const entries = clip(result.entries.map((entry) => entry.path).join(", "), 120);
+      const others = keptEntries(result);
+      const kept = others === "" ? "" : ` Its decks and images stay as they are: ${others}.`;
       if (result.status === "written") {
-        options.status(`Wrote the spaces section of ${name}'s hal-c2.json: ${entries}.`, "success");
+        options.status(
+          `Wrote the spaces section of ${name}'s hal-c2.json: ${entries}.${kept}`,
+          "success",
+        );
       } else if (result.status === "current") {
         options.status(
-          `The spaces section of ${name}'s hal-c2.json already says ${entries}.`,
+          `The spaces section of ${name}'s hal-c2.json already says ${entries}.${kept}`,
           "info",
         );
       } else if (result.status === "empty") {
-        options.status(`${name} has no Markdown to count, so nothing was written.`, "info");
+        options.status(
+          `${name} has no Markdown to count as pages, so nothing was written.${kept}`,
+          "info",
+        );
       } else {
         options.menu({
           title: `${name}'s hal-c2.json has a spaces section someone wrote`,
           options: [
             { label: "Keep it", value: "keep" },
-            { label: `Replace it with the scan's: ${entries}`, value: "replace" },
+            {
+              label: `Replace ${kept === "" ? "it" : "its pages"} with the scan's: ${entries}`,
+              value: "replace",
+              ...(kept === "" ? {} : { description: kept.trim() }),
+            },
           ],
           onChoose: (choice) => {
             if (choice === "replace") scanFiles(projectId, true);
@@ -4657,7 +4835,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       // The page's machine runs the ask, in a project of its own.
       projects: () =>
         (options.projects?.() ?? []).filter(({ id }) => machines.sameMachine(id, spaceId ?? "")),
-      stop: agents.stop,
+      stop: () => agents.stop(),
       leave: () => focusPrompt(false),
     };
     pagePrompt = !page
@@ -4733,9 +4911,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     "space.tick": onPages(toggle),
     "space.comment": onPages(comment),
     "space.askAgent": onPages(agents.ask),
-    "space.stopAgent": onPages(agents.stop),
+    "space.stopAgent": (payload) => onPages(() => agents.stop(namedAsk(payload)))(),
     "space.newDeckOrStopAgent": onPages(() => (askedOn() ? agents.stop() : newDeck())),
-    "space.dismissAgent": onPages(agents.dismiss),
+    "space.dismissAgent": (payload) => onPages(() => agents.dismiss(namedAsk(payload)))(),
     "space.openAgentThread": onPages(agents.openThread),
     // A click on what the page says: its agent's line goes where `o` does.
     "space.pressMessage": onPages(() => {
@@ -4759,9 +4937,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     "space.present": onPages(present),
     "space.presentOrPublish": onPages(presentOrPublish),
     "space.images": onPages(showImages),
-    "space.files": onPages(() => {
-      if (view === "page") showPageFile();
-    }),
+    "space.files": onPages(showItsFile),
     // From anywhere: the palette, the file browser and viewer, a message's links.
     "space.openProjectFile": (payload) => {
       openFileFrom(payload);
@@ -4836,7 +5012,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       ];
       if ((options.projects?.() ?? []).length > 0) {
         entries.push(
-          { title: "Edit a project file as a page", action: "space.openProjectFile" },
+          {
+            title: "Edit a project file as a page",
+            keywords: "open slide deck image",
+            action: "space.openProjectFile",
+          },
           { title: "Scan project for Space files", action: "space.scanFiles" },
         );
       }
@@ -4966,17 +5146,17 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           ...sites.commands(),
           { title: "Images in this Space", action: "space.images" },
         );
-        if (pageById(pageId)?.file) {
-          entries.push({ title: "Show the page's file", action: "space.files" });
-        }
         entries.push(...agents.commands());
       }
+      const shown = fileInView();
+      if (shown?.file)
+        entries.push({ title: `Show the ${shown.on}'s file`, action: "space.files" });
       return entries;
     },
-    isSpaceFile: (projectId, path) => {
+    spaceFileKind: (projectId, path) => {
       const online = machines.of(projectId).machine?.online ?? true;
       if (online && !spaceFiles.has(projectId)) refreshSpaceFiles(projectId);
-      return spaceFiles.get(projectId)?.has(path) ?? false;
+      return spaceFiles.get(projectId)?.get(path) ?? null;
     },
     refreshSpaceFiles,
     settled: async () => {

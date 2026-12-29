@@ -1138,7 +1138,9 @@ describe("a deck's agent", () => {
   test("s stops its agent, and with none asked says how to ask one", () => {
     const t = onPitch(asked());
     t.controller.dispatch("space.newDeckOrStopAgent", {});
-    expect(sent(t, "space.deck.stopAgent")).toEqual([{ spaceId: "s1", deckId: "d1" }]);
+    expect(sent(t, "space.deck.stopAgent")).toEqual([
+      { spaceId: "s1", deckId: "d1", threadId: "t1" },
+    ]);
     t.controller.dispatch("space.pressMessage", {});
     expect(t.opened).toEqual(["t1"]);
     t.controller.dispatch("space.open", {});
@@ -1384,16 +1386,16 @@ describe("project files", () => {
   test("a list the MC failed to give is asked for again", async () => {
     const t = setup();
     t.projectFiles.byHand = true;
-    expect(t.controller.isSpaceFile("p1", "docs/guide.md")).toBe(false);
+    expect(t.controller.spaceFileKind("p1", "docs/guide.md")).toBeNull();
     t.refuse("space.files.list", new Error("lost the connection"));
     await t.controller.settled();
-    expect(t.controller.isSpaceFile("p1", "docs/guide.md")).toBe(false);
+    expect(t.controller.spaceFileKind("p1", "docs/guide.md")).toBeNull();
     t.reply("space.files.list", {
       config: "default",
       files: [{ relativePath: "docs/guide.md", kind: "page", page: null }],
     });
     await t.controller.settled();
-    expect(t.controller.isSpaceFile("p1", "docs/guide.md")).toBe(true);
+    expect(t.controller.spaceFileKind("p1", "docs/guide.md")).toBe("page");
     expect(t.calls.filter((call) => call.method === "space.files.list")).toHaveLength(2);
   });
 });

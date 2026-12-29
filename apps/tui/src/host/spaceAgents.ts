@@ -30,6 +30,12 @@ const METHODS = {
 const at = ({ on, spaceId, id }: AskedOn) =>
   on === "page" ? { spaceId, pageId: id } : { spaceId, deckId: id };
 
+/** The ask a palette entry was made for: another may have taken its place by the time it runs. */
+export const namedAsk = (payload: unknown): string | undefined => {
+  const { threadId } = (payload ?? {}) as { readonly threadId?: unknown };
+  return typeof threadId === "string" ? threadId : undefined;
+};
+
 const busy = (on: AskedOn["on"]) => `An agent is already working on this ${on}: s stops it.`;
 
 export function createSpaceAgents(options: {
@@ -64,12 +70,17 @@ export function createSpaceAgents(options: {
       if (target.agent && isActive(target.agent)) status(busy(target.on), "info");
       else options.prompt();
     },
-    stop: withAgent((_agent, target) => {
-      void options.send(METHODS[target.on].stop, at(target));
-    }),
-    dismiss: withAgent((_agent, target) => {
-      void options.send(METHODS[target.on].dismiss, at(target));
-    }),
+    // Both name the ask the user saw, `asked` or the one in view, so that the MC refuses, and
+    // leaves the next one alone, when it is over by the time this arrives.
+    stop: (asked?: string) =>
+      withAgent(({ threadId }, target) => {
+        void options.send(METHODS[target.on].stop, { ...at(target), threadId: asked ?? threadId });
+      })(),
+    dismiss: (asked?: string) =>
+      withAgent(({ threadId }, target) => {
+        const ask = { ...at(target), threadId: asked ?? threadId };
+        void options.send(METHODS[target.on].dismiss, ask);
+      })(),
     openThread: withAgent((agent) => {
       const wait = agentWait(agent, options.threads());
       if (wait) {
@@ -108,10 +119,15 @@ export function createSpaceAgents(options: {
           ? [
               { title: "Open the agent's thread", action: "space.openAgentThread" },
               isActive(agent)
-                ? { title: "Stop the agent", action: "space.stopAgent" }
+                ? {
+                    title: "Stop the agent",
+                    action: "space.stopAgent",
+                    payload: { threadId: agent.threadId },
+                  }
                 : {
                     title: `Clear what the ${on} says about its agent`,
                     action: "space.dismissAgent",
+                    payload: { threadId: agent.threadId },
                   },
             ]
           : []),
