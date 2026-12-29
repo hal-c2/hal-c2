@@ -144,8 +144,11 @@ function runInOneLine(run: Run, on: Machine): { readonly text: string; readonly 
 export interface RecentImport {
   /** Reads what this computer has, unless that is known; a run that is over is put away. */
   readonly look: () => void;
-  /** Where it stands, in one line. */
-  readonly state: () => { readonly text: string; readonly tone: "dim" | "success" | "error" };
+  /** Where it stands, in one line; null while nobody asked what there is. */
+  readonly state: () => {
+    readonly text: string;
+    readonly tone: "dim" | "success" | "error";
+  } | null;
   /** Imports what is selected, once the scan has said what that is. A run is never repeated. */
   readonly start: () => void;
   /** Hears of every change; the last one to ask does. */
@@ -490,7 +493,7 @@ export function createAgentImport(host: SectionHost): {
     const candidates = state.candidates ?? [];
     const rescan = row("rescan", "Scan again", () => scanAgain(on));
     if (candidates.length === 0) {
-      return [note(`No Claude Code or Codex projects found on ${on.label}.`), rescan];
+      return [note(`No Claude Code, Codex or Pi projects found on ${on.label}.`), rescan];
     }
     const items: SectionItem[] = [];
     const count = state.selected.size;
@@ -567,7 +570,7 @@ export function createAgentImport(host: SectionHost): {
     const title = "Import agent sessions";
     if (!on) return { title, items: [note("Reading the machines…")] };
     const items: SectionItem[] = [
-      note("Bring the Claude Code and Codex conversations on a machine into HAL-C2."),
+      note("Bring the Claude Code, Codex and Pi conversations on a machine into HAL-C2."),
       machineItem(on),
       { kind: "blank" },
     ];
@@ -578,7 +581,7 @@ export function createAgentImport(host: SectionHost): {
     } else if (!on.online) {
       // Nothing else of it is worth showing until it is back.
     } else if (state.scanning) {
-      items.push(note(`Looking for Claude Code and Codex projects on ${on.label}…`));
+      items.push(note(`Looking for Claude Code, Codex and Pi projects on ${on.label}…`));
     } else if (state.scanError !== null) {
       items.push(note(`Could not check ${on.label}: ${state.scanError}`, "error"));
       if (state.unfinished === null) {
@@ -607,12 +610,14 @@ export function createAgentImport(host: SectionHost): {
   ];
 
   let looked: Promise<unknown> = Promise.resolve();
+  let asked = false;
   const here = () => machines.find((candidate) => candidate.local) ?? null;
   const recent: RecentImport = {
     follow: (next) => {
       changed = next;
     },
     look: () => {
+      asked = true;
       machineId = null;
       const known = here();
       const run = known && stateOf(known.id).run;
@@ -635,6 +640,7 @@ export function createAgentImport(host: SectionHost): {
       if (state && state.scanError !== null) {
         return { text: `Could not look for them: ${state.scanError}`, tone: "error" };
       }
+      if (!asked && !state?.candidates && state?.scanning !== true) return null;
       if (!mayImport()) return { text: "This session may not import threads", tone: "error" };
       if (!state?.candidates || state.scanning) return { text: "Looking for them…", tone: "dim" };
       const chosen = state.candidates.filter((each) => state.selected.has(each.path));

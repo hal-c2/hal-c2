@@ -26,6 +26,7 @@ import { COLOUR_THEME_FILE, fileColourTheme } from "./host/colourThemeSetting.ts
 import { fileProjectFolders, PROJECT_FOLDERS_FILE } from "./host/projectFoldersSetting.ts";
 import { fileProjectFilter, PROJECT_FILTER_FILE } from "./host/projectFilterSetting.ts";
 import { fileWorkingSection, WORKING_SECTION_FILE } from "./host/workingSectionSetting.ts";
+import { fileWelcome, WELCOME_FILE } from "./host/welcomeSetting.ts";
 import { EFFORT_DISPLAY_FILE, fileEffortDisplay } from "./host/effortDisplaySetting.ts";
 import { enginePluginPort, filePluginStore, PLUGIN_RECORDS_FILE } from "./host/plugins.ts";
 import {
@@ -87,7 +88,7 @@ async function resolveConnection() {
     args.url === undefined
       ? await findLocalMc(places)
       : await connectRemoteMc({ ...places, url: args.url });
-  return { mc, places };
+  return { mc, places, targeted: args.url !== undefined };
 }
 
 /** How long an environment that is not connected gets to answer before it counts as offline. */
@@ -224,6 +225,7 @@ async function main(): Promise<void> {
     if (key.ctrl && key.name === "c") handleExit();
   };
 
+  const { targeted } = connection;
   let current = connection.mc;
   /** Ends the run of the current environment, and starts one on the target. */
   let open: (target: McTarget) => void = () => {};
@@ -316,6 +318,8 @@ async function main(): Promise<void> {
       timestampFormat: fileTimestampFormat(NodePath.join(configDir, TIMESTAMP_FORMAT_FILE)),
       effortDisplay: fileEffortDisplay(NodePath.join(configDir, EFFORT_DISPLAY_FILE)),
       workingSection: fileWorkingSection(NodePath.join(configDir, WORKING_SECTION_FILE)),
+      // Started for a machine the user named, it goes there, not to the Welcome page.
+      ...(targeted ? {} : { welcome: fileWelcome(NodePath.join(configDir, WELCOME_FILE)) }),
       projectFilter: fileProjectFilter(
         NodePath.join(configDir, PROJECT_FILTER_FILE),
         environmentId,
