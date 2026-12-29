@@ -184,6 +184,14 @@ defmodule HalC2.PullRequests do
     labels: "This host cannot change the labels on a change request."
   }
 
+  @host_names %{
+    "github" => "GitHub",
+    "gitlab" => "GitLab",
+    "forgejo" => "Forgejo",
+    "azure-devops" => "Azure DevOps",
+    "bitbucket" => "Bitbucket"
+  }
+
   @methods %{
     "list" => :list,
     "listStats" => :list_stats,
@@ -481,7 +489,8 @@ defmodule HalC2.PullRequests do
                "entries" => listed(Enum.flat_map(batches, & &1.entries) ++ plugged.entries),
                "errors" =>
                  Enum.map(unreadable, &unreadable(&1, identities[&1.host])) ++
-                   Enum.flat_map(batches, & &1.errors) ++ plugged.errors,
+                   Enum.flat_map(batches, & &1.errors) ++
+                   plugged.errors ++ not_on_host(workspace, input),
                "truncated" => Enum.any?(batches, & &1.truncated),
                "nextCursors" => for(b <- batches, b.next, into: %{}, do: {b.key, b.next})
              })}
@@ -2952,6 +2961,39 @@ defmodule HalC2.PullRequests do
     |> Enum.uniq_by(&key/1)
   end
 
+  # The one project a listing asked for, when it is not on the host asked for with it: an
+  # empty answer would read as a repository without pull requests.
+  defp not_on_host([], %{"projectId" => id, "host" => host}) when is_binary(host) do
+    with %{} = project <- Enum.find(projects(), &(&1.id == id)),
+         true <- project.host != String.downcase(host),
+         said when said != nil <- no_remote(project, host) do
+      [%{error(project, said, said) | "message" => said}]
+    else
+      _ -> []
+    end
+  end
+
+  defp not_on_host(_workspace, _input), do: []
+
+  # Why nothing on `host` can be read through `project`, or through any project when nil. Nil
+  # for a host whose name does not tell its kind. The host is named itself where its kind
+  # would not tell it from a server the project, or another one, is on.
+  defp no_remote(project, host) do
+    kind = host_kind(host)
+
+    if name = @host_names[kind] do
+      name = if project && project.kind != kind, do: name, else: host
+      missing = "No #{name} repository remote was detected for "
+
+      if project,
+        do:
+          missing <>
+            "#{project.title}, whose remote is on #{project.host}. " <>
+            "Use a project cloned from #{name}, or point this one's origin there.",
+        else: missing <> "any project on this machine. Add a project cloned from #{name}."
+    end
+  end
+
   # How a listing tells repositories apart: the same `owner/repo` can live on two hosts.
   defp key(project), do: "#{project.host} #{String.downcase(project.repository)}"
 
@@ -3306,7 +3348,7 @@ defmodule HalC2.PullRequests do
             nil ->
               if ref["expectedAccountId"],
                 do: unverified(nil),
-                else: unavailable("provider-unsupported", nil)
+                else: unavailable("provider-unsupported", nil, no_remote(own, host))
           end
       end
 

@@ -2894,6 +2894,46 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     Map.put(context, :forgejo, log)
   end
 
+  # --- a checkout that is not on Bitbucket ---------------------------------------------------
+
+  step "the checkout {string} has only a remote that is not on Bitbucket",
+       %{args: [title]} = context do
+    context = World.create_project(context, title)
+    root = World.project(context, title).root
+    World.git!(root, ["remote", "add", "origin", "git@gitlab.com:acme/#{title}.git"])
+    context |> with_bitbucket_api(%{}) |> Map.put(:checkout, title)
+  end
+
+  # Both ways to ask for them: the checkout's list, and one by its number.
+  step "the user looks up its Bitbucket pull requests", context do
+    asked = %{
+      "projectId" => World.project(context, context.checkout).id,
+      "host" => "bitbucket.org"
+    }
+
+    {list, context} = World.call(context, "pullRequests.list", Map.put(asked, "state", "open"))
+    one = Map.merge(asked, %{"repository" => "acme/shop", "number" => 7})
+    {detail, context} = World.call(context, "pullRequests.detail", one)
+    Map.merge(context, %{list: list, detail: detail})
+  end
+
+  step "the user is told that no Bitbucket repository remote was detected for the checkout",
+       context do
+    assert {:ok, %{"entries" => [], "errors" => [%{"message" => listed}]}} = context.list
+
+    assert {:error, opened, %{"_tag" => "PullRequestUnavailableError"}} = context.detail
+
+    for told <- [listed, opened] do
+      assert told ==
+               "No Bitbucket repository remote was detected for #{context.checkout}, whose " <>
+                 "remote is on gitlab.com. Use a project cloned from Bitbucket, or point this " <>
+                 "one's origin there."
+    end
+
+    assert FakeHttp.requests(context.bitbucket) == []
+    context
+  end
+
   # A project whose origin is acme/shop on bitbucket.org.
   defp bitbucket_project(context) do
     context = World.create_project(context, "shop")

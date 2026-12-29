@@ -1,7 +1,8 @@
 defmodule HalC2.Steps.SourceControl.PullRequestReviewBitbucket do
   @moduledoc """
-  Bitbucket steps of `features/source-control/pull-request-review.feature`: reading a pull
-  request while its host limits requests, and the marks this environment keeps for it. The
+  Bitbucket steps of `features/source-control/pull-request-review.feature`: whether a pull
+  request can be merged, its builds, votes and replies, reading it while its host limits
+  requests, and the marks this environment keeps for it. The
   Bitbucket is `HalC2.Test.FakeBitbucketPull`, whose log says what it was asked.
   """
   use Cucumber.StepDefinition
@@ -12,6 +13,144 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewBitbucket do
   alias HalC2.Steps.SourceControl.{PullRequestActionsHosts, Shared}
   alias HalC2.Test.{FakeBitbucketPull, FakeHttp, Mc}
   alias HalC2.Test.Mc.World
+
+  # --- what Bitbucket says of a pull request ------------------------------------------------
+
+  step ~r/^a Bitbucket pull request whose conflicts list has (?<paths>no conflicting paths|a conflicting path)$/,
+       %{args: [paths]} = context do
+    conflicts = if paths == "a conflicting path", do: [%{"path" => "src/cart.ts"}], else: []
+
+    PullRequestActionsHosts.bitbucket(context, %{}, %{
+      (FakeBitbucketPull.pull() <> "/conflicts") => {200, %{"values" => conflicts}}
+    })
+  end
+
+  step "a commit of a Bitbucket pull request has a build in the state {string}",
+       %{args: [state]} = context do
+    build = %{"key" => "unit", "name" => "Unit tests", "state" => state}
+
+    PullRequestActionsHosts.bitbucket(context, %{}, %{
+      (FakeBitbucketPull.pull() <> "/statuses") => {200, %{"values" => [build]}}
+    })
+  end
+
+  step ~r/^that build is reported as (?<result>success|failure|cancelled|pending|neutral)$/,
+       %{args: [result]} = context do
+    assert [%{"name" => "Unit tests", "status" => ^result}] = context.checks
+    context
+  end
+
+  # Whoever is asked to review is a participant too, without a vote.
+  step "on a Bitbucket pull request {string} approved and {string} was only added as a reviewer",
+       %{args: [approver, asked]} = context do
+    person = &%{"nickname" => &1, "display_name" => &1, "uuid" => "{#{&1}}"}
+
+    PullRequestActionsHosts.bitbucket(context, %{
+      "reviewers" => [person.(approver), person.(asked)],
+      "participants" => [
+        %{
+          "user" => person.(approver),
+          "role" => "REVIEWER",
+          "approved" => true,
+          "state" => "approved",
+          "participated_on" => "2030-01-02T11:00:00+00:00"
+        },
+        %{
+          "user" => person.(asked),
+          "role" => "REVIEWER",
+          "approved" => false,
+          "state" => nil,
+          "participated_on" => nil
+        }
+      ]
+    })
+  end
+
+  step "{string} appears with a review", %{args: [login]} = context do
+    assert [%{"kind" => "review", "reviewState" => "approved"}] = said_by(context, login)
+    context
+  end
+
+  step "{string} does not", %{args: [login]} = context do
+    assert login in Enum.map(context.activity["reviewers"], & &1["login"])
+    assert said_by(context, login) == []
+    context
+  end
+
+  # --- replies -----------------------------------------------------------------------------
+
+  @on_line %{"inline" => %{"path" => "src/cart.ts", "to" => 12}}
+
+  # Newest first, so that the order of the thread is the MC's.
+  step "a Bitbucket line comment, a reply to it, and a reply to that reply", context do
+    conversation(context, [
+      remark(3, "Then keep it.", reply_to(2)),
+      remark(2, "It is the reduced one.", reply_to(1)),
+      remark(1, "Why this rate?", @on_line)
+    ])
+  end
+
+  step "the three comments form one thread, in order", context do
+    assert [%{"comments" => comments}] = context.activity["reviewThreads"]
+
+    assert Enum.map(comments, & &1["body"]) ==
+             ["Why this rate?", "It is the reduced one.", "Then keep it."]
+
+    context
+  end
+
+  step "the thread is placed on the line of the first comment", context do
+    assert [%{"path" => "src/cart.ts", "line" => 12, "side" => "right"}] =
+             context.activity["reviewThreads"]
+
+    context
+  end
+
+  # Bitbucket keeps listing a deleted comment, without what it said.
+  step "a Bitbucket reply whose parent comment was deleted", context do
+    conversation(context, [
+      remark(1, "", Map.put(@on_line, "deleted", true)),
+      remark(2, "I disagree.", reply_to(1)),
+      remark(3, "Ship it.")
+    ])
+  end
+
+  step "the reply is listed with the other comments", context do
+    assert [
+             %{"body" => "I disagree.", "kind" => "issue-comment"},
+             %{"body" => "Ship it.", "kind" => "issue-comment"}
+           ] = context.activity["comments"]
+
+    context
+  end
+
+  step "no review thread is made of it", context do
+    assert context.activity["reviewThreads"] == []
+    context
+  end
+
+  defp conversation(context, remarks) do
+    PullRequestActionsHosts.bitbucket(context, %{}, %{
+      (FakeBitbucketPull.pull() <> "/comments") => FakeBitbucketPull.values([remarks])
+    })
+  end
+
+  defp remark(id, body, fields \\ %{}) do
+    Map.merge(
+      %{
+        "id" => id,
+        "content" => %{"raw" => body},
+        "user" => %{"nickname" => "kim"},
+        "created_on" => "2030-01-02T10:0#{id}:00+00:00"
+      },
+      fields
+    )
+  end
+
+  defp reply_to(id), do: %{"parent" => %{"id" => id}}
+
+  defp said_by(context, login),
+    do: Enum.filter(context.activity["comments"], &(&1["author"]["login"] == login))
 
   # --- a host that limits requests ---------------------------------------------------------
 
