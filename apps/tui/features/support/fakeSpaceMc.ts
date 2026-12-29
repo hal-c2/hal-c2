@@ -963,7 +963,8 @@ export function fakeSpaceMc(options: {
   const methods: Record<string, (input: Entity, by: SpaceAuthor) => unknown> = {
     "space.page.askAgent": (input) => {
       const found = livePage(input.spaceId, input.pageId);
-      return askOn("pageAgent", input, found.id, { pageId: found.id });
+      // Asked of the page, it answers no comment: the one its last agent answered goes.
+      return askOn("pageAgent", input, found.id, { pageId: found.id, commentId: undefined });
     },
     "space.deck.askAgent": (input) => {
       const found = liveDeck(input.spaceId, input.deckId);

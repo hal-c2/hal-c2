@@ -30,9 +30,13 @@ export function createGoneFiles(): GoneFiles {
   return {
     know: (projectId, result) => void known.set(projectId, result.missing ?? []),
     of,
+    // Matched whole, not taken apart: a project's id may hold a `|` itself.
     at: (id) => {
-      const at = id.indexOf("|");
-      return find(id.slice(0, at), id.slice(at + 1));
+      for (const [projectId, files] of known) {
+        const found = files.find((gone) => goneFileKey(projectId, gone) === `gone:${id}`);
+        if (found) return found;
+      }
+      return undefined;
     },
     keyOf: (projectId, pageId) => {
       const gone = find(projectId, pageId);

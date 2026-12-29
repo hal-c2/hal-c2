@@ -1480,6 +1480,83 @@ describe("projects in the Space's pages", () => {
     expect(t.view().rows.find((row) => row.selected)?.key).toBe("file:p1|docs/guide.md");
   });
 
+  test("back from a page whose file went, or came back, while it was open is on the row it has now", async () => {
+    const t = await withShop(["docs/guide.md", "README.md"]);
+    t.projectFiles.byHand = true;
+    const listed = async (paths: string[], missing: string[]) => {
+      const entry = (relativePath: string) => ({
+        relativePath,
+        kind: "page",
+        page: { spaceId: "ps1", pageId: "g1", title: "Guide" },
+      });
+      t.reply("space.files.list", {
+        config: "default",
+        files: paths.map(entry),
+        missing: missing.map(entry),
+        spaceId: "ps1",
+      });
+      // Not `settled`: the page's own reading of its file stays unanswered here.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    const selected = () => t.view().rows.find((row) => row.selected)?.key;
+    const wentAway = {
+      file: { projectId: "p1", path: "docs/guide.md", missing: true, conflictAt: null },
+    };
+    const asked = () => t.calls.filter((call) => call.method === "space.files.list").length;
+    t.select("project:p1");
+    t.controller.dispatch("space.activate", {});
+    t.select("folder:p1|docs");
+    t.controller.dispatch("space.activate", {});
+    t.select("file:p1|docs/guide.md");
+    t.controller.dispatch("space.activate", {});
+    t.reply("space.page.openFile", { spaceId: "ps1", page: guide[2], created: false });
+    await t.controller.settled();
+    t.send("space:ps1", snapshot(10, [guide]));
+    t.send("space:ps1", events([11, "page", "g1", { s: wentAway }]));
+    t.controller.dispatch("space.back", {});
+    await listed(["README.md"], ["docs/guide.md"]);
+    expect(selected()).toBe("gone:p1|g1");
+
+    t.controller.dispatch("space.activate", {});
+    t.send("space:ps1", snapshot(11, [["page", "g1", { ...guide[2], ...wentAway }]]));
+    const before = asked();
+    t.controller.dispatch("space.back", {});
+    // The list says so already: nothing is asked.
+    expect(asked()).toBe(before);
+    expect(selected()).toBe("gone:p1|g1");
+
+    t.controller.dispatch("space.activate", {});
+    t.send("space:ps1", snapshot(12, [guide]));
+    t.controller.dispatch("space.back", {});
+    // Moved off meanwhile, the selection stays where the user put it.
+    t.select("file:p1|README.md");
+    await listed(["docs/guide.md", "README.md"], []);
+    expect(selected()).toBe("file:p1|README.md");
+  });
+
+  test("a page made of a selected file asks where only while the user is still there", async () => {
+    const t = await withShop(["README.md"]);
+    t.select("project:p1");
+    t.controller.dispatch("space.activate", {});
+    const copy = () => {
+      t.select("file:p1|README.md");
+      t.controller.dispatch("space.copyPage", {});
+    };
+    const answer = async () => {
+      t.reply("space.page.openFile", { spaceId: "ps1", page: guide[2], created: false });
+      await t.controller.settled();
+    };
+    copy();
+    t.select("page:p1");
+    t.controller.dispatch("space.activate", {});
+    await answer();
+    expect(t.menus).toHaveLength(0);
+    t.controller.dispatch("space.back", {});
+    copy();
+    await answer();
+    expect(t.menus.map((menu) => menu.title)).toEqual(["Make an ordinary page of “Guide” in"]);
+  });
+
   test("a file opened from elsewhere expands its section and folders, and its page goes back to a Space of the user's", async () => {
     const sections = memoryMutedThreads();
     const t = setup(undefined, { projectSections: sections });

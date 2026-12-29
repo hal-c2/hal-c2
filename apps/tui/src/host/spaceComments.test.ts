@@ -57,6 +57,15 @@ describe("a comment's lines", () => {
     const drawn = lines({ comment: comment("c", { body: "line\n".repeat(5000) }) });
     expect(drawn).toHaveLength(13);
     expect(drawn.at(-1)).toContain("w copies all of it");
+    const asked = lines({
+      comment: comment("c", { body: "line\n".repeat(5000) }),
+      note: " · the agent waits for you",
+      width: 30,
+    });
+    expect(asked.every((line) => Bun.stringWidth(line) <= 30)).toBe(true);
+    expect(asked.map((line) => line.replace("  ┊ ", "").trim()).join(" ")).toEndWith(
+      "w copies all of it · the agent waits for you",
+    );
   });
 
   test("no control character of its words or its author's name reaches the screen", () => {

@@ -59,9 +59,10 @@ export function commentLines(options: {
   const resolved = comment.resolvedAt !== null;
   const lead = answer ? "    ↳ " : "  ┊ ";
   const said = `${resolved ? "✓ " : ""}${author === null ? "" : `${oneLine(author)}: `}${comment.body}${resolved ? " (resolved)" : ""}${note}`;
-  const lines = wrapCells(said, Math.max(8, options.width - 2 - lead.length), LINES_MOST);
+  const width = Math.max(8, options.width - 2 - lead.length);
+  const lines = wrapCells(said, width, LINES_MOST);
   const shown = lines.slice(0, LINES_MOST);
-  if (lines.length > shown.length) shown.push(`… w copies all of it${note}`);
+  if (lines.length > shown.length) shown.push(...wrapCells(`… w copies all of it${note}`, width));
   const under = answer ? " ".repeat(lead.length) : lead;
   return shown.map((line, index) =>
     index === 0 ? `${options.marker}${lead}${line}` : `  ${under}${line}`,

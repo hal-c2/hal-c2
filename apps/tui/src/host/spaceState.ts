@@ -2272,7 +2272,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     } else if (view === "page" && pageById(pageId)?.file) {
       // A project file's page: back to the user's Space, on the file in its section.
       const file = pageById(pageId)!.file!;
-      goHome(goneFiles.keyOf(file.projectId, pageId!) ?? `file:${file.projectId}|${file.path}`);
+      const gone = goneFiles.keyOf(file.projectId, pageId!);
+      // It went or came back while the page was open: the list is behind, and `knowSpaceFiles`
+      // takes the selection along to the row it has in the new one.
+      if (file.missing !== (gone !== null)) refreshSpaceFiles(file.projectId);
+      goHome(gone ?? `file:${file.projectId}|${file.path}`);
     } else if (view === "page" || view === "deck") {
       generation += 1;
       view = "pages";
@@ -3765,12 +3769,16 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     if (entry?.kind === "file") {
       const at = entry.id.indexOf("|");
       const relativePath = entry.id.slice(at + 1);
+      const asked = generation;
       call<SpacePageOpenFileResult>(WS_METHODS.spacePageOpenFile, {
         projectId: entry.id.slice(0, at),
         relativePath,
       }).then(
-        ({ spaceId: id, page }) =>
-          pageCopy.copy({ spaceId: id, pageId: page.id, title: page.title }),
+        ({ spaceId: id, page }) => {
+          // The user went elsewhere: no menu opens over what they do there.
+          if (asked !== generation) return;
+          pageCopy.copy({ spaceId: id, pageId: page.id, title: page.title });
+        },
         (error: unknown) => options.status(fileRefusalText(error, relativePath), "error"),
       );
       return;
@@ -4152,10 +4160,25 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const knowSpaceFiles = (projectId: string, result: SpaceFilesListResult) => {
     const paths = result.files.map((file) => file.relativePath);
     spaceFiles.set(projectId, new Set(paths));
+    const wasGone = goneFiles.of(projectId);
     goneFiles.know(projectId, result);
+    followSelectedFile(projectId, wasGone);
     options.commandsChanged?.();
     if (forgetGoneFolders(projectId, paths)) sectionStore.save([...expandedSections]);
     if (open) publish();
+  };
+
+  /** Keeps the selection on a file whose row changed: it went (`wasGone` before), or came back. */
+  const followSelectedFile = (projectId: string, wasGone: ReadonlyArray<GoneFile>) => {
+    const rowOf = (path: string) => `file:${projectId}|${path}`;
+    const went = goneFiles
+      .of(projectId)
+      .find((gone) => rowOf(gone.relativePath) === selected.pages);
+    const back = wasGone.find((gone) => goneFileKey(projectId, gone) === selected.pages);
+    if (went) selected.pages = goneFileKey(projectId, went);
+    else if (back && !goneFiles.keyOf(projectId, back.page.pageId)) {
+      selected.pages = rowOf(back.relativePath);
+    }
   };
 
   /**

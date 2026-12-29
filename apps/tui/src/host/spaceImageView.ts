@@ -31,6 +31,16 @@ export function webImageUrl(url: string): string | null {
   }
 }
 
+/** The path of a relative address as the file is named, or as written when it does not decode. */
+function pathOf(url: string): string {
+  const path = url.split(/[?#]/, 1)[0]!;
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
 /**
  * What an image's address in a page's Markdown leads to: the web, a file beside the page's own
  * (`inFile`), which the MC finds and checks, or nothing this client can show, and why.
@@ -50,7 +60,7 @@ export function pageImageAddress(
     };
   }
   // The MC serves no SVG, which can hold a script, and does not say that was the reason.
-  if (/\.svgz?$/i.test(url.split(/[?#]/, 1)[0]!)) {
+  if (/\.svgz?$/i.test(pathOf(url))) {
     return { refused: "An SVG image of the project cannot be shown here; open its file instead." };
   }
   return { beside: url };

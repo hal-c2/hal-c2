@@ -45,11 +45,14 @@ describe("an image of a page", () => {
     expect(pageImageAddress("https://example.com/a.svg", true)).toEqual({
       web: "https://example.com/a.svg",
     });
-    for (const url of ["a.png", "../img/a%20b.png?raw=1", "svg.png#x.svg"]) {
+    for (const url of ["a.png", "../img/a%20b.png?raw=1", "svg.png#x.svg", "100%.png"]) {
       expect(pageImageAddress(url, true)).toEqual({ beside: url });
       expect(pageImageAddress(url, false)).toHaveProperty("refused");
     }
     for (const url of ["a.svg", "a.SVG?x", "a.svgz#y", "/etc/a.png", "\\\\host\\a.png"]) {
+      expect(pageImageAddress(url, true)).toHaveProperty("refused");
+    }
+    for (const url of ["plan%2Esvg", "plan.%73vg?raw=1", "plan.svg%7a#preview", "100%.svg"]) {
       expect(pageImageAddress(url, true)).toHaveProperty("refused");
     }
     for (const url of ["file:///etc/a.png", "data:image/png,x", "javascript:1"]) {

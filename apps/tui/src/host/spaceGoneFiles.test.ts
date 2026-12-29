@@ -25,6 +25,14 @@ test("a gone file's row leads back to its page, by the page and not the path", (
   expect(goneFileText(first!)).toBe("docs/a|b.md · gone, its page “Page one” is kept");
 });
 
+test("a row leads back to its page whatever its project's id holds", () => {
+  const gone = createGoneFiles();
+  gone.know("p", result(["a.md", "1|one"]));
+  gone.know("p|1", result(["b.md", "two"]));
+  expect(gone.at("p|1|two")?.relativePath).toBe("b.md");
+  expect(gone.at("p|1|one")?.relativePath).toBe("a.md");
+});
+
 test("a file that came back, another project's and an older MC's list name none", () => {
   const gone = createGoneFiles();
   gone.know("p1", result(["a.md", "one"]));
