@@ -10008,7 +10008,7 @@ defmodule HalC2.Orchestration do
       review_sandbox:
         get_in(thread, ["plugin", "sandboxed"]) == true and
           get_in(thread, ["plugin", "sandboxBackend"]) == "agent",
-      # A side chat records no checkpoints (`TurnWriter`).
+      # A side chat's checkpoints hold no files (`TurnWriter`).
       side_chat: SideChat.side_chat?(thread),
       run_ordinal: ordinal,
       started_ms: System.system_time(:millisecond),

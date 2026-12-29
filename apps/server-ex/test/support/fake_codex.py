@@ -433,6 +433,7 @@ paginated = os.environ.get("FAKE_CODEX_LEGACY") != "1"
 # FAKE_CODEX_PAGE_SIZE=N keeps N turns per history page; thread/revert only reaches the latest page.
 page_size = int(os.environ.get("FAKE_CODEX_PAGE_SIZE", "0"))
 turns = 0
+hal_c2 = None  # the HAL-C2 server the thread was opened with; a forked one names none here
 finishing = False  # "finishing": the turn ends as a steer for it arrives
 closing = False  # "closing": the turn takes a steer, answers it and ends before it replies
 stopped_last = False  # turn/interrupt ended the last turn

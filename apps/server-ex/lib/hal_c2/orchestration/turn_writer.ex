@@ -2657,10 +2657,6 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp capture_checkpoint(%{sandbox: true}, _at), do: nil
   defp capture_checkpoint(%{review_sandbox: true}, _at), do: nil
 
-  # Nor has a side chat's: the files are its parent's to restore, and git would snapshot
-  # that folder twice for every turn both work in.
-  defp capture_checkpoint(%{side_chat: true}, _at), do: nil
-
   defp capture_checkpoint(%{scope_id: scope_id} = turn, at) do
     # Its own lane: a finish can run inside the turn's own start (a wake
     # replayed to its end), where the provider lane is the start itself.
@@ -2668,7 +2664,7 @@ defmodule HalC2.Orchestration.TurnWriter do
            turn.ids.thread,
            "checkpoint.capture",
            %{
-             "cwd" => turn.cwd,
+             "cwd" => captured_folder(turn),
              "scopeId" => scope_id,
              "runOrdinal" => turn.run_ordinal,
              "runId" => turn.ids.run,
@@ -2685,9 +2681,14 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   defp capture_checkpoint(_turn, _at), do: nil
 
+  # A side chat's checkpoints hold no files, as outside git, so it can rewind only its
+  # conversation: the folder is its parent's to restore, and git would snapshot it twice
+  # for every turn both work in.
+  defp captured_folder(turn), do: if(Map.get(turn, :side_chat) != true, do: turn.cwd)
+
   defp baselines(turn, at) do
     HalC2.Checkpoint.baselines(
-      turn.cwd,
+      captured_folder(turn),
       turn.scope_id,
       turn.run_ordinal,
       turn.ids.root_node,
