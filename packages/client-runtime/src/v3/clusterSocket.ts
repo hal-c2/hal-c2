@@ -54,6 +54,11 @@ export type ProviderAuthShape = {
   readonly mc: string;
   readonly instanceId: string;
 };
+export type ProviderInstallShape = {
+  readonly type: "providerInstall";
+  readonly mc: string;
+  readonly instanceId: string;
+};
 export type WorktreeSetupShape = {
   readonly type: "worktreeSetup";
   readonly mc: string;
@@ -139,6 +144,7 @@ export type Shape =
   | GitActionShape
   | ServerUpdateShape
   | ProviderAuthShape
+  | ProviderInstallShape
   | WorktreeSetupShape;
 
 /** A failed RPC or subscription; `detail` is the contract error as `{_tag, ...fields}`. */

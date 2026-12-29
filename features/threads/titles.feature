@@ -81,7 +81,7 @@ Feature: Thread titles
 
   # Upstream #23171: an untouched rename in the header wrote back the title it started from over
   # a newer one set elsewhere.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Leaving an untouched rename keeps a title that changed meanwhile
     Given the user started renaming "New thread" in the header
     And the thread was renamed to "Fix login redirect" on another device

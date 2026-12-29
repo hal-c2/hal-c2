@@ -10,7 +10,8 @@ defmodule HalC2.PreparedQueuePropTest do
   any point. A retry prepares the one run the thread waits for
   (`HalC2.Orchestration.AwaitedWorktree.run/2`): the one that failed or was cut off, or,
   once the user stopped that one, the first message held since, which from then on is
-  the prepared run. It frees the ones still queued to follow it. No run starts while the
+  the prepared run. It frees the ones still queued to follow it. The thread is stuck
+  (`stuck?/2`), as its sender is told, whenever no run prepares it. No run starts while the
   prepared one waits or ended this way. Progress (`prepared-run.progress`) is taken only
   while the run waits. A
   setup's release that comes after the run ended (`WorktreeSetup.release/2`) changes
@@ -306,7 +307,9 @@ defmodule HalC2.PreparedQueuePropTest do
   # The thread's runs, by their message, are the model's: none started, and the
   # queued ones held exactly when the model holds them. The one a retry would run is too.
   defp matches?(%{runs: expected} = state) do
-    waits_for = AwaitedWorktree.run(stream(), StreamState.get(stream(), "thread")[@thread])
+    thread = StreamState.get(stream(), "thread")[@thread]
+    waits_for = AwaitedWorktree.run(stream(), thread)
+    stuck = AwaitedWorktree.stuck?(stream(), thread)
 
     actual =
       for run <- StreamState.list(stream(), "run"), into: %{} do
@@ -319,7 +322,8 @@ defmodule HalC2.PreparedQueuePropTest do
       end
 
     actual == Map.new(expected, fn {msg, run} -> {msg, Map.take(run, [:status, :held])} end) and
-      waits_for["userMessageId"] == waited_for(state)
+      waits_for["userMessageId"] == waited_for(state) and
+      stuck == (state.first != nil and not preparing?(state))
   end
 
   # --- commands -------------------------------------------------------------------

@@ -7,6 +7,7 @@ import {
   fallbackModelSlug,
   flattenModelOptions,
   modelPickerRows,
+  modelsBehindUpdates,
   modelSourceLabel,
   modelSelectionForOption,
   nextPick,
@@ -37,6 +38,34 @@ const provider = (
     displayName,
     models: models.map((m) => ({ ...m, isCustom: false, capabilities: null })),
   }) as unknown as ServerProvider;
+
+describe("modelsBehindUpdates", () => {
+  const waiting = (instanceId: string, more: object) => ({
+    ...provider(instanceId, "Codex", []),
+    updateRequiredModels: [
+      { slug: "nova", name: "GPT\u001b[31m Nova", minVersion: "0.140.0\u0007" },
+    ],
+    ...more,
+  });
+
+  it("Given models the CLI is too old for, then each names its provider and version, as plain text", () => {
+    const [behind, ...more] = modelsBehindUpdates([waiting("codex", {}) as ServerProvider]);
+    expect(more).toEqual([]);
+    expect(behind).toMatchObject({ instanceId: "codex", providerLabel: "Codex" });
+    expect(`${behind!.label}${behind!.minVersion}`).not.toMatch(/[\u0000-\u001f]/);
+    expect(behind!.minVersion).toStartWith("0.140.0");
+  });
+
+  it("Given a provider that is off or out of reach, then its updates offer nothing", () => {
+    expect(
+      modelsBehindUpdates([
+        waiting("off", { enabled: false }),
+        waiting("gone", { availability: "unavailable" }),
+        provider("plain", "Plain", []),
+      ] as ServerProvider[]),
+    ).toEqual([]);
+  });
+});
 
 describe("flattenModelOptions", () => {
   it("Given providers with models, then it flattens them with their full and short names", () => {

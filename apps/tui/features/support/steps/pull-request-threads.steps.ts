@@ -7,9 +7,10 @@ import type { PullRequestLinkedThreadsResult, ThreadPullRequestLink } from "@hal
 
 import type { TuiSelectState } from "../../../src/host/composerState.ts";
 import { step } from "../../steps.ts";
+import { addThread, change, threadNamed, ui } from "../environment.ts";
 import { thread } from "../fakeClient.ts";
-import { ready, settle, statusText } from "../gitWorld.ts";
-import { clickText, sidebar } from "../threadUi.ts";
+import { ready, settle, statusText, vcsStatus } from "../gitWorld.ts";
+import { clickText, selectThread, sidebar } from "../threadUi.ts";
 import { hostState, type ThreadWorld } from "../threadWorld.ts";
 import {
   addItem,
@@ -21,7 +22,7 @@ import {
   turns,
   type TurnWorld,
 } from "../turnWorld.ts";
-import { advance, pressKey, type World } from "../world.ts";
+import { advance, findObject, pressKey, typeText, type World } from "../world.ts";
 import { openPullRequest } from "./pull-request-actions.steps.ts";
 import { command, pick } from "./slice-repository.steps.ts";
 
@@ -134,6 +135,76 @@ step("each change is reported once", async (ctx: TurnWorld) => {
   expect(statusText(ctx)).toBe("No longer watching #42.");
   expect(await openActions(ctx)).toContain("Watch for changes");
 });
+
+// --- linking from a draft ------------------------------------------------------------------------
+
+const draftText = (ctx: World) => findObject(ctx, "composerInput").get("text");
+
+/** Opens a listed thread, with the detail the MC sends for it. */
+async function look(ctx: World, title: string, over: object = {}): Promise<void> {
+  await selectThread(ctx, title);
+  const { id, projectId } = threadNamed(ctx, title);
+  ctx.fake!.emitThread({ ...thread(), id, projectId, title, ...over } as never);
+  await settle(ctx);
+}
+
+step("a draft that has not been sent", async (ctx: World) => {
+  await ui(ctx);
+  openPullRequest(ctx, 42);
+  addThread(ctx, "Older work", { updatedAt: "2020-01-01T00:00:00.000Z" });
+  addThread(ctx, "Put away", { archivedAt: "2026-01-01T00:00:00.000Z" });
+  change(ctx, () => {});
+  await look(ctx, "Tidy logs");
+  ctx.fake!.setVcsStatus(vcsStatus());
+  await pressKey(ctx, "Ctrl+N");
+  await typeText(ctx, "Do the same for carts");
+  await settle(ctx);
+});
+
+step('the user chooses "Link to this thread"', async (ctx: World) => {
+  const offered = await openActions(ctx);
+  // The thread behind the draft is not "this thread", so it is not offered to watch either.
+  expect(offered).not.toContain("Watch for changes");
+  await pick(ctx, "Link to this thread");
+});
+
+step(
+  "the picker of existing threads opens and the draft's text is untouched",
+  async (ctx: World) => {
+    expect(labels(ctx)).toEqual(["Tidy logs", "Older work"]);
+    expect(select(ctx).options[0]!.description).toBe("shop");
+    expect(draftText(ctx)).toBe("Do the same for carts");
+    // Leaving it links nothing; choosing one links that thread and leaves the draft as it is.
+    await pressKey(ctx, "Escape");
+    await settle(ctx);
+    expect(callsTo(ctx, "linkPullRequest")).toEqual([]);
+    await openActions(ctx);
+    await pick(ctx, "Link to this thread");
+    await pick(ctx, "Older work");
+    const { id } = threadNamed(ctx, "Older work");
+    const target = { host: "github.com", repository: "acme/shop", number: 42, url: URL_42 };
+    expect(callsTo(ctx, "linkPullRequest")).toEqual([[id, target]]);
+    expect(statusText(ctx)).toBe("#42 is linked to Older work.");
+    expect(draftText(ctx)).toBe("Do the same for carts");
+    expect(ctx.host!.state.get("newThread")).not.toBeNull();
+
+    const pullRequests = [link(null)];
+    // The link shows where it can be made, once, and is taken back from the thread itself.
+    Object.assign(threadNamed(ctx, "Older work"), { pullRequests });
+    change(ctx, () => {});
+    await openActions(ctx);
+    await pick(ctx, "Link to this thread");
+    expect(select(ctx).options[1]!.description).toBe("shop · linked");
+    await pick(ctx, "Older work");
+    expect(callsTo(ctx, "linkPullRequest")).toHaveLength(1);
+    await look(ctx, "Older work", { pullRequests });
+    ctx.fake!.setVcsStatus(vcsStatus());
+    await openActions(ctx);
+    await pick(ctx, "Unlink from this thread");
+    expect(callsTo(ctx, "unlinkPullRequest")).toEqual([[id, target]]);
+    expect(statusText(ctx)).toBe("#42 is no longer linked.");
+  },
+);
 
 // The composer's own line for a finished turn: what the thread waits for, and Stop.
 step(/^a thread whose only wait is a watch on pull request (\d+)$/, async (ctx: TurnWorld, n) => {

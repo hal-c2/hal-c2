@@ -316,7 +316,7 @@ Feature: Creating threads
 
   # Upstream #14538: a start that fails after the user moved on gives its prompt back to its own
   # draft.
-  @shared @backlog-tui
+  @shared
   Scenario: A thread whose start fails gets its prompt back without touching a newer draft
     Given the user sent a draft and opened a new draft while it set up
     When the sent thread fails to start
@@ -595,7 +595,7 @@ Feature: Creating threads
     And the switch finishing later does not move it
 
   # Upstream #20519: the abandoned switch still clears its busy state.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Coming back to a draft whose machine switch was abandoned finds it ready
     Given the user left a new thread draft while it was switching machines
     When the user comes back to that draft
@@ -649,7 +649,7 @@ Feature: Creating threads
 
   # Upstream 6f8c7433d018351caea8e3858105ff2096a37fad: a new thread started with no thread or
   # draft open used the first project in the sidebar, not the one the user had worked in.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A new thread started from Settings uses the last used project and environment
     Given the environments "laptop" and "desk" both have the project "shop" and other projects
     And the user last worked in "shop" on "desk"

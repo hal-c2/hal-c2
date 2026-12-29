@@ -233,6 +233,10 @@ defmodule HalC2.Test.FakePullRequest do
   def handle_call(:merge_elsewhere, _from, state),
     do: {:reply, :ok, %{state | merged: state.merged || {state.head, :other}}}
 
+  # `glab` reads its token from its own settings: no request, and nothing moves before it.
+  def handle_call({:asked, "glab", ["config", "get", "token" | _], _input}, _from, state),
+    do: {:reply, {0, "glpat-fake"}, state}
+
   def handle_call({:asked, cli, args, input}, _from, state) do
     state =
       case state.waiting do

@@ -4,6 +4,7 @@ import type {
   UserInputQuestionOption,
 } from "@hal-c2/contracts";
 
+import { askedAt } from "./requestKey.ts";
 import { isStalePendingRequestFailureDetail } from "./staleRequest.ts";
 
 // Pending provider user-input requests derived from the activity stream — the
@@ -93,7 +94,7 @@ export function derivePendingUserInputs(
 
     if (activity.kind === "user-input.requested") {
       const questions = parseQuestions(payload);
-      if (questions) open.set(requestId, { requestId, createdAt: activity.createdAt, questions });
+      if (questions) open.set(requestId, { requestId, createdAt: askedAt(activity), questions });
       continue;
     }
     if (activity.kind === "user-input.resolved") {

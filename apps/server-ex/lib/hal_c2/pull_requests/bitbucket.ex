@@ -378,7 +378,10 @@ defmodule HalC2.PullRequests.Bitbucket do
     end
   end
 
-  defp ask(project, path), do: SourceControl.bitbucket_request(path, host: project.host)
+  # A read of a pull request someone opened, so it goes out while a rate limit pauses the
+  # MC's background reads (`summaries/1`).
+  defp ask(project, path),
+    do: SourceControl.bitbucket_request(path, host: project.host, user: true)
 
   defp post(project, path, body \\ %{}) do
     SourceControl.bitbucket_request(path,

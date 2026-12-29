@@ -728,7 +728,7 @@ Feature: Plans and subagents
 
   # Upstream #28592: a subagent on another environment needing an answer was opened, from the
   # parent, on the parent's environment; HAL-C2 reads this as another machine of the cluster.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A subagent's approval on another machine opens where the subagent runs
     Given the MC is clustered with "mc-c", which serves "env-c"
     And a subagent the parent delegated on "env-c" asks for approval to run a command
@@ -736,7 +736,7 @@ Feature: Plans and subagents
     Then the subagent's thread on "env-c" is opened with its approval
 
   # Upstream #28516
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A failed answer to a subagent's approval from the parent can be tried again
     Given a subagent's approval request is listed in the parent thread
     When the user answers it and the answer does not reach the subagent

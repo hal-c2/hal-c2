@@ -1038,6 +1038,101 @@ describe("a page's agent", () => {
   });
 });
 
+describe("a deck's agent", () => {
+  const deck = (id: string, title: string) =>
+    [
+      "deck",
+      id,
+      { id, spaceId: "s1", title, trashedAt: null, createdAt: at, updatedAt: at },
+    ] as const;
+  const asked = (fields: Record<string, unknown> = {}) =>
+    [
+      "deckAgent",
+      "d1",
+      {
+        id: "d1",
+        deckId: "d1",
+        threadId: "t1",
+        request: "tidy this",
+        status: "running",
+        edited: false,
+        error: null,
+        startedAt: at,
+        endedAt: null,
+        ...fields,
+      },
+    ] as const;
+  const onPitch = (...rows: Array<readonly [string, string, Record<string, unknown>]>) => {
+    const t = inResearch([deck("d1", "Pitch"), deck("d2", "Other"), ...rows]);
+    t.select("deck:d1");
+    t.controller.dispatch("space.activate", {});
+    return t;
+  };
+  const words = (text: string) => ({
+    text,
+    attachments: [],
+    projectId: null,
+    modelSelection: null,
+    runtimeMode: "full-access" as const,
+    interactionMode: "default" as const,
+  });
+  const sent = (t: ReturnType<typeof setup>, method: string) =>
+    t.calls.filter((call) => call.method === method).map((call) => call.payload);
+
+  test("its prompt asks with or without @agent, and a refusal comes back as words", async () => {
+    const t = onPitch();
+    const prompt = t.controller.prompt()!;
+    expect(prompt).toMatchObject({ on: "deck", key: "deck:s1:d1", writes: "asks an agent" });
+    for (const text of ["tidy this", "@agent tidy this"]) {
+      const answer = prompt.submit(words(text));
+      t.refuse("space.deck.askAgent", new Error("That model cannot run here."));
+      expect(await answer).toBe("That model cannot run here.");
+    }
+    const ask = {
+      spaceId: "s1",
+      deckId: "d1",
+      request: "tidy this",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+    };
+    expect(sent(t, "space.deck.askAgent")).toEqual([ask, ask]);
+  });
+
+  test("a prompt left on one deck does not ask on the next", async () => {
+    const t = onPitch();
+    const prompt = t.controller.prompt()!;
+    t.controller.dispatch("space.back", {});
+    expect(t.controller.prompt()).toBeNull();
+    t.select("deck:d2");
+    t.controller.dispatch("space.activate", {});
+    expect(await prompt.submit(words("tidy this"))).toBe("The deck is no longer open.");
+    expect(sent(t, "space.deck.askAgent")).toEqual([]);
+  });
+
+  test("s stops its agent, and with none asked says how to ask one", () => {
+    const t = onPitch(asked());
+    t.controller.dispatch("space.newDeckOrStopAgent", {});
+    expect(sent(t, "space.deck.stopAgent")).toEqual([{ spaceId: "s1", deckId: "d1" }]);
+    t.controller.dispatch("space.pressMessage", {});
+    expect(t.opened).toEqual(["t1"]);
+    t.controller.dispatch("space.open", {});
+    t.send("space:s1", events([11, "deckAgent", "d1", { d: true }]));
+    t.controller.dispatch("space.newDeckOrStopAgent", {});
+    expect(sent(t, "space.deck.stopAgent")).toHaveLength(1);
+    expect(t.statuses).toEqual(["No agent was asked on this deck: A asks one."]);
+  });
+
+  test("another deck says nothing about it", () => {
+    const t = inResearch([deck("d1", "Pitch"), deck("d2", "Other"), asked()]);
+    t.select("deck:d2");
+    t.controller.dispatch("space.activate", {});
+    expect(t.view().message).not.toContain("agent is working");
+    t.controller.dispatch("space.stopAgent", {});
+    expect(sent(t, "space.deck.stopAgent")).toEqual([]);
+    expect(t.statuses).toEqual(["No agent was asked on this deck: A asks one."]);
+  });
+});
+
 describe("a page's prompt", () => {
   const onRoadmap = () => {
     const t = inResearch([page("p1", "Roadmap")]);
@@ -1383,6 +1478,89 @@ describe("projects in the Space's pages", () => {
     t.controller.dispatch("space.back", {});
     expect(t.view().title).toBe("space · Research");
     expect(t.view().rows.find((row) => row.selected)?.key).toBe("file:p1|docs/guide.md");
+  });
+
+  test("back from a page whose file went, or came back, while it was open is on the row it has now", async () => {
+    const t = await withShop(["docs/guide.md", "README.md"]);
+    t.projectFiles.byHand = true;
+    const listed = async (paths: string[], missing: string[]) => {
+      const entry = (relativePath: string) => ({
+        relativePath,
+        kind: "page",
+        page: { spaceId: "ps1", pageId: "g1", title: "Guide" },
+      });
+      t.reply("space.files.list", {
+        config: "default",
+        files: paths.map(entry),
+        missing: missing.map(entry),
+        spaceId: "ps1",
+      });
+      // Not `settled`: the page's own reading of its file stays unanswered here.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    const selected = () => t.view().rows.find((row) => row.selected)?.key;
+    const wentAway = {
+      file: { projectId: "p1", path: "docs/guide.md", missing: true, conflictAt: null },
+    };
+    const asked = () => t.calls.filter((call) => call.method === "space.files.list").length;
+    t.select("project:p1");
+    t.controller.dispatch("space.activate", {});
+    t.select("folder:p1|docs");
+    t.controller.dispatch("space.activate", {});
+    t.select("file:p1|docs/guide.md");
+    t.controller.dispatch("space.activate", {});
+    t.reply("space.page.openFile", { spaceId: "ps1", page: guide[2], created: false });
+    await t.controller.settled();
+    t.send("space:ps1", snapshot(10, [guide]));
+    t.send("space:ps1", events([11, "page", "g1", { s: wentAway }]));
+    t.controller.dispatch("space.back", {});
+    await listed(["README.md"], ["docs/guide.md"]);
+    expect(selected()).toBe("gone:p1|g1");
+
+    t.controller.dispatch("space.activate", {});
+    t.send("space:ps1", snapshot(11, [["page", "g1", { ...guide[2], ...wentAway }]]));
+    const before = asked();
+    t.controller.dispatch("space.back", {});
+    // The list says so already: nothing is asked.
+    expect(asked()).toBe(before);
+    expect(selected()).toBe("gone:p1|g1");
+
+    t.controller.dispatch("space.activate", {});
+    t.send("space:ps1", snapshot(12, [guide]));
+    t.controller.dispatch("space.back", {});
+    // Moved off meanwhile, the selection stays where the user put it.
+    t.select("file:p1|README.md");
+    await listed(["docs/guide.md", "README.md"], []);
+    expect(selected()).toBe("file:p1|README.md");
+  });
+
+  test("a page made of a selected file asks where only while the user is still there", async () => {
+    const t = await withShop(["README.md"]);
+    t.select("project:p1");
+    t.controller.dispatch("space.activate", {});
+    const copy = () => {
+      t.select("file:p1|README.md");
+      t.controller.dispatch("space.copyPage", {});
+    };
+    const answer = async () => {
+      t.reply("space.page.openFile", { spaceId: "ps1", page: guide[2], created: false });
+      await t.controller.settled();
+    };
+    copy();
+    t.select("page:p1");
+    t.controller.dispatch("space.activate", {});
+    await answer();
+    expect(t.menus).toHaveLength(0);
+    t.controller.dispatch("space.back", {});
+    copy();
+    t.controller.dispatch("space.images", {});
+    expect(t.view().view).toBe("images");
+    await answer();
+    expect(t.menus).toHaveLength(0);
+    t.controller.dispatch("space.back", {});
+    copy();
+    await answer();
+    expect(t.menus.map((menu) => menu.title)).toEqual(["Make an ordinary page of “Guide” in"]);
   });
 
   test("a file opened from elsewhere expands its section and folders, and its page goes back to a Space of the user's", async () => {

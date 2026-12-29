@@ -119,13 +119,17 @@ describe("effectiveSnoozed", () => {
     expect(asked("not-a-date")).toBe(false);
   });
 
-  it("wakes for an approval beside a question the user snoozed over", () => {
-    const shell = makeShell({
-      snoozedUntil: FUTURE_WAKE,
-      pending: "user-input",
-      askedAt: "2026-04-10T08:59:00.000Z",
-    });
-    expect(effectiveSnoozed({ ...shell, hasPendingApprovals: true }, { now: NOW })).toBe(false);
+  it("wakes on an approval that waits beside a question snoozed over", () => {
+    const row = {
+      ...makeShell({
+        snoozedUntil: FUTURE_WAKE,
+        pending: "user-input",
+        askedAt: "2026-04-10T08:59:00.000Z",
+      }),
+      hasPendingApprovals: true,
+    };
+    expect(threadRaisedHandWhileSnoozed(row)).toBe(true);
+    expect(effectiveSnoozed(row, { now: NOW })).toBe(false);
   });
 
   it("stays snoozed while the session keeps working — snooze never pauses the agent", () => {

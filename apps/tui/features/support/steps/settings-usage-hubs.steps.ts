@@ -822,3 +822,99 @@ step("an account whose window timing is unknown gets no mark", async (ctx: Setti
   expect(lines).toContain("untimed · 50% left");
   expect(underAccount(ctx, "untimed") ?? "").not.toMatch(/[|█░]|pace/);
 });
+
+// --- Accounts without an email, on the hubs of two environments --------------------------------
+// Hubs of before the plugin was one share their source's id between environments, and a hub's
+// files their names. The MC says where each hub is (`endpoint`, usage_limits_steps.exs).
+
+/** What this environment and the "laptop" each read of a hub, the laptop finding more used. */
+function hubsRead(ctx: SettingsWorld, here: string, laptop: string): void {
+  const read = (endpoint: string, usedPercent: number, agoMs: number) => ({
+    id: "shared",
+    kind: "cliproxyapi",
+    label: "CLIProxyAPI",
+    checkedAt: iso(NOW_MS - agoMs),
+    origin: new URL(endpoint).origin,
+    endpoint,
+    accounts: [
+      {
+        id: "shared.json",
+        driver: "codex",
+        usageLimits: {
+          checkedAt: iso(NOW_MS - agoMs),
+          windows: [limitsWindow(usedPercent, 2 * 3_600_000)],
+        },
+      },
+    ],
+  });
+  const link = linkMachine(ctx, "laptop");
+  const server = mc(ctx);
+  server.usageLimits = { ...server.usageLimits, sources: [read(here, 20, 60_000)] as never };
+  server.memberLimits.set(link.id, { providers: [], sources: [read(laptop, 60, 0)] as never });
+}
+
+interface HubsWorld extends SettingsWorld {
+  /** What the limits page shows of Codex for each pair of hubs. */
+  hubPages?: { page: string; pane: string }[];
+}
+
+/** Codex's quota on the limits page and on the screen, however its lines wrap. */
+async function anonymousQuotas(ctx: SettingsWorld) {
+  const page = codexLines(ctx).join(" ").split(/\s+/).join(" ");
+  return { page, pane: await paneWords(ctx) };
+}
+
+step(
+  "two CLIProxyAPI hubs have accounts without email sharing a filename and source identifier",
+  (ctx: SettingsWorld) => {
+    fixture(ctx);
+  },
+);
+
+step(
+  "the hubs have different remote origins or run locally on different machines",
+  async (ctx: HubsWorld) => {
+    ctx.hubPages = [];
+    for (const [here, laptop] of [
+      ["http://hub-one.test:8317", "http://hub-two.test:8317"],
+      // A hub on each machine, at the address each knows its own by.
+      ["http://127.0.0.1:8317", "http://127.0.0.1:8317"],
+      ["http://localhost:8317", "http://localhost:8317"],
+    ] as const) {
+      hubsRead(ctx, here, laptop);
+      await openLimits(ctx);
+      ctx.hubPages.push(await anonymousQuotas(ctx));
+      await runPaletteCommand(ctx, "Open usage");
+    }
+  },
+);
+
+step("Usage Limits shows both quotas", (ctx: HubsWorld) => {
+  expect(ctx.hubPages).toHaveLength(3);
+  for (const { page, pane } of ctx.hubPages!) {
+    for (const text of [page, pane]) {
+      // Two accounts, half of whose quota together is what both have left.
+      expect(text).toContain("Codex · 2 accounts 5-hour: 60% left");
+      expect(text).toContain("shared · This machine · CLIProxyAPI · 80% left");
+      expect(text).toContain("shared · laptop · CLIProxyAPI · 40% left");
+    }
+  }
+});
+
+step(
+  "two environments report the same email-less account from the same remote hub",
+  async (ctx: HubsWorld) => {
+    hubsRead(ctx, "http://hub-one.test:8317", "http://hub-one.test:8317");
+    await openLimits(ctx);
+  },
+);
+
+step("Usage Limits counts its quota once", async (ctx: SettingsWorld) => {
+  const { page, pane } = await anonymousQuotas(ctx);
+  for (const text of [page, pane]) {
+    // As the environment that read the hub last found it.
+    expect(text).toContain("Codex · 1 account 5-hour: 40% left");
+    expect(text.match(/shared · /g)).toHaveLength(1);
+    expect(text).not.toContain("80% left");
+  }
+});

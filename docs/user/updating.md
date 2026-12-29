@@ -12,7 +12,11 @@ A server run by the desktop app on another machine is updated by that app,
 which closes and relaunches there, so HAL-C2 asks before it starts. If that desktop
 app cannot update itself from here, update it on its own machine. A server started
 by hand offers **Copy update command** instead: run the copied command on that
-machine.
+machine. In the terminal app, a server that does not run from a source checkout
+offers **Copy relaunch command**: it downloads and starts your app's version on that
+machine, and does not update the MC installed there. If there is no release file for that
+machine, or it hasn't said what it runs on, the terminal app gives no command: update that
+server by hand on its machine.
 
 ## Before you update
 

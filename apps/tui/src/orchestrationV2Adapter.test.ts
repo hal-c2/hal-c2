@@ -24,6 +24,7 @@ import {
   type TuiQueuedMessage,
   type TuiThreadExtras,
 } from "./orchestrationV2Adapter.ts";
+import { threadTransitions } from "./host/notificationsState.ts";
 import { drawnPlanMarkdown } from "./proposedPlan.ts";
 
 const now = DateTime.makeUnsafe("2026-08-11T10:00:00.000Z");
@@ -257,42 +258,39 @@ describe("orchestration V2 TUI presentation", () => {
     expect(lost.hasPendingApprovals).toBe(false);
   });
 
-  it("shows everything a thread waits on, not its newest request alone", () => {
-    const before = DateTime.makeUnsafe("2026-07-15T11:00:00.000Z");
-    const present = (...kinds: string[]) => {
-      const requests = kinds.map((kind, index) => ({
-        id: `ask-${index}`,
-        kind,
-        createdAt: index === 0 ? now : before,
-      }));
-      return presentTuiShell({
+  it("marks an approval that waits under a newer question, and the other way round", () => {
+    const at = (minute: number) => DateTime.makeUnsafe(`2026-07-15T10:0${minute}:00.000Z`);
+    const asks = (kind: string, minute: number) =>
+      ({ id: `ask-${minute}`, kind, createdAt: at(minute) }) as never;
+    // As the MC sends them: the newest first, and alone as the one request.
+    const present = (...requests: never[]) =>
+      presentTuiShell({
         schemaVersion: 1,
         snapshotSequence: 1,
         projects: [project],
-        threads: [
-          shell({
-            pendingRuntimeRequest: requests[0],
-            pendingRuntimeRequests: requests,
-          } as never),
-        ],
+        threads: [shell({ pendingRuntimeRequest: requests[0]!, pendingRuntimeRequests: requests })],
         archivedThreads: [],
       }).threads[0]!;
-    };
-    // An approval under a question asked since, and a question under a token refresh,
-    // which a client answers.
-    expect(present("user_input", "command")).toMatchObject({
+    const key = (minute: number) => `ask-${minute} ${DateTime.formatIso(at(minute))}`;
+    const under = present(asks("user_input", 3), asks("command", 2), asks("user_input", 1));
+    expect(under).toMatchObject({
       hasPendingApprovals: true,
       hasPendingUserInput: true,
-      pendingUserInputAt: DateTime.formatIso(now),
+      pendingUserInputAt: DateTime.formatIso(at(3)),
+      pendingQuestions: [key(3), key(1)],
     });
-    expect(present("auth_refresh", "user_input")).toMatchObject({
+    expect(mayBeSnoozed(under, "2026-07-15T12:00:00.000Z")).toBe(false);
+    expect(present(asks("command", 2), asks("user_input", 1))).toMatchObject({
+      hasPendingApprovals: true,
+      hasPendingUserInput: true,
+      pendingUserInputAt: DateTime.formatIso(at(1)),
+    });
+    // Answering the question that covered the approval is no news of the approval.
+    expect(threadTransitions([under], [present(asks("command", 2))])).toEqual([]);
+    // A sign-in the MC renews by itself is nobody's to answer.
+    expect(present(asks("auth_refresh", 2), asks("user_input", 1))).toMatchObject({
       hasPendingApprovals: false,
       hasPendingUserInput: true,
-      pendingUserInputAt: DateTime.formatIso(before),
-    });
-    expect(present("auth_refresh")).toMatchObject({
-      hasPendingApprovals: false,
-      hasPendingUserInput: false,
     });
   });
 
@@ -1386,7 +1384,7 @@ describe("a question's activity", () => {
     };
     const detail = presentTuiThread({
       ...base,
-      runtimeRequests: [{ id: "request-1", status: "cancelled" }],
+      runtimeRequests: [{ id: "request-1", status: "cancelled", createdAt: now }],
       turnItems: [item],
       visibleTurnItems: [{ ...base.visibleTurnItems[0]!, item }],
     } as never);

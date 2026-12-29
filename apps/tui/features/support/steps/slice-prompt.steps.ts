@@ -20,14 +20,14 @@ const sent = (ctx: World) => ctx.fake!.calls.filter((call) => call.method === "s
 
 const FILES = ["src/cart.ts", "src/checkout.ts", "README.md"];
 
-type PromptWorld = World & {
+export type PromptWorld = World & {
   offeredSkills?: string[];
   skillDescription?: string;
   typedIntoComposer?: string;
 };
 
 /** The thread's provider has commands and skills, and its workspace has files. */
-async function withContext(ctx: PromptWorld) {
+export async function withContext(ctx: PromptWorld) {
   const offered = ctx.offeredSkills;
   const providers = PROVIDERS.map((provider) =>
     provider.instanceId === "codex"
@@ -146,7 +146,7 @@ step(/^the user is offered files and folders matching "(\w+)"$/, (ctx: World, qu
 const LISTS: Record<string, { title: string; labels: string[]; pick: string; text: string }> = {
   "slash commands": {
     title: "commands",
-    labels: ["/review", "/compact"],
+    labels: ["/review", "/compact", "/plan", "/default"],
     pick: "/compact",
     text: "/compact ",
   },

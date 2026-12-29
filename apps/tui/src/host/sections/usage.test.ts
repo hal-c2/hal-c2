@@ -147,6 +147,16 @@ describe("the tokens a cost leaves out", () => {
     expect(of({ unpricedRecords: 1 })).toBe(25);
     expect(of({ records: 0 })).toBe(0);
   });
+
+  it("are summed for each model over its days", () => {
+    const day = (extra: object) => ({ ...bucket("codex", 90, 1, 4), model: "m", ...extra });
+    const [total] = usageByProvider(
+      summary([], [day({ unpricedRecords: 2, unpricedTokens: 7 }), day({ unpricedRecords: 1 })]),
+    );
+    expect([...total!.models]).toEqual([
+      ["m", { tokens: 200, costUsd: 2, unpriced: false, unpricedTokens: 32 }],
+    ]);
+  });
 });
 
 describe("the remembered usage view", () => {
