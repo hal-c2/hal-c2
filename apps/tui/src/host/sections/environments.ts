@@ -213,7 +213,7 @@ export function environmentsSection(
       {
         kind: "row",
         id: `environment-mcp-${key}`,
-        label: `  Copy the MCP address of ${label}`,
+        label: `Copy the MCP address of ${label}`,
         run: () => void host.track(copyMcpAddress(environment)),
       },
       ...(command === null
@@ -223,12 +223,12 @@ export function environmentsSection(
               kind: "note",
               text: `To add it to Claude Code, with a credential of that MC: ${command}`,
               tone: "dim",
-              indent: 4,
+              indent: 2,
             } as const,
             {
               kind: "row",
               id: `environment-mcp-command-${key}`,
-              label: "    Copy this command",
+              label: "  Copy this command",
               run: () => copyCommand(command),
             } as const,
           ]),
@@ -264,7 +264,6 @@ export function environmentsSection(
             indent: 2,
           }) as const,
       ),
-      ...mcpRows(environment),
       ...(environment.extendable
         ? [
             {
@@ -362,6 +361,13 @@ export function environmentsSection(
           ? [{ kind: "note", text: failure.text, tone: "error" } as const]
           : []),
         ...(going === null ? [] : [{ kind: "note", text: `${going}…`, tone: "accent" } as const]),
+        ...(known.length === 0
+          ? []
+          : [
+              { kind: "blank" } as const,
+              { kind: "heading", text: "Agents outside HAL-C2" } as const,
+              ...known.flatMap(mcpRows),
+            ]),
       ],
     }),
   };
