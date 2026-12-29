@@ -9,6 +9,7 @@ import { step } from "../../steps.ts";
 import { objectRows } from "../design.ts";
 import { PROVIDERS, thread } from "../fakeClient.ts";
 import {
+  chooseRow,
   openSection,
   pageText,
   paneWords,
@@ -399,7 +400,8 @@ step(
 /** What the page says of its only model, on the page and on the screen, however it wraps. */
 async function modelLine(ctx: SettingsWorld, model: string): Promise<string> {
   const page = pageText(ctx).split(/\s+/).join(" ");
-  const line = new RegExp(`${model} · .*?(?= Total | Read usage again)`).exec(page)?.[0] ?? "";
+  const line =
+    new RegExp(`${model} \\S+ tokens · .*?(?= Total | Read usage again)`).exec(page)?.[0] ?? "";
   expect(line, page).not.toBe("");
   expect(await paneWords(ctx)).toContain(line);
   return line;
@@ -458,12 +460,12 @@ step(/^the totals count only (.+)$/, async (ctx: CountedWorld, counted: string) 
   const turns = { "orbit-1": [11, 1], "orbit-2": [22, 2], "drift-9": [44, 4] } as const;
   const claude = models.map((model) => [model, ...turns[model as keyof typeof turns]] as const);
   const line = (model: string, thousands: number, cost: number) =>
-    `${model} · ${thousands}K tokens · $${cost}.00 · $90.91 per 1M`;
+    `${model} ${thousands}K tokens · $${cost}.00 · $90.91 per 1M`;
   const expected = [
     ...(only ? [] : [line("orbit-1", 88, 8)]),
     ...claude.toReversed().map(([model, thousands, cost]) => line(model, thousands, cost)),
   ];
-  const shown = sectionState(ctx).lines.map((each) => each.trim());
+  const shown = sectionState(ctx).lines.map((each) => each.trim().replace(/\s+/g, " "));
   expect(shown.filter((each) => /^(orbit|drift)-/.test(each))).toEqual(expected);
   const claudeCost = claude.reduce((sum, [, , cost]) => sum + cost, 0);
   expect(shown).toContain(`$${claudeCost}.00 estimated`);
@@ -482,4 +484,88 @@ step(/^the totals count only (.+)$/, async (ctx: CountedWorld, counted: string) 
   for (const { payload } of asked) {
     expect(payload).not.toHaveProperty("modelFilter");
   }
+});
+
+// settings/usage.feature: a model's own page.
+
+step("a model with priced usage on two days, and one without a known price", (ctx: SettingsWorld) =>
+  countsUsage(ctx, (day) => {
+    const before = new Date(Date.parse(day) - 86_400_000).toISOString().slice(0, 10);
+    const turn = (on: string, times: number) => {
+      const each = bucket("claude", "orbit-1", on, [1000, 3000, 500], 0.55 * times);
+      const totals = { ...each.totals, cacheCreationTokens: 1000, reasoningTokens: 200 };
+      return {
+        ...each,
+        totals: Object.fromEntries(
+          Object.entries(totals).map(([type, tokens]) => [type, tokens * times]),
+        ) as typeof totals,
+      };
+    };
+    return [
+      turn(before, 1),
+      turn(day, 2),
+      // Another agent's use of the same model is not this one's.
+      bucket("codex", "orbit-1", day, [7000, 0, 0], 7),
+      {
+        ...bucket("claude", "drift-9", day, [400, 0, 100], 0),
+        unpricedRecords: 10,
+        unpricedTokens: 500,
+      },
+    ];
+  }),
+);
+
+step("the user opens the Usage tab", async (ctx: SettingsWorld) => {
+  await openSection(ctx, "usage");
+  await settle(ctx);
+});
+
+const ORBIT = "orbit-1 16.5K tokens · $1.65 · $100.00 per 1M";
+
+step(
+  "opening a model shows its cost, tokens, cost per million tokens, cache hit rate and trend",
+  async (ctx: SettingsWorld) => {
+    expect(await paneWords(ctx)).toContain(ORBIT);
+    await chooseRow(ctx, "16.5K tokens");
+    const words = await paneWords(ctx);
+    expect(words).toContain("usage · orbit-1");
+    for (const figure of [
+      "Cost $1.65 · $100.00 per 1M",
+      "Tokens 16.5K",
+      "Input 3K · 18.2%",
+      "Cached input 9K · 54.5%",
+      "Cache writes 3K · 18.2%",
+      "Output 1.50K · 9.1% · 600 reasoning",
+      "Cache hit rate 60.0% of input tokens",
+      "By day ·····▅█ most $1.10",
+    ])
+      expect(words).toContain(figure);
+    // A priced model has nothing to set.
+    expect(words).not.toContain("Set price");
+  },
+);
+
+step(
+  "what is not counted by token type or speed is named, not estimated",
+  async (ctx: SettingsWorld) => {
+    const words = await paneWords(ctx);
+    expect(words).toContain("The cost of each token type and speed is not counted.");
+    // The only amounts are the model's own cost, its rate and the most of a day.
+    expect(words.match(/\$[\d.]+/g)).toEqual(["$1.65", "$100.00", "$1.10"]);
+    await pressKey(ctx, "Esc");
+    // Back on the row it was opened from.
+    expect(await paneWords(ctx)).toContain(`▸ ${ORBIT}`);
+  },
+);
+
+step("an unpriced model offers Set price", async (ctx: SettingsWorld) => {
+  await chooseRow(ctx, "drift-9");
+  expect(await paneWords(ctx)).toContain("Cost no known price Tokens 500");
+  await chooseRow(ctx, "Set price");
+  // The rates of that very model, and Esc back to it.
+  expect(await paneWords(ctx)).toContain("model prices · drift-9");
+  await pressKey(ctx, "Esc");
+  expect(await paneWords(ctx)).toContain("usage · drift-9");
+  await pressKey(ctx, "Esc");
+  expect(await paneWords(ctx)).toContain("▸ drift-9 500 tokens · no known price");
 });

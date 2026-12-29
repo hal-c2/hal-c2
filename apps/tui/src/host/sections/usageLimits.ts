@@ -384,7 +384,7 @@ export function usageLimitsSection(
                 `${remainingPercent(member.window)}% left`,
                 member.weeklySpent ? "weekly allowance spent" : null,
                 formatResetsIn(member.window, now),
-                restores && window.members.length > 1 ? `restores ${restores}% of the pool` : null,
+                restores && window.members.length > 1 ? `pool +${restores}%` : null,
               ]
                 .filter(Boolean)
                 .join(" · "),

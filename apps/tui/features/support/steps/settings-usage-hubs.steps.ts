@@ -243,11 +243,11 @@ step(
   async (ctx: SettingsWorld, restored: number) => {
     // The account's line, which the page wraps, with the unused one's after it.
     const pro = windowLines(ctx, "5-hour").slice(1).join(" ").replace(/\s+/g, " ");
-    const says = `resets in 2h 0m · restores ${restored}% of the pool`;
+    const says = `resets in 2h 0m · pool +${restored}%`;
     expect(pro).toContain(`Codex · ${PRO} · 0% left · ${says}`);
     expect(await paneWords(ctx)).toContain(says);
     // The unused account's own reset hands nothing back.
-    expect(pageText(ctx).match(/of the pool/g)).toHaveLength(1);
+    expect(pageText(ctx).match(/pool \+/g)).toHaveLength(1);
   },
 );
 
@@ -262,7 +262,7 @@ step(
       ]);
       await settle(ctx);
       expect(windowLines(ctx, "5-hour")[0]).toContain("5-hour: 67% left");
-      expect(pageText(ctx)).toContain("restores 33% of the pool");
+      expect(pageText(ctx)).toContain("pool +33%");
     }
   },
 );
@@ -825,7 +825,12 @@ step("Codex shows one 5-hour number made up of both accounts", async (ctx: Setti
 step("the account that resets soonest comes first", (ctx: SettingsWorld) => {
   const resets = codexLines(ctx)
     .filter((line) => line.includes("% left · resets"))
-    .map((line) => line.trim().split(" · ").at(-1));
+    .map((line) =>
+      line
+        .trim()
+        .split(" · ")
+        .find((part) => part.startsWith("resets")),
+    );
   expect(resets).toEqual(["resets in 1h 0m", "resets in 3h 0m"]);
 });
 

@@ -153,9 +153,9 @@ describe("the tokens a cost leaves out", () => {
     const [total] = usageByProvider(
       summary([], [day({ unpricedRecords: 2, unpricedTokens: 7 }), day({ unpricedRecords: 1 })]),
     );
-    expect([...total!.models]).toEqual([
-      ["m", { tokens: 200, costUsd: 2, unpriced: false, unpricedTokens: 32 }],
-    ]);
+    const [[name, model]] = [...total!.models] as [[string, object]];
+    expect(name).toBe("m");
+    expect(model).toMatchObject({ tokens: 200, costUsd: 2, unpriced: false, unpricedTokens: 32 });
   });
 });
 

@@ -890,9 +890,16 @@ Feature: Usage and limits
       When the user types "t"
       Then the Usage page still shows cost
 
+  # The MC prices each turn by token type and speed, but its usage buckets carry only the sum.
   @backlog @shared
-  Scenario: Cost breaks down by token type, speed and model
+  Scenario: Cost breaks down by token type and speed
     When the user opens the Usage tab
     Then cost is split by token type, and by speed when Fast or Ultrafast was used
-    And opening a model shows its cost, tokens, cost per million tokens, cache hit rate and trend
+
+  @shared @backlog-desktop @backlog-mobile
+  Scenario: Cost breaks down by model
+    Given a model with priced usage on two days, and one without a known price
+    When the user opens the Usage tab
+    Then opening a model shows its cost, tokens, cost per million tokens, cache hit rate and trend
+    And what is not counted by token type or speed is named, not estimated
     And an unpriced model offers Set price
