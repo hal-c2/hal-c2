@@ -53,7 +53,8 @@ defmodule HalC2.SpacePropTest do
     the block's but its writer's words as the block's one conflict, or is refused without
     being kept while a conflict is waiting; words the block's kind cannot take are refused
     before any merge; a person's text edit that lands and a restore that writes the block
-    settle its conflict, an agent's text edit that lands leaves it waiting as it was, and
+    settle its conflict, an agent's text edit that lands leaves it waiting as it was, an
+    edit of a table's cells made from any revision but its own writes nothing, and
     only a block with a conflict can be settled.
   - a page's links, the Space's dead links and a search are read from the pages as they
     stand through every edit, move, trash, restore and delete: a wikilink finds the page
@@ -377,7 +378,13 @@ defmodule HalC2.SpacePropTest do
             {1,
              {:call, __MODULE__, :edit_block,
               [elements(blocks), elements(Map.keys(@wikilinks)), nil, nil, nil, :keep, nil]}},
-            {2, {:call, __MODULE__, :edit_table, [elements(blocks), elements(~w(x y))]}},
+            {if(tables(s) == [], do: 1, else: 5),
+             {:call, __MODULE__, :edit_table,
+              [
+                tabled(s, blocks),
+                elements(~w(x y)),
+                oneof([nil, :current, :stale, :ahead])
+              ]}},
             {2,
              {:call, __MODULE__, :replace_chart, [elements(blocks), elements(pages), title()]}},
             # While a conflict waits, edits to its block are what may settle it or not.
@@ -482,6 +489,16 @@ defmodule HalC2.SpacePropTest do
   end
 
   defp conflicted?(s), do: Enum.any?(s.blocks, fn {_, block} -> block.conflict end)
+
+  defp tables(s), do: for({block, %{kind: "table"}} <- s.blocks, do: block)
+
+  # Mostly a table, sometimes any block.
+  defp tabled(s, blocks) do
+    case tables(s) do
+      [] -> elements(blocks)
+      tables -> frequency([{5, elements(tables)}, {1, elements(blocks)}])
+    end
+  end
 
   # Mostly a block that takes words, sometimes any.
   defp worded(s, blocks) do
@@ -970,12 +987,13 @@ defmodule HalC2.SpacePropTest do
     end
   end
 
-  defp step(s, :edit_table, [name, cell]) do
+  defp step(s, :edit_table, [name, cell, base]) do
     block = s.blocks[name]
 
     cond do
       not live?(s, block.page) -> {:trashed, s, 0}
       block.kind != "table" -> {:invalid, s, 0}
+      base in [:stale, :ahead] -> {:conflict, s, 0}
       block.text == table_text(cell) -> {:ok, s, 0}
       true -> {:ok, put_in(s.blocks[name], bumped(%{block | text: table_text(cell)})), 1}
     end
@@ -1620,30 +1638,28 @@ defmodule HalC2.SpacePropTest do
   # The base revision is read from the block as it is, the model holding only its range.
   def coedit(name, base, base_text, text, writer) do
     block = Streams.get(stream(), "block", id(name))
-    revision = Blocks.revision(block)
     base_text = if base_text == :current, do: block["text"], else: base_text
 
-    base =
-      case base do
-        :current -> revision
-        :stale -> revision - 1
-        :ahead -> revision + 1
-      end
-
-    changes = %{"text" => text, "baseRevision" => base}
+    changes = %{"text" => text, "baseRevision" => base(block, base)}
     changes = if base_text, do: Map.put(changes, "baseText", base_text), else: changes
     writer = if writer == "agent", do: Space.agent("thread-1"), else: Space.user()
     act(&Space.edit_block(&1, id(name), changes, writer))
   end
+
+  defp base(_block, nil), do: nil
+  defp base(block, :current), do: Blocks.revision(block)
+  defp base(block, :stale), do: Blocks.revision(block) - 1
+  defp base(block, :ahead), do: Blocks.revision(block) + 1
 
   def resolve_conflict(name, text) do
     resolution = if text, do: %{"text" => text}, else: %{}
     act(&Space.resolve_block_conflict(&1, id(name), resolution))
   end
 
-  def edit_table(name, cell) do
+  def edit_table(name, cell, base) do
     edit = %{"type" => "setCell", "row" => 0, "column" => 0, "text" => cell}
-    act(&Space.edit_table(&1, id(name), edit))
+    base = base(Streams.get(stream(), "block", id(name)), base)
+    act(&Space.edit_table(&1, id(name), edit, base))
   end
 
   def delete_block(name), do: act(&Space.delete_block(&1, id(name)))

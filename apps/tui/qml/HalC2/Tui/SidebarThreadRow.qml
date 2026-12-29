@@ -7,7 +7,7 @@ import OpenTUI
 // On a thread, click opens it; right-click or a half-second press opens its
 // context menu (`thread.menu`) where the pointer is. A project's folder does the
 // same: click closes or opens it, and its "+" starts a thread there. A shelf
-// header toggles its shelf and "Show more" loads the rest.
+// header toggles its shelf, "Show more" loads the rest and a draft that waits opens.
 Rectangle {
     id: row
     property var line: null
@@ -32,6 +32,10 @@ Rectangle {
         }
         if (row.line.kind === "more") {
             Shell.dispatch("sidebar.more")
+            return
+        }
+        if (row.line.kind === "draft") {
+            Shell.dispatch("newThread.open", { draftId: row.line.key.slice("draft:".length) })
             return
         }
         if (!row.hasMenu) return

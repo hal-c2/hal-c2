@@ -2871,4 +2871,53 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     assert %{"insertions" => 2, "deletions" => 0} = status_files(context)["notes.md"]
     context
   end
+
+  # --- untracked files too big to count (upstream #34916, hal-c2#3193) --------------------
+
+  step "a repository has untracked files whose total size exceeds 256 MiB", context do
+    File.write!(Path.join(context.cwd, "notes.md"), "# Notes\nFirst\n")
+    for n <- 1..3, do: sparse(context, "disk-#{n}.img", 100)
+    context
+  end
+
+  step "the MC computes branch change totals", context do
+    refresh(context)
+  end
+
+  step "it skips counting those oversized untracked files and reports the totals as unavailable instead of timing out",
+       context do
+    assert %{"branchChangesUnavailable" => true, "hasWorkingTreeChanges" => true} =
+             status = status(context)
+
+    refute Map.has_key?(status, "branchChanges")
+
+    assert for({path, f} <- status_files(context), do: {path, f["insertions"]}) |> Enum.sort() ==
+             [{"disk-1.img", 0}, {"disk-2.img", 0}, {"disk-3.img", 0}, {"notes.md", 0}]
+
+    context
+  end
+
+  # More copies than the 500 untracked files that are read, and more than 256 MiB of them.
+  step ~r/^unstaged files corresponding to staged deletions \(git rm --cached\) are not counted against the untracked budget$/,
+       context do
+    for n <- 1..3, do: File.rm!(Path.join(context.cwd, "disk-#{n}.img"))
+    kept = for n <- 1..501, into: %{}, do: {"kept/#{n}.txt", "kept\n"}
+    World.commit!(context.cwd, kept, "Add what is kept")
+    git(context, ~w(rm -q -r --cached kept))
+    sparse(context, "kept/1.txt", 300)
+
+    context = refresh(context)
+    assert %{"branchChanges" => %{"insertions" => _}} = status = status(context)
+    refute Map.has_key?(status, "branchChangesUnavailable")
+    assert %{"insertions" => 2} = status_files(context)["notes.md"]
+    context
+  end
+
+  # A file of `mib` MiB that takes no room on the disk.
+  defp sparse(context, file, mib) do
+    File.open!(Path.join(context.cwd, file), [:write, :raw], fn io ->
+      {:ok, _} = :file.position(io, mib * 1024 * 1024)
+      :ok = :file.truncate(io)
+    end)
+  end
 end

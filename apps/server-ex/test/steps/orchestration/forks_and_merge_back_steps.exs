@@ -1661,19 +1661,7 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
   end
 
   step "the project's folder was changed since", context do
-    project = World.project(context, "demo")
-    moved = HalC2.Test.Mc.tmp_dir(context.mc, "demo-moved")
-    File.cp_r!(project.root, moved)
-
-    {:ok, _} =
-      HalC2.Projects.mutate(%{
-        "type" => "project.update",
-        "projectId" => project.id,
-        "workspaceRoot" => moved
-      })
-
-    World.await_row(project.id, &(&1["workspaceRoot"] == moved))
-    Map.put(context, :moved_to, moved)
+    Map.put(context, :moved_to, World.move_project(context, "demo"))
   end
 
   step "the user forks the thread at one of its replies", context do

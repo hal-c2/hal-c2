@@ -111,6 +111,7 @@ const KEY: Record<string, string> = {
 /** A palette entry: a command that dispatches this action is defined. */
 const PALETTE: Record<string, string> = {
   "composer.fresh.dismiss": "composer.fresh.dismiss",
+  "newThread.open": "newThread.open",
   "composer.attachment.remove": "composer.attachment.remove",
   "composer.attachment.retry": "composer.attachment.retry",
   "composer.branchPicker.toggle": "composer.branchPicker.toggle",

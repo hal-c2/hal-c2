@@ -575,6 +575,28 @@ Feature: GitHub Markdown in a page
         | MC   | Ada   |
         """
 
+    # An edit names its row by where it is, so one from an older table could land on another.
+    @mc
+    Scenario: A cell edited from an older read of the table is refused
+      Given the page "Plan" imported from:
+        """
+        # Plan
+
+        | Step | Owner |
+        | ---- | ----- |
+        | MC   | Ada   |
+        | QML  | Grace |
+        """
+      And the user has read the table of "Plan"
+      When another device adds a row above "QML" in the table of "Plan"
+      And the user changes the "Owner" of "QML" to "Barbara" in the table they read
+      Then the user is told the table changed since they read it
+      And the table of "Plan" has the rows:
+        | Step | Owner |
+        | MC   | Ada   |
+        |      |       |
+        | QML  | Grace |
+
     @mc
     Scenario: A cell can hold formatting and an escaped pipe
       Given the page "Plan" imported from:

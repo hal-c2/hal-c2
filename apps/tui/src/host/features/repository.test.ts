@@ -77,7 +77,7 @@ async function openActions(
       menus.push(spec);
       return onUpdate;
     },
-    state: { set: () => {} },
+    state: { get: () => null, set: () => {} },
     status: (text: string) => statuses.push(text),
     track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
     ...over,
@@ -172,6 +172,7 @@ describe("pull request actions", () => {
           }),
         },
         state: {
+          get: () => null,
           set: (key: string, value: { rows: typeof rows }) => {
             if (key === "pullRequests") rows = value.rows;
           },
@@ -276,7 +277,7 @@ it("says why publishing stops when the checkout's machine cannot say who is sign
     client: { discoverSourceControl: () => Promise.reject(new Error("studio is away")) },
     store: { getState: () => ({ vcsStatus: null }) },
     workspace: () => ({ projectId: "p1", cwd: "/repo" }),
-    state: { set: () => {} },
+    state: { get: () => null, set: () => {} },
     status: (text: string, kind: string) => statuses.push([text, kind]),
     track: <T>(promise: Promise<T>) => promise,
   } as unknown as FeatureKit;
@@ -376,7 +377,7 @@ describe("menus of a checkout's refs", () => {
         },
         store: { getState: () => ({ vcsStatus: null }) },
         workspace: () => ({ projectId: "p1", cwd: "/repo" }),
-        state: { set: () => {} },
+        state: { get: () => null, set: () => {} },
         status: (text: string) => statuses.push(text),
         track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
       } as unknown as FeatureKit;
@@ -428,7 +429,7 @@ describe("a branch out in another checkout", () => {
         cwd,
       }),
       menu: (spec: Menu) => void menus.push(spec),
-      state: { set: () => {} },
+      state: { get: () => null, set: () => {} },
       status: () => {},
       track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
     } as unknown as FeatureKit;
@@ -496,7 +497,7 @@ describe("the worktrees of a project on several machines", () => {
         return ({ options }: { options: Row[] }) => updates.push(options);
       },
       status: () => {},
-      state: { set: () => {} },
+      state: { get: () => null, set: () => {} },
       track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
     } as unknown as FeatureKit;
     const settle = async () => {

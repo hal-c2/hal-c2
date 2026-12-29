@@ -28,7 +28,8 @@ const callsTo = (ctx: World, method: string) =>
   ctx.fake!.calls.filter((call) => call.method === method).map((call) => [...call.args]);
 
 export async function command(ctx: World, title: string) {
-  await ready(ctx);
+  // Another world may have booted the client already, on threads of its own.
+  await (ctx.app ? settle(ctx) : ready(ctx));
   await chooseCommand(ctx, title);
   await settle(ctx);
 }

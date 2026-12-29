@@ -259,6 +259,11 @@ const VcsStatusLocalShape = {
       deletions: NonNegativeInt,
     }),
   ),
+  /**
+   * Set, with no `branchChanges`, when the untracked files are too big to count (over
+   * 256 MiB): the totals are unknown, and `workingTree` counts no line of those files.
+   */
+  branchChangesUnavailable: Schema.optional(Schema.Boolean),
 };
 
 const VcsStatusRemoteShape = {
