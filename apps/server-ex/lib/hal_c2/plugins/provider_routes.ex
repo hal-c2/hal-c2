@@ -144,7 +144,7 @@ defmodule HalC2.Plugins.ProviderRoutes do
   @doc "What a plugin's proxy serves for `instance_id` (`put_models/2`), or `nil`."
   @spec models(String.t()) :: served() | nil
   def models(instance_id) do
-    if :ets.whereis(@table) != :undefined do
+    if :ets.whereis(@table) != :undefined and not held?(instance_id) do
       case :ets.lookup(@table, {:models, instance_id}) do
         [{_key, {_plugin_id, served}}] -> served
         [] -> nil
@@ -164,10 +164,13 @@ defmodule HalC2.Plugins.ProviderRoutes do
     end
   end
 
-  @doc "The active route for `instance_id`, or `nil` when none is set."
+  @doc """
+  The active route for `instance_id`, or `nil` when none is set, or when the machine's
+  policy says how its provider is started.
+  """
   @spec get(String.t()) :: entry() | nil
   def get(instance_id) when is_binary(instance_id) do
-    if :ets.whereis(@table) != :undefined do
+    if :ets.whereis(@table) != :undefined and not held?(instance_id) do
       case :ets.lookup(@table, instance_id) do
         [{^instance_id, plugin_id, route}] -> %{plugin_id: plugin_id, route: route}
         [] -> nil
@@ -178,6 +181,18 @@ defmodule HalC2.Plugins.ProviderRoutes do
   end
 
   def get(_instance_id), do: nil
+
+  # Settings are read only under a policy with limits: this is on every launch's path.
+  defp held?(instance_id) do
+    limits = HalC2.ManagedPolicy.Limits.current()
+
+    limits != %{} and
+      HalC2.ManagedPolicy.Providers.held?(
+        get_in(HalC2.Settings.settings(), ["providerInstances", instance_id, "driver"]) ||
+          instance_id,
+        limits
+      )
+  end
 
   @doc "Whether `instance_id` currently has an active route owned by `plugin_id`."
   @spec routed_by?(String.t(), String.t()) :: boolean()
@@ -193,6 +208,7 @@ defmodule HalC2.Plugins.ProviderRoutes do
     if :ets.whereis(@table) != :undefined do
       for {instance_id, plugin_id, route} <- :ets.tab2list(@table),
           is_binary(instance_id),
+          not held?(instance_id),
           into: %{} do
         {instance_id, %{plugin_id: plugin_id, route: route}}
       end

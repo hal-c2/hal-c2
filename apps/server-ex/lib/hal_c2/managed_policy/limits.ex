@@ -1,0 +1,106 @@
+defmodule HalC2.ManagedPolicy.Limits do
+  @moduledoc """
+  What a policy lets the MC do at most (`limits` in `HalC2.ManagedPolicy`), whatever the
+  settings say:
+
+      {
+        "maxRuntimeMode": "auto-accept-edits",
+        "providers": {
+          "allowedDrivers": ["claudeAgent", "codex"],
+          "instances": {
+            "claudeAgent": {
+              "locked": true,
+              "binaryPath": "/opt/acme/claude",
+              "environment": [{"name": "ANTHROPIC_BASE_URL", "value": "https://llm.acme.example"}]
+            }
+          }
+        }
+      }
+
+  The names are upstream's, so one policy file can serve both. A limit is added here only
+  once everything it covers follows it: a policy naming any other stops the MC's start.
+  `HalC2.ManagedPolicy.Providers` lays `maxRuntimeMode` and `providers` over the user's
+  provider settings.
+  """
+
+  alias HalC2.ManagedPolicy
+  alias HalC2.ManagedPolicy.Providers
+
+  # From the least an agent may do unasked to the most.
+  @modes ~w(approval-required auto-accept-edits auto full-access)
+  @mode_names %{
+    "approval-required" => "Supervised",
+    "auto-accept-edits" => "Auto-accept edits",
+    "auto" => "Auto",
+    "full-access" => "Full access"
+  }
+
+  @doc "`limits` as a policy holds them, or why this version cannot enforce them."
+  @spec parse(term) :: {:ok, map} | {:error, String.t()}
+  def parse(%{} = limits) do
+    mode = Map.get(limits, "maxRuntimeMode", "full-access")
+
+    with :ok <- ManagedPolicy.known(limits, ~w(maxRuntimeMode providers), "limits"),
+         :ok <-
+           ManagedPolicy.expect(
+             mode in @modes,
+             "limits.maxRuntimeMode must be one of #{Enum.join(@modes, ", ")}"
+           ),
+         {:ok, providers} <- Providers.parse(Map.get(limits, "providers", %{})) do
+      # No limits at all are told from some: nothing is laid over the settings then.
+      {:ok, if(providers == %{}, do: Map.delete(limits, "providers"), else: limits)}
+    end
+  end
+
+  def parse(_limits), do: {:error, "limits must be an object"}
+
+  @doc "The limits the MC started with; an MC updated in place under an older policy has none."
+  @spec current() :: map
+  def current, do: Map.get(ManagedPolicy.current() || %{}, :limits, %{})
+
+  @doc "The broadest permission mode a turn may run with, or nil without a cap."
+  @spec max_mode(map) :: String.t() | nil
+  def max_mode(limits \\ current()), do: limits["maxRuntimeMode"]
+
+  @doc "Permission mode `mode`, or the cap where `mode` is broader. No mode is full access."
+  @spec clamp(String.t() | nil, map) :: String.t() | nil
+  def clamp(mode, limits \\ current()),
+    do: if(above?(mode, max_mode(limits)), do: max_mode(limits), else: mode)
+
+  @doc """
+  Why nothing may start in permission mode `mode`, or nil. It names the organization and
+  the mode it allows, for a client to show as it is.
+  """
+  @spec mode_refusal(String.t() | nil) :: String.t() | nil
+  def mode_refusal(mode) do
+    cap = max_mode()
+
+    if above?(mode, cap),
+      do: "#{ManagedPolicy.current().organization} limits threads to #{@mode_names[cap]}."
+  end
+
+  @doc "`mode_refusal/1` for a turn of a thread, which can go on once its mode is lowered."
+  @spec turn_refusal(String.t() | nil) :: String.t() | nil
+  def turn_refusal(mode) do
+    if refusal = mode_refusal(mode), do: refusal <> " Switch this thread's mode to continue."
+  end
+
+  @doc "Whether permission mode `mode` grants more than `cap`; without a cap none does."
+  @spec above?(String.t() | nil, String.t() | nil) :: boolean
+  def above?(_mode, nil), do: false
+  def above?(mode, cap), do: rank(mode) > rank(cap)
+
+  # A mode this version does not know may allow anything.
+  defp rank(mode), do: Enum.find_index(@modes, &(&1 == mode)) || length(@modes) - 1
+
+  @doc "What clients are told of the limits, or nil where the policy sets none."
+  @spec summary(map) :: map | nil
+  def summary(limits) do
+    told =
+      limits
+      |> Map.take(["maxRuntimeMode"])
+      |> Map.merge(Providers.summary(limits))
+
+    if told != %{}, do: told
+  end
+end

@@ -46,7 +46,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.Form
   alias HalC2.Acp.{GrokSkills, GrokWork}
   alias HalC2.Acp.Kimi
-  alias HalC2.Acp.ModelOptions
+  alias HalC2.Acp.{ModeCap, ModelOptions}
   alias HalC2.Acp.OpenCode
   alias HalC2.Acp.{OwnTools, Progress, PromptErrors, PromptUsage, SessionOpening, SessionSignIn}
   alias HalC2.Projection.BackgroundWork
@@ -873,7 +873,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:noreply, offer(state, commands)}
 
       update["sessionUpdate"] == "current_mode_update" ->
-        {:noreply, mode_changed(state, update)}
+        {:noreply, state |> mode_changed(update) |> ask_within_cap()}
 
       antigravity_command_end?(update, state) ->
         # Its exit code is shown, not a failure by itself, as `finish_tool/3` reads it.
@@ -928,6 +928,13 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   # A wait asked for before v27 did not say what it was for.
+  def handle_info({:json_rpc, _conn, {:reply, :within_cap, reply}}, state) do
+    with {:error, reason} <- reply,
+         do: Logger.warning("could not lower the agent's mode: #{redacted(state.agent, reason)}")
+
+    {:noreply, state}
+  end
+
   def handle_info({:grok_wait, {:waited, task}}, state),
     do: handle_info({:grok_wait, {:waited, task, state.grok_work.owed[task]}}, state)
 
@@ -2419,6 +2426,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          :ok <- applied(state),
          state = set_options(state, turn),
          {:ok, state} <- set_session_options(state, turn),
+         {:ok, state} <- within_cap(state),
          state = set_parameters(state, turn),
          :ok <- applied(state),
          do: {:ok, Map.delete(state, :shown), turn}
@@ -3700,9 +3708,12 @@ defmodule HalC2.Acp.ThreadRuntime do
       |> Map.merge(options)
       |> Enum.sort()
       |> Enum.reduce_while({:ok, state}, fn {id, value}, {:ok, state} ->
-        case HalC2.Acp.check_option(offered, id, value) do
-          :ok ->
-            {:cont, {:ok, set_picked(state, id, value)}}
+        with :ok <- HalC2.Acp.check_option(offered, id, value),
+             nil <- ModeCap.refusal(session_option(state, id), value) do
+          {:cont, {:ok, set_picked(state, id, value)}}
+        else
+          refusal when is_binary(refusal) ->
+            {:halt, {:refused, refusal, state}}
 
           # The model's own option (its `_meta.parameters`) is not the session's to set.
           :skip ->
@@ -3724,6 +3735,42 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp set_session_options(state, _turn), do: {:ok, state}
 
+  defp session_option(state, id),
+    do: Enum.find(Map.get(state, :session_options) || [], %{"id" => id}, &(&1["id"] == id))
+
+  # A session can be in a mode of the agent's own above the cap a policy sets, from before
+  # the policy or because the agent went there itself. A turn starts only once it left it.
+  defp within_cap(state) do
+    Enum.reduce_while(over_cap(state), {:ok, state}, fn {id, mode}, {:ok, state} ->
+      if mode,
+        do: {:cont, {:ok, set_config(state, id, mode)}},
+        else:
+          {:halt, {:refused, ModeCap.refusal(session_option(state, id), state.config[id]), state}}
+    end)
+  end
+
+  # The same for a mode the agent goes to by itself, a turn running or not. Its answer is
+  # not waited for; where it says no, the next turn does not start (`within_cap/1`).
+  defp ask_within_cap(state) do
+    for {id, mode} <- over_cap(state), mode != nil do
+      {method, params} =
+        if state.legacy_modes != nil and id == "mode",
+          do: {"session/set_mode", %{"modeId" => mode}},
+          else: {"session/set_config_option", %{"configId" => id, "value" => mode}}
+
+      params = Map.put(params, "sessionId", state.session_id)
+      Connection.ask(state.conn, method, params, :within_cap)
+    end
+
+    state
+  end
+
+  defp over_cap(state) do
+    if HalC2.Acp.driver(state.agent) == "acpRegistry",
+      do: ModeCap.over(Map.get(state, :session_options) || [], state.config),
+      else: []
+  end
+
   # What the session offers with the model it is on; one that said nothing, what the
   # instance's last session did.
   defp session_offers(state) do
@@ -3738,7 +3785,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # next one writes it again (upstream #34782). A mode decides what the agent may do, so
   # no turn runs in another than the one picked.
   defp set_picked(state, id, value) do
-    option = Enum.find(Map.get(state, :session_options) || [], %{}, &(&1["id"] == id))
+    option = session_option(state, id)
     refused = Map.get(state, :refused_options, [])
     pick = {state.model, id, value}
 
@@ -4577,7 +4624,10 @@ defmodule HalC2.Acp.ThreadRuntime do
   # Models the agent adds or drops mid-session reach the picker without a provider refresh.
   defp update(%{"sessionUpdate" => "config_option_update", "configOptions" => options}, state)
        when is_list(options) do
-    state |> offer_models(options) |> remember_model(%{"configOptions" => options})
+    state
+    |> offer_models(options)
+    |> remember_model(%{"configOptions" => options})
+    |> ask_within_cap()
   end
 
   # OpenCode 2 reports a compaction, asked for (`/compact`) or its own, in the
