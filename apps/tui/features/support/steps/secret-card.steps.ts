@@ -192,6 +192,16 @@ step(
     expect(said).toContain("Enter submit");
     expect(await settle(ctx)).toContain("GitHub token");
     expect(findObject(ctx, "userInputAnswer").get("focused")).toBe(true);
+    // Nor do a long address and other requests beside it push the field off the screen.
+    const signInUrl = `${SIGN_IN}?state=${"0123456789".repeat(20)}`;
+    const reason = "The deploy needs it. ".repeat(24).trim();
+    await asks(
+      ctx,
+      ...[1, 2, 3].map((at) => secretCard(at, { label: `Token ${at}`, reason, signInUrl }, at)),
+    );
+    const small = await settle(ctx);
+    expect(small).toContain(NOTE.slice(0, 40));
+    expect(small).toContain("Enter submit");
   },
 );
 

@@ -12,6 +12,8 @@ export interface QuestionLines {
   readonly lines: ReadonlyArray<TimelineLine>;
   /** The cells the lines are drawn in. */
   readonly width: number;
+  /** The rows they take at that width. */
+  readonly rows: number;
 }
 
 /**
@@ -42,10 +44,15 @@ export function questionLines(
       const [last = []] = wrapChunks(rows[left - 1]!, width - 2);
       const shown = [...rows.slice(0, left - 1), [...last, chunk(" …", { fg: palette.dim })]];
       lines.push(...shown.map((chunks) => textLine({ ...block, text: { chunks: [...chunks] } })));
+      left = 0;
       break;
     }
     lines.push(textLine(block));
     left -= rows.length;
   }
-  return { lines, width: rtl ? Math.min(width, widest + (cut ? 2 : 0)) : width };
+  return {
+    lines,
+    width: rtl ? Math.min(width, widest + (cut ? 2 : 0)) : width,
+    rows: most - left,
+  };
 }

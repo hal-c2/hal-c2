@@ -1809,7 +1809,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           : null,
       ),
       drawnQuestion: current.secret
-        ? secretLines(current, labelRoom, rtl, palette)
+        ? secretLines(current, labelRoom, rtl, palette, options.size().rows)
         : questionLines(current.question, labelRoom, rtl, palette),
       hint: [
         ...(current.multiSelect
@@ -3606,6 +3606,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     dispatch,
     composeMode,
     resize: () => {
+      publishQuestion();
       if (imageViewer) viewImage(shownImages);
     },
     paneReplaced: () => diff.open || imageViewer !== null,
