@@ -13,6 +13,7 @@ async function pageOn(
 ) {
   const mc = { hosts, capabilities, version: 1, sent: [] as Json[] };
   const said: string[] = [];
+  const hidden: boolean[] = [];
   let submit: ((text: string) => void) | null = null;
   let yes: (() => void) | null = null;
   let changes = 0;
@@ -33,7 +34,8 @@ async function pageOn(
     confirm: (_question: string, agreed: () => void) => {
       yes = agreed;
     },
-    ask: (_field: unknown, next: (text: string) => void) => {
+    ask: (field: { secret?: boolean }, next: (text: string) => void) => {
+      hidden.push(field.secret === true);
       submit = next;
     },
     track: (call: Promise<unknown>) => {
@@ -75,6 +77,8 @@ async function pageOn(
   return {
     mc,
     said,
+    /** Whether each field asked for so far drew dots. */
+    hidden,
     page,
     settled,
     changes: () => changes,
@@ -147,6 +151,20 @@ describe("the tokens of source control hosts", () => {
     ]);
     expect(at.said).toEqual(["Saved the token for github.example.com."]);
     expect(at.changes()).toBe(1);
+  });
+
+  test("without secret providers the token is typed at once, and never drawn", async () => {
+    const at = await pageOn({}, { sourceControlHostTokens: true });
+    at.press("host:github.com");
+    at.press("host-token");
+    expect(at.hidden).toEqual([true]);
+    await at.type("ghp_new");
+    expect(at.mc.sent).toEqual([
+      {
+        theme: "dark",
+        sourceControlHosts: { "github.com": { provider: "github", token: { value: "ghp_new" } } },
+      },
+    ]);
   });
 
   test("an empty token changes nothing", async () => {
