@@ -1116,6 +1116,8 @@ settings/updates.feature:A successful update names*
 settings/updates.feature:Updating every machine confirms*
 settings/updates.feature:The user copies the update command*
 settings/updates.feature:Copying the update command says*
+settings/updates.feature:Away from a checkout the command*
+settings/updates.feature:A server no command is known*
 settings/updates.feature:A copy that fails*
 settings/updates.feature:A dismissed update notice*
 settings/updates.feature:A failed server update*

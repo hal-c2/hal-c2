@@ -1092,6 +1092,8 @@ source-control/push-pull-and-default-branch.feature: A tracked branch honours it
 source-control/push-pull-and-default-branch.feature: Create PR publishes to a separate push address
 source-control/push-pull-and-default-branch.feature: Push and create PR checks the configured destination
 source-control/push-pull-and-default-branch.feature: The default-branch confirmation on the terminal client and phone
+source-control/refs-and-branches.feature: A thread in a worktree goes back to its subfolder project
+source-control/refs-and-branches.feature: Picking a branch in a subfolder project keeps the thread in the project folder
 source-control/repository-discovery-clone-publish.feature: A clone given an earlier clone's project opens that project
 source-control/review-diffs.feature: Choosing what to compare against
 source-control/review-diffs.feature: Commenting on lines adds review context to the composer

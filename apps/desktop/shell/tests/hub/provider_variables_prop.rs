@@ -112,7 +112,7 @@ struct Model {
     /// What the environment holds under the names the user has not touched,
     /// or that another client removed it.
     kept: BTreeMap<String, Option<Json>>,
-    /// The last save was refused, or one before it was after it was sent.
+    /// The last save was refused: no later one was waiting for it to end.
     failed: bool,
     /// The last edit asked for a save: no row had a name that cannot be used.
     sent: bool,
@@ -392,18 +392,13 @@ impl Model {
             self.push();
         }
         let payload = self.hub.mc.calls.borrow()[index].2.clone();
-        if payload["version"] != json!(self.version) {
+        let stale = (payload["version"] != json!(self.version)).then(stale);
+        if let Some(error) = stale.or_else(|| (!accepted).then(|| failure("Refused"))) {
             let calls = self.hub.mc.calls.borrow().len();
-            self.hub.mc.reply(&self.hub.engine, index, Err(stale()));
-            // One that does not read again gave up.
+            self.hub.mc.reply(&self.hub.engine, index, Err(error));
+            // Nothing is read after it: it is not tried again, and no later
+            // save, which carries every row, was waiting for it.
             self.failed |= self.hub.mc.calls.borrow().len() == calls;
-            return Ok(());
-        }
-        if !accepted {
-            self.failed = true;
-            self.hub
-                .mc
-                .reply(&self.hub.engine, index, Err(failure("Refused")));
             return Ok(());
         }
         let mut next = Vec::new();
