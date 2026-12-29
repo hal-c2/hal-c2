@@ -11,6 +11,10 @@ A project's section lists the files that count (see below), and shows only when 
 Sections start collapsed, and each device remembers which ones you opened. Collapse a section to put
 the project out of the way; the files stay as they are.
 
+In the terminal client, a project on another connected machine has a section too, named with its
+machine, and its files are edited there. While that machine is out of reach its open page says so and
+keeps what you typed.
+
 From elsewhere, choose **Edit as a page** on a file in the Files tab, in the file viewer, on a file
 link in a chat, or from the command palette: it goes to the file in the Space view. Or ask an agent
 to open the file as a page; it uses the `hal_c2_page_open_file` tool. A file's page belongs to its

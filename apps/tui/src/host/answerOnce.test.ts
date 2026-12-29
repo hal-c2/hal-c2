@@ -63,7 +63,7 @@ const STEP_MS = 60;
 const NEWS: News[] = ["a press", "a second press", "the first is over", "the next", "a reconnect"];
 // All of it fits in the gap: the presses are the user's two fast ones.
 expect(NEWS.length * STEP_MS).toBeLessThan(ANSWER_GAP_MS);
-/** The two presses are alike: one order of them is enough. */
+/** The two presses are alike: one order of them is enough, so no order begins with the second. */
 const ORDERS = orders(NEWS).filter(
   (order) => order.indexOf("a press") < order.indexOf("a second press"),
 );
@@ -135,7 +135,15 @@ async function inEveryOrder(kind: keyof typeof KINDS, list: News[][], reuses: bo
 }
 
 describe.each(["approval", "question"] as const)("an answer to one %s", (kind) => {
-  it("never answers the next, whatever comes first", () => inEveryOrder(kind, ORDERS, false));
+  it.each(NEWS.filter((news) => news !== "a second press"))(
+    "never answers the next when %s comes first",
+    (first) =>
+      inEveryOrder(
+        kind,
+        ORDERS.filter((order) => order[0] === first),
+        false,
+      ),
+  );
 
   // Claude asks again under an answered request's id.
   it("never answers the next under the same id", () =>
