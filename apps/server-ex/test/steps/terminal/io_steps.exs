@@ -595,7 +595,7 @@ defmodule HalC2.Steps.Terminal.Io do
 
     File.write!(path, """
     #!/bin/sh
-    trap '#{asked}' TERM
+    trap #{sh(asked)} TERM
     echo ready
     while :; do sleep 0.1; done
     """)
