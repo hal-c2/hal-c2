@@ -149,7 +149,7 @@ jobs:
     needs: preflight
     runs-on: ${{ matrix.runner }}
     # The Windows rows are expected to fail until the MC and desktop build
-    # there (hal-c2/hal-c2#1243, hal-c2/hal-c2#1484, hal-c2/hal-c2#1568,
+    # there (hal-c2/hal-c2#1243, hal-c2/hal-c2#1484,
     # hal-c2/hal-c2#1079); they run weekly so that work has a target. They
     # are disabled in release-platforms.json, so a tag never waits on them.
     continue-on-error: ${{ matrix.os == 'windows' }}
