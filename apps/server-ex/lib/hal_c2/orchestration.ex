@@ -6807,7 +6807,8 @@ defmodule HalC2.Orchestration do
   defp thread_fields("thread.unsnooze", _, thread, _), do: snooze_fields(thread, nil, nil)
 
   # Pinning is a promotion: a settled thread is active again, as returned now (where an
-  # unpin leaves it, upstream #29602), and a snooze is spent. A re-pin keeps its place, so a raced duplicate cannot move a thread the user placed.
+  # unpin leaves it, upstream #29602), and a snooze is spent. A re-pin keeps its place, so
+  # a raced duplicate cannot move a thread the user placed.
   defp thread_fields("thread.pin", command, thread, at) do
     unsettled =
       if thread["settledOverride"] == "settled",
