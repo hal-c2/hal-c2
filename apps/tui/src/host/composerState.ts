@@ -4881,7 +4881,13 @@ export function createComposer(options: ComposerOptions): Composer {
       if (leftRunning(detail)) stopLeftRunning(detail.id);
       return;
     }
-    void track(client.interrupt(detail.id).catch(() => {}));
+    void track(
+      client
+        .interrupt(detail.id)
+        .catch((error: unknown) =>
+          store.setStatus(`Failed to stop the turn. ${errorText(error)}`, "error"),
+        ),
+    );
     if (detail.latestTurn) options.onInterrupt?.(detail.latestTurn.turnId);
     store.setStatus("Interrupt sent.", "success");
   };

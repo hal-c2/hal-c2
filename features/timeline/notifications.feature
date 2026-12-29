@@ -238,6 +238,28 @@ Feature: Alerts when a thread needs the user
     Given Claude watches a command with a monitor
     When the monitor wakes the thread with each new line
     Then the user gets no completion alert for those wakes
+
+  # The MC says what started a thread's latest run when the user did not (`latestRunWokenBy`).
+  @shared @backlog-desktop @backlog-mobile
+  Scenario Outline: The alert for a run the user did not start says what started it
+    Given the thread "Tax fix" is working in the background on a run started by <cause>
+    When "Tax fix" finishes its turn
+    Then the alert for "Tax fix" says it was <cause>
+
+    Examples:
+      | cause               |
+      | a pull request      |
+      | a delegated task    |
+      | a scheduled task    |
+      | a restart of the MC |
+
+  # An older client reads a cause added later as an automatic run.
+  @shared @backlog-desktop @backlog-mobile
+  Scenario: The alert for a run started by something the client does not know says it was automatic
+    Given the thread "Tax fix" is working in the background on a run started by something new
+    When "Tax fix" finishes its turn
+    Then the alert for "Tax fix" says it was something automatic
+
   # Upstream #25866: queuing another message on a thread waiting for approval or input re-announced the same pending request.
   @shared @backlog-desktop @backlog-mobile
   Scenario: A pending approval or input request is announced once while waiting

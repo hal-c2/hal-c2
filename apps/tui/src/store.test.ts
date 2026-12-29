@@ -575,6 +575,22 @@ describe("threads found by what was said in them", () => {
     expect(said()).toEqual([]);
   });
 
+  it("keep which message it was, where the MC says", async () => {
+    const { store, asked } = searching();
+    store.setFilter("rate");
+    const found = { snippet: "the rate", messageCreatedAt: at };
+    const matches = [
+      { ...found, threadId: "t1", source: "user" },
+      { ...found, threadId: "t2", source: "assistant", messageCreatedAt: null },
+      { threadId: "t3", snippet: "the rate" },
+    ];
+    asked[0]!.answer.resolve({ matches, unasked: [] });
+    await Bun.sleep(0);
+    expect([...store.getState().messageMatches.places]).toEqual([
+      ["t1", { role: "user", createdAt: at, query: "rate" }],
+    ]);
+  });
+
   it("are forgotten when the search is left before its answer", async () => {
     const { store, finds, said, queries } = searching();
     store.setFilter("rate");

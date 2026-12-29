@@ -1588,7 +1588,7 @@ Feature: Updating the server, the desktop app and providers
     # Upstream #33538: each MC cached the newest provider version for an hour, so a new release
     # showed on some machines only, and "Check for updates" checked the app alone.
     # The MC's half: it looks again when a client asks. Each client asks every machine.
-    @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
+    @backlog-desktop @backlog-mobile @mc @shared
     Scenario: Checking for updates also checks providers on every connected machine
       Given "laptop" and "desk" last looked up Claude's newest version before its new release
       When the user checks for updates

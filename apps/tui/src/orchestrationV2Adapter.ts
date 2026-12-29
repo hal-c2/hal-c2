@@ -125,6 +125,10 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly openRequests?: ReadonlyArray<OpenRequest>;
     /** Its latest run was a wake, not something the user wrote. */
     readonly latestRunAutomatic?: boolean;
+    /** What started it when the user did not: one of the MC's kinds, or one newer than this client. */
+    readonly latestRunWokenBy?: string;
+    /** The request whose title could not be made, until a title is asked for or set again. */
+    readonly titleFailed?: { readonly requestId: string };
     /** A monitor its agent set still runs, and wakes it with each line. */
     readonly monitored?: boolean;
     /** It waits on a secret, which only the user can give. */
@@ -322,6 +326,8 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     hasPendingUserInput: questions.length > 0,
     ...(openRequests.length === 0 ? {} : { openRequests }),
     ...(thread.latestRunAutomatic ? { latestRunAutomatic: true } : {}),
+    ...(thread.latestRunWokenBy ? { latestRunWokenBy: thread.latestRunWokenBy } : {}),
+    ...(thread.titleFailed ? { titleFailed: { requestId: thread.titleFailed.requestId } } : {}),
     ...((thread.runningBackgroundTasks ?? []).some((task) => task.taskType === "monitor")
       ? { monitored: true }
       : {}),
@@ -1076,9 +1082,9 @@ export interface TuiRunStop {
   readonly unresponsive: boolean;
 }
 
-/** Who stopped the latest turn (`latestTurn`), when an agent did. */
-export interface AgentStop {
-  readonly stoppedBy: "agent";
+/** Who stopped the latest turn (`latestTurn`), when the user did not: another agent, or its provider. */
+export interface OtherStop {
+  readonly stoppedBy: "agent" | "provider";
   readonly stopReason?: string;
 }
 
@@ -1100,23 +1106,33 @@ export function runStopOf(
       };
 }
 
-/** An agent's stop of the run and why, unless the user had to force the stop it asked for. */
-function agentStop(
+/** What the result of a stop says when the user, or an agent, asked for it. */
+const ASKED_STOP = /\bby (the )?user\b|^Stopped by an agent\b|^Run interrupted before\b/;
+
+/**
+ * Who stopped the run and why, when the user did not: an agent, unless the user had to force
+ * the stop it asked for, or the provider when nobody asked.
+ */
+function otherStop(
   { turnItems }: Pick<OrchestrationV2ThreadProjection, "turnItems">,
   runId: string,
-): AgentStop | null {
+): OtherStop | null {
   const asked = turnItems.findLast(
     (item) => item.type === "run_interrupt_request" && item.runId === runId,
   );
-  if (asked?.type !== "run_interrupt_request" || asked.stoppedBy !== "agent") return null;
-  // The request keeps who asked first; only the result says that the user forced it.
-  const forced = turnItems.some(
-    (item) =>
-      item.type === "run_interrupt_result" &&
-      item.runId === runId &&
-      item.message.startsWith("Force stopped by user"),
+  const result = turnItems.findLast(
+    (item) => item.type === "run_interrupt_result" && item.runId === runId,
   );
-  if (forced) return null;
+  const said = result?.type === "run_interrupt_result" ? result.message : null;
+  if (asked === undefined) {
+    // The request may be on a page that is not loaded: the result then says who asked.
+    if (said === null || ASKED_STOP.test(said)) return null;
+    const why = said === "Stopped by the provider" ? "" : oneLine(plainLines(said)).trim();
+    return { stoppedBy: "provider", ...(why === "" ? {} : { stopReason: why }) };
+  }
+  if (asked.type !== "run_interrupt_request" || asked.stoppedBy !== "agent") return null;
+  // The request keeps who asked first; only the result says that the user forced it.
+  if (said?.startsWith("Force stopped by user")) return null;
   // What the MC writes where the agent gave no reason.
   const reason =
     asked.message === "Interrupt requested" ? "" : oneLine(plainLines(asked.message)).trim();
@@ -1671,7 +1687,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
             assistantMessageId: latestRun.assistantMessageId,
             // A run the MC cut off says which (the timeline names it, not the user).
             ...(latestRun.cutOffBy === undefined ? {} : { cutOffBy: latestRun.cutOffBy }),
-            ...(latestRun.status === "interrupted" ? agentStop(projection, latestRun.runId) : {}),
+            ...(latestRun.status === "interrupted" ? otherStop(projection, latestRun.runId) : {}),
             ...(latestRun.sourcePlanRef === undefined
               ? {}
               : {

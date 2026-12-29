@@ -31,6 +31,8 @@ interface HoldWorld extends TurnWorld, ScrollWorld {
   thoughts?: number;
   /** Lets an output the MC is still reading arrive. */
   arrives?: () => Promise<void>;
+  /** How the scenario sends a message, when its MC does not take it. */
+  send?: () => Promise<void>;
 }
 
 /** The screen row that shows `text`. */
@@ -226,6 +228,7 @@ step("a thread from before runs existed", async (ctx: HoldWorld) => {
 });
 
 step("the user sends a message", async (ctx: HoldWorld) => {
+  if (ctx.send) return ctx.send();
   await typeText(ctx, "Round per line");
   await snapshot(ctx);
   await pressKey(ctx, "Enter");

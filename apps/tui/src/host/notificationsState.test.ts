@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import type { OrchestrationShellSnapshot } from "../connection.ts";
-import { nextThreadAlerts, threadTransitions } from "./notificationsState.ts";
+import { nextThreadAlerts, startedBy, threadTransitions } from "./notificationsState.ts";
 
 type ShellThread = OrchestrationShellSnapshot["threads"][number];
 
@@ -118,6 +118,31 @@ describe("thread alerts", () => {
         turn(2, "completed", { ...woken, ...watching }),
       ),
     ).toEqual(["3: completed"]);
+  });
+
+  it("say what started a run the user did not, and nothing where the MC does not say", () => {
+    const by = (kind?: string) =>
+      startedBy(thread("a", kind === undefined ? {} : { latestRunWokenBy: kind }));
+    expect(by("monitor")).toBe("monitor");
+    for (const unknown of ["weather", "constructor"]) {
+      expect(by(unknown)).toBe("automatic");
+    }
+    expect(by()).toBeNull();
+    expect(startedBy(thread("a", { latestRunAutomatic: true }))).toBeNull();
+
+    // What a woken run asks for is asked of the user as ever.
+    const woken = { latestRunWokenBy: "monitor" };
+    const titles = (after: Record<string, unknown>) =>
+      nextThreadAlerts(
+        [],
+        threadTransitions([thread("a", woken)], [thread("a", { ...woken, ...after })]),
+        null,
+        nextId,
+      ).map((alert) => alert.title);
+    expect(titles({ latestTurn: { turnId: "turn-1", state: "error" } })).toEqual([
+      "Thread failed (monitor)",
+    ]);
+    expect(titles(asks("one"))).toEqual(["Approval needed"]);
   });
 
   it("keep the newest alert per thread and drop none for room", () => {

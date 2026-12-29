@@ -1,4 +1,5 @@
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
+import { drawnLabel } from "../textDirection.ts";
 import { errorText, formatBytes, formatPercent, optionValue, plural } from "./shared.ts";
 
 // `server.getProcessDiagnostics`, `server.getTraceDiagnostics` and
@@ -11,6 +12,8 @@ interface WireProcess {
   readonly command: string;
   /** How long it has run, as `ps` prints it. */
   readonly elapsed?: string;
+  /** The thread whose agent or terminal it is or was started by; an older MC says none. */
+  readonly threadId?: string;
 }
 interface WireProcesses {
   /** The MC's own process: its `elapsed` is the server's uptime. */
@@ -40,7 +43,8 @@ export type ProcessSignal = "SIGINT" | "SIGKILL";
 
 /**
  * Diagnostics: what the MC started and what it costs, the latest failures it
- * recorded, and a way to stop a process. Long lists are cut to the busiest
+ * recorded, and a way to stop a process. What a thread's agent and terminals run is
+ * listed under the thread, which opens from there. Long lists are cut to the busiest
  * processes and the newest failures, with the rest summed up in one line.
  */
 export function diagnosticsSection(host: SectionHost): SettingsSection {
@@ -118,6 +122,26 @@ export function diagnosticsSection(host: SectionHost): SettingsSection {
     );
   };
 
+  const threadOf = (id: string) =>
+    host.store.getState().shell?.threads.find((thread) => thread.id === id);
+  /** A row that opens the thread; `label` gets its title. */
+  const threadRow = (id: string, label: (title: string) => string, value?: string) => {
+    const thread = threadOf(id);
+    return {
+      kind: "row" as const,
+      id: `thread-${id}`,
+      // A settled one may not be in the list, and has no title here until it is opened.
+      label: label(thread ? drawnLabel(thread.title, 60) : "a thread that is not listed"),
+      ...(value === undefined ? {} : { value, clip: true }),
+      run: () => host.openThread(id, thread?.projectId),
+    };
+  };
+  /** What some processes use together. */
+  const use = (list: ReadonlyArray<WireProcess>) => ({
+    cpu: formatPercent(list.reduce((sum, process) => sum + process.cpuPercent, 0)),
+    memory: formatBytes(list.reduce((sum, process) => sum + process.rssBytes, 0)),
+  });
+
   const processPage = (target: WireProcess): SectionItem[] => [
     { kind: "heading", text: `Process ${target.pid}` },
     { kind: "note", text: target.command },
@@ -126,6 +150,9 @@ export function diagnosticsSection(host: SectionHost): SettingsSection {
       text: `CPU ${formatPercent(target.cpuPercent)} · memory ${formatBytes(target.rssBytes)}`,
     },
     { kind: "blank" },
+    ...(target.threadId === undefined
+      ? []
+      : [threadRow(target.threadId, (title) => `Open ${title}`)]),
     {
       kind: "row",
       id: "signal-SIGINT",
@@ -162,11 +189,11 @@ export function diagnosticsSection(host: SectionHost): SettingsSection {
     });
     const busiest = processes.processes.toSorted((a, b) => b.cpuPercent - a.cpuPercent);
     const shown = busiest.slice(0, DIAGNOSTICS_PROCESS_LIMIT);
-    for (const process of shown) {
+    const row = (process: WireProcess, indent = "") =>
       items.push({
         kind: "row",
         id: `process-${process.pid}`,
-        label: `${String(process.pid).padEnd(7)} ${formatPercent(process.cpuPercent).padStart(6)} ${formatBytes(process.rssBytes).padStart(8)}`,
+        label: `${indent}${String(process.pid).padEnd(7)} ${formatPercent(process.cpuPercent).padStart(6)} ${formatBytes(process.rssBytes).padStart(8)}`,
         value: process.command,
         clip: true,
         run: () => {
@@ -174,14 +201,24 @@ export function diagnosticsSection(host: SectionHost): SettingsSection {
           host.refresh();
         },
       });
+    // A thread stands where its busiest process would, with the others of it under that one.
+    for (const [threadId, list] of Map.groupBy(shown, (each) => each.threadId ?? each)) {
+      if (typeof threadId !== "string") {
+        row(threadId);
+        continue;
+      }
+      const all = busiest.filter((process) => process.threadId === threadId);
+      const { cpu, memory } = use(all);
+      const value = `${plural(all.length, "process", "processes")} · ${cpu} · ${memory}`;
+      items.push(threadRow(threadId, (title) => title, value));
+      for (const process of list) row(process, "  ");
     }
     const rest = busiest.slice(DIAGNOSTICS_PROCESS_LIMIT);
     if (rest.length > 0) {
-      const cpu = rest.reduce((sum, process) => sum + process.cpuPercent, 0);
-      const memory = rest.reduce((sum, process) => sum + process.rssBytes, 0);
+      const { cpu, memory } = use(rest);
       items.push({
         kind: "note",
-        text: `… and ${plural(rest.length, "more process", "more processes")} · CPU ${formatPercent(cpu)} · memory ${formatBytes(memory)}`,
+        text: `… and ${plural(rest.length, "more process", "more processes")} · CPU ${cpu} · memory ${memory}`,
       });
     }
     items.push({ kind: "blank" });

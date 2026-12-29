@@ -22,7 +22,7 @@ import {
   presentTuiThread,
   waitsOnBackground,
   type TuiQueuedMessage,
-  type AgentStop,
+  type OtherStop,
   type TuiThreadExtras,
 } from "./orchestrationV2Adapter.ts";
 import { threadTransitions } from "./host/notificationsState.ts";
@@ -1196,19 +1196,19 @@ describe("orchestration V2 TUI presentation", () => {
       type: `run_interrupt_${kind}`,
       ...fields,
     });
-    const stopOf = (by: string, reason: string, message: string) => {
+    const stopOf = (by: string | null, reason: string, message: string | null) => {
       const run = { id: RunId.make("run-1"), threadId, ordinal: 1, status: "interrupted" };
       const times = { requestedAt: now, startedAt: now, completedAt: now, queuePosition: null };
       const turnItems = [
-        signal("request", { message: reason, stoppedBy: by }),
-        signal("result", { message }),
+        ...(by === null ? [] : [signal("request", { message: reason, stoppedBy: by })]),
+        ...(message === null ? [] : [signal("result", { message })]),
       ];
       const thread = presentTuiThread({
         ...base,
         runs: [{ ...run, ...times }],
         turnItems,
       } as never);
-      const { stoppedBy, stopReason } = thread.latestTurn as Partial<AgentStop>;
+      const { stoppedBy, stopReason } = thread.latestTurn as Partial<OtherStop>;
       return [stoppedBy, stopReason];
     };
     const unsaid = "Interrupt requested";
@@ -1219,6 +1219,19 @@ describe("orchestration V2 TUI presentation", () => {
     expect(stopOf("agent", unsaid, "Stopped by an agent")).toEqual(["agent", undefined]);
     expect(stopOf("agent", unsaid, "Force stopped by user")).toEqual([undefined, undefined]);
     expect(stopOf("user", unsaid, "Stopped by user")).toEqual([undefined, undefined]);
+    // Nobody asked: the provider stopped by itself, in its own words when it gave any.
+    expect(stopOf(null, "", "Stopped by the provider")).toEqual(["provider", undefined]);
+    expect(stopOf(null, "", "Turn limit\nreached")).toEqual(["provider", "Turn limit reached"]);
+    // The request may only be out of what is loaded; and one that never says stays as it was.
+    for (const said of [
+      "Stopped by user; the agent did not acknowledge cancellation before the interrupt timeout",
+      "Force stopped by user",
+      "Stopped by an agent: superseded",
+      "Run interrupted before provider start",
+      null,
+    ]) {
+      expect(stopOf(null, "", said)).toEqual([undefined, undefined]);
+    }
   });
 
   it("waits for the subagents at the end of the running turn, not for ones it works beside", () => {
@@ -1443,6 +1456,10 @@ describe("waitsOnBackground", () => {
     expect(shown({})).not.toHaveProperty("waitingOnBackground");
     expect(shown({ goalStatus: "blocked" })?.goalStatus).toBe("blocked");
     expect(shown({})).not.toHaveProperty("goalStatus");
+    // An older MC says neither what woke the thread nor that a title could not be made.
+    const said = { latestRunWokenBy: "monitor", titleFailed: { requestId: "r1" as never } };
+    expect(shown(said)).toMatchObject(said);
+    for (const field of Object.keys(said)) expect(shown({})).not.toHaveProperty(field);
     expect(
       shown({ ...waiting, status: "failed", lastErrorClass: "usage_limit" }),
     ).not.toHaveProperty("waitingOnBackground");

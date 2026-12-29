@@ -15,6 +15,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { refusedFolderOwner } from "../operations/projects.ts";
+import { refusalExplanation } from "../operations/refusalExplanation.ts";
 import { v2Projection, v2ThreadId, v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
 import {
   ClusterDisconnectedError,
@@ -126,6 +127,27 @@ describe("makeV3Session", () => {
 
       expect(error.message).toBe("already a project's folder");
       expect(refusedFolderOwner(error)).toBe("p1");
+    }),
+  );
+
+  it.effect("keeps the MC's full explanation of a command or launch it refused", () =>
+    Effect.gen(function* () {
+      const told = {
+        message: "The disk is full.",
+        explanation: "The disk is full. SQLite said so.",
+      };
+      const { socket } = socketAnswering(() =>
+        Promise.reject(new ClusterRpcError(told.message, told)),
+      );
+      const { client } = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      const input = { commandId: "c1", type: "thread.settle", projectId: "p1" } as never;
+      const command = yield* Effect.flip(
+        client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](input),
+      );
+      const launch = yield* Effect.flip(client[ORCHESTRATION_V2_WS_METHODS.launchThread](input));
+
+      expect(refusalExplanation(command)).toEqual(told);
+      expect(refusalExplanation(launch)).toEqual(told);
     }),
   );
 

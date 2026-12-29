@@ -134,6 +134,7 @@ import {
   type TerminalThread,
 } from "./terminalState.ts";
 import { createLoadBalancingController } from "./loadBalancingState.ts";
+import { explainingRefusals } from "./refusals.ts";
 import { createStatusLog } from "./statusLog.ts";
 import { createMoveController } from "./moveState.ts";
 import {
@@ -454,7 +455,11 @@ export function createHost(given: HostOptions): Host {
   const options: HostOptions = { ...given, copyToClipboard: copiedImages.copyText };
   const { log } = options;
   const client = forgettingDeletedThreads(
-    withFreshRefs(leavingOutRemovedProjects(options.client)),
+    withFreshRefs(
+      leavingOutRemovedProjects(
+        explainingRefusals(options.client, (refusal) => statusLog.explain(refusal)),
+      ),
+    ),
     () => store.getState().shell?.threads ?? [],
     (threadId) => {
       threadView.forgetThread(threadId);
@@ -1543,7 +1548,7 @@ export function createHost(given: HostOptions): Host {
     pane: () => ({ width: layout.chatWidth, rows: layout.panesRows }),
     copyToClipboard: options.copyToClipboard,
     openThread: (threadId, projectId) => {
-      store.followProject(projectId);
+      if (projectId !== undefined) store.followProject(projectId);
       dispatch("thread.open", { key: threadKey(threadId) });
     },
     get origin() {
@@ -2058,6 +2063,11 @@ export function createHost(given: HostOptions): Host {
       case "thread.open": {
         const key = payloadField(payload, "key");
         if (typeof key !== "string") return true;
+        const listed = rowsNow().find((row) => row.kind === "thread" && row.id === idFromKey(key));
+        const place =
+          listed?.kind === "thread" && listed.section === "messages"
+            ? store.getState().messageMatches.places.get(listed.id)
+            : undefined;
         if (composer!.draft()) composer!.dispatch("newThread.cancel");
         sections!.close();
         // The thread already open keeps its diff, and that the keys.
@@ -2067,6 +2077,7 @@ export function createHost(given: HostOptions): Host {
         else store.select({ kind: "thread", id: idFromKey(key) });
         // A search is over once it found the thread; the list scrolls to it.
         if (store.getState().filter !== "") store.setFilter("");
+        if (place) threadView.showSaid(idFromKey(key), place);
         return true;
       }
       case "thread.next":

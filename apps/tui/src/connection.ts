@@ -997,7 +997,13 @@ export type ProjectAdder = Pick<
 
 /** The threads with a message that has the words searched for, each with the words around them. */
 export interface MessageSearch {
-  readonly matches: ReadonlyArray<{ readonly threadId: string; readonly snippet: string }>;
+  readonly matches: ReadonlyArray<{
+    readonly threadId: string;
+    readonly snippet: string;
+    /** Whose message it is and when it was written, which is all the MC says of which one. */
+    readonly source?: string;
+    readonly messageCreatedAt?: string | null;
+  }>;
   /** The machines that could not be searched, by name. */
   readonly unasked: ReadonlyArray<string>;
 }
