@@ -2491,7 +2491,11 @@ defmodule HalC2.Steps.Providers.Usage do
   defp snapshot(context, rates, age_ms) do
     File.write!(
       Path.join(context.mc.home, "usage-model-rates.json"),
-      JSON.encode!(%{"fetchedAtMs" => now() - age_ms, "document" => rates})
+      JSON.encode!(%{
+        # The MC compares it with the real clock, which `now/0` leaves around midnight.
+        "fetchedAtMs" => System.system_time(:millisecond) - age_ms,
+        "document" => rates
+      })
     )
 
     context

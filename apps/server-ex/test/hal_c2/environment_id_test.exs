@@ -39,6 +39,17 @@ defmodule HalC2.EnvironmentIdTest do
     assert File.read!(file) == "env-1\n"
   end
 
+  test "a link to a file that is gone is refused by name, not waited for", %{id_file: file} do
+    File.mkdir_p!(Path.dirname(file))
+    File.ln_s!("gone-id", file)
+
+    assert_raise RuntimeError, ~r/environment-id links to gone-id, which does not exist/, fn ->
+      Environment.id()
+    end
+
+    assert File.ls!(Path.dirname(file)) == ["environment-id"]
+  end
+
   # All held at the start, so they find the same home.
   defp ask_at_once(count) do
     tasks =

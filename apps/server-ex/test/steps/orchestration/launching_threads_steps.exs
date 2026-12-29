@@ -480,6 +480,7 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
 
   step "adding the worktree fails", context do
     open_gate(context, :checkout, "1")
+    await_run(context, "failed")
     context
   end
 

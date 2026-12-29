@@ -1008,10 +1008,20 @@ defmodule HalC2.Environment do
 
         case linked do
           :ok -> id
-          {:error, :eexist} -> stored_id(path)
+          {:error, :eexist} -> stored_id(not_dangling(path))
           {:error, reason} -> raise File.Error, reason: reason, action: "link", path: path
         end
     end
+  end
+
+  # A link to nothing reads as no file and still takes the name, for good.
+  defp not_dangling(path) do
+    with {:ok, target} <- File.read_link(path), false <- File.exists?(path) do
+      raise "The environment id #{path} links to #{target}, which does not exist. " <>
+              "Put that file back, or remove the link to get a new id and pair again."
+    end
+
+    path
   end
 
   @doc """
