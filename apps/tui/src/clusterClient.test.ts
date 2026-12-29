@@ -76,6 +76,10 @@ function machine(name: string, status?: () => ClusterStatus) {
       if (signal?.aborted) return Promise.reject(signal.reason);
       return Promise.resolve("open");
     },
+    startSideChat: (threadId: string) => {
+      calls.push(`startSideChat ${threadId}`);
+      return Promise.resolve(`side-of-${threadId}`);
+    },
     readSettledThreads: (ask: unknown) => {
       calls.push(`readSettled ${JSON.stringify(ask)}`);
       return local.answers;
@@ -205,6 +209,18 @@ function machine(name: string, status?: () => ClusterStatus) {
     browseFilesystem: (partialPath: string) => {
       calls.push(`browseFilesystem ${partialPath}`);
       return Promise.resolve({ parentPath: partialPath, entries: [] });
+    },
+    branchCommits: (cwd: string) => {
+      calls.push(`branchCommits ${cwd}`);
+      return Promise.resolve({ commits: [], truncated: false, baseRef: null });
+    },
+    commitDiff: (cwd: string, sha: string) => {
+      calls.push(`commitDiff ${cwd} ${sha}`);
+      return Promise.resolve(null);
+    },
+    commitLink: (cwd: string, url: string) => {
+      calls.push(`commitLink ${cwd} ${url}`);
+      return Promise.resolve(null);
     },
     publishRepository: (input: { readonly cwd: string }) => {
       calls.push(`publishRepository ${input.cwd}`);
@@ -672,6 +688,17 @@ describe("makeClusterClient", () => {
     expect(laptop.calls).toEqual(["find other"]);
   });
 
+  it("Given a thread on another machine, when a side chat of it starts, then that machine makes it and is asked about it before its list has it", async () => {
+    const { laptop, desktop, client } = await clustered();
+    laptop.pushShell(shell([], [{ id: "alpha" }]));
+    desktop.pushShell(shell([], [{ id: "beta" }]));
+    const on = (id: string) => id as Parameters<TuiClient["interrupt"]>[0];
+    await client.interrupt(await client.startSideChat(on("beta"), {}));
+    expect(desktop.calls).toEqual(["startSideChat beta", "interrupt side-of-beta"]);
+    await client.interrupt(await client.startSideChat(on("alpha"), {}));
+    expect(laptop.calls).toEqual(["startSideChat alpha", "interrupt side-of-alpha"]);
+  });
+
   it("Given a link's thread is looked for on another machine, when the caller stops looking, then that machine is told", async () => {
     const { desktop, client } = await clustered();
     const made = "made" as Parameters<TuiClient["interrupt"]>[0];
@@ -1028,6 +1055,23 @@ describe("makeClusterClient", () => {
         "followRefs /src/shop",
         "createWorktree /src/shop main tax",
         "removeWorktree /src/shop /trees/tax",
+      ]);
+      expect(laptop.calls).toEqual([]);
+    });
+
+    it("Given its checkout is in the same folder as this machine's, when its commits are read, then its machine does it", async () => {
+      const { laptop, desktop, client } = await clustered();
+      laptop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], [{ id: "alpha" }]));
+      desktop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], [{ id: "beta" }]));
+
+      await client.branchCommits("/src/shop", THEIRS);
+      await client.commitDiff("/src/shop", "a1b2c3d", false, THEIRS);
+      await client.commitLink("/src/shop", "https://x.dev/c/a1b2c3d", THEIRS);
+
+      expect(desktop.calls).toEqual([
+        "branchCommits /src/shop",
+        "commitDiff /src/shop a1b2c3d",
+        "commitLink /src/shop https://x.dev/c/a1b2c3d",
       ]);
       expect(laptop.calls).toEqual([]);
     });

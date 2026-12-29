@@ -881,8 +881,9 @@ Feature: Runs and turns
     Then the plugin's runtime for "t1" and every program it started are killed, even while the kernel throttles them
     And the turn ends saying "Force stopped by user"
 
-  # Upstream #27252: Codex and OpenCode serve every thread of an instance from one process.
-  @backlog @mc @shared
+  # Upstream #27252: Codex and OpenCode serve every thread of an instance from one process there.
+  # The MC runs one per thread, so the process threads share is a provider plugin's own.
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario Outline: Force stop leaves a shared provider process running while other threads work in it
     Given "t1" and <others> share one provider process
     When the user force stops "t1"

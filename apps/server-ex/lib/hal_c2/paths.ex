@@ -615,8 +615,8 @@ defmodule HalC2.Paths do
   def real(path), do: resolve(Path.split(from_root(path)), "/", 0)
 
   @doc """
-  `path` with every symlink in it resolved, existing or not: the longest prefix
-  that exists is resolved and the rest is kept as written. nil past `max_links` links
+  `path` with every symlink in it resolved, existing or not: a part that does not
+  exist is kept as written, for the folder it would be. nil past `max_links` links
   (a loop, or more than the system follows; Linux follows 40, pass that to read a path as
   it does). For a path's identity, where two spellings of one directory must agree.
   A `..` leaves what the parts before it resolved to, as the system reads it, so
@@ -647,15 +647,12 @@ defmodule HalC2.Paths do
       {:ok, _} ->
         canonical(rest, next, depth, max)
 
-      # Nothing past here exists, so the rest is read as written. A `..` there can
-      # lead back into folders that exist (`new/../link/file`), and links in those
-      # are followed too.
+      # Nothing below here exists. A `..` can still lead back into folders that do
+      # (`new/../link/..`), where links are followed before the next `..` is read.
       {:error, _} ->
-        expanded = Path.expand(Path.join([next | rest]))
-
         if ".." in rest,
-          do: canonical(Path.split(expanded), "/", depth, max),
-          else: expanded
+          do: canonical(rest, next, depth, max),
+          else: Path.expand(Path.join([next | rest]))
     end
   end
 

@@ -233,6 +233,7 @@ export function fakeClient({
   setInteractionMode,
   renameThread = async () => {},
   regenerateThreadTitle = async () => {},
+  startSideChat = async () => "t-side" as never,
   mergeThreadBack = async () => {},
   moveThreadToCheckout = async () => {},
   setLimitRecovery = async () => {},
@@ -324,6 +325,7 @@ export function fakeClient({
   readonly setInteractionMode?: TuiClient["setInteractionMode"];
   readonly renameThread?: TuiClient["renameThread"];
   readonly regenerateThreadTitle?: TuiClient["regenerateThreadTitle"];
+  readonly startSideChat?: TuiClient["startSideChat"];
   readonly mergeThreadBack?: TuiClient["mergeThreadBack"];
   readonly moveThreadToCheckout?: TuiClient["moveThreadToCheckout"];
   readonly setLimitRecovery?: TuiClient["setLimitRecovery"];
@@ -727,6 +729,7 @@ export function fakeClient({
     resumeRun: async () => {},
     renameThread,
     regenerateThreadTitle,
+    startSideChat,
     mergeThreadBack,
     moveThreadToCheckout,
     setLimitRecovery,

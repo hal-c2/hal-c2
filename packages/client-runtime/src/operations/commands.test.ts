@@ -54,6 +54,7 @@ import {
   reorderQueuedRun,
   revertThreadCheckpoint,
   settleThread,
+  startSideChat,
   startThreadTurn,
   stopSubagent,
   stopThreadWithoutRun,
@@ -741,6 +742,12 @@ describe("V2 environment commands", () => {
           targetThreadId: ThreadId.make("thread-fork"),
           runId: RunId.make("run-1"),
         }).pipe(provide);
+        yield* startSideChat({
+          commandId: CommandId.make("side-chat"),
+          sourceThreadId: v2ThreadId,
+          targetThreadId: ThreadId.make("thread-side"),
+          interactionMode: "plan",
+        }).pipe(provide);
         yield* mergeThreadBack({
           commandId: CommandId.make("merge"),
           sourceThreadId: ThreadId.make("thread-fork"),
@@ -791,6 +798,13 @@ describe("V2 environment commands", () => {
 
         expect(commands).toMatchObject([
           { type: "thread.fork", sourcePoint: { type: "run", runId: "run-1" } },
+          {
+            type: "thread.fork",
+            targetThreadId: "thread-side",
+            sourcePoint: { type: "latest_stable" },
+            sideChat: true,
+            interactionMode: "plan",
+          },
           { type: "thread.merge_back", sourcePoint: { type: "run", runId: "run-2" } },
           { type: "queued-run.reorder", runId: "run-3", beforeRunId: "run-4" },
           {

@@ -254,6 +254,23 @@ Expand a tool call in the conversation to see its full command and output.
 Summaries shorten shell wrappers and can still describe the latest call after it
 finishes; the call's own result shows its status.
 
+## Ask in a side chat
+
+A side chat answers a question about a thread without stopping or steering it. It knows
+the conversation so far and works in the same folder. In the terminal client, send
+`/side` or `/btw` followed by your question, or choose **Side chat** in the command
+palette. The thread stays beside it when the terminal is wide enough; `F6` moves
+between the two.
+
+A side chat is text only, starts with the model and permission mode the thread's composer
+shows, and is in no thread list. What it needs from you shows on its thread, and you
+answer it in the side chat.
+
+Choose **Bring back** in the side chat's title menu to give its answer to the thread with
+your next message there. The thread has to finish its turn first. Closing a side chat you
+sent something in keeps it: choose **Reopen a side chat…** in the command palette.
+Deleting a thread deletes its side chats.
+
 ## Snooze until later
 
 Choose **Snooze → Custom…** from a thread's menu to pick a date and time in your

@@ -10,6 +10,7 @@ interface Actionable {
   readonly payload?: unknown;
 }
 interface TimelineLine extends Actionable {
+  readonly commits?: ReadonlyArray<string>;
   readonly right?: Actionable | null;
   readonly parts?: ReadonlyArray<Actionable>;
 }
@@ -41,6 +42,12 @@ export function createReachFeature(kit: FeatureKit): Feature {
       for (const line of (item?.lines ?? []) as ReadonlyArray<TimelineLine>) {
         const text = textOf(line.text).trim();
         add(line, text);
+        // A commit opens in the diff, or with a modifier held in the browser.
+        for (const url of line.commits ?? []) {
+          add({ text: `Open ${url}`, action: "link.open", payload: { url } }, text);
+          const browser = { url, browser: true };
+          add({ text: `Open in the browser: ${url}`, action: "link.open", payload: browser }, text);
+        }
         for (const part of line.parts ?? []) add(part, text);
         add(line.right, text);
       }

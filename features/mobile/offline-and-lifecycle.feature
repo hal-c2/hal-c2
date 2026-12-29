@@ -897,7 +897,7 @@ Feature: Staying useful through backgrounding and bad connections
     Then the first view of Home already lists those threads
 
   # Upstream #32330: a lost launch reply never restores an accepted first message.
-  @backlog @mc @mobile @priority-high
+  @mc @mobile @backlog-mobile @priority-high
   Scenario: A lost launch reply never restores an accepted first message
     Given the MC accepted a new thread's first message but the phone lost the reply
     When the phone reconnects and finds the thread

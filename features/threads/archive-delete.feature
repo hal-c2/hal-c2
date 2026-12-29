@@ -372,7 +372,7 @@ Feature: Archiving and deleting threads
     Then the MC refuses and leaves the thread available to receive the result
 
   # Upstream #36800: deleting a thread with side chats offers to delete its worktree.
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: Side chats being deleted do not prevent offering worktree removal
     Given only a thread and its side chats occupy a worktree
     When the user deletes the parent thread

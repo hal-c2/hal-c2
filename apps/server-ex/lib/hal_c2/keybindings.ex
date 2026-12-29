@@ -6,6 +6,8 @@ defmodule HalC2.Keybindings do
   says when they change (`{:hal_c2_keybindings, mc, rules}` to settings watchers).
   """
 
+  alias HalC2.Keybindings.Spelling
+
   @rule_keys ~w(key command when)
   @max 256
   @max_key 64
@@ -94,7 +96,10 @@ defmodule HalC2.Keybindings do
     end
   end
 
-  @doc "`server.upsertKeybinding`: adds a rule, replacing an equal one or `replace`."
+  @doc """
+  `server.upsertKeybinding`: adds a rule, replacing an equal one or `replace`, in whatever
+  spelling the file has them (`HalC2.Keybindings.Spelling`).
+  """
   def upsert(input) do
     rule = rule(input)
     replaced = [rule | List.wrap(input["replace"] && rule(input["replace"]))]
@@ -102,7 +107,7 @@ defmodule HalC2.Keybindings do
     case invalid(rule) do
       nil ->
         HalC2.Settings.edit_keybindings(fn entries ->
-          {old, kept} = Enum.split_with(entries, &(as_rule(&1) in replaced))
+          {old, kept} = Enum.split_with(entries, &binds?(&1, replaced))
           # What else the user wrote in a rule stays with it.
           newest(kept ++ [Enum.reduce(old, %{}, &Map.merge(&2, extras(&1))) |> Map.merge(rule)])
         end)
@@ -116,12 +121,12 @@ defmodule HalC2.Keybindings do
     end
   end
 
-  @doc "`server.removeKeybinding`: removes a rule."
+  @doc "`server.removeKeybinding`: removes a rule, in whatever spelling the file has it."
   def remove(input) do
     target = rule(input)
 
     HalC2.Settings.edit_keybindings(fn entries ->
-      Enum.reject(entries, &(as_rule(&1) == target))
+      Enum.reject(entries, &binds?(&1, [target]))
     end)
   end
 
@@ -151,6 +156,22 @@ defmodule HalC2.Keybindings do
       end)
 
     kept ++ added
+  end
+
+  @doc """
+  The text of `file`, a read of keybindings.json `parse/1` took for a list, once it holds
+  `entries`: every entry that stays is as the user wrote it, and where they did. It is
+  written without the byte order mark it may start with, as a save of settings.json is.
+  """
+  def written(file, entries) do
+    text = if blank?(file), do: "[]", else: file |> elem(1) |> HalC2.TextJSON.drop_bom()
+    HalC2.Keybindings.ListText.put(text, entries)
+  end
+
+  # Whether an entry of the file is one of `rules`, however it is spelled.
+  defp binds?(entry, rules) do
+    rule = as_rule(entry)
+    rule != nil and Spelling.meaning(rule) in Enum.map(rules, &Spelling.meaning/1)
   end
 
   # Without the oldest rules past `@max`. Entries that are not rules do not count.

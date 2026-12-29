@@ -152,6 +152,13 @@ whole turn. Comment on a line to add a note to your prompt: the composer carries
 and the lines, and removing its chip takes it back out. A changed file opens in your preferred
 editor from the diff or from the commit review.
 
+In the terminal client, run **Review one commit…** from the command palette, or press `h` in an open
+diff, to see what a single commit of the branch changed. The same list leads back to the uncommitted
+changes and to the branch against a base. Clicking a link to a commit of the thread's repository opens
+that commit there too; hold Ctrl or Alt while clicking to copy the link for your browser instead. A
+commit the checkout does not have is copied as well, and one of a pull request opens in that pull
+request's changes. This needs an up-to-date HAL-C2 server on the thread's machine.
+
 On the phone, the **Diff** button in a thread's bar opens the same review on its own screen; tap a
 line to comment on it, and go back to the thread to send the comment with your message.
 

@@ -245,6 +245,52 @@ defmodule HalC2.Steps.Platform.EventStore do
     context
   end
 
+  # --- a database that cannot be opened for a moment -------------------------------------
+
+  step "a thread whose messages a search finds", context do
+    context = World.add_message(context, "main", "user", "the heron waits")
+    {found, context} = searched(context, "heron")
+    assert found == [World.thread_id(context, "main")]
+    services = for name <- [Store, Streams], do: {name, Process.whereis(name)}
+    Map.put(context, :services, services)
+  end
+
+  # Moved aside, so opening it fails as SQLite has it fail; the writer has it open already.
+  step "the database cannot be opened for reading for a moment", context do
+    store = context.mc.store
+    aside = store <> ".aside"
+    File.rename!(store, aside)
+    ExUnit.Callbacks.on_exit(fn -> File.rename(aside, store) end)
+    assert {:error, _} = Sqlite3.open(store, mode: :readonly)
+    Map.put(context, :aside, aside)
+  end
+
+  step "a search meanwhile fails, and the thread's changes are still stored", context do
+    {reply, context} =
+      World.call(context, "orchestration.searchThreads", %{"query" => "heron"})
+
+    assert {:error, _message, _detail} = reply
+    World.add_message(context, "main", "assistant", "the heron flies")
+  end
+
+  step "the database can be opened again", context do
+    refute File.exists?(context.mc.store)
+    File.rename!(context.aside, context.mc.store)
+    context
+  end
+
+  step "the same search finds the messages from before and from meanwhile, with nothing restarted",
+       context do
+    {found, context} = searched(context, "heron")
+    assert found == [World.thread_id(context, "main")]
+    assert length(indexed(context, "heron")) == 2
+
+    assert context.services ==
+             for({name, _} <- context.services, do: {name, Process.whereis(name)})
+
+    context
+  end
+
   step "the store's writer is busy", context do
     :ok = :sys.suspend(Store)
     ExUnit.Callbacks.on_exit(fn -> if Process.whereis(Store), do: :sys.resume(Store) end)
