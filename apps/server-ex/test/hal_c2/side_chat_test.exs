@@ -176,6 +176,23 @@ defmodule HalC2.SideChatTest do
     assert World.thread(context, @thread)["runtimeMode"] == "approval-required"
   end
 
+  # Upstream #29752: another model of the same provider is a change only from its own turns.
+  test "marks a change of model from its own turns only", %{context: context} do
+    context = World.launch_on(context, @thread, "codex", "hello", %{"model" => "gpt-5.5"})
+    World.await_runs(context, @thread, ["completed"])
+    context = side_chat(context, "Aside", %{"modelSelection" => codex("gpt-5.4")})
+    World.post_message(context, "Aside", "why clamp?")
+    World.await_latest_run(context, "Aside", "completed")
+    assert World.latest_run(context, "Aside")["modelSelection"]["model"] == "gpt-5.4"
+    assert changes(context) == []
+
+    World.post_message(context, "Aside", "and sum?", %{"modelSelection" => codex("gpt-5.5")})
+    World.await_state(context, "Aside", &(StreamState.list(&1, "run") |> length() == 3))
+    World.await_latest_run(context, "Aside", "completed")
+    assert [change] = changes(context)
+    assert change =~ ~r/5\.4.* → .*5\.5/
+  end
+
   describe "is refused, in words," do
     test "for a side chat, a subagent's thread, a moving one and an empty one", %{
       context: context
@@ -345,6 +362,13 @@ defmodule HalC2.SideChatTest do
   end
 
   def delete_source(_test, _context, _at, _source), do: :ok
+
+  defp codex(model), do: %{"instanceId" => "codex", "model" => model}
+
+  defp changes(context) do
+    for %{"selectionChange" => change} <- World.entities(context, "Aside", "turn-item"),
+        do: change
+  end
 
   defp finished(context) do
     context = World.launch_on(context, @thread, "codex", "hello")
