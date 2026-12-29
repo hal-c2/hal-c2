@@ -45,10 +45,15 @@ defmodule HalC2.Orchestration.Tags do
 
   defp invalid(tag) do
     cond do
-      not String.valid?(tag) or tag =~ ~r/\p{Cc}/u -> "A tag must be a single line of text."
+      not String.valid?(tag) or tag =~ ~r/[\p{Cc}\p{Zl}\p{Zp}]/u ->
+        "A tag must be a single line of text."
+
       # As the clients count it (UTF-16).
-      utf16_length(tag) > @max_length -> "A tag can have at most #{@max_length} characters."
-      true -> nil
+      utf16_length(tag) > @max_length ->
+        "A tag can have at most #{@max_length} characters."
+
+      true ->
+        nil
     end
   end
 

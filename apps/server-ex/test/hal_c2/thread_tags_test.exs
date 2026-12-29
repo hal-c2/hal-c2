@@ -59,7 +59,15 @@ defmodule HalC2.ThreadTagsTest do
   } do
     long = String.duplicate("s", 65)
 
-    for bad <- ["", "  ", "se\ncret", long, String.duplicate("🔒", 33)] do
+    for bad <- [
+          "",
+          "  ",
+          "se\ncret",
+          "se\u2028cret",
+          "se\u2029cret",
+          long,
+          String.duplicate("🔒", 33)
+        ] do
       assert {:error, message} = tag(context, "Plan", bad)
       refute message =~ "Plan"
       refute String.trim(bad) != "" and message =~ bad

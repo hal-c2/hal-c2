@@ -9,7 +9,7 @@ export const MAX_THREAD_TAG_LENGTH = 64;
 /** A tag as `thread.tag.set` takes it. Tags match by exact spelling and case once trimmed. */
 export const ThreadTag = TrimmedNonEmptyString.check(
   Schema.isMaxLength(MAX_THREAD_TAG_LENGTH),
-  Schema.isPattern(/^\P{Cc}*$/u),
+  Schema.isPattern(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u),
 );
 export type ThreadTag = typeof ThreadTag.Type;
 
