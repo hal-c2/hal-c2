@@ -1251,7 +1251,7 @@ export function createComposer(options: ComposerOptions): Composer {
     modelsInProject(listedModels, providers, switchesIn(promptProjectId()));
   /** Lists the models again after the providers or a project's switches changed. */
   const relistModels = () => {
-    const own = Object.keys(settings.projectSettingsOverrides).map((id) =>
+    const own = Object.keys(settings.projectSettingsOverrides ?? {}).map((id) =>
       providerSwitches(settings, id),
     );
     const on = [...own, ...switchesThere.values()].flatMap((switches) =>
