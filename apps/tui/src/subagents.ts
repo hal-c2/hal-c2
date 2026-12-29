@@ -207,13 +207,16 @@ export function workflowMembers<
 
 /**
  * Background work, with the listed subagent it is when it is one. Any other has what the call
- * that launched it says, once that call is loaded: when it began and the command it runs.
+ * that launched it says, once that call is loaded: when it began, the command it runs, whether
+ * that has printed anything (`getCommandOutput`), and the listed subagent that started it.
  */
 export type TuiBackgroundTask = PendingBackgroundWorkTask & {
   readonly subagentId?: string;
   readonly launchId?: string;
   readonly startedAt?: string;
   readonly command?: string;
+  readonly printed?: true;
+  readonly startedBy?: string;
 };
 
 /** Whether background work goes by this turn item, or by the provider's id for it. */
@@ -244,6 +247,20 @@ export function namedBackgroundTasks(
 ): ReadonlyArray<TuiBackgroundTask> {
   if (tasks.length === 0) return tasks;
   const listed = onePerWorker(projection.subagents);
+  const shownAs = (known: OrchestrationV2Subagent | undefined) =>
+    known &&
+    listed.find(
+      (agent) =>
+        agent.id === known.id ||
+        (agent.childThreadId !== null && agent.childThreadId === known.childThreadId),
+    );
+  // The MC gives what a subagent left running the subagent's row as its parent.
+  const starterOf = ({ parentItemId }: OrchestrationV2TurnItem) => {
+    const card = parentItemId && projection.turnItems.findLast((item) => item.id === parentItemId);
+    return card && card.type === "subagent"
+      ? shownAs(projection.subagents.find((agent) => agent.id === card.subagentId))
+      : undefined;
+  };
   return tasks.map((raw) => {
     const task =
       raw.description === undefined ? raw : { ...raw, description: printable(raw.description) };
@@ -253,21 +270,18 @@ export function namedBackgroundTasks(
         (row?.type === "subagent" && row.subagentId === agent.id) ||
         agent.nativeTaskRef?.nativeId === task.taskId,
     );
-    const shown =
-      known &&
-      listed.find(
-        (agent) =>
-          agent.id === known.id ||
-          (agent.childThreadId !== null && agent.childThreadId === known.childThreadId),
-      );
+    const shown = shownAs(known);
     if (shown) return { ...task, subagentId: shown.id };
     if (!row || row.type === "subagent") return task;
     const command = launchedCommand(row);
+    const starter = starterOf(row);
     return {
       ...task,
       launchId: row.id,
       ...(row.startedAt ? { startedAt: DateTime.formatIso(row.startedAt) } : {}),
       ...(command === null ? {} : { command }),
+      ...(row.type === "command_execution" && (row.outputSize ?? 0) > 0 ? { printed: true } : {}),
+      ...(starter ? { startedBy: starter.id } : {}),
     };
   });
 }

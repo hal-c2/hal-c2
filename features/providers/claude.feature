@@ -854,7 +854,7 @@ Feature: Claude
     Then "t1" is unread on every device
 
   # Upstream #25122
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A "/compact" the user types is an ordinary turn
     When the user sends "/compact" to the idle Claude thread "t1"
     Then "t1" shows as Working until the compaction ends
