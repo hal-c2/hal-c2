@@ -206,6 +206,18 @@ function machine(name: string, status?: () => ClusterStatus) {
       calls.push(`browseFilesystem ${partialPath}`);
       return Promise.resolve({ parentPath: partialPath, entries: [] });
     },
+    branchCommits: (cwd: string) => {
+      calls.push(`branchCommits ${cwd}`);
+      return Promise.resolve({ commits: [], truncated: false, baseRef: null });
+    },
+    commitDiff: (cwd: string, sha: string) => {
+      calls.push(`commitDiff ${cwd} ${sha}`);
+      return Promise.resolve(null);
+    },
+    commitLink: (cwd: string, url: string) => {
+      calls.push(`commitLink ${cwd} ${url}`);
+      return Promise.resolve(null);
+    },
     publishRepository: (input: { readonly cwd: string }) => {
       calls.push(`publishRepository ${input.cwd}`);
       return Promise.resolve({});
@@ -1028,6 +1040,23 @@ describe("makeClusterClient", () => {
         "followRefs /src/shop",
         "createWorktree /src/shop main tax",
         "removeWorktree /src/shop /trees/tax",
+      ]);
+      expect(laptop.calls).toEqual([]);
+    });
+
+    it("Given its checkout is in the same folder as this machine's, when its commits are read, then its machine does it", async () => {
+      const { laptop, desktop, client } = await clustered();
+      laptop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], [{ id: "alpha" }]));
+      desktop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], [{ id: "beta" }]));
+
+      await client.branchCommits("/src/shop", THEIRS);
+      await client.commitDiff("/src/shop", "a1b2c3d", false, THEIRS);
+      await client.commitLink("/src/shop", "https://x.dev/c/a1b2c3d", THEIRS);
+
+      expect(desktop.calls).toEqual([
+        "branchCommits /src/shop",
+        "commitDiff /src/shop a1b2c3d",
+        "commitLink /src/shop https://x.dev/c/a1b2c3d",
       ]);
       expect(laptop.calls).toEqual([]);
     });

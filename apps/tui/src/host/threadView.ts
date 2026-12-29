@@ -172,6 +172,8 @@ export interface ThreadViewOptions {
   readonly agentName?: (instanceId: string | null) => string | undefined;
   /** What a model's reference in a message reads; null for one not on offer. */
   readonly modelLabel?: (reference: string) => string | null;
+  /** The open thread's MC can show one commit (`features/commits.ts`). */
+  readonly commitDiffs?: () => boolean;
   /** What "Edit from a message" asks of the composer (its draft, images and provider list). */
   readonly rewind?: () => Composer["rewind"] | undefined;
   /** The connection to the environment is lost: nothing can be sent. */
@@ -237,7 +239,10 @@ export interface ThreadView {
   readonly alertsChanged: () => void;
   /** The user stopped this turn from this client. */
   readonly turnInterrupted: (turnId: string) => void;
-  /** The models on offer changed: a message that names one may read otherwise now. */
+  /**
+   * The models on offer changed, or what the thread's MC can do: a message that names a model or
+   * links a commit may read otherwise now.
+   */
   readonly modelsChanged: () => void;
   /** The answers begun and not sent, for the view that takes over when the client comes back here. */
   readonly answers: () => HeldAnswers;
@@ -748,6 +753,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       rowWord(),
       childRequest(),
       woke(),
+      options.commitDiffs?.(),
       [...linkedUrls].map(linkLabel),
       [...namedThreads].map((id) => [threadTitle(id), openableTitle(id)]),
     ]);
@@ -843,6 +849,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         if (url.startsWith("model:") || parseThreadLink(url)) linkedUrls.add(url);
         return label;
       },
+      commitDiffs: options.commitDiffs?.(),
       marked,
       threadEffort,
       ...(options.cannotResume ? { cannotResume: options.cannotResume } : {}),
@@ -1848,7 +1855,14 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       ),
       drawnQuestion: current.secret
         ? secretLines(current, labelRoom, rtl, palette, options.size().rows)
-        : questionLines(current.question, labelRoom, rtl, palette),
+        : questionLines(
+            current.question,
+            labelRoom,
+            rtl,
+            palette,
+            undefined,
+            options.commitDiffs?.(),
+          ),
       hint: [
         ...(current.multiSelect
           ? ["↑/↓ move", "Space toggle"]
@@ -2715,7 +2729,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         diff.view === "unified" ? "split" : "stacked"
       } · Tab file · Enter fold${
         files.some((file) => file.key === current && openPath(file) !== null) ? " · o open" : ""
-      } · PgUp/PgDn scroll · Esc close`,
+      }${options.commitDiffs?.() ? " · h commits" : ""} · PgUp/PgDn scroll · Esc close`,
       message:
         status === "loading"
           ? "loading…"
@@ -3662,7 +3676,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     resumeDiff,
     showReview,
     modelsChanged: () => {
-      if (rowFacts() !== shownRow) publishTimeline();
+      if (rowFacts() !== shownRow) {
+        publishTimeline();
+        publishQuestion();
+      }
       if (question.customAnswer.includes("$")) publishUserInput();
     },
     turnInterrupted: (turnId) => {

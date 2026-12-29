@@ -364,6 +364,12 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       { keys: "s", description: "Diff: toggle split / stacked", chords: ["s"] },
       {
+        keys: "h",
+        description: "Diff: choose a commit of the branch, or another diff",
+        chords: ["h"],
+        actions: ["repo.reviewCommit"],
+      },
+      {
         keys: "y / n",
         description:
           "Delete a thread: confirm / keep · Spaces: copy a page as Markdown / new Space, page or block",
@@ -665,6 +671,7 @@ export const KEYMAP_LAYERS = {
     o: "diff.openFile",
     r: "diff.refresh",
     c: "context.diffNote",
+    h: "repo.reviewCommit",
     "ctrl+k": "palette.open",
     "escape, ctrl+p": "diff.close",
   },

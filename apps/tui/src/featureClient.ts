@@ -32,6 +32,9 @@ import {
   type PullRequestRef,
   type PullRequestThreadReplyInput,
   type PullRequestThreadResolutionInput,
+  type ReviewBranchCommitsResult,
+  type ReviewCommit,
+  type ReviewCommitLinkResult,
   type ReviewDiffFileStat,
   type ReviewDiffPreviewSource,
   type SourceControlPublishRepositoryInput,
@@ -214,6 +217,28 @@ export interface TuiFeatureClient {
     baseRef: string | null,
     ignoreWhitespace: boolean,
   ) => Promise<ReviewDiff>;
+  /*
+   * One commit at a time, only from an MC with the capability `commitDiffs`. `projectId` says
+   * whose machine `cwd` is on: two can have the same path.
+   */
+  /** The commits the checkout's branch has over its base (`review.getBranchCommits`). */
+  readonly branchCommits: (
+    cwd: string,
+    projectId: string | null,
+  ) => Promise<ReviewBranchCommitsResult>;
+  /** What one commit changed (`review.getCommitDiff`); rejects with what the MC says is amiss. */
+  readonly commitDiff: (
+    cwd: string,
+    sha: string,
+    ignoreWhitespace: boolean,
+    projectId: string | null,
+  ) => Promise<{ readonly commit: ReviewCommit; readonly diff: ReviewDiff }>;
+  /** The commit of the checkout's repository `url` is the address of (`review.getCommitLink`). */
+  readonly commitLink: (
+    cwd: string,
+    url: string,
+    projectId: string | null,
+  ) => Promise<ReviewCommitLinkResult["link"]>;
 }
 
 const text = (value: string) => TrimmedNonEmptyString.make(value);
@@ -427,6 +452,28 @@ export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
           ...(baseRef === null ? {} : { baseRef: text(baseRef) }),
           ignoreWhitespace,
         }).pipe(Effect.map(({ sources }) => reviewSourceDiff(sources, baseRef))),
+      ),
+    branchCommits: (cwd) =>
+      runtime.runPromise(request(WS_METHODS.reviewGetBranchCommits, { cwd: FolderPath.make(cwd) })),
+    commitDiff: (cwd, sha, ignoreWhitespace) =>
+      runtime.runPromise(
+        request(WS_METHODS.reviewGetCommitDiff, {
+          cwd: FolderPath.make(cwd),
+          sha: text(sha),
+          ignoreWhitespace,
+        }).pipe(
+          Effect.map(({ commit, source }) => ({
+            commit,
+            // No file of a commit is untracked, so none is left out unsaid.
+            diff: { diff: source.diff, truncated: source.truncated, files: source.files ?? [] },
+          })),
+        ),
+      ),
+    commitLink: (cwd, url) =>
+      runtime.runPromise(
+        request(WS_METHODS.reviewGetCommitLink, { cwd: FolderPath.make(cwd), url }).pipe(
+          Effect.map(({ link }) => link),
+        ),
       ),
   };
 }

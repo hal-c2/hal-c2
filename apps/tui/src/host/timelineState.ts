@@ -70,6 +70,7 @@ import {
   workingElapsedSeconds,
   workingStartedAt,
 } from "../timeline.ts";
+import { mayNameCommit } from "../commitLinks.ts";
 import { parseMergeRequestChangesLink } from "../mergeRequestLinks.ts";
 import { parseThreadLink } from "../threadLinks.ts";
 import { firstSentence } from "../thoughtPreview.ts";
@@ -269,6 +270,8 @@ export interface TimelineLine {
   readonly rtl?: boolean;
   /** A line of a table or a drawing: one row, its bars in place. */
   readonly whole?: boolean;
+  /** The addresses in the text that a click on them alone opens here, if they are a commit's. */
+  readonly commits?: ReadonlyArray<string>;
   /** The request this row heads, when it waits for approval. */
   readonly approval?: string;
   /** The call this row heads. */
@@ -433,6 +436,8 @@ export interface TimelineInput {
   readonly agentName?: string | undefined;
   /** What thread links read now (`linkedThread.ts`). */
   readonly linkLabels?: LinkLabels;
+  /** The thread's MC can show one commit, so a link to one opens here. */
+  readonly commitDiffs?: boolean | undefined;
   readonly marked?: TimelineMark | null;
   /** The automations that wrote into the thread, by the names they have now. */
   readonly automations?: Pick<AutomationTitles, "title" | "environmentId"> | undefined;
@@ -504,11 +509,24 @@ const line = (
 const opensHere = (url: string) =>
   parseThreadLink(url) !== null || parseMergeRequestChangesLink(url) !== null;
 
-/** A line of a message's text; one holding a link the client opens itself does so when clicked. */
-export const textLine = ({ text, rtl, table }: MarkdownLine): TimelineLine => {
+/**
+ * A line of a message's text; one holding a link the client opens itself does so when clicked.
+ * With `commitDiffs` the links in it that may be a commit's open from their own words too.
+ */
+export const textLine = ({ text, rtl, table }: MarkdownLine, commitDiffs = false): TimelineLine => {
   const url = text.chunks.find((part) => part.link && opensHere(part.link.url))?.link?.url;
   const drawn = url ? line(text, "link.open", { url }) : line(text);
-  return { ...drawn, ...(rtl && { rtl }), ...(table && { whole: true }) };
+  const commits = commitDiffs
+    ? text.chunks.flatMap(({ link }) =>
+        link && !opensHere(link.url) && mayNameCommit(link.url) ? [link.url] : [],
+      )
+    : [];
+  return {
+    ...drawn,
+    ...(rtl && { rtl }),
+    ...(table && { whole: true }),
+    ...(commits.length > 0 && { commits: [...new Set(commits)] }),
+  };
 };
 
 /** A waiting message's status and its controls: Send now, Edit and Remove (no reordering). The status is a part too, since parts replace the line's text when drawn. */
@@ -676,6 +694,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
   const showingLatest = window.end === rows.length;
   const checkpointByMessage = changedFilesByMessage(detail.checkpoints);
   const ctx: RowContext = {
+    commitDiffs: input.commitDiffs ?? false,
     palette,
     width,
     view,
@@ -1509,6 +1528,7 @@ function headerLine(
 export const REST_OF_TURN_KEY = "pager:turn";
 
 interface RowContext {
+  readonly commitDiffs: boolean;
   readonly keyName: KeyNameOf;
   /** Pending approvals by the timeline entry of the call each waits on. */
   readonly approvalFor: ReadonlyMap<string, PendingApproval>;
@@ -2064,7 +2084,7 @@ function pushFoldable(
     const beside = (lines: TimelineLine[]) => (rtl ? lines.map((one) => ({ ...one, rtl })) : lines);
     const drawBody = () =>
       markdownBlockLines(body, palette, innerWidth, false, undefined, undefined, true).map(
-        textLine,
+        (block) => textLine(block, ctx.commitDiffs),
       );
     const { lines: bodyLines, row: markedRow } =
       body === "" ? { lines: [], row: 0 } : markedLines(message.id, innerWidth, ctx, drawBody);
@@ -2404,14 +2424,14 @@ function replyLines(
       return;
     }
     const table = block.table;
-    if (!table) return void lines.push(textLine(block));
+    if (!table) return void lines.push(textLine(block, ctx.commitDiffs));
     const key = tableKey(table.index);
     // Every line of a table is as wide as the table.
     const farthest = textCells(block.text) > width ? textCells(block.text) - window : 0;
     const at = Math.min(farthest, ctx.view.codeOffsets.get(key) ?? 0);
     lines.push(
       farthest === 0
-        ? textLine(block)
+        ? textLine(block, ctx.commitDiffs)
         : { ...line(slideChunks(block.text, at, window, palette.dim)), pan: key, whole: true },
     );
     if (blocks[position + 1]?.table?.index === table.index) return;
