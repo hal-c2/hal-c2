@@ -1433,6 +1433,10 @@ defmodule HalC2.Steps.Common do
       context[:self_settle] ->
         HalC2.Steps.Orchestration.McpThreadTools.self_settle_ending(context, "user message")
 
+      # One that says how its messages are sent (`:send_message`, as "the user sends {string}").
+      is_function(context[:send_message], 2) ->
+        context.send_message.(context, "Hi")
+
       # A scenario that named the thread (`:message_to`) sends "Hi" to it.
       thread = context[:message_to] ->
         send_to(context, "Hi", thread)

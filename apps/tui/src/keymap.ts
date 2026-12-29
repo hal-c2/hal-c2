@@ -158,6 +158,11 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       { keys: "Alt+C", description: "Copy the thread, or its pull request", chords: ["alt+c"] },
       {
+        keys: "Alt+H",
+        description: "Compact a long idle thread before the next message, or keep its history",
+        chords: ["alt+h"],
+      },
+      {
         keys: "PageUp/PageDown",
         description: "Scroll the conversation",
         chords: ["pageup", "pagedown"],
@@ -578,6 +583,7 @@ const COMPOSE: KeymapLayer = {
 const CONVERSATION: KeymapLayer = {
   ...COMPOSE,
   "alt+c": "thread.copyReference",
+  "alt+h": "composer.compactFirst.toggle",
   f6: "sideChat.switch",
 };
 

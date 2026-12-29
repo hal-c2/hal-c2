@@ -635,11 +635,14 @@ step(
   },
 );
 
-step("the user marks {string} unread", async (ctx: StatusWorld, title: string) => {
-  await openMenu(ctx, title);
+step("the user marks {string} unread", async (ctx: StatusWorld, name: string) => {
+  // A scenario can name the open thread by its id; the list has it by its title.
+  const open = ctx.thread && (ctx.thread.id as string) === name ? ctx.thread : null;
+  await openMenu(ctx, open?.title ?? name);
   await chooseMenuItem(ctx, "Mark unread");
   await settle(ctx);
-  expect(recorded(ctx, "markThreadUnread")).toEqual([[threadNamed(ctx, title).id]]);
+  const id = open?.id ?? threadNamed(ctx, name).id;
+  expect(recorded(ctx, "markThreadUnread")).toEqual([[id]]);
 });
 
 step(

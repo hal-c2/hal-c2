@@ -164,6 +164,10 @@ function unsettledTurnId(latestTurn: LatestTurn): string | null {
 const isCompaction = (entry: WorkLogEntry | null | undefined): boolean =>
   entry?.item?.type === "compaction";
 
+/** One the MC started for an idle thread is all its turn did: there is nothing to fold it into. */
+const isIdleCompaction = (entry: WorkLogEntry): boolean =>
+  (entry.item as { readonly ofIdleThread?: boolean } | undefined)?.ofIdleThread === true;
+
 /**
  * Group a contiguous run of ordered items into rows, merging consecutive work entries.
  * A context compaction is no tool call: it stands alone, where it happened.
@@ -354,6 +358,7 @@ export function deriveTimelineEntries(
           entry.tone === "error" ||
           isStandaloneNotice(entry) ||
           isAnsweredQuestion(entry) ||
+          isIdleCompaction(entry) ||
           isWorkingSubagent(entry),
         message: null,
         entry,

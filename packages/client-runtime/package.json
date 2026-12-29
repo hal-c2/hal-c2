@@ -31,6 +31,10 @@
       "types": "./src/platform/index.ts",
       "default": "./src/platform/index.ts"
     },
+    "./state/compact-offer": {
+      "types": "./src/state/compactOffer.ts",
+      "default": "./src/state/compactOffer.ts"
+    },
     "./state/filesystem": {
       "types": "./src/state/filesystem.ts",
       "default": "./src/state/filesystem.ts"

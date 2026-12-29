@@ -64,6 +64,7 @@ const KEY: Record<string, string> = {
   "composer.effortPicker.toggle": "composer.effortPicker.toggle",
   "composer.focus": "composer.focus",
   "composer.interactionMode.toggle": "composer.interactionMode.toggle",
+  "composer.compactFirst.toggle": "composer.compactFirst.toggle",
   "composer.modelPicker.toggle": "composer.modelPicker.toggle",
   "composer.runtimePicker.toggle": "composer.runtimePicker.toggle",
   "git.log.dismiss": "git.log.dismiss",
