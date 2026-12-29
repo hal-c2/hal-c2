@@ -37,8 +37,8 @@
 //! and only the newest answer counts; files and content only while the
 //! route thread's environment is online, starting afresh when it moves to
 //! another project. Each row is {title, description, reason, group,
-//! shortcut, kind, runnable, current}; a query change moves only the rows that differ,
-//! never resetting the list.
+//! shortcut, kind, runnable, current}; a query change moves only the rows
+//! that differ, never resetting the list.
 //!
 //! Dismissing it gives the composer its keyboard back (`composer.focus` to
 //! the bricks); running an entry leaves focus to what the entry opened. A
