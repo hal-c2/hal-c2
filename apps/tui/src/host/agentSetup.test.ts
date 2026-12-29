@@ -104,6 +104,8 @@ describe("a command run for an agent", () => {
     run("claude auth login");
     expect(log).toEqual(["codex login && exit", "codex login ended", "claude auth login && exit"]);
     expect(closed).toEqual(["term-1"]);
+    // Each thread numbers its own terminals, so the new shell has the old one's name.
+    shell("term-1");
     tell({ type: "remove", threadId, terminalId: "term-1" });
     expect(jobs.thread()?.title).toBe("claude auth login");
   });
