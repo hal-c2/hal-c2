@@ -216,7 +216,7 @@ const FRESH_COMMAND = {
   description: "Start a fresh session with the next message",
 };
 
-/** Before the "/" menu's side chat entries, which `SIDE_CHAT_COMMANDS` names. */
+/** Whether "/<name>" is one of the commands that ask in a side chat. */
 const sideCommand = (name: string) =>
   SIDE_CHAT_COMMANDS.some((command) => command.name === name.toLowerCase());
 
