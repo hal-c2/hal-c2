@@ -227,7 +227,7 @@ Feature: Archiving and deleting threads
     Then "Newer work" opens
 
   # Upstream #29643: the thread opened after a delete could be one parked on the snoozed or settled shelf.
-  @backlog @desktop @mobile
+  @desktop @mobile @backlog-mobile
   Scenario Outline: Deleting the open thread skips a <parked> thread
     Given the user is viewing "Old spike"
     And "Newer work" is the next thread in "shop" but is <parked>

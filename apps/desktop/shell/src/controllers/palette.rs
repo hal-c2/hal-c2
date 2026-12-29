@@ -10,10 +10,13 @@
 //!     there), each keybinding command and the shell's threads (by key
 //!     `environmentId:threadId`, subagent ones left out, and archived ones
 //!     too unless the query finds their linked pull request, when each is
-//!     marked "Linked thread" or "Archived thread"); from two characters on,
-//!     threads whose messages match too (`orchestration.searchThreads` on
-//!     every online environment). A query filters and ranks the rows; a
-//!     leading ">" keeps to actions. A menu command ([`Commands::add_menu`])
+//!     marked "Linked thread" or "Archived thread"); a thread found by
+//!     more than its title says by what ("Branch: …", "PR: #…"). From two
+//!     characters on, threads whose messages match too
+//!     (`orchestration.searchThreads` on every online environment), below
+//!     the others and in the order their answers came, so a late answer
+//!     moves no row. A query filters and ranks the rows; a leading ">" keeps
+//!     to actions. A menu command ([`Commands::add_menu`])
 //!     opens its choices as a submenu; Backspace on an empty query leaves it.
 //!   - files (filePicker.toggle): the route thread's files by name
 //!     (`projects.searchEntries`); choosing one opens it in the right panel.
@@ -33,8 +36,8 @@
 //! Searches against the MC wait for typing to pause ([`SEARCH_DELAY_MS`])
 //! and only the newest answer counts; files and content only while the
 //! route thread's environment is online, starting afresh when it moves to
-//! another project. Each row is {title, description, group, shortcut, kind,
-//! runnable, current}; a query change moves only the rows that differ,
+//! another project. Each row is {title, description, reason, group,
+//! shortcut, kind, runnable, current}; a query change moves only the rows that differ,
 //! never resetting the list.
 //!
 //! Dismissing it gives the composer its keyboard back (`composer.focus` to
@@ -183,10 +186,26 @@ struct Entry {
     group: String,
     /// A keybinding command among the settings: listed after every setting.
     secondary: bool,
-    /// Threads: what its linked pull requests are found by, and whether it
-    /// is archived (found by those alone, and said to be).
+    /// Threads: its linked pull requests and what they are all found by, and
+    /// whether it is archived (found by those alone, and said to be).
+    links: Vec<Link>,
     pull_requests: String,
     archived: bool,
+    /// Threads: its branch, and what it is found by: the normalized name, or
+    /// the hex of a temporary one.
+    branch: String,
+    branch_term: String,
+    branch_hex: Option<String>,
+    /// Threads: the description of a row whose reason names the branch.
+    without_branch: String,
+}
+
+/// A pull request linked to a thread: its number as a row says it ("#12")
+/// and the normalized terms it is found by.
+#[derive(Clone, Debug, PartialEq)]
+struct Link {
+    number: String,
+    terms: Vec<String>,
 }
 
 impl Entry {
@@ -204,9 +223,70 @@ impl Entry {
             current: false,
             group: String::new(),
             secondary: false,
+            links: Vec::new(),
             pull_requests: String::new(),
             archived: false,
+            branch: String::new(),
+            branch_term: String::new(),
+            branch_hex: None,
+            without_branch: String::new(),
         }
+    }
+
+    /// Whether every token is in what the entry is found by.
+    fn found_with(&self, tokens: &[&str]) -> bool {
+        tokens
+            .iter()
+            .all(|t| self.haystack.contains(t) || self.has_temporary_branch(t))
+    }
+
+    fn has_temporary_branch(&self, token: &str) -> bool {
+        let named = without_temporary_prefix(token).unwrap_or(token);
+        !named.is_empty()
+            && self
+                .branch_hex
+                .as_ref()
+                .is_some_and(|hex| hex.starts_with(named))
+    }
+
+    /// What found a thread when its title alone did not: the pull request or
+    /// the branch with the words the title lacks. A project needs no reason,
+    /// as the description names it.
+    fn reason(&self, tokens: &[&str]) -> Option<Reason<'_>> {
+        // An archived thread is not found by its title.
+        let title = self.terms.first().filter(|_| !self.archived);
+        let left: Vec<&str> = tokens
+            .iter()
+            .copied()
+            .filter(|t| !title.is_some_and(|title| title.contains(t)))
+            .collect();
+        if left.is_empty() {
+            return None;
+        }
+        let in_link = |link: &&Link, t: &str| link.terms.iter().any(|term| term.contains(t));
+        let on_branch = |t: &str| self.branch_term.contains(t) || self.has_temporary_branch(t);
+        let pull_request = |link: &Link| Reason::PullRequest(link.number.clone());
+        // What has all of them says more than what has one.
+        self.links
+            .iter()
+            .find(|link| left.iter().all(|t| in_link(link, t)))
+            .map(pull_request)
+            .or_else(|| {
+                left.iter()
+                    .all(|t| on_branch(t))
+                    .then_some(Reason::Branch(&self.branch))
+            })
+            .or_else(|| {
+                self.links
+                    .iter()
+                    .find(|link| left.iter().any(|t| in_link(link, t)))
+                    .map(pull_request)
+            })
+            .or_else(|| {
+                left.iter()
+                    .any(|t| on_branch(t))
+                    .then_some(Reason::Branch(&self.branch))
+            })
     }
 
     fn described(mut self, description: impl Into<String>) -> Entry {
@@ -220,6 +300,33 @@ impl Entry {
     }
 }
 
+/// Why a thread's row is listed, when its title does not say.
+enum Reason<'a> {
+    PullRequest(String),
+    Branch(&'a str),
+}
+
+impl std::fmt::Display for Reason<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Reason::PullRequest(number) => write!(f, "PR: {number}"),
+            Reason::Branch(branch) => write!(f, "Branch: {branch}"),
+        }
+    }
+}
+
+/// A thread's entry with what it was made from, so that of thousands only
+/// the threads that changed are read again.
+struct Kept {
+    title: String,
+    branch: Option<String>,
+    project: String,
+    archived: bool,
+    current: bool,
+    links: Option<Json>,
+    entry: Rc<Entry>,
+}
+
 /// A row the view shows. It keeps what it shows: a row reads the same until
 /// the model says it changed, whatever the entries hold meanwhile.
 #[derive(Clone, Debug)]
@@ -231,7 +338,9 @@ struct Row {
     key: String,
     /// A thread found by its messages shows the matching snippet.
     description: String,
-    item: Entry,
+    /// Why a thread is listed, when its title does not say.
+    reason: String,
+    item: Rc<Entry>,
     /// What the view knows it by while it stays.
     row_key: RowKey,
 }
@@ -246,11 +355,12 @@ impl Row {
     }
 
     /// What the view shows of it.
-    fn shows(&self) -> (&str, &str, &str, &str, Kind, bool, bool) {
+    fn shows(&self) -> (&str, &str, &str, &str, &str, Kind, bool, bool) {
         let e = &self.item;
         (
             &e.title,
             self.description(),
+            &self.reason,
             &self.group,
             &e.shortcut,
             e.kind,
@@ -353,9 +463,10 @@ struct List {
     signals: RefCell<Option<ModelSignals>>,
 }
 
-const ROLES: [&str; 7] = [
+const ROLES: [&str; 8] = [
     "title",
     "description",
+    "reason",
     "group",
     "shortcut",
     "kind",
@@ -381,6 +492,7 @@ impl QmlListModel for List {
         match role {
             "title" => Value::from(e.title.as_str()),
             "description" => Value::from(row.description()),
+            "reason" => Value::from(row.reason.as_str()),
             "group" => Value::from(row.group.as_str()),
             "shortcut" => Value::from(e.shortcut.as_str()),
             "kind" => Value::from(e.kind.name()),
@@ -484,21 +596,38 @@ fn text<'a>(object: &'a Json, key: &str) -> &'a str {
     object.get(key).and_then(Json::as_str).unwrap_or_default()
 }
 
-/// What a thread's linked pull requests are found by: "#N", the
-/// repository's "owner/repo#N", the URL and the title, for each one the
-/// user did not dismiss. A GitLab merge request is found by "!N" and
-/// "group/repo!N" as well.
-fn pull_request_terms(row: Option<&store::Row>) -> Vec<String> {
-    let links = row
-        .and_then(|r| r.get("pullRequests"))
-        .and_then(Json::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut terms = Vec::new();
-    for link in &links {
+/// The part of a branch or a typed word after the start every temporary
+/// branch of a worktree has (`t3` is what T3 Code gave).
+fn without_temporary_prefix(name: &str) -> Option<&str> {
+    ["hal-c2", "t3"]
+        .iter()
+        .find_map(|start| name.strip_prefix(start)?.strip_prefix(['/', '-']))
+}
+
+/// The hex of a worktree's temporary branch ("t3-abcd1234", "hal-c2/<uuid>"),
+/// lower case: what tells it from the others, so what it is found by.
+fn temporary_hex(branch: &str) -> Option<&str> {
+    let hex = without_temporary_prefix(branch)?;
+    let (first, rest) = hex.split_at_checked(8)?;
+    let is_hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    (first.bytes().all(is_hex)
+        && (rest.is_empty()
+            || rest.len() == 28
+                && rest.starts_with('-')
+                && rest.bytes().all(|b| is_hex(b) || b == b'-')))
+    .then_some(hex)
+}
+
+/// A thread's linked pull requests, but those the user dismissed, each
+/// found by "#N", the repository's "owner/repo#N", the URL and the title. A
+/// GitLab merge request is found by "!N" and "group/repo!N" as well.
+fn pull_requests(links: Option<&Json>) -> Vec<Link> {
+    let mut found = Vec::new();
+    for link in links.and_then(Json::as_array).into_iter().flatten() {
         if text(link, "source") == "stack-dismissed" {
             continue;
         }
+        let mut terms = Vec::new();
         let n = &link["number"];
         let number = n
             .as_i64()
@@ -508,13 +637,20 @@ fn pull_request_terms(row: Option<&store::Row>) -> Vec<String> {
         // "#N" finds a merge request too, as other hosts' users type it.
         let own = Some(sigil(url)).filter(|&mark| mark != '#');
         for mark in std::iter::once('#').chain(own) {
-            terms.push(format!("{mark}{number}"));
-            terms.push(format!("{}{mark}{number}", text(link, "repository")));
+            terms.push(normalize(&format!("{mark}{number}")));
+            terms.push(normalize(&format!(
+                "{}{mark}{number}",
+                text(link, "repository")
+            )));
         }
-        terms.push(url.to_owned());
-        terms.push(text(&link["snapshot"], "title").to_owned());
+        terms.push(normalize(url));
+        terms.push(normalize(text(&link["snapshot"], "title")));
+        found.push(Link {
+            number: format!("{}{number}", sigil(url)),
+            terms,
+        });
     }
-    terms
+    found
 }
 
 fn directory_of(path: &str) -> &str {
@@ -568,7 +704,9 @@ pub struct Palette {
     settings_sections: Vec<Json>,
     /// The `requires` keys already followed.
     requires: HashSet<String>,
-    entries: Vec<Entry>,
+    entries: Vec<Rc<Entry>>,
+    /// The threads' entries by key, for the next time they are listed.
+    kept: HashMap<String, Kept>,
     /// The command being run from the palette, whose failure is toasted.
     running: Option<String>,
     /// Searches against the MC: the debounce, the newest one's generation,
@@ -583,14 +721,16 @@ pub struct Palette {
     case_sensitive: bool,
     whole_word: bool,
     use_regex: bool,
-    /// Threads whose messages match the query: key to snippet.
-    message_matches: HashMap<String, String>,
+    /// Threads whose messages match the query: key to when they were found
+    /// (which orders their rows) and the snippet. One found stays until the
+    /// query changes, so no answer moves the rows under the pointer.
+    message_matches: HashMap<String, (usize, String)>,
     message_query: String,
     /// The environments asked for `message_query`'s matches.
     message_asked: HashMap<String, Asked>,
     /// What each environment last found, and for which query: shown for
     /// that query while the environment cannot be asked.
-    message_found: HashMap<String, (String, Vec<(String, String)>)>,
+    message_found: BTreeMap<String, (String, Vec<(String, String)>)>,
     /// Browse mode: the environment, its answer, and what adding does.
     browse_environment: String,
     browse_query: String,
@@ -721,6 +861,7 @@ impl Controller for Palette {
             settings_sections: Vec::new(),
             requires: HashSet::new(),
             entries: Vec::new(),
+            kept: HashMap::new(),
             running: None,
             timer: None,
             generation: 0,
@@ -735,7 +876,7 @@ impl Controller for Palette {
             message_matches: HashMap::new(),
             message_query: String::new(),
             message_asked: HashMap::new(),
-            message_found: HashMap::new(),
+            message_found: BTreeMap::new(),
             browse_environment: String::new(),
             browse_query: String::new(),
             browse_parent: String::new(),
@@ -952,7 +1093,7 @@ impl Palette {
     /// The row's entry id: a command, thread key, project key, settings
     /// path, choice id, file path, "path:line" or folder path.
     pub fn id_at(&self, row: i32) -> String {
-        self.row(row).map_or(String::new(), |r| r.item.id)
+        self.row(row).map_or(String::new(), |r| r.item.id.clone())
     }
 
     /// The row's title and the description it shows.
@@ -1358,7 +1499,7 @@ impl Palette {
             return false;
         }
         let path = match self.row(self.highlighted) {
-            Some(row) if row.item.kind == Kind::Folder => row.item.id,
+            Some(row) if row.item.kind == Kind::Folder => row.item.id.clone(),
             _ => self.browsed_path(),
         };
         if path.is_empty() {
@@ -1465,30 +1606,13 @@ impl Palette {
                 true
             }
             Kind::Project => {
-                // Its latest thread, or a new one in it.
+                // Its latest thread still in play, or a new one in it.
                 let Some(group) = sidebar::group(engine, &entry.id) else {
                     return false;
                 };
-                let members: HashSet<&str> = group.member_keys.iter().map(String::as_str).collect();
-                let latest = store::with(engine, |s| {
-                    let mut latest: Option<(i64, String)> = None;
-                    for thread in s.threads().iter() {
-                        if thread.archived_at.is_some() || thread.subagent {
-                            continue;
-                        }
-                        let project = format!("{}:{}", thread.environment_id, thread.project_id);
-                        if !members.contains(project.as_str()) {
-                            continue;
-                        }
-                        let at = recency(thread);
-                        if latest.as_ref().is_none_or(|(was, _)| at > *was) {
-                            latest = Some((at, thread.key()));
-                        }
-                    }
-                    latest
-                });
-                match latest {
-                    Some((_, key)) => navigate(Route::Thread(key)),
+                let member = |key: &str| group.member_keys.iter().any(|k| k == key);
+                match sidebar::latest_thread(engine, member) {
+                    Some(key) => navigate(Route::Thread(key)),
                     None => drafts::start_in(engine, &group, false),
                 }
                 true
@@ -1612,57 +1736,38 @@ impl Palette {
             Route::Thread(key) => key,
             _ => String::new(),
         };
-        let mut threads = store::with(engine, |s| {
+        let mut before = std::mem::take(&mut self.kept);
+        let (mut threads, kept) = store::with(engine, |s| {
             let mut threads = Vec::new();
+            let mut kept = HashMap::with_capacity(before.len());
             for thread in s.threads().iter() {
                 if thread.subagent {
                     continue;
                 }
                 let key = thread.key();
-                let pull_requests: Vec<String> = pull_request_terms(s.thread_row(&key))
-                    .iter()
-                    .map(|t| normalize(t))
-                    .collect();
+                let links = s
+                    .thread_row_on(&thread.environment_id, &thread.id)
+                    .and_then(|row| row.get("pullRequests"));
+                let project = s
+                    .project_row(&thread.environment_id, &thread.project_id)
+                    .and_then(|row| row.get("title"))
+                    .and_then(Json::as_str)
+                    .unwrap_or_default();
+                let made = before
+                    .remove(&key)
+                    .and_then(|made| made.again(thread, project, key == current, links))
+                    .unwrap_or_else(|| Kept::new(&key, thread, project, key == current, links));
                 // An archived thread is only found by a pull request linked
                 // to it.
-                if thread.archived_at.is_some() && pull_requests.is_empty() {
-                    continue;
+                if !made.archived || !made.entry.links.is_empty() {
+                    threads.push(made.entry.clone());
                 }
-                let project =
-                    s.project(&format!("{}:{}", thread.environment_id, thread.project_id));
-                let mut description = Vec::new();
-                if let Some(project) = &project {
-                    description.push(project.title.clone());
-                }
-                if let Some(branch) = &thread.branch {
-                    description.push(format!("#{branch}"));
-                }
-                if key == current {
-                    description.push("Current thread".to_owned());
-                }
-                let terms = if thread.archived_at.is_some() {
-                    pull_requests.clone()
-                } else {
-                    let mut terms = vec![normalize(&thread.title)];
-                    terms.extend(pull_requests.iter().cloned());
-                    // Last, so a pasted id never outranks a title.
-                    terms.push(normalize(project.as_ref().map_or("", |p| &p.title)));
-                    terms.push(normalize(thread.branch.as_deref().unwrap_or_default()));
-                    terms.push(normalize(&thread.id));
-                    terms
-                };
-                let mut entry = Entry::new(Kind::Thread, &key, &thread.title)
-                    .described(description.join(" · "))
-                    .found_by(terms);
-                entry.recency = recency(thread);
-                entry.pull_requests = simplified(&pull_requests.join(" "));
-                entry.archived = thread.archived_at.is_some();
-                threads.push(entry);
+                kept.insert(key, made);
             }
-            threads
+            (threads, kept)
         });
+        self.kept = kept;
         threads.sort_by_key(|t| std::cmp::Reverse(t.recency));
-        entries.append(&mut threads);
 
         for group in sidebar::groups(engine) {
             let name = text_of(&group.summary, "displayName");
@@ -1734,6 +1839,7 @@ impl Palette {
         }
 
         self.entries = with_haystacks(entries);
+        self.entries.append(&mut threads);
         self.refilter(engine, true);
     }
 
@@ -1742,13 +1848,14 @@ impl Palette {
     fn refilter(&mut self, engine: &Engine, refreshed: bool) {
         let mut next: Vec<Row> = Vec::new();
         let entries = &self.entries;
-        let mut add = |group: &str, entry: usize, description: String| {
+        let mut add = |group: &str, entry: usize, (description, reason): (String, String)| {
             let item = entries[entry].clone();
             next.push(Row {
                 group: group.to_owned(),
                 entry,
                 key: format!("{group}\n{}", item.id),
                 description,
+                reason,
                 item,
                 row_key: 0,
             });
@@ -1757,7 +1864,7 @@ impl Palette {
         if self.mode != Mode::Command {
             // The MC filtered them already.
             for (index, entry) in entries.iter().enumerate() {
-                add(&entry.group, index, String::new());
+                add(&entry.group, index, Default::default());
             }
             self.apply(engine, next, refreshed);
             return;
@@ -1787,7 +1894,7 @@ impl Palette {
                 .collect();
             matches.sort_by_key(|m| std::cmp::Reverse(m.1));
             for (index, _) in matches {
-                add("", index, String::new());
+                add("", index, Default::default());
             }
             self.apply(engine, next, refreshed);
             return;
@@ -1798,7 +1905,7 @@ impl Palette {
             for command in ROOT_COMMANDS {
                 for (index, entry) in entries.iter().enumerate() {
                     if entry.kind == Kind::Action && entry.id == command {
-                        add(ACTIONS, index, String::new());
+                        add(ACTIONS, index, Default::default());
                     }
                 }
             }
@@ -1809,7 +1916,7 @@ impl Palette {
                     .filter(|(_, e)| e.kind == Kind::Thread && !e.archived)
                     .take(RECENT_THREADS);
                 for (index, _) in recent {
-                    add("Recent Threads", index, String::new());
+                    add("Recent Threads", index, Default::default());
                 }
             }
             self.apply(engine, next, refreshed);
@@ -1820,6 +1927,8 @@ impl Palette {
             entry: usize,
             rank: i32,
             tiebreak: i32,
+            /// A thread found by its messages alone: when.
+            said: Option<usize>,
         }
         const LABELS: [&str; 4] = [ACTIONS, "Projects", "Settings", "Threads"];
         let group_of = |kind: Kind| match kind {
@@ -1832,13 +1941,14 @@ impl Palette {
         // answer.
         let messages_count = !self.message_query.is_empty() && self.message_query == query;
         let mut by_group: [Vec<Match>; 4] = Default::default();
-        let mut snippets: HashMap<usize, String> = HashMap::new();
+        // What a thread's row says in place of its description, and why.
+        let mut says: HashMap<usize, (String, String)> = HashMap::new();
         for (index, entry) in entries.iter().enumerate() {
             if actions_only && entry.kind != Kind::Action {
                 continue;
             }
             let group = group_of(entry.kind);
-            if has_all(&entry.haystack, &tokens) {
+            if entry.found_with(&tokens) {
                 let tiebreak = if entry.kind == Kind::Setting {
                     settings_rank(&entry.terms, &query, &tokens)
                 } else {
@@ -1848,36 +1958,49 @@ impl Palette {
                     entry: index,
                     rank: rank(&entry.terms, &query, &tokens),
                     tiebreak,
+                    said: None,
                 });
+                if entry.kind != Kind::Thread {
+                    continue;
+                }
+                let reason = entry.reason(&tokens);
                 // Found by its pull request: say how the thread belongs to it.
-                if entry.kind == Kind::Thread
-                    && !entry.pull_requests.is_empty()
-                    && has_all(&entry.pull_requests, &tokens)
-                {
-                    let how = if entry.archived {
-                        "Archived thread"
+                let description =
+                    if !entry.pull_requests.is_empty() && has_all(&entry.pull_requests, &tokens) {
+                        if entry.archived {
+                            "Archived thread"
+                        } else {
+                            "Linked thread"
+                        }
+                    } else if matches!(reason, Some(Reason::Branch(_))) {
+                        &entry.without_branch
                     } else {
-                        "Linked thread"
+                        ""
                     };
-                    snippets.insert(index, how.to_owned());
+                let reason = reason.map_or_else(String::new, |r| r.to_string());
+                if !(description.is_empty() && reason.is_empty()) {
+                    says.insert(index, (description.to_owned(), reason));
                 }
             } else if entry.kind == Kind::Thread
                 && messages_count
-                && let Some(snippet) = self.message_matches.get(&entry.id)
+                && let Some((found, snippet)) = self.message_matches.get(&entry.id)
             {
                 by_group[group].push(Match {
                     entry: index,
                     rank: 0,
                     tiebreak: 0,
+                    said: Some(*found),
                 });
-                snippets.insert(index, snippet.clone());
+                says.insert(index, (snippet.clone(), String::new()));
             }
         }
         for (group, mut matches) in by_group.into_iter().enumerate() {
             matches.sort_by(|a, b| {
                 let (left, right) = (&entries[a.entry], &entries[b.entry]);
-                left.secondary
-                    .cmp(&right.secondary)
+                // Those found by their messages go last, in the order found.
+                a.said
+                    .cmp(&b.said)
+                    .then(left.secondary.cmp(&right.secondary))
                     .then(b.rank.cmp(&a.rank))
                     .then(b.tiebreak.cmp(&a.tiebreak))
                     .then(right.recency.cmp(&left.recency))
@@ -1886,7 +2009,7 @@ impl Palette {
                 add(
                     LABELS[group],
                     m.entry,
-                    snippets.remove(&m.entry).unwrap_or_default(),
+                    says.remove(&m.entry).unwrap_or_default(),
                 );
             }
         }
@@ -2089,6 +2212,7 @@ impl Palette {
                         let path = text(found, "path");
                         Entry::new(Kind::File, path, name_of(path)).described(directory_of(path))
                     })
+                    .map(Rc::new)
                     .collect();
                 c.error = error;
                 c.refilter(engine, true);
@@ -2149,7 +2273,11 @@ impl Palette {
                 c.error = error;
                 c.truncated = answer["truncated"].as_bool().unwrap_or(false);
                 c.invalid_regex = answer.get("regexFallbackError").is_some();
-                c.entries = by_file.into_iter().flat_map(|(_, e)| e).collect();
+                c.entries = by_file
+                    .into_iter()
+                    .flat_map(|(_, e)| e)
+                    .map(Rc::new)
+                    .collect();
                 c.refilter(engine, true);
                 c.set_highlighted(0);
             },
@@ -2178,7 +2306,7 @@ impl Palette {
         self.message_matches.clear();
         for (environment, (asked, found)) in &self.message_found {
             if *asked == query && !online.iter().any(|(e, _)| e == environment) {
-                self.message_matches.extend(found.iter().cloned());
+                add_found(&mut self.message_matches, found);
             }
         }
         self.message_query = query;
@@ -2243,17 +2371,7 @@ impl Palette {
                             (key, text(found, "snippet").to_owned())
                         })
                         .collect();
-                    // Those it found before give way to its answer now.
-                    if let Some((_, before)) = c.message_found.get(&env) {
-                        for (key, _) in before {
-                            c.message_matches.remove(key);
-                        }
-                    }
-                    for (key, snippet) in &found {
-                        c.message_matches
-                            .entry(key.clone())
-                            .or_insert_with(|| snippet.clone());
-                    }
+                    add_found(&mut c.message_matches, &found);
                     c.message_found.insert(env, (query, found));
                 }
                 c.refilter(engine, true);
@@ -2403,7 +2521,7 @@ impl Palette {
                     entry.group = DIRECTORIES.into();
                     entries.push(entry);
                 }
-                c.entries = entries;
+                c.entries = entries.into_iter().map(Rc::new).collect();
                 c.refilter(engine, true);
             },
         );
@@ -2637,11 +2755,112 @@ fn menu(command: &str) -> Choices {
     Rc::new(move |engine| Commands::of(engine).choices(engine, &command))
 }
 
-fn with_haystacks(mut entries: Vec<Entry>) -> Vec<Entry> {
-    for entry in &mut entries {
-        entry.haystack = simplified(&entry.terms.join(" "));
-    }
+fn with_haystacks(entries: Vec<Entry>) -> Vec<Rc<Entry>> {
     entries
+        .into_iter()
+        .map(|mut entry| {
+            entry.haystack = simplified(&entry.terms.join(" "));
+            Rc::new(entry)
+        })
+        .collect()
+}
+
+/// Adds the threads an answer `found` to those the messages matched: new
+/// ones after the rest, the others where they are with what they say now.
+fn add_found(matches: &mut HashMap<String, (usize, String)>, found: &[(String, String)]) {
+    for (key, snippet) in found {
+        let last = matches.len();
+        matches
+            .entry(key.clone())
+            .or_insert((last, String::new()))
+            .1 = snippet.clone();
+    }
+}
+
+impl Kept {
+    fn new(
+        key: &str,
+        thread: &sidebar_model::Thread,
+        project: &str,
+        current: bool,
+        links: Option<&Json>,
+    ) -> Kept {
+        let archived = thread.archived_at.is_some();
+        let found = pull_requests(links);
+        let linked: Vec<String> = found.iter().flat_map(|l| l.terms.iter().cloned()).collect();
+        let branch = thread.branch.clone().unwrap_or_default();
+        let mut branch_term = normalize(&branch);
+        let mut branch_hex = temporary_hex(&branch_term).map(str::to_owned);
+        // Every temporary branch starts alike: found by its hex alone.
+        if archived || branch_hex.is_some() {
+            branch_term.clear();
+        }
+        if archived {
+            branch_hex = None;
+        }
+        let mut entry = Entry::new(Kind::Thread, key, &thread.title);
+        entry.terms = if archived {
+            linked.clone()
+        } else {
+            let mut terms = vec![normalize(&thread.title)];
+            terms.extend(linked.iter().cloned());
+            // Last, so a pasted id never outranks a title.
+            terms.push(normalize(project));
+            terms.push(branch_term.clone());
+            terms.push(normalize(&thread.id));
+            terms
+        };
+        entry.haystack = simplified(&entry.terms.join(" "));
+        let said = |branch: Option<String>| {
+            let current = current.then(|| "Current thread".to_owned());
+            let project = Some(project.to_owned()).filter(|p| !p.is_empty());
+            let parts: Vec<String> = [project, branch, current].into_iter().flatten().collect();
+            parts.join(" · ")
+        };
+        entry.description = said(thread.branch.as_ref().map(|b| format!("#{b}")));
+        entry.without_branch = said(None);
+        entry.recency = sidebar_model::last_written(thread);
+        entry.pull_requests = simplified(&linked.join(" "));
+        entry.links = found;
+        entry.archived = archived;
+        entry.branch = branch;
+        entry.branch_term = branch_term;
+        entry.branch_hex = branch_hex;
+        Kept {
+            title: thread.title.clone(),
+            branch: thread.branch.clone(),
+            project: project.to_owned(),
+            archived,
+            current,
+            links: links.cloned(),
+            entry: Rc::new(entry),
+        }
+    }
+
+    /// It again, when the thread reads as it did when it was made; when the
+    /// user only wrote in it, with that.
+    fn again(
+        mut self,
+        thread: &sidebar_model::Thread,
+        project: &str,
+        current: bool,
+        links: Option<&Json>,
+    ) -> Option<Kept> {
+        let same = self.title == thread.title
+            && self.branch == thread.branch
+            && self.project == project
+            && self.archived == thread.archived_at.is_some()
+            && self.current == current
+            && self.links.as_ref() == links;
+        if !same {
+            return None;
+        }
+        let recency = sidebar_model::last_written(thread);
+        if self.entry.recency != recency {
+            Rc::make_mut(&mut self.entry).recency = recency;
+        }
+        Some(self)
+    }
 }
 
 /// An environment asked for a thread search: on which of its connections,
@@ -2680,16 +2899,6 @@ fn text_of(row: &store::Row, key: &str) -> String {
         .and_then(Json::as_str)
         .unwrap_or_default()
         .to_owned()
-}
-
-/// When the user last wrote in the thread, else when it last changed.
-fn recency(thread: &sidebar_model::Thread) -> i64 {
-    let at = match &thread.latest_user_message_at {
-        Some(at) => Some(at.as_str()),
-        None if !thread.updated_at.is_empty() => Some(thread.updated_at.as_str()),
-        None => Some(thread.created_at.as_str()),
-    };
-    sidebar_model::parse_iso(at).unwrap_or(0)
 }
 
 /// An answer and its error, as desktop-qt reads one: what failed has none.

@@ -107,6 +107,8 @@ Item {
     readonly property Item label: Text {
         objectName: "toolTipLabel"
         text: look.tip ? look.tip.text : ""
+        // What it says can be a branch, a title or a file's name.
+        textFormat: Text.PlainText
         color: Theme.palette.color("ink", "#e4e4e7")
         font.family: Theme.fontUi.length > 0 ? Theme.fontUi : Application.font.family
         font.pixelSize: Theme.type.meta.size
