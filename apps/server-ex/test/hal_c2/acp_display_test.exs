@@ -87,6 +87,67 @@ defmodule HalC2.Acp.DisplayTest do
 
   # Found by `prop/hal_c2/acp_progress_prop_test.exs`: what was held back before the exit
   # was written over the whole output as the turn ended.
+  # Upstream #35869: of an agent of the second generation (`HalC2.Acp.Generation`).
+  test "a call that takes back its title and content shows neither", %{ctx: ctx} do
+    Acp.control(ctx, "acme", %{"generation" => 2})
+    given = %{status: "in_progress", output: "old"}
+
+    named = fn id, kind, more ->
+      tool(Map.merge(given, Map.merge(%{toolCallId: id, kind: kind}, more)))
+    end
+
+    take_back = &change(toolCallId: &1, title: nil, content: nil, rawInput: nil)
+
+    ctx =
+      run(ctx, [
+        named.("titled", "execute", %{title: "Old title"}),
+        take_back.("titled"),
+        named.("known", "execute", %{title: "Old title", rawInput: %{"command" => "make"}}),
+        take_back.("known"),
+        named.("edit", "edit", %{title: "Old title"}),
+        take_back.("edit"),
+        named.("look", "other", %{title: "Old title", rawInput: %{"path" => "a"}}),
+        take_back.("look"),
+        # What it says after is shown as ever.
+        named.("again", "other", %{title: "Old title"}),
+        take_back.("again"),
+        change(toolCallId: "again", title: "New title", output: "new"),
+        take_back.("never announced")
+      ])
+
+    assert [
+             %{"input" => "Command", "output" => ""},
+             %{"input" => "make", "output" => ""},
+             %{"fileName" => "File change"},
+             %{"toolName" => "tool", "output" => "", "input" => %{}},
+             %{"toolName" => "New title", "output" => "new"},
+             %{"toolName" => "tool"}
+           ] =
+             Enum.filter(
+               items(ctx),
+               &(&1["type"] in ~w(command_execution file_change dynamic_tool))
+             )
+  end
+
+  test "a subagent's call that takes back its title and content shows neither", %{ctx: ctx} do
+    ctx = registry_agent(ctx, "devin")
+    Acp.control(ctx, "acme", %{"generation" => 2})
+    started = %{"cognition.ai/subagent_started" => %{"agentId" => "helper", "task" => "Look"}}
+    spawn = tool(toolCallId: "spawn", title: "Tool", status: "completed", _meta: started)
+    look = tool(title: "Old title", kind: "other", output: "old", rawInput: %{"path" => "a"})
+    take_back = change(title: nil, content: nil, rawInput: nil)
+
+    ctx = run(ctx, [spawn | Enum.map([look, take_back], &Map.put(&1, "session", "helper"))])
+
+    [%{"childThreadId" => child}] = HalC2.StreamState.list(Acp.stream(thread(ctx)), "subagent")
+
+    assert [%{"toolName" => "other", "output" => "", "input" => %{}}] =
+             child
+             |> Acp.stream()
+             |> HalC2.StreamState.list("turn-item")
+             |> Enum.filter(&(&1["type"] == "dynamic_tool"))
+  end
+
   test "a terminal that exited keeps the output it exited with", %{ctx: ctx} do
     terminal = fn output, fields ->
       output = %{"data" => Base.encode64(output)}

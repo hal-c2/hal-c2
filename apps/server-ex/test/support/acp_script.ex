@@ -28,6 +28,21 @@ defmodule HalC2.Test.AcpScript do
     if mode, do: Map.put(ctx, :mode, mode), else: ctx
   end
 
+  @doc "The instance \"acme\" as the registry agent `agent`, run as the scripted fake."
+  def registry_agent(ctx, agent, mode \\ "full-access") do
+    ctx =
+      if Map.has_key?(ctx.clients, "ops"),
+        do: ctx,
+        else: World.put_client(ctx, "ops", HalC2.Test.Mc.connect(ctx.mc))
+
+    ctx = Acp.serve_registry(ctx)
+    ctx = Acp.publish(ctx, [Acp.acme_agent(ctx), Acp.acme_agent(ctx, id: agent)])
+    Acp.run_as(ctx, "acme", "acme")
+    Acp.add_registry_instance("acme", agent)
+    HalC2.Test.Mc.ensure(HalC2.Orchestration.CommandTail)
+    Map.merge(ctx, %{scripted: true, mode: mode})
+  end
+
   defp instance(ctx) do
     Acp.add_registry_instance("acme", "acme")
     ctx

@@ -811,8 +811,10 @@ Feature: Grok
       | under the sessions folder with different letter case, Windows | is shown as the plan         |
       | at a path that climbs out of the sessions folder with ".."    | is shown as an ordinary edit |
 
-  # features/settings/subagents.feature: the setting is not wired for Grok yet.
-  @backlog @mc
+  # features/settings/subagents.feature. Grok's `--disallowed-tools` is for `grok -p` alone, so
+  # `grok agent stdio` is started with GROK_SUBAGENTS=0, which xAI documents for it:
+  # https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/16-subagents.md
+  @mc
   Scenario: Grok's own subagent tool is turned off when agents use HAL-C2 workers
     Given the subagents setting is HAL-C2 workers
     When a Grok session is started

@@ -45,7 +45,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.{Devin, FilePatch}
   alias HalC2.Acp.Form
   alias HalC2.Acp.{GrokSkills, GrokWork}
-  alias HalC2.Acp.Kimi
+  alias HalC2.Acp.{Kimi, Kiro}
   alias HalC2.Acp.{ModeCap, ModelOptions}
   alias HalC2.Acp.OpenCode
   alias HalC2.Acp.{OwnTools, Progress, PromptErrors, PromptUsage, SessionOpening, SessionSignIn}
@@ -60,6 +60,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   # MCP over the ACP connection (`HalC2.Mcp.OverAcp`).
   @mcp_requests ~w(mcp/connect _mcp/connect mcp/message _mcp/message
                    mcp/disconnect _mcp/disconnect)
+
+  # The turn's request in place of a prompt, for a Kiro told to compact (`HalC2.Acp.Kiro`).
+  @kiro_compact Kiro.compact_method()
 
   # Grok's background task notifications.
   @xai_backgrounded ["x.ai/task_backgrounded", "_x.ai/task_backgrounded"]
@@ -808,10 +811,10 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # The turn's prompt, sent by the MC before this one, answered: the turn is over.
   def handle_info(
-        {:json_rpc, _conn, {:response_after_restart, "session/prompt", reply}},
+        {:json_rpc, _conn, {:response_after_restart, method, reply}},
         %{turn: %{}, prompt: prompt} = state
       )
-      when prompt != nil,
+      when prompt != nil and method in ["session/prompt", @kiro_compact],
       do: prompt_answered(state, reply)
 
   def handle_info({:json_rpc, _conn, {:response_after_restart, _method, _reply}}, state),
@@ -1650,6 +1653,8 @@ defmodule HalC2.Acp.ThreadRuntime do
   # The answer to the turn's prompt. An agent still busy with its last turn did not take
   # it, and gets it again unless the turn was stopped.
   defp prompt_answered(state, result) do
+    result = if kiro_compacts?(state, state.turn), do: Kiro.answer(result), else: result
+
     if PromptErrors.busy?(result) and :gen_server.reqids_size(state.prompts) == 0 do
       # What the agent was told with the prompt it did not take goes with the next.
       state = %{state | announced: Map.get(state, :told_before)}
@@ -2418,6 +2423,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          :ok <- check_signed_in(state, driver),
          {:ok, state} <- ensure_session(state, turn),
          :ok <- goes_on(state, turn),
+         :ok <- can_compact(state, turn),
          {state, turn} = settle_carried(state, turn),
          state = shown_for(%{state | turn: turn}, turn),
          {:ok, state} <- check_model(state, driver, turn.model),
@@ -2442,6 +2448,26 @@ defmodule HalC2.Acp.ThreadRuntime do
        else:
          {:refused,
           "This provider cannot resume without a new message. Send a message to continue.", state}
+  end
+
+  # A `/compact` for a Kiro that has no request for it is refused in the words of every
+  # provider that cannot compact. Which Kiro this is, only its launch tells.
+  defp can_compact(state, turn) do
+    if kiro_compacts?(state, turn) and not Kiro.compacts?(state.capabilities),
+      do: {:refused, compact(turn, []), state},
+      else: :ok
+  end
+
+  defp kiro_compacts?(state, turn),
+    do:
+      registry?(%{state | turn: turn}) and Kiro.agent?(state.agent_id, state.capabilities) and
+        compact(turn, []) != nil
+
+  # The failure of the turn's message when it is a bare `/compact` and the provider can do
+  # `capabilities`, else nil.
+  defp compact(turn, capabilities) do
+    message = %{"text" => turn.text, "attachments" => Map.get(turn, :attachments, [])}
+    HalC2.Orchestration.Compact.unsupported(message, capabilities)
   end
 
   # The agent the turn was to go on with can turn out to have ended at any call that leads
@@ -2481,6 +2507,11 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   # Refused before the agent heard of it, in words that need no agent's name.
+  defp not_ready(_state, {:refused, %{} = failure, state}) do
+    finish(never_got(state), "failed", failure)
+    %{state | turn: nil}
+  end
+
   defp not_ready(_state, {:refused, message, state}) do
     finish(never_got(state), "failed", HalC2.ProviderSecrets.hide(message, state.agent))
     %{state | turn: nil}
@@ -2678,7 +2709,9 @@ defmodule HalC2.Acp.ThreadRuntime do
          env = HalC2.ProjectEnvironment.for_turn(context, env, command),
          env = project_config_off(instance, trusted, env),
          :ok = project_config_notice(instance, trusted, context),
-         env = opencode_permissions(instance, mcp, mode, env, review?),
+         workers_only = HalC2.Mcp.workers_only?(mcp),
+         env = opencode_permissions(instance, workers_only, mode, env, review?),
+         env = grok_subagents(instance, workers_only, env),
          # In an agent sandbox no other copy takes over.
          cli = if(Map.get(context, :contain) == nil, do: HalC2.Acp.starting(instance, agent)),
          {:started, {:ok, conn}, _cli} <-
@@ -2757,6 +2790,8 @@ defmodule HalC2.Acp.ThreadRuntime do
        }
        |> Map.put(:plan_prefixes, HalC2.Acp.GrokPlan.prefixes(env))
        |> Map.put(:review, review?)
+       # Whether the session is kept to HAL-C2's workers, read once for it.
+       |> Map.put(:workers_only, workers_only)
        |> Map.put(:client, client)
        |> Map.put(:auth_methods, init["authMethods"])
        # What release this is, nil for a runtime an upgrade carried (`prompt_capabilities/1`).
@@ -2817,8 +2852,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # value the finished launch environment carries, which may come from the instance's
   # variables or the project's environment, and only then from the MC's own, the order
   # they apply in (`HalC2.ProjectEnvironment`).
-  defp opencode_permissions(instance, mcp, mode, env, review?) do
-    workers_only = HalC2.Mcp.workers_only?(mcp)
+  defp opencode_permissions(instance, workers_only, mode, env, review?) do
     full_access = mode == "full-access"
 
     if HalC2.Acp.driver(instance) == "opencode" and (workers_only or full_access) do
@@ -2846,6 +2880,18 @@ defmodule HalC2.Acp.ThreadRuntime do
       env
     end
   end
+
+  # Grok's own subagent tool is taken from a session kept to HAL-C2's workers. Its
+  # `--disallowed-tools` is for `grok -p` alone; `grok agent stdio` reads this variable,
+  # which goes before the user's configuration (xai-org/grok-build, user guide,
+  # 16-subagents.md).
+  defp grok_subagents(instance, true, env) do
+    if HalC2.Acp.driver(instance) == "grok",
+      do: Enum.reject(env, &(elem(&1, 0) == "GROK_SUBAGENTS")) ++ [{"GROK_SUBAGENTS", "0"}],
+      else: env
+  end
+
+  defp grok_subagents(_instance, false, env), do: env
 
   defp allow_outside(permission) do
     case Map.get(permission, "external_directory", Map.get(permission, "*", "ask")) do
@@ -4376,11 +4422,60 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # An update as `update/2` reads it, what the terminals it shows printed in their place.
   defp updated(update, state) do
-    {state, update} = ClientDisplay.read(state, update)
+    {state, update} = state |> cleared(update) |> ClientDisplay.read(update)
     update = own_tool(state, update)
     # The title first: a plugin that hears of the tool's end hears the name the thread keeps.
     state = retitled(state, update)
     update |> update(state) |> ClientDisplay.linked(update)
+  end
+
+  # What an agent of the protocol's second generation took back of a tool call
+  # (`HalC2.Acp.Generation`): the call shows what one that never said it does.
+  defp cleared(%{items: items} = state, %{:cleared => fields, "toolCallId" => id})
+       when is_map_key(items, id) do
+    %{kind: kind, id: item_id} = item = items[id]
+    content? = "content" in fields and kind in [:tool, :command]
+    title = if "title" in fields, do: item[:title]
+
+    if content? and kind == :command,
+      do: Orchestration.CommandTail.delete(state.thread_id, item_id)
+
+    commit(state, fn stream ->
+      [
+        Orchestration.upsert(stream, "turn-item", item_id, fn entity ->
+          entity
+          |> then(&if(content?, do: Map.put(&1, "output", ""), else: &1))
+          |> then(
+            &if(kind == :tool and "rawInput" in fields, do: Map.put(&1, "input", %{}), else: &1)
+          )
+          |> untitled(title)
+        end)
+      ]
+    end)
+
+    item = if "title" in fields, do: Map.delete(item, :title), else: item
+    item = if "content" in fields, do: Map.drop(item, [:progress, :blocks]), else: item
+    item = if kind == :tool and "rawInput" in fields, do: Map.put(item, "input", %{}), else: item
+    state = %{state | items: Map.put(items, id, item)}
+
+    # Nor does it show the terminals it named.
+    if "content" in fields and state[:client] != nil,
+      do: update_in(state.client.shown, &Map.delete(&1, id)),
+      else: state
+  end
+
+  defp cleared(state, _update), do: state
+
+  # As `tool_kind/1` names a call without a title.
+  defp untitled(entity, nil), do: entity
+
+  defp untitled(entity, title) do
+    case entity do
+      %{"toolName" => ^title} -> Map.put(entity, "toolName", "tool")
+      %{"type" => "command_execution", "input" => ^title} -> Map.put(entity, "input", "Command")
+      %{"fileName" => ^title} -> Map.put(entity, "fileName", "File change")
+      _ -> entity
+    end
   end
 
   # A registry agent's call of one of HAL-C2's own tools, under the name every provider's
@@ -4815,6 +4910,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       |> next_segment(id)
       |> flush()
       |> ensure_item(id, kind, fields)
+      |> entitled(id, call)
       |> owned(id, call)
       |> place_edit(call)
       |> note_changes(id, call)
@@ -4838,6 +4934,12 @@ defmodule HalC2.Acp.ThreadRuntime do
         progress(state, id, call)
     end
   end
+
+  # The title a call came with, which it may take back (`cleared/2`).
+  defp entitled(state, id, %{"title" => title}) when is_binary(title),
+    do: put_in(state.items[id][:title], title)
+
+  defp entitled(state, _id, _call), do: state
 
   # Known before anything of the call is kept: how much of its result is depends on it.
   # An agent may name the tool only in an update.
@@ -5090,6 +5192,7 @@ defmodule HalC2.Acp.ThreadRuntime do
           (fn {kind, fields} -> ensure_item(flush(next_segment(state, id)), id, kind, fields) end).(
             tool_shape(call, state)
           )
+          |> entitled(id, call)
 
     state =
       state
@@ -5531,7 +5634,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
             %{"sessionUpdate" => kind, "toolCallId" => call_id}
             when kind in ["tool_call", "tool_call_update"] and is_binary(call_id) ->
-              child_tool(sub, call_id, update, state)
+              child_tool(entry, call_id, update, state)
 
             _ ->
               sub
@@ -5568,12 +5671,20 @@ defmodule HalC2.Acp.ThreadRuntime do
   # announced before the item is computed, as the parent's calls are. A tool call also
   # ends the message before it: what the child says after it is a new message. News of a
   # call it already made ends none: the child may be saying something meanwhile.
-  defp child_tool(sub, call_id, call, state) do
+  # Of a subagent that ended, a call its stop cut short stays so whatever is still said of it.
+  defp child_tool(%{sub: sub} = entry, call_id, call, state) do
+    native = "cursor-task-tool:#{call_id}"
     calls = Map.get(sub, :calls, %{})
+    {cleared, call} = Map.pop(call, :cleared, [])
     made? = call["sessionUpdate"] == "tool_call" or not is_map_key(calls, call_id)
     changed = call |> Enum.reject(fn {_key, value} -> is_nil(value) end) |> Map.new()
-    call = Map.merge(Map.get(calls, call_id, %{}), changed)
+    call = calls |> Map.get(call_id, %{}) |> Map.drop(cleared) |> Map.merge(changed)
     {type, status, fields} = child_item(call, state)
+    fields = if "content" in cleared, do: Map.put_new(fields, "output", ""), else: fields
+
+    status =
+      if entry.done and NativeSubagent.cut_short?(sub, native), do: "interrupted", else: status
+
     {call, images} = child_images(call, type, changed["content"], sub.child)
     fields = Map.merge(fields, images)
 
@@ -5582,7 +5693,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       calls: Map.put(calls, call_id, compact_child_call(call, fields)),
       segment: Map.get(sub, :segment, 0) + if(made?, do: 1, else: 0)
     })
-    |> NativeSubagent.item("cursor-task-tool:#{call_id}", type, status, fields)
+    |> NativeSubagent.item(native, type, status, fields)
   end
 
   # The images of an update of a subagent's call, saved with its child thread as they
@@ -7837,7 +7948,7 @@ defmodule HalC2.Acp.ThreadRuntime do
           Map.get(turn, :attachments, []) != [] ->
         state
 
-      Entities.driver(turn.ids) in ["opencode", "cursor", "grok"] ->
+      Entities.driver(turn.ids) in ["opencode", "cursor", "grok"] or kiro_compacts?(state, turn) ->
         compaction(state)
 
       true ->
@@ -8175,9 +8286,11 @@ defmodule HalC2.Acp.ThreadRuntime do
     text = if announce?, do: HalC2.Mcp.Instructions.acp_instructions(current)
 
     text =
-      if text && state.kimi && HalC2.Mcp.workers_only?(%{}),
-        do: text <> HalC2.Mcp.workers_only_note(),
-        else: text
+      if text &&
+           ((state.kimi && HalC2.Mcp.workers_only?(%{})) or
+              (grok?(state) and state[:workers_only] == true)),
+         do: text <> HalC2.Mcp.workers_only_note(),
+         else: text
 
     prompt =
       if resume?,
@@ -8205,7 +8318,13 @@ defmodule HalC2.Acp.ThreadRuntime do
 
         state = recorded_from(state)
         drop_idle_errors(state.conn, state.session_id)
-        prompts = Connection.request(state.conn, "session/prompt", params, :prompt, state.prompts)
+
+        {method, params} =
+          if kiro_compacts?(state, turn),
+            do: {@kiro_compact, %{"sessionId" => state.session_id}},
+            else: {"session/prompt", params}
+
+        prompts = Connection.request(state.conn, method, params, :prompt, state.prompts)
         state = state |> Map.delete(:busy) |> Map.put(:told_before, state.announced)
         state = Map.put(state, :copilot_started, false)
 

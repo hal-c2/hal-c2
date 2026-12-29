@@ -429,7 +429,7 @@ Feature: ACP registry agents
     And a thread on the agent's default model still runs on whatever the agent picks
 
   # Upstream #25786: Kimi answers a session reload with no models, and the picker collapsed to Default.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Reopening a thread whose agent reloads without models keeps the probed models
     Given "acme" offers twelve models when probed
     And "acme" reloads a saved session reporting no models
@@ -2707,7 +2707,7 @@ Feature: ACP registry agents
     Then the child thread resumes its session
 
   # Upstream #32411: a child session dropped the text its tools streamed, which a root session kept.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A tool in a registry agent's child session keeps the output it streamed
     Given a registry agent's subagent runs in a child thread
     When a tool there streams its output in several parts and then reports only that it completed
@@ -2860,13 +2860,13 @@ Feature: ACP registry agents
     Then the MC replies on the same session and the agent receives the result
 
   # Upstream #35836: ACP streamed chunks compare message ids exactly.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: ACP message identifiers preserve whitespace
     When an agent streams chunks under "reply" and " reply "
     Then the conversation shows two separate messages
 
   # Upstream #35866: compaction is refused when Kiro does not advertise _kiro/session/compact.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Kiro compaction requires advertised support
     Given Kiro did not advertise its compact session extension
     When the user requests compaction
@@ -2893,13 +2893,13 @@ Feature: ACP registry agents
     Then the output includes the text followed by the patch
 
   # Upstream #35869: v2 tool updates clear nulled fields and replace raw input.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: ACP v2 can clear earlier tool details
     When the agent clears the title and content of a tool call with explicit null values in ACP v2
     Then the old title and content disappear
 
   # Upstream #35869: v2 tool updates clear nulled fields and replace raw input.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: ACP tool input replacement discards obsolete arguments
     When an ACP v2 agent replaces a tool's input with only a new path
     Then the displayed arguments contain only that path

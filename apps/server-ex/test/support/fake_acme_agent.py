@@ -341,7 +341,7 @@ def filled(value):
 #   {"await": NAME}      waits for the answer of a step that went on
 #   {"permit": {...}, "options": [...], "bare": bool, "as": NAME}  announces the tool call and
 #                        asks permission for it, "bare" by its id alone
-#   {"update": {...}}    a session update
+#   {"update": {...}}    a session update; "session" names a session other than the prompt's
 #   {"notify": METHOD, "params": {...}}  a notification by any other method, of the session
 #   {"hear": PIPE}       waits until a command writes a line to the pipe
 #   {"tell": PIPE}       writes a line to the pipe
@@ -370,7 +370,7 @@ def run_script():
                   "params": {"sessionId": sid, "options": step["options"],
                              "toolCall": {"toolCallId": call["toolCallId"]} if step.get("bare") else call}})
         elif "update" in step:
-            update(sid, filled(step["update"]))
+            update(step.get("session", sid), filled(step["update"]))
         elif "notify" in step:
             send({"method": step["notify"], "params": dict({"sessionId": sid}, **step.get("params", {}))})
         elif "hear" in step:
@@ -666,6 +666,10 @@ def initialize_result():
         caps["auth"] = {"logout": {}}
     if CONTROL.get("mcpOverAcp"):
         caps["mcpCapabilities"] = {"acp": True}
+    # "kiro": what Kiro says of its extensions. The ones it names it answers with
+    # "kiroAnswer".
+    if "kiro" in CONTROL:
+        caps["_meta"] = {"kiro": CONTROL["kiro"]}
     # "mcpHttp": it takes MCP servers over HTTP.
     if CONTROL.get("mcpHttp"):
         caps["mcpCapabilities"] = {"http": True}
@@ -1016,6 +1020,8 @@ for line in sys.stdin:
         if os.path.exists(AUTH_FILE):
             os.remove(AUTH_FILE)
         send({"id": mid, "result": {}})
+    elif method in CONTROL.get("kiro", {}).get("extensionMethods", []):
+        send({"id": mid, "result": CONTROL.get("kiroAnswer", {"success": True})})
     elif mid is not None:
         send({"id": mid, "error": {"code": -32601, "message": method}})
 

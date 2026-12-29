@@ -49,6 +49,19 @@ defmodule HalC2.Acp.OwnToolsTest do
         do: assert({title, named(%{"title" => title})} == {title, nil})
   end
 
+  # Upstream #29141: Hermes names a client's server `editor_<name>_<8 hex digits>`.
+  test "Hermes' own name for HAL-C2's server" do
+    for title <-
+          ~w(mcp__editor_hal_c2_f6129534__delegate_task editor_hal_c2_f6129534.delegate_task),
+        do: assert(named(%{"title" => title}) == "hal-c2.delegate_task")
+
+    for title <- ~w(mcp__editor_github_f6129534__delegate_task
+                    mcp__editor_not_hal_c2_f6129534__delegate_task
+                    mcp__editor_hal_c2_docs__delegate_task
+                    mcp__editor_hal_c2_f6129534__make_tea),
+        do: assert({title, named(%{"title" => title})} == {title, nil})
+  end
+
   test "the server and tool an agent names beside the title" do
     calls = [
       %{"title" => "delegate_task", "_meta" => %{"serverId" => "hal-c2"}},
