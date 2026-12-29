@@ -4196,7 +4196,7 @@ export function createComposer(options: ComposerOptions): Composer {
             newDraft = { ...newDraft!, sending: false };
           } else kept = giveNewThread(draft, sent);
           if (error === null) store.setStatus(`Taken back.${kept}`, "info");
-          else store.setStatus(`create failed: ${String(error)}${kept}`, "error");
+          else store.setStatus(`create failed: ${errorText(error)}${kept}`, "error");
           publish();
         },
       ),

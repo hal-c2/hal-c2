@@ -174,6 +174,7 @@ const UNRECORDED = new Set([
   "subscribeThread",
   "peekThread",
   "subscribeVcsStatus",
+  "subscribeWorktreeSetup",
   "subscribeProjectClones",
   "subscribeTerminalMetadata",
   "subscribeTerminal",
@@ -611,6 +612,7 @@ export function fakeClient({
         vcsSubscribers.delete(onStatus);
       };
     },
+    subscribeWorktreeSetup: () => () => {},
     // The MC answers with the clones it runs, which is none here.
     subscribeProjectClones: (
       _cwd: string,

@@ -412,6 +412,8 @@ export interface TimelineInput {
   readonly failedApprovals?: ReadonlyMap<string, string>;
   readonly questionCount?: number;
   readonly waitingOnBackground?: boolean;
+  /** The branch the worktree being set up starts from (`setupBase.ts`). */
+  readonly setupBase?: string | null;
   /** The thread's row in the list. */
   readonly row?: RowFacts | null;
   /** What a delegated subagent of this thread asks the user. */
@@ -975,6 +977,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
             keyName,
             input.agentName,
             input.waitingOnBackground === true,
+            input.setupBase ?? null,
           ),
         }
       : null,
@@ -1318,6 +1321,7 @@ function workingText(
   keyName: KeyNameOf,
   agentName: string | undefined,
   waitsOnThread: boolean,
+  setupBase: string | null,
 ): StyledText {
   if (stop?.unresponsive) {
     return styled(
@@ -1341,7 +1345,7 @@ function workingText(
     : waitsOnThread
       ? "Waiting on another thread"
       : startingAs === "preparing"
-        ? AGENT_STATES.preparing.word
+        ? `${AGENT_STATES.preparing.word}${setupBase ? ` from ${setupBase}` : ""}`
         : opening === "thinking"
           ? "Thinking"
           : opening

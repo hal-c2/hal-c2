@@ -38,7 +38,7 @@ import { type CommandOutput, parseCommandOutput, parseToolResult } from "../comm
 import { clip, oneLine } from "../format.ts";
 import { relativeTime, resolveThreadStatus, THEME, visibleWokeAt, type Palette } from "../theme.ts";
 import { rewindableMessages, rewindPoint, whyNoRewind, whyNoRoom } from "../rewind.ts";
-import { drawnMessageText } from "../orchestrationV2Adapter.ts";
+import { drawnMessageText, type TuiThreadExtras } from "../orchestrationV2Adapter.ts";
 import { otherLabel, sentByOther } from "../sentByOthers.ts";
 import { revertableCheckpoints } from "../timeline.ts";
 import {
@@ -67,6 +67,7 @@ import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.t
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 import type { TextChunk } from "@opentui/core";
+import { createSetupBase } from "./setupBase.ts";
 import { chunk, styled } from "./styledText.ts";
 import { questionLines } from "./questionLines.ts";
 import type { SecretReference } from "./sections/providerInstance.ts";
@@ -785,6 +786,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     };
   };
 
+  const setupBase = createSetupBase(client, () => publishTimeline());
   const catchUp = createCatchUp({ after: options.after, changed: () => publishTimeline() });
 
   const publishTimeline = () => {
@@ -807,6 +809,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       failedApprovals,
       questionCount: questions.length,
       waitingOnBackground: waitingOnBackground(),
+      setupBase: setupBase.base(),
       row: openRow(),
       childRequest: childRequest()?.kind ?? null,
       woke: woke(),
@@ -3048,6 +3051,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     detail = next.detail;
     page = next.threadPage;
     // While the connection itself is lost, that is what the user is told.
+    const { startingAs } = (detail ?? {}) as TuiThreadExtras;
+    setupBase.follow(startingAs === "preparing" ? detail!.id : null);
     catchUp.follow(detail?.id ?? null, page?.catchingUp === true && options.offline?.() !== true);
     if (threadChanged) {
       view = EMPTY_TIMELINE_VIEW;
@@ -3638,6 +3643,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       child?.stop();
       away.follow(new Set());
       automations.dispose();
+      setupBase.follow(null);
       catchUp.stop();
       if (copiedTimer) clearTimeout(copiedTimer);
       dropCommandOutputs();

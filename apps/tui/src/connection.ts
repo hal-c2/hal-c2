@@ -71,6 +71,7 @@ import {
   type OrchestrationV2LimitRecoveryUpdate,
   type OrchestrationV2ThreadProjection,
   TurnItemId,
+  type WorktreeSetupSnapshot,
   WS_METHODS,
 } from "@hal-c2/contracts";
 import {
@@ -1290,6 +1291,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
    * when the MC has nothing to retry (the setup is gone, running, or already past the worktree).
    */
   readonly retryWorktreeSetup: (threadId: ThreadId) => Promise<boolean>;
+  /** The preparation of a thread's new worktree, as it goes; null while the MC runs none. */
+  readonly subscribeWorktreeSetup: (
+    threadId: ThreadId,
+    onSetup: (setup: WorktreeSetupSnapshot | null) => void,
+  ) => () => void;
   readonly revertCheckpoint: (
     threadId: ThreadId,
     turnCount: number,
@@ -2196,6 +2202,13 @@ export function makeTuiClient(
       runtime
         .runPromise(request(WS_METHODS.worktreeSetupRetry, { threadId }))
         .then((result) => result.retried),
+
+    subscribeWorktreeSetup: (threadId, onSetup) =>
+      drainStreamUntilUnsubscribe(
+        subscribe(WS_METHODS.subscribeWorktreeSetup, { threadId }).pipe(
+          Stream.tap((setup) => Effect.sync(() => onSetup(setup))),
+        ),
+      ),
 
     revertCheckpoint: (threadId, turnCount, restoreFiles) =>
       runtime.runPromise(
