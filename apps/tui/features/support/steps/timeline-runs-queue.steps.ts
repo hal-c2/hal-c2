@@ -428,9 +428,10 @@ step(
     ctx.loadImages!();
     await startRun(ctx);
     await sendOnlyImages(ctx, "queued", 1);
+    // Pasted first: with an upload held, `settle` no longer waits for an image to be decoded.
+    for (let pasted = 0; pasted < 3; pasted += 1) await pasteBytes(ctx, PNG, "image/png");
     holdUploads(ctx);
     await attachByPath(ctx, "schema.sql");
-    for (let pasted = 0; pasted < 3; pasted += 1) await pasteBytes(ctx, PNG, "image/png");
     expect(composer(ctx).attachments).toHaveLength(4);
     await pressKey(ctx, "Enter");
     await settleWorld(ctx);
