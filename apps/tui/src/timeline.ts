@@ -297,7 +297,8 @@ function handoffsInPlace(ordered: OrderedItem[]): OrderedItem[] {
   const above = new Map<string, OrderedItem>();
   for (const item of ordered) {
     const messageId =
-      item.by === "handoff" && (item.entry?.item as { aboveMessageId?: string }).aboveMessageId;
+      item.by === "handoff" &&
+      (item.entry?.item as { aboveMessageId?: string } | undefined)?.aboveMessageId;
     if (messageId) above.set(messageId, item);
   }
   if (above.size === 0) return ordered;
