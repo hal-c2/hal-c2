@@ -2,7 +2,7 @@ import type { TuiProjectShell } from "../../orchestrationV2Adapter.ts";
 import type { MachineFacts } from "../machineFacts.ts";
 import type { SettingsSections } from "../settingsSections.ts";
 import { autoSettleSection } from "./autoSettle.ts";
-import { agentImportSection } from "./agentImport.ts";
+import { createAgentImport, type RecentImport } from "./agentImport.ts";
 import { awsSection } from "./aws.ts";
 import { backgroundActivitySection } from "./backgroundActivity.ts";
 import type { ProjectScript } from "@hal-c2/contracts";
@@ -39,6 +39,7 @@ import { idleCompactionSection } from "./idleCompaction.ts";
 import { updatesSection } from "./updates.ts";
 import type { UsageViewStore } from "../usageViewSetting.ts";
 import { usageSection } from "./usage.ts";
+import { type WelcomeOptions, welcomeSection } from "./welcome.ts";
 import { usageLimitsSection } from "./usageLimits.ts";
 
 export function registerSettingsSections(
@@ -69,6 +70,7 @@ export function registerSettingsSections(
     readonly environments: Parameters<typeof environmentsSection>[1] | null;
     /** The diagrams the MC drew, shared with replies and pages. */
     readonly diagrams: MermaidDiagrams;
+    readonly welcome: Pick<WelcomeOptions, "store" | "setup">;
   },
 ): void {
   sections.register("projects", (host) =>
@@ -84,7 +86,21 @@ export function registerSettingsSections(
       openFile: options.openFile,
     }),
   );
-  sections.register("agentImport", agentImportSection);
+  let recent: RecentImport;
+  sections.register("agentImport", (host) => {
+    const agentImport = createAgentImport(host);
+    recent = agentImport.recent;
+    return agentImport.section;
+  });
+  sections.register("welcome", (host) =>
+    welcomeSection(host, {
+      ...options.welcome,
+      recent,
+      leave: () => sections.close(),
+      visit: (payload) =>
+        void sections.dispatch("section.open", { ...payload, returnTo: "welcome" }),
+    }),
+  );
   sections.register("flows", (host) => flowsSection(host, { diagrams: options.diagrams }));
   const { environments } = options;
   if (environments)
@@ -124,6 +140,8 @@ export function registerSettingsSections(
       updated: options.serverUpdated,
       facts: options.facts,
       after: options.after,
+      showWelcome: () =>
+        void sections.dispatch("section.open", { id: "welcome", returnTo: "updates" }),
     }),
   );
 }

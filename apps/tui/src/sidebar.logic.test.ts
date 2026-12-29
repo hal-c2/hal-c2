@@ -6,6 +6,8 @@ import {
   buildRows,
   isWorking,
   nextSidebarRefreshAt,
+  onBranch,
+  orderProjects,
   type Row,
   rowHeight,
   SIDEBAR_SETTLED_INITIAL_COUNT,
@@ -199,6 +201,10 @@ describe("Sidebar V2 row model", () => {
       "alpha-theme",
     ]);
     expect(build(snapshot, { filter: "beta" }).map((row) => row.id)).toEqual(["beta-login"]);
+    // Each word may name the thread or its project.
+    expect(build(snapshot, { filter: "alpha login" }).map((row) => row.id)).toEqual([
+      "alpha-login",
+    ]);
   });
 
   it("Given active, snoozed, and settled threads, then it builds the web shelf order", () => {
@@ -482,6 +488,28 @@ describe("selection and row heights", () => {
   });
 });
 
+describe("onBranch", () => {
+  it("finds a temporary branch by its hex, not by the beginning all of them share", () => {
+    const uuid = "hal-c2/0a1b2c3d-0000-4000-8000-000000000001";
+    for (const branch of ["t3-abcd1234", "hal-c2/abcd1234", "hal-c2-abcd1234"]) {
+      const start = branch.slice(0, -8);
+      for (const word of [start.slice(0, -1), start, "t", "cd12", `${start}ff`])
+        expect([branch, word, onBranch(branch, word)]).toEqual([branch, word, false]);
+      for (const word of ["abcd", `${start}ab`, branch])
+        expect([branch, word, onBranch(branch, word)]).toEqual([branch, word, true]);
+    }
+    expect(onBranch(uuid, "0a1b2c3d-0000")).toBe(true);
+    expect(onBranch(uuid, "hal-c2")).toBe(false);
+  });
+
+  it("finds any other branch by a part of its name", () => {
+    expect(onBranch("feat/T3-import", "t3")).toBe(true);
+    expect(onBranch("t3-abcd1234-more", "t3")).toBe(true);
+    expect(onBranch("main", "t3")).toBe(false);
+    expect(onBranch(null, "main")).toBe(false);
+  });
+});
+
 describe("isWorking", () => {
   it("keeps a thread its agent waits on in the Working section while its dot reads Waiting", () => {
     // What the adapter makes of a finished turn held by a task it delegated (desktop: sidebar_model.rs).
@@ -536,6 +564,36 @@ describe("Sidebar grouped by project", () => {
       SIDEBAR_SETTLED_SECTION_ID,
       "done",
     ]);
+  });
+
+  it("orders the projects by the last message or the newest thread, on whichever machine", () => {
+    const at = (hour: number) => `2026-07-28T${String(hour).padStart(2, "0")}:00:00.000Z`;
+    const dates = { createdAt: at(1), updatedAt: at(1) };
+    const shop = { ...dates, repositoryIdentity: { canonicalKey: "git/shop" } };
+    const list = grouped(
+      [
+        project("empty", { ...dates, createdAt: at(6), updatedAt: at(4) }),
+        project("shop", shop),
+        project("docs", dates),
+        project("shop-far", shop),
+      ],
+      [
+        thread("docs-1", "docs", { createdAt: at(5), latestUserMessageAt: at(5) }),
+        thread("shop-1", "shop", { createdAt: at(2), latestUserMessageAt: at(2) }),
+        thread("shop-2", "shop-far", { createdAt: at(3), latestUserMessageAt: at(8) }),
+        // Neither a subagent's thread nor an archived one moves its project.
+        thread("sub", "docs", {
+          createdAt: at(9),
+          lineage: { relationshipToParent: "subagent" } as never,
+        }),
+        thread("gone", "docs", { createdAt: at(9), archivedAt: at(10) }),
+      ],
+    );
+    const ids = (order: Parameters<typeof orderProjects>[1]) =>
+      orderProjects(list, order).map(({ id }) => id as string);
+    expect(ids("updated_at")).toEqual(["shop", "shop-far", "docs", "empty"]);
+    expect(ids("created_at")).toEqual(["empty", "docs", "shop", "shop-far"]);
+    expect(ids("manual")).toEqual(["empty", "shop", "docs", "shop-far"]);
   });
 
   it("keeps the folder of a pinned project with nothing in it, and puts archived ones last", () => {

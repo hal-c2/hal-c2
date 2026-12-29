@@ -23,13 +23,14 @@ import {
   findOnScreen,
   listedTitles,
   openWorking,
+  palette,
   rightClick,
   selectThread,
   sidebar,
   threadRows,
 } from "../threadUi.ts";
 import { pressKey, settle, snapshot, typeText, type World } from "../world.ts";
-import { select } from "./controls.steps.ts";
+import { chooseInPicker, runPaletteCommand, select } from "./controls.steps.ts";
 import { addToFilter, openFilter, restart } from "./project-filter.steps.ts";
 
 const settled = { settledOverride: "settled", settledAt: "2026-07-15T11:00:00.000Z" } as const;
@@ -74,6 +75,58 @@ async function groupedThreads(ctx: World): Promise<void> {
 }
 
 step("the user groups the thread list by project", groupedThreads);
+
+// --- Their order ------------------------------------------------------------------------------
+
+/** What each order lists, by its name in the picker. */
+const ORDERS = {
+  "Last message": ["shop", "docs"],
+  "Newest thread": ["docs", "shop"],
+};
+
+step("the user picks a Project order in General settings", async (ctx: World) => {
+  await grouped(ctx);
+  change(ctx, (environment) => {
+    environment.threads = [];
+    addThread(ctx, "Fix cart", { project: "shop", latestUserMessageAt: later(5) });
+    addThread(ctx, "Fix docs", { project: "docs" });
+  });
+  await settle(ctx);
+  await runPaletteCommand(ctx, "Change project order…");
+  // The projects' own order is what is chosen until then.
+  expect(select(ctx).options[select(ctx).index]?.label).toBe("My own order");
+  await chooseInPicker(ctx, "Newest thread");
+});
+
+step("the sidebar sorts projects that way", async (ctx: World) => {
+  for (const [label, order] of Object.entries(ORDERS).toReversed()) {
+    if (label !== "Newest thread") {
+      await runPaletteCommand(ctx, "Change project order…");
+      await chooseInPicker(ctx, label);
+    }
+    expect([label, folders(ctx)]).toEqual([label, order]);
+    const screen = await snapshot(ctx);
+    expect(screen).toContain(`Project order → ${label}`);
+    expect(screen.indexOf(`▾ ${order[0]}`)).toBeLessThan(screen.indexOf(`▾ ${order[1]}`));
+  }
+  // A message to the other project moves it up at once.
+  change(ctx, () => {
+    threadNamed(ctx, "Fix docs").latestUserMessageAt = later(9);
+  });
+  await settle(ctx);
+  expect(folders(ctx)).toEqual(["docs", "shop"]);
+});
+
+step("Restore defaults resets it", async (ctx: World) => {
+  await runPaletteCommand(ctx, "Restore the default project order");
+  expect(folders(ctx)).toEqual(["shop", "docs"]);
+  // Nothing is left to restore.
+  await pressKey(ctx, "Ctrl+K");
+  const titles = palette(ctx).commands.map(({ title }) => title);
+  expect(titles).toContain("Change project order…");
+  expect(titles).not.toContain("Restore the default project order");
+  await pressKey(ctx, "Esc");
+});
 
 // --- On and off -------------------------------------------------------------------------------
 

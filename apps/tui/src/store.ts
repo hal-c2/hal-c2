@@ -4,6 +4,7 @@ import {
   type GitRunStackedActionResult,
   type GitStackedAction,
   type OrchestrationThread,
+  type SidebarProjectSortOrder,
   type SnoozeOption,
   type VcsStatusResult,
 } from "@hal-c2/contracts";
@@ -66,6 +67,8 @@ export interface StoreState {
   readonly workingShelf: boolean;
   /** Whether active threads list in a folder per project (per device, off by default). */
   readonly projectFolders: boolean;
+  /** How those folders are ordered. */
+  readonly projectOrder: SidebarProjectSortOrder;
   /** The projects whose folders are closed, kept while `projectFolders` is off. */
   readonly closedFolders: ReadonlySet<string>;
   /** The folder the list's keys rest on, by its row's id; the open thread stays open. */
@@ -170,6 +173,7 @@ export interface Store {
   readonly setWorkingShelf: (on: boolean) => void;
   /** Set whether active threads list in a folder per project, and keep that on this device. */
   readonly setProjectFolders: (on: boolean) => void;
+  readonly setProjectOrder: (order: SidebarProjectSortOrder) => void;
   /** Close an open project folder or open a closed one, by its row's id, and keep that. */
   readonly toggleFolder: (id: string) => void;
   /** Move the list's keys a row on or back, over the threads and the project folders. */
@@ -256,6 +260,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     snoozeOptions: DEFAULT_SNOOZE_OPTIONS,
     workingShelf: true,
     projectFolders: folders.on,
+    projectOrder: folders.order,
     closedFolders: new Set(folders.closed),
     focusedFolder: null,
     selection: null,
@@ -290,6 +295,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       undefined,
       state.workingShelf,
       state.projectFolders ? state.closedFolders : null,
+      state.projectOrder,
     );
 
   const emit = () => {
@@ -458,7 +464,11 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
   };
 
   const saveFolders = () =>
-    foldersKept.save({ on: state.projectFolders, closed: [...state.closedFolders] });
+    foldersKept.save({
+      on: state.projectFolders,
+      order: state.projectOrder,
+      closed: [...state.closedFolders],
+    });
   const folderRow = (id: string | null) =>
     rowsNow().find(
       (row): row is Extract<Row, { kind: "folder" }> => row.kind === "folder" && row.id === id,
@@ -659,6 +669,11 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       state = { ...state, projectFolders, focusedFolder: null };
       saveFolders();
       ensureValidSelection(rowsNow());
+      emit();
+    },
+    setProjectOrder: (projectOrder) => {
+      state = { ...state, projectOrder };
+      saveFolders();
       emit();
     },
     toggleFolder,

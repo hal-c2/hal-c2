@@ -11,7 +11,7 @@ function setup() {
   const copied: string[] = [];
   const said: string[] = [];
   const clipboard = { works: true };
-  const log = createStatusLog({
+  const log: ReturnType<typeof createStatusLog> = createStatusLog({
     state,
     now: () => "2026-07-14T00:00:00.000Z",
     clearCurrent: (text) => cleared.push(text),
@@ -20,6 +20,7 @@ function setup() {
       if (clipboard.works) copied.push(text);
       return clipboard.works;
     },
+    fail: (text) => log.note(error(text)),
     say: (text) => said.push(text),
   });
   return { state, log, cleared, picks, copied, said, clipboard };
@@ -28,6 +29,23 @@ function setup() {
 const error = (text: string) => ({ kind: "error", text }) as const;
 
 describe("status log", () => {
+  it("takes back what an action's last try failed with when it is tried again", () => {
+    const { state, log, cleared } = setup();
+    log.attempt("stop:a")("Stop failed: no answer");
+    expect(state.get("statusError")).toEqual({ text: "Stop failed: no answer" });
+    // Another action's try leaves it be.
+    log.attempt("stop:b");
+    expect(state.get("statusError")).toEqual({ text: "Stop failed: no answer" });
+    log.attempt("stop:a");
+    expect(state.get("statusError")).toBeNull();
+    expect(cleared).toEqual(["Stop failed: no answer"]);
+    // An error raised since is not this action's to take back.
+    log.attempt("stop:a")("Stop failed: still none");
+    log.note(error("Pull failed"));
+    log.attempt("stop:a");
+    expect(state.get("statusError")).toEqual({ text: "Pull failed" });
+  });
+
   it("pins only errors, and a newer error replaces the pinned one", () => {
     const { state, log } = setup();
     log.note({ kind: "info", text: "Ready." });

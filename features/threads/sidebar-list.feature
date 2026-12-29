@@ -1087,7 +1087,7 @@ Feature: The thread list
     Then the mark is refused as unsupported
     And only the thread's subagents keep it Working
 
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Project order is a setting
     When the user picks a Project order in General settings
     Then the sidebar sorts projects that way
@@ -1268,7 +1268,7 @@ Feature: The thread list
 
   # Upstream #33783: a new thread was listed as a draft, then idle, then Working, because it is
   # created a moment before its first run; the phone also listed it under "Unsent" while sending.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A new thread moves from draft to Working in one step
     Given the user is connected to the environment
     When the user sends the first message of a new thread
@@ -1346,7 +1346,7 @@ Feature: The thread list
     Then the highlight follows the visible title text
 
   # Upstream #33435: opening a thread from a draft only renders its sidebar row.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Opening a thread from a draft redraws only that thread in the list
     Given a draft is open beside four listed threads
     When the user opens a listed thread

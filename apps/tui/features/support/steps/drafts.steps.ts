@@ -32,16 +32,21 @@ step(
 
 step(
   "the MC has these threads:",
-  (ctx: DraftWorld, [, ...rows]: ReadonlyArray<ReadonlyArray<string>>) => {
-    for (const [id, projectId, title, createdAt] of rows) {
+  (ctx: DraftWorld, [columns, ...rows]: ReadonlyArray<ReadonlyArray<string>>) => {
+    for (const row of rows) {
+      const cell = (name: string) => row[columns!.indexOf(name)] ?? "";
+      const projectId = cell("project");
       // Titled by the step that names it.
-      addProject(ctx, projectId!).id = projectId!;
-      addThread(ctx, title!, {
-        id: id!,
-        projectId: projectId!,
-        createdAt: createdAt!,
-        updatedAt: createdAt!,
-        latestUserMessageAt: createdAt!,
+      if (!env(ctx).projects.some(({ id }) => id === projectId))
+        addProject(ctx, projectId).id = projectId;
+      const createdAt = cell("createdAt");
+      addThread(ctx, cell("title"), {
+        id: cell("id"),
+        projectId,
+        branch: cell("branch") || null,
+        createdAt,
+        updatedAt: createdAt,
+        latestUserMessageAt: createdAt,
       });
     }
   },
