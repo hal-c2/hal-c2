@@ -100,7 +100,10 @@ single-file MC (each with `.sha256` and `.minisig`), the Linux
 `hal-c2-ljos-<version>-macos-arm64.zip` (Developer ID signed, notarized, stapled). MCs and
 desktops update from that release and verify the signature, not only the checksum. A weekly run
 (and a dispatch, which takes no inputs) builds and smokes every platform row, disabled ones
-included, and uploads nothing.
+included, and uploads nothing. When the weekly run fails it opens an issue labelled
+`release-check`, or comments on the open one, with each failed job and the end of its log; the
+next weekly run that passes closes it. Clear that issue before cutting a release: the tag's build
+would fail the same way. A failed tag run or dispatch files nothing.
 
 To cut one:
 
@@ -154,21 +157,26 @@ The workflow assumes these; until they exist its preflight or signing jobs fail 
 ### Windows
 
 `windows-x64` and `windows-arm64` sit in `.github/release-platforms.json` with `"enabled": false`:
-the weekly run builds and smokes them (failure allowed) so the gaps stay visible, and a tag never
-waits on them. Enabling one is flipping its row to `true` once the MC bundle and desktop build
-and pass `mise run release:smoke` there — tracked in
+the weekly run builds and smokes them so the gaps stay visible in the run (a failure there is
+allowed, and files no issue), and a tag never waits on them. Enabling one is flipping its row to
+`true` once the MC bundle and desktop build and pass `mise run release:smoke` there — tracked in
 [#1243](https://github.com/hal-c2/hal-c2/issues/1243),
 [#1484](https://github.com/hal-c2/hal-c2/issues/1484),
 [#1568](https://github.com/hal-c2/hal-c2/issues/1568) and
-[#1079](https://github.com/hal-c2/hal-c2/issues/1079) — plus the Windows signing decision above
-and a `"desktop"` packaging kind for its row.
+[#1079](https://github.com/hal-c2/hal-c2/issues/1079) — plus the Windows signing decision above and
+a `"desktop"` packaging kind for its row.
 
 ## Pinned runtimes
 
-A release build stages only the Node `mise.toml` pins and the CEF archive `Cargo.lock`'s `cef`
-crate downloads, byte for byte against the reviewed digests in
-`apps/desktop/scripts/runtime-digests.json`; anything else fails the build. When bumping
-Node in `mise.toml` or the `cef` crate, download the new official archives (Node from
+A release build stages only the Node `mise.toml` pins and the CEF archive `Cargo.lock`'s `cef` crate
+downloads, byte for byte against the reviewed digests in
+`apps/desktop/scripts/runtime-digests.json`; anything else fails the build. What needs no build to
+check, the running Node and whether those digests match `mise.toml` and `Cargo.lock`, is refused
+before one starts: `mise run release:runtimes` checks it alone, in seconds, so run it after a bump.
+The release tasks put the pinned Node first on `PATH` themselves (`mise-tasks/_lib/pinned-node.sh`),
+since `mise run` leaves a Node that comes before mise's shims, such as Vite+'s, in front.
+
+When bumping Node in `mise.toml` or the `cef` crate, download the new official archives (Node from
 nodejs.org, CEF from the CEF builds index), verify them against Node's `SHASUMS256.txt` or the
 index's sha1, and record the new sha256 values in that file — for Node, `binNodeSha256` is the
 sha256 of `bin/node` inside the verified tarball.
