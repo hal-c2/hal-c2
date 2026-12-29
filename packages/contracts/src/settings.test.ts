@@ -124,6 +124,21 @@ describe("ServerSettings source control hosts", () => {
   });
 });
 
+describe("ServerSettings offered source control hosts", () => {
+  it("reads and writes a switch per host, none where the user set none", () => {
+    const offeredSourceControlProviders = { gitlab: true, github: false };
+    expect(
+      decodeServerSettings({ offeredSourceControlProviders }).offeredSourceControlProviders,
+    ).toEqual(offeredSourceControlProviders);
+    expect(decodeServerSettings({}).offeredSourceControlProviders).toEqual({});
+    const patch = { offeredSourceControlProviders: { gitlab: false } };
+    expect(decodeServerSettingsPatch(patch)).toEqual(patch);
+    expect(() =>
+      decodeServerSettingsPatch({ offeredSourceControlProviders: { gitlab: null } }),
+    ).toThrow();
+  });
+});
+
 describe("ServerSettings observability (moved to the observability plugin)", () => {
   it("decodes a document that still holds the old endpoints, dropping the key", () => {
     const decoded = decodeServerSettings({

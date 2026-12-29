@@ -7,7 +7,7 @@ import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 import { step } from "../../steps.ts";
 import { objectRows } from "../design.ts";
 import { plain, recorded } from "../threadWorld.ts";
-import { pressKey, settle, typeText, type World } from "../world.ts";
+import { pasteText, pressKey, settle, typeText, type World } from "../world.ts";
 import {
   chooseSource,
   env,
@@ -198,6 +198,43 @@ step(
   /^the user looked up "([^"]+)" on (GitHub|Forgejo \/ Gitea|GitLab|Bitbucket|Azure DevOps)$/,
   lookUp,
 );
+// The MC reads the address (its own steps prove how); the client hands it over as pasted.
+step("the user adds a GitLab project", async (ctx: ProjectsWorld) => {
+  env(ctx).providers = Object.keys(KINDS).map((name) => provider(name, {}));
+  const previous = ctx.prepare;
+  ctx.prepare = () => {
+    previous?.();
+    ctx.fake!.override("lookupRepository", (async (kind: string, address: string) => {
+      const { host, pathname } = new URL(address);
+      const nameWithOwner = pathname.slice(1);
+      const sshUrl = `git@${host}:${nameWithOwner}.git`;
+      return { provider: kind, nameWithOwner, url: address, sshUrl };
+    }) as never);
+  };
+  await openAddProject(ctx);
+  await chooseSource(ctx, "GitLab repository");
+  (ctx as { paste?: (text: string) => Promise<void> }).paste = async (address) => {
+    await pasteText(ctx, address);
+    await settle(ctx);
+    expect(flow(ctx).query).toBe(address);
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+  };
+});
+step(
+  "the MC looks up {string} on {string} and offers its clone addresses",
+  async (ctx: ProjectsWorld, name: string, host: string) => {
+    expect(recorded(ctx, "lookupRepository")).toEqual([["gitlab", `https://${host}/${name}`]]);
+    expect(flow(ctx)).toMatchObject({ step: "destination", query: "~/app" });
+    const frame = await settle(ctx);
+    expect(frame).toContain(name);
+    expect(frame).toContain(`git@${host}:${name}.git`);
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(recorded(ctx, "cloneRepository")).toEqual([[`git@${host}:${name}.git`, "~/app"]]);
+  },
+);
+
 step("the user clones it", async (ctx: World) => {
   await pressKey(ctx, "Enter");
   await settle(ctx);

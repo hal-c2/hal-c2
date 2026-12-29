@@ -396,9 +396,13 @@ step(
   },
 );
 
-step("the timeline marks {string}", async (ctx: PlanWorld, marker: string) => {
-  const row = lastOf(ctx, "work").lines.at(-1)!;
-  // icon, then the marker's title.
-  expect(row.text.chunks[1]!.text).toBe(marker);
-  expect(await snapshot(ctx)).toContain(marker);
-});
+// A handoff to come is not a row of the turn's: timeline-marks.steps.ts reads that one.
+step(
+  /^the timeline marks "(?!Context handoff pending)([^"]*)"$/,
+  async (ctx: PlanWorld, marker: string) => {
+    const row = lastOf(ctx, "work").lines.at(-1)!;
+    // icon, then the marker's title.
+    expect(row.text.chunks[1]!.text).toBe(marker);
+    expect(await snapshot(ctx)).toContain(marker);
+  },
+);

@@ -201,7 +201,7 @@ Feature: Source Control settings
   # Upstream #34978: provider switches in Settings > Source control now control which hosts
   # appear in Add project, New project publish, and Publish Repository (GitHub on by default;
   # other hosts off until turned on per environment). Supersedes the older read-only switch scenario.
-  @backlog @mc @desktop @mobile
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: Provider switches control which hosts are offered when adding or publishing a project
     Given the user has not changed which source control hosts are offered on the environment
     When the user opens Settings > Source control
@@ -211,6 +211,15 @@ Feature: Source Control settings
     Then GitLab is saved for that environment and appears in Add project and publish pickers
     And projects already added from a switched-off host keep their pull request features
     And cloning by Git URL still works for any host
+
+  @mc
+  Scenario: A host already in use stays offered until the user switches it off
+    Given the user has not changed which source control hosts are offered on the environment
+    And a project of the environment is on GitLab
+    When the user opens Settings > Source control
+    Then GitLab is offered for adding and publishing projects
+    When the user turns GitLab off in Settings > Source control
+    Then GitLab is no longer offered for adding and publishing projects
 
   @backlog @desktop @priority-low
   Scenario: Git's details open from its row or from a search for the fetch interval
@@ -285,7 +294,7 @@ Feature: Source Control settings
     And the token is not written to the settings file
 
   # Upstream #27746: Bitbucket and GitCafe credentials can name a secret in a secret provider.
-  @backlog @shared @mc
+  @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
   Scenario Outline: A <host> credential can be a reference to a secret provider
     When the user sets the <host> <credential> to the reference "op://Work/<host>/token"
     Then the reference is saved and shown as written, not copied into the secret store
@@ -295,7 +304,12 @@ Feature: Source Control settings
       | host      | credential   |
       | Bitbucket | access token |
       | Bitbucket | API token    |
-      | GitCafe   | token        |
+
+    # The MC has no GitCafe client yet.
+    @backlog
+    Examples:
+      | host    | credential |
+      | GitCafe | token      |
 
   # Upstream #27746: an unreadable saved reference quietly used GH_TOKEN, gh, cafe or the
   # Bitbucket environment login instead, so pull request actions ran as another account.
@@ -340,7 +354,7 @@ Feature: Source Control settings
 
   # Upstream #27756: a host's token had to be pasted in; teams keeping it in 1Password could not
   # read it from there.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A host's token can come from a secret provider
     Given the 1Password secret provider "Work" is set up
     When the user points the token for "github.com" at "op://vault/github/token" in "Work"
