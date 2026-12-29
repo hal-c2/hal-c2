@@ -447,7 +447,7 @@ function expectClaudeAlone(ctx: SettingsWorld): void {
   expect(words).toContain("Total $3.33 estimated · 1 session ");
   // Its bars, and its models.
   expect(words).toContain("By day ······█ most $3.33");
-  expect(words.match(/model · 1.50K tokens · \$3.33/g)).toHaveLength(1);
+  expect(words.match(/model 1.50K tokens · \$3.33/g)).toHaveLength(1);
   expect(words).not.toContain("$1.11");
   expect(words).not.toContain("$4.44");
 }
@@ -552,7 +552,7 @@ step("Cursor's row, its models and the totals are dimmed", async (ctx: SettingsW
     // In words too, for a terminal without colours.
     "Cursor · 75.0% of cost · refreshing",
     "$3.33 estimated",
-    "model · 1.50K tokens · $3.33",
+    "1.50K tokens · $3.33",
     "By day ······█ most $4.44",
     "Total $4.44 estimated",
   ]);
@@ -560,7 +560,7 @@ step("Cursor's row, its models and the totals are dimmed", async (ctx: SettingsW
 
 step("the other providers' rows are not", async (ctx: SettingsWorld) => {
   await expectTexts(ctx, "accent", ["Codex · 25.0% of cost"]);
-  await expectTexts(ctx, "text", ["$1.11 estimated", "model · 1.50K tokens · $1.11"]);
+  await expectTexts(ctx, "text", ["$1.11 estimated", "1.50K tokens · $1.11"]);
   expect(pageWords(ctx).match(/refreshing/g)).toHaveLength(1);
 });
 
@@ -570,7 +570,7 @@ step("a hidden provider that is refreshing dims nothing", async (ctx: SettingsWo
   await expectTexts(ctx, "text", [
     "By day ······█ most $1.11",
     "$1.11 estimated",
-    "model · 1.50K tokens · $1.11",
+    "1.50K tokens · $1.11",
     "Total $1.11 estimated",
   ]);
   expect(pageWords(ctx)).not.toContain("refreshing");
@@ -595,7 +595,7 @@ step(
       "Codex",
       "1.50K tokens · 1K in",
       "$1.11 estimated",
-      "model · 1.50K tokens",
+      "1.50K tokens · $1.11",
     ]);
   },
 );

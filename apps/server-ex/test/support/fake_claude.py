@@ -1630,8 +1630,13 @@ for line in sys.stdin:
             continue
         # Claude Code's request ids are unique; a resumed process must not reuse the first's.
         perm = f"perm-{uuid.uuid4().hex[:8]}" if "--resume" in sys.argv else "perm-1"
+        suggestions = [{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": cmd}], "behavior": "allow", "destination": "localSettings"}]
+        # "approve a mode too": it also suggests a broader mode for the session; "approve a
+        # mode only", nothing else.
+        if text.startswith("approve a mode"):
+            suggestions = (suggestions if "too" in text else []) + [{"type": "setMode", "mode": "bypassPermissions", "destination": "session"}]
         send({"type": "control_request", "request_id": perm, "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": cmd},
-              "permission_suggestions": [{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": cmd}], "behavior": "allow", "destination": "localSettings"}]}})
+              "permission_suggestions": suggestions}})
         continue
     # "question first" asks before it plans; the answer brings the plan.
     if "question first" in text:

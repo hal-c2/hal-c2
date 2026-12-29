@@ -87,7 +87,7 @@ function rowOf(link: ThreadPullRequestLink, pending: PullRequestAction | undefin
  * `pullRequests`). An action under way is kept by the pull request it was started on, so it
  * shows there and nowhere else, whichever thread is open when the host answers.
  */
-export function linkedPullRequests(kit: Pick<FeatureKit, "store" | "state">): {
+export function linkedPullRequests(kit: Pick<FeatureKit, "store" | "state" | "hostPluginOff">): {
   readonly sync: () => void;
   /** Marks the action as under way; the returned function ends that. */
   readonly begin: (on: LinkKey, action: PullRequestAction) => () => void;
@@ -99,7 +99,7 @@ export function linkedPullRequests(kit: Pick<FeatureKit, "store" | "state">): {
 
   const linked = (): ReadonlyArray<ThreadPullRequestLink> => {
     const { selection, detail, shell } = kit.store.getState();
-    if (selection?.kind !== "thread") return [];
+    if (selection?.kind !== "thread" || kit.hostPluginOff()) return [];
     const open =
       detail?.id === selection.id
         ? detail

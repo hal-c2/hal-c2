@@ -227,6 +227,8 @@ export interface ComposerOptions {
   readonly mode: () => TuiMode;
   readonly setMode: (mode: TuiMode) => void;
   readonly chatWidth: () => number;
+  /** Whether the plugin that serves a project's pull requests is off: "#" lists none then. */
+  readonly pullRequestsOff?: (projectId: string) => boolean;
   /** "Add project" in the new thread's project picker. */
   readonly addProject?: () => void;
   /** `VISUAL` / `EDITOR` for Ctrl+G. */
@@ -5683,7 +5685,7 @@ export function createComposer(options: ComposerOptions): Composer {
   const openTriggerPicker = (trigger: Trigger, answer?: AnswerField) => {
     if (trigger === "#") {
       const projectId = promptProjectId();
-      if (projectId === null) return;
+      if (projectId === null || options.pullRequestsOff?.(projectId)) return;
       openPullRequestMenu({
         pick,
         list: () => track(client.listPullRequests(ProjectId.make(projectId))),

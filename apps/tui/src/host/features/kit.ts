@@ -9,6 +9,7 @@ import type { AskSpec } from "../askState.ts";
 import type { PickRequest, PickUpdate } from "../composerState.ts";
 import type { CopiedImages } from "../copiedImages.ts";
 import type { DraftCitation } from "../draft.ts";
+import type { HostPlugin } from "../hostPlugins.ts";
 import type { TuiMode } from "../layoutState.ts";
 import type { MachineFacts } from "../machineFacts.ts";
 import type { PaletteCommand } from "../paletteState.ts";
@@ -40,6 +41,8 @@ export interface FeatureKit {
   readonly machines: MachineList;
   /** What each machine's MC says of itself: a thread's own machine decides what it can do. */
   readonly facts: MachineFacts;
+  /** The plugin that serves the open thread's pull requests, when its machine has it off. */
+  readonly hostPluginOff: () => HostPlugin | null;
   /** The connection to this environment is lost: what it would have to do is refused here. */
   readonly offline: () => boolean;
   /** The MC that has the project keeps its pin and archive. */

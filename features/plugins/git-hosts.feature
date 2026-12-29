@@ -78,7 +78,7 @@ Feature: Git hosting as bundled plugins
   # missing per surface is hiding them when no host plugin serves the
   # project's host. The gate above is proven at the MC by
   # apps/server-ex/test/hal_c2/pull_requests/host_plugin_gate_test.exs.
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A project on a host whose plugin is off shows no pull request screens
     Given a project whose repository is on GitHub
     When the user turns the "github" plugin off

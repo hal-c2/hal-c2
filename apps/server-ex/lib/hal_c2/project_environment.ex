@@ -42,6 +42,8 @@ defmodule HalC2.ProjectEnvironment do
 
   alias HalC2.AgentSandbox.Paths
   alias HalC2.Git.Contained
+  alias HalC2.ManagedPolicy
+  alias HalC2.ManagedPolicy.Limits
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Orchestration.Entities
 
@@ -79,10 +81,24 @@ defmodule HalC2.ProjectEnvironment do
     {loaded, warnings} =
       if not sandboxed and is_binary(project) and is_binary(cwd) do
         settings = HalC2.Settings.for_project(project)
+        capped? = Limits.max_mode() != nil and source(settings) != "off"
 
-        trust = if source(settings) == "auto", do: HalC2.Projects.trust(project), else: true
+        trust =
+          cond do
+            capped? -> :capped
+            source(settings) == "auto" -> HalC2.Projects.trust(project)
+            true -> true
+          end
 
         case trust do
+          # A provider's environment is the policy's alone then.
+          :capped ->
+            {[],
+             [
+               "#{ManagedPolicy.current().organization}'s policy decides the environment " <>
+                 "agents run with, so the project's own was not loaded."
+             ]}
+
           true ->
             load(settings, cwd)
 
