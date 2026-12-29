@@ -1576,13 +1576,16 @@ defmodule HalC2.Vcs do
     unless own, do: release_worktree(cwd, lock)
 
     # Made by another process after the look for it.
-    unless error["detail"] =~ "a branch named '#{branch}' already exists",
-      do: delete_new_branch(cwd, branch, start)
+    unless branch_taken?(error, branch), do: delete_new_branch(cwd, branch, start)
 
     changed(cwd)
   end
 
   defp clear_cut_short(_result, _cwd, _own, _lock, _fresh, _branch), do: :ok
+
+  @doc "Whether `create_worktree/2` failed as the branch it was to make was there by then."
+  def branch_taken?(%{"detail" => detail}, branch),
+    do: detail =~ "a branch named '#{branch}' already exists"
 
   @doc """
   Deletes `branch`, which this MC made at the commit `start`, while it still points there:

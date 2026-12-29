@@ -31,6 +31,9 @@ defmodule HalC2.ClaudeResumePropTest do
   thread's new one (#3396).
   A turn stopped before Claude wrote leaves where to resume as it found it too, unless
   it went on in a new conversation: that one is resumed whole.
+  The thread's folder may change between turns, as when its project moves: Claude, which
+  looks a session up under the folder it runs in, copies the conversation to the new one,
+  and the thread goes on in the copy. A turn Claude never got leaves the copy to be made.
   """
 
   use ExUnit.Case, async: false
@@ -62,6 +65,8 @@ defmodule HalC2.ClaudeResumePropTest do
             HalC2.Prop.stop_services()
             System.delete_env("FAKE_CLAUDE_USAGE")
             System.delete_env("FAKE_CLAUDE_ARGV_LOG")
+            System.delete_env("FAKE_SESSIONS")
+            System.delete_env("CLAUDE_CONFIG_DIR")
 
             (result == :ok)
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -75,9 +80,7 @@ defmodule HalC2.ClaudeResumePropTest do
 
   defp start do
     home = HalC2.Prop.scratch_home("claude-resume")
-    work = Path.join(home, "work")
-    File.mkdir_p!(work)
-    {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
+    work = folder(0)
     Application.put_env(:hal_c2, :claude_command, ["python3", "-u", @fake_claude])
     # Each result reports its usage, as Claude's do: without, the handoff's room counts
     # every turn's reserve as spent, and the message an unstarted turn leaves to hand
@@ -85,6 +88,10 @@ defmodule HalC2.ClaudeResumePropTest do
     System.put_env("FAKE_CLAUDE_USAGE", "1")
     # Every start's arguments, for how many resumed a session (`resumes/0`).
     System.put_env("FAKE_CLAUDE_ARGV_LOG", Path.join(home, "claude-argv.log"))
+
+    # Transcripts by folder, which a moved thread's session is copied from.
+    HalC2.Prop.put_system_env("CLAUDE_CONFIG_DIR", Path.join(home, "claude"))
+    System.put_env("FAKE_SESSIONS", "1")
 
     HalC2.Prop.start_services([
       {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
@@ -122,6 +129,14 @@ defmodule HalC2.ClaudeResumePropTest do
     :ok
   end
 
+  # The thread's folder after its `n`th move.
+  defp folder(n) do
+    folder = Path.join(Application.fetch_env!(:hal_c2, :home), "work-#{n}")
+    File.mkdir_p!(folder)
+    {_, 0} = System.cmd("git", ~w(init -q -b main), cd: folder)
+    folder
+  end
+
   # --- model ----------------------------------------------------------------------
 
   # The fake cannot resume at a subagent's message, as Claude Code cannot, and exits.
@@ -134,9 +149,13 @@ defmodule HalC2.ClaudeResumePropTest do
   #   heads: the turns Claude answered, which a rewind can go back to, each the message
   #   it ended at, the message it was sent as, and its result, whose `path` names the
   #   Claude session it was in; pinned_in: that result and path of the head a rewind
-  #   pinned, whose session a new process resumes; fresh: whether the provider thread
+  #   pinned, or of the stopped turn that copied its session, which is the one a new
+  #   process resumes; fresh: whether the provider thread
   #   holds no conversation yet (a rewind to the thread's start makes it fresh again);
-  #   n: a counter.
+  #   folder: how often the thread's folder changed; at: the same, when Claude last wrote
+  #   in the session a new process resumes; copied: whether the process up copied its
+  #   session to the folder as it started; empty: whether that session is one a `/clear`
+  #   started, with nothing in it to resume; n: a counter.
   def initial_state,
     do: %{
       session: false,
@@ -146,6 +165,10 @@ defmodule HalC2.ClaudeResumePropTest do
       pinned_in: nil,
       heads: [],
       fresh: true,
+      folder: 0,
+      at: 0,
+      copied: false,
+      empty: false,
       n: 1
     }
 
@@ -171,7 +194,8 @@ defmodule HalC2.ClaudeResumePropTest do
         # Mostly when it matters: a live process with a message a new one would resume
         # at, or one that resumed at a message a new one must not resume at any more.
         {if(state.session and (state.pinned != nil or state.resumed != nil), do: 8, else: 1),
-         {:call, __MODULE__, :release, []}}
+         {:call, __MODULE__, :release, []}},
+        {2, {:call, __MODULE__, :moved, [state.folder + 1]}}
       ] ++
         if(state.n > 1,
           do: [{2, {:call, __MODULE__, :rewind, [rewind_to(state.heads)]}}],
@@ -201,28 +225,44 @@ defmodule HalC2.ClaudeResumePropTest do
   def precondition(state, {:call, _, :rejected, _}), do: resumes?(state)
   # `/clear` is Claude's own command in a conversation it has: one at a message it
   # cannot resume at goes on in a new conversation, where it is only text.
-  def precondition(state, {:call, _, :cleared, _}), do: not state.fresh and not broken?(state)
+  # So does one in a session with nothing in it, which is not resumed.
+  def precondition(state, {:call, _, :cleared, _}),
+    do: not state.fresh and not broken?(state) and (state.session or not state.empty)
+
   # An overtaken turn starts a new conversation on a fresh thread, which releases the
   # held runtime first: the two turns then race to the fresh runtime, and the late
   # stale one may land after the live one. Production cannot reorder them (the first
   # turn's start was sent first, and the queue starts the next only once it ended),
   # so the model does not ask for that shape there.
   def precondition(state, {:call, _, :abandoned, [_n, true]}), do: not state.fresh
+  # Shrinking leaves the moves out of step.
+  def precondition(state, {:call, _, :moved, [folder]}), do: folder > state.folder
   def precondition(_state, _call), do: true
 
   def next_state(state, result, {:call, _, :answered, [n]}) do
-    state = message(unbroken(state))
-    head = %{head: "uuid-#{state.turns}", msg: "m#{n}", result: result, path: [:session]}
+    state = message(state)
+
+    head = %{
+      head: "uuid-#{state.turns}",
+      msg: "m#{n}",
+      result: result,
+      path: [:session],
+      at: state.at
+    }
+
     %{state | pinned: nil, heads: [head | state.heads], fresh: false}
   end
 
   # A new process fails at startup on @broken, and the turn goes on in a new
   # conversation, where the user stops it.
   def next_state(state, _result, {:call, _, :stopped, [_n, :halfway]}),
-    do: %{message(unbroken(state)) | pinned: nil, fresh: false}
+    do: %{message(state) | pinned: nil, fresh: false}
 
-  def next_state(state, _result, {:call, _, :stopped, [_n, :silent]}),
-    do: %{message(unbroken(state)) | fresh: false}
+  # Where to resume is as it was, in the copy when the turn's process made one.
+  def next_state(state, result, {:call, _, :stopped, [_n, :silent]}) do
+    state = %{message(state) | fresh: false}
+    if state.copied, do: %{state | pinned_in: %{result: result, path: [:session]}}, else: state
+  end
 
   # Claude never got the message: nothing about the conversation changed.
   def next_state(state, _result, {:call, _, :unstarted, [_n]}), do: %{state | n: state.n + 1}
@@ -238,16 +278,17 @@ defmodule HalC2.ClaudeResumePropTest do
   # Nor here, but the runtime had a process started for the turn, at the pinned
   # message, unless it had one. A turn that started meanwhile is answered on it.
   def next_state(state, _result, {:call, _, :abandoned, [_n, false]}),
-    do: opened(unbroken(state))
+    do: opened(state)
 
   def next_state(state, result, {:call, _, :abandoned, [n, true]}) do
-    state = message(opened(unbroken(state)))
+    state = message(opened(state))
 
     head = %{
       head: "uuid-#{state.turns}",
       msg: "m#{n}b",
       result: result,
-      path: [:next, :session]
+      path: [:next, :session],
+      at: state.at
     }
 
     %{state | pinned: nil, heads: [head | state.heads], fresh: false}
@@ -257,33 +298,59 @@ defmodule HalC2.ClaudeResumePropTest do
   # go back to yet. The turns before it are still there to go back to, in the session
   # they were in.
   def next_state(state, _result, {:call, _, :cleared, [_n]}),
-    do: %{message(state) | pinned: nil}
+    do: %{message(state) | pinned: nil, empty: true}
 
   # Back at the thread's start, no earlier turn is left to go back to.
   def next_state(state, _result, {:call, _, :rewind, [nil]}),
-    do: %{state | session: false, pinned: nil, pinned_in: nil, heads: [], fresh: true}
+    do: %{
+      state
+      | session: false,
+        pinned: nil,
+        pinned_in: nil,
+        heads: [],
+        fresh: true,
+        empty: false
+    }
 
   def next_state(state, _result, {:call, _, :rewind, [@broken]}),
     do: %{state | session: false, pinned: @broken, pinned_in: nil}
 
   def next_state(state, _result, {:call, _, :rewind, [head]}),
-    do: %{state | session: false, pinned: head.head, pinned_in: Map.take(head, [:result, :path])}
+    do: %{
+      state
+      | session: false,
+        pinned: head.head,
+        pinned_in: Map.take(head, [:result, :path]),
+        at: head.at,
+        empty: false
+    }
 
   def next_state(state, _result, {:call, _, :release, []}), do: %{state | session: false}
 
+  # The process up stays in the folder it started in, so the next turn starts a new one.
+  def next_state(state, _result, {:call, _, :moved, [folder]}),
+    do: %{state | session: false, folder: folder}
+
   defp opened(%{session: true} = state), do: %{state | n: state.n + 1}
+  defp opened(state), do: %{started(state) | turns: 0, n: state.n + 1}
 
-  defp opened(state),
-    do: %{state | session: true, resumed: state.pinned, turns: 0, n: state.n + 1}
+  # A message reaches the live process, or a new one resuming at the pinned message. The
+  # thread then goes on in that process's session.
+  defp message(state) do
+    state = if state.session, do: state, else: %{started(state) | turns: 0}
+    %{state | turns: state.turns + 1, at: state.folder, empty: false, n: state.n + 1}
+  end
 
-  # A message reaches the live process, or a new one resuming at the pinned message.
-  defp message(%{session: true} = state), do: %{state | turns: state.turns + 1, n: state.n + 1}
-
-  defp message(state),
-    do: %{state | session: true, resumed: state.pinned, turns: 1, n: state.n + 1}
+  # A new process, which copies a session it resumes from another folder. One that cannot
+  # resume at the pinned message exits, and another starts a new conversation.
+  defp started(state) do
+    resumed = if broken?(state), do: nil, else: state.pinned
+    copied = resumes?(state) and not broken?(state) and state.at != state.folder
+    %{state | session: true, resumed: resumed, pinned: resumed, copied: copied}
+  end
 
   def postcondition(state, {:call, _, :answered, [_n]}, seen),
-    do: answered?(unbroken(state), seen) and in_pinned_session?(unbroken(state), seen)
+    do: answered?(state, seen) and (broken?(state) or in_pinned_session?(state, seen))
 
   # Where a new process would resume, as the provider thread says, is the model's.
   def postcondition(state, {:call, _, :stopped, _} = call, seen),
@@ -293,7 +360,7 @@ defmodule HalC2.ClaudeResumePropTest do
 
   def postcondition(state, {:call, _, :rejected, _}, seen) do
     if broken?(state),
-      do: answered?(unbroken(state), seen),
+      do: answered?(state, seen),
       else:
         seen.status == "failed" and seen.resumed and seen.head == state.pinned and
           seen.session == seen.before
@@ -303,7 +370,7 @@ defmodule HalC2.ClaudeResumePropTest do
     do: seen.status == "interrupted" and seen.head == next_state(state, seen, call).pinned
 
   def postcondition(state, {:call, _, :abandoned, [_n, true]}, seen),
-    do: seen.status == "interrupted" and answered?(opened(unbroken(state)), seen.next)
+    do: seen.status == "interrupted" and answered?(opened(state), seen.next)
 
   def postcondition(_state, {:call, _, :cleared, _}, seen),
     do:
@@ -312,6 +379,7 @@ defmodule HalC2.ClaudeResumePropTest do
 
   def postcondition(_state, {:call, _, :rewind, _}, seen), do: seen == :ok
   def postcondition(_state, {:call, _, :release, []}, seen), do: seen == :ok
+  def postcondition(_state, {:call, _, :moved, _}, seen), do: seen == :ok
 
   defp broken?(state), do: not state.session and state.pinned == @broken
 
@@ -319,22 +387,24 @@ defmodule HalC2.ClaudeResumePropTest do
   # is in: the one the thread was in when its turn ended.
   defp in_pinned_session?(%{session: false, pinned: head, pinned_in: %{} = at}, seen)
        when is_binary(head),
-       do: seen.resume == get_in(at.result, at.path)
+       # By its transcript's path when that is in another folder.
+       do: Path.basename(seen.resume || "", ".jsonl") == get_in(at.result, at.path)
 
   defp in_pinned_session?(_state, _seen), do: true
 
-  # A new process resumes the thread's session: it has one, and no process is up.
-  defp resumes?(state), do: not state.session and not state.fresh
-
-  # The process exits at startup, and the turn goes on in a new conversation.
-  defp unbroken(state), do: if(broken?(state), do: %{state | pinned: nil}, else: state)
+  # A new process resumes the thread's session: it has one with something in it, and no
+  # process is up.
+  defp resumes?(state), do: not state.session and not state.fresh and not state.empty
 
   defp answered?(state, seen) do
-    resumed = message(state).resumed
+    %{resumed: resumed, copied: copied} = message(state)
     # A rewind here leaves the turns it went back past in place, so a new conversation
     # takes them as history: what it carries is not this model's to say.
     seen.status == "completed" and
-      String.starts_with?(seen.reply, "resumed at #{resumed || "None"} fork False ")
+      String.starts_with?(
+        seen.reply,
+        "resumed at #{resumed || "None"} fork #{if copied, do: "True", else: "False"} "
+      )
   end
 
   # --- commands -------------------------------------------------------------------
@@ -376,7 +446,7 @@ defmodule HalC2.ClaudeResumePropTest do
 
     {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
     run = await_run(run, &(&1["status"] in ["completed", "failed", "interrupted"]))
-    %{status: run["status"], head: head()}
+    %{status: run["status"], head: head(), session: native_session()}
   end
 
   # A turn whose Claude cannot be started, so it fails before Claude gets the message.
@@ -562,6 +632,15 @@ defmodule HalC2.ClaudeResumePropTest do
       [] ->
         :ok
     end
+  end
+
+  # The thread's folder is another from here on.
+  def moved(folder) do
+    path = folder(folder)
+
+    HalC2.Streams.transact(@tid, :thread, fn stream ->
+      {[Orchestration.upsert(stream, "thread", @tid, &Map.put(&1, "worktreePath", path))], :ok}
+    end)
   end
 
   # --- the runtime ------------------------------------------------------------------

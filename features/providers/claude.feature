@@ -3301,6 +3301,16 @@ Feature: Claude
     And the user reverts to the turn before the /clear
     Then the next Claude process resumes the cleared session at that turn's message
 
+  # Claude looks a session up among those of the folder it runs in, so a thread whose project
+  # had moved to another folder started a new session, without the conversation.
+  @mc @plugin-claude
+  Scenario: A Claude thread keeps its conversation after its project moved to another folder
+    Given a Claude thread is running on an existing Claude session
+    And its project's folder was changed since
+    When the user sends the moved thread a message
+    Then Claude continues the conversation in the project's current folder
+    And the messages after it continue there too
+
   # Upstream #33806: Claude context meter honours CLAUDE_CODE_AUTO_COMPACT_WINDOW.
   @shared @priority-high
   Scenario: Claude's context meter follows its environment window

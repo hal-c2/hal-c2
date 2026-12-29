@@ -54,8 +54,8 @@ defmodule HalC2.Plugins do
   Watchers (`subscribe/1`) get `{:hal_c2_plugins, mc, list}` whenever the list
   changes, and topic watchers (`subscribe_topic/3`)
   `{:hal_c2_plugin_topic, mc, id, topic, value}` whenever a plugin publishes. Both,
-  and what each topic last carried, live in a table that outlives a crash of this
-  server (`HalC2.Heir`): clients are not told to follow again.
+  and what each topic last carried, live in a table that outlives this server
+  (`HalC2.Heir`), over its restart limit too: nobody is told to follow again.
   """
 
   use GenServer
@@ -89,6 +89,8 @@ defmodule HalC2.Plugins do
   # reply until the caller is out of the plugin's code (`unscoped_calls/1`).
   @calls __MODULE__.Calls
   @heir __MODULE__.Heir
+  # Who keeps the watchers: the root heir, which a restart of the supervisor above leaves.
+  @watcher_heirs [HalC2.Heir, @heir]
   @shapes __MODULE__.Shapes
   # What `find/2` has to go by when it compiles what it finds itself, where it loads.
   @here %{here: true, built: %{}, copies: %{}}
@@ -1664,7 +1666,7 @@ defmodule HalC2.Plugins do
     # made in `sync/1`, not here: its being there is what says the host has
     # scanned (`rows/0`), and an empty one made at start read as having no agents,
     # so a thread move to this MC was refused while the host came back.
-    claimed = HalC2.Heir.claim(@heir, [@watchers, @calls, @providers | @scanned])
+    claimed = HalC2.Heir.claim(@heir, [@calls, @providers | @scanned])
 
     # The last run's providers answer until the scan, though their runs stop above:
     # their `Run.Stopping` going says a run gave up only while its host runs (`rows/0`).
@@ -1675,8 +1677,12 @@ defmodule HalC2.Plugins do
           do: :ets.insert(@providers, {key, Map.delete(row, :stopping)})
         )
 
-    if @watchers not in claimed,
-      do: :ets.new(@watchers, [:named_table, :protected, :set] ++ HalC2.Heir.option(@heir))
+    if HalC2.Heir.claim(@watcher_heirs, [@watchers]) == [],
+      do:
+        :ets.new(
+          @watchers,
+          [:named_table, :protected, :set] ++ HalC2.Heir.option(@watcher_heirs)
+        )
 
     # The calls a restart catches running still keep a reload from loading under them.
     if @calls not in claimed, do: new_calls()
