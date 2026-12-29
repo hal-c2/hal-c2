@@ -93,6 +93,7 @@ import { indentSteps } from "./spaceListIndent.ts";
 import { createSpaceMachines, type SpaceClient } from "./spaceMachines.ts";
 import { createSpacePageCopy } from "./spacePageCopy.ts";
 import { createSpaceSites } from "./spaceSites.ts";
+import { createSpaceSlideImages } from "./spaceSlideImage.ts";
 import { createSpacePresence } from "./spacePresence.ts";
 import { pageSections, type SpaceSection } from "./spaceSections.ts";
 import type { CellPixels } from "./timelineState.ts";
@@ -282,6 +283,8 @@ export interface SpaceController {
   readonly threadsChanged: () => void;
   /** The connection is down: who is on the page is unknown until the MC's next frame. */
   readonly connectionLost: () => void;
+  /** The user took the machine out of the cluster: what is remembered of its projects goes. */
+  readonly machineRemoved: (environmentId: string) => void;
   readonly commands: () => ReadonlyArray<SpaceCommand>;
   /**
    * Whether the MC counts a project's file as Space content, as it last said. The
@@ -312,7 +315,7 @@ const HINTS: Record<TuiSpaceView, string> = {
   pages:
     "  ⏎ open, expand a project · / search · b links · K dead links · n new · s new deck · S deck from page · a subpage · e rename · m move · d trash · r restore · D delete · p present a deck, publish a page · L publish either · i import · t from thread · h history · C copy into a Space · v images · esc back",
   page: "  ⏎ edit, open a section, see an image · . block menu · tab indent · w copy a block · / search · b links · K dead links · n add · g chart · c comment · x tick/resolve · m move · d delete · l link · u update · y copy · C copy into a Space · S deck · p publish · h history · v images · A ask an agent · f its file · esc back",
-  deck: "  ⏎ edit · n add · w copy unsaved text · m move · d delete · p present · L publish · r restore · v images · A ask an agent · esc back",
+  deck: "  ⏎ edit · n add · w copy unsaved text · m move · d delete · i its image · p present · L publish · r restore · v images · A ask an agent · esc back",
   present: "  → next · ← back · pgup/pgdn scroll · esc leave",
   images: "  ⏎ see it · n generate · i add a file · d trash · r restore · D delete · esc back",
   image: "  esc or a click back",
@@ -536,7 +539,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   // The level the images were opened from, where Esc goes back to.
   let imagesFrom: "pages" | "page" | "deck" = "pages";
   // The level an image was asked for on, where Esc goes back to.
-  let imageFrom: "page" | "version" | "images" = "page";
+  let imageFrom: "page" | "version" | "images" | "deck" | "present" = "page";
   const imageView = createSpaceImageView({
     load: (url) => machines.of(spaceId ?? "").client.getAttachmentImage(url, url),
     explain: (error) => oneLine(refusalText(error)),
@@ -1367,6 +1370,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       slide.body === ""
         ? []
         : slide.body.split("\n").flatMap((line) => wrapWords(line === "" ? " " : line, room));
+    const image = slideImages.text(slide);
+    if (image !== null) body.push(...wrapWords(image, room));
     return [
       {
         key,
@@ -1403,12 +1408,18 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       first: true,
     });
     const lines = slide.body === "" ? [] : slide.body.split("\n");
+    const image = slideImages.text(slide);
     return [
       row(slide.title || UNTITLED, { fg: palette.accent, bold: true }),
       row(" ", { fg: palette.text }),
       ...lines
         .flatMap((line) => wrapWords(line === "" ? " " : line, width()))
         .map((line) => row(line, { fg: palette.text })),
+      ...(image === null
+        ? []
+        : wrapWords(`${image} · v shows it`, width()).map((line) =>
+            row(line, { fg: palette.dim }),
+          )),
     ];
   };
 
@@ -1951,7 +1962,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       view === "page" ||
       view === "history" ||
       view === "version" ||
-      (view === "image" && imageFrom !== "images") ||
+      (view === "image" && (imageFrom === "page" || imageFrom === "version")) ||
       showingPageLinks;
     const watchedPageId = showingPageLinks ? (linksState?.pageId ?? null) : pageId;
     if (onPage && space.ready && !pageById(watchedPageId)) {
@@ -1986,13 +1997,13 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         }, linksRefreshMs);
       }
     }
-    if ((view === "deck" || view === "present") && space.ready && !deckById(deckId)) {
+    const deckLevel = view === "image" ? imageFrom : view;
+    if ((deckLevel === "deck" || deckLevel === "present") && space.ready && !deckById(deckId)) {
       deckId = null;
       generation += 1;
       view = "pages";
       top = 0;
-    }
-    if (view === "present") followShownSlide();
+    } else if (deckLevel === "present") followShownSlide();
     publish();
   };
 
@@ -2129,7 +2140,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
 
   /** Shows an image, asked for by the user: nothing on a page is fetched before that. */
   const showImage = (name: string, url: () => Promise<string>) => {
-    if (view !== "page" && view !== "version" && view !== "images") return;
+    if (!["page", "version", "images", "deck", "present"].includes(view)) return;
     if (!options.drawsImages) {
       options.status(
         "This terminal cannot draw images; the desktop and the phone show them.",
@@ -2137,7 +2148,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       );
       return;
     }
-    imageFrom = view;
+    imageFrom = view as typeof imageFrom;
     view = "image";
     imageView.show(name, url);
     publish();
@@ -2794,6 +2805,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     selectKey(key);
     if (selected[view] !== key) return;
     if (view === "images" && before === key) activate();
+    if (view === "deck" && before === key && selectedSlide()?.imageId) {
+      slideImages.see(selectedSlide());
+    }
     if (view !== "page" && view !== "version") return;
     const block = selectedBlock();
     if (!block || toggleBlockSection(block)) return;
@@ -3866,6 +3880,23 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     pageCopy.copy({ spaceId, pageId: page.id, title: page.title || UNTITLED });
   };
 
+  const selectedSlide = (): SpaceSlide | undefined => {
+    const entry = selectedEntry();
+    return entry?.kind === "slide"
+      ? slidesOf(deckId).find((slide) => slide.id === entry.id)
+      : undefined;
+  };
+
+  const slideImages = createSpaceSlideImages({
+    images,
+    show: showSpaceImage,
+    now: (slide) => slidesOf(slide.deckId).find((candidate) => candidate.id === slide.id),
+    spaceId: () => spaceId,
+    send,
+    status: (text, kind) => options.status(text, kind),
+    menu: options.menu,
+  });
+
   const sites = createSpaceSites({
     spaceId: () => spaceId,
     entities: (kind) => entitiesOf(space, kind),
@@ -4040,6 +4071,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const id = spaceId;
     if (view === "images") {
       addImageFile();
+      return;
+    }
+    if (view === "deck") {
+      slideImages.choose(selectedSlide());
       return;
     }
     if (view !== "pages" || id === null) return;
@@ -4317,6 +4352,16 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     publish();
   };
 
+  const machineRemoved = (environmentId: string) => {
+    // "" is this machine, which has none taken out.
+    const gone = [...expandedSections].filter(
+      (id) => environmentId !== "" && machineOfProject(id) === environmentId,
+    );
+    if (gone.length === 0) return;
+    for (const id of gone) expandedSections.delete(id);
+    rememberSections();
+  };
+
   /** Expands or collapses a project's section, or a folder in it (`<projectId>|<path>`). */
   const toggleSection = (id: string) => {
     if (!expandedSections.delete(id)) expandedSections.add(id);
@@ -4506,6 +4551,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     "space.back": () => stepSlide(-1),
     "space.pageUp": () => scrollSlide(-1),
     "space.pageDown": () => scrollSlide(1),
+    "space.images": () => slideImages.see(slidesOf(deckId)[shownIndex]),
     "space.leave": leavePresenter,
   };
 
@@ -4779,6 +4825,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       presence.lost();
       if (known) publish();
     },
+    machineRemoved,
     commands: () => {
       const entries: SpaceCommand[] = [
         {
@@ -4839,6 +4886,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           { title: "Edit slide", action: "space.edit" },
           { title: "Move slide", action: "space.move" },
           { title: "Delete slide", action: "space.delete" },
+          { title: "Slide's image", keywords: "picture put see", action: "space.import" },
           { title: "Present deck", action: "space.present" },
           { title: "Restore deck from the trash", action: "space.restore" },
           ...sites.commands(),
@@ -4849,6 +4897,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         entries.push(
           { title: "Next slide", action: "space.next" },
           { title: "Previous slide", action: "space.previous" },
+          { title: "See the slide's image", action: "space.images" },
           { title: "Leave the presenter", action: "space.leave" },
         );
       } else if (view === "images") {

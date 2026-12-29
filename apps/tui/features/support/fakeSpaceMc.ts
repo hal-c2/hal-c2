@@ -1115,6 +1115,10 @@ export function fakeSpaceMc(options: {
     },
     // An image beside a page's file: only an image of the project, the same words for all else.
     "assets.createUrl": ({ resource }) => {
+      if (resource._tag === "space-image") {
+        const kept = image(resource.spaceId, resource.imageId);
+        return { relativeUrl: `/api/assets/signed/${kept.name}` };
+      }
       const page = table(resource.spaceId, "page").get(resource.pageId);
       const folder = page?.file?.path.split("/").slice(0, -1) ?? [];
       const path: string[] = [];

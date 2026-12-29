@@ -1486,6 +1486,7 @@ export function createHost(given: HostOptions): Host {
     setMode: (next) => setMode(next),
     restingMode,
     copyToClipboard: options.copyToClipboard,
+    removed: space.machineRemoved,
     publish: (next) => {
       state.set("cluster", next);
       if (settingsOpen) publishSettings();

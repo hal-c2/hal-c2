@@ -3015,6 +3015,51 @@ step("nothing is being presented", async (ctx: SpaceWorld) => {
   expect(pane(ctx).view).not.toBe("present");
 });
 
+/** The pane draws the Space's image of that name, fetched from where the MC signed it. */
+async function imageIsDrawn(ctx: SpaceWorld, name: string) {
+  await settle(ctx);
+  expect(pane(ctx).title).toBe(`image · ${name}`);
+  expect(recorded(ctx, "getAttachmentImage").at(-1)![1]).toBe(
+    `http://mc.test/api/assets/signed/${name}`,
+  );
+  const drawn = findObject(ctx, "spaceImage");
+  expect(drawn.get("visible")).toBe(true);
+  expect(Number(drawn.get("width"))).toBeGreaterThan(0);
+}
+
+step("the user puts an image on the slide {string}", async (ctx: SpaceWorld, title: string) => {
+  ctx.hostOptions = { ...ctx.hostOptions, inlineImages: "direct", origin: "http://mc.test" };
+  mc(ctx).seedImage(currentSpaceId(ctx), "fox.png");
+  await openSlide(ctx, title);
+  ctx.fake!.override("getAttachmentImage", async () => {
+    return { source: new Uint8Array([1]), imageWidth: 80, imageHeight: 40 } as ImagePreview;
+  });
+  await press(ctx, "i");
+  await choose(ctx, "fox.png");
+});
+
+// In the deck beside its text, and while presenting, where it is drawn once asked for.
+step("the slide {string} shows the image", async (ctx: SpaceWorld, title: string) => {
+  await openSlide(ctx, title);
+  const slide = mc(ctx).slideNamed(title);
+  const image = mc(ctx).imageNamed("fox.png");
+  expect(slide.imageId).toBe(image.id);
+  const withImage = pane(ctx).rows.filter((row) => row.text.trim() === "[image: fox.png]");
+  expect(withImage.map((row) => row.key)).toEqual([`slide:${slide.id}`]);
+  await press(ctx, "i");
+  await choose(ctx, "See it");
+  await imageIsDrawn(ctx, "fox.png");
+  await press(ctx, "Esc");
+  expect(pane(ctx).view).toBe("deck");
+  await press(ctx, "p");
+  await settle(ctx);
+  expect(pane(ctx).rows.map((row) => row.text)).toContain("[image: fox.png] · v shows it");
+  await press(ctx, "v");
+  await imageIsDrawn(ctx, "fox.png");
+  await press(ctx, "Esc");
+  expect(pane(ctx).view).toBe("present");
+});
+
 step("the user is told the deck has no slides", async (ctx: SpaceWorld) => {
   await settle(ctx);
   expect(status(ctx).text).toBe("This deck has no slides to present.");
