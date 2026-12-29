@@ -101,8 +101,9 @@ single-file MC (each with `.sha256` and `.minisig`), the Linux
 desktops update from that release and verify the signature, not only the checksum. A weekly run
 (and a dispatch, which takes no inputs) builds and smokes every platform row, disabled ones
 included, and uploads nothing. When the weekly run fails it opens an issue labelled
-`release-check`, or comments on the open one, with each failed job and the end of its log; the
-next weekly run that passes closes it. Clear that issue before cutting a release: the tag's build
+`release-check`, or comments on the open one, with each failed job and up to 20 lines of its log,
+ending at the first error; open the linked job when those lines are missing or don't explain it.
+The next weekly run that passes closes the issue. Clear it before cutting a release: the tag's build
 would fail the same way. A failed tag run or dispatch files nothing.
 
 To cut one:
@@ -171,8 +172,10 @@ a `"desktop"` packaging kind for its row.
 A release build stages only the Node `mise.toml` pins and the CEF archive `Cargo.lock`'s `cef` crate
 downloads, byte for byte against the reviewed digests in
 `apps/desktop/scripts/runtime-digests.json`; anything else fails the build. What needs no build to
-check, the running Node and whether those digests match `mise.toml` and `Cargo.lock`, is refused
-before one starts: `mise run release:runtimes` checks it alone, in seconds, so run it after a bump.
+check is refused before a desktop build starts: the running Node, that the digests are for the
+versions `mise.toml` and `Cargo.lock` pin, and that this platform has one. The CEF archive itself is
+checked once it is downloaded. `mise run release:runtimes` makes the early check alone, in seconds,
+so run it after a bump; `mise run release:mc` alone does not make it.
 The release tasks put the pinned Node first on `PATH` themselves (`mise-tasks/_lib/pinned-node.sh`),
 since `mise run` leaves a Node that comes before mise's shims, such as Vite+'s, in front.
 

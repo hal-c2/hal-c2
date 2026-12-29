@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Reports a weekly run of release.yml: on a pass closes the open `release-check` issue;
 # otherwise opens that issue (or comments on the open one) with each failed job, the step
-# that failed and the end of its log. A platform row that may fail (Windows) is left out.
+# that failed and its log up to the first error. A platform row that may fail (Windows) is left out.
 #
 # Usage: release-check.sh <the preflight job's result> <the build job's result>
 #   (GH_TOKEN, GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_SERVER_URL, RUN_ID, RUN_ATTEMPT)
