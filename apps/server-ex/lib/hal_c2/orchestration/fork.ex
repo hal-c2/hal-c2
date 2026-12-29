@@ -15,7 +15,7 @@ defmodule HalC2.Orchestration.Fork do
 
   alias HalC2.ManagedPolicy.Limits
   alias HalC2.{Orchestration, Patch, StreamState}
-  alias HalC2.Orchestration.{Entities, Handoff, Rollback, SideChat}
+  alias HalC2.Orchestration.{Entities, Handoff, Rollback, SideChat, Tags}
 
   # What a thread's history is made of; each belongs to a run, but for the messages a
   # thread was imported with (`imported?/3`).
@@ -72,6 +72,7 @@ defmodule HalC2.Orchestration.Fork do
         |> Map.drop(["continuationRetry" | @sources_own])
         |> HalC2.RunUse.dropped()
         |> unwatched()
+        |> tagged(Tags.forked(thread, &state/1))
         |> then(&if(side_chat?, do: as_side_chat(&1, command), else: &1))
 
       {point, provider_thread} = point(source, source_id, run)
@@ -116,6 +117,9 @@ defmodule HalC2.Orchestration.Fork do
       end
     end
   end
+
+  defp tagged(target, []), do: target
+  defp tagged(target, tags), do: Map.put(target, "tags", tags)
 
   defp titled(thread, true), do: "#{thread["title"]} side chat"
   defp titled(thread, false), do: "#{thread["title"]} fork"
@@ -162,14 +166,15 @@ defmodule HalC2.Orchestration.Fork do
   end
 
   # What a composer would send with next, unsent, wins over what the thread runs with
-  # (upstream #32315). The source's pull requests stay its own.
+  # (upstream #32315). The source's pull requests stay its own, and so do its tags: a side
+  # chat is hidden with its parent, so a copy would only outlive the parent's.
   defp as_side_chat(target, command) do
     named = for key <- ~w(runtimeMode interactionMode), command[key], do: {key, command[key]}
     selection = command["modelSelection"]
 
     target
     |> put_in(["lineage", "sideChat"], true)
-    |> Map.delete("pullRequests")
+    |> Map.drop(~w(pullRequests tags))
     |> Map.merge(Map.new(named))
     |> Map.merge(
       if is_map(selection),

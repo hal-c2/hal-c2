@@ -244,6 +244,8 @@ export interface SpaceControllerOptions {
   readonly readLocalBytes?: (path: string, maxBytes: number) => Promise<Uint8Array>;
   /** The threads a page can be made from, and whose names show on agents' edits. */
   readonly threads: () => ReadonlyArray<SpaceThread>;
+  /** Whether a thread the MC names may be named here (`mayShow`); any may without it. */
+  readonly mayShowThread?: (threadId: string) => boolean;
   /** Whether there are threads `threads` lacks, which `openThread` can still open. */
   readonly moreThreads?: () => boolean;
   /** The selected thread, offered first when making a page from a thread. */
@@ -1382,7 +1384,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const versionRow = (entry: SpacePageVersion, newest: boolean): TuiSpaceRow => {
     const by =
       entry.author.type === "agent"
-        ? (entry.threadTitle ?? "an agent")
+        ? ((options.mayShowThread?.(entry.author.threadId) === false ? null : entry.threadTitle) ??
+          "an agent")
         : entry.author.type === "schedule"
           ? "The page's update"
           : entry.author.type === "file"

@@ -113,6 +113,8 @@ export interface EnvThread {
     relationshipToParent: "subagent" | "fork" | null;
     sideChat?: boolean;
   };
+  /** The user's tags (`thread.tag.set`). */
+  tags?: string[];
   /** The request its MC is making a new title for (`thread.title.regenerate`). */
   titleRegeneration?: { requestId: string } | null;
   /** The request its MC could not make a title for. */

@@ -15,7 +15,7 @@ defmodule HalC2.Projection.Shell do
   import HalC2.Projection.JS, only: [get: 2, json: 1, epoch_ms: 1, iso: 1]
 
   alias HalC2.Claude.IdleCompaction
-  alias HalC2.Orchestration.{Compact, SecretRequests}
+  alias HalC2.Orchestration.{Compact, SecretRequests, Tags}
   alias HalC2.Projection.{BackgroundWork, PullRequests, ThreadError, Timeline}
   alias HalC2.{Search, StreamState}
 
@@ -140,6 +140,12 @@ defmodule HalC2.Projection.Shell do
     # Finished links beyond the row's share stay on the thread; readers that must see
     # every link (`HalC2.PullRequests.linked_threads/1`) read the thread when this is set.
     |> Map.merge(omitted)
+    |> Map.merge(
+      case Tags.of(thread) do
+        [] -> %{}
+        tags -> %{"tags" => tags}
+      end
+    )
     # Only when the newest, which every row has, is not the only one.
     |> Map.merge(
       if match?([_, _ | _], pending_requests),

@@ -1266,3 +1266,19 @@ describe("limit recovery choice updates", () => {
     expect(decode({ ...identity, ...choice })).toEqual({ ...identity, ...choice });
   });
 });
+
+it("takes a tag of one line, trimmed, and no longer than the MC keeps", () => {
+  const set = (tag: string) => {
+    const command = decodeOrchestrationV2Command({
+      type: "thread.tag.set",
+      commandId: "cmd-tag",
+      threadId: "thread-1",
+      tag,
+      tagged: true,
+    });
+    return command.type === "thread.tag.set" ? command.tag : null;
+  };
+  expect(set(" demo ")).toBe("demo");
+  expect(set("s".repeat(64))).toHaveLength(64);
+  for (const tag of ["", "  ", "two\nlines", "s".repeat(65)]) expect(() => set(tag)).toThrow();
+});

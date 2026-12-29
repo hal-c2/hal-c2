@@ -24,7 +24,8 @@ defmodule HalC2.Settings.Shared do
   # (sealed tokens), offeredSourceControlProviders (which hosts this machine is signed in
   # to), storage and background activity, device and
   # agent access to this machine, environmentIcon, addProjectBaseDirectory, webhookBaseUrl,
-  # defaultAutoPull and defaultProjectScripts, project overrides, the model selections
+  # defaultAutoPull and defaultProjectScripts, project overrides, hiddenThreadTags and
+  # hideTaggedThreads (each machine hides its own threads), the model selections
   # (they name provider instances, which are this MC's) and defaultTheme (it names
   # palettes this machine's desktop publishes).
   @document ~w(defaultRuntimeMode defaultThreadEnvMode newWorktreesStartFromOrigin
@@ -112,9 +113,11 @@ defmodule HalC2.Settings.Shared do
 
   @doc """
   `value` of the setting `key`, or for one this version retired its nearest current one:
-  replies streamed token by token come a paragraph at a time.
+  replies streamed token by token come a paragraph at a time. The hidden thread tags are
+  read without the entries that are no tag (`HalC2.Orchestration.Tags.hidden/1`).
   """
   def current_value("responseStreamingMode", "token"), do: "paragraph"
+  def current_value("hiddenThreadTags", tags), do: HalC2.Orchestration.Tags.hidden(tags)
   def current_value(_key, value), do: value
 
   defp valid?(unit, record) do

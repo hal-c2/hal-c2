@@ -81,6 +81,8 @@ export interface TuiMachine {
   readonly projectOrganization?: boolean;
   /** Its MC can start a fresh session in a thread; absent for this machine, and until it has said. */
   readonly freshSessions?: boolean;
+  /** The tags its settings hide, null for none; absent for this machine, and until it has said. */
+  readonly hiddenTags?: ReadonlyArray<string> | null;
 }
 
 export interface OpenRequest {
@@ -151,6 +153,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly heavyUse?: OrchestrationV2ThreadShell["heavyUse"];
     /** The label of the machine it lives on, when the shell spans several. */
     readonly machine?: string;
+    /** The user's tags: a machine's settings can hide threads by them (`host/hiddenThreads.ts`). */
+    readonly tags?: ReadonlyArray<string>;
   };
 export type TuiProjectShell = OrchestrationShellSnapshot["projects"][number] & {
   /** The label of the machine it is on, when the shell spans several. */
@@ -179,6 +183,11 @@ export type TuiShellSnapshot = Omit<OrchestrationShellSnapshot, "threads" | "pro
     readonly id: TuiThreadShell["id"];
     readonly movedTo: OrchestrationV2ThreadMoveTarget;
   }>;
+  /**
+   * This list with the threads the user hides, which `threads` lacks; absent while no tags are
+   * hidden. Read it through `wholeShell` (`host/hiddenThreads.ts`), never to show something.
+   */
+  readonly whole?: TuiShellSnapshot;
 };
 
 function legacyRunState(
@@ -311,6 +320,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     snoozedUntil: nullableIso(thread.snoozedUntil ?? null),
     snoozedAt: nullableIso(thread.snoozedAt ?? null),
     autoSettleDisabledAt: nullableIso(thread.autoSettleDisabledAt ?? null),
+    ...(thread.tags?.length ? { tags: thread.tags } : {}),
     pinnedAt: nullableIso(thread.pinnedAt ?? null),
     pinOrderKey: thread.pinOrderKey ?? null,
     activeOrderKey: thread.activeOrderKey ?? null,

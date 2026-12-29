@@ -201,6 +201,7 @@ import { openPullRequestMenu } from "./pullRequestMenu.ts";
 import type { CopiedImage } from "./copiedImages.ts";
 import { createFallbackDismissals, spentDefaultKey } from "./fallbackDismissals.ts";
 import { composerSurfaceWidth, type TuiMode } from "./layoutState.ts";
+import { wholeShell } from "./hiddenThreads.ts";
 import { linkedThreads } from "./linkedThread.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import { liftItem, nestItem, newLineInList, type EditPrompt } from "./promptLists.ts";
@@ -1675,8 +1676,9 @@ export function createComposer(options: ComposerOptions): Composer {
   // ── Derived context ──────────────────────────────────────────────────────
 
   const projects = () => store.getState().shell?.projects ?? [];
+  /** A hidden thread's too: what was sent to it, and its draft, go on. */
   const rowOf = (threadId: string) =>
-    store.getState().shell?.threads.find((thread) => thread.id === threadId);
+    wholeShell(store.getState().shell)?.threads.find((thread) => thread.id === threadId);
   /** The machine of the selected thread while it is away; null when it can be reached. */
   const awayMachine = (): string | null => {
     const { selection } = store.getState();
@@ -1938,8 +1940,7 @@ export function createComposer(options: ComposerOptions): Composer {
     };
   };
   /** What a subagent of the thread asks the user, as the thread's row says. */
-  const childRequestOf = (threadId: string) =>
-    store.getState().shell?.threads.find((thread) => thread.id === threadId)?.childRequest;
+  const childRequestOf = (threadId: string) => rowOf(threadId)?.childRequest;
 
   /** The open thread's project, from the sidebar's row while its detail loads. */
   const selectedProjectId = (): string | null => {
@@ -4435,7 +4436,7 @@ export function createComposer(options: ComposerOptions): Composer {
   /** The machine a thread is on, by its id in the cluster; this environment outside one. */
   const threadMachine = (threadId: string): string | null => {
     const { shell } = store.getState();
-    const row = shell?.threads.find((thread) => thread.id === threadId);
+    const row = rowOf(threadId);
     // Two machines may share a label, so the project's machine says it first.
     const project = shell?.projects.find((candidate) => candidate.id === row?.projectId);
     const id =

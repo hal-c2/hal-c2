@@ -113,6 +113,7 @@ import { createPluginCatalog, type PluginCatalogOptions } from "./pluginCatalog.
 import type { PluginPort, PluginStore, TuiPluginsState } from "./plugins.ts";
 import { createPluginParts, NO_PLUGIN_EXTRAS, NO_PLUGIN_TABS } from "./pluginParts.ts";
 import { forgettingDeletedThreads } from "./deletedThreads.ts";
+import { hidingTaggedThreads, mayShow, NOT_SHOWN, wholeShell } from "./hiddenThreads.ts";
 import { leavingOutRemovedProjects } from "./removedProjects.ts";
 import { registerSettingsSections } from "./sections/index.ts";
 import { effectiveScopes } from "./sections/secrets.ts";
@@ -459,12 +460,14 @@ export function createHost(given: HostOptions): Host {
   const options: HostOptions = { ...given, copyToClipboard: copiedImages.copyText };
   const { log } = options;
   const client = forgettingDeletedThreads(
-    withFreshRefs(
-      leavingOutRemovedProjects(
-        explainingRefusals(options.client, (refusal) => statusLog.explain(refusal)),
+    hidingTaggedThreads(
+      withFreshRefs(
+        leavingOutRemovedProjects(
+          explainingRefusals(options.client, (refusal) => statusLog.explain(refusal)),
+        ),
       ),
     ),
-    () => store.getState().shell?.threads ?? [],
+    () => wholeShell(store.getState().shell)?.threads ?? [],
     (threadId) => {
       threadView.forgetThread(threadId);
       composer?.forgetThread(threadId);
@@ -739,7 +742,8 @@ export function createHost(given: HostOptions): Host {
     paneWidth: () => paneBeside()?.width ?? null,
     layoutChanged: () => publishLayout(),
     openThread: (threadId, unlisted) =>
-      void dispatch("thread.open", { key: threadKey(threadId), unlisted }),
+      // Not in the list yet only when it was just made here.
+      void dispatch("thread.open", { key: threadKey(threadId), unlisted, made: unlisted }),
     status: (text, kind) => store.setStatus(text, kind),
     attempt: statusLog.attempt,
     menu: (spec) => composer!.pick(spec),
@@ -1090,7 +1094,7 @@ export function createHost(given: HostOptions): Host {
     if (!draft?.projectId) return null;
     const made =
       draft.threadId !== null &&
-      store.getState().shell?.threads.some(({ id }) => id === draft.threadId) === true;
+      wholeShell(store.getState().shell)?.threads.some(({ id }) => id === draft.threadId) === true;
     const listed = draft.hasContent && !made;
     return { draftId: draft.draftId, projectId: draft.projectId, listed };
   };
@@ -1483,6 +1487,7 @@ export function createHost(given: HostOptions): Host {
         title: thread.title,
         wait: threadWait(thread),
       })),
+    mayShowThread: (threadId) => mayShow(store.getState().shell, threadId),
     moreThreads: () => (store.getState().shell?.settledLeftOut?.length ?? 0) > 0,
     currentThreadId: () => {
       const selection = store.getState().selection;
@@ -2112,6 +2117,11 @@ export function createHost(given: HostOptions): Host {
       case "thread.open": {
         const key = payloadField(payload, "key");
         if (typeof key !== "string") return true;
+        const made = payloadField(payload, "made") === true;
+        if (!made && !mayShow(store.getState().shell, idFromKey(key))) {
+          store.setStatus(NOT_SHOWN, "warning");
+          return true;
+        }
         const listed = rowsNow().find((row) => row.kind === "thread" && row.id === idFromKey(key));
         const place =
           listed?.kind === "thread" && listed.section === "messages"

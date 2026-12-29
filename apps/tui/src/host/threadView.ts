@@ -88,6 +88,7 @@ import type { WorkLogEntry } from "../worklog.ts";
 import { isLaunchOf } from "../subagents.ts";
 import { parseThreadLink } from "../threadLinks.ts";
 import { threadLinkLabels } from "./linkedThread.ts";
+import { mayShow } from "./hiddenThreads.ts";
 import {
   nextThreadAlerts,
   OPEN_THREAD_ACTION,
@@ -2981,10 +2982,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   // --- notifications -------------------------------------------------------
 
   const publishNotifications = () => {
+    const { shell } = store.getState();
     state.set("notifications", {
       items: [
         ...(options.otherAlerts?.() ?? []),
-        ...alerts.map(({ threadId: _threadId, ...notification }) => notification),
+        ...alerts
+          .filter(({ threadId }) => mayShow(shell, threadId))
+          .map(({ threadId: _threadId, ...notification }) => notification),
       ],
     });
   };

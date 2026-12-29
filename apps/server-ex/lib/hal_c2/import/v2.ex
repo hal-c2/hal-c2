@@ -71,7 +71,7 @@ defmodule HalC2.Import.V2 do
   it was going to (`HalC2.Import.PreviousInstall`).
   """
 
-  @quiet_events ["thread.visited", "thread.marked-unread"]
+  @quiet_events ["thread.visited", "thread.marked-unread", "thread.tags-updated"]
 
   alias Exqlite.Sqlite3
 

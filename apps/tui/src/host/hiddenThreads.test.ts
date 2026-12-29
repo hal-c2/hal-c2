@@ -1,0 +1,177 @@
+import { expect, it } from "bun:test";
+import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
+
+import { addThread, flush, ui } from "../../features/support/environment.ts";
+import { chooseCommand, fromMenu, listedTitles } from "../../features/support/threadUi.ts";
+import { pressKey, type World } from "../../features/support/world.ts";
+import type { TuiClient } from "../connection.ts";
+import type { TuiShellSnapshot } from "../orchestrationV2Adapter.ts";
+import type { TuiSelectState } from "./composerState.ts";
+import { hidingTaggedThreads, mayShow, wholeShell } from "./hiddenThreads.ts";
+
+/** An MC whose list and settings come when the test says. */
+function mc() {
+  let tell: (shell: TuiShellSnapshot) => void = () => {};
+  let say: (settings: unknown) => void = () => {};
+  const stopped: string[] = [];
+  const linked = ["open", "secret", "unseen"].map((id) => ({ id }));
+  const client = hidingTaggedThreads({
+    subscribeShell: (listener: typeof tell) => {
+      tell = listener;
+      return () => stopped.push("shell");
+    },
+    subscribeServerSettings: (listener: typeof say) => {
+      say = listener;
+      return () => stopped.push("settings");
+    },
+    linkedThreads: async () => ({ threads: linked }),
+  } as unknown as TuiClient);
+  const seen: TuiShellSnapshot[] = [];
+  const stop = client.subscribeShell((shell) => seen.push(shell));
+  return {
+    client,
+    seen,
+    stop,
+    stopped,
+    list: (fields: object = {}) => {
+      const shell = {
+        projects: [],
+        threads: [
+          { id: "open", projectId: "p" },
+          { id: "secret", projectId: "p", tags: ["demo"] },
+          { id: "theirs", projectId: "env-laptop:p", tags: ["demo"] },
+        ],
+        settledLeftOut: [{ projectId: "p", plugin: false, count: 17 }],
+        ...fields,
+      } as unknown as TuiShellSnapshot;
+      tell(shell);
+      return shell;
+    },
+    set: (on: boolean, more: object = {}) =>
+      say({
+        ...DEFAULT_SERVER_SETTINGS,
+        hiddenThreadTags: ["demo"],
+        hideTaggedThreads: on,
+        ...more,
+      }),
+  };
+}
+const laptop = (hiddenTags?: ReadonlyArray<string> | null) => ({
+  machines: [
+    { id: "env-here", label: "here", online: true },
+    {
+      id: "env-laptop",
+      label: "laptop",
+      online: true,
+      ...(hiddenTags === undefined ? {} : { hiddenTags }),
+    },
+  ],
+});
+const ids = (shell: TuiShellSnapshot | null | undefined) =>
+  shell?.threads.map(({ id }) => id as string);
+
+it("passes the list through as it is while no machine hides tags", () => {
+  const { seen, list, set } = mc();
+  set(false);
+  const shell = list(laptop(null));
+  expect(seen).toEqual([shell]);
+  expect(seen[0]).toBe(shell);
+  expect(wholeShell(seen[0]!)).toBe(shell);
+});
+
+it("leaves hidden threads out of the list, with every count that would tell of them", () => {
+  const { seen, list, set } = mc();
+  set(true);
+  const shell = list(laptop(null));
+  const now = seen.at(-1)!;
+  expect(ids(now)).toEqual(["open", "theirs"]);
+  expect(now.settledLeftOut).toBeUndefined();
+  // What is not display still has all of it.
+  expect(wholeShell(now)).toBe(shell);
+  expect([mayShow(now, "open"), mayShow(now, "secret"), mayShow(now, "unseen")]).toEqual([
+    true,
+    false,
+    false,
+  ]);
+});
+
+it("judges each thread by its own machine, and again when that machine says otherwise", () => {
+  const { seen, list, set } = mc();
+  set(false);
+  list(laptop(["demo"]));
+  expect(ids(seen.at(-1))).toEqual(["open", "secret"]);
+  list(laptop(null));
+  expect(ids(seen.at(-1))).toEqual(["open", "secret", "theirs"]);
+});
+
+it("holds tagged threads back until their machine has said what it hides", () => {
+  const { seen, list, set } = mc();
+  list(laptop());
+  expect(ids(seen.at(-1))).toEqual(["open"]);
+  set(false);
+  expect(ids(seen.at(-1))).toEqual(["open", "secret"]);
+});
+
+it("decides again only for a change of the list or of what is hidden", () => {
+  const { seen, list, set } = mc();
+  set(true);
+  list();
+  expect(seen).toHaveLength(1);
+  set(true, { snoozeLimitedThreads: true });
+  expect(seen).toHaveLength(1);
+  set(false);
+  expect(seen).toHaveLength(2);
+  expect(ids(seen.at(-1))).toEqual(["open", "secret", "theirs"].slice(0, 2));
+});
+
+it("leaves out a pull request's threads that are hidden or not loaded", async () => {
+  const { client, list, set } = mc();
+  const linked = async () =>
+    (await client.linkedThreads({} as never)).threads.map(({ id }) => id as string);
+  set(true);
+  list(laptop(null));
+  expect(await linked()).toEqual(["open"]);
+  set(false);
+  expect(await linked()).toEqual(["open", "secret", "unseen"]);
+});
+
+it("stops following the MC with its last listener", () => {
+  const { client, stop, stopped } = mc();
+  const other = client.subscribeShell(() => {});
+  stop();
+  expect(stopped).toEqual([]);
+  other();
+  expect(stopped.toSorted()).toEqual(["settings", "shell"]);
+});
+
+it("deletes and removes by every thread, hidden ones too", async () => {
+  const ctx = { tags: [], cleanups: [] } as unknown as World;
+  const asked = () => ctx.host!.state.get("select") as TuiSelectState;
+  try {
+    const worktreePath = "/work/trees/spike";
+    addThread(ctx, "Shown", { worktreePath });
+    addThread(ctx, "Secret", { worktreePath, tags: ["demo"] });
+    addThread(ctx, "Notes");
+    await ui(ctx);
+    ctx.fake!.settings.emitServerSettings({
+      ...DEFAULT_SERVER_SETTINGS,
+      hiddenThreadTags: ["demo"],
+      hideTaggedThreads: true,
+    });
+    await flush(ctx);
+    expect(listedTitles(ctx).toSorted()).toEqual(["Notes", "Shown"]);
+
+    // The hidden thread works in the worktree: nothing offers to remove it.
+    await fromMenu(ctx, "Shown", "Delete");
+    await pressKey(ctx, "y");
+    await flush(ctx);
+    expect(ctx.fake!.calls.some(({ method }) => method === "deleteThread")).toBe(true);
+    expect(asked().open).toBe(false);
+
+    // And it goes with its project, which the question has to say.
+    await chooseCommand(ctx, "Remove project shop…");
+    expect(JSON.stringify(asked().options)).toContain("its 2 threads");
+  } finally {
+    for (const cleanup of ctx.cleanups.toReversed()) await cleanup();
+  }
+});

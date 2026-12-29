@@ -54,7 +54,8 @@ defmodule HalC2.Orchestration do
                      thread.runtime-mode.set thread.interaction-mode.set thread.model-selection.set
                      provider.switch thread.pull-request.link thread.pull-request.unlink
                      thread.pull-requests.link thread.pull-requests.unlink
-                     thread.title.regeneration.complete thread.auto-settle.set)
+                     thread.title.regeneration.complete thread.auto-settle.set
+                     thread.tag.set)
   # The refusals whose code reaches the client (`handle/2`), for it to act on.
   @coded ~w(selection-stale)
   # Commands that arrange a thread in the lists; an archived thread takes none of them.
@@ -6953,6 +6954,10 @@ defmodule HalC2.Orchestration do
   defp thread_fields("thread.auto-settle.set", _, _, _),
     do: {:error, "thread.auto-settle.set needs enabled, true or false."}
 
+  # An archived thread takes a tag too: the archive hides tagged threads as the lists do.
+  defp thread_fields("thread.tag.set", command, thread, _),
+    do: HalC2.Orchestration.Tags.set(thread, command)
+
   defp thread_fields("thread.unsettle", _, thread, at) do
     unsettled_at = if thread["settledOverride"] == "active", do: thread["unsettledAt"], else: at
 
@@ -7618,12 +7623,13 @@ defmodule HalC2.Orchestration do
       # Read-only while it moves: the destination takes the thread as the move found
       # it, and a change made here meanwhile would be lost. A visit only marks it read.
       %{"moving" => %{"label" => to}} = thread when type != "thread.visit" ->
-        {[], {:error, "#{thread["title"]} is moving to #{to}. Try again once it has arrived."}}
+        {[],
+         {:error, "#{called(thread, type)} is moving to #{to}. Try again once it has arrived."}}
 
       # The thread lives where it moved: a change to the record left here would be lost.
       # Deleting its project still deletes the record.
       %{"movedTo" => %{} = moved} = thread when type not in ~w(thread.visit thread.delete) ->
-        {[], {:error, "#{thread["title"]} has moved to #{moved["label"]}."}}
+        {[], {:error, "#{called(thread, type)} has moved to #{moved["label"]}."}}
 
       # A pick made against what the thread no longer runs on is refused first.
       thread ->
@@ -7674,6 +7680,10 @@ defmodule HalC2.Orchestration do
         end
     end
   end
+
+  # A thread's name in a refusal. One being tagged may be one the user hides.
+  defp called(_thread, "thread.tag.set"), do: "The thread"
+  defp called(thread, _type), do: thread["title"]
 
   # The refusal of a change of what the agent runs with that would end the work it still
   # runs in the background, whoever asks for it (`Handoff.settings_busy/4`); nil for any
@@ -8301,15 +8311,16 @@ defmodule HalC2.Orchestration do
     %{"linkedPullRequest" => linked, "pullRequests" => PullRequests.store(thread, kept ++ added)}
   end
 
-  # Visits and mark-unread change read state only, and arranging the active list or
-  # turning auto-settle off and on is not activity either: the thread's last activity
-  # time, and so its auto-settle idle clock, stays put.
+  # Visits and mark-unread change read state only, and arranging the active list, tagging
+  # or turning auto-settle off and on is not activity either: the thread's last activity
+  # time, and so its place in the lists and its auto-settle idle clock, stays put.
   defp quiet_read_state({kind, id, patch}, type)
        when type in [
               "thread.visit",
               "thread.mark-unread",
               "thread.active.reorder",
-              "thread.auto-settle.set"
+              "thread.auto-settle.set",
+              "thread.tag.set"
             ],
        do: {kind, id, Map.put(patch, "q", true)}
 

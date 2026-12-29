@@ -4,6 +4,7 @@ import type { TuiClient } from "../connection.ts";
 import { printable } from "../controlCharacters.ts";
 import type { TuiThreadShell } from "../orchestrationV2Adapter.ts";
 import { shellSummary, type Store } from "../store.ts";
+import { wholeShell } from "./hiddenThreads.ts";
 import type { Composer, PickRequest } from "./composerState.ts";
 
 type MoveThread = Pick<TuiThreadShell, "id" | "title">;
@@ -64,8 +65,9 @@ export function createMoveController(ctx: {
   /** How the last move ended, kept on the status row over the snapshots the move itself causes. */
   let told: string | null = null;
 
+  /** A hidden thread too: a move goes on once its thread is hidden. */
   const shellThread = (id: string) =>
-    store.getState().shell?.threads.find((thread) => thread.id === id);
+    wholeShell(store.getState().shell)?.threads.find((thread) => thread.id === id);
   // The MC refuses a thread whose turn is starting as it does one that is running.
   const running = (id: string) => {
     const status = shellThread(id)?.session?.status;

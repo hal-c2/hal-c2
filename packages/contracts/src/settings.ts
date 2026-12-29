@@ -36,6 +36,7 @@ import {
   ProviderInstanceId,
 } from "./providerInstance.ts";
 import { PullRequestMergeMethod } from "./pullRequest.ts";
+import { HiddenThreadTags } from "./threadTags.ts";
 import { UsageModelFilter } from "./usage.ts";
 
 // ── Client Settings (local-only) ───────────────────────────────
@@ -1139,6 +1140,12 @@ export const ServerSettings = Schema.Struct({
   snoozeOptions: SnoozeOptionsSetting.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SNOOZE_OPTIONS)),
   ),
+  /**
+   * Clients hide this machine's threads with one of these tags, and what is under them, while
+   * `hideTaggedThreads` is on. Set in the file only: a row for it would show the tags' names.
+   */
+  hiddenThreadTags: HiddenThreadTags,
+  hideTaggedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   snoozeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   autoResumeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /**
@@ -1513,6 +1520,8 @@ export const ServerSettingsPatch = Schema.Struct({
   sidebarShowSettledPluginThreads: Schema.optionalKey(Schema.Boolean),
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozeOptions: Schema.optionalKey(SnoozeOptions),
+  hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
+  hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   snoozeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
   compactIdleThreads: Schema.optionalKey(Schema.Boolean),

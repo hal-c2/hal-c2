@@ -6,6 +6,7 @@ import type {
   TuiThreadShell,
 } from "../orchestrationV2Adapter.ts";
 import { parseThreadLink, type ThreadLink } from "../threadLinks.ts";
+import { mayShow } from "./hiddenThreads.ts";
 import type { UnlistedLinks } from "./unlistedLinks.ts";
 
 /** The most cells a title takes in a link's place, and its project's icon. */
@@ -13,6 +14,8 @@ const TITLE_CELLS = 60;
 const ICON_CELLS = 4;
 export const UNREACHABLE_LINK = "Thread on another machine";
 export const GONE_LINK = "Thread no longer available";
+/** Tags are hidden, and it is a hidden thread, or one nobody can say of that it is not. */
+export const HIDDEN_LINK = "Thread not shown";
 
 export type LinkedThread =
   | { readonly kind: "listed"; readonly thread: TuiThreadShell }
@@ -95,6 +98,7 @@ export function threadLinkLabels(
       return words && mark ? `${mark} ${words}` : words || null;
     }
     if (found.kind !== "unlisted") return UNREACHABLE_LINK;
+    if (!mayShow(shell, link.threadId)) return HIDDEN_LINK;
     const gone = unlisted?.gone(link.threadId) || whole(link.environmentId);
     if (!gone) unlisted?.ask(link.threadId);
     return gone && held(link.environmentId) ? GONE_LINK : null;

@@ -737,12 +737,15 @@ defmodule HalC2.SettingsPropTest do
   defp stale_version(%{version: version}),
     do: oneof([-1, version + 1, version + 7] ++ if(version > 0, do: [version - 1], else: []))
 
-  # Documents sometimes carry the subagents choice, which `Settings.hal_c2_subagents?/0` reads.
+  # Documents sometimes carry the subagents choice, which `Settings.hal_c2_subagents?/0` reads,
+  # and hidden thread tags, some of which are none (`current/1`).
   defp doc do
-    let {entity, shared, choice} <-
+    let {entity, shared, choice, tags} <-
           {resize(4, entity()), resize(2, map(oneof(@shared), shared_value())),
-           oneof([:unset, "provider", "hal-c2"])} do
+           oneof([:unset, "provider", "hal-c2"]),
+           frequency([{4, :unset}, {1, resize(4, list(oneof(["demo", " work ", "", 3])))}])} do
       doc = Map.merge(entity, shared)
+      doc = if tags == :unset, do: doc, else: Map.put(doc, "hiddenThreadTags", tags)
       if choice == :unset, do: doc, else: Map.put(doc, "nativeSubagents", choice)
     end
   end
@@ -1704,7 +1707,17 @@ defmodule HalC2.SettingsPropTest do
   end
 
   defp current(%{"responseStreamingMode" => "token"} = doc),
-    do: %{doc | "responseStreamingMode" => "paragraph"}
+    do: current(%{doc | "responseStreamingMode" => "paragraph"})
+
+  defp current(%{"hiddenThreadTags" => tags} = doc) do
+    kept =
+      for {read, tag} <- [{"demo", "demo"}, {" work ", "work"}, {"work", "work"}],
+          read in tags,
+          do: tag
+
+    first = &Enum.find_index(tags, fn read -> is_binary(read) and String.trim(read) == &1 end)
+    %{doc | "hiddenThreadTags" => kept |> Enum.uniq() |> Enum.sort_by(first)}
+  end
 
   defp current(doc), do: doc
 

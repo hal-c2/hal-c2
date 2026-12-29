@@ -19,6 +19,7 @@ import { isImageFile } from "../fileImage.ts";
 import { linkedFile, type FileLink } from "../styledText.ts";
 import type { Selection } from "../../sidebar.logic.ts";
 import { shellSummary } from "../../store.ts";
+import { mayShow, NOT_SHOWN } from "../hiddenThreads.ts";
 import type { TuiConnectionState, TuiPageState } from "../host.ts";
 import { createCommitLinks } from "./commits.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
@@ -310,7 +311,8 @@ export function createConversationFeature(kit: FeatureKit): Feature {
           : `Thread on another machine: ${away.label} can't be reached from here.`,
         "warning",
       );
-    } else if ((kit.state.get("connection") as TuiConnectionState).state === "reconnecting") {
+    } else if (!mayShow(shell, link.threadId)) kit.status(NOT_SHOWN, "warning");
+    else if ((kit.state.get("connection") as TuiConnectionState).state === "reconnecting") {
       // Nobody can say where it is now: it opens with what is held of it, and loads later.
       const back = kit.store.getState().selection;
       kit.dispatch("thread.open", { key: threadKey(link.threadId), unlisted: true });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import type { TuiShellSnapshot } from "../orchestrationV2Adapter.ts";
-import { GONE_LINK, threadLinkLabels, UNREACHABLE_LINK } from "./linkedThread.ts";
+import { GONE_LINK, HIDDEN_LINK, threadLinkLabels, UNREACHABLE_LINK } from "./linkedThread.ts";
 
 const shell = (title: string): TuiShellSnapshot =>
   ({
@@ -65,5 +65,14 @@ describe("threadLinkLabels", () => {
     expect(labelled("server:site")).toBe(GONE_LINK);
     // Before the MC has said which environment it is.
     expect(threadLinkLabels(shell("Fix checkout"), null)("hal-c2://thread/server/gone")).toBeNull();
+  });
+
+  it("names no thread that is hidden, or that may be, while tagged threads are hidden", () => {
+    const whole = shell("Fix checkout");
+    const hiding = { ...whole, threads: [], whole } as unknown as TuiShellSnapshot;
+    const label = threadLinkLabels(hiding, "env-local");
+    expect(label("hal-c2://thread/t2")).toBe(HIDDEN_LINK);
+    expect(label("hal-c2://thread/unseen")).toBe(HIDDEN_LINK);
+    expect(label("hal-c2://thread/env-local/gone")).toBe(HIDDEN_LINK);
   });
 });

@@ -5,8 +5,8 @@
 #   apps/server-ex/lib/hal_c2/orchestration.ex (dispatch clauses, @thread_updates)
 #   apps/server-ex/lib/hal_c2/import/v2.ex (how each Node event becomes an entity patch)
 #   apps/server/src/orchestration/decider.ts, apps/server/src/orchestration/projector.ts
-#   Counts: 51 commands (41 aligned, 10 dropped);
-#   42 version 2 events (all aligned); 33 version 1 events (all aligned).
+#   Counts: 52 commands (42 aligned, 10 dropped);
+#   43 version 2 events (all aligned); 33 version 1 events (all aligned).
 #   The MC stores whole-entity changes as patches keyed by entity kind, so an event
 #   is aligned when the MC records the same entity change and streams it to clients.
 #   Shared domain: mc/orchestration/ holds what each command does to a thread.
@@ -26,7 +26,7 @@ Feature: Command and event parity with the TypeScript server
     Then the MC accepts it through its <kind> path
     And clients following the thread see the resulting change
 
-    Examples: 41 aligned commands
+    Examples: 42 aligned commands
       | command                         | kind          |
       | thread.create                   | dispatch      |
       | thread.archive                  | thread update |
@@ -42,6 +42,7 @@ Feature: Command and event parity with the TypeScript server
       | thread.pin.reorder              | thread update |
       | thread.active.reorder           | thread update |
       | thread.auto-settle.set          | thread update |
+      | thread.tag.set                  | thread update |
       | thread.visit                    | thread update |
       | thread.mark-unread              | thread update |
       | thread.metadata.update          | thread update |
@@ -98,7 +99,7 @@ Feature: Command and event parity with the TypeScript server
     Then it stores <recorded as>
     And streams it to clients following the <entity>
 
-    Examples: 42 version 2 events
+    Examples: 43 version 2 events
       | event                           | entity           | recorded as                                            |
       | checkpoint.captured             | checkpoint       | a patch on the checkpoint entity                       |
       | checkpoint.rollback-requested   | checkpoint       | a patch on the checkpoint entity                       |
@@ -136,6 +137,7 @@ Feature: Command and event parity with the TypeScript server
       | thread.runtime-mode-updated     | thread           | a patch on the thread entity                           |
       | thread.settled                  | thread           | a patch on the thread entity                           |
       | thread.snoozed                  | thread           | a patch on the thread entity                           |
+      | thread.tags-updated             | thread           | a quiet patch on the thread                            |
       | thread.unarchived               | thread           | a patch on the thread entity                           |
       | thread.unpinned                 | thread           | a patch on the thread entity                           |
       | thread.unsettled                | thread           | a patch on the thread entity                           |

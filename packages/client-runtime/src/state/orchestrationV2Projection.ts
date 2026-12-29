@@ -180,11 +180,12 @@ export function applyOrchestrationV2ProjectionEvent(
     case "thread.model-selection-updated":
     case "thread.provider-switched":
       return { ...base, thread: event.payload };
-    // Visited tracking is read state and auto-settle a setting, not activity:
-    // skip the updatedAt bump.
+    // Visited tracking is read state, auto-settle a setting and a tag a mark, not
+    // activity: skip the updatedAt bump.
     case "thread.visited":
     case "thread.marked-unread":
     case "thread.auto-settle-set":
+    case "thread.tags-updated":
       return { ...projection, thread: event.payload };
     case "run.created":
     case "run.updated": {
