@@ -358,6 +358,7 @@ mobile/gestures.feature: Archiving is refused while the agent is working
 mobile/gestures.feature: Back closes a thread's menu before it leaves the screen under it [the archived threads, the list of settings shows]
 mobile/gestures.feature: Back closes a thread's menu before it leaves the screen under it [the thread list, the phone leaves the app]
 mobile/gestures.feature: Back over a dialog with no back of its own stays on the thread
+mobile/gestures.feature: Back over the rename dialog asked for on the home screen stays on the thread
 mobile/gestures.feature: Backing out of the snooze choice leaves the thread alone
 mobile/gestures.feature: Deleting from the long-press menu asks first
 mobile/gestures.feature: Every thread's menu offers Archive
