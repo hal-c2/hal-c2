@@ -47,6 +47,7 @@ mod device_settings;
 mod diagnostics;
 mod draft_cluster_parity_prop;
 mod draft_cluster_regression_parity;
+mod environment_settings_arrival_prop;
 mod file_actions;
 mod flows_parity_prop;
 mod git;

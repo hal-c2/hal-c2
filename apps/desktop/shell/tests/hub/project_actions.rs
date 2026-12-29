@@ -532,11 +532,17 @@ fn nothing_is_saved_without_a_machine_to_save_to_and_an_import_without_a_file_ad
     assert!(hub.mc.pending(READ).is_none());
     assert!(hub.mc.pending(WRITE).is_none());
 
-    // A machine that has not answered cannot be written.
+    // A machine that cannot be reached refuses the read the save starts with.
     let hub = Hub::clustered();
     rows(&hub, &[]);
     open_settings(&hub);
     hub.dispatch("projectActions.add", json!({"name": "A", "command": "b"}));
+    hub.mc.answer_on(
+        &hub.engine,
+        "env-1",
+        READ,
+        Err(McError::new("Laptop is offline.")),
+    );
     assert_eq!(
         hub.published("toasts")["items"][0]["title"],
         "Actions not saved"
