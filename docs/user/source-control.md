@@ -243,8 +243,8 @@ also lists the threads that link to it, including archived threads, so you can r
 
 Thread badges show a stack's layer count or the current review number with a count of additional
 links. On mobile, the Git overview lists linked reviews and their stacks; tap a review to open it.
-Linking and unlinking are available in the desktop client, and in the
-terminal client with **This thread's pull requests…** in the command palette.
+Linking and unlinking are available in the desktop client, and in the terminal client with
+**This thread's pull requests…** in the command palette.
 
 The **Linked pull requests** panel lists every review and groups stacks. Unlink a review from its
 row menu. An unlinked stack layer, or a pull request the thread opened, is not linked again
@@ -261,13 +261,14 @@ repository's owner, its collaborators and the reviewers asked for; checks are th
 the pull request's head, which Forgejo Actions writes. Forgejo has no stacks and no merge queue, so it never tells of leaving one.
 
 A linked pull request wakes its thread for every kind of news: reviews, comments, checks failing,
-passing again or waiting for a maintainer's approval (on GitHub), merge conflicts, a rebase it needs
-(on GitLab), leaving the merge queue (on GitHub), and merges or closes. An agent can choose
-which of them wake it with the `subscribe_pull_request` and `unsubscribe_pull_request` tools, and see
-its choices with `list_pull_request_subscriptions`. You can choose them yourself in
-the terminal client, with **What wakes this thread…** in the pull request's menu. Checks that
-pass without having failed wake nothing unless the agent asks for that, for example because you told it to wait for green. Unsubscribing keeps the pull request linked, so it
-still shows and still settles the thread; what the thread was not subscribed to is not told later.
+passing again or waiting for a maintainer's approval (on GitHub), merge conflicts, a rebase it
+needs (on GitLab), leaving the merge queue (on GitHub), and merges or closes. An agent can choose
+which of them wake it with the `subscribe_pull_request` and `unsubscribe_pull_request` tools, and
+see its choices with `list_pull_request_subscriptions`. You can choose them yourself in the
+terminal client, with **What wakes this thread…** in the pull request's menu. Checks that pass
+without having failed wake nothing unless the agent asks for that, for example because you told it
+to wait for green. Unsubscribing keeps the pull request linked, so it still shows and still
+settles the thread; what the thread was not subscribed to is not told later.
 
 A merge or a close ends these messages for a pull request, until it is reopened. So do ten in a row that
 bring nothing but comments, and a host that keeps refusing access. The last message says why, and the
