@@ -728,6 +728,7 @@ threads/archive-delete.feature:Deleting from the desktop and phone asks*
 threads/archive-delete.feature:Deleting the open thread opens the next*
 threads/archive-delete.feature:Deleting the open thread opens the latest*
 threads/archive-delete.feature:Deleting the open thread, the last*
+threads/archive-delete.feature:Deleting the open thread skips a*
 threads/archive-delete.feature:Archiving the open thread opens a new thread*
 threads/archive-delete.feature:Archiving and unarchiving from the desktop*
 threads/archive-delete.feature:An unarchived thread leaves the archived threads at once
@@ -838,6 +839,8 @@ threads/search.feature:Searching spans every connected environment
 threads/search.feature:An offline environment is left out of the search
 threads/search.feature:Moving through search results with the keyboard
 threads/search.feature:Leaving a search
+threads/search.feature:Threads are found by their linked pull requests*
+threads/search.feature:Threads matching by title*
 threads/search.feature:Finding text in the open thread*
 threads/search.feature:Going back from the first match*
 threads/search.feature:Several quick presses of next*

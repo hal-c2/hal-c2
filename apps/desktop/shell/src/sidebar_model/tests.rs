@@ -1051,6 +1051,80 @@ fn a_folder_ending_in_a_space_is_not_the_one_beside_it() {
     assert_eq!(normalize_path(" /work/notes"), "/work/notes");
 }
 
+/// A thread put away and written in later than any other of these tests.
+fn parked(id: &str, snoozed: bool) -> Map<String, Value> {
+    let away = if snoozed {
+        json!({"snoozedUntil": "2099-01-01T00:00:00Z", "snoozedAt": AT})
+    } else {
+        json!({"settledOverride": "settled", "settledAt": AT})
+    };
+    let written = with(
+        row(id),
+        json!({"latestUserMessageAt": "2026-09-23T08:59:00Z"}),
+    );
+    with(written, away)
+}
+
+/// One rule for every place that opens a project: its last written to main
+/// thread that the user has not put away.
+#[test]
+fn a_project_opens_at_its_latest_thread_in_play() {
+    let said = |id: &str, at: &str, extra: Value| {
+        let row = with(
+            row(id),
+            json!({"latestUserMessageAt": at, "updatedAt": "2026-01-01T00:00:00Z"}),
+        );
+        thread_from_row("e", &with(row, extra))
+    };
+    let later = "2026-09-23T08:58:00Z";
+    let threads = [
+        said("old", "2026-09-20T00:00:00Z", json!({})),
+        said("latest", "2026-09-22T00:00:00Z", json!({})),
+        said("archived", later, json!({"archivedAt": AT})),
+        said(
+            "sub",
+            later,
+            json!({"lineage": {"relationshipToParent": "subagent"}}),
+        ),
+        said(
+            "aside",
+            later,
+            json!({"lineage": {"relationshipToParent": "fork", "sideChat": true}}),
+        ),
+        said(
+            "unlisted",
+            later,
+            json!({"plugin": {"id": "slack", "listed": false}}),
+        ),
+        said("elsewhere", later, json!({"projectId": "p2"})),
+        thread_from_row("e", &parked("settled", false)),
+        thread_from_row("e", &parked("snoozed", true)),
+        thread_from_row(
+            "other",
+            &with(row("theirs"), json!({"latestUserMessageAt": later})),
+        ),
+    ];
+    let project = threads[0].project_key();
+    let opens = |threads: &[Thread], capabilities: Capabilities| {
+        latest_in_play(threads, |key| key == project, &|_| capabilities, now())
+            .map(|t| t.id.clone())
+    };
+    assert_eq!(opens(&threads, all()).as_deref(), Some("latest"));
+    // A fork is a thread of the user's own.
+    let mut forked = threads.to_vec();
+    forked.push(said(
+        "fork",
+        later,
+        json!({"lineage": {"relationshipToParent": "fork"}}),
+    ));
+    assert_eq!(opens(&forked, all()).as_deref(), Some("fork"));
+    // An MC that keeps neither shelf has put nothing away.
+    let none = Capabilities::default();
+    assert_eq!(opens(&threads, none).as_deref(), Some("settled"));
+    // Nothing in play is for the project's draft.
+    assert_eq!(opens(&threads[2..], all()), None);
+}
+
 #[test]
 fn a_deleted_thread_falls_back_to_its_projects_latest() {
     let threads = [
@@ -1068,19 +1142,14 @@ fn a_deleted_thread_falls_back_to_its_projects_latest() {
         ),
         thread_from_row("e", &with(row("archived"), json!({"archivedAt": AT}))),
         thread_from_row("e", &with(row("elsewhere"), json!({"projectId": "p2"}))),
+        thread_from_row("e", &parked("settled", false)),
+        thread_from_row("e", &parked("snoozed", true)),
     ];
-    assert_eq!(
-        fallback_after_delete(&threads, "e:gone", "updated_at").as_deref(),
-        Some("e:newer")
-    );
-    assert_eq!(
-        fallback_after_delete(&threads, "e:elsewhere", "updated_at"),
-        None
-    );
-    assert_eq!(
-        fallback_after_delete(&threads, "e:missing", "updated_at"),
-        None
-    );
+    let fallback =
+        |key: &str| fallback_after_delete(&threads, key, "updated_at", &|_| all(), now());
+    assert_eq!(fallback("e:gone").as_deref(), Some("e:newer"));
+    assert_eq!(fallback("e:elsewhere"), None);
+    assert_eq!(fallback("e:missing"), None);
 }
 
 #[test]

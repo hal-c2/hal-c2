@@ -61,6 +61,8 @@ pub struct Thread {
     pub latest_user_authored_message_at: Option<Nullable>,
     pub archived_at: Nullable,
     pub subagent: bool,
+    /// A side chat: a fork that opens beside the thread it asks about.
+    pub side_chat: bool,
     pub interaction_mode: String,
     pub runtime_mode: String,
     pub model_selection: Map<String, Value>,
@@ -214,6 +216,10 @@ pub fn thread_from_row(environment_id: &str, row: &Map<String, Value>) -> Thread
             .and_then(|l| l.get("relationshipToParent"))
             .and_then(Value::as_str)
             == Some("subagent"),
+        side_chat: object(row, "lineage")
+            .and_then(|l| l.get("sideChat"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         interaction_mode: string_field(row, "interactionMode").unwrap_or_else(|| "default".into()),
         runtime_mode: text(row, "runtimeMode"),
         selection_revision: row.get("selectionRevision").and_then(Value::as_i64),
@@ -1471,19 +1477,68 @@ pub fn most_recent_project(projects: &[Project], threads: &[Thread]) -> Option<P
     best.map(|(p, _)| p.clone())
 }
 
+/// When the user last wrote in the thread, else when it last changed.
+pub fn last_written(thread: &Thread) -> i64 {
+    parse(&thread.latest_user_message_at)
+        .or_else(|| parse_iso(Some(&thread.updated_at)))
+        .or_else(|| parse_iso(Some(&thread.created_at)))
+        .unwrap_or(0)
+}
+
+/// Whether opening a project may land on `thread`: a main thread (no
+/// subagent's, no side chat) the sidebar lists as pinned or active, so
+/// neither settled nor snoozed ([`partition`]).
+fn in_play(thread: &Thread, capabilities_for: CapabilitiesFor, now_ms: i64) -> bool {
+    if !lists(thread) || thread.side_chat {
+        return false;
+    }
+    let capabilities = capabilities_for(&thread.environment_id);
+    !(capabilities.snooze && effective_snoozed(thread, now_ms)
+        || capabilities.settlement && thread.settled_override.as_deref() == Some("settled"))
+}
+
+/// The thread a project opens at, wherever the user opens one: the last
+/// written to of those [`in_play`]. None is for its draft. `of_project`
+/// takes `<environmentId>:<projectId>`: a logical project has one on each
+/// machine.
+pub fn latest_in_play<'a>(
+    threads: &'a [Thread],
+    of_project: impl Fn(&str) -> bool,
+    capabilities_for: CapabilitiesFor,
+    now_ms: i64,
+) -> Option<&'a Thread> {
+    let mut latest: Option<(i64, &Thread)> = None;
+    let mut project_key = String::new();
+    for thread in threads {
+        thread.write_project_key(&mut project_key);
+        if !of_project(&project_key) || !in_play(thread, capabilities_for, now_ms) {
+            continue;
+        }
+        let at = last_written(thread);
+        if latest.is_none_or(|(was, _)| at > was) {
+            latest = Some((at, thread));
+        }
+    }
+    latest.map(|(_, thread)| thread)
+}
+
 /// Where a window that showed the deleted thread `key` goes: the first other
-/// thread of its project on its environment in `sort_order`, leaving out the
-/// archived and subagent rows the sidebar does not list either.
-pub fn fallback_after_delete(threads: &[Thread], key: &str, sort_order: &str) -> Option<String> {
+/// thread of its project on its environment in `sort_order` that is
+/// [`in_play`].
+pub fn fallback_after_delete(
+    threads: &[Thread],
+    key: &str,
+    sort_order: &str,
+    capabilities_for: CapabilitiesFor,
+    now_ms: i64,
+) -> Option<String> {
     let deleted = threads.iter().find(|t| t.key() == key)?;
     let mut best: Option<(&Thread, f64)> = None;
     for thread in threads {
         if thread.environment_id != deleted.environment_id
             || thread.project_id != deleted.project_id
             || thread.id == deleted.id
-            || thread.archived_at.is_some()
-            || thread.subagent
-            || !thread.listed
+            || !in_play(thread, capabilities_for, now_ms)
         {
             continue;
         }

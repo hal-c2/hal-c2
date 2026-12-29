@@ -89,6 +89,7 @@ pub mod opencode;
 pub mod orchestration_view;
 pub mod other_machine;
 pub mod palette;
+mod palette_threads;
 pub mod panel;
 pub mod pi;
 pub mod plan;
@@ -296,6 +297,7 @@ pub fn register(steps: &mut Steps) {
     orchestration_view::register(steps);
     other_machine::register(steps);
     palette::register(steps);
+    palette_threads::register(steps);
     panel::register(steps);
     pi::register(steps);
     plan::register(steps);
