@@ -17,12 +17,15 @@ import { resolveProjectStatus, resolveThreadStatus, type ThreadStatus } from "./
 export const SIDEBAR_WORKING_SECTION_ID = "sidebar-v2:working";
 export const SIDEBAR_SNOOZED_SECTION_ID = "sidebar-v2:snoozed";
 export const SIDEBAR_SETTLED_SECTION_ID = "sidebar-v2:settled";
+export const SIDEBAR_MESSAGES_SECTION_ID = "sidebar-v2:messages";
 export const SIDEBAR_SETTLED_INITIAL_COUNT = 10;
 /** How many more settled threads each "show more" lists. */
 export const SIDEBAR_SETTLED_PAGE = 25;
+const NOTHING_SAID: ReadonlyMap<string, string> = new Map();
 const MINUTE_MS = 60 * 1_000;
 
-export type SidebarSection = "working" | "active" | "snoozed" | "settled";
+/** `messages` is the threads a filter finds by what was said in them, below the ones it names. */
+export type SidebarSection = "working" | "active" | "snoozed" | "settled" | "messages";
 
 export type Selection =
   | { readonly kind: "project"; readonly id: string }
@@ -40,6 +43,8 @@ export type Row =
       readonly timestamp: string;
       /** The project folder it is listed in, by the folder's id; absent for one in none. */
       readonly folder?: string;
+      /** The words around what the filter found in one of its messages. */
+      readonly said?: string;
     }
   | {
       /** A project's folder, while the list is grouped by project. */
@@ -319,6 +324,7 @@ export function buildRows(
   workingShelf = false,
   closedFolders: ReadonlySet<string> | null = null,
   projectOrder: SidebarProjectSortOrder = "manual",
+  said: ReadonlyMap<string, string> = NOTHING_SAID,
 ): Row[] {
   if (!shell) return [];
 
@@ -327,11 +333,13 @@ export function buildRows(
   );
   const needle = filter.trim().toLowerCase();
   const words = needle.split(/\s+/);
+  const mayBeListed = (thread: OrchestrationThreadShell) =>
+    thread.archivedAt == null &&
+    isListed(thread) &&
+    (isOwnThread(thread) || thread.id === selectedThreadId) &&
+    inScope(projectScopeIds, thread.projectId);
   const visibleThreads = shell.threads.filter((thread) => {
-    if (thread.archivedAt != null) return false;
-    if (!isListed(thread)) return false;
-    if (!isOwnThread(thread) && thread.id !== selectedThreadId) return false;
-    if (!inScope(projectScopeIds, thread.projectId)) return false;
+    if (!mayBeListed(thread)) return false;
     if (needle.length === 0) return true;
     const projectTitle = projectTitleById.get(thread.projectId as string) ?? thread.projectId;
     const named = `${thread.title}\n${projectTitle}`.toLowerCase();
@@ -497,6 +505,26 @@ export function buildRows(
       });
     }
   }
+  if (said.size === 0) return rows;
+  const named = new Set(visibleThreads);
+  const found = shell.threads.filter(
+    (thread) => said.has(thread.id) && !named.has(thread) && mayBeListed(thread),
+  );
+  if (found.length === 0) return rows;
+  // As the MC lists them: the thread that changed last first.
+  const order = new Map([...said.keys()].map((id, at) => [id, at] as const));
+  found.sort((left, right) => order.get(left.id)! - order.get(right.id)!);
+  rows.push({
+    kind: "section",
+    id: SIDEBAR_MESSAGES_SECTION_ID,
+    section: "messages",
+    title: "In messages",
+    count: found.length,
+    expanded: true,
+  });
+  rows.push(
+    ...found.map((thread) => ({ ...rowFor(thread, "messages"), said: said.get(thread.id)! })),
+  );
   return rows;
 }
 

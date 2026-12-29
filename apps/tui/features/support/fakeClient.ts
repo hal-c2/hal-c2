@@ -297,6 +297,7 @@ export function fakeClient({
     activeIndex: 0 as never,
     match: null,
   }),
+  searchMessages = async () => ({ matches: [], unasked: [] }),
   listEntries = async () => [],
   readFile = async () => null,
   hostPlatform = "linux",
@@ -358,6 +359,7 @@ export function fakeClient({
   readonly getCommandOutput?: TuiClient["getCommandOutput"];
   readonly getFileChangeDiff?: TuiClient["getFileChangeDiff"];
   readonly searchThread?: TuiClient["searchThread"];
+  readonly searchMessages?: TuiClient["searchMessages"];
   readonly listEntries?: TuiClient["listEntries"];
   readonly readFile?: TuiClient["readFile"];
   readonly hostPlatform?: NodeJS.Platform;
@@ -639,6 +641,7 @@ export function fakeClient({
     getCommandOutput,
     getFileChangeDiff,
     searchThread,
+    searchMessages,
     createProject,
     createNewProject: async (name: string) => ({
       projectId: "p-new" as never,
