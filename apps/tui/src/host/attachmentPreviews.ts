@@ -124,7 +124,10 @@ export function createAttachmentPreviews(options: {
   /** What waits its turn, the last wanted first: a thread opens at its end, and shows that. */
   const waiting: Array<{ readonly ask: () => void; readonly leave: () => void }> = [];
   const askNext = () => {
-    while (asking < MOST_ADDRESSES_ASKED && waiting.length > 0) waiting.pop()!.ask();
+    const next = asking < MOST_ADDRESSES_ASKED ? waiting.pop() : undefined;
+    if (next === undefined) return;
+    next.ask();
+    askNext();
   };
   const address = (id: string, entry: Entry): Promise<string | null> =>
     new Promise((resolve) => {
