@@ -1009,7 +1009,7 @@ Feature: How clients reach an environment
     Then the desktop still recognizes the running MC as its own to update or stop
 
   # Upstream #32140: NixOS container and systemd-nspawn veths are no longer advertised as LAN routes.
-  @mc @shared @backlog-desktop @backlog-mobile
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: Container interfaces stay out of automatic LAN routes
     Given a Linux host has a LAN bridge and systemd container interfaces named "ve-app", "vb-app" and "vz-app"
     When the MC advertises its LAN addresses

@@ -32,6 +32,7 @@ const subnets = (...cidrs: ReadonlyArray<string>) => {
 
 /** Tailscale's ranges. The IPv4 one is also carrier NAT's and other VPNs', so it proves nothing. */
 const inTailnetRange = subnets("100.64.0.0/10", "fd7a:115c:a1e0::/48");
+const inTailscaleIpv6 = subnets("fd7a:115c:a1e0::/48");
 const isPrivate = subnets(
   "10.0.0.0/8",
   "172.16.0.0/12",
@@ -96,12 +97,24 @@ export function lentRoute(paired: string, reported: ServerDirectEndpoint): Learn
 
 /**
  * Whether this machine is on a tailnet now. Off one, its addresses lead to whoever has them
- * at the internet provider, in the clear.
+ * at the internet provider, in the clear, so only an interface that is Tailscale's counts: by
+ * its name on Linux and Windows, and on macOS, where it is a `utun` as any VPN's is, by its
+ * address in Tailscale's own IPv6 range. That range proves nothing on other interfaces, as
+ * the router of a local network can hand out addresses in it.
  */
-export const onTailnet = (): boolean =>
-  Object.values(NodeOS.networkInterfaces()).some((addresses) =>
-    addresses?.some(({ address }) => inTailnetRange(address)),
-  );
+export const onTailnet = (
+  interfaces: Readonly<
+    Record<string, ReadonlyArray<{ readonly address: string }> | undefined>
+  > = NodeOS.networkInterfaces(),
+): boolean =>
+  Object.entries(interfaces).some(([name, addresses = []]) => {
+    const proof = /^tailscale/i.test(name)
+      ? inTailnetRange
+      : /^utun\d/.test(name)
+        ? inTailscaleIpv6
+        : () => false;
+    return addresses.some(({ address }) => proof(address));
+  });
 
 /** How near an address is, the nearest first: this machine, the local network, the tailnet, others. */
 export function routeRank(origin: string, kind?: LearnedRoute["kind"]): number {

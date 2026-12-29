@@ -88,10 +88,15 @@ To reach a machine you already paired at a new address, choose **Add an address 
 machine in the list and paste a link from it. A link pasted anywhere else is refused when it
 names a machine you already have at another address.
 
-Once connected, the terminal client also learns the machine's other addresses, so it stays
-connected when you leave the network you paired on, and moves back to a nearer one when it
-answers. It uses a plain HTTP address on the local network only if you paired over plain HTTP
-there; a machine paired over HTTPS, loopback or your tailnet is not signed in to that way.
+Once connected, the terminal client also learns the machine's other addresses. When you leave
+the network you paired on, it connects again if one of the addresses it may use answers, and it
+moves back to a nearer one when that answers. It uses a plain HTTP address on the local network
+only if you paired over plain HTTP there; a machine paired over HTTPS, loopback or your tailnet
+is not signed in to that way.
+
+Plain HTTP on a local network cannot prove which machine answered. The terminal client asks for
+the machine's id first, but someone on that network who takes over the address can copy the id
+and receive your sign-in. On a network you do not trust, pair over HTTPS or your tailnet.
 
 When the connection drops, the terminal client tries again by itself, waiting longer each
 time, up to 30 seconds. Press `Ctrl+X` and then `c`, or pick **Retry now** from the command

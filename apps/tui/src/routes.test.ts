@@ -4,11 +4,36 @@ import type { ServerDirectEndpoint } from "@hal-c2/contracts";
 import * as Effect from "effect/Effect";
 
 import { manualClock, runOnClock } from "../features/support/manualClock.ts";
-import { HEAD_START_MS, lentRoute, routeRank, walkRoutes } from "./routes.ts";
+import { HEAD_START_MS, lentRoute, onTailnet, routeRank, walkRoutes } from "./routes.ts";
 
 const at = (kind: ServerDirectEndpoint["kind"], httpBaseUrl: string) => ({ kind, httpBaseUrl });
 const LAN = at("lan", "http://192.168.1.20:3780/");
 const TAILNET = at("tailnet", "http://100.101.102.103:3780/");
+
+describe("whether this machine is on a tailnet", () => {
+  const CGNAT = "100.96.0.1";
+  const TAILSCALE = "fd7a:115c:a1e0::5";
+
+  it.each([
+    ["tailscale0", [CGNAT], true],
+    ["Tailscale", [CGNAT, TAILSCALE], true],
+    ["utun4", [CGNAT, TAILSCALE], true],
+    // Tailscale that is stopped keeps its interface, without an address of the tailnet.
+    ["tailscale0", ["fe80::1"], false],
+    // Another VPN's, and an internet provider's behind carrier NAT.
+    ["utun4", [CGNAT], false],
+    ["CloudflareWARP", [CGNAT], false],
+    ["wwan0", [CGNAT], false],
+    // A local network's router chooses the addresses there, in any range.
+    ["eth0", [CGNAT, TAILSCALE], false],
+  ] as const)("%s with %o: %s", (name, addresses, on) => {
+    const interfaces = {
+      lo: [{ address: "127.0.0.1" }],
+      [name]: addresses.map((address) => ({ address })),
+    };
+    expect(onTailnet(interfaces)).toBe(on);
+  });
+});
 
 describe("which address a session is lent to", () => {
   it.each([

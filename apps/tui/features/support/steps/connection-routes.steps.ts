@@ -16,7 +16,7 @@ import {
   savedSessions,
   startDirect,
 } from "../launchWorld.ts";
-import { connectedOver, type Routes } from "../routesWorld.ts";
+import { connectedOver, type Routes, turns } from "../routesWorld.ts";
 
 interface RoutesWorld extends LaunchWorld {
   routes?: Routes;
@@ -29,7 +29,6 @@ interface RoutesWorld extends LaunchWorld {
 const LAN = "http://192.168.1.20:3780";
 const MOVED = "http://192.168.1.30:3780";
 const TAILNET = "http://100.101.102.103:3780";
-const BRIDGE = "http://10.0.0.5:3780";
 const SESSION = "the session";
 const MINUTE = 60_000;
 
@@ -110,31 +109,6 @@ step("a loopback-only MC reports none", async (ctx: RoutesWorld) => {
   expect(learned(ctx.routes!, LAN) ?? []).toEqual([]);
 });
 
-step(
-  "a Linux host has a LAN bridge and systemd container interfaces named {string}, {string} and {string}",
-  (ctx: RoutesWorld) => {
-    ctx.reports = [lan(BRIDGE)];
-  },
-);
-
-step("the MC advertises its LAN addresses", async (ctx: RoutesWorld) => {
-  ctx.routes = await connectedOver(ctx, { [LAN]: SESSION }, { endpoints: ctx.reports! });
-});
-
-step(
-  "the bridge address appears and the container addresses are absent",
-  async (ctx: RoutesWorld) => {
-    const routes = ctx.routes!;
-    expect(learned(routes, LAN)).toEqual([{ origin: BRIDGE, kind: "lan" }]);
-    // Nor does the client look for the environment anywhere else.
-    routes.places.set(LAN, { answer: "refuses" });
-    routes.places.set(BRIDGE, { answer: "answers" });
-    await reconnected(routes);
-    expect(routes.at()).toBe(BRIDGE);
-    expect(new Set(routes.asked.map(({ origin }) => origin))).toEqual(new Set([LAN, BRIDGE]));
-  },
-);
-
 // --- Following the host ---------------------------------------------------------------
 
 step("a client holds a route it learned from the MC", async (ctx: RoutesWorld) => {
@@ -146,7 +120,8 @@ step(
   "the MC stops reporting that address and reports a new one",
   async ({ routes }: RoutesWorld) => {
     routes!.endpoints = [tailnet(TAILNET)];
-    await reconnected(routes!);
+    routes!.connection.report();
+    await turns();
   },
 );
 
@@ -163,12 +138,16 @@ step(
   "the live session is not replaced by the change, only by the better-route check",
   async ({ routes }: RoutesWorld) => {
     const { connection, places, pass, at } = routes!;
+    // The report above came over the connection there was.
+    expect(connection.connects).toHaveLength(1);
     // Over the tailnet, an address nearer by is reported: nothing moves for that alone.
     places.set(LAN, { answer: "refuses" });
     places.set(TAILNET, { answer: "answers" });
     places.set(MOVED, { answer: "answers" });
-    routes!.endpoints = [tailnet(TAILNET), lan(MOVED)];
     await reconnected(routes!);
+    routes!.endpoints = [tailnet(TAILNET), lan(MOVED)];
+    connection.report();
+    await turns();
     expect(learned(routes!, LAN)).toHaveLength(2);
     const [connects, phases] = [connection.connects.length, connection.phases.length];
     await pass(30_000);

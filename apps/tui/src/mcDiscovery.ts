@@ -241,6 +241,15 @@ function asEnvironmentError(
     new EnvironmentError("unreachable", `The HAL-C2 MC at ${origin} could not be reached: ${why}.`);
   if (tag === "RemoteEnvironmentAuthTimeoutError") return unreachable(NO_ANSWER.ETIMEDOUT!);
   if (isStarting(error)) return unreachable("it is still starting. Try again in a moment");
+  if (tag === "RemoteEnvironmentAuthUndeclaredStatusError") {
+    const { status } = error as { status: number };
+    if (status >= 300 && status < 400) {
+      return new EnvironmentError(
+        "notHalC2",
+        `${origin} redirects to another address, and pairing codes and sessions are not sent on. Pair with a link to the final address.`,
+      );
+    }
+  }
   if (tag !== "RemoteEnvironmentAuthFetchError") return answered();
   const code = connectionCode(error);
   if (code !== null && code in NO_ANSWER) return unreachable(NO_ANSWER[code]!);

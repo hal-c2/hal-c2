@@ -15,6 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
+import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -45,6 +46,10 @@ export interface ConnectionHarness {
   readonly reached: (phase: SupervisorConnectionState["phase"]) => Promise<void>;
   /** The server side of the socket goes away. */
   readonly drop: () => Promise<void>;
+  /** The server sends its config again over the socket it has now. */
+  readonly report: () => void;
+  /** Socket URLs over which a command is still running. */
+  readonly running: Set<string>;
 }
 
 export interface ReconnectWorld extends World {
@@ -128,7 +133,10 @@ export async function startConnection(
   const connects: string[] = [];
   const closes: string[] = [];
   const phases: TuiConnectionPhase[] = [];
+  const running = new Set<string>();
   const drops: Array<Deferred.Deferred<never, ConnectionTransientError>> = [];
+  const configs: Array<Queue.Queue<unknown>> = [];
+  const snapshot = () => ({ type: "snapshot", config: { directEndpoints: reports?.() } });
   let tickets = 0;
   const mintSocketUrl = async () => `ws://127.0.0.1:1/ws?wsTicket=ticket-${++tickets}`;
 
@@ -138,13 +146,17 @@ export async function startConnection(
         connects.push(prepared.socketUrl);
         const closed = yield* Deferred.make<never, ConnectionTransientError>();
         drops.push(closed);
+        const config = yield* Queue.unbounded<unknown>();
+        configs.push(config);
         changed.notify();
         yield* Effect.addFinalizer(() => Effect.sync(() => closes.push(prepared.socketUrl)));
-        // The supervisor only waits on `ready` and `closed`, and reads the addresses in the config.
+        // All the supervisor looks at: it reads the addresses in the config.
         return {
           ready: Effect.void,
           closed: Deferred.await(closed),
-          initialConfig: Effect.sync(() => ({ directEndpoints: reports?.() })),
+          busy: () => running.has(prepared.socketUrl),
+          subscribeServerConfig: () =>
+            Stream.concat(Stream.sync(snapshot), Stream.fromQueue(config)),
         } as unknown as RpcSession;
       }),
   });
@@ -191,6 +203,10 @@ export async function startConnection(
     closes,
     phases,
     state: () => latest,
+    running,
+    report: () => {
+      Queue.offerUnsafe(configs.at(-1)!, snapshot());
+    },
     connected: async (count) => {
       await changed.until(() =>
         connects.length >= count && latest.phase === "connected" ? true : undefined,

@@ -1955,6 +1955,7 @@ export const connectV3Session = (
         Effect.map((session): RpcSession => ({
           ...session,
           closed: Deferred.await(closed),
+          busy: () => socket.busy(),
           forEnvironment,
         })),
       );

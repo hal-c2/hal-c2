@@ -12,8 +12,8 @@ let clients = 0;
  * it fetches git and checks providers only for what is on screen: the open
  * thread and its checkout's git status. A report lapses unless renewed, so it
  * is sent again every 30 seconds while the thread stays open, and once with
- * nothing in it when the user leaves. One the MC leaves unanswered is given up and sent again
- * before the lease runs out. A server that does not know the call is
+ * nothing in it when the user leaves. One the MC leaves unanswered, that last one too, is
+ * given up and sent again before the lease runs out. A server that does not know the call is
  * left alone.
  */
 export function createClientActivity(ctx: {
@@ -29,15 +29,15 @@ export function createClientActivity(ctx: {
   let reported = "";
   /** Stops waiting for the answer to the report sent last. */
   let stopWaiting = () => {};
-  const report = (force: boolean) => {
+  const report = (force: boolean, unanswered = false) => {
     const watching = ctx.watching();
     const key = watching ? `${watching.threadId}\u0000${watching.cwd}` : "";
     // Nothing was reported and nothing is open: there is no lease to renew or drop.
-    if (key === "" && reported === "") return;
+    if (key === "" && reported === "" && !unanswered) return;
     if (!force && key === reported) return;
     reported = key;
     stopWaiting();
-    const answered = ctx.after(REPORT_ANSWER_MS, () => report(true));
+    const answered = ctx.after(REPORT_ANSWER_MS, () => report(true, true));
     stopWaiting = answered;
     void ctx.client
       .mcCall("server.reportClientActivity", {

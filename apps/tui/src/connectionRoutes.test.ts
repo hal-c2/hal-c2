@@ -111,6 +111,22 @@ describe("a connection over a farther address", () => {
     expect(world.connection.state().phase).toBe("connected");
   });
 
+  it("keeps the old one while a command runs over it, for an hour at most", async () => {
+    for (const ends of [true, false]) {
+      const world = await onTheTailnet({ answer: "answers" });
+      const { closes, connects, running } = world.connection;
+      const before = closes.length;
+      running.add(connects[1]!);
+      await world.pass(2 * MINUTE, () => connects.length === 3);
+      await world.pass(30 * MINUTE);
+      expect(world.at()).toBe(HOME);
+      expect(closes).toHaveLength(before);
+      if (ends) running.clear();
+      await world.pass(ends ? MINUTE : 30 * MINUTE);
+      expect(closes.slice(before)).toEqual([connects[1]!]);
+    }
+  });
+
   it("stays when the nearer one is another environment's, or turns the session down", async () => {
     for (const place of [
       { answer: "answers", environmentId: "another" },

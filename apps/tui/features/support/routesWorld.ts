@@ -34,7 +34,7 @@ export interface Routes {
   readonly credentialsPath: string;
   /** Who is at each address; an address not here is silent. */
   readonly places: Map<string, Place>;
-  /** What the environment reports over its next connections. */
+  /** What the environment reports: over its next connections, and when `connection.report` is called. */
   endpoints: ServerDirectEndpoint[];
   /** When the client asked who is at each address, in order. */
   readonly asked: Array<{ readonly origin: string; readonly at: number }>;

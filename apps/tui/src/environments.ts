@@ -76,8 +76,11 @@ export function savedAddresses(
     savedRoutes(options.credentialsPath, target.environmentId, options.onTailnet);
   return {
     routes,
-    onEndpoints: ({ origin }, endpoints) => {
-      const over = routes().find((route) => route.origin === origin);
+    // A session that was replaced meanwhile says nothing of the one that took its place.
+    onEndpoints: ({ origin, bearerToken }, endpoints) => {
+      const over = routes().find(
+        (route) => route.origin === origin && route.bearerToken === bearerToken,
+      );
       if (over !== undefined) learnRoutes(options.credentialsPath, over, endpoints);
     },
   };

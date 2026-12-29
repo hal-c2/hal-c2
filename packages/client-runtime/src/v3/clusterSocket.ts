@@ -312,6 +312,19 @@ export class ClusterSocket {
     });
   }
 
+  /**
+   * Whether something asked over this socket is still running: a call that was not answered,
+   * or a git action or an update of the MC, whose outcome only this socket hears.
+   */
+  busy(): boolean {
+    return (
+      this.calls.size > 0 ||
+      [...this.subscriptions.values()].some(
+        ({ shape }) => shape.type === "gitAction" || shape.type === "serverUpdate",
+      )
+    );
+  }
+
   /** The MC this socket is connected to, once it said hello. */
   connectedMc(): string | null {
     return this.mc;

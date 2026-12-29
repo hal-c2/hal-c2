@@ -545,6 +545,9 @@ describe("the addresses an environment reports", () => {
         ],
       },
     ]);
+    // One the session of an earlier pairing hears late changes nothing.
+    addresses.onEndpoints!({ ...target, bearerToken: "older", rank: 1 }, []);
+    expect(origins()).toHaveLength(3);
     // This machine's own MC is reached with the token in its files, and nowhere else.
     expect(
       savedAddresses({ ...target, local: true }, { credentialsPath: credentialsPath() }),
@@ -581,16 +584,21 @@ describe("a server that sends the client elsewhere", () => {
         ),
     });
     const pair = { pair: { pairingUrl: linkTo(fake) }, credentialsPath: credentialsPath() };
-    await failure(pairWithEnvironment({ ...pair, fetch: redirecting }));
+    const refusals = [await failure(pairWithEnvironment({ ...pair, fetch: redirecting }))];
     await pairWithEnvironment(pair);
-    await failure(
-      resumeSession({
-        origin: fake.origin,
-        credentialsPath: credentialsPath(),
-        fetch: redirecting,
-      }),
+    refusals.push(
+      await failure(
+        resumeSession({
+          origin: fake.origin,
+          credentialsPath: credentialsPath(),
+          fetch: redirecting,
+        }),
+      ),
     );
     expect(heard).toEqual([]);
+    for (const { message } of refusals) {
+      expect(message).toStartWith(`${fake.origin} redirects to another address`);
+    }
     await Promise.all([redirector.stop(true), elsewhere.stop(true)]);
   });
 });

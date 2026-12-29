@@ -279,8 +279,10 @@ const STEADY_AFTER_MS = 30_000;
 const NEARER_EVERY_MS = 60_000;
 /** The longest a nearer address that keeps silent goes unasked, up from two minutes. */
 const NEARER_AT_MOST_MS = 30 * 60_000;
-/** How long the connection left for a nearer one stays, for what was asked over it. */
+/** How long the connection left for a nearer one stays, and how often it is looked at after that. */
 const HANDOVER_MS = 60_000;
+/** The longest it stays for a command that is still running, such as a push with a long hook. */
+const HANDOVER_AT_MOST_MS = 60 * 60_000;
 
 /** Trim a free-text field, returning a branded value or null when empty. */
 const toNullableTrimmed = (value: string | null) => {
@@ -544,6 +546,16 @@ export const makeTuiSupervisor = (
         return { ...opened, scope };
       });
 
+    /** Closes a connection that was left, once what was asked over it is answered. */
+    const leaving = ({ session, scope }: Opened) =>
+      Effect.gen(function* () {
+        for (let waited = 0; waited < HANDOVER_AT_MOST_MS; waited += HANDOVER_MS) {
+          yield* Effect.sleep(HANDOVER_MS);
+          if (!session.busy?.()) break;
+        }
+        yield* Scope.close(scope, Exit.void);
+      });
+
     /**
      * Holds a connection until it closes. One `successor` opens takes its place without a
      * gap: consumers move to the new session, and the old one closes behind them.
@@ -555,13 +567,10 @@ export const makeTuiSupervisor = (
       Effect.gen(function* () {
         for (let held = first; ;) {
           yield* connected(held);
-          const { session, scope } = held;
           // `closed` fails when the socket drops; that unwinds the attempt's scope.
-          held = yield* Effect.raceFirst(session.closed, successor(held));
-          yield* Effect.sleep(HANDOVER_MS).pipe(
-            Effect.andThen(Scope.close(scope, Exit.void)),
-            Effect.forkScoped,
-          );
+          const next = yield* Effect.raceFirst(held.session.closed, successor(held));
+          yield* Effect.forkScoped(leaving(held));
+          held = next;
         }
       });
 
@@ -612,9 +621,13 @@ export const makeTuiSupervisor = (
           options.onRoute?.(at);
           const { onEndpoints } = options;
           if (onEndpoints !== undefined) {
-            yield* session.initialConfig.pipe(
-              Effect.map(
-                ({ directEndpoints }) => directEndpoints && onEndpoints(at, directEndpoints),
+            // Each whole config the MC sends says its addresses as they are then.
+            yield* session.subscribeServerConfig({}).pipe(
+              Stream.runForEach((event) =>
+                Effect.sync(() => {
+                  const reported = event.type === "snapshot" && event.config.directEndpoints;
+                  if (reported) onEndpoints(at, reported);
+                }),
               ),
               Effect.ignoreCause,
               Effect.forkScoped,

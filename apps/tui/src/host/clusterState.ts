@@ -25,9 +25,9 @@ export const NO_CLUSTER_STATE: TuiClusterState = {
   joining: false,
 };
 
-/** Connected members that run another version than this machine. */
+/** Connected members that run another version than this machine, none while its own is unknown. */
 export const otherVersions = (status: TuiClusterState["status"]) =>
-  status?.clustered
+  status?.clustered && status.version
     ? status.members.filter(
         (member) => member.connected && member.version && member.version !== status.version,
       )
