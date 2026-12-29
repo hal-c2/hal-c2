@@ -966,14 +966,14 @@ Feature: The HAL-C2 MCP server agents receive
     And an http callback off loopback is refused
     And a client that asks for a secret is registered as a public client proved by PKCE
 
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Copying an environment's MCP address
     Given the user has an environment saved
     When the user chooses to copy its MCP address
     Then the address is copied with an example command for adding it to an agent
 
   # Upstream #16909: plain http routes (LAN, Tailscale) get the action too.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: The MCP address copied is the route the client reaches the environment by
     Given the user's environment "studio" is reached over <routes>
     When the user chooses to copy its MCP address

@@ -126,6 +126,11 @@ export interface FakeSpaceMc {
   readonly agentGone: (title: string) => void;
   /** How many clients are on the page. */
   readonly clientsOn: (pageId: string) => number;
+  /** What the project's hal-c2.json says are its Space files. */
+  readonly setSpacesSection: (
+    projectId: string,
+    entries: ReadonlyArray<{ readonly path: string; readonly kind: string }>,
+  ) => void;
   /** Writes (null deletes) a file in a project's folder on this MC, as an agent or an editor does. */
   readonly writeProjectFile: (projectId: string, path: string, text: string | null) => void;
   /** A project's files on this MC by relative path, as its folder holds them. */
@@ -948,13 +953,26 @@ export function fakeSpaceMc(options: {
         )
         .join("(?:.*/)?")}$`,
     );
-  /** Without a spaces section every Markdown file is a page. */
-  const isSpaceFile = (projectId: string, path: string) => {
+  /** What a file opens as, by the first entry it matches; without a section Markdown is a page. */
+  const spaceFileKind = (projectId: string, path: string): string | null => {
     const section = spacesSections.get(projectId);
-    return section
-      ? section.some((entry) => globRegExp(entry.path).test(path))
-      : path.toLowerCase().endsWith(".md");
+    if (section) return section.find((entry) => globRegExp(entry.path).test(path))?.kind ?? null;
+    return path.toLowerCase().endsWith(".md") ? "page" : null;
   };
+  const isSpaceFile = (projectId: string, path: string) =>
+    spaceFileKind(projectId, path) === "page";
+  /** HalC2.Space.Slides, for plain files: a slide between each `---`, titled by its heading. */
+  const slidesIn = (text: string) =>
+    text.split(/^---$/m).map((part) => {
+      const lines = part.trim().split("\n");
+      const heading = /^#+ (.*)$/.exec(lines[0]!);
+      return {
+        title: heading?.[1] ?? "",
+        body: (heading ? lines.slice(1) : lines).join("\n").trim(),
+      };
+    });
+  const entityOfFile = (kind: string, projectId: string, path: string) =>
+    all(kind).find((entry) => entry.file?.projectId === projectId && entry.file.path === path);
   const fileIndicator = (projectId: string, path: string, text: string) => ({
     projectId,
     path,
@@ -1027,7 +1045,13 @@ export function fakeSpaceMc(options: {
     return { agent: table(input.spaceId, kind).get(id) };
   };
 
-  const stopOn = (kind: "pageAgent" | "deckAgent", spaceId: string, id: string) => {
+  /** Whether `ask`, the thread a client says it saw working or done there, is another by now. */
+  const isOver = (agent: Entity | undefined, ask: unknown) =>
+    ask !== undefined && agent?.threadId !== ask;
+  const stopOn = (kind: "pageAgent" | "deckAgent", { spaceId, threadId }: Entity, id: string) => {
+    if (isOver(table(spaceId, kind).get(id), threadId)) {
+      refuse("invalid", "That agent's work was already over. Nothing was changed.");
+    }
     if (!isRunning(table(spaceId, kind).get(id))) {
       refuse("invalid", `No agent is working on this ${nameOf(kind)}.`);
     }
@@ -1037,7 +1061,14 @@ export function fakeSpaceMc(options: {
     return { agent: table(spaceId, kind).get(id) };
   };
 
-  const dismissOn = (kind: "pageAgent" | "deckAgent", spaceId: string, id: string) => {
+  const dismissOn = (
+    kind: "pageAgent" | "deckAgent",
+    { spaceId, threadId }: Entity,
+    id: string,
+  ) => {
+    if (isOver(table(spaceId, kind).get(id), threadId)) {
+      refuse("invalid", "Another agent was asked here since. Nothing was changed.");
+    }
     if (isRunning(table(spaceId, kind).get(id))) {
       refuse("invalid", `The agent is still working on this ${nameOf(kind)}.`);
     }
@@ -1054,15 +1085,15 @@ export function fakeSpaceMc(options: {
       const found = liveDeck(input.spaceId, input.deckId);
       return askOn("deckAgent", input, found.id, { deckId: found.id });
     },
-    "space.deck.stopAgent": (input) => stopOn("deckAgent", input.spaceId, input.deckId),
+    "space.deck.stopAgent": (input) => stopOn("deckAgent", input, input.deckId),
     "space.deck.dismissAgent": (input) => {
-      dismissOn("deckAgent", input.spaceId, input.deckId);
+      dismissOn("deckAgent", input, input.deckId);
       return { deckId: input.deckId };
     },
     "space.page.agentTarget": () => ({ projectId: options.agentProjectId?.() ?? null }),
-    "space.page.stopAgent": (input) => stopOn("pageAgent", input.spaceId, input.pageId),
+    "space.page.stopAgent": (input) => stopOn("pageAgent", input, input.pageId),
     "space.page.dismissAgent": (input) => {
-      dismissOn("pageAgent", input.spaceId, input.pageId);
+      dismissOn("pageAgent", input, input.pageId);
       return { pageId: input.pageId };
     },
     "space.files.list": (input) => {
@@ -1080,6 +1111,23 @@ export function fakeSpaceMc(options: {
               page: entry ? { spaceId: entry.spaceId, pageId: entry.id, title: entry.title } : null,
             };
           }),
+        ...Object.fromEntries(
+          ["deck", "image"].map((kind) => [
+            `${kind}s`,
+            [...files.keys()]
+              .filter((path) => spaceFileKind(input.projectId, path) === kind)
+              .sort()
+              .map((relativePath) => {
+                const entry = entityOfFile(kind, input.projectId, relativePath);
+                const { spaceId, id, title, name: called } = entry ?? {};
+                const opened =
+                  kind === "deck"
+                    ? { spaceId, deckId: id, title }
+                    : { spaceId, imageId: id, name: called };
+                return { relativePath, missing: false, [kind]: entry ? opened : null };
+              }),
+          ]),
+        ),
         missing: all("page")
           .filter(
             (entry) =>
@@ -1158,6 +1206,26 @@ export function fakeSpaceMc(options: {
         fromFile,
       );
       return { spaceId, page: entry, created: true };
+    },
+    "space.files.open": (input, by) => {
+      const { projectId, relativePath: path } = input;
+      const kind = spaceFileKind(projectId, path);
+      if (kind === "page")
+        return { kind, ...(methods["space.page.openFile"]!(input, by) as object) };
+      if (kind === null) refuse("notSpaceFile", `${path} is not Space content of this project.`);
+      const text = filesOf(projectId).get(path) ?? refuse("notFound", `There is no file ${path}.`);
+      const found = entityOfFile(kind!, projectId, path);
+      if (found) return { spaceId: found.spaceId, kind, [kind!]: found, created: false };
+      const spaceId = projectSpaceOf(projectId);
+      const file = fileIndicator(projectId, path, text);
+      if (kind === "image") {
+        const spec = { name: path.split("/").at(-1), mimeType: "image/png", sizeBytes: 8, file };
+        return { spaceId, kind, created: true, ...newImage(spaceId, spec, fromFile) };
+      }
+      const slides = slidesIn(text);
+      const { deck: made } = newDeck(spaceId, slides[0]!.title, slides, fromFile);
+      commit(`space:${spaceId}`, [["deck", made.id, { s: { file } }]]);
+      return { spaceId, kind, created: true, deck: table(spaceId, "deck").get(made.id) };
     },
     "space.page.syncFile": (input) => {
       const found = livePage(input.spaceId, input.pageId);
@@ -2270,6 +2338,7 @@ export function fakeSpaceMc(options: {
     agentOn: (pageId, title) => on(agentsOn, pageId, title),
     agentGone: (title) => gone(agentsOn, title),
     clientsOn: (pageId) => pageClients.get(pageId)?.size ?? 0,
+    setSpacesSection: (projectId, entries) => void spacesSections.set(projectId, entries),
     writeProjectFile: (projectId, path, text) => {
       let files = projectFiles.get(projectId);
       if (!files) projectFiles.set(projectId, (files = new Map()));

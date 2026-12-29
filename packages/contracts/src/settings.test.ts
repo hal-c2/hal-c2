@@ -53,6 +53,11 @@ describe("McSettingsDocument", () => {
           allowedDrivers: ["codex", "a-later-provider"],
           lockedInstanceFields: { codex: ["config.binaryPath", "environment"] },
         },
+        webhookTasks: false,
+        browserCookieImport: false,
+        telemetry: false,
+        clients: ["desktop", "a-later-client"],
+        updates: { mode: "a-later-mode", allowNightly: false },
       },
     };
     const reply = decodeMcSettingsDocument({ settings: {}, version: 3, managedPolicy });

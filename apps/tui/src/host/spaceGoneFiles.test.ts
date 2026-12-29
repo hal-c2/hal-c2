@@ -21,7 +21,7 @@ test("a gone file's row leads back to its page, by the page and not the path", (
   const [first, second] = gone.of("p1");
   expect(goneFileKey("p1", first!)).not.toBe(goneFileKey("p1", second!));
   expect(gone.at(goneFileKey("p1", second!).slice("gone:".length))).toBe(second!);
-  expect(gone.keyOf("p1", "two")).toBe("gone:p1|two");
+  expect(gone.keyOf("p1", "page", "two")).toBe("gone:p1|two");
   expect(goneFileText(first!)).toBe("docs/a|b.md · gone, its page “Page one” is kept");
 });
 
@@ -37,7 +37,7 @@ test("a file that came back, another project's and an older MC's list name none"
   const gone = createGoneFiles();
   gone.know("p1", result(["a.md", "one"]));
   expect(gone.of("p2")).toEqual([]);
-  expect(gone.keyOf("p2", "one")).toBeNull();
+  expect(gone.keyOf("p2", "page", "one")).toBeNull();
   gone.know("p1", { config: "default", files: [], spaceId: null } as SpaceFilesListResult);
   expect(gone.of("p1")).toEqual([]);
   expect(gone.at("p1|one")).toBeUndefined();

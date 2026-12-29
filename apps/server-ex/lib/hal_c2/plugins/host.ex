@@ -933,7 +933,8 @@ defmodule HalC2.Plugins.Host do
   (`HalC2.BrowserProfiles`). Needs `browserProfiles:writeCookies`, the listing
   included: a plugin lists the profiles to offer them as destinations, and no
   other read is offered — a profile's cookies are its signed-in sessions, and
-  writing is the whole of what a plugin may do with them.
+  writing is the whole of what a plugin may do with them. Where the machine's policy
+  turns the import off, both are refused, naming the organization; clearing is not.
 
     * `"list"` → `%{"profiles" => [%{"id", "name", "kind"}], "defaultProfileId"}`,
       the resolved profiles, built-ins first; the incognito one's `kind` says
@@ -955,11 +956,14 @@ defmodule HalC2.Plugins.Host do
     with :ok <- permit(id, "browserProfiles:writeCookies") do
       settings = HalC2.Settings.settings()
 
-      {:ok,
-       %{
-         "profiles" => HalC2.BrowserProfiles.resolved(settings),
-         "defaultProfileId" => HalC2.BrowserProfiles.default_profile_id(settings)
-       }}
+      if refusal = HalC2.BrowserProfiles.import_refusal(),
+        do: {:error, refusal},
+        else:
+          {:ok,
+           %{
+             "profiles" => HalC2.BrowserProfiles.resolved(settings),
+             "defaultProfileId" => HalC2.BrowserProfiles.default_profile_id(settings)
+           }}
     end
   end
 

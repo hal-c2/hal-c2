@@ -55,7 +55,7 @@ function drawer() {
   } as Partial<TuiClient> as TuiClient;
   const controller = createTerminalController({
     client,
-    store: { setStatus: () => {} } as unknown as Store,
+    store: { getState: () => ({ shell: null }), setStatus: () => {} } as unknown as Store,
     thread: () => ({ threadId: "t1" as ThreadId, title: "T", cwd: "/work", worktreePath: null }),
     width: () => room.cols + 4,
     rows: () => room.rows + 4,

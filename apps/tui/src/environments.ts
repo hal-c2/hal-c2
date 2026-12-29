@@ -45,6 +45,8 @@ export interface KnownEnvironment {
   readonly extendable: boolean;
   /** Where else it is tried: the addresses it reported that its session may be used at. */
   readonly learned: ReadonlyArray<LearnedRoute>;
+  /** Every address it is known at, `origin` too. */
+  readonly origins: ReadonlyArray<string>;
 }
 
 export interface Environments {
@@ -169,6 +171,7 @@ export function createEnvironments(
         );
         const shown = (current && addresses.find((a) => a.origin === at.origin)) || addresses[0]!;
         const route = routes.includes("thisMachine") ? "thisMachine" : routeOf(shown, ours);
+        const learned = learnedOf(addresses);
         return {
           key,
           label: named?.label ?? (route === "thisMachine" ? "This machine" : shown.origin),
@@ -178,7 +181,8 @@ export function createEnvironments(
           current,
           removable: !current && isPaired(addresses),
           extendable: extendable(addresses),
-          learned: learnedOf(addresses)
+          origins: [...addresses, ...learned].map(({ origin }) => origin),
+          learned: learned
             .filter(({ origin }) => origin !== shown.origin)
             .map(({ origin, kind }) => ({ origin, kind })),
         };

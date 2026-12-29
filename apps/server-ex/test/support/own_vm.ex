@@ -6,9 +6,10 @@ defmodule HalC2.Test.OwnVm do
   @doc """
   Starts an MC on `{:mc, home}` from this checkout, with `app_env` over the tests' config:
   its output and exit status (0 once it is up). HOME and the XDG directories are in a
-  folder beside `home`, so nothing it does reaches the user's own.
+  folder beside `home`, so nothing it does reaches the user's own. `opts` may give the
+  emulator's flags (`erl:`, a list) and code to run once it is up (`up:`).
   """
-  def boot(home, app_env \\ []) do
+  def boot(home, app_env \\ [], opts \\ []) do
     user = home <> "-user"
     env_file = Path.join(user, "app-env")
     File.mkdir_p!(user)
@@ -24,6 +25,7 @@ defmodule HalC2.Test.OwnVm do
     for {key, value} <- :erlang.binary_to_term(File.read!(#{inspect(env_file)})),
       do: Application.put_env(:hal_c2, key, value)
     IO.inspect(Application.ensure_all_started(:hal_c2), label: "started")
+    #{opts[:up]}
     System.halt(0)
     """
 
@@ -38,7 +40,8 @@ defmodule HalC2.Test.OwnVm do
 
     env = [{"HOME", user} | xdg] ++ unset
 
-    args = Enum.flat_map(:code.get_path(), &["-pa", to_string(&1)]) ++ ["-e", expr]
+    erl = if opts[:erl], do: ["--erl", Enum.join(opts[:erl], " ")], else: []
+    args = erl ++ Enum.flat_map(:code.get_path(), &["-pa", to_string(&1)]) ++ ["-e", expr]
     elixir = System.find_executable("elixir") || flunk("these steps need elixir")
     System.cmd("timeout", ["120", elixir | args], stderr_to_stdout: true, env: env)
   end

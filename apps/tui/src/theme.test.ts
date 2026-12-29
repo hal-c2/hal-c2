@@ -71,6 +71,13 @@ describe("resolveThreadStatus", () => {
     expect(status.color).toBe("red");
   });
 
+  it("Given its machine is offline, then that is all it says, whatever it did last", () => {
+    const status = resolveThreadStatus(
+      tshell({ offline: true, hasPendingApprovals: true, session: { status: "running" } as never }),
+    );
+    expect([status.key, status.label]).toEqual(["offline", "offline"]);
+  });
+
   it("Given awaiting input (no approval), then it resolves to awaiting-input", () => {
     expect(resolveThreadStatus(tshell({ hasPendingUserInput: true })).key).toBe("awaiting-input");
   });

@@ -32,7 +32,7 @@ Feature: RPC parity with the TypeScript server
     When the client calls <method> through its <via>
     Then the MC answers with the contract's response shape for <method>
 
-    Examples: 200 aligned methods
+    Examples: 203 aligned methods
       | method                                   | domain            | via                                                                       |
       | server.upsertKeybinding                  | server            | rpc as hal-c2.upsertKeybinding                                                |
       | server.removeKeybinding                  | server            | rpc as hal-c2.removeKeybinding                                                |
@@ -164,6 +164,9 @@ Feature: RPC parity with the TypeScript server
       | vcs.init                                 | vcs               | rpc                                                                       |
       | review.getDiffPreview                    | review            | rpc                                                                       |
       | review.getDiffFileContents               | review            | rpc                                                                       |
+      | review.getBranchCommits                  | review            | rpc                                                                       |
+      | review.getCommitDiff                     | review            | rpc                                                                       |
+      | review.getCommitLink                     | review            | rpc                                                                       |
       | terminal.open                            | terminal          | rpc                                                                       |
       | terminal.attach                          | terminal          | shape terminal                                                            |
       | terminal.write                           | terminal          | rpc                                                                       |

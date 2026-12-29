@@ -19,6 +19,8 @@ defmodule HalC2.DesktopUpdatePropTest do
       update is committed), already current, failed, cancelled when its requester goes
       away or abandons it, timed out, unanswered (no acknowledgement in time), or failed
       when the desktop app stops listening, saying whether it had acknowledged the run;
+    * a nightly build the app has ready is cancelled, not committed: the machine's policy
+      here keeps to stable releases;
     * after the commit, a failed install or none within the deadline is recorded as the
       update's outcome; reports of other runs change nothing;
     * the latest report is kept, and clients are offered the update (`installs?/0`) only
@@ -30,6 +32,7 @@ defmodule HalC2.DesktopUpdatePropTest do
   use PropCheck.StateM
 
   alias HalC2.DesktopUpdate
+  alias HalC2.Test.Policy
 
   @moduletag timeout: :infinity
 
@@ -41,6 +44,8 @@ defmodule HalC2.DesktopUpdatePropTest do
   @cancelled "The desktop app update was cancelled."
   @late "The desktop app did not finish the update in time."
   @install_late "The desktop app did not report an install result in time."
+  @stable_only "Acme manages HAL-C2 updates. Only stable releases can be installed."
+  @nightly "1.1.0-nightly.20261229.1"
   @message "The updater stopped."
   @reason "The download failed."
 
@@ -63,6 +68,10 @@ defmodule HalC2.DesktopUpdatePropTest do
             Process.put(:refs, %{})
             drain()
 
+            updates = %{"mode" => "auto", "allowNightly" => false}
+            Policy.write(home, Policy.document(%{}, %{"limits" => %{"updates" => updates}}))
+            :ok = HalC2.ManagedPolicy.load()
+
             HalC2.Prop.start_services([DesktopUpdate])
             :ok = DesktopUpdate.attach(self())
 
@@ -81,6 +90,8 @@ defmodule HalC2.DesktopUpdatePropTest do
                 Application.delete_env(:hal_c2, :desktop_install_timeout)
                 Application.delete_env(:hal_c2, :desktop_ack_timeout)
                 :persistent_term.erase({HalC2.Upgrade, :outcome})
+                Policy.remove()
+                :ok = HalC2.ManagedPolicy.load()
                 File.rm_rf!(home)
                 drain()
               end
@@ -150,6 +161,7 @@ defmodule HalC2.DesktopUpdatePropTest do
       oneof([
         {oneof(~w(idle checking available downloading downloaded)), nil, false},
         {"downloaded", "ready-to-install", false},
+        {"nightly downloaded", "ready-to-install", false},
         {"idle", "up-to-date", false},
         {"error", "failed", boolean()},
         {"disabled", nil, false}
@@ -279,6 +291,14 @@ defmodule HalC2.DesktopUpdatePropTest do
     end
   end
 
+  defp run_report(%{run: run} = state, {"nightly downloaded", _, _}) do
+    seen(finish(state, nil),
+      stages: if(run.stage == "installing", do: [], else: ["installing"]),
+      replies: [{run.n, {:error, @stable_only}}],
+      controls: control(state, "cancelDesktopUpdate", run.n)
+    )
+  end
+
   defp run_report(%{run: run} = state, {_, "ready-to-install", _}) do
     stages = if run.stage == "installing", do: [], else: ["installing"]
 
@@ -345,10 +365,11 @@ defmodule HalC2.DesktopUpdatePropTest do
       "reason" => if(reason?, do: @reason),
       "state" => %{
         "enabled" => status != "disabled",
-        "status" => status,
+        "status" => String.replace_prefix(status, "nightly ", ""),
         "currentVersion" => "1.0.0",
         "availableVersion" => "1.1.0",
-        "downloadedVersion" => if(status == "downloaded", do: "1.1.0"),
+        "downloadedVersion" =>
+          %{"downloaded" => "1.1.0", "nightly downloaded" => @nightly}[status],
         "message" => @message
       }
     }

@@ -374,7 +374,7 @@ Feature: Launching a thread with its first message
     Then the thread records "feature/payments" as its branch
 
   # Upstream #36268: a deleted remote default cannot start a worktree thread.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A deleted remote default cannot start a worktree thread
     Given the remote deleted its previous default branch but the local remote HEAD still points there
     When an agent requests a new worktree from that stale remote reference
@@ -388,7 +388,7 @@ Feature: Launching a thread with its first message
     Then the MC refuses both before creating a thread, naming "feature/old" as deleted on the remote
 
   # Upstream #31747: re-base worktree launches whose recorded base ref does not resolve.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A missing worktree base falls back to the remote default
     Given a scheduled task names a deleted branch on a remote whose default is "trunk"
     When the task launches in a new worktree

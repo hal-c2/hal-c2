@@ -59,9 +59,17 @@ A file can also be a deck or an image:
 
 A deck is a Markdown file whose slides are the parts between `---` lines, each titled by its first
 heading. Editing the deck edits the file, by the rules below, except that a deck has no history: an
-edit the file won over is not kept. An image shows the file, and the new picture when the file is
-replaced. For now an agent opens these for you, with the `hal_c2_page_open_file` tool. The scan
-only ever proposes pages, so a deck is one because you said so.
+edit the file won over is not a version to restore. The terminal client then says that the edit was
+not made, and keeps the title or text you typed for a slide as text that was not saved, to save
+again or drop. A new name for the deck, or a slide moved or deleted, is not kept: do it again. While
+the file is gone the deck still takes edits, but when the file comes back it wins and those edits
+are lost, so copy what you need first. An image shows the file, and the new picture
+when the file is replaced; HAL-C2 never writes an image file.
+
+The terminal client lists decks and images in the project's section with its pages, and opens each
+from there. The desktop and the phone can't open them yet; ask an agent to, with the
+`hal_c2_page_open_file` tool. The scan only ever proposes pages, so a deck is one because you said
+so, and it leaves the entries for decks and images as they are.
 
 ## When both change
 

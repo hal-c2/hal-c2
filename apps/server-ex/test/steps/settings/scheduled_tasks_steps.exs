@@ -1968,7 +1968,8 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
   # --- webhook helpers -------------------------------------------------------------------
 
   # Saves a webhook task and keeps its URL's path; `schedule` is merged into its schedule.
-  defp save_hook(context, schedule, fields \\ %{}) do
+  @doc "A saved webhook task, with its URL's path as `:hook`."
+  def save_hook(context, schedule, fields \\ %{}) do
     context =
       save_task(context, Map.put(fields, "schedule", Map.put(schedule, "type", "webhook")))
 
@@ -2015,7 +2016,8 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
 
   # POSTs `body` as JSON to the task's URL, signed when the task wants a signature, and
   # waits for any run it started.
-  defp deliver(context, body, headers \\ []) do
+  @doc "Sends the webhook task's URL a request; the answer is `:response`, once what it ran ended."
+  def deliver(context, body, headers \\ []) do
     raw = JSON.encode!(body)
 
     signed =
@@ -2085,7 +2087,8 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     context
   end
 
-  defp deliveries(context) do
+  @doc "The task's log, newest first."
+  def deliveries(context) do
     {reply, _client} =
       World.call(context, "scheduledTasks.listWebhookDeliveries", %{"id" => context.task["id"]})
 
@@ -2166,7 +2169,8 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     |> start()
   end
 
-  defp input(context, fields) do
+  @doc "What a client saves for a new task, with `fields` over it."
+  def input(context, fields) do
     Map.merge(
       %{
         "title" => "Check Sentry",
@@ -2216,7 +2220,8 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
   end
 
   # The scenario's task as the MC lists it now.
-  defp task(context) do
+  @doc "The scenario's task as clients list it."
+  def task(context) do
     context = start(context)
     {{:ok, %{"tasks" => tasks}}, _client} = World.call(context, "scheduledTasks.list")
     Enum.find(tasks, &(&1["id"] == context.task["id"])) || flunk("the task is not listed")

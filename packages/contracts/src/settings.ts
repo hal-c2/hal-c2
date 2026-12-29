@@ -1577,6 +1577,12 @@ export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
  * what of its instances the policy sets: `config.<field>`, `environment.<NAME>`, or
  * `environment` for every variable. Modes and drivers are plain strings, so a client reads
  * the settings of an MC that knows one it doesn't.
+ *
+ * `webhookTasks`, `browserCookieImport` and `telemetry` are off where `false`. Without
+ * `"remote"` in `clients`, only clients on the MC's machine connect: no pairing links are
+ * made and it is in no cluster. `updates.mode` `"off"` means HAL-C2 is not updated from
+ * within, and `allowNightly: false` that it takes stable releases alone; the MC holds to
+ * both for itself, and the desktop app has to for its own updates.
  */
 export const ManagedPolicyLimits = Schema.Struct({
   maxRuntimeMode: Schema.optionalKey(Schema.String),
@@ -1586,6 +1592,16 @@ export const ManagedPolicyLimits = Schema.Struct({
       lockedInstanceFields: Schema.optionalKey(
         Schema.Record(Schema.String, Schema.Array(Schema.String)),
       ),
+    }),
+  ),
+  webhookTasks: Schema.optionalKey(Schema.Boolean),
+  browserCookieImport: Schema.optionalKey(Schema.Boolean),
+  telemetry: Schema.optionalKey(Schema.Boolean),
+  clients: Schema.optionalKey(Schema.Array(Schema.String)),
+  updates: Schema.optionalKey(
+    Schema.Struct({
+      mode: Schema.String,
+      allowNightly: Schema.optionalKey(Schema.Boolean),
     }),
   ),
 });

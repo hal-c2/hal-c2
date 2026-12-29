@@ -15,9 +15,16 @@ type ProjectId = Shell["projects"][number]["id"];
 
 interface Machine {
   readonly id: string;
-  readonly client: TuiClient;
+  /** Its own client once it was reached, and from then on; until then one that stands in for it. */
+  client: TuiClient;
+  reached: boolean;
+  /** Its list: its own, or what this machine's MC last heard of it until its own came. */
   shell: Shell | null;
+  /** The list is from before the machine went away, so what a machine in reach says counts more. */
+  stale: boolean;
   stop: () => void;
+  /** Stops following what this machine's MC heard of it. */
+  stopHearsay: () => void;
   connected: boolean;
   /** Its MC keeps project pins and archives (`capabilities.projectOrganization`). */
   projectOrganization: boolean;
@@ -25,17 +32,26 @@ interface Machine {
   freshSessions: boolean;
 }
 
+/** What a client holds, or follows across a lost connection: this needs no machine in reach. */
+const HOLDS = /^(?:subscribe|follow|peek|loadOlder|getAttachment|dispose)/;
+
 /**
- * Stands in for the client of a machine that has none here, so that what is asked about its
+ * Stands in for the client of a machine that cannot be asked, so that what is asked about its
  * projects is refused with why, instead of asking another machine: a call rejects with
- * `reason`, and a subscription brings nothing.
+ * `reason`. `kept` is the machine's own client, which still has what it held; without one a
+ * subscription brings nothing.
  */
-const absentClient = (reason: string): TuiClient =>
+const absentClient = (reason: string, kept?: TuiClient): TuiClient =>
   new Proxy({} as TuiClient, {
-    get: (_, method) =>
-      String(method).startsWith("subscribe")
-        ? () => () => {}
-        : () => Promise.reject(new Error(reason)),
+    get: (_, name) => {
+      const method = String(name);
+      if (kept && HOLDS.test(method)) return kept[method as keyof TuiClient];
+      if (/^(?:subscribe|follow)/.test(method)) return () => () => {};
+      if (method === "peekThread") return () => null;
+      if (method === "loadOlderThreadTurns") return () => false;
+      if (method === "dispose") return () => Promise.resolve();
+      return () => Promise.reject(new Error(reason));
+    },
   });
 
 /**
@@ -94,21 +110,41 @@ export function makeClusterClient(
    * One no machine lists yet is where a link to it found it (`findThread`).
    */
   const foundOn = new Map<string, string>();
-  const clientForThread = (threadId: string): TuiClient => {
-    const rows = [{ client: home, shell: homeShell }, ...members.values()].flatMap(
-      ({ client, shell }) => {
-        const thread = shell?.threads.find((row) => row.id === threadId && !row.movedTo);
-        return thread ? [{ client, thread }] : [];
-      },
-    );
-    const found = members.get(foundOn.get(threadId) ?? "")?.client;
-    return (rows.find(({ thread }) => !thread.moving) ?? rows[0])?.client ?? found ?? home;
+  /** The machines' lists, in the order they count for a thread that several of them have. */
+  const byWord = <Part extends { readonly stale: boolean }>(parts: ReadonlyArray<Part>) =>
+    parts.toSorted((a, b) => Number(a.stale) - Number(b.stale));
+  /** Null for this machine. */
+  const ownerOf = (threadId: string): Machine | null => {
+    const here = { machine: null, shell: homeShell, stale: false };
+    const others = [...members.values()].map((machine) => ({
+      machine,
+      shell: machine.shell,
+      stale: machine.stale,
+    }));
+    const rows = byWord([here, ...others]).flatMap(({ machine, shell }) => {
+      const thread = shell?.threads.find((row) => row.id === threadId && !row.movedTo);
+      return thread ? [{ machine, thread }] : [];
+    });
+    const listed = rows.find(({ thread }) => !thread.moving) ?? rows[0];
+    return listed ? listed.machine : (members.get(foundOn.get(threadId) ?? "") ?? null);
   };
+  /** The client a request to `machine` goes through: one that is away refuses it at once. */
+  const asked = (machine: Machine): TuiClient =>
+    machine.connected
+      ? machine.client
+      : absentClient(`${labels.get(machine.id)} is offline.`, machine.client);
+  const clientForThread = (threadId: string): TuiClient => {
+    const machine = ownerOf(threadId);
+    return machine ? asked(machine) : home;
+  };
+  /** Who holds a thread and tells of it, in reach or not. */
+  const holderOf = (threadId: string): TuiClient => ownerOf(threadId)?.client ?? home;
   /** The client of a machine by its id; one that left is not mistaken for this one. */
   const clientOn = (machineId: string | null): TuiClient => {
     const label = labels.get(machineId ?? "");
     if (label === undefined) return home;
-    return members.get(machineId!)?.client ?? absentClient(`${label} has left the cluster.`);
+    const machine = members.get(machineId!);
+    return machine ? asked(machine) : absentClient(`${label} has left the cluster.`);
   };
   /** What the merged list calls a project of the machine `machineId`. */
   const projectKey = (machineId: string, projectId: string) =>
@@ -120,9 +156,10 @@ export function makeClusterClient(
   const projectOwner = (key: string) => {
     for (const [id, label] of labels) {
       if (!key.startsWith(`${id}:`)) continue;
-      const client =
-        members.get(id)?.client ??
-        absentClient(`This project's MC cannot be reached: ${label} has left the cluster.`);
+      const machine = members.get(id);
+      const client = machine
+        ? asked(machine)
+        : absentClient(`This project's MC cannot be reached: ${label} has left the cluster.`);
       const named = <Row extends { readonly projectId: ProjectId }>(row: Row): Row => ({
         ...row,
         projectId: projectKey(id, row.projectId),
@@ -166,9 +203,7 @@ export function makeClusterClient(
     if (cwd === undefined || labels.size === 0) return home;
     const owners = [
       ...(hasPath(homeShell, cwd) ? [home] : []),
-      ...[...members.values()]
-        .filter((machine) => hasPath(machine.shell, cwd))
-        .map((m) => m.client),
+      ...[...members.values()].filter((machine) => hasPath(machine.shell, cwd)).map(asked),
     ];
     return owners.length === 1 ? owners[0]! : current();
   };
@@ -212,15 +247,16 @@ export function makeClusterClient(
       };
     }
     const parts = [
-      { id: status.id, label: status.label, shell: homeShell },
+      { id: status.id, label: status.label, shell: homeShell, stale: false, offline: false },
       // Named as the cluster names them now: a machine can be renamed.
-      ...status.members.flatMap(({ id, label }) => {
-        const shell = members.get(id)?.shell;
-        return shell ? [{ id, label, shell }] : [];
+      ...status.members.flatMap(({ id, label, connected }) => {
+        const machine = members.get(id);
+        if (!machine?.shell) return [];
+        return [{ id, label, shell: machine.shell, stale: machine.stale, offline: !connected }];
       }),
     ];
     const threads = new Map<string, Shell["threads"][number]>();
-    for (const { id, label, shell } of parts) {
+    for (const { id, label, shell, offline } of byWord(parts)) {
       for (const thread of shell.threads) {
         // The row a machine keeps for a thread that left only says where it went.
         if (thread.movedTo) continue;
@@ -231,6 +267,7 @@ export function makeClusterClient(
           ...thread,
           projectId: projectKey(id, thread.projectId),
           machine: label,
+          ...(offline ? { offline } : {}),
         });
       }
     }
@@ -277,7 +314,7 @@ export function makeClusterClient(
 
   const changed = () => {
     for (const subscription of threadSubscriptions) {
-      const client = clientForThread(subscription.threadId);
+      const client = holderOf(subscription.threadId);
       if (client !== subscription.client) {
         subscription.stop();
         subscription.client = client;
@@ -308,7 +345,43 @@ export function makeClusterClient(
       },
     );
 
-  /** Follow the cluster as the MC reports it: a client per connected member, none for one that left. */
+  const join = (id: string): Machine => {
+    const machine: Machine = {
+      id,
+      client: absentClient(`${labels.get(id)} is offline.`),
+      reached: false,
+      shell: null,
+      stale: false,
+      stop: () => {},
+      stopHearsay: () => {},
+      connected: false,
+      projectOrganization: false,
+      freshSessions: false,
+    };
+    members.set(id, machine);
+    return machine;
+  };
+  /** Lists a member not reached yet as this machine's MC last heard it. */
+  const hear = (machine: Machine) => {
+    machine.stopHearsay = home.subscribePeerShell(machine.id, (snapshot) => {
+      machine.shell = snapshot;
+      changed();
+    });
+  };
+  /** Gives a member in reach its own client; what was heard of it stays until its list comes. */
+  const reach = (machine: Machine) => {
+    const client = connect(machine.id);
+    Object.assign(machine, { client, reached: true });
+    // A client that already has its shell says so while it is being subscribed to.
+    machine.stop = client.subscribeShell((snapshot) => {
+      machine.stopHearsay();
+      machine.shell = snapshot;
+      machine.stale = !machine.connected;
+      changed();
+    });
+  };
+
+  /** Follow the cluster as the MC reports it: a client per member reached, none for one that left. */
   const apply = (next: ClusterStatus): ClusterStatus => {
     status = next.clustered ? next : null;
     const listed = new Map((status?.members ?? []).map((member) => [member.id, member]));
@@ -316,35 +389,20 @@ export function makeClusterClient(
     for (const [id, machine] of members) {
       if (listed.has(id)) continue;
       machine.stop();
+      machine.stopHearsay();
       void machine.client.dispose();
       members.delete(id);
     }
     for (const member of listed.values()) {
       const known = members.get(member.id);
-      if (known) {
-        // Back again, maybe updated meanwhile.
-        if (member.connected && !known.connected) askWhatItKeeps(known);
-        known.connected = member.connected;
-      }
-      // A member that was never reachable gets its client once it is: its rows are unknown until then.
-      if (known || !member.connected) continue;
-      const client = connect(member.id);
-      const machine: Machine = {
-        id: member.id,
-        client,
-        shell: null,
-        stop: () => {},
-        connected: true,
-        projectOrganization: false,
-        freshSessions: false,
-      };
-      members.set(member.id, machine);
-      askWhatItKeeps(machine);
-      // A client that already has its shell says so while it is being subscribed to.
-      machine.stop = client.subscribeShell((snapshot) => {
-        machine.shell = snapshot;
-        changed();
-      });
+      const machine = known ?? join(member.id);
+      const back = member.connected && !machine.connected;
+      machine.connected = member.connected;
+      if (!member.connected) machine.stale = true;
+      if (!member.connected && !known) hear(machine);
+      if (member.connected && !machine.reached) reach(machine);
+      // Maybe updated while it was away.
+      if (back) askWhatItKeeps(machine);
     }
     for (const follow of terminalFollowers) follow();
     changed();
@@ -379,7 +437,7 @@ export function makeClusterClient(
       };
     },
     subscribeThread: (threadId, onThread, options) => {
-      const client = clientForThread(threadId);
+      const client = holderOf(threadId);
       if (!options?.beside) viewedThread = threadId;
       let last: Parameters<typeof onThread> | null = null;
       const tell = () => {
@@ -408,7 +466,7 @@ export function makeClusterClient(
       };
     },
     readSettledThreads: async (ask) => {
-      const asked: Array<Promise<ReadonlyArray<string>>> = [];
+      const answering: Array<Promise<ReadonlyArray<string>>> = [];
       if ("projectIds" in ask) {
         const owners = Map.groupBy(
           ask.projectIds.map((id) => projectOwner(id)),
@@ -416,21 +474,24 @@ export function makeClusterClient(
         );
         for (const [client, projects] of owners) {
           const projectIds = projects.map(({ projectId }) => projectId);
-          asked.push(client.readSettledThreads({ ...ask, projectIds }));
+          answering.push(client.readSettledThreads({ ...ask, projectIds }));
         }
       } else {
         // Which machine has a thread nobody lists is not known here: each answers with its own.
-        for (const { client, shell } of [{ client: home, shell: homeShell }, ...members.values()])
-          if (shell?.settledLeftOut?.length) asked.push(client.readSettledThreads(ask));
+        if (homeShell?.settledLeftOut?.length) answering.push(home.readSettledThreads(ask));
+        for (const machine of members.values())
+          if (machine.shell?.settledLeftOut?.length)
+            answering.push(asked(machine).readSettledThreads(ask));
       }
       // One machine out of reach keeps no other's threads from the list.
-      const answers = await Promise.allSettled(asked);
+      const answers = await Promise.allSettled(answering);
       const failed = answers.find((answer) => answer.status === "rejected");
       if (failed) throw failed.reason;
       return answers.flatMap((answer) => (answer.status === "fulfilled" ? answer.value : []));
     },
     findThread: async (threadId, environmentId, signal) => {
-      const found = await (members.get(environmentId)?.client ?? home).findThread(
+      const machine = members.get(environmentId);
+      const found = await (machine?.reached ? machine.client : home).findThread(
         threadId,
         environmentId,
         signal,
@@ -441,7 +502,7 @@ export function makeClusterClient(
     loadOlderThreadTurns: (threadId, goal) =>
       clientForThread(threadId).loadOlderThreadTurns(threadId, goal),
     peekThread: (threadId) => {
-      const client = clientForThread(threadId);
+      const client = holderOf(threadId);
       const thread = client.peekThread(threadId);
       return thread && keyed(client, thread);
     },
@@ -561,6 +622,8 @@ export function makeClusterClient(
       clientForThread(threadId).setThreadAutoSettle(threadId, enabled),
     stopSession: (threadId) => clientForThread(threadId).stopSession(threadId),
     retryWorktreeSetup: (threadId) => clientForThread(threadId).retryWorktreeSetup(threadId),
+    subscribeWorktreeSetup: (threadId, onSetup) =>
+      clientForThread(threadId).subscribeWorktreeSetup(threadId, onSetup),
     revertCheckpoint: (threadId, turnCount, restoreFiles) =>
       restoreFiles === undefined
         ? clientForThread(threadId).revertCheckpoint(threadId, turnCount)
@@ -721,9 +784,7 @@ export function makeClusterClient(
     },
     onMachine: (environmentId) => {
       if (!labels.has(environmentId)) return home;
-      const client =
-        members.get(environmentId)?.client ??
-        absentClient(`${labels.get(environmentId)} has left the cluster.`);
+      const client = clientOn(environmentId);
       const { browseFilesystem, discoverSourceControl, lookupRepository, cloneRepository } = client;
       return {
         getServerConfig: () => client.getServerConfig(),
@@ -770,7 +831,10 @@ export function makeClusterClient(
     dispose: async () => {
       stopHome?.();
       stopConnection?.();
-      for (const machine of members.values()) machine.stop();
+      for (const machine of members.values()) {
+        machine.stop();
+        machine.stopHearsay();
+      }
       await Promise.all(
         [home, ...[...members.values()].map((machine) => machine.client)].map((client) =>
           client.dispose(),

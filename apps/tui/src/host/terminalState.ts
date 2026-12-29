@@ -857,6 +857,8 @@ export function createTerminalController(options: TerminalControllerOptions): Te
           update();
         },
         (error) => {
+          // Nobody asked for the list: opening a thread whose machine is away is no failure.
+          if (store.getState().shell?.threads.find(({ id }) => id === threadId)?.offline) return;
           store.setStatus(`Could not list terminal instances: ${errorText(error)}`, "error");
         },
       ),

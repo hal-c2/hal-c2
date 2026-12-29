@@ -8,6 +8,8 @@ defmodule HalC2.DesktopUpdateTest do
   setup %{tmp_dir: dir} do
     HalC2.Test.Env.put_app(:home, dir)
     HalC2.Test.Env.put_system("HAL_C2_DESKTOP_HOST", "1")
+    # What the app said is read from outside its process, so it outlives the test.
+    on_exit(fn -> :persistent_term.erase({DesktopUpdate, :installs}) end)
     start_supervised!(HalC2.Settings)
     start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
     start_supervised!(HalC2.Streams)

@@ -226,6 +226,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Server honors `latestVersionsOnly` of `server.refreshProviders`. Older servers drop the
       field and probe every provider. */
   providerVersionCheck: Schema.optionalKey(Schema.Boolean),
+  /** Server lists a branch's commits, answers one commit's diff and reads commit links
+      (`review.getBranchCommits`, `review.getCommitDiff`, `review.getCommitLink`). */
+  commitDiffs: Schema.optionalKey(Schema.Boolean),
   /** Server detects `platform.machine` and persists the `environmentIcon`
       setting. Older servers drop the key on write, so clients show the
       picker inert rather than offering a choice that would never stick. */

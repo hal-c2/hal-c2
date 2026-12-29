@@ -104,7 +104,9 @@ defmodule HalC2.Environment do
         # `server.refreshProviders` knows `modelCatalogOnly`.
         "modelCatalogRefresh" => true,
         # `server.refreshProviders` knows `latestVersionsOnly`.
-        "providerVersionCheck" => true
+        "providerVersionCheck" => true,
+        # `review.getBranchCommits`, `getCommitDiff` and `getCommitLink` (`HalC2.Review`).
+        "commitDiffs" => true
       }
     }
 
@@ -115,8 +117,9 @@ defmodule HalC2.Environment do
         method -> put_in(base, ["capabilities", "serverSelfUpdate"], method)
       end
 
-    # The desktop app that started this MC updates when asked, where it can.
-    if HalC2.DesktopUpdate.installs?(),
+    # The desktop app that started this MC updates when asked, where it can and the
+    # machine's policy lets it.
+    if HalC2.Upgrade.capability() == "desktop-managed" and HalC2.DesktopUpdate.installs?(),
       do: put_in(base, ["capabilities", "desktopAppUpdate"], true),
       else: base
   end
