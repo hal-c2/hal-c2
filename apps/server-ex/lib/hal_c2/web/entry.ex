@@ -23,8 +23,17 @@ defmodule HalC2.Web.Entry do
   def call(conn, opts) do
     case HalC2.Web.remote_refusal(conn) do
       nil -> route(conn, opts)
-      refusal -> Plug.Conn.send_resp(conn, 403, refusal)
+      refusal -> refuse(conn, refusal)
     end
+  end
+
+  # The text names the organization of the machine's own policy, and is sent as plain text.
+  # sobelow_skip ["XSS.SendResp"]
+  defp refuse(conn, refusal) do
+    conn
+    |> Plug.Conn.put_resp_content_type("text/plain")
+    |> Plug.Conn.put_resp_header("cache-control", "no-store")
+    |> Plug.Conn.send_resp(403, refusal)
   end
 
   defp route(%Plug.Conn{path_info: ["api", "device-hub" | rest], method: method} = conn, _opts)

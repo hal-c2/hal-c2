@@ -133,7 +133,7 @@ Codex reads its address from its configuration, so lock its `launchArgs` instead
 
 Each of these is off with `false` in `limits`:
 
-- `webhookTasks`: no [scheduled task](./scheduled-tasks.md) can be made to run on a webhook, or
+- `webhookTasks`: no [scheduled task](./flows.md) can be made to run on a webhook, or
   turned on. A request to one set up earlier is answered 403 and runs nothing, and requests it had
   grouped but not run yet are dropped. The task and its URL stay, and work again when the policy
   allows them.
@@ -150,7 +150,7 @@ terminal client. `"clients": ["desktop", "remote"]` is the same as leaving it ou
 - The MC listens on this machine only, whatever its settings say, and refuses what Tailscale or
   another proxy on the machine passes on to it. That includes webhook requests and published pages.
 - No pairing links are made, from a client or the command line.
-- The machine leaves its [cluster](./clustering.md) while the policy holds, since the other
+- The machine leaves its [cluster](./remote-access.md#cluster-your-machines) while the policy holds, since the other
   machines' clients would reach it that way. It is back in it once the policy goes.
 - Every device paired earlier is unpaired when the MC starts, and so is every session made on the
   command line. **This is not undone when the policy goes: each device has to pair again.**
