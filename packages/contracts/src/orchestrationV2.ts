@@ -3547,7 +3547,8 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
     cause: Schema.optional(Schema.Defect()),
     /**
      * What went wrong in full, for a client to open from the short `message`. The MC
-     * sends it in its `rpc.error` detail for a command its own storage failed.
+     * sends it in its `rpc.error` detail, which carries this error's `_tag`, for a
+     * command its own storage failed.
      */
     explanation: Schema.optional(Schema.String),
   },
@@ -3577,6 +3578,8 @@ export class OrchestrationV2ThreadLaunchError extends Schema.TaggedError<Orchest
     projectId: ProjectId,
     message: Schema.String,
     cause: Schema.optional(Schema.Defect()),
+    /** As `OrchestrationV2DispatchCommandError`'s. */
+    explanation: Schema.optional(Schema.String),
   },
 ) {}
 

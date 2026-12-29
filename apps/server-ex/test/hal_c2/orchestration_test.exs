@@ -251,6 +251,17 @@ defmodule HalC2.OrchestrationTest do
     end
   end
 
+  # Read as gone, an answer the disk had no room for was told as "no pending request".
+  test "a session the MC's storage failed says so, rather than being gone" do
+    failed = HalC2.Streams.Unrecorded.of("database or disk is full")
+    call = fn -> exit({{failed, []}, {GenServer, :call, [:stand_in, :work, 0]}}) end
+
+    assert {:error, %{"message" => message, "explanation" => _}} =
+             Orchestration.session_call(call, :gone)
+
+    assert message =~ "free disk space and try again"
+  end
+
   # main-check #2579: the process starting a turn was stopped (its effect worker shut
   # down) while git ran, took the stop for the turn's failure, and recorded it, which
   # opened the thread's stream after its MC was gone. It ends instead, its run as it was.

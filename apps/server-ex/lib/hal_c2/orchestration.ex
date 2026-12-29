@@ -307,8 +307,12 @@ defmodule HalC2.Orchestration do
       {:error, %{"code" => code} = error} when code in @coded ->
         {:error, Map.put(error, "message", HalC2.Orchestration.UserFacingErrors.message(error))}
 
-      {:error, %{"explanation" => _}} = told ->
-        told
+      {:error, %{"explanation" => _} = told} ->
+        {:error,
+         store_refusal(told, "OrchestrationV2DispatchCommandError", %{
+           "commandId" => command["commandId"],
+           "commandType" => command["type"]
+         })}
 
       {:error, error} ->
         {:error, HalC2.Orchestration.UserFacingErrors.message(error)}
@@ -330,9 +334,19 @@ defmodule HalC2.Orchestration do
         told ->
           require Logger
           Logger.error(Exception.format(kind, reason, __STACKTRACE__))
-          {:error, told}
+
+          {:error,
+           store_refusal(told, "OrchestrationV2ThreadLaunchError", %{
+             "commandId" => input["commandId"],
+             "projectId" => input["projectId"]
+           })}
       end
   end
+
+  # What the user is `told` of a failure of the MC's storage, as the contract error `tag`
+  # with its `fields`, which is how a client finds the explanation.
+  defp store_refusal(told, tag, fields),
+    do: fields |> Map.put("_tag", tag) |> Map.merge(told)
 
   # The id of a `message.dispatch` a client sends when it is one only the MC mints,
   # else nil.
@@ -2784,6 +2798,9 @@ defmodule HalC2.Orchestration do
         {:error, message} when is_binary(message) ->
           if message =~ ~r/^no pending /i, do: {:cont, refused}, else: {:halt, {:error, message}}
 
+        {:error, %{"explanation" => _}} = told ->
+          {:halt, told}
+
         _ ->
           {:cont, refused}
       end
@@ -5148,7 +5165,9 @@ defmodule HalC2.Orchestration do
   the runtime looked it up, however it stopped (released as idle, crashed), answers
   `gone`, as one the lookup did not find would; one that is only slow still exits the
   caller. Only the exit of a `GenServer.call` reads as a stopped session, which covers
-  every built-in runtime; a runtime that exits any other way still exits the caller.
+  every built-in runtime; a runtime that exits any other way still exits the caller. One
+  that stopped because the MC's storage failed it answers `{:error, told}`, what the user
+  is told of that (`HalC2.StoreFailure`), since `gone` would hide what they can clear up.
 
   "Stopped" is not an explicit refusal: a session that took the call's work (an
   answer sent to the provider) and then died before replying reads the same as one
@@ -5167,8 +5186,14 @@ defmodule HalC2.Orchestration do
     call.()
   catch
     :exit, {why, {GenServer, :call, _}} when why != :timeout ->
-      log_unexpected_stop(why)
-      gone
+      case HalC2.StoreFailure.told(why) do
+        nil ->
+          log_unexpected_stop(why)
+          gone
+
+        told ->
+          {:error, told}
+      end
   end
 
   # An exit outside the ways a session stops is some other server's failure read as
