@@ -202,7 +202,8 @@ export function diagnosticsSection(host: SectionHost): SettingsSection {
         },
       });
     // A thread stands where its busiest process would, with the others of it under that one.
-    for (const [threadId, list] of Map.groupBy(shown, (each) => each.threadId ?? each)) {
+    const groups = Map.groupBy(shown, (each) => each.threadId ?? each);
+    for (const [threadId, list] of groups) {
       if (typeof threadId !== "string") {
         row(threadId);
         continue;
@@ -213,7 +214,10 @@ export function diagnosticsSection(host: SectionHost): SettingsSection {
       items.push(threadRow(threadId, (title) => title, value));
       for (const process of list) row(process, "  ");
     }
-    const rest = busiest.slice(DIAGNOSTICS_PROCESS_LIMIT);
+    // A listed thread's row already counts all of its own.
+    const rest = busiest
+      .slice(DIAGNOSTICS_PROCESS_LIMIT)
+      .filter(({ threadId }) => threadId === undefined || !groups.has(threadId));
     if (rest.length > 0) {
       const { cpu, memory } = use(rest);
       items.push({
