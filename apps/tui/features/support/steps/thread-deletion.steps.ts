@@ -149,7 +149,8 @@ step("only a thread and its side chats occupy a worktree", async (ctx: DeletionW
     addThread(ctx, "Why clamp?", { ...tree, lineage: { ...lineage, sideChat: true } });
     // A fork is a thread of its own: it keeps the worktree it shares.
     addThread(ctx, "Other way", { ...tree, worktreePath: "/work/trees/spike/", lineage });
-    addThread(ctx, "Next idea");
+    addThread(ctx, "Next idea", { worktreePath: "/work/trees/idea" });
+    addThread(ctx, "Docs");
   });
   await flush(ctx);
 });
@@ -164,6 +165,15 @@ step("the user deletes the parent thread", async (ctx: DeletionWorld) => {
   // While the fork works there nothing is asked, though it writes the folder another way.
   await deleteFromMenu(ctx, "Other way");
   expect(select(ctx).open).toBe(false);
+  // Nor by a client whose MC removes such worktrees itself.
+  const { settings } = await ctx.fake!.client.getServerConfig();
+  const storageCleanup = { ...settings.storageCleanup, worktreeOnDelete: true };
+  const own = ctx.fake!.override("getServerConfig", async () => {
+    return { settings: { ...settings, storageCleanup } } as never;
+  });
+  await deleteFromMenu(ctx, "Next idea");
+  expect(select(ctx).open).toBe(false);
+  ctx.fake!.override("getServerConfig", own);
   await deleteFromMenu(ctx, "Old spike");
 });
 

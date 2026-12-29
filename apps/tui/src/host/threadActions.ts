@@ -697,7 +697,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     if (shared) return () => {};
     const unread = settledLeftOut(shell, (projectId) => projectId === project.id);
     const removes = `Deletes ${pathLine(path)}${thread.branch ? `; the branch ${pathLine(thread.branch)} stays` : ""}.`;
-    return () =>
+    const ask = () =>
       void ctx.pick({
         title: "Remove its worktree too?",
         options: [
@@ -720,6 +720,11 @@ export function createThreadActions(ctx: ThreadActionsContext) {
           );
         },
       });
+    // "Delete worktrees with deleted threads": its MC removes it, once it is safe to.
+    return () =>
+      void client
+        .getServerConfig()
+        .then(({ settings }) => settings.storageCleanup.worktreeOnDelete || ask(), ask);
   };
 
   /** The active thread listed after this one, else the one before it; null when it is alone. */
