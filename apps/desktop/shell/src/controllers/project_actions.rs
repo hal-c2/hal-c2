@@ -160,6 +160,17 @@ fn appended(mut scripts: Vec<Json>, script: Json) -> Vec<Json> {
     scripts
 }
 
+/// `scripts` with `script` added under an id free there. The one it carries
+/// was picked from the lists known then, and another machine, or another
+/// client since, may have taken it.
+fn added(scripts: Vec<Json>, mut script: Json) -> Vec<Json> {
+    let taken: HashSet<String> = scripts.iter().map(|s| text(s, "id").to_owned()).collect();
+    if taken.contains(text(&script, "id")) {
+        script["id"] = next_id(text(&script, "name"), &taken).into();
+    }
+    appended(scripts, script)
+}
+
 /// What a row or file offers as an import.
 fn import_json(script: &Script) -> Json {
     json!({"name": script.name, "command": script.command, "icon": script.icon})
@@ -1180,7 +1191,7 @@ impl ProjectActions {
                 let next = to_script(&script, &next_id(&script.name, &taken(self)));
                 self.write_settings(
                     engine,
-                    Rc::new(move |scripts| Some(appended(scripts, next.clone()))),
+                    Rc::new(move |scripts| Some(added(scripts, next.clone()))),
                     SAVE_FAILED,
                 );
             }
@@ -1207,25 +1218,25 @@ impl ProjectActions {
             "projectActions.import" => {
                 let name = text(input, "name");
                 let mut ids = taken(self);
-                let mut added = Vec::new();
+                let mut imports = Vec::new();
                 for script in self.importable(engine) {
                     if !name.is_empty() && script.name != name {
                         continue;
                     }
                     let id = next_id(&script.name, &ids);
                     ids.insert(id.clone());
-                    added.push(to_script(&script, &id));
+                    imports.push(to_script(&script, &id));
                 }
-                if added.is_empty() {
+                if imports.is_empty() {
                     return;
                 }
                 self.write_settings(
                     engine,
                     Rc::new(move |scripts| {
                         Some(
-                            added
+                            imports
                                 .iter()
-                                .fold(scripts, |scripts, script| appended(scripts, script.clone())),
+                                .fold(scripts, |scripts, script| added(scripts, script.clone())),
                         )
                     }),
                     "Failed to import action.",
@@ -1243,8 +1254,7 @@ impl ProjectActions {
         transform: Rc<dyn Fn(Vec<Json>) -> Option<Vec<Json>>>,
         failure_title: &str,
     ) {
-        let targets = self.settings_targets(engine);
-        if targets.is_empty() {
+        if self.settings_targets(engine).is_empty() {
             error_toast(
                 engine,
                 "Actions not saved",
@@ -1252,26 +1262,37 @@ impl ProjectActions {
             );
             return;
         }
-        // What each project's list is now, by its id on its environment.
-        let current: HashMap<String, Vec<Json>> = targets
-            .iter()
-            .map(|t| (t.project_id.clone(), self.scripts_on(engine, t)))
+        let scope = SettingsScope::of(engine);
+        let project = scope.project_scope();
+        // The actions each checkout's row carries, by its id on its
+        // environment: also where the settings have not arrived, as the change
+        // is made to the document read for it.
+        let old = scope.lacking("projectSettingsOverrides");
+        let rows: HashMap<String, Vec<Json>> = scope
+            .targets()
+            .into_iter()
+            .filter(|id| !old.contains(id))
+            .map(|id| {
+                let project_id = scope.project_on(&id);
+                let own = row_scripts(engine, &id, &project_id);
+                (project_id, own)
+            })
             .collect();
-        let project = SettingsScope::of(engine).project_scope();
-        SettingsScope::of(engine).write(
+        scope.write(
             engine,
             move |mut settings: Map, project_id| {
                 if project {
                     // An environment left out (too old for overrides) is not
                     // written to.
-                    let Some(list) = current.get(project_id) else {
+                    let Some(own) = rows.get(project_id) else {
                         return settings;
                     };
+                    let list = scripts::resolve(&Json::Object(settings.clone()), project_id, own);
                     return SettingsScope::with_override(
                         settings,
                         project_id,
                         SCRIPTS,
-                        transform(list.clone()).map(Json::Array),
+                        transform(list).map(Json::Array),
                     );
                 }
                 let list = settings
