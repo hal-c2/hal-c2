@@ -208,14 +208,16 @@ defmodule HalC2.Space do
   @doc """
   Like `transact/2`, with options for post-commit notifications (such as `flow_id:`
   from `HalC2.Flows.Nodes.PageWrite` so `trigger.page` can tell flow writes apart, or
-  `author:`, who the change is, when that is not who its blocks say last wrote them).
+  `author:`, who the change is, when that is not who its blocks say last wrote them). With
+  `tell: true` an edit a project's file won over replies `{:ok, result, :file_won}`: the
+  result is as it was asked for, and none of it is in the Space.
   """
   def transact(space_id, opts, fun) when is_binary(space_id) and is_list(opts) do
     {reply, {events, gone, pictures}} =
       Streams.transact(stream_id(space_id), :space, fn state ->
         # The index is asked from inside the Space's stream: a delete decides there too.
         if index_entry(space_id) do
-          {changes, reply} = fun.(state) |> and_files(state) |> and_sites(state)
+          {changes, reply} = fun.(state) |> and_files(state, opts[:tell]) |> and_sites(state)
           events = page_events(space_id, state, changes, opts)
           {changes, {reply, {events, gone(changes), dropped(state, changes)}}}
         else
@@ -473,12 +475,16 @@ defmodule HalC2.Space do
 
   # A page that is a project file and its file change together, or neither does
   # (`HalC2.Space.Files`).
-  defp and_files({changes, reply}, state) do
+  defp and_files({changes, reply}, state, tell) do
     case Files.follow(state, changes) do
       {:error, _, _} = refused -> {[], refused}
-      more -> {changes ++ more, reply}
+      {more, true} when tell == true -> {changes ++ more, file_won(reply)}
+      {more, _won?} -> {changes ++ more, reply}
     end
   end
+
+  defp file_won({:ok, result}), do: {:ok, result, :file_won}
+  defp file_won(refused), do: refused
 
   # Whatever a command does to pages, their sites follow in the same step.
   defp and_sites({changes, reply}, state) do
@@ -595,8 +601,14 @@ defmodule HalC2.Space do
   def create_deck_from_page(space_id, page_id, author \\ @user),
     do: transact(space_id, &Decks.create_from_page(&1, space_id, page_id, author))
 
+  @doc """
+  Renames a deck. As every edit of a deck, which keeps no history, it replies
+  `{:ok, result, :file_won}` when the deck is a project's file that won over it.
+  """
   def rename_deck(space_id, id, title),
-    do: transact(space_id, &Decks.rename(&1, id, title, @user))
+    do: edit_deck(space_id, &Decks.rename(&1, id, title, @user))
+
+  defp edit_deck(space_id, fun), do: transact(space_id, [tell: true], fun)
 
   @doc "A deck with its slides in order, trashed or not."
   def deck(space_id, id) do
@@ -613,16 +625,16 @@ defmodule HalC2.Space do
   def delete_deck(space_id, id), do: transact(space_id, &Decks.delete(&1, id))
 
   def insert_slide(space_id, deck_id, spec, after_id \\ :last, author \\ @user),
-    do: transact(space_id, &Decks.insert_slide(&1, deck_id, spec, after_id, author))
+    do: edit_deck(space_id, &Decks.insert_slide(&1, deck_id, spec, after_id, author))
 
   def update_slide(space_id, id, fields, author \\ @user),
-    do: transact(space_id, &Decks.update_slide(&1, id, fields, author))
+    do: edit_deck(space_id, &Decks.update_slide(&1, id, fields, author))
 
   def move_slide(space_id, id, after_id, author \\ @user),
-    do: transact(space_id, &Decks.move_slide(&1, id, after_id, author))
+    do: edit_deck(space_id, &Decks.move_slide(&1, id, after_id, author))
 
   def delete_slide(space_id, id, author \\ @user),
-    do: transact(space_id, &Decks.delete_slide(&1, id, author))
+    do: edit_deck(space_id, &Decks.delete_slide(&1, id, author))
 
   @doc "A page with its blocks and comments, trashed or not."
   def page(space_id, page_id) do

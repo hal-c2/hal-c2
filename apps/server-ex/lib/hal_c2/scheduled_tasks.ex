@@ -84,6 +84,7 @@ defmodule HalC2.ScheduledTasks do
   alias HalC2.Flows
   alias HalC2.Flows.Live
   alias HalC2.Flows.Nodes.AgentSend
+  alias HalC2.ManagedPolicy.Limits
   alias HalC2.Orchestration
   alias HalC2.ScheduledTasks.Webhook
   alias HalC2.ScheduledTasks.Windows
@@ -174,6 +175,9 @@ defmodule HalC2.ScheduledTasks do
   secret, and a client without webhook forms sends back the schedule it can
   show. A save that leaves the schedule out, or carries the webhook schedule
   it read, keeps the trigger.
+
+  Where the machine's policy turns webhook tasks off, a save that makes one, or leaves
+  one on, is refused; one already there can still be edited while it is off.
   """
   def upsert(input) do
     id = input["id"] || HalC2.Environment.uuid4()
@@ -236,6 +240,9 @@ defmodule HalC2.ScheduledTasks do
 
       replaces_webhook?(input, parts) ->
         error(@keeps_webhook, input["id"])
+
+      blocked = blocked_webhook(input, parts) ->
+        error(blocked, input["id"])
 
       Map.has_key?(input, "threadMode") and not AgentSend.thread_mode?(input["threadMode"]) ->
         error("The thread mode is not valid.", input["id"])
@@ -328,6 +335,23 @@ defmodule HalC2.ScheduledTasks do
       webhook?(task_schedule(parts))
   end
 
+  # Why the policy refuses what the save leaves: a new webhook, or one that is on.
+  defp blocked_webhook(input, parts) do
+    schedule =
+      if Map.has_key?(input, "schedule"),
+        do: input["schedule"],
+        else: parts && task_schedule(parts)
+
+    if webhook?(schedule) and (enabled_after?(input, parts) or not webhook_task?(parts)),
+      do: Limits.switched_off("webhookTasks")
+  end
+
+  defp enabled_after?(input, parts) do
+    if is_boolean(input["enabled"]),
+      do: input["enabled"],
+      else: parts != nil and parts.flow["enabled"] == true
+  end
+
   defp webhook?(%{"type" => "webhook"}), do: true
   defp webhook?(_schedule), do: false
 
@@ -392,7 +416,7 @@ defmodule HalC2.ScheduledTasks do
   defp past_once?(input, parts) do
     existing = parts && HalC2.Flows.Nodes.Schedule.schedule(parts.schedule["config"] || %{})
     was_on = parts != nil and parts.flow["enabled"] == true
-    enabled = if is_boolean(input["enabled"]), do: input["enabled"], else: was_on
+    enabled = enabled_after?(input, parts)
     schedule = if Map.has_key?(input, "schedule"), do: input["schedule"], else: existing
     unchanged = parts != nil and enabled == was_on and same_schedule?(existing, schedule)
 
@@ -691,16 +715,19 @@ defmodule HalC2.ScheduledTasks do
   @doc """
   The webhook task `id` whose URL token is `token`: `{:ok, hook}`, else
   `:not_found` — for a wrong token, an unknown task and a task that does not run
-  on a webhook alike, so the URL tells a guesser nothing.
+  on a webhook alike, so the URL tells a guesser nothing. Where the machine's policy
+  turns webhook tasks off, the right token gets `{:refused, 403, message}`.
   """
   def webhook(id, token) when is_binary(id) and is_binary(token) do
     with %{"token" => stored} = secrets <- webhook_secrets(id),
          true <- Plug.Crypto.secure_compare(stored, token),
          %{} = parts <- task_parts(id),
          %{"type" => "webhook"} = schedule <-
-           HalC2.Flows.Nodes.Schedule.schedule(parts.schedule["config"] || %{}) do
+           HalC2.Flows.Nodes.Schedule.schedule(parts.schedule["config"] || %{}),
+         nil <- Limits.switched_off("webhookTasks") do
       {:ok, %{parts: parts, schedule: schedule, secret: secrets["secret"]}}
     else
+      message when is_binary(message) -> {:refused, 403, message}
       _ -> :not_found
     end
   end
@@ -730,7 +757,7 @@ defmodule HalC2.ScheduledTasks do
     locked(id, fn ->
       case webhook(id, token) do
         {:ok, hook} -> admit(hook, request)
-        :not_found -> :not_found
+        turned_away -> turned_away
       end
     end)
   end
@@ -2612,6 +2639,10 @@ defmodule HalC2.ScheduledTasks do
     cond do
       due == [] ->
         state
+
+      # Requests answered before the policy came start nothing either.
+      blocked = Limits.switched_off("webhookTasks") ->
+        put(state, turned_away(task, due, blocked))
 
       not Application.get_env(:hal_c2, :auto_actions, true) ->
         put(state, turned_away(task, due, @no_auto_actions))

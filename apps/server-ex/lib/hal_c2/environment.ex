@@ -48,6 +48,8 @@ defmodule HalC2.Environment do
         # A message can start a fresh session in its thread
         # (`HalC2.Orchestration.Handoff.fresh_session/6`).
         "threadFreshSessions" => true,
+        # A fork can open beside its thread, in no list (`HalC2.Orchestration.SideChat`).
+        "sideChats" => true,
         # Stacks merge and rebase as a whole (`HalC2.PullRequests.GitHubStack`).
         "pullRequestStackActions" => true,
         "threadPullRequestLinking" => true,
@@ -102,7 +104,9 @@ defmodule HalC2.Environment do
         # (`HalC2.SourceControl.HostTokens`).
         "sourceControlHostTokens" => true,
         # `server.refreshProviders` knows `modelCatalogOnly`.
-        "modelCatalogRefresh" => true
+        "modelCatalogRefresh" => true,
+        # `review.getBranchCommits`, `getCommitDiff` and `getCommitLink` (`HalC2.Review`).
+        "commitDiffs" => true
       }
     }
 
@@ -114,7 +118,7 @@ defmodule HalC2.Environment do
       end
 
     # The desktop app that started this MC updates when asked (`HalC2.DesktopUpdate`).
-    if HalC2.DesktopUpdate.available?(),
+    if HalC2.Upgrade.capability() == "desktop-managed",
       do: put_in(base, ["capabilities", "desktopAppUpdate"], true),
       else: base
   end

@@ -84,6 +84,8 @@ export type OutboxEvent =
       readonly uploads: ReadonlyMap<string, OutboxUpload>;
     }
   | { readonly type: "started"; readonly id: string }
+  /** The MC took these with something that is no message here, such as an ask from a page. */
+  | { readonly type: "taken"; readonly files: ReadonlyArray<string> }
   | {
       readonly type: "refused";
       readonly id: string;
@@ -229,6 +231,10 @@ export function step(
       for (const file of started?.files ?? []) uploads.delete(file);
       break;
     }
+    case "taken":
+      // It copies them once it has answered, so discarding them now could come first.
+      for (const file of event.files) uploads.delete(file);
+      break;
     case "refused":
       if (!messages.some((message) => message.id === event.id)) break;
       if (event.lost || !online) {

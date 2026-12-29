@@ -474,6 +474,8 @@ step(
 
 const LAUNCHED = ["Search box", "Search index", "Search page"];
 const launchedIn = (at: number) => `/work/shop/.worktrees/launch-${at + 1}`;
+/** The temporary names as the list cuts them. */
+const TEMP_DRAWN = "⎇ hal…1c7";
 
 step("three new worktrees in one repository start together", async (ctx: BranchWorld) => {
   const checkouts = new Checkouts();
@@ -490,6 +492,7 @@ step("three new worktrees in one repository start together", async (ctx: BranchW
   // The threads here are this step's, not the ones the feature's background lists.
   env(ctx).connected = true;
   for (const { title, branch } of rows) await expectBranch(ctx, title, branch);
+  expect(await snapshot(ctx)).toContain(TEMP_DRAWN);
 });
 
 step(
@@ -513,8 +516,8 @@ step(
     expect(drawn.map(({ branch }) => branch).toSorted()).toEqual(names.toSorted());
     const screen = await snapshot(ctx);
     // The list cuts a long name in its middle, so what tells the three apart stays on screen.
-    for (const end of ["…arch", "…ch-1", "…ch-2"]) expect(screen).toContain(`feat/${end}`);
-    expect(screen).not.toContain("hal-c…1c7");
+    for (const end of ["…arch", "…ch-1", "…ch-2"]) expect(screen).toContain(`⎇ fea${end}`);
+    expect(screen).not.toContain(TEMP_DRAWN);
     // Each thread, opened, stands on the name its own worktree got.
     for (const { title, branch } of ctx.listed!) await expectBranch(ctx, title, branch);
   },

@@ -23,6 +23,7 @@ defmodule HalC2.PullRequests do
   require Logger
 
   alias HalC2.GitHub.Limits
+  alias HalC2.Orchestration.SideChat
 
   alias HalC2.PullRequests.{
     Azure,
@@ -2807,7 +2808,7 @@ defmodule HalC2.PullRequests do
     threads =
       for {{_mc, _}, {"thread", row}} <-
             HalC2.Shell.query(mc: :local, kind: "thread", present: "pullRequests"),
-          host != nil and row["deletedAt"] == nil,
+          host != nil and row["deletedAt"] == nil and not SideChat.side_chat?(row),
           Enum.any?(all_links(row), &linked?(&1, host, repository, ref["number"])) do
         row
       end

@@ -31,7 +31,7 @@ import {
 } from "../settingsWorld.ts";
 import { cellAt, expectColour, textAt } from "../design.ts";
 import { settle, snapshot } from "../world.ts";
-import { runPaletteCommand } from "./controls.steps.ts";
+import { closeClient, runPaletteCommand } from "./controls.steps.ts";
 
 interface EnvironmentsWorld extends LaunchWorld, SettingsWorld {
   local?: FakeMc;
@@ -409,6 +409,75 @@ step(
     ctx.opened!.length = 0;
     await chooseRow(ctx, "http://localhost:3773");
     expect(ctx.opened).toMatchObject([earlier]);
+  },
+);
+
+// --- The MCP address of an environment ----------------------------------------------
+
+/** "studio", paired with at `origins` before, whatever `network` lets answer now. */
+async function studioAt(ctx: EnvironmentsWorld, origins: string[]): Promise<void> {
+  // A background may have started a client that knows no environments.
+  if (ctx.app) await closeClient(ctx);
+  await onThisMachine(ctx);
+  const studio = (ctx.remote = elsewhere(ctx, { environmentId: "env-studio", label: "studio" }));
+  for (const origin of origins) {
+    ctx.lan = { ...ctx.lan, [new URL(origin).host]: studio };
+    studio.pairingTokens.add("before");
+    await pairWithEnvironment({
+      pair: { pairingUrl: `${origin}/pair#token=before` },
+      credentialsPath: saved(ctx),
+      addTo: "env-studio",
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        const { pathname, search } = new URL(request.url);
+        return fetch(new Request(studio.origin + pathname + search, request));
+      }) as typeof fetch,
+    });
+  }
+  expect(Object.keys(savedSessions(ctx)).toSorted()).toEqual(origins.toSorted());
+}
+
+step("the user has an environment saved", async (ctx: EnvironmentsWorld) => {
+  await studioAt(ctx, ["http://studio.lan:3773"]);
+});
+
+step(
+  /^the user's environment "studio" is reached over (.+)$/,
+  async (ctx: EnvironmentsWorld, routes: string) => {
+    await studioAt(
+      ctx,
+      [...routes.matchAll(/"([^"]+)"/g)].map(([, origin]) => origin!),
+    );
+    // On this network nothing answers over HTTPS, and plain HTTP does while the MC runs.
+    if (routes.endsWith("neither connected")) ctx.remote!.stop();
+  },
+);
+
+step("the user chooses to copy its MCP address", async (ctx: EnvironmentsWorld) => {
+  await openList(ctx);
+  await chooseRow(ctx, "Copy the MCP address of studio");
+});
+
+step(
+  /^the copied address is on (?:the first ranked of them, )?"([^"]+)"$/,
+  async (ctx: EnvironmentsWorld, origin: string) => {
+    expect(ctx.clipboard).toEqual([`${origin}/mcp`]);
+    expect(status(ctx)).toBe(`Copied ${origin}/mcp.`);
+    expect(await paneWords(ctx)).toContain(`'${origin}/mcp'`);
+  },
+);
+
+step(
+  "the address is copied with an example command for adding it to an agent",
+  async (ctx: EnvironmentsWorld) => {
+    const address = "http://studio.lan:3773/mcp";
+    expect(ctx.clipboard).toEqual([address]);
+    const command = `claude mcp add --transport http hal-c2-studio '${address}' --header "Authorization: Bearer <credential>"`;
+    expect(await paneWords(ctx)).toContain(command);
+    await chooseRow(ctx, "Copy this command");
+    expect(ctx.clipboard).toEqual([address, command]);
+    // The session of this client is no agent's.
+    expect(await paneWords(ctx)).not.toContain(ctx.remote!.sessions[0]!.bearerToken);
   },
 );
 

@@ -874,3 +874,63 @@ describe("the settled threads a shell leaves out", () => {
     }),
   );
 });
+
+describe("the shell of another machine of the cluster", () => {
+  const PEER = "hal_c2@there";
+  const row = (mc: string, id: string) => [mc, id, "thread", { ...encodedShell, id }];
+  const mcs = [
+    { mc: "hal_c2@here", online: true, environment: { environmentId: "env-here" } },
+    { mc: PEER, online: false, environment: { environmentId: "env-there" } },
+  ].map((entry) => ({ ...entry, epoch: "e1", rev: 1, reset: true }));
+
+  it.effect("is told as the MC last heard it, and again when it changes", () =>
+    Effect.gen(function* () {
+      let listener: (frame: ShapeFrame) => void = () => {};
+      const send = (frame: unknown) => listener(frame as ShapeFrame);
+      const { socket } = socketAnswering(
+        async () => null,
+        () => ({}),
+      );
+      const shellSocket = {
+        ...socket,
+        subscribeShell: (onFrame: typeof listener) => {
+          listener = onFrame;
+          queueMicrotask(() =>
+            send({ t: "shell", mcs, rows: [row("hal_c2@here", "ours"), row(PEER, "theirs")] }),
+          );
+          return () => {};
+        },
+      } as unknown as ClusterSocket;
+      const session = yield* makeV3Session({ socket: shellSocket, environmentId: ENVIRONMENT });
+      const subscribeShell = session.client[
+        ORCHESTRATION_V2_WS_METHODS.subscribeShell
+      ] as unknown as (request: unknown) => Stream.Stream<OrchestrationV2ShellStreamItem>;
+      yield* Effect.forkScoped(Stream.runDrain(subscribeShell({})));
+
+      const heard: string[][] = [];
+      yield* session.peerShell!("env-there").pipe(
+        Stream.tap(({ threads }) =>
+          Effect.sync(() => {
+            heard.push(threads.map((thread) => thread.id as string));
+            if (heard.length > 1) return;
+            // Only what changes on that machine is told again.
+            const changed = { t: "shell.rows", epoch: "e1", rev: 2 };
+            send({
+              ...changed,
+              mc: "hal_c2@here",
+              rows: [["ours-2", "thread", { ...encodedShell, id: "ours-2" }]],
+            });
+            send({
+              ...changed,
+              mc: PEER,
+              rows: [["theirs-2", "thread", { ...encodedShell, id: "theirs-2" }]],
+            });
+          }),
+        ),
+        Stream.take(2),
+        Stream.runDrain,
+      );
+      expect(heard).toEqual([["theirs"], ["theirs", "theirs-2"]]);
+    }).pipe(Effect.scoped),
+  );
+});

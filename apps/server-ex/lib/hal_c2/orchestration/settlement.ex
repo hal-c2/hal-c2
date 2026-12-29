@@ -50,7 +50,7 @@ defmodule HalC2.Orchestration.Settlement do
 
   import HalC2.Projection.JS, only: [epoch_ms: 1, iso: 1]
 
-  alias HalC2.Orchestration.LimitRecovery
+  alias HalC2.Orchestration.{LimitRecovery, SideChat}
   alias HalC2.Projection.PullRequests, as: Links
   alias HalC2.Projection.Shell
   alias HalC2.PullRequests.{Branches, Sync, Wakes}
@@ -625,6 +625,7 @@ defmodule HalC2.Orchestration.Settlement do
   def blocker(row, now) do
     cond do
       row["archivedAt"] != nil -> "archived"
+      SideChat.side_chat?(row) -> "a side chat, which goes with its thread"
       row["settledOverride"] == "settled" -> "already settled"
       row["settledOverride"] != nil -> "kept active by the user"
       row["autoSettleDisabledAt"] != nil -> "auto-settle is turned off for it"

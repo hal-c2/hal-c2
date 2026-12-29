@@ -19,6 +19,7 @@ defmodule HalC2.Orchestration.TurnWriter do
     NativeSubagent,
     Recovery,
     SecretRequests,
+    SideChat,
     TurnWatch,
     Unrecorded,
     UserFacingErrors
@@ -2361,6 +2362,7 @@ defmodule HalC2.Orchestration.TurnWriter do
         run_ordinal: run["ordinal"],
         sandbox: sandbox,
         review_sandbox: review_sandbox,
+        side_chat: SideChat.side_chat?(thread),
         started_ms: started_ms(attempt["startedAt"] || run["startedAt"]),
         model: get_in(run, ["modelSelection", "model"])
       }
@@ -2662,7 +2664,7 @@ defmodule HalC2.Orchestration.TurnWriter do
            turn.ids.thread,
            "checkpoint.capture",
            %{
-             "cwd" => turn.cwd,
+             "cwd" => captured_folder(turn),
              "scopeId" => scope_id,
              "runOrdinal" => turn.run_ordinal,
              "runId" => turn.ids.run,
@@ -2679,9 +2681,14 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   defp capture_checkpoint(_turn, _at), do: nil
 
+  # A side chat's checkpoints hold no files, as outside git, so it can rewind only its
+  # conversation: the folder is its parent's to restore, and git would snapshot it twice
+  # for every turn both work in.
+  defp captured_folder(turn), do: if(Map.get(turn, :side_chat) != true, do: turn.cwd)
+
   defp baselines(turn, at) do
     HalC2.Checkpoint.baselines(
-      turn.cwd,
+      captured_folder(turn),
       turn.scope_id,
       turn.run_ordinal,
       turn.ids.root_node,

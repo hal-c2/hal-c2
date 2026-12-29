@@ -15,7 +15,7 @@ defmodule HalC2.Mcp.Tools do
 
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Projection.Timeline
-  alias HalC2.Orchestration.{AwaitedWorktree, Entities}
+  alias HalC2.Orchestration.{AwaitedWorktree, Entities, SideChat}
 
   @implemented ~w(hal_c2_thread_list hal_c2_thread_read hal_c2_thread_send hal_c2_thread_wait hal_c2_thread_interrupt
                   hal_c2_thread_search hal_c2_environment_read hal_c2_environment_preferences_update
@@ -1387,12 +1387,12 @@ defmodule HalC2.Mcp.Tools do
     end
   end
 
-  @doc "A project's threads that are not deleted, most recently updated first."
+  @doc "A project's threads that are not deleted, nor side chats, most recently updated first."
   def project_threads(project_id) do
     for(
       {{_mc, _}, {"thread", row}} <-
         HalC2.Shell.query(mc: :local, kind: "thread", where: %{"projectId" => project_id}),
-      row["deletedAt"] == nil,
+      row["deletedAt"] == nil and not SideChat.side_chat?(row),
       do: row
     )
     |> Enum.sort_by(&(&1["updatedAt"] || ""), :desc)
@@ -1501,11 +1501,11 @@ defmodule HalC2.Mcp.Tools do
     end
   end
 
-  @doc "Every thread on this MC that is not deleted, most recently updated first."
+  @doc "Every thread on this MC but side chats and deleted ones, most recently updated first."
   def all_threads do
     for(
       {{_mc, _}, {"thread", row}} <- HalC2.Shell.query(mc: :local, kind: "thread"),
-      row["deletedAt"] == nil,
+      row["deletedAt"] == nil and not SideChat.side_chat?(row),
       do: row
     )
     |> Enum.sort_by(&(&1["updatedAt"] || ""), :desc)

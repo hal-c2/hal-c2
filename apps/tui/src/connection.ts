@@ -71,6 +71,7 @@ import {
   type OrchestrationV2LimitRecoveryUpdate,
   type OrchestrationV2ThreadProjection,
   TurnItemId,
+  type WorktreeSetupSnapshot,
   WS_METHODS,
 } from "@hal-c2/contracts";
 import {
@@ -125,6 +126,7 @@ import { inferProjectTitleFromPath } from "@hal-c2/client-runtime/state/projects
 import {
   mcMembers,
   mcRequest,
+  peerShell,
   readSettledThreads,
   type SettledAsk,
   remoteHttpClientLayer,
@@ -1014,6 +1016,14 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   /** Told when a machine of this machine's cluster joins, leaves, goes offline or comes back. */
   readonly subscribeCluster: (onChange: () => void) => () => void;
   /**
+   * The projects and threads of another machine of the cluster as this machine's MC last heard
+   * them, also while that machine is away.
+   */
+  readonly subscribePeerShell: (
+    environmentId: string,
+    onSnapshot: (snapshot: OrchestrationShellSnapshot) => void,
+  ) => () => void;
+  /**
    * Says which project the draft on screen is in, null once it closes. In a
    * cluster a checkout path several machines have is then read on that
    * project's machine (clusterClient.ts).
@@ -1316,6 +1326,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
    * when the MC has nothing to retry (the setup is gone, running, or already past the worktree).
    */
   readonly retryWorktreeSetup: (threadId: ThreadId) => Promise<boolean>;
+  /** The preparation of a thread's new worktree, as it goes; null while the MC runs none. */
+  readonly subscribeWorktreeSetup: (
+    threadId: ThreadId,
+    onSetup: (setup: WorktreeSetupSnapshot | null) => void,
+  ) => () => void;
   readonly revertCheckpoint: (
     threadId: ThreadId,
     turnCount: number,
@@ -1791,6 +1806,12 @@ export function makeTuiClient(
     },
     subscribeCluster: (onChange) =>
       drainStreamUntilUnsubscribe(mcMembers.pipe(Stream.tap(() => Effect.sync(onChange)))),
+    subscribePeerShell: (environmentId, onSnapshot) =>
+      drainStreamUntilUnsubscribe(
+        peerShell(environmentId).pipe(
+          Stream.tap((snapshot) => Effect.sync(() => onSnapshot(presentTuiShell(snapshot)))),
+        ),
+      ),
     // One machine: every path is its own.
     viewProject: () => {},
     subscribeShell: (onSnapshot) => {
@@ -2224,6 +2245,13 @@ export function makeTuiClient(
       runtime
         .runPromise(request(WS_METHODS.worktreeSetupRetry, { threadId }))
         .then((result) => result.retried),
+
+    subscribeWorktreeSetup: (threadId, onSetup) =>
+      drainStreamUntilUnsubscribe(
+        subscribe(WS_METHODS.subscribeWorktreeSetup, { threadId }).pipe(
+          Stream.tap((setup) => Effect.sync(() => onSetup(setup))),
+        ),
+      ),
 
     revertCheckpoint: (threadId, turnCount, restoreFiles) =>
       runtime.runPromise(

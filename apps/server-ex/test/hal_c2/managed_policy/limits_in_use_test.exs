@@ -97,6 +97,90 @@ defmodule HalC2.ManagedPolicy.LimitsInUseTest do
     assert File.exists?(ran)
   end
 
+  test "what a policy turns off names the organization, and is told to clients", %{tmp_dir: dir} do
+    switches = %{
+      "webhookTasks" => "webhook tasks",
+      "browserCookieImport" => "importing browser cookies",
+      "telemetry" => "exporting traces"
+    }
+
+    for {switch, name} <- switches do
+      assert ManagedPolicy.Limits.switched_off(switch) == nil
+      limit(dir, %{switch => true})
+      assert ManagedPolicy.Limits.switched_off(switch) == nil
+
+      limit(dir, %{switch => false})
+      said = "Acme's policy does not allow #{name}."
+      assert ManagedPolicy.Limits.switched_off(switch) == said
+      assert ManagedPolicy.summary()["limits"] == %{switch => false}
+
+      for other <- Map.keys(switches) -- [switch],
+          do: assert(ManagedPolicy.Limits.switched_off(other) == nil)
+
+      Policy.remove()
+      assert ManagedPolicy.load() == :ok
+    end
+  end
+
+  test "HAL-C2 updates as the policy says, whoever asks", %{tmp_dir: dir} do
+    alias HalC2.Upgrade
+    target = "99.0.0"
+    nightly = "99.0.0-nightly.20261229.1"
+    # A release, with nowhere to fetch a version from.
+    Env.put_system("RELEASE_ROOT", dir)
+    Env.put_system("HAL_C2_DESKTOP_HOST", "0")
+    Env.put_system("HAL_C2_UPGRADE_URL", "http://127.0.0.1:1/{version}")
+    bundle = Path.join(dir, "bundle.tar.gz")
+    File.write!(bundle, "no bundle")
+    capabilities = fn -> HalC2.Environment.descriptor()["capabilities"] end
+    asked = &elem(Upgrade.update(%{"targetVersion" => &1}), 1)["reason"]
+    given = &elem(Upgrade.update_from(bundle, &1), 1)["reason"]
+
+    assert Upgrade.capability() == "hot-upgrade"
+    # There is no updater in this test: what is let through finds none.
+    assert asked.(target) == "This MC cannot update itself."
+    assert asked.(nightly) == "This MC cannot update itself."
+
+    limit(dir, %{"updates" => %{"mode" => "auto", "allowNightly" => false}})
+    stable = "Acme manages HAL-C2 updates. Only stable releases can be installed."
+    assert Upgrade.capability() == "hot-upgrade"
+    assert asked.(target) == "This MC cannot update itself."
+    assert asked.(nightly) == stable
+    assert given.(nightly) == stable
+
+    limit(dir, %{"updates" => %{"mode" => "off"}})
+    off = "Acme manages HAL-C2 updates."
+    for ask <- [asked, given], version <- [target, nightly], do: assert(ask.(version) == off)
+    assert Upgrade.capability() == nil
+    refute Map.has_key?(capabilities.(), "serverSelfUpdate")
+
+    # Nor is the desktop app that started the MC asked.
+    Env.put_system("HAL_C2_DESKTOP_HOST", "1")
+    assert asked.(target) == off
+    refute Map.has_key?(capabilities.(), "desktopAppUpdate")
+    limit(dir, %{"updates" => %{"mode" => "auto"}})
+    assert capabilities.()["desktopAppUpdate"] == true
+  end
+
+  test "no plugin's flow node that exports traces runs where the policy turns telemetry off", %{
+    tmp_dir: dir
+  } do
+    defmodule Exports do
+      def run(_inputs, _config, _ctx), do: {:ok, %{"ran" => true}}
+    end
+
+    :ets.new(HalC2.Plugins.NodeTypes, [:named_table, :public])
+    entry = &%{plugin_id: "p", module: Exports, pure: nil, spec: %{"permissions" => &1}}
+    :ets.insert(HalC2.Plugins.NodeTypes, {"p.export", entry.(["observability:export"])})
+    :ets.insert(HalC2.Plugins.NodeTypes, {"p.other", entry.([])})
+    run = &HalC2.Plugins.run_node(&1, %{}, %{}, %{})
+    assert run.("p.export") == {:ok, %{"ran" => true}}
+
+    limit(dir, %{"telemetry" => false})
+    assert run.("p.export") == {:error, "Acme's policy does not allow exporting traces."}
+    assert run.("p.other") == {:ok, %{"ran" => true}}
+  end
+
   defp limit(dir, limits) do
     Policy.deploy(dir, Policy.document(%{}, %{"limits" => limits}))
     assert ManagedPolicy.load() == :ok

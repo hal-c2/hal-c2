@@ -184,6 +184,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadPullRequests: Schema.optionalKey(Schema.Boolean),
   /** Messages can be sent as a fresh session (`freshSession` on `message.dispatch`). */
   threadFreshSessions: Schema.optionalKey(Schema.Boolean),
+  /** Threads take side chats (`sideChat` on `thread.fork`), named by `sideChats` on their row. */
+  sideChats: Schema.optionalKey(Schema.Boolean),
   pullRequestStackActions: Schema.optionalKey(Schema.Boolean),
   /** The update path clients should offer for this server. Absent on
       servers that must be relaunched manually (dev checkouts, Windows
@@ -223,6 +225,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Server honors `modelCatalogOnly` of `server.refreshProviders`. Older servers drop the
       field and probe every provider. */
   modelCatalogRefresh: Schema.optionalKey(Schema.Boolean),
+  /** Server lists a branch's commits, answers one commit's diff and reads commit links
+      (`review.getBranchCommits`, `review.getCommitDiff`, `review.getCommitLink`). */
+  commitDiffs: Schema.optionalKey(Schema.Boolean),
   /** Server detects `platform.machine` and persists the `environmentIcon`
       setting. Older servers drop the key on write, so clients show the
       picker inert rather than offering a choice that would never stick. */

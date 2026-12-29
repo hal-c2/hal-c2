@@ -26,7 +26,7 @@ defmodule HalC2.RuntimeRecord do
   when a background service runs it.
   """
   def record do
-    host = Application.get_env(:hal_c2, :host)
+    host = HalC2.Web.host()
     port = HalC2.Web.port()
 
     %{

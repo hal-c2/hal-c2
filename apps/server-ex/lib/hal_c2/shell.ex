@@ -64,6 +64,10 @@ defmodule HalC2.Shell do
   that come as provider notices; a used-up window that resets with no reading is what
   the one timer here is for (`arm_reset/1`).
 
+  A side chat (`HalC2.Orchestration.SideChat`) has a row here like any thread, which no
+  client is sent: the row of the thread it is beside names it (`sideChats`), kept as
+  either changes.
+
   They also carry whether the project's agents run in the sandbox here
   (`agentSandbox`, `HalC2.AgentSandbox.state/3`), with whether this machine can make
   it, checked beside each read of the provider list.
@@ -72,6 +76,8 @@ defmodule HalC2.Shell do
   use GenServer
 
   require Logger
+
+  alias HalC2.Orchestration.SideChat
 
   @table __MODULE__
   # Match variables for `query/1`'s spec, made once at compile time so a query
@@ -177,6 +183,23 @@ defmodule HalC2.Shell do
 
     row = if fields == [], do: :_, else: pattern
     {{{mc, Keyword.get(opts, :id, :_)}, {kind, row}}, guards, [:"$_"]}
+  end
+
+  @doc "The side chats of thread `thread_id` on this MC as `{id, row}`, deleted ones too."
+  @spec side_chats(String.t()) :: [{String.t(), map}]
+  def side_chats(thread_id) do
+    lineage = %{"sideChat" => true, "parentThreadId" => :"$1"}
+
+    if :ets.whereis(@table) == :undefined do
+      []
+    else
+      for {{_mc, id}, {"thread", row}} <-
+            :ets.select(@table, [
+              {{{node(), :_}, {"thread", %{"lineage" => lineage}}},
+               [{:"=:=", :"$1", {:const, thread_id}}], [:"$_"]}
+            ]),
+          do: {id, row}
+    end
   end
 
   @doc "One row as `{kind, row}`, or `nil`."
@@ -323,8 +346,8 @@ defmodule HalC2.Shell do
   A thread's family as shell rows (`{mc, id, "thread", row}`): its lineage chain
   root first, its subagent tree breadth first, then the forks made of it: what a
   client that left some of them out of its snapshot reads when the thread is opened.
-  A deleted one's row has its `deletedAt`. Empty when this shell holds no row for the
-  thread.
+  A deleted one's row has its `deletedAt`. Its side chats are left out, and it is empty
+  when this shell holds no row for the thread.
   """
   @spec family(String.t()) :: [{node, String.t(), String.t(), map}]
   def family(thread_id), do: families(query(kind: "thread"), [thread_id], true)
@@ -332,7 +355,11 @@ defmodule HalC2.Shell do
   # The families of the threads `ids` among `rows` (`rows/0` tuples), each row once,
   # `forks?` with the forks made of those threads.
   defp families(rows, ids, forks? \\ false) do
-    by_id = Map.new(rows, fn {{mc, id}, {"thread", row}} -> {id, {mc, id, "thread", row}} end)
+    by_id =
+      for {{mc, id}, {"thread", row}} <- rows,
+          not SideChat.side_chat?(row),
+          into: %{},
+          do: {id, {mc, id, "thread", row}}
 
     children =
       Enum.group_by(
@@ -487,10 +514,17 @@ defmodule HalC2.Shell do
     # differ from them were changes it lost on the way down.
     HalC2.Settings.watch(self())
 
+    side_chats =
+      for({id, "thread", row} <- stored, parent = SideChat.parent(row), do: {parent, {id, row}})
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
     changed =
       replace_rows(
         node(),
-        Map.new(stored, fn {id, kind, row} -> {id, with_defaults(id, {kind, row}, nil, nil)} end)
+        Map.new(stored, fn {id, kind, row} ->
+          {id, {kind, row}} = beside(id, {kind, row}, SideChat.listed(side_chats[id] || []))
+          {id, with_defaults(id, {kind, row}, nil, nil)}
+        end)
       )
 
     :ets.match_delete(@revs, {{node(), :_}, :_})
@@ -675,14 +709,22 @@ defmodule HalC2.Shell do
   defp client_kind(_limit), do: :client
 
   # What a client subscriber is sent of an MC's changed rows at `version`: all of
-  # them, or, sent whole to one with a settled limit, the trimmed rows and the counts
-  # of those left out.
-  defp for_client({:client, limit}, rows, %{reset: true} = version) do
+  # them but side chats' (an older client would list those as threads), or, sent whole
+  # to one with a settled limit, the trimmed rows and the counts of those left out.
+  defp for_client(kind, rows, version),
+    do:
+      trimmed(
+        kind,
+        Enum.reject(rows, fn {_id, {_, row}} -> SideChat.side_chat?(row) end),
+        version
+      )
+
+  defp trimmed({:client, limit}, rows, %{reset: true} = version) do
     {rows, left_out} = HalC2.Shell.Settled.trim(rows, limit)
     {rows, Map.put(version, :settled_left_out, left_out)}
   end
 
-  defp for_client(_kind, rows, version), do: {rows, version}
+  defp trimmed(_kind, rows, version), do: {rows, version}
 
   defp put_subscriber(pid, kind) do
     Process.monitor(pid)
@@ -709,7 +751,8 @@ defmodule HalC2.Shell do
     kind_row =
       with_defaults(stream_id, kind_row, state.providers, Map.get(state, :sandbox_machines))
 
-    {:noreply, put_own(state, [{stream_id, kind_row}])}
+    row = with_side_chats(stream_id, kind_row)
+    {:noreply, state |> put_own([row]) |> tell_parent(row)}
   end
 
   # Like rows, a descriptor from a peer that is not online was sent before it was
@@ -875,6 +918,34 @@ defmodule HalC2.Shell do
       end
     end)
   end
+
+  # A thread's row as `{id, kind_row}`, with the side chats its last one had: those tell it
+  # when they change (`tell_parent/2`), so only a thread new here looks for them.
+  defp with_side_chats(id, {"thread", _row} = kind_row) do
+    case :ets.lookup(@table, {node(), id}) do
+      [{_, {_kind, held}}] -> beside(id, kind_row, held["sideChats"] || [])
+      [] -> beside(id, kind_row, SideChat.listed(side_chats(id)))
+    end
+  end
+
+  defp with_side_chats(id, kind_row), do: {id, kind_row}
+
+  defp beside(id, {"thread", row}, [_ | _] = listed),
+    do: {id, {"thread", Map.put(row, "sideChats", listed)}}
+
+  defp beside(id, {"thread", row}, []), do: {id, {"thread", Map.delete(row, "sideChats")}}
+  defp beside(id, kind_row, _listed), do: {id, kind_row}
+
+  defp tell_parent(state, {id, {"thread", row}}) do
+    with parent when is_binary(parent) <- SideChat.parent(row),
+         [{_, {_kind, held} = kind_row}] <- :ets.lookup(@table, {node(), parent}) do
+      put_own(state, [beside(parent, kind_row, SideChat.listed(held["sideChats"], {id, row}))])
+    else
+      _ -> state
+    end
+  end
+
+  defp tell_parent(state, _row), do: state
 
   # A project row with the defaults a new thread there gets, without reading the
   # provider list here: it probes provider CLIs. Until the list is read (`providers`

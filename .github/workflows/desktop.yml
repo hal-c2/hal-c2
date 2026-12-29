@@ -8,8 +8,8 @@ name: desktop
 # check, the QML tests and the unit and hub tests, and the macOS check when the Rust or its toolchain
 # changed. The first failure stops the run: each job ends with a
 # step that, after a failed step, cancels the whole run (`gh run cancel`), and a newer push
-# cancels the older run. So no runner keeps working on a run already lost while the
-# organisation's two free runners have hundreds of jobs queued.
+# cancels the older run. So no runner keeps working on a run already lost while other jobs
+# wait for one of the organisation's 20 (ci.yml's header).
 #
 # The scenarios (`features`, five shards) run only in ci.yml's main check, which calls this
 # workflow whole on what changed since `verified` every few hours and on everything nightly,

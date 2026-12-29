@@ -175,7 +175,10 @@ describe("an action that stops when its thread settles", () => {
     let state!: TuiTerminalState;
     const controller = createTerminalController({
       client: fake.client,
-      store: { setStatus: (text: string) => void statuses.push(text) } as Store,
+      store: {
+        getState: () => ({ shell: null }),
+        setStatus: (text: string) => void statuses.push(text),
+      } as unknown as Store,
       thread: () => ({ threadId: "t1", title: "One", cwd: "/w", worktreePath: null }),
       width: () => 120,
       rows: () => 20,

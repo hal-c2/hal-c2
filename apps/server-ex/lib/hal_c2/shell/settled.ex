@@ -21,6 +21,7 @@ defmodule HalC2.Shell.Settled do
   of the shelf, the threads whose title is `matching/3` a search, or named ones.
   """
 
+  alias HalC2.Orchestration.SideChat
   alias HalC2.Projection.JS
 
   @typedoc "A project's settled threads: the user's, or the ones plugins started."
@@ -109,7 +110,8 @@ defmodule HalC2.Shell.Settled do
   defp shelved?({_id, {"thread", row}}) do
     row["settledOverride"] == "settled" and is_binary(row["projectId"]) and
       row["archivedAt"] == nil and row["deletedAt"] == nil and row["movedTo"] == nil and
-      get_in(row, ["lineage", "relationshipToParent"]) != "subagent"
+      get_in(row, ["lineage", "relationshipToParent"]) != "subagent" and
+      not SideChat.side_chat?(row)
   end
 
   defp shelved?(_row), do: false

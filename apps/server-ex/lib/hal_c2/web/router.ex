@@ -800,6 +800,13 @@ defmodule HalC2.Web.Router do
             {:error, reason} when reason in [:busy, :revoke_waits] ->
               auth_waits(conn, reason)
 
+            {:error, {:policy, message}} ->
+              json(conn, 403, %{
+                "_tag" => "EnvironmentRequestInvalidError",
+                "message" => message,
+                "traceId" => trace_id()
+              })
+
             {:error, _} ->
               json(conn, 400, %{
                 "_tag" => "EnvironmentRequestInvalidError",

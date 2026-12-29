@@ -169,11 +169,13 @@ export interface FakeClientCall {
 const UNRECORDED = new Set([
   "subscribeConnection",
   "subscribeCluster",
+  "subscribePeerShell",
   "viewProject",
   "subscribeShell",
   "subscribeThread",
   "peekThread",
   "subscribeVcsStatus",
+  "subscribeWorktreeSetup",
   "subscribeProjectClones",
   "subscribeTerminalMetadata",
   "subscribeTerminal",
@@ -422,6 +424,7 @@ export function fakeClient({
     version: null,
     label: "This machine",
     updateRefusals: {},
+    heard: {},
   };
   const clusterStatus = (): ClusterStatus => ({
     clustered: true,
@@ -529,6 +532,14 @@ export function fakeClient({
         clusterSubscribers.delete(onChange);
       };
     },
+    subscribePeerShell: (
+      environmentId: string,
+      onSnapshot: (snapshot: OrchestrationShellSnapshot) => void,
+    ) => {
+      const heard = cluster.heard[environmentId];
+      if (heard) onSnapshot(heard);
+      return () => {};
+    },
     viewProject: () => {},
     dispose: async () => {},
     browseFilesystem,
@@ -614,6 +625,7 @@ export function fakeClient({
         vcsSubscribers.delete(onStatus);
       };
     },
+    subscribeWorktreeSetup: () => () => {},
     // The MC answers with the clones it runs, which is none here.
     subscribeProjectClones: (
       _cwd: string,
@@ -860,6 +872,8 @@ export interface FakeCluster {
   label: string;
   /** Why a member cannot take this machine's version, by label. */
   updateRefusals: Record<string, string>;
+  /** What the MC last heard of each member's projects and threads, by environment. */
+  heard: Record<string, OrchestrationShellSnapshot>;
 }
 
 export type FakeGitCall =

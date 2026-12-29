@@ -121,6 +121,15 @@ const STOPPED: ThreadStatus = {
   color: "gray",
   label: AGENT_STATES.stopped.word,
 };
+/** Its machine is away, so what it did last says nothing of what it does now. */
+const OFFLINE: ThreadStatus = {
+  key: "offline",
+  glyph: "◌",
+  color: "gray",
+  bold: false,
+  label: "offline",
+  rank: 9.5,
+};
 const IDLE: ThreadStatus = {
   key: "idle",
   glyph: "○",
@@ -150,6 +159,7 @@ export const THREAD_STATUS_GLYPHS: ReadonlyArray<string> = [
   WOKE,
   READY,
   COMPLETED,
+  OFFLINE,
   IDLE,
 ].map((status) => status.glyph);
 
@@ -158,6 +168,7 @@ export type ThreadStatusFacts = Partial<
   Pick<
     OrchestrationThreadShell,
     | "moving"
+    | "offline"
     | "hasPendingApprovals"
     | "hasPendingUserInput"
     | "hasActionableProposedPlan"
@@ -199,6 +210,7 @@ export function visibleWokeAt(thread: ThreadStatusFacts, now: string): string | 
  * rows show a dot. `now` is needed to tell that a snooze has ended.
  */
 export function resolveThreadStatus(thread: ThreadStatusFacts, now?: string): ThreadStatus {
+  if (thread.offline) return OFFLINE;
   // On its way to another machine: nothing else can happen to it until it arrives.
   if (thread.moving) {
     return {

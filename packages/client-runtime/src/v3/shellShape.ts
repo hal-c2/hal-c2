@@ -191,6 +191,8 @@ export class ShellRows {
   private readonly shelves = new Map<string, Map<string, Shelf>>();
   // Per MC, the threads held from before its rows were last sent whole, which left them out.
   private readonly unsureOf = new Map<string, Set<string>>();
+  // The MC that serves each environment the shell names.
+  private readonly mcOf = new Map<string, string>();
   /** Counts the times rows were sent whole: what was asked before then is out of date. */
   generation = 0;
 
@@ -217,6 +219,7 @@ export class ShellRows {
       const mc = String(entry.mc);
       const own = (byMc.get(mc) ?? []).map(([, id, kind, row]) => [id, kind, row] as const);
       this.changed(mc, own, entry.reset !== false, entry);
+      this.serves(mc, entry.environment);
       byMc.delete(mc);
     }
     for (const [mc, own] of byMc) {
@@ -248,7 +251,22 @@ export class ShellRows {
 
   /** An MC removed from the cluster: its rows are no longer part of the shell. */
   forget(mc: string): void {
-    for (const kept of [this.rows, this.at, this.shelves, this.unsureOf]) kept.delete(mc);
+    this.drop(mc);
+    for (const [environmentId, its] of this.mcOf) if (its === mc) this.mcOf.delete(environmentId);
+  }
+
+  /** An MC said which environment it serves: its descriptor. */
+  serves(mc: string, environment: unknown): void {
+    const { environmentId } = (environment ?? {}) as Row;
+    if (typeof environmentId === "string") this.mcOf.set(environmentId, mc);
+  }
+
+  /** The MC serving `environmentId` and its rows; null while the shell does not name it. */
+  peer(
+    environmentId: string,
+  ): { readonly mc: string; readonly rows: ReadonlyArray<ShellRow> } | null {
+    const mc = this.mcOf.get(environmentId);
+    return mc === undefined ? null : { mc, rows: [...(this.rows.get(mc)?.values() ?? [])] };
   }
 
   /** The settled threads of an MC the client does not hold. */
@@ -322,10 +340,14 @@ export class ShellRows {
     return news;
   }
 
+  private drop(mc: string): void {
+    for (const kept of [this.rows, this.at, this.shelves, this.unsureOf]) kept.delete(mc);
+  }
+
   /** An MC's rows sent whole: those it does not name are gone, unless it left them out. */
   private whole(mc: string, rows: ReadonlyArray<readonly [string, string, Row]>, told: Row): void {
     const before = this.rows.get(mc);
-    this.forget(mc);
+    this.drop(mc);
     this.generation++;
     for (const [id, kind, row] of rows)
       this.held(mc).set(`${kind}\u0000${id}`, [mc, id, kind, row]);

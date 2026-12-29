@@ -61,6 +61,7 @@ defmodule HalC2.Plugins do
   use GenServer
   require Logger
 
+  alias HalC2.ManagedPolicy.Limits
   alias HalC2.Plugins.{CompileCheck, Package, Zip}
 
   # The plugin API this MC offers; a plugin's manifest names the one it was built for.
@@ -705,7 +706,8 @@ defmodule HalC2.Plugins do
   type the MC runs is called in the caller; a pure one (`pure: true` in the manifest)
   runs in its plugin's sandbox (`HalC2.Plugins.Sandbox.run_node/6`), and gets only the
   ids and trigger from `ctx`, since what crosses there is JSON. A type that raises, or
-  is not offered (its plugin is off), answers an error, which fails only that node.
+  is not offered (its plugin is off), answers an error, which fails only that node. So
+  does one that exports traces where the machine's policy turns telemetry off.
   """
   def run_node(type, inputs, config, ctx) when is_binary(type) do
     case node_type(type) do
@@ -718,8 +720,12 @@ defmodule HalC2.Plugins do
           Map.take(ctx, [:flow_id, :run_id, :node_id, :trigger, :owner])
         )
 
-      %{module: module} ->
-        case safely(fn -> module.run(inputs, config, ctx) end) do
+      %{module: module, spec: spec} ->
+        exports? = "observability:export" in (spec["permissions"] || [])
+        refusal = if exports?, do: Limits.switched_off("telemetry")
+        run = fn -> module.run(inputs, config, ctx) end
+
+        case if(refusal, do: {:error, refusal}, else: safely(run)) do
           {:ok, outputs} when is_map(outputs) -> {:ok, outputs}
           {:error, reason} -> {:error, text(reason)}
           other -> {:error, "#{type} answered #{inspect(other, limit: 5)}, not {:ok, outputs}."}
@@ -799,9 +805,11 @@ defmodule HalC2.Plugins do
 
   # --- observability export -----------------------------------------------------------
 
-  # The running extensions granted `observability:export` that take trace payloads.
+  # The running extensions granted `observability:export` that take trace payloads: none
+  # where the machine's policy turns telemetry off.
   defp trace_exporters do
     for {id, module, settings} <- running("extension"),
+        Limits.switched_off("telemetry") == nil,
         "observability:export" in granted(id),
         function_exported?(module, :export_traces, 2),
         do: {id, module, settings}

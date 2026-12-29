@@ -117,6 +117,37 @@ defmodule HalC2.Push.AlertsTest do
     end
   end
 
+  describe "a side chat" do
+    # A side chat of thread `a`.
+    defp aside(fields),
+      do:
+        Map.merge(
+          row("c", %{"lineage" => %{"sideChat" => true, "parentThreadId" => "a"}}),
+          fields
+        )
+
+    test "is told of as its thread, when it needs an approval or asks a question" do
+      starter = thread(row("a"))
+      {seen, []} = Alerts.observe(%{}, [starter], @t0)
+
+      for {kind, told} <- [{"command", "approval"}, {"user_input", "input"}] do
+        request = %{"id" => "rq", "kind" => kind, "createdAt" => iso(@t0 + 1)}
+        asks = aside(%{"pendingRuntimeRequest" => request})
+        assert Alerts.asks_user?(asks)
+
+        assert {_, [%{kind: ^told, thread_id: "a", title: "Thread a"}]} =
+                 Alerts.observe(seen, [Alerts.asking(starter, asks)], @t0)
+      end
+    end
+
+    test "is not told of when its turn ends" do
+      {seen, []} = observe(%{}, [aside(%{})])
+      done = completed("c", @t0 + 1, %{"lineage" => aside(%{})["lineage"]})
+      refute Alerts.asks_user?(done)
+      assert {_, []} = observe(seen, [done])
+    end
+  end
+
   describe "a subagent that asks" do
     # A subagent of thread `a` with `request` pending, at work.
     defp child(request, fields \\ %{}) do

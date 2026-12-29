@@ -67,6 +67,7 @@ import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.t
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 import type { TextChunk } from "@opentui/core";
+import { createSetupBase } from "./setupBase.ts";
 import { chunk, styled } from "./styledText.ts";
 import { questionLines } from "./questionLines.ts";
 import type { SecretReference } from "./sections/providerInstance.ts";
@@ -717,6 +718,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   };
 
   const openRow = () => (detail ? shellThread(detail.id) : null);
+  /** Why a selected thread has no conversation to show: the machine that has it is away. */
+  const awayHint = (): string | null => {
+    const { selection } = store.getState();
+    const row = detail === null && selection?.kind === "thread" ? shellThread(selection.id) : null;
+    if (!row?.offline) return null;
+    return `${printable(row.machine ?? "Its machine")} is offline. The conversation shows once it is back.`;
+  };
   const waitingOnBackground = () => openRow()?.waitingOnBackground === true;
   /** The row's word, which the header follows. */
   const rowWord = () => {
@@ -735,6 +743,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     JSON.stringify([
       handsOff(),
       threadError(),
+      awayHint(),
       waitingOnBackground(),
       rowWord(),
       childRequest(),
@@ -789,6 +798,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     };
   };
 
+  const setupBase = createSetupBase(client, () => publishTimeline());
   const catchUp = createCatchUp({ after: options.after, changed: () => publishTimeline() });
 
   const publishTimeline = () => {
@@ -811,6 +821,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       failedApprovals,
       questionCount: questions.length,
       waitingOnBackground: waitingOnBackground(),
+      setupBase: setupBase.base(),
       row: openRow(),
       childRequest: childRequest()?.kind ?? null,
       woke: woke(),
@@ -843,7 +854,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       palette,
       emptyHint: projectHint
         ? `${projectHint} — Enter to expand, then ${threadKeys ? `${threadKeys} to pick a thread` : "pick a thread"}.`
-        : "Select a thread to view its conversation.",
+        : (awayHint() ?? "Select a thread to view its conversation."),
       error: threadError(),
       attachments: attachments.get,
       cellPixels: cellPixels(),
@@ -3073,6 +3084,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     detail = next.detail;
     page = next.threadPage;
     // While the connection itself is lost, that is what the user is told.
+    const { startingAs } = (detail ?? {}) as TuiThreadExtras;
+    setupBase.follow(startingAs === "preparing" ? detail!.id : null);
     catchUp.follow(detail?.id ?? null, page?.catchingUp === true && options.offline?.() !== true);
     if (threadChanged) {
       view = EMPTY_TIMELINE_VIEW;
@@ -3665,6 +3678,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       child?.stop();
       away.follow(new Set());
       automations.dispose();
+      setupBase.follow(null);
       catchUp.stop();
       if (copiedTimer) clearTimeout(copiedTimer);
       dropCommandOutputs();

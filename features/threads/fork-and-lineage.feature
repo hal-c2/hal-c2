@@ -59,7 +59,7 @@ Feature: Forking threads and merging work back
 
   # Upstream #28378: a fork copied its source's pin, its place in Active, its auto-settle opt-out,
   # its last snooze wake and the thread that delegated it.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A fork starts like a new thread, whatever its source's place and settings
     Given "Plan billing" is pinned, never auto-settles and was started as another thread's subagent
     When a client forks "Plan billing"

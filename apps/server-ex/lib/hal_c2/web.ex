@@ -1,10 +1,12 @@
 defmodule HalC2.Web do
   @moduledoc "Client-facing HTTP and WebSocket listener."
 
+  alias HalC2.ManagedPolicy.Limits
+
   @doc "Bandit child spec for the configured port and host (loopback by default)."
   def child_spec(_opts) do
     port = listen_port()
-    host = Application.get_env(:hal_c2, :host, "127.0.0.1")
+    host = host() || "127.0.0.1"
     {:ok, ip} = :inet.parse_address(String.to_charlist(host))
     # The token file exists from boot, so local tools can read it before any client connects.
     _ = token()
@@ -24,6 +26,19 @@ defmodule HalC2.Web do
     |> Bandit.child_spec()
     # A fixed id, so the listener can be stopped and started by name.
     |> Supervisor.child_spec(id: __MODULE__)
+  end
+
+  @doc """
+  The address the MC is set to listen on, nil when none is (loopback). Where the machine's
+  policy lets no other device connect, one others could reach becomes loopback.
+  """
+  @spec host() :: String.t() | nil
+  def host do
+    host = Application.get_env(:hal_c2, :host)
+
+    if host == nil or loopback?(host) or Limits.remote_refusal() == nil,
+      do: host,
+      else: "127.0.0.1"
   end
 
   # An MC under WSL with no port configured steps over ports Windows listens on
@@ -57,7 +72,7 @@ defmodule HalC2.Web do
   """
   def base_url(scheme \\ "http") do
     host =
-      case Application.get_env(:hal_c2, :host, "127.0.0.1") do
+      case host() || "127.0.0.1" do
         wildcard when wildcard in ["0.0.0.0", "::"] -> "localhost"
         host -> if String.contains?(host, ":"), do: "[#{host}]", else: host
       end
@@ -128,18 +143,21 @@ defmodule HalC2.Web do
     do: {:ok, reached_at(String.trim_trailing(base, "/"))}
 
   def address(%{"tailscale" => true}) do
-    origin = HalC2.RuntimeRecord.origin(Application.get_env(:hal_c2, :host), port())
+    origin = HalC2.RuntimeRecord.origin(host(), port())
 
-    case HalC2.TailscaleServe.publish_free(origin) do
-      {:ok, base} -> {:ok, reached_at(base)}
+    with nil <- Limits.remote_refusal(),
+         {:ok, base} <- HalC2.TailscaleServe.publish_free(origin) do
+      {:ok, reached_at(base)}
+    else
       {:error, message} -> {:error, {:tailscale, message}}
+      refusal -> {:error, {:tailscale, refusal}}
     end
   end
 
   # An MC listening on every interface is reached at the network address of this machine
   # that others most likely share.
   def address(_input) do
-    if Application.get_env(:hal_c2, :host, "127.0.0.1") in ["0.0.0.0", "::"] do
+    if host() in ["0.0.0.0", "::"] do
       case network_ip(interfaces()) do
         nil -> {:ok, reached_at(base_url())}
         ip -> {:ok, reached_at("http://#{ip}:#{port()}")}
@@ -232,7 +250,7 @@ defmodule HalC2.Web do
   """
   @spec direct_endpoints() :: [map]
   def direct_endpoints do
-    host = Application.get_env(:hal_c2, :host, "127.0.0.1")
+    host = host() || "127.0.0.1"
     {:ok, interfaces} = with {:error, _} <- interfaces(), do: {:ok, []}
 
     listening =
@@ -324,6 +342,16 @@ defmodule HalC2.Web do
   def local_request?(%{remote_ip: ip, req_headers: headers}),
     do: loopback_ip?(ip) and not Enum.any?(headers, fn {key, _} -> key in @proxy_headers end)
 
+  @doc """
+  Why the MC does not answer `conn`, or nil: where the machine's policy lets no other
+  device connect, a request a proxy here passes on, by its headers or by the name it was
+  sent to (a mapping Tailscale kept from before the policy reaches loopback too).
+  """
+  @spec remote_refusal(Plug.Conn.t()) :: String.t() | nil
+  def remote_refusal(conn) do
+    if not (local_request?(conn) and loopback?(conn.host)), do: Limits.remote_refusal()
+  end
+
   @doc "Whether `token` is the MC's access token (once the listener has read it)."
   @spec access_token?(String.t()) :: boolean
   def access_token?(token) do
@@ -410,10 +438,10 @@ defmodule HalC2.Web do
     # A record left by an MC that was killed names a dead process: it says nothing.
     case HalC2.RuntimeRecord.live(HalC2.RuntimeRecord.path()) do
       %{"port" => port} = record when is_integer(port) -> {record["host"], port}
-      _ -> {Application.get_env(:hal_c2, :host), port()}
+      _ -> {host(), port()}
     end
   rescue
-    HalC2.RuntimeRecord.Unreadable -> {Application.get_env(:hal_c2, :host), port()}
+    HalC2.RuntimeRecord.Unreadable -> {host(), port()}
   end
 
   @doc """
