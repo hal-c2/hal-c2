@@ -32,6 +32,13 @@ export function offeredCompaction(
   return nowMs >= Date.parse(offer.from) ? offer.tokens : null;
 }
 
-/** Whether `text` is an ordinary message: a "/compact", with instructions or not, compacts by itself. */
+/**
+ * Whether `text` is an ordinary message or sets a goal: a "/compact", with instructions or not,
+ * compacts by itself, and seeing or clearing a goal reads nothing of the history. As the MC's
+ * `HalC2.Claude.IdleCompaction.before_message/4`.
+ */
 export const waitsForCompaction = (text: string): boolean =>
-  !/^\s*\/(compact|logout)(\s|$)/i.test(text);
+  !/^\s*\/(compact|logout)(\s|$)/i.test(text) &&
+  !(
+    text.trim().startsWith("/goal") && /^\/goal(\s+(clear|edit|pause|resume))?$/i.test(text.trim())
+  );

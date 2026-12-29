@@ -5607,8 +5607,13 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # Codex's, left by a turn that ended: `HalC2.Steps.Composer.GoalCommand` says how.
   step "the background work keeps running", context do
-    assert untouched?(context)
+    case context do
+      %{background_kept: kept} -> kept.(context)
+      _ -> assert untouched?(context)
+    end
+
     context
   end
 

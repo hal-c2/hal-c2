@@ -1811,6 +1811,11 @@ defmodule HalC2.Mcp.Tools do
         |> Map.put("dispatchMode", %{"type" => "queue_after_active"})
         |> follow_up()
 
+      # A goal command that stops the turn starts one of its own, as a message sent to
+      # wait does.
+      {:error, %{"code" => "takes_over"}} ->
+        follow_up(command)
+
       # A send made again names the task the first one was recorded as.
       {:ok, _} = sent ->
         follow_up(command, fn -> sent end)
