@@ -239,8 +239,7 @@ defmodule HalC2.Space.Slides do
 
   defp content(slide) do
     title =
-      if not blank?(slide["title"]),
-        do: form(slide, "open") <> line(slide["title"]) <> form(slide, "close")
+      if not blank?(slide["title"]), do: heading_line(slide, line(slide["title"]))
 
     body = String.replace(slide["body"] || "", "\r\n", "\n")
     text = [title, if(not blank?(body), do: body)] |> Enum.reject(&is_nil/1)
@@ -249,6 +248,16 @@ defmodule HalC2.Space.Slides do
     |> Enum.reject(&(&1 == ""))
     |> Kernel.++(picture(slide))
     |> Enum.join("\n\n")
+  end
+
+  # A title that ends in hashes of its own ("C #") needs others after them, or a reader
+  # takes them for the heading's end.
+  defp heading_line(slide, title) do
+    {open, close} = {form(slide, "open"), form(slide, "close")}
+
+    if open != "" and Regex.match?(~r/(^|[ \t])\#+[ \t]*$/, title) and not (close =~ "#"),
+      do: open <> title <> " #" <> close,
+      else: open <> title <> close
   end
 
   defp picture(%{"imageId" => id} = slide) when is_binary(id),

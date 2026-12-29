@@ -210,6 +210,22 @@ defmodule HalC2.Space.DeckFilesTest do
       assert said(id) == [{"A", "text"}, {"B", ""}]
     end
 
+    test "the slide after an empty one stays apart from what is above it now", %{root: root} do
+      id = deck!(root, "slides/gaps.md", "# A\n\n---\n\n---\n\n# B\n")
+      [_a, empty, b] = slides(id)
+      {:ok, _} = Space.move_slide(space(), empty["id"], b["id"])
+      assert disk(root, "slides/gaps.md") == "# A\n\n---\n\n# B\n\n---\n"
+      assert said(id) == [{"A", ""}, {"B", ""}, {"", ""}]
+    end
+
+    test "a title that ends in a hash is read back with it", %{root: root} do
+      id = deck!(root, "slides/hash.md", "# A\n")
+      edit!(id, "A", %{"title" => "C #"})
+      assert disk(root, "slides/hash.md") == "# C # #\n"
+      write!(root, "slides/hash.md", "# C # #\n\nmore\n")
+      assert said(id) == [{"C #", "more"}]
+    end
+
     test "says its file is gone, keeps an edit made meanwhile until it is back", c do
       id = deck!(c.root, "slides/launch.md", @text)
       path = Path.join(c.root, "slides/launch.md")

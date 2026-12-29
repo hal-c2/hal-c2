@@ -121,7 +121,7 @@ defmodule HalC2.Space.DeckFile do
         not MapSet.member?(pairs, {above["id"], slide["id"]}) or
           says.(said[above["id"]]) != says.(above) or
           (at == 0 and top? and Slides.opens?(above, slide)),
-        form = Slides.apart(slide),
+        form <- [Slides.apart(slide)],
         form != slide["form"] do
       next = if form, do: Map.put(slide, "form", form), else: Map.delete(slide, "form")
       {"slide", slide["id"], Patch.diff(slide, next)}
