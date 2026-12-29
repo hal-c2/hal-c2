@@ -966,29 +966,47 @@ defmodule HalC2.Environment do
 
   defp custom_model(_, _, _), do: nil
 
+  @doc "The id clients pair with, made the first time and the same for the home's life."
   @spec id() :: String.t()
   def id do
     case :persistent_term.get({__MODULE__, :id}, nil) do
       nil ->
-        path = Path.join(HalC2.Paths.data_dir(), "environment-id")
-
-        id =
-          case File.read(path) do
-            {:ok, id} ->
-              String.trim(id)
-
-            {:error, :enoent} ->
-              id = uuid4()
-              File.mkdir_p!(Path.dirname(path))
-              File.write!(path, id)
-              id
-          end
-
+        id = stored_id(Path.join(HalC2.Paths.data_dir(), "environment-id"))
         HalC2.PersistentTerm.put({__MODULE__, :id}, id)
         id
 
       id ->
         id
+    end
+  end
+
+  # Whoever finds no id gets the first one stored, whatever process of this machine made
+  # it: it is written whole beside the file and linked into place. An empty file is a
+  # write that was cut short, never an id (`HalC2.Secrets.replace_empty/2`).
+  # `path` is a fixed name in the MC's own directory.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp stored_id(path) do
+    case File.read(path) do
+      {:ok, ""} ->
+        :ok = HalC2.Secrets.replace_empty(path, uuid4())
+        stored_id(path)
+
+      {:ok, id} ->
+        String.trim(id)
+
+      {:error, :enoent} ->
+        id = uuid4()
+        beside = "#{path}.#{id}"
+        File.mkdir_p!(Path.dirname(path))
+        :ok = HalC2.Paths.write_replace(beside, id, 0o600)
+        linked = File.ln(beside, path)
+        File.rm(beside)
+
+        case linked do
+          :ok -> id
+          {:error, :eexist} -> stored_id(path)
+          {:error, reason} -> raise File.Error, reason: reason, action: "link", path: path
+        end
     end
   end
 
