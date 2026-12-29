@@ -8,7 +8,7 @@
 //!     [`Commands`], the sidebar's projects, the settings sections the brick
 //!     hands over (js/settingsPages.js, those whose `requires` state is
 //!     there), each keybinding command and the shell's threads (by key
-//!     `environmentId:threadId`, subagent ones left out, and archived ones
+//!     `environmentId:threadId`, subagent ones and side chats left out, and archived ones
 //!     too unless the query finds their linked pull request, when each is
 //!     marked "Linked thread" or "Archived thread"); a thread found by
 //!     more than its title says by what ("Branch: …", "PR: #…"). From two
@@ -1741,7 +1741,7 @@ impl Palette {
             let mut threads = Vec::new();
             let mut kept = HashMap::with_capacity(before.len());
             for thread in s.threads().iter() {
-                if thread.subagent {
+                if thread.subagent || thread.side_chat {
                     continue;
                 }
                 let key = thread.key();

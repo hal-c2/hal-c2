@@ -695,6 +695,33 @@ fn a_thread_found_by_more_than_its_title_says_by_what() {
     assert_eq!(says(&hub, "", "one"), said("Shop · #zebra", ""));
 }
 
+/// Subagents and side chats show with the thread they belong to; a fork is
+/// a thread of the user's own.
+#[test]
+fn only_the_users_own_threads_are_offered() {
+    let (hub, _dir) = hub(&[]);
+    let child = |relationship: &str, side_chat: bool| {
+        json!({"title": "Checkout", "lineage": {"parentThreadId": "own",
+            "relationshipToParent": relationship, "sideChat": side_chat}})
+    };
+    thread_rows(
+        &hub,
+        &[
+            ("own", json!({"title": "Checkout"})),
+            ("fork", child("fork", false)),
+            ("aside", child("fork", true)),
+            ("agent", child("subagent", false)),
+        ],
+    );
+    invoke(&hub, "show", &[]);
+    for query in ["", "checkout"] {
+        type_query(&hub, query);
+        let listed =
+            ["own", "fork", "aside", "agent"].map(|t| index_of(&hub, "thread", &key(t)).is_some());
+        assert_eq!(listed, [true, true, false, false], "{query:?}");
+    }
+}
+
 /// Every temporary branch starts alike, so none is found by its start.
 #[test]
 fn a_temporary_branch_is_found_by_its_hex_alone() {
