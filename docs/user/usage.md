@@ -26,8 +26,10 @@ On desktop, use the environment dropdown to filter costs, tokens, and limits. Al
 environments are selected by default. The dropdown shows which environments are still scanning;
 results appear as each one responds.
 
-In the terminal, choose a provider marked **shown** to leave it out of the totals and the
-limits. The choice is remembered; choose it again to bring it back.
+To leave a provider out of the totals and the limits, clear it in the row of providers under the
+window, or in the terminal choose it where it is marked **shown**. The choice is remembered on
+that device; choose the provider again to bring it back. One you use for the first time later is
+shown.
 
 If recent work is missing or a new model shows no cost, refresh to rescan session history and
 update model pricing.
@@ -40,12 +42,16 @@ sees, from a tool HAL-C2 does not read history for, shows in that row alone. Und
 account the proxy pools is listed by its email or name with its requests and its share, the
 most used first, so you can see which account carried the load.
 
-In the terminal, press Enter on a model in **Usage** to see its tokens by type, what a million of
-them cost, how much of its input came from the cache, and its trend over the window. A model
-without a known price offers **Set price** there. **Each day** compares the providers day by day.
-Shown by cost, the page also splits the total by token type, and by speed when you used Fast or
-Ultrafast. A cost known only as a total, such as one the agent reported itself, is listed as
-**Not split**.
+Open a model in **Usage** to see its tokens by type, what a million of them cost, how much of its
+input came from the cache, and its trend over the window. On desktop and in the terminal, a model
+without a known price offers **Set price** there. **By day** (**Each day** in the terminal)
+compares the providers day by day. Shown by cost, the page also splits the total by token type,
+and by speed when you used Fast or Ultrafast. A cost known only as a total, such as one the agent
+reported itself, is listed as **Not split**. Providers and models are ranked by what you view,
+cost or tokens.
+
+Figures marked **refreshing** are the last saved ones; the exact ones replace them once your
+history has been read again.
 
 ## Set custom model prices
 
