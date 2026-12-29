@@ -294,8 +294,11 @@ defmodule HalC2.Acp do
   end
 
   defp node_command do
-    case System.get_env("HAL_C2_NODE_COMMAND") do
-      command when command in [nil, ""] -> "node"
+    # It runs Cursor, so a policy that says how Cursor starts leaves no other.
+    policy? = HalC2.ManagedPolicy.Providers.held?("cursor")
+
+    case not policy? && System.get_env("HAL_C2_NODE_COMMAND") do
+      command when command in [false, nil, ""] -> "node"
       command -> command
     end
   end
@@ -1073,6 +1076,9 @@ defmodule HalC2.Acp do
 
   defp enabled?(id, driver, instance) do
     cond do
+      HalC2.ManagedPolicy.Providers.refusal(driver) ->
+        false
+
       instance["enabled"] == false or get_in(instance, ["config", "enabled"]) == false ->
         false
 

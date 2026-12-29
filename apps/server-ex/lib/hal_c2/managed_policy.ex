@@ -14,13 +14,18 @@ defmodule HalC2.ManagedPolicy do
         "schemaVersion": 1,
         "organization": "Acme",
         "supportUrl": "https://help.acme.example",
-        "settings": {"defaultRuntimeMode": {"value": "approval-required", "locked": true}}
+        "settings": {"defaultRuntimeMode": {"value": "approval-required", "locked": true}},
+        "limits": {"maxRuntimeMode": "auto-accept-edits"}
       }
 
   `HalC2.Settings` lays the policy over the user's document as it publishes it
   (`overlay/1`) and takes it out of what is written back (`written/2`), so settings.json
-  only ever holds the user's own choices.
+  only ever holds the user's own choices. `HalC2.ManagedPolicy.Limits` holds what the MC
+  may do whatever the settings say.
   """
+
+  alias HalC2.ManagedPolicy.Limits
+  alias HalC2.ManagedPolicy.Providers
 
   @max_bytes 1_000_000
 
@@ -47,12 +52,16 @@ defmodule HalC2.ManagedPolicy do
     "worktreeSubmodules" => {:one_of, ~w(recursive top-level none)}
   }
 
+  @mode "defaultRuntimeMode"
+
+  # `limits` is missing from a policy loaded by a release that had none.
   @type t :: %{
-          organization: String.t(),
-          support_url: String.t() | nil,
-          source: String.t(),
-          defaults: map,
-          locked: map
+          required(:organization) => String.t(),
+          required(:support_url) => String.t() | nil,
+          required(:source) => String.t(),
+          required(:defaults) => map,
+          required(:locked) => map,
+          optional(:limits) => map
         }
 
   if Application.compile_env(:hal_c2, :managed_policy_seam, false) do
@@ -109,7 +118,7 @@ defmodule HalC2.ManagedPolicy do
   @spec current() :: t | nil
   def current, do: :persistent_term.get(__MODULE__, nil)
 
-  @doc "What clients are told of the policy: who set it and which settings it locks."
+  @doc "What clients are told of the policy: who set it, what it locks and what it limits."
   @spec summary() :: map | nil
   def summary do
     with %{} = policy <- current() do
@@ -118,16 +127,21 @@ defmodule HalC2.ManagedPolicy do
         "lockedSettings" => policy.locked |> Map.keys() |> Enum.sort()
       }
 
-      if policy.support_url,
-        do: Map.put(summary, "supportUrl", policy.support_url),
-        else: summary
+      for {key, value} <- [
+            {"supportUrl", policy.support_url},
+            {"limits", Limits.summary(Limits.current())}
+          ],
+          value != nil,
+          into: summary,
+          do: {key, value}
     end
   end
 
   @doc """
   `settings`, the user's document, as the policy has it: a default where the user has not
   chosen, and a locked value whatever the user or a project chose. A project's entry stays
-  in `projectSettingsOverrides` even when a locked setting was all it held.
+  in `projectSettingsOverrides` even when a locked setting was all it held. Under a cap on
+  the permission mode, the modes new threads start with are at most the cap.
   """
   @spec overlay(map) :: map
   def overlay(settings) do
@@ -140,14 +154,29 @@ defmodule HalC2.ManagedPolicy do
         |> Map.merge(settings)
         |> Map.merge(locked)
         |> each_override(&Map.drop(&1, Map.keys(locked)))
+        |> within(Limits.current())
     end
+  end
+
+  defp within(settings, limits) when limits == %{}, do: settings
+
+  defp within(settings, limits) do
+    capped = &Map.replace_lazy(&1, @mode, fn mode -> Limits.clamp(mode, limits) end)
+
+    # Unset, new threads would start with full access.
+    settings =
+      if Limits.max_mode(limits),
+        do: Map.put_new(settings, @mode, "full-access"),
+        else: settings
+
+    settings |> capped.() |> each_override(capped) |> Providers.overlay(limits)
   end
 
   @doc """
   The user's document to keep for `settings`, a whole document written by someone who read
   the policy over `stored`, the user's own. What the policy put there goes, and what it
   hid comes back. `{:error, error}`, a `ServerSettingsError`, when it changes a locked
-  setting. One that leaves a locked setting out changes nothing: an older client drops the
+  setting or goes past a limit. One that leaves a locked setting out changes nothing: an older client drops the
   keys it does not know.
   """
   @spec written(map, map) :: {:ok, map} | {:error, map}
@@ -166,12 +195,54 @@ defmodule HalC2.ManagedPolicy do
 
           locked = Map.keys(policy.locked)
 
-          {:ok,
-           settings
-           |> Map.drop(locked ++ unchosen)
-           |> Map.merge(Map.take(stored, locked))
-           |> with_hidden_overrides(stored, locked)}
+          settings
+          |> Map.drop(locked ++ unchosen)
+          |> Map.merge(Map.take(stored, locked))
+          |> with_hidden_overrides(stored, locked)
+          |> within_limits(stored, policy, Limits.current())
         end
+    end
+  end
+
+  defp within_limits(settings, _stored, _policy, limits) when limits == %{}, do: {:ok, settings}
+
+  defp within_limits(settings, stored, policy, limits) do
+    shown = overlay(stored)
+    overrides = &map(map(&1["projectSettingsOverrides"])[&2])
+
+    settings = keep_mode(settings, stored, shown)
+
+    settings =
+      each_override_by(settings, &keep_mode(&2, overrides.(stored, &1), overrides.(shown, &1)))
+
+    # A mode that was there before the cap is the user's own to keep.
+    broader? = fn entry, own ->
+      Map.has_key?(entry, @mode) and entry[@mode] != own[@mode] and
+        Limits.above?(entry[@mode], Limits.max_mode(limits))
+    end
+
+    broader =
+      broader?.(settings, stored) or
+        Enum.any?(map(settings["projectSettingsOverrides"]), fn {project, entry} ->
+          broader?.(map(entry), overrides.(stored, project))
+        end)
+
+    if broader do
+      {:error, %{refusal(policy, @mode) | "message" => Limits.mode_refusal("full-access")}}
+    else
+      with {:error, path, message} <- Providers.written(settings, stored, limits) do
+        refusal = refusal(policy, path)
+        {:error, if(message, do: %{refusal | "message" => message}, else: refusal)}
+      end
+    end
+  end
+
+  # The capped mode sent back as it was read is not a choice.
+  defp keep_mode(entry, own, shown) do
+    cond do
+      not Map.has_key?(entry, @mode) or entry[@mode] != shown[@mode] -> entry
+      Map.has_key?(own, @mode) -> Map.put(entry, @mode, own[@mode])
+      true -> Map.delete(entry, @mode)
     end
   end
 
@@ -226,17 +297,20 @@ defmodule HalC2.ManagedPolicy do
     end
   end
 
-  defp each_override(%{"projectSettingsOverrides" => %{} = overrides} = settings, fun) do
+  defp each_override(settings, fun),
+    do: each_override_by(settings, fn _, entry -> fun.(entry) end)
+
+  defp each_override_by(%{"projectSettingsOverrides" => %{} = overrides} = settings, fun) do
     overrides =
       Map.new(overrides, fn
-        {project, %{} = entry} -> {project, fun.(entry)}
+        {project, %{} = entry} -> {project, fun.(project, entry)}
         other -> other
       end)
 
     Map.put(settings, "projectSettingsOverrides", overrides)
   end
 
-  defp each_override(settings, _fun), do: settings
+  defp each_override_by(settings, _fun), do: settings
 
   defp map(%{} = map), do: map
   defp map(_other), do: %{}
@@ -296,7 +370,8 @@ defmodule HalC2.ManagedPolicy do
 
   defp parse({source, text}) do
     with {:ok, document} <- decode(text),
-         :ok <- known(document, ~w(schemaVersion organization supportUrl settings), "a policy"),
+         :ok <-
+           known(document, ~w(schemaVersion organization supportUrl settings limits), "a policy"),
          :ok <- expect(document["schemaVersion"] == 1, "schemaVersion must be 1"),
          :ok <- expect(text?(document["organization"]), "organization must be a name"),
          :ok <-
@@ -304,7 +379,14 @@ defmodule HalC2.ManagedPolicy do
              not Map.has_key?(document, "supportUrl") or text?(document["supportUrl"]),
              "supportUrl must be an address"
            ),
-         {:ok, settings} <- settings(Map.get(document, "settings", %{})) do
+         {:ok, settings} <- settings(Map.get(document, "settings", %{})),
+         {:ok, limits} <- Limits.parse(Map.get(document, "limits", %{})),
+         :ok <-
+           expect(
+             not is_map_key(settings, @mode) or
+               not Limits.above?(settings[@mode]["value"], Limits.max_mode(limits)),
+             "settings.defaultRuntimeMode is above limits.maxRuntimeMode"
+           ) do
       {locked, defaults} = Enum.split_with(settings, fn {_, entry} -> entry["locked"] end)
 
       values = fn entries ->
@@ -317,7 +399,8 @@ defmodule HalC2.ManagedPolicy do
          support_url: document["supportUrl"] && String.trim(document["supportUrl"]),
          source: source,
          defaults: values.(defaults),
-         locked: values.(locked)
+         locked: values.(locked),
+         limits: limits
        }}
     else
       {:error, reason} -> {:error, source, reason}
@@ -360,22 +443,25 @@ defmodule HalC2.ManagedPolicy do
   defp setting(key, _entry),
     do: {:error, "settings.#{key} is not a setting this version of HAL-C2 can manage"}
 
-  defp known(map, keys, where) do
+  @doc false
+  def known(map, keys, where) do
     case Enum.sort(Map.keys(map) -- keys) do
       [] -> :ok
       [key | _] -> {:error, "#{key} is not a key this version of HAL-C2 knows in #{where}"}
     end
   end
 
-  defp expect(true, _reason), do: :ok
-  defp expect(false, reason), do: {:error, reason}
+  @doc false
+  def expect(true, _reason), do: :ok
+  def expect(false, reason), do: {:error, reason}
 
   # Clients trim the texts of the settings, and one that wrote a locked text back trimmed
   # would be refused every save.
   defp kept(value) when is_binary(value), do: String.trim(value)
   defp kept(value), do: value
 
-  defp text?(value), do: is_binary(value) and String.trim(value) != ""
+  @doc false
+  def text?(value), do: is_binary(value) and String.trim(value) != ""
 
   defp valid?(:boolean, value), do: is_boolean(value)
   defp valid?(:text, value), do: is_binary(value)

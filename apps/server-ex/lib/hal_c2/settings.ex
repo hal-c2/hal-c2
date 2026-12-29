@@ -193,12 +193,23 @@ defmodule HalC2.Settings do
     unless provider_on?(settings, project_id, instance) do
       name = HalC2.ThreadMove.provider_name(instance)
 
-      if project_switch(settings, project_id, instance) == false,
-        do:
-          "#{name} is turned off for this project. Turn it on in the project's provider settings or pick another provider.",
-        else:
+      cond do
+        refusal = provider_disallowed(settings, instance) ->
+          refusal
+
+        project_switch(settings, project_id, instance) == false ->
+          "#{name} is turned off for this project. Turn it on in the project's provider settings or pick another provider."
+
+        true ->
           "#{name} is turned off on this MC. Turn it on in provider settings or pick another provider."
+      end
     end
+  end
+
+  @doc "Why the machine's policy keeps `instance` from running, or nil where it does not."
+  def provider_disallowed(settings \\ settings(), instance) do
+    driver = map(map(settings["providerInstances"])[instance])["driver"] || instance
+    HalC2.ManagedPolicy.Providers.refusal(driver)
   end
 
   @doc """
@@ -234,6 +245,9 @@ defmodule HalC2.Settings do
       when is_binary(message),
       do: message
 
+  def disabled_reason(%{"enabled" => false, "instanceId" => id}),
+    do: provider_disallowed(id) || "Provider instance is disabled."
+
   def disabled_reason(%{"enabled" => false}), do: "Provider instance is disabled."
   def disabled_reason(_provider), do: nil
 
@@ -266,8 +280,11 @@ defmodule HalC2.Settings do
     case get_in(settings, ["projectSettingsOverrides", project_id]) do
       %{"providerInstances" => %{} = switches} ->
         case switches[instance] do
-          %{"enabled" => on} when is_boolean(on) -> on
-          _ -> nil
+          %{"enabled" => on} when is_boolean(on) ->
+            on and provider_disallowed(settings, instance) == nil
+
+          _ ->
+            nil
         end
 
       _ ->
@@ -280,9 +297,12 @@ defmodule HalC2.Settings do
   @doc """
   The `enabled` switch settings carry for `instance`: its `providerInstances` entry's,
   else its driver's in `providers`; nil where neither says. `resolve/2` writes a
-  project's switch to the same place.
+  project's switch to the same place. One the machine's policy does not allow is off.
   """
-  def switch(settings, instance) do
+  def switch(settings, instance),
+    do: if(provider_disallowed(settings, instance), do: false, else: chosen(settings, instance))
+
+  defp chosen(settings, instance) do
     case get_in(settings, ["providerInstances", instance]) do
       %{"enabled" => on} when is_boolean(on) ->
         on

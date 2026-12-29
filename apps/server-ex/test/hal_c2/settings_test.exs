@@ -802,6 +802,34 @@ defmodule HalC2.SettingsTest do
     assert HalC2.Mcp.Tools.Threads.constraints(env_off) == ["Provider instance is disabled."]
   end
 
+  test "a provider the policy does not allow is off for every project, and says who says so" do
+    dir = HalC2.Test.TmpDir.create!()
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    assert {:ok, _} =
+             put(%{
+               "providerInstances" => %{
+                 "cursor-work" => %{"driver" => "cursor", "enabled" => true}
+               }
+             })
+
+    limits = %{"providers" => %{"allowedDrivers" => ["claudeAgent", "codex"]}}
+    HalC2.Test.Policy.deploy(dir, HalC2.Test.Policy.document(%{}, %{"limits" => limits}))
+    :ok = HalC2.ManagedPolicy.load()
+    settings = Settings.settings()
+
+    for id <- ~w(cursor cursor-work grok) do
+      refute Settings.provider_on?(settings, "p", id)
+      assert Settings.provider_off(settings, nil, id) =~ "Acme's policy does not allow"
+      entry = %{"instanceId" => id, "enabled" => false}
+      assert Settings.disabled_reason(entry) =~ "Acme's policy does not allow"
+    end
+
+    assert Settings.provider_off(settings, nil, "codex") == nil
+    # It is still the user's, for when the policy goes.
+    assert settings["providerInstances"]["cursor-work"]["enabled"] == true
+  end
+
   test "an instance's driver setting is its own, else its driver's, and blank is unset" do
     assert {:ok, _} =
              put(%{

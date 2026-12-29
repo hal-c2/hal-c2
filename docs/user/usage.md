@@ -40,6 +40,10 @@ sees, from a tool HAL-C2 does not read history for, shows in that row alone. Und
 account the proxy pools is listed by its email or name with its requests and its share, the
 most used first, so you can see which account carried the load.
 
+In the terminal, press Enter on a model in **Usage** to see its tokens by type, what a million of
+them cost, how much of its input came from the cache, and its trend over the window. A model
+without a known price offers **Set price** there.
+
 ## Set custom model prices
 
 On desktop, open the environment dropdown on **Usage**, then choose **Model prices** to add,

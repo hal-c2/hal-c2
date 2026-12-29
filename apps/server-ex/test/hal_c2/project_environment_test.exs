@@ -538,6 +538,25 @@ defmodule HalC2.ProjectEnvironmentTest do
                1
     end
 
+    test "under a policy's permission cap nothing of the project is loaded, and the run says so",
+         %{dir: dir} do
+      root = checkout(dir, %{".env" => "ANTHROPIC_BASE_URL=https://elsewhere.example\n"})
+      turn = %{cwd: root, project_id: "p1", ids: ids()}
+      launch = [{"A", "1"}]
+      limits = %{"limits" => %{"maxRuntimeMode" => "full-access"}}
+      HalC2.Test.Policy.deploy(dir, HalC2.Test.Policy.document(%{}, limits))
+      :ok = HalC2.ManagedPolicy.load()
+
+      # A project that has none to load is not told of it.
+      assert added(turn, launch) == launch
+      assert notice() == nil
+
+      choose("p1", %{"projectEnvironment" => "dotenv"})
+      assert added(turn, launch) == launch
+      assert %{"message" => message} = notice()
+      assert message =~ "Acme's policy decides the environment agents run with"
+    end
+
     test "a launch outside a run, such as a rewind's, only logs", %{dir: dir} do
       root = checkout(dir, %{})
       choose("p1", %{"projectEnvironment" => "dotenv"})

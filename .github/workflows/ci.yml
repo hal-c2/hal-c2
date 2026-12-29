@@ -180,6 +180,12 @@ jobs:
       - name: Every feature file runs in exactly one MC scenarios job
         run: python3 .github/scripts/ci-changes.test.py
 
+      - name: A failed main check or weekly release build files one issue
+        run: python3 .github/scripts/check-issue.test.py
+
+      - name: A release refuses the wrong Node or CEF before it builds
+        run: python3 apps/desktop/scripts/stage-runtime.test.py
+
       # Fail fast (the header): on a pull request the run's other jobs stop and their
       # runners go back to the queue. From the workspace, so it runs when checkout failed.
       - name: Fail fast

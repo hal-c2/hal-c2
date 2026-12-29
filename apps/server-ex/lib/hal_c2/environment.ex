@@ -652,6 +652,7 @@ defmodule HalC2.Environment do
         |> with_binary()
         |> with_secrets(settings)
         |> with_problem(settings)
+        |> with_policy(settings)
         |> without_secrets(settings)
         |> with_resume()
         |> with_route())
@@ -706,6 +707,19 @@ defmodule HalC2.Environment do
   end
 
   defp with_problem(entry, _settings), do: entry
+
+  # One the machine's policy does not allow says so where a provider that is off does.
+  defp with_policy(%{"instanceId" => id} = entry, settings) do
+    case HalC2.Settings.provider_disallowed(settings, id) do
+      nil ->
+        entry
+
+      message ->
+        Map.merge(entry, %{"enabled" => false, "status" => "disabled", "message" => message})
+    end
+  end
+
+  defp with_policy(entry, _settings), do: entry
 
   # Why an instance does not work often quotes what its CLI or its plugin said, which
   # can hold a key the instance gave it.

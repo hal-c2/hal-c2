@@ -9,11 +9,22 @@ describe("filetypeForPath", () => {
     expect(filetypeForPath("lib/util.js")).toBe("javascript");
     expect(filetypeForPath("README.md")).toBe("markdown");
     expect(filetypeForPath("build.zig")).toBe("zig");
+    expect(filetypeForPath("lib/cart.exs")).toBe("elixir");
+  });
+
+  it("reads a dialect with its language's grammar", () => {
+    for (const name of ["start.asm", "start.s", "start.S", "start.nasm"]) {
+      expect(filetypeForPath(`boot/${name}`)).toBe("asm");
+    }
+    expect(filetypeForPath("game/player.luau")).toBe("lua");
+    expect(filetypeForPath("site/page.xsl")).toBe("xml");
+    expect(filetypeForPath("site/page.XSLT")).toBe("xml");
   });
 
   it("returns undefined for unknown or extensionless paths", () => {
     expect(filetypeForPath("data.toml")).toBeUndefined();
     expect(filetypeForPath("Makefile")).toBeUndefined();
+    expect(filetypeForPath("odd.constructor")).toBeUndefined();
     expect(filetypeForPath(".gitignore")).toBeUndefined();
   });
 });

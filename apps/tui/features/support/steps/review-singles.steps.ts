@@ -3,17 +3,20 @@
 // MC does, and the viewer must show those files, lines and counts, and say what is missing.
 import { expect } from "bun:test";
 import type { ReviewDiffFileStat, TurnId } from "@hal-c2/contracts";
+import { CodeRenderable, type Renderable } from "@opentui/core";
 
+import type { TuiFilesState } from "../../../src/host/filesState.ts";
 import { step } from "../../steps.ts";
 import { hostMode, ready, scm, setDetail, settle } from "../gitWorld.ts";
 import { checkpoint, clickText, latestTurn, message, recorded } from "../threadWorld.ts";
-import { findObject, type World } from "../world.ts";
+import { findObject, pressKey, type World } from "../world.ts";
+import { openFile } from "./files.steps.ts";
 import { command, pick } from "./slice-repository.steps.ts";
 
 interface DiffState {
   scopeLabel: string;
   focusPath: string | null;
-  files: Array<{ path: string; body: string }>;
+  files: Array<{ key: string; path: string; body: string }>;
 }
 const diffState = (ctx: World) => ctx.host!.state.get("diff") as DiffState;
 const shownPaths = (ctx: World) => diffState(ctx).files.map((file) => file.path);
@@ -328,4 +331,101 @@ step("the turn diff still includes the new file", async (ctx: World) => {
   expect(shownPaths(ctx)).toEqual(["new.ts"]);
   expect(headerRow(screen, "new.ts")).toContain("new.ts  · added");
   expect(screen).toMatch(/1 \+ the agent was here/);
+});
+
+// --- a dialect read as its language ------------------------------------------------------------
+
+/** What a file of each language holds, and the words its grammar tells apart. */
+const DIALECTS: Record<string, { lines: string[]; words: Record<string, Scope> }> = {
+  Assembly: {
+    lines: ["global _start ; the entry", "_start:", "  mov eax, 60"],
+    words: { "; the entry": "comment", global: "function", "60": "number", mov: "function" },
+  },
+  Lua: {
+    lines: ["-- the player", "local function hit(by)", "  return 60", "end"],
+    words: { "-- the player": "comment", local: "keyword", hit: "function", "60": "number" },
+  },
+  XML: {
+    lines: ["<!-- the page -->", '<xsl:template match="cart">', "</xsl:template>"],
+    words: { "<!-- the page -->": "comment", "xsl:template": "keyword", cart: "string" },
+  },
+};
+type Scope = "comment" | "function" | "keyword" | "number" | "string";
+
+/** The colours `Diff` and `Code` give a scope (opentui-qml's default syntax style). */
+const SCOPE_COLOURS: Record<Scope, string> = {
+  comment: "#7f848e",
+  function: "#61afef",
+  keyword: "#c678dd",
+  number: "#d19a66",
+  string: "#98c379",
+};
+
+interface DialectWorld extends World {
+  /** The language's words and the colours they had, in the diff and in the opened file. */
+  coloured?: Array<{ where: string; words: Record<string, string | undefined> }>;
+  dialect?: string;
+}
+
+const dialectOf = (path: string) =>
+  /\.luau$/.test(path) ? "Lua" : /\.xslt?$/.test(path) ? "XML" : "Assembly";
+
+/** The colour of each word on screen once the highlighter has read `objectName`'s code. */
+async function wordColours(ctx: World, objectName: string, words: ReadonlyArray<string>) {
+  await settle(ctx);
+  const code = findObject(ctx, objectName) as unknown as { renderable: Renderable };
+  const drawn = [code.renderable];
+  for (const each of drawn) {
+    drawn.push(...each.getChildren());
+    if (each instanceof CodeRenderable) await each.highlightingDone;
+  }
+  await settle(ctx);
+  const spans = ctx.app!.setup.captureSpans().lines.flatMap((line) => line.spans);
+  return Object.fromEntries(
+    words.map((word) => {
+      const [r, g, b] = spans.find((span) => span.text.trim() === word)?.fg.toInts() ?? [];
+      const hex = [r, g, b].map((part) => (part ?? 0).toString(16).padStart(2, "0")).join("");
+      return [word, r === undefined ? undefined : `#${hex}`];
+    }),
+  );
+}
+
+step("the diff changes {string}", (ctx: DialectWorld, path: string) => {
+  scm(ctx);
+  ctx.dialect = dialectOf(path);
+  const { lines } = DIALECTS[ctx.dialect]!;
+  ctx.fake!.server.reviewDiffs.set("working-tree:all", added(path, ...lines));
+  ctx.fake!.override("listEntries", async () => [{ path, kind: "file" }] as never);
+  ctx.fake!.override("readFile", async () => ({
+    contents: `${lines.join("\n")}\n`,
+    truncated: false,
+  }));
+});
+
+step(
+  "the user reviews the working tree or opens {string}",
+  async (ctx: DialectWorld, path: string) => {
+    const words = Object.keys(DIALECTS[ctx.dialect!]!.words);
+    expect(headerRow(await review(ctx), path)).toBeDefined();
+    const inDiff = await wordColours(ctx, `diffBody-${diffState(ctx).files[0]!.key}`, words);
+    await pressKey(ctx, "Esc");
+    expect(hostMode(ctx)).not.toBe("diff");
+    await openFile(ctx, path);
+    expect((ctx.host!.state.get("files") as TuiFilesState).viewer).toMatchObject({ path });
+    ctx.coloured = [
+      { where: "the diff", words: inDiff },
+      { where: "the opened file", words: await wordColours(ctx, "fileViewerCode", words) },
+    ];
+  },
+);
+
+step("the file is shown with the highlighting of {word}", (ctx: DialectWorld, language: string) => {
+  const { words } = DIALECTS[language]!;
+  const expected = Object.fromEntries(
+    Object.entries(words).map(([word, scope]) => [word, SCOPE_COLOURS[scope]]),
+  );
+  expect(ctx.coloured).toEqual([
+    { where: "the diff", words: expected },
+    { where: "the opened file", words: expected },
+  ]);
 });
