@@ -30,6 +30,8 @@ const FILES: Record<string, string> = { "data/q3.csv": "Region,Total\nNorth,12\n
 interface LinkedWorld extends TurnWorld {
   /** The only files on disk, by full path; without it every file is there. */
   onDisk?: ReadonlyArray<string>;
+  /** What the link on screen reads, when it is not a file's. */
+  linkWords?: string;
 }
 
 const textOf = (path: string) =>
@@ -192,7 +194,7 @@ step("the agent's reply links {string}", (ctx: LinkedWorld, link: string) =>
   answer(ctx, `It is in [the file](${link}).`),
 );
 step("the user opens the link", async (ctx: LinkedWorld) => {
-  await clickText(ctx, "the file");
+  await clickText(ctx, ctx.linkWords ?? "the file");
   await settleUi(ctx);
 });
 step("the user opens the link {string}", async (ctx: LinkedWorld, link: string) => {

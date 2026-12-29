@@ -257,7 +257,7 @@ Feature: Forking threads and merging work back
     Then the fork is listed by its title once the MC confirms it exists
 
   # Upstream #20747: opening a deleted thread from the timeline stays on the current thread.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Opening a related thread that was deleted stays where the user is
     Given the timeline of "Plan billing" links to a thread that has been deleted
     When the user opens the link

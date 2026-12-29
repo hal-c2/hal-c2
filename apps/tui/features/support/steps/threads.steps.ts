@@ -1041,6 +1041,40 @@ step(/^the (?:thread is still called|title stays) "([^"]*)"$/, async (ctx: World
   await expectListed(ctx, title);
 });
 
+step("the user started renaming {string} in the header", async (ctx: World, title: string) => {
+  addThread(ctx, title);
+  addThread(ctx, "Other work");
+  await ui(ctx);
+  await selectThread(ctx, title);
+  // The header stands once the thread's own snapshot is in.
+  const { id, projectId } = threadNamed(ctx, title);
+  ctx.fake!.emitThread({ ...thread(), id, projectId, title } as never);
+  await flush(ctx);
+  const header = rectOf(ctx, "conversationTitle");
+  await click(ctx, { x: header.x + 1, y: header.y });
+  await chooseMenuItem(ctx, "Rename thread");
+  expect(findObject(ctx, "renameInput").get("text")).toBe(title);
+});
+
+step("the thread was renamed to {string} on another device", async (ctx: World, title: string) => {
+  const open = (overlay(ctx) as { title: string }).title;
+  change(ctx, () => Object.assign(threadNamed(ctx, open), { title }));
+  await flush(ctx);
+});
+
+step(/^the user (clicks away|presses Enter) without typing$/, async (ctx: World, leaves) => {
+  if (leaves === "clicks away") await selectThread(ctx, "Other work");
+  else await pressKey(ctx, "Enter");
+  await flush(ctx);
+});
+
+step("the thread keeps the title {string}", async (ctx: World, title: string) => {
+  // The prompt is gone, and it wrote nothing on its way out.
+  expect(findObject(ctx, "renameInput").get("visible")).toBe(false);
+  expect(callsTo(ctx, "renameThread")).toEqual([]);
+  await expectListed(ctx, title);
+});
+
 // --- Settle -----------------------------------------------------------------
 
 step("the server supports settling threads", (ctx: World) => {

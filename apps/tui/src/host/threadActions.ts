@@ -787,8 +787,10 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         const thread = threadFromPayload(payload);
         const title = field(payload, "title");
         if (typeof title === "string") {
+          // Left as it was opened, it keeps a title another device gave the thread meanwhile.
+          const untouched = overlay?.kind === "rename" && title === overlay.title;
           if (overlay?.kind === "rename") closeOverlay();
-          if (thread) rename(thread, title);
+          if (thread && !untouched) rename(thread, title);
           return true;
         }
         if (thread) runMenuAction(thread, "rename");
