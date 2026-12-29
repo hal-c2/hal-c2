@@ -621,11 +621,14 @@ fn register_people(steps: &mut Steps) {
         |world, _, _| {
             check(
                 world,
-                r#"
+                r##"
                 const x = page.world.xd * 16 + 8, floor = find("officeFloor").getContext("2d");
-                for (let y = 0; y < 5 * 16; y++)
-                    same(floor.getImageData(x, y, 1, 1).data[3], 255, "how solid the wall is at " + y);
-                "#,
+                for (let y = 0; y < 5 * 16; y++) {
+                    // In a wall's own colours: the floor shows through a hole.
+                    const colour = "#" + Array.from(floor.getImageData(x, y, 1, 1).data).slice(0, 3).map(v => v.toString(16).padStart(2, "0")).join("");
+                    want(["#4a4038", "#5d544b", "#6c6258"].includes(colour), "the wall is " + colour + " at " + y);
+                }
+                "##,
             )
         },
     );
@@ -751,7 +754,21 @@ fn register_size(steps: &mut Steps) {
             )
         },
     );
-    steps.step(r"(?:then )?it has (\d+) threads", |world, c, _| {
+    steps.step(r"it has (\d+) threads", |world, c, _| {
+        let people = many(count(&c[0])?, "t", None);
+        becomes(world, |now| *now = people)
+    });
+    steps.step(r"then it has (\d+) threads", |world, c, _| {
+        // Once the desks of those who came in before are in and drawn.
+        check(
+            world,
+            r#"runUntil(() => page.moves === 0, 6000, "the newcomers' desks are never in");"#,
+        )?;
+        settled(world)?;
+        check(
+            world,
+            r#"same(page.markPaints - before.marks, newcomers.length, "how many of the newcomers' marks were drawn");"#,
+        )?;
         let people = many(count(&c[0])?, "t", None);
         becomes(world, |now| *now = people)
     });
@@ -984,8 +1001,8 @@ fn register_size(steps: &mut Steps) {
             r#"
             want(page.world === first.world, "the office was built again");
             same(page.floorPaints, first.paints, "how often it was drawn");
-            // The marks of the desks that came in, once each.
-            want(page.markPaints - first.marks <= 8, "marks were drawn " + (page.markPaints - first.marks) + " times");
+            // Only the marks of the eight desks that came in, once each.
+            same(page.markPaints - first.marks, 8, "how many marks were drawn");
             "#,
         )
     });
@@ -1259,12 +1276,12 @@ fn register_reviewers(steps: &mut Steps) {
                 r##"
                 want(inCorner("r0"), "it sits elsewhere");
                 runUntil(() => atDesk("r0"), 1500, "it is not at its desk");
-                const pod = pods()[corner()], left = pod.x * 16, right = page.world.xd * 16;
+                const pod = pods()[corner()], left = pod.x * 16, right = left + 6 * 16;
                 same(pod.y, Math.min(...pods().map(p => p.y)), "how far down the corner is");
                 const board = page.world.boards.find(b => b.review);
                 want(board && board.x + 38 > left && board.x < right, "its whiteboard is not over it");
                 const x = (page.world.xd - 2) * 16 + 1;
-                want(x + 30 > left && x < right + 16, "the sign is not over it");
+                want(x + 30 > left && x < right, "the sign is not over it");
                 const floor = find("officeFloor");
                 want(pixels(floor, "#2f7a55", x, 14, 30, 11) > 100 && pixels(floor, "#f2efe8", x, 14, 30, 11) > 30, "the sign is not painted");
                 "##,

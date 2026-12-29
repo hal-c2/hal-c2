@@ -266,7 +266,7 @@ Feature: Office
       And they are a mix of women and men
       And a thread drawn again after the page reopens looks as it did
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: Some workers are cats and dogs
       Given the office has a thread with 20 workers
       Then some of its workers are drawn as cats and some as dogs
@@ -284,7 +284,7 @@ Feature: Office
       Then nobody stands on a desk, a wall or any other furniture
       And no two people stop on the same spot
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: The wall between the office and the break room has no hole
       Given the office has grown its break room
       Then the wall between the rooms is painted from the top wall down to the floor
@@ -464,7 +464,7 @@ Feature: Office
       When the user hovers its person
       Then a card names "Fix the parser", its project, its agent and model, and that it is testing
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The office grows by pods when people outnumber its desks
       Given the page is 1200 by 760
       And the office has 40 threads, at its 40 desks outside the review corner
@@ -474,7 +474,7 @@ Feature: Office
       And everyone else keeps their desk
       And the office is drawn again once, for its new size
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The office grows into the grid of pods that shows it biggest
       Given the page is 1600 by 900
       When the office has 70 threads
@@ -484,7 +484,7 @@ Feature: Office
       Then the office has fewer pods to a row than before
       And everyone keeps their desk and walks there from where they were
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario Outline: An office of six pods is two rows of three in an ordinary window
       Given the page is <width> by <height>
       When the office has 12 threads
@@ -640,7 +640,7 @@ Feature: Office
       And then another thread comes in
       Then the office grows, so everyone has a desk
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The office is never smaller than six pods
       Given the page is 1200 by 760
       And the office has 75 threads
@@ -660,7 +660,7 @@ Feature: Office
       When the office page opens
       Then each person sits at a desk that is already there
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: A full office says it is being set up until everyone in it is drawn
       Given the office has 40 threads
       When the office page opens
@@ -885,7 +885,7 @@ Feature: Office
       When a reviewer in the corner leaves
       Then the others keep their desks
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: A reviewer team out of a full corner seats its newcomers by its own desks
       Given the review corner is full and a reviewer with a worker sits at the pod under it
       And the pod beside the corner empties
@@ -913,13 +913,13 @@ Feature: Office
       Then the reviewer sits in the review corner
       And the thread and its other worker sit together on the floor
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: A reviewer delegated to by a thread that is no reviewer sits next to a full corner
       Given the review corner is full and a thread with a worker sits across the office from it
       When the thread delegates to a reviewer
       Then the reviewer sits at the pod next to the review corner, not by the thread
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: A planner that turns out to be a reviewer goes to the review whiteboard
       Given the office has a worker planning whose lead is not in yet
       When its lead comes in as a reviewer, making the worker one too
@@ -1000,7 +1000,7 @@ Feature: Office
       And the office has a thread in "fun"
       Then its desk shows "🎉" in pixels
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: A desk shows its project's logo in pixels, over its monogram while it loads
       Given the project "logo" has a logo in the sidebar
       And the office has a thread in "logo"

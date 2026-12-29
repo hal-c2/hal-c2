@@ -102,6 +102,17 @@ plugins/office.feature:A project's new icon reaches its desks
 plugins/office.feature:A desk nobody has shows no project
 plugins/office.feature:A reviewer's desk shows no project
 plugins/office.feature:Hovering a person shows its project's icon and that it is reviewing
+plugins/office.feature:Some workers are cats and dogs
+plugins/office.feature:The wall between the office and the break room has no hole
+plugins/office.feature:The office grows by pods when people outnumber its desks
+plugins/office.feature:The office grows into the grid of pods that shows it biggest
+plugins/office.feature:An office of six pods is two rows of three in an ordinary window *
+plugins/office.feature:The office is never smaller than six pods
+plugins/office.feature:A full office says it is being set up until everyone in it is drawn
+plugins/office.feature:A reviewer team out of a full corner seats its newcomers by its own desks
+plugins/office.feature:A reviewer delegated to by a thread that is no reviewer sits next to a full corner
+plugins/office.feature:A planner that turns out to be a reviewer goes to the review whiteboard
+plugins/office.feature:A desk shows its project's logo in pixels, over its monogram while it loads
 settings/usage-limit-sources.feature
 planning/planner.feature
 source-control/agent-code-review.feature

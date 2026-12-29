@@ -1884,9 +1884,12 @@ plugins/keymaps.feature: Resetting keybindings removes every override
 plugins/office.feature: A desk for a project the sidebar has no icon for shows its first letter
 plugins/office.feature: A desk nobody has shows no project
 plugins/office.feature: A desk shows its project's emoji
+plugins/office.feature: A desk shows its project's logo in pixels, over its monogram while it loads
 plugins/office.feature: A desk shows its project's monogram in its colour
+plugins/office.feature: A full office says it is being set up until everyone in it is drawn
 plugins/office.feature: A person asking the user something does not slack off
 plugins/office.feature: A person whose agent asks something shows a question mark
+plugins/office.feature: A planner that turns out to be a reviewer goes to the review whiteboard
 plugins/office.feature: A project's new icon reaches its desks
 plugins/office.feature: A reviewer at an ordinary desk counts as one of those
 plugins/office.feature: A reviewer delegated to by a thread that is no reviewer sits in the review corner
@@ -1913,6 +1916,7 @@ plugins/office.feature: People keep their desks as others come and go
 plugins/office.feature: Reviewers past the corner sit on the floor, and every other thread keeps a desk
 plugins/office.feature: Reviewers past the corner's desks sit at the nearest desks on the floor
 plugins/office.feature: Reviewers sit in the review corner
+plugins/office.feature: Some workers are cats and dogs
 plugins/office.feature: Someone in the review corner who is no reviewer leaves it
 plugins/office.feature: Someone reading who leaves the review corner on a full floor gets a floor desk
 plugins/office.feature: The office grows by pods when people outnumber its desks
@@ -1921,6 +1925,7 @@ plugins/office.feature: The office grows into the grid of pods that shows it big
 plugins/office.feature: The office is never smaller than six pods
 plugins/office.feature: The people there when the office opens are already at their desks
 plugins/office.feature: The review whiteboard shows a checklist beside a diff
+plugins/office.feature: The wall between the office and the break room has no hole
 plugins/office.feature: Workers sit near the thread that delegated to them
 plugins/plugin-catalog.feature: A member's MC plugins are listed once the cluster learns it
 plugins/plugin-catalog.feature: An unverified plugin asks for confirmation before it loads
