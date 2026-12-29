@@ -106,7 +106,7 @@ export function createAgentSetup(options: {
       }
       // The MC came back without it: the shell went with the MC that ran it.
       if (event.type === "snapshot" && mine.length === 0) {
-        for (const id of [...shells]) over(id);
+        for (const id of shells) over(id);
       }
     });
     job = { wasOpen, shells, first: null, unfollow, ended: next.ended };

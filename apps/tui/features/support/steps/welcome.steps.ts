@@ -143,8 +143,8 @@ step("the Welcome page is open", async (ctx: WelcomeWorld) => {
   onWelcome(ctx);
 });
 
-step("the user chooses {string}", async (ctx: WelcomeWorld, label: string) => {
-  await chooseRow(ctx, label);
+step('the user chooses "Add more agents"', async (ctx: WelcomeWorld) => {
+  await chooseRow(ctx, "Add more agents");
 });
 
 /** The rows between "Add more agents" and "Check again", in order. */
