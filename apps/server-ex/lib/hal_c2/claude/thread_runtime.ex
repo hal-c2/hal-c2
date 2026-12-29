@@ -41,6 +41,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   alias HalC2.Orchestration.{
     AppliedModel,
+    Compact,
     ContinuationRetry,
     Entities,
     Handoff,
@@ -3595,9 +3596,12 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # Whether the turn is the user's "/compact" that a usage limit stopped: Claude ends it
   # as a success, and says the compaction failed only as it happened. Failed for any
-  # other reason, the command itself still ran (Upstream #19583).
+  # other reason, the command itself still ran (Upstream #19583), but one the MC sent to an
+  # idle thread failed whatever stopped it: nobody else would say so.
   defp limited_compact?(%{"local_command" => "compact"}, %{compact_error: _} = turn),
-    do: Map.get(turn, :limits, %{}) != %{} or turn[:rate_limited] == true
+    do:
+      Map.get(turn, :limits, %{}) != %{} or turn[:rate_limited] == true or
+        Compact.idle?(get_in(turn, [:ids, :message]))
 
   defp limited_compact?(_result, _turn), do: false
 
@@ -4308,7 +4312,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       |> flush()
       |> ensure_item(native, :compaction, %{
         "driver" => "claudeAgent",
-        "title" => "Compacting context"
+        "title" => Compact.title(turn.ids[:message], :running)
       })
       |> put_in([:turn, :compacting], native)
     end
@@ -4359,7 +4363,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     left = count.("post_tokens")
 
     fields =
-      %{"driver" => "claudeAgent", "title" => "Context compacted"}
+      %{"driver" => "claudeAgent", "title" => Compact.title(turn.ids[:message], :completed)}
       |> then(&if(before, do: Map.put(&1, "beforeTokenCount", before), else: &1))
       |> then(&if(left, do: Map.put(&1, "afterTokenCount", left), else: &1))
 

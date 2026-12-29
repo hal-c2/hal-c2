@@ -362,6 +362,7 @@ export function buildThreadReplyTurn(input: {
   readonly dispatchMode?: "queue" | "steer";
   /** Start a new provider conversation with this message (the MC reports `threadFreshSessions`). */
   readonly freshSession?: boolean;
+  readonly compactFirst?: boolean;
 }) {
   return {
     threadId: input.thread.id,
@@ -376,6 +377,7 @@ export function buildThreadReplyTurn(input: {
     interactionMode: input.thread.interactionMode,
     ...(input.dispatchMode ? { dispatchMode: input.dispatchMode } : {}),
     ...(input.freshSession ? { freshSession: true } : {}),
+    ...(input.compactFirst ? { compactFirst: true } : {}),
     ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
     ...(input.modelSelection && input.selectionBase !== undefined
       ? { selectionBase: input.selectionBase }
@@ -1185,6 +1187,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     ids?: TuiSendIds,
     /** Start a new provider conversation with this message, with nothing handed over. */
     freshSession?: boolean,
+    /** Compact the long idle conversation before it, as the user was offered. */
+    compactFirst?: boolean,
   ) => Promise<number | undefined>;
   /**
    * Uploads a file for a message or an answer to name, to the MC of `machineId` (null is the
@@ -1941,6 +1945,7 @@ export function makeTuiClient(
       dispatchMode,
       ids,
       freshSession,
+      compactFirst,
     ) =>
       runtime.runPromise(
         Effect.gen(function* () {
@@ -1960,6 +1965,7 @@ export function makeTuiClient(
                 ...(context ? { context } : {}),
                 ...(dispatchMode ? { dispatchMode } : {}),
                 ...(freshSession ? { freshSession } : {}),
+                ...(compactFirst ? { compactFirst } : {}),
               }),
             }),
           );

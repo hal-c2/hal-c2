@@ -199,6 +199,8 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly dispatchMode?: "auto" | "queue" | "steer" | "restart" | "start";
   /** Start a new provider conversation with this message; only where `threadFreshSessions` is reported. */
   readonly freshSession?: boolean;
+  /** The user left on the offer to compact the long idle thread first (`state/compact-offer`). */
+  readonly compactFirst?: boolean;
 }
 
 export interface InterruptThreadTurnInput extends ThreadCommandInput {
@@ -813,6 +815,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       ? { deliveryIntent: requestedMode }
       : {}),
     ...(input.freshSession ? { freshSession: true } : {}),
+    ...(input.compactFirst ? { compactFirst: true } : {}),
     dispatchMode,
   });
 });

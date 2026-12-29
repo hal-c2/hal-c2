@@ -56,7 +56,8 @@ function summarizeThreadRun(
  * The run with the highest ordinal, passing over runs that did none of the work: held for
  * the user and never started (still queued, or cancelled while held), since a run that
  * passed a held queue is numbered below the held run it passed, and any other cancelled
- * before it started, unless the thread has no other. As the MC's
+ * before it started, unless the thread has no other. Nor is a compaction the MC started for an
+ * idle thread the thread's own work, unless it failed. As the MC's
  * `HalC2.Projection.Shell.latest_run/1`.
  */
 export function latestUnheldRun(
@@ -64,10 +65,16 @@ export function latestUnheldRun(
 ): OrchestrationV2ThreadProjection["runs"][number] | null {
   const unheld = (run: OrchestrationV2ThreadProjection["runs"][number]) =>
     !((run.status === "queued" || run.status === "cancelled") && run.queueHeld);
+  const compactions = new Set(
+    projection.messages.flatMap((message) => (message.idleCompaction ? [message.id] : [])),
+  );
+  const quiet = (run: OrchestrationV2ThreadProjection["runs"][number]) =>
+    run.status !== "failed" && compactions.has(run.userMessageId);
   return (
     latestMatchingRun(
       projection,
-      (run) => unheld(run) && !(run.status === "cancelled" && run.startedAt === null),
+      (run) =>
+        unheld(run) && !quiet(run) && !(run.status === "cancelled" && run.startedAt === null),
     ) ?? latestMatchingRun(projection, unheld)
   );
 }

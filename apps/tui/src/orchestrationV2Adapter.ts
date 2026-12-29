@@ -6,6 +6,7 @@ import {
   type OrchestrationThreadShell,
   type OrchestrationV2Notification,
   type OrchestrationV2Run,
+  type OrchestrationV2IdleCompaction,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2SideChatSummary,
   type OrchestrationV2SubagentWorkflow,
@@ -16,6 +17,7 @@ import {
   type ProviderInteractionMode,
   type ThreadPluginMark,
 } from "@hal-c2/contracts";
+import { type CompactOffer, compactOfferOf } from "@hal-c2/client-runtime/state/compact-offer";
 import { deriveThreadCheckpointSummaries } from "@hal-c2/client-runtime/state/thread-checkpoints";
 import { canSnooze, userRequests } from "@hal-c2/client-runtime/state/thread-settled";
 import {
@@ -36,6 +38,7 @@ import {
   subagentStateKey,
   subagentStateWord,
 } from "./agentStates.ts";
+import { formatTokens } from "./contextWindow.ts";
 import { printable, printableEntity } from "./controlCharacters.ts";
 import { withCodexFileCitations } from "./codexFileCitations.ts";
 import { oneLine, plainLines } from "./format.ts";
@@ -108,6 +111,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
      * (the Working section's order). Absent from older MCs.
      */
     readonly latestUserAuthoredMessageAt?: string | null;
+    /** What compacting it before the next message would summarise, once it is idle long enough. */
+    readonly compactOffer?: CompactOffer;
     /** The machine an MC is moving the thread to, until it arrives. */
     readonly moving?: OrchestrationV2ThreadMoveTarget | null;
     /** Set on the row a machine keeps for a thread that left (clusterClient.ts: `movedAway`). */
@@ -328,6 +333,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     hasPendingApprovals: requests.length > questions.length,
     hasPendingUserInput: questions.length > 0,
     ...(openRequests.length === 0 ? {} : { openRequests }),
+    ...(thread.compactOffer ? { compactOffer: compactOfferOf(thread)! } : {}),
     ...(thread.latestRunAutomatic ? { latestRunAutomatic: true } : {}),
     ...(thread.latestRunWokenBy ? { latestRunWokenBy: thread.latestRunWokenBy } : {}),
     ...(thread.titleFailed ? { titleFailed: { requestId: thread.titleFailed.requestId } } : {}),
@@ -992,6 +998,18 @@ function itemPayload(
         status: "failed",
         data: item,
       };
+    case "compaction": {
+      const { beforeTokenCount: before, afterTokenCount: after } = item;
+      return {
+        title: itemSummary(item),
+        // "140k → 1.2k tokens", where the provider counted both.
+        ...(before !== undefined && after !== undefined
+          ? { detail: `${formatTokens(before)} → ${formatTokens(after)} tokens` }
+          : {}),
+        status,
+        data: item,
+      };
+    }
     default:
       return { title: itemSummary(item), status, data: item };
   }
@@ -1069,12 +1087,25 @@ function presentActivity(
     // The call's own fields, made safe to draw, which a settled group's summary reads.
     payload: {
       ...itemPayload(item, projection),
-      turnItem: aboveMessageId ? { ...item, aboveMessageId } : withPrompt(item, projection),
+      turnItem: aboveMessageId
+        ? { ...item, aboveMessageId }
+        : item.type === "compaction" && idleCompactionOf(item.runId, projection)
+          ? { ...item, ofIdleThread: true }
+          : withPrompt(item, projection),
     },
     turnId: item.runId as unknown as OrchestrationThreadActivity["turnId"],
     sequence: projected.position,
     createdAt,
   };
+}
+
+/** Why the MC compacted the idle thread in run `runId`; undefined for any other run. */
+function idleCompactionOf(
+  runId: string | null | undefined,
+  { runs, messages }: OrchestrationV2ThreadProjection,
+): OrchestrationV2IdleCompaction | undefined {
+  const messageId = runs.find((run) => run.id === runId)?.userMessageId;
+  return messageId && messages.find((message) => message.id === messageId)?.idleCompaction;
 }
 
 /** What the adapter adds to the legacy thread shape for the terminal's timeline. */
@@ -1107,6 +1138,8 @@ export interface TuiThreadExtras {
    * agent (15 s), when Force stop (`run.force-stop` of `runId`) is offered.
    */
   readonly runStop?: TuiRunStop;
+  /** The MC compacts the idle thread, for a message that waits or before its cache expires. */
+  readonly idleCompacting?: OrchestrationV2IdleCompaction;
   /** Subagents the running turn waits for, having done nothing since it started them. */
   readonly awaitedSubagents?: number;
   /** Why a starting session has not started work yet. */
@@ -1724,7 +1757,9 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     projection.runs.find((run) => run.id === runtime?.activeRunId),
     projection.messages,
   );
-  const mustWait = mustWaitFor(projection, runtime?.activeRunId ?? null);
+  const activeRunId = runtime?.activeRunId ?? null;
+  const idleCompacting = idleCompactionOf(activeRunId, projection);
+  const mustWait = mustWaitFor(projection, activeRunId);
   // A rewind marks its runs and leaves what they said in the projection; none of it is on the
   // thread any more.
   const rewound = new Set(
@@ -1734,7 +1769,9 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   // What the MC sent the agent for itself (a delegated task's result, the provider's own
   // wake-up) is its notification row, not a message of the user's.
   const conversation = projection.messages.filter(
-    (message) => isConversation(message) && !isRewound(message.runId),
+    // Nor is the "/compact" it sent to an idle thread: the divider says it (upstream #24334).
+    (message) =>
+      isConversation(message) && !isRewound(message.runId) && message.idleCompaction === undefined,
   );
   const proposedPlans = projection.plans.flatMap((plan) => {
     if (plan.kind !== "proposed_plan" || isRewound(plan.runId)) return [];
@@ -1899,6 +1936,14 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     activities: [
       ...projection.visibleTurnItems.flatMap((item) => {
         if (stoppedCompactions.has(item.item.runId ?? "") && isInterruptRow(item.item)) return [];
+        // The working row says it until it ends.
+        if (
+          idleCompacting &&
+          item.item.type === "compaction" &&
+          item.item.status === "running" &&
+          item.item.runId === activeRunId
+        )
+          return [];
         const activity = presentActivity(item, projection, messageAt);
         return activity === null ? [] : [activity];
       }),
@@ -1921,6 +1966,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
         : []),
     ],
     ...(workingFrom ? { workingSince: workingFrom } : {}),
+    ...(idleCompacting ? { idleCompacting } : {}),
     ...(ranOn === null ? {} : { ranOnInstance: ranOn }),
     ...(pendingBackgroundTasks.length > 0 ? { pendingBackgroundTasks } : {}),
     ...(providerThread?.goal

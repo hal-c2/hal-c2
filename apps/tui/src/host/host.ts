@@ -2212,6 +2212,8 @@ export function createHost(given: HostOptions): Host {
       case "clock.tick":
         // Time passing moves nothing: a list the user scrolled away stays where it is.
         publishSidebar(false);
+        // It may have been idle long enough by now to offer compacting it.
+        composer.relayout();
         // The open thread's snooze may have ended.
         threadView.sync(store.getState(), store.getState());
         return true;
