@@ -444,9 +444,10 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         chords: ["s", "shift+s"],
       },
       {
-        keys: "p · P",
-        description: "Spaces: present a deck or publish a page · publish it over Tailscale",
-        chords: ["p", "shift+p"],
+        keys: "p · L · P",
+        description:
+          "Spaces: present a deck or publish a page · publish a deck · publish over Tailscale",
+        chords: ["p", "shift+l", "shift+p"],
       },
       {
         keys: "Y · U",

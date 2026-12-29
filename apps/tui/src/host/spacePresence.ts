@@ -135,23 +135,19 @@ export function createSpacePresence(options: {
       if (next === null) return;
       const on = open();
       page = on;
-      stop = on.client.subscribeSpacePresence(
-        on.spaceId as never,
-        on.pageId as never,
-        (list) => {
-          if (page !== on) return;
-          const names = list.flatMap((viewer) =>
-            viewer.type === "user" ? viewer.devices : [`the agent of “${viewer.title}”`],
-          );
-          viewers = names.length === 0 ? "" : `Also here: ${names.map(named).join(", ")}`;
-          places = list.flatMap((viewer) => (viewer.type === "user" ? (viewer.places ?? []) : []));
-          company = list.some((viewer) => viewer.type === "user");
-          // Also what it says when the MC could not say, and forgot this place.
-          if (!company) said = null;
-          void say();
-          options.changed();
-        },
-      );
+      stop = on.client.subscribeSpacePresence(on.spaceId as never, on.pageId as never, (list) => {
+        if (page !== on) return;
+        const names = list.flatMap((viewer) =>
+          viewer.type === "user" ? viewer.devices : [`the agent of “${viewer.title}”`],
+        );
+        viewers = names.length === 0 ? "" : `Also here: ${names.map(named).join(", ")}`;
+        places = list.flatMap((viewer) => (viewer.type === "user" ? (viewer.places ?? []) : []));
+        company = list.some((viewer) => viewer.type === "user");
+        // Also what it says when the MC could not say, and forgot this place.
+        if (!company) said = null;
+        void say();
+        options.changed();
+      });
     },
     at: (blockId) => {
       if (blockId === here) return;
