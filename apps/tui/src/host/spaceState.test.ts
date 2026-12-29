@@ -1553,6 +1553,12 @@ describe("projects in the Space's pages", () => {
     expect(t.menus).toHaveLength(0);
     t.controller.dispatch("space.back", {});
     copy();
+    t.controller.dispatch("space.images", {});
+    expect(t.view().view).toBe("images");
+    await answer();
+    expect(t.menus).toHaveLength(0);
+    t.controller.dispatch("space.back", {});
+    copy();
     await answer();
     expect(t.menus.map((menu) => menu.title)).toEqual(["Make an ordinary page of “Guide” in"]);
   });

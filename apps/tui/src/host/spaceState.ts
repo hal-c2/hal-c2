@@ -3775,8 +3775,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         relativePath,
       }).then(
         ({ spaceId: id, page }) => {
-          // The user went elsewhere: no menu opens over what they do there.
-          if (asked !== generation) return;
+          // The user went elsewhere, if only to the images or a search: no menu opens over
+          // what they do there.
+          if (asked !== generation || view !== "pages") return;
           pageCopy.copy({ spaceId: id, pageId: page.id, title: page.title });
         },
         (error: unknown) => options.status(fileRefusalText(error, relativePath), "error"),
