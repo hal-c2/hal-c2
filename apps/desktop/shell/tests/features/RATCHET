@@ -4482,7 +4482,7 @@ threads/unread-and-status.feature: A thread row names its state [has an agent wo
 threads/unread-and-status.feature: A thread row names its state [has hit a usage limit, Limited]
 threads/unread-and-status.feature: A thread row names its state [is waiting for an answer to a question, Needs answer]
 threads/unread-and-status.feature: A thread row names its state [is waiting for an approval, Needs approval]
-threads/unread-and-status.feature: A thread row names its state [woke early from a snooze, Woke]
+threads/unread-and-status.feature: A thread row names its state [woke from a snooze, Woke]
 threads/unread-and-status.feature: A turn waiting only on another thread reads Waiting
 threads/unread-and-status.feature: A working thread shows how long it has been working
 threads/unread-and-status.feature: Marking a thread unread from its menu

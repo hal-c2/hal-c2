@@ -16,6 +16,10 @@ the RATCHET what passes. A RATCHET id that names no scenario fails
 here, where a rename is seen, and a held id outside its runner's default
 scope fails here too, as that run fails it (missing).
 
+A line of a desktop or phone scenario that two of its runner's step
+definitions match fails here as well (runner_steps), and so does the
+MC's (ambiguous_steps).
+
 Exit 1 while such a scenario remains; --fix writes the missing
 '@backlog-<surface>' tags (at the widest true scope: the scenario, its
 outline, or the Examples table that is unselected) and then re-checks.
@@ -34,6 +38,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.dont_write_bytecode = True  # no __pycache__ among the tasks
+sys.path.insert(0, str(ROOT / "mise-tasks/_lib"))
+import rust_steps  # noqa: E402
+
 FEATURES = ROOT / "features"
 # A Ljós runner's own default scope, one glob per line: not proof (the
 # RATCHET is), but a held id outside it fails that runner's default run
@@ -49,10 +57,15 @@ RATCHETS = {
     "mobile": ROOT / "apps/mobile/tests/features/RATCHET",
 }
 SURFACES = list(RATCHETS)
+# Each surface's scenario runner, its step definitions in it.
+RUNNERS = {
+    "desktop": "apps/desktop/shell/tests/features",
+    "mobile": "apps/mobile/tests/features",
+}
 # A feature file whose leading comment block names one of these is run, all
 # of it, by that surface's other runner as well as by the globs above.
 HEADER_RUNNERS = {
-    "desktop": "apps/desktop/shell/tests/features",
+    "desktop": RUNNERS["desktop"],
 }
 
 
@@ -119,12 +132,23 @@ def table_cells(line: str) -> list[str]:
     return [c.strip().replace("\ue000", "|") for c in cells]
 
 
+STEP = re.compile(r"(?:Given|When|Then|And|But|\*)\s+(.*)")
+
+
+def fill(text: str, header: list[str], cells: list[str]) -> str:
+    """An outline's step with a row's cells in it, as gherkin.rs fills it."""
+    for column, name in enumerate(header):
+        text = text.replace(f"<{name}>", cells[column] if column < len(cells) else "")
+    return text
+
+
 class Row:
     """One scenario as parseFeature emits it: a plain scenario, or one
     expanded Examples row of an outline."""
 
-    def __init__(self, rel, name, tags, line, outline_line=None, examples_line=None):
+    def __init__(self, rel, name, tags, line, steps, outline_line=None, examples_line=None):
         self.rel, self.name, self.tags = rel, name, tags
+        self.steps = steps  # (1-based line, text), its Backgrounds' first
         self.line = line  # 1-based line of the Scenario keyword
         self.outline_line = outline_line  # set for expanded rows
         self.examples_line = examples_line  # 1-based line of its Examples:
@@ -137,25 +161,31 @@ def parse_feature(path: Path, rel: str) -> list[Row]:
     lines = path.read_text(encoding="utf-8").split("\n")
     rows: list[Row] = []
     pending, feature_tags, rule_tags = [], [], []
-    current = None  # dict(name, tags, line, outline, examples=[(tags, line, table)])
+    current = None  # dict(name, tags, line, steps, outline, examples=[(tags, line, table)])
     examples = None
+    feature_background, rule_background, in_rule = [], [], False
+    into = None  # the steps the next step line joins
 
     def flush():
         nonlocal current
         if current is None:
             return
+        background = feature_background + rule_background
         if not current["outline"]:
-            rows.append(Row(rel, current["name"], list(current["tags"]), current["line"]))
+            steps = background + current["steps"]
+            rows.append(Row(rel, current["name"], list(current["tags"]), current["line"], steps))
         for ex_tags, ex_line, table in current["examples"]:
             if not table:
                 continue
             for cells in table[1:]:
+                steps = [(at, fill(text, table[0], cells)) for at, text in current["steps"]]
                 rows.append(
                     Row(
                         rel,
                         f"{current['name']} [{', '.join(cells)}]",
                         list(current["tags"]) + list(ex_tags),
                         current["line"],
+                        background + steps,
                         outline_line=current["line"],
                         examples_line=ex_line,
                     )
@@ -181,10 +211,12 @@ def parse_feature(path: Path, rel: str) -> list[Row]:
         elif line.startswith("Rule:"):
             flush()
             rule_tags, pending = pending, []
-            examples = None
+            examples = into = None
+            rule_background, in_rule = [], True
         elif line.startswith("Background:"):
             flush()
             examples = None
+            into = rule_background if in_rule else feature_background
         elif line.startswith(
             ("Scenario Outline:", "Scenario Template:", "Scenario:", "Example:")
         ):
@@ -193,17 +225,22 @@ def parse_feature(path: Path, rel: str) -> list[Row]:
                 "name": line.split(":", 1)[1].strip(),
                 "tags": feature_tags + rule_tags + pending,
                 "line": i + 1,
+                "steps": [],
                 "outline": line.startswith(("Scenario Outline:", "Scenario Template:")),
                 "examples": [],
             }
             pending = []
             examples = None
+            into = current["steps"]
         elif line.startswith(("Examples:", "Scenarios:")) and current is not None:
             current["examples"].append((pending, i + 1, []))
             examples = current["examples"][-1][2]
             pending = []
+            into = None
         elif line.startswith("|") and examples is not None:
             examples.append(table_cells(line))
+        elif into is not None and (step := STEP.fullmatch(line)):
+            into.append((i + 1, step[1]))
         i += 1
     flush()
     return rows
@@ -252,16 +289,17 @@ def header_names(path: Path, runner: str) -> bool:
     return False
 
 
-def analyse():
+def ledger() -> dict[str, list[Row]]:
+    """Every feature file's rows, by its path under features/."""
+    paths = {path.relative_to(FEATURES).as_posix(): path for path in sorted(FEATURES.rglob("*.feature"))}
+    return {rel: parse_feature(path, rel) for rel, path in paths.items()}
+
+
+def analyse(all_rows: dict[str, list[Row]]):
     """Returns (retag, ambiguous, unmatched, stale, unrun, unclaimed):
     retag maps (file, 1-based target line) -> {surface: [rows it covers]};
     ambiguous carries (surface, row, why) a person must resolve; the rest
     map a surface to the globs or RATCHET ids its default Ljós run fails on."""
-    all_rows: dict[str, list[Row]] = {}
-    for path in sorted(FEATURES.rglob("*.feature")):
-        rel = path.relative_to(FEATURES).as_posix()
-        all_rows[rel] = parse_feature(path, rel)
-
     retag: dict[tuple[str, int], dict[str, list[Row]]] = {}
     ambiguous: list[tuple[str, Row, str]] = []
     unmatched: dict[str, list[str]] = {}
@@ -279,9 +317,10 @@ def analyse():
         picked: set[int] = set()
         glob_hit = [False] * len(wants)
         for rel, rows in all_rows.items():
+            of_file = [(idx, nre) for idx, (fre, nre, _g) in enumerate(wants) if fre.fullmatch(rel)]
             for row in rows:
-                for idx, (fre, nre, _g) in enumerate(wants):
-                    if fre.fullmatch(rel) and (nre is None or nre.fullmatch(row.name)):
+                for idx, nre in of_file:
+                    if nre is None or nre.fullmatch(row.name):
                         glob_hit[idx] = True
                         picked.add(id(row))
         return picked, [wants[i][2] for i, hit in enumerate(glob_hit) if not hit]
@@ -454,6 +493,52 @@ def apply_fix(retag) -> None:
         path.write_text("\n".join(lines), encoding="utf-8")
 
 
+def runner_steps(all_rows: dict[str, list[Row]]) -> list[str]:
+    """What the desktop's and the phone's runners could not run for its steps' sake: a
+    line two of a runner's definitions match (backlog lines too, as for the MC: they run
+    the day the surface grows the behaviour), and a line of a scenario the ledger claims
+    that none matches. Each would only show when that scenario runs."""
+    every = rust_steps.definitions(ROOT, [f for runner in RUNNERS.values() for f in sorted((ROOT / runner).rglob("*.rs"))])
+    matcher = rust_steps.Matcher(every)
+    # By step text, each surface's definitions of it. The phone's runner has the
+    # desktop's beside its own (its main.rs).
+    hits_of: dict[str, dict[str, list]] = {}
+    found: dict[tuple, list[str]] = {}
+    lines: set[tuple] = set()
+    for rel, rows in all_rows.items():
+        for row in rows:
+            for surface in SURFACES:
+                tags = set(row.tags)
+                if not tags & {f"@{surface}", "@shared"} or tags & {"@dropped", "@blocked"}:
+                    continue
+                for at, text in row.steps:
+                    lines.add((rel, at, text))
+                    if text not in hits_of:
+                        hits = matcher.find(text)
+                        desktop = [d for d in hits if d.path.startswith(RUNNERS["desktop"])]
+                        hits_of[text] = {
+                            "desktop": rust_steps.chosen(desktop),
+                            "mobile": rust_steps.chosen(hits),
+                        }
+                    hits = hits_of[text][surface]
+                    if len(hits) > 1 or (not hits and claimed(row, surface)):
+                        surfaces = found.setdefault((rel, at, text, tuple(map(str, hits))), [])
+                        if surface not in surfaces:
+                            surfaces.append(surface)
+    if not found:
+        print(
+            f"features:check: {len(lines)} desktop and phone step lines, none matched by two definitions "
+            f"({len(every)} definitions read)"
+        )
+        return []
+    out = [f"{len(found)} step line(s) the desktop's or the phone's runner cannot run:"]
+    for (rel, at, text, hits), surfaces in sorted(found.items()):
+        why = f"matches {len(hits)} definitions:" if hits else "matches no definition"
+        out.append(f'  features/{rel}:{at} ({", ".join(surfaces)}): step "{text}" {why}')
+        out += [f"      {hit}" for hit in hits]
+    return out
+
+
 def ambiguous_steps() -> int:
     """The MC's step definitions are checked by the MC (`mix features.ambiguous`: no
     MC boot, one line two definitions match is a failure). A machine without Elixir,
@@ -475,14 +560,20 @@ def ambiguous_steps() -> int:
 
 def main() -> int:
     fix = "--fix" in sys.argv[1:]
-    retag, ambiguous, unmatched, stale, unrun, unclaimed = analyse()
+    all_rows = ledger()
+    retag, ambiguous, unmatched, stale, unrun, unclaimed = analyse(all_rows)
     if fix and retag:
         apply_fix(retag)
         n = sum(len({id(r) for per in [p] for r in per.get(s, [])}) for p in retag.values() for s in SURFACES)
         print(f"features:check: retagged {n} scenario(s) at {len(retag)} tag line(s)")
-        retag, ambiguous, unmatched, stale, unrun, unclaimed = analyse()
+        all_rows = ledger()
+        retag, ambiguous, unmatched, stale, unrun, unclaimed = analyse(all_rows)
     lines = describe(retag, ambiguous, unmatched, stale, unrun, unclaimed)
     # Run whether or not the ledger is clean, so a local run reports both.
+    try:
+        lines += runner_steps(all_rows)
+    except rust_steps.Unreadable as e:
+        lines.append(f"cannot check the desktop's and the phone's steps: {e}")
     steps_status = ambiguous_steps()
     if lines:
         print("\n".join(lines))
