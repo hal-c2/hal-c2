@@ -890,7 +890,7 @@ Feature: Welcome wizard
   Rule: One Welcome page
 
     # Upstream #33209: new users could not tell which agents they had or what each needed.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: The Welcome page lists this computer's agents with the one action each needs
       Given a fresh installation where Codex is signed in, Claude needs a sign-in and Cursor needs an update
       When the user opens HAL-C2
@@ -898,7 +898,7 @@ Feature: Welcome wizard
       And no step about connecting other computers is shown
 
     # Upstream #33209: every other agent is offered A to Z, with none featured.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: Adding more agents lists every other agent and the ACP Registry
       Given the Welcome page is open
       When the user chooses "Add more agents"
@@ -906,14 +906,14 @@ Feature: Welcome wizard
       And no agent is featured above the others
 
     # Upstream #33209: the list of other agents opens by itself when nothing was found.
-    @backlog @shared @priority-low
+    @backlog-desktop @backlog-mobile @shared @priority-low
     Scenario: The other agents are listed at once when no agent was found
       Given a fresh installation with no agent installed
       When the user opens HAL-C2
       Then the Welcome page already lists the agents the user can add
 
     # Upstream #33209: one checkbox imports recent projects and their threads.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: One checkbox imports recent projects and their threads
       Given Claude Code, Codex and Pi have recent projects on this computer
       When the user leaves "Import recent projects" checked and starts
@@ -921,7 +921,7 @@ Feature: Welcome wizard
       And "Review all" lets the user pick from everything found instead
 
     # Upstream #33209: Start waits for an agent that is ready.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: Start waits for one ready agent
       Given the Welcome page is open and no agent is ready yet
       Then Start is not available
@@ -930,7 +930,7 @@ Feature: Welcome wizard
       And "Start without an agent" was available all along
 
     # Upstream #33209: the page can be opened again after first run.
-    @backlog @shared @priority-low
+    @backlog-desktop @backlog-mobile @shared @priority-low
     Scenario: The Welcome page opens again from Settings
       Given the user finished first run
       When the user opens the Welcome page from Settings, About

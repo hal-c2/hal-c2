@@ -135,6 +135,11 @@ node's settings and connections, and the MC's Mermaid picture of the graph. It
 follows the `flows` stream and the open flow's `flow:<id>`
 (`client-runtime/state/flows`) and offers only connections whose port types fit.
 
+The `welcome` section (`sections/welcome.ts`) opens itself once, on a device that never
+left it (`welcomeSetting.ts`), when the MC's first workspace snapshot holds no project and
+no thread (`greet` in `host.ts`). What an agent needs run goes through `agentSetup.ts`: the terminal
+drawer with a shell of its own in the place of the selected thread's.
+
 The `projects` section (`sections/projects.ts`) is where a project is changed:
 its workspace trust, where its new threads start and its actions (add, edit,
 delete, import from `hal-c2.json`), through `client.updateProject`. Removing it

@@ -122,7 +122,7 @@ describe("agent session import page", () => {
   test("says nothing was found, and on which machine", async () => {
     const page = setup({ "agentSessions.scan": scanOf() });
     await page.open();
-    expect(page.text()).toContain("No Claude Code or Codex projects found on desk.");
+    expect(page.text()).toContain("No Claude Code, Codex or Pi projects found on desk.");
   });
 
   test("shows the MC's reason for a failed scan and tries again", async () => {
@@ -137,7 +137,7 @@ describe("agent session import page", () => {
     expect(page.text()).toContain("Could not check desk: home is unreadable");
     fail = false;
     await page.run("Try again");
-    expect(page.text()).toContain("No Claude Code or Codex projects found on desk.");
+    expect(page.text()).toContain("No Claude Code, Codex or Pi projects found on desk.");
   });
 
   test("scans and imports on the machine chosen", async () => {

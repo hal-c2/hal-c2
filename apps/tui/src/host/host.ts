@@ -80,6 +80,8 @@ import {
 import type { ProjectFilterStore } from "./projectFilterSetting.ts";
 import type { ProjectFoldersStore } from "./projectFoldersSetting.ts";
 import { memoryWorkingSection, type WorkingSectionStore } from "./workingSectionSetting.ts";
+import { createAgentSetup, type AgentSetup } from "./agentSetup.ts";
+import { memoryWelcome, type WelcomeStore } from "./welcomeSetting.ts";
 import { TIMESTAMP_FORMAT_LABELS, TIMESTAMP_FORMATS } from "../timestampFormat.ts";
 import { createFilesController, type TuiFilesState } from "./filesState.ts";
 import { createCodeColours } from "./codeColours.ts";
@@ -244,6 +246,8 @@ export interface HostOptions {
   readonly effortDisplay?: EffortDisplayStore;
   /** Where this device keeps whether busy threads fold into the Working section (default: this run only). */
   readonly workingSection?: WorkingSectionStore;
+  /** Whether this device has been through the Welcome page (default: it has). */
+  readonly welcome?: WelcomeStore;
   /** Where this device keeps the projects the thread list is filtered to (default: this run only). */
   readonly projectFilter?: ProjectFilterStore;
   /** Where this device keeps whether threads list by project folder, and the closed ones (default: this run only). */
@@ -455,6 +459,7 @@ export function createHost(given: HostOptions): Host {
     ...(options.projectFolders ? { projectFolders: options.projectFolders } : {}),
   });
   const workingSections = options.workingSection ?? memoryWorkingSection();
+  const welcomes = options.welcome ?? memoryWelcome(false);
   store.setWorkingShelf(workingSections.load());
   const colourThemes = options.colourTheme ?? memoryColourTheme();
   // A published theme is painted later, once the environment offers it.
@@ -907,6 +912,7 @@ export function createHost(given: HostOptions): Host {
         ),
       );
     }
+    if (prev?.shell == null && next.shell !== null && welcomes.isFresh()) queueMicrotask(greet);
     if (!prev || prev.status !== next.status || prev.statusKind !== next.statusKind) {
       statusLog.note({ kind: next.statusKind, text: next.status });
       state.set("status", { kind: next.statusKind, text: next.status } satisfies TuiStatusState);
@@ -950,6 +956,23 @@ export function createHost(given: HostOptions): Host {
     }
     if (prev && prev.shell !== next.shell) addProject.sync();
     visits?.sync();
+  };
+
+  /**
+   * The first look at a new installation's workspace: an empty one gets the Welcome page, and
+   * one with work in it has no need of it, now or later.
+   */
+  const greet = () => {
+    const { shell } = store.getState();
+    if (shell === null) return;
+    const settled = shell.settledLeftOut ?? [];
+    if (shell.projects.length + shell.threads.length + settled.length > 0) {
+      return welcomes.markDone();
+    }
+    // Whoever is on the way somewhere already gets there; the page comes next time.
+    const busy = settingsOpen || filesOpen || spaceOpen || composer?.draft() != null;
+    if (busy || (mode !== "compose" && mode !== "list")) return;
+    dispatch("section.open", { id: "welcome", first: true });
   };
 
   /**
@@ -1218,15 +1241,20 @@ export function createHost(given: HostOptions): Host {
     now,
     after,
   });
+  // A sign-in or an install runs in the drawer in the selected thread's place.
+  const setup: AgentSetup = createAgentSetup({ client, terminal: () => terminal });
   // The terminal fills the `layout.drawer` slot; the layout sizes it.
   const terminal = createTerminalController({
     keyName,
     client,
     store,
-    thread: selectedWorkspace,
+    thread: () => setup.thread() ?? selectedWorkspace(),
     width: () => layout.mainWidth,
     rows: () => layout.drawer.rows,
-    layoutChanged: () => publishLayout(),
+    layoutChanged: () => {
+      publishLayout();
+      setup.drawerChanged();
+    },
     isFocused: () => mode === "terminal",
     setFocused: (focused) => {
       if (focused) setMode("terminal");
@@ -1536,6 +1564,7 @@ export function createHost(given: HostOptions): Host {
     usageView: options.usageView ?? memoryUsageView(),
     connected: () => connectionPhase === "connected",
     diagrams,
+    welcome: { store: welcomes, setup },
     serverUpdated: () => updateNotice.check(),
     // An action runs in the open thread's workspace, so only for a thread of its project.
     runProjectAction: (projectId, script) =>

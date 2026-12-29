@@ -166,6 +166,8 @@ export function providersSection(host: SectionHost): SettingsSection {
   let loading = true;
   let error: string | null = null;
   let openId: string | null = null;
+  /** The page was opened on that instance from another page: Escape goes back there. */
+  let visiting = false;
   let generation = 0;
   // Whether the MC takes secret references (`capabilities.secretReferences`).
   let secretRefs = false;
@@ -775,6 +777,7 @@ export function providersSection(host: SectionHost): SettingsSection {
       leaveProvider();
       const asked = object(payload).instanceId;
       openId = typeof asked === "string" ? asked : null;
+      visiting = openId !== null && object(payload).returnTo !== undefined;
       stopFollowing?.();
       // Availability changes as the MC reads secrets, and the settings as other clients
       // save theirs: follow both while the page is open.
@@ -812,7 +815,7 @@ export function providersSection(host: SectionHost): SettingsSection {
         return true;
       }
       if (entries.back()) return true;
-      if (openId === null) return false;
+      if (openId === null || visiting) return false;
       leaveProvider();
       openId = null;
       host.refresh();
