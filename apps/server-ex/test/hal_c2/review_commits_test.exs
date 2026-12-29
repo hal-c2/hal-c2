@@ -273,9 +273,10 @@ defmodule HalC2.ReviewCommitsTest do
     end
 
     test "refuses a hash more than one commit starts with", %{repo: repo, first: first} do
-      # Of 600 commits, two share their first four characters all but surely.
+      # Two of 2000 commits share their first four characters all but surely: of 600, one run
+      # in sixteen had none that did.
       input =
-        for n <- 1..600,
+        for n <- 1..2000,
             do:
               "commit refs/heads/many\ncommitter A <a@a> #{n} +0000\ndata 1\nx\nfrom #{first}\n\n"
 
