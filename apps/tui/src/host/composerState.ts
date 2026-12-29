@@ -6530,7 +6530,7 @@ export function createComposer(options: ComposerOptions): Composer {
                   ? "Waiting for the message before it…"
                   : "Waiting to be sent…",
             canTakeBack: !gone,
-            attachments: sendingAttachments(content),
+            attachments: sendingAttachments(id, content),
           };
         }),
     sending: () => replyPending || creating > 0 || uploads.outgoing().length > 0,

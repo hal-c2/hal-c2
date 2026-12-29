@@ -1722,17 +1722,18 @@ function wordlessImageLines(
   const columnsOf = (pixels: number) =>
     Math.min(maxWidth, Math.max(1, Math.round(pixels / cellPixels.width)));
   const rowsOf = (pixels: number) => Math.max(1, Math.round(pixels / cellPixels.height));
-  const drawn = images.filter(({ id, sending }) => !sending && ctx.attachments(id, "image").draws);
-  const tile = ({ id, name }: ImageAttachment, columns: number, rows: number): TimelineTile => ({
-    id,
-    name,
-    source: ctx.attachments(id, "image").image?.source ?? null,
+  const previewOf = (image: ImageAttachment) => ctx.attachments(image.id, "image", image);
+  const drawn = images.filter((image) => previewOf(image).draws);
+  const tile = (image: ImageAttachment, columns: number, rows: number): TimelineTile => ({
+    id: image.id,
+    name: image.name,
+    source: previewOf(image).image?.source ?? null,
     columns,
     rows,
   });
   const rows: TimelineTile[][] = [];
   if (drawn.length === 1) {
-    const { image } = ctx.attachments(drawn[0]!.id, "image");
+    const { image } = previewOf(drawn[0]!);
     const pixels = image
       ? Math.max(TILE_MIN_WIDTH_PX, (image.imageWidth / image.imageHeight) * TILE_HEIGHT_PX)
       : TILE_LOADING_WIDTH_PX;

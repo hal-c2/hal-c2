@@ -871,7 +871,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const attachment = group?.images[group.index];
     const wasOpen = imageViewer !== null;
     if (group && attachment) {
-      const { image, draws } = attachments.get(attachment.id);
+      const { image, draws } = attachments.get(attachment.id, "image", attachment);
       imageViewer = buildImageViewerState({
         attachment,
         image: image ?? (draws ? "loading" : "unavailable"),
@@ -885,14 +885,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   };
 
   const openImage = (id: unknown) => {
-    if (typeof id !== "string" || !attachments.get(id).draws) return;
+    if (typeof id !== "string") return;
     const group = imageGroup(
       timelineRows(),
       id,
       (row) => view.expandedFolds.has(row.id) === startsOpen(row.turnId),
       workspaceRoot(),
     );
-    if (!group) return;
+    const image = group?.images[group.index];
+    if (!image || !attachments.get(id, "image", image).draws) return;
     viewImage(group);
     options.setMode("imagePreview");
   };
@@ -1464,15 +1465,17 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     });
   };
 
-  const timelineRows = (): ReadonlyArray<TimelineRow> =>
-    detail
+  const timelineRows = (): ReadonlyArray<TimelineRow> => {
+    const shown = withOutgoing();
+    return shown
       ? deriveTimelineEntries(
-          detail.messages,
-          detail.activities,
-          detail.latestTurn ?? null,
+          shown.messages,
+          shown.activities,
+          shown.latestTurn ?? null,
           page?.partialTurn ?? null,
         )
       : [];
+  };
 
   /** Whether a turn starts open: it was cut off, or it is the last one and failed. */
   const startsOpen = (turnId: string) =>
