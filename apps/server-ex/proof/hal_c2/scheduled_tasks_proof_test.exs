@@ -107,6 +107,15 @@ defmodule HalC2.ScheduledTasksProofTest do
         "starts a run under run-now's guard with no caller waiting; its checks are the webhook property's",
       "HalC2.ScheduledTasks handle_call {:deliver, _, _}" =>
         "the same start as deliver/3: run-now's guard, no caller waiting on the run",
+      # Requests grouped into a window start its run on a tick, with the run's guard, and
+      # the run is the modelled one from there on. The property above checks that a window
+      # runs once, at its deadline, across edits and restarts, and that its request goes.
+      "HalC2.ScheduledTasks handle_info {:run_taken, _}" =>
+        "a window's run was taken by its flow, so its window goes; the run is still in flight and ends as any other",
+      "HalC2.ScheduledTasks handle_info {:run_prompt, _, _}" =>
+        "notes in the run log the prompt a window's run was filled in from: #{@plain}",
+      "HalC2.ScheduledTasks state :window_files" =>
+        "the windows whose request is on disk, to delete those no task has: no task or run is decided from it",
       "HalC2.ScheduledTasks.webhook/2" => "reads a task and its URL token: #{@plain}",
       "HalC2.ScheduledTasks.webhook_deliveries/1" => @plain,
       "HalC2.ScheduledTasks.webhook_url/1" => @plain,
