@@ -67,6 +67,10 @@ defmodule HalC2.ScheduledTasks do
   (`HalC2.Secrets`), never in its flow. Its timer record keeps the delivery log
   (`webhookDeliveries`, the last 50 that passed its checks, and `webhookIgnored`,
   the last 20 it turned away) and the duplicate keys it saw in the last seven days.
+  With a grouping key, deliveries of one key join a window (`webhookWindows`,
+  `HalC2.ScheduledTasks.Windows`) and one run starts at its deadline, after the task's
+  last run if that is still going: nobody would send those requests again. The run's key
+  is made from its window, so a window an MC stop left half closed starts it once.
   Every task keeps that log, which is its run history (`webhook_deliveries/1`): a
   timed or "Run now" run is logged in `webhookDeliveries` too, with its `trigger`,
   and a timed run that skips because its last prompt still waits in the thread's
@@ -82,6 +86,8 @@ defmodule HalC2.ScheduledTasks do
   alias HalC2.Flows.Nodes.AgentSend
   alias HalC2.Orchestration
   alias HalC2.ScheduledTasks.Webhook
+  alias HalC2.ScheduledTasks.Windows
+  alias HalC2.ScheduledTasks.Zone
 
   @min_interval 60_000
   @past_run "The run time has passed. Pick a time in the future."
@@ -113,7 +119,13 @@ defmodule HalC2.ScheduledTasks do
   @webhook_ignored 20
   @webhook_key_ms 7 * 24 * 60 * 60_000
   @webhook_keys 2_000
+  # The grouping windows a task has open at once, and how much of the prompt its log shows.
+  @webhook_windows 100
+  @logged_prompt 1_000
   @no_auto_actions "This MC does not run tasks on its own."
+  @cut_off "The server stopped during this run."
+  @prompt_too_long "The filled-in prompt is too long."
+  @schedule_changed "This task's schedule changed since it was shown. Look at the task again before you save."
   # A webhook task's id is part of its URL and of its secret's file name.
   @url_id ~r/^[A-Za-z0-9_-]{1,128}$/
 
@@ -182,10 +194,32 @@ defmodule HalC2.ScheduledTasks do
     parts = task_parts(id)
     input = input |> utc_run_at() |> in_project_folder(parts) |> in_typed_checkout(parts)
 
-    case webhook_input(id, input, parts) do
-      {:ok, input, secret} -> save_checked(id, input, parts, secret)
+    with :ok <- on_base(input["baseScheduleRevision"], parts),
+         {:ok, input, secret} <- webhook_input(id, input, parts) do
+      save_checked(id, input, parts, secret)
+    else
       {:error, message} -> error(message, input["id"])
     end
+  end
+
+  # An edit that names the schedule it was made on (a task's `scheduleRevision`) is only
+  # saved over that one: of two edits at once the second is refused, not the first lost,
+  # and one made for a webhook does not land on a task that stopped being one, nor make
+  # a deleted task anew. One that names none is saved over whatever is there.
+  defp on_base(nil, _parts), do: :ok
+  defp on_base(_base, nil), do: {:error, @not_found}
+
+  defp on_base(base, parts) do
+    if base == schedule_revision(task_schedule(parts)), do: :ok, else: {:error, @schedule_changed}
+  end
+
+  defp task_schedule(parts),
+    do: HalC2.Flows.Nodes.Schedule.schedule(parts.schedule["config"] || %{})
+
+  defp schedule_revision(schedule) do
+    :crypto.hash(:sha256, :erlang.term_to_binary(schedule, [:deterministic]))
+    |> binary_part(0, 12)
+    |> Base.encode16(case: :lower)
   end
 
   defp save_checked(id, input, parts, secret) do
@@ -239,7 +273,7 @@ defmodule HalC2.ScheduledTasks do
   # signature's secret is taken out (`{:ok, input, secret}`, nil for the one kept).
   defp webhook_input(id, %{"schedule" => %{"type" => "webhook"} = schedule} = input, parts) do
     stored =
-      case parts && HalC2.Flows.Nodes.Schedule.schedule(parts.schedule["config"] || %{}) do
+      case parts && task_schedule(parts) do
         %{"type" => "webhook"} = stored -> stored
         _ -> %{}
       end
@@ -248,6 +282,7 @@ defmodule HalC2.ScheduledTasks do
       Enum.reduce(~w(signature filters dedupe), schedule, fn key, schedule ->
         if Map.has_key?(schedule, key), do: schedule, else: Map.put(schedule, key, stored[key])
       end)
+      |> keeping_group(stored["dedupe"])
 
     {secret, schedule} =
       case schedule["signature"] do
@@ -279,10 +314,18 @@ defmodule HalC2.ScheduledTasks do
 
   defp webhook_input(_id, input, _parts), do: {:ok, input, nil}
 
+  # A client from before grouping names the replay key alone, which leaves the rest as is.
+  defp keeping_group(%{"dedupe" => %{} = dedupe} = schedule, %{} = stored) do
+    group = Map.take(stored, ~w(coalesceKey coalesceWindowSeconds))
+    %{schedule | "dedupe" => Map.merge(group, dedupe)}
+  end
+
+  defp keeping_group(schedule, _stored), do: schedule
+
   defp replaces_webhook?(input, parts) do
     parts != nil and Map.has_key?(input, "schedule") and not webhook?(input["schedule"]) and
       input["replaceWebhook"] != true and
-      webhook?(HalC2.Flows.Nodes.Schedule.schedule(parts.schedule["config"] || %{}))
+      webhook?(task_schedule(parts))
   end
 
   defp webhook?(%{"type" => "webhook"}), do: true
@@ -675,6 +718,10 @@ defmodule HalC2.ScheduledTasks do
   `{:accepted, delivery_id}` at once. When its duplicate key cannot be saved it does
   not run (500, the key not kept): a restart would forget it and run its retry again.
 
+  One with a grouping key opens a window, answered `{:accepted, window_id}`, or joins the
+  one open for its key (202, coalesced), however busy the task is; 500 when it cannot be
+  kept, and 429 when the task has too many windows open.
+
   The token, the task and its settings are read under the task's save lock, as a
   rotation and a save change them, so a request is never let in on a URL or
   secret that was replaced while its body was read.
@@ -699,24 +746,38 @@ defmodule HalC2.ScheduledTasks do
         _ -> nil
       end
 
-    key =
-      case signed and Webhook.key((schedule["dedupe"] || %{})["replayKey"], request) do
-        key when is_binary(key) -> Base.encode16(:crypto.hash(:sha256, key), case: :lower)
-        other when other in [:too_large, false, nil] -> other
-      end
+    dedupe = schedule["dedupe"] || %{}
+    key = signed and hashed_key(dedupe["replayKey"], request)
+    seconds = dedupe["coalesceWindowSeconds"]
+    group = signed and seconds != nil and hashed_key(dedupe["coalesceKey"], request)
 
     info = %{
       signed: signed,
       filtered: filtered,
       enabled: parts.flow["enabled"] == true,
       key: if(is_binary(key), do: key),
-      # Filled in by the run, once the request is let in (`fire_run/4`).
+      window: if(is_binary(group), do: {group, seconds, Windows.pack(request)}),
+      # Filled in by the run, once the request is let in (`fire_run/3`).
       prompt: {(parts.send["config"] || %{})["prompt"] || "", request}
     }
 
-    if key == :too_large,
-      do: {:refused, 413, "The request's duplicate request key is over 2 MiB."},
-      else: GenServer.call(__MODULE__, {:deliver, ensure_timer(parts), info})
+    cond do
+      key == :too_large -> {:refused, 413, "The request's duplicate request key is over 2 MiB."}
+      group == :too_large -> {:refused, 413, "The request's grouping key is over 2 MiB."}
+      true -> call_deliver(ensure_timer(parts), info)
+    end
+  end
+
+  # The caller's crash log would show the message, which holds the request.
+  defp call_deliver(id, info) do
+    GenServer.call(__MODULE__, {:deliver, id, info})
+  catch
+    :exit, {reason, {GenServer, :call, _}} -> exit({reason, {GenServer, :call, [__MODULE__]}})
+  end
+
+  defp hashed_key(template, request) do
+    with key when is_binary(key) <- Webhook.key(template, request),
+         do: Base.encode16(:crypto.hash(:sha256, key), case: :lower)
   end
 
   @doc "A task's run log, newest first: the runs it started and those it skipped or turned away."
@@ -729,7 +790,9 @@ defmodule HalC2.ScheduledTasks do
         timer = parts.timer || %{}
 
         deliveries =
-          ((timer["webhookDeliveries"] || []) ++ (timer["webhookIgnored"] || []))
+          ((timer["webhookDeliveries"] || []) ++
+             (timer["webhookIgnored"] || []) ++
+             Enum.map(Windows.waiting(timer), &Windows.entry/1))
           |> Enum.sort_by(& &1["receivedAt"], :desc)
 
         {:ok, %{"deliveries" => deliveries}}
@@ -1022,12 +1085,16 @@ defmodule HalC2.ScheduledTasks do
   # The thread the flow `flow_id`'s sending node names, read from the flow
   # itself: for a run whose scheduler's view does not have it yet.
   defp flow_thread(flow_id) do
-    if Process.whereis(HalC2.Streams.Registry) && Flows.get(flow_id) do
-      case send_node(task_nodes(flow_id)) do
-        %{"config" => %{} = config} -> AgentSend.thread(config)
-        _ -> nil
-      end
+    case flow_send_node(flow_id) do
+      %{"config" => %{} = config} -> AgentSend.thread(config)
+      _ -> nil
     end
+  end
+
+  defp flow_send_node(flow_id) do
+    if Process.whereis(HalC2.Streams.Registry) && Flows.get(flow_id),
+      do: send_node(task_nodes(flow_id)) || :none,
+      else: :none
   end
 
   # Whether what the view would make of this flow is a task the contract
@@ -1075,13 +1142,15 @@ defmodule HalC2.ScheduledTasks do
 
   defp task_view(%{flow: flow, schedule: schedule, send: send, timer: timer}) do
     config = send["config"] || %{}
+    shape = HalC2.Flows.Nodes.Schedule.schedule(schedule["config"] || %{})
 
     %{
       "id" => flow["id"],
       "title" => flow["name"],
       "prompt" => config["prompt"] || "",
       "enabled" => flow["enabled"] == true or turning_on?(timer),
-      "schedule" => HalC2.Flows.Nodes.Schedule.schedule(schedule["config"] || %{}),
+      "schedule" => shape,
+      "scheduleRevision" => schedule_revision(shape),
       "projectId" => config["projectId"],
       "threadId" => AgentSend.thread(config),
       "threadMode" => AgentSend.thread_mode(config),
@@ -1106,7 +1175,25 @@ defmodule HalC2.ScheduledTasks do
     )
     |> put_maker(config)
     |> webhook_view()
+    |> zoned()
   end
+
+  # A daily time is the MC's local time, so it says which zone that is, as the zone is
+  # called at the next run ("PDT", later "PST").
+  defp zoned(%{"schedule" => %{"type" => "fixed_time"}} = view) do
+    at =
+      case DateTime.from_iso8601(view["nextRunAt"] || "") do
+        {:ok, next, _} -> next
+        _ -> now()
+      end
+
+    case Zone.short_name(at) do
+      nil -> Map.delete(view, "timeZone")
+      name -> Map.put(view, "timeZone", name)
+    end
+  end
+
+  defp zoned(view), do: view
 
   # The thread whose agent made the task (`schedule_task`), which manages it from any project.
   defp put_maker(map, %{"createdByThreadId" => id}) when is_binary(id),
@@ -1359,6 +1446,9 @@ defmodule HalC2.ScheduledTasks do
       # when its recent ignored ones were logged: the rate limits, kept in memory.
       webhook_hits: %{},
       webhook_logged: %{},
+      # The grouping windows whose request is on disk, those no task has any more among
+      # them until the next save (`swept/1`).
+      window_files: Windows.stored(),
       # Records this MC cannot read: never run, and kept as they are, but no longer
       # marked running, so a repaired one is not taken for a run still going.
       unreadable: []
@@ -1609,7 +1699,7 @@ defmodule HalC2.ScheduledTasks do
 
   def handle_call({:deliver, id, info}, _from, state) do
     # Keys in a file that can be read again are taken in before this one is looked up.
-    state = if info.key && state.file_error, do: rechecked(state), else: state
+    state = if (info.key || info.window) && state.file_error, do: rechecked(state), else: state
     at = now()
     ms = DateTime.to_unix(at, :millisecond)
     task = state.tasks[id]
@@ -1655,6 +1745,9 @@ defmodule HalC2.ScheduledTasks do
         state = put_in(state.webhook_hits[id], [ms | hits])
         message = "This task holds #{webhook_keys()} duplicate request keys. Send it again later."
         {:reply, {:refused, 429, message}, ignored(state, task, "rateLimited", message, at)}
+
+      info.window != nil ->
+        grouped(put_in(state.webhook_hits[id], [ms | hits]), task, info, keys, at)
 
       running?(state, id) ->
         state = put_in(state.webhook_hits[id], [ms | hits])
@@ -1766,10 +1859,33 @@ defmodule HalC2.ScheduledTasks do
         end
       end)
 
+    state = Enum.reduce(Map.keys(state.tasks), state, &close_window(&2, &1, at))
+
     # A tick that starts nothing (a due task still running) saves nothing, but writes what
     # a stream did not take before, and re-arms the timer.
     same? = state.tasks == before and state.file_error == file_error
     {:noreply, if(same?, do: state |> show_pages() |> schedule(), else: changed(state))}
+  end
+
+  # The flow took a window's run, so its key starts no other: the window is done with,
+  # and its request goes.
+  def handle_info({:run_taken, pid}, %{runs: runs} = state) when is_map_key(runs, pid) do
+    %{id: id, window: window} = runs[pid]
+    task = state.tasks[id]
+    {:noreply, if(task, do: state |> put(Windows.drop(task, window)) |> save(), else: state)}
+  end
+
+  # The prompt a window's run is filled in from, as it was saved when the window closed.
+  def handle_info({:run_prompt, pid, prompt}, %{runs: runs} = state) when is_map_key(runs, pid) do
+    %{id: id, log: log} = runs[pid]
+    shown = if String.length(prompt) > @logged_prompt, do: "…", else: ""
+    entry = %{"prompt" => String.slice(prompt, 0, @logged_prompt) <> shown}
+
+    {:noreply,
+     case state.tasks[id] do
+       nil -> state
+       task -> put(state, update_delivery(task, log, &Map.merge(&1, entry)))
+     end}
   end
 
   # A run finished: record it, and answer a waiting "run now".
@@ -1788,11 +1904,13 @@ defmodule HalC2.ScheduledTasks do
 
     message =
       if stopping?,
-        do: "The server stopped during this run.",
+        do: @cut_off,
         else: "The run stopped: #{inspect(reason)}"
 
     trigger = runs[pid][:trigger]
-    {state, task} = complete(state, pid, {:error, message})
+    # A window's run its flow had not taken waits again: the next start runs it.
+    untaken? = stopping? and untaken?(state, runs[pid])
+    {state, task} = complete(state, pid, if(untaken?, do: :held, else: {:error, message}))
 
     # Its next run is aimed from now, but the MC may be down long past it: marked,
     # the next start aims it from there instead (`init/1`), as it would a run
@@ -1867,6 +1985,7 @@ defmodule HalC2.ScheduledTasks do
       |> Map.put_new(:view_generation, 0)
       |> Map.put_new(:webhook_hits, %{})
       |> Map.put_new(:webhook_logged, %{})
+      |> Map.put_new_lazy(:window_files, &Windows.stored/0)
       |> Map.put_new(:unreadable, [])
       |> Map.put_new(:file_error, nil)
       |> Map.put_new(:loaded, true)
@@ -1874,12 +1993,22 @@ defmodule HalC2.ScheduledTasks do
     {:ok, %{state | runs: runs}}
   end
 
+  # A delivery's message holds its request, which no crash log shows.
+  @impl true
+  def format_status(status) do
+    Map.new(status, fn
+      {:message, {:deliver, id, _info}} -> {:message, {:deliver, id}}
+      kept -> kept
+    end)
+  end
+
   # --- runs --------------------------------------------------------------------
 
   # Starts a run, saved before it does anything. A webhook request whose duplicate key
   # cannot be saved starts none (`deliver/3`).
   # `extras` are a webhook run's: the prompt its request filled in, which goes to
-  # the run and not the record, and the delivery and duplicate key it ran for.
+  # the run and not the record, and the delivery and duplicate key it ran for, or the
+  # grouping window (`start_window/3`), whose opening names the run.
   # A timed or manual run logs itself here (a webhook's delivery already did).
   defp start_run(state, task, trigger, from, extras \\ %{}) do
     at = now()
@@ -1888,7 +2017,7 @@ defmodule HalC2.ScheduledTasks do
     task = if delivery, do: task, else: logged(task, log, trigger, at)
 
     fire_key =
-      "#{task["id"]}:#{DateTime.to_unix(at, :millisecond)}:#{trigger}" <>
+      "#{task["id"]}:#{DateTime.to_unix(extras[:opened] || at, :millisecond)}:#{trigger}" <>
         if(delivery, do: ":#{delivery}", else: "")
 
     running =
@@ -1921,6 +2050,7 @@ defmodule HalC2.ScheduledTasks do
       delivery: delivery,
       log: log,
       key: extras[:key],
+      window: extras[:window],
       # What the record showed before the run, for a run flows were down for.
       before: %{"lastRunStatus" => task["lastRunStatus"], "updatedAt" => task["updatedAt"]}
     }
@@ -1936,6 +2066,7 @@ defmodule HalC2.ScheduledTasks do
   # that exits fails its task.
   defp spawn_run(state, %{fire_key: fire_key, thread_id: thread_id} = run, task, extras) do
     parent = self()
+    extras = Map.put(extras, :scheduler, parent)
 
     {pid, ref} =
       :erlang.spawn_opt(
@@ -1943,7 +2074,7 @@ defmodule HalC2.ScheduledTasks do
           result =
             if waiting?(run.trigger, task, thread_id),
               do: :waiting,
-              else: fire_run(task, extras, fire_key, thread_id)
+              else: fire_run(task, extras, fire_key)
 
           send(parent, {:run_done, self(), result})
         end,
@@ -1956,7 +2087,7 @@ defmodule HalC2.ScheduledTasks do
 
   # A webhook run fills its prompt in from its request here, in the run, so a
   # request turned away never pays for it; a prompt over its size fails the run.
-  defp fire_run(task, %{prompt: {template, request}} = extras, fire_key, thread_id) do
+  defp fire_run(task, %{prompt: {template, request}} = extras, fire_key) do
     case Webhook.render(template, request) do
       {:ok, prompt} ->
         task =
@@ -1966,14 +2097,37 @@ defmodule HalC2.ScheduledTasks do
             &if(is_binary(extras[:key]), do: Map.put(&1, "webhookKey", extras[:key]), else: &1)
           )
 
-        fire(task, fire_key, thread_id)
+        fire(task, fire_key)
 
       {:error, _message} = failed ->
         failed
     end
   end
 
-  defp fire_run(task, _extras, fire_key, thread_id), do: fire(task, fire_key, thread_id)
+  # A window's run reads the prompt as it is saved now, and its request from the disk. A
+  # run its flow took before the MC stopped is that run, and is not started again.
+  defp fire_run(task, %{window: window, scheduler: scheduler}, fire_key) do
+    flow_id = task["flow"]["flowId"]
+
+    with :ok <- Flows.started(),
+         nil <- Live.receipt(flow_id, "schedule:" <> fire_key),
+         %{"config" => %{"prompt" => template}} <- flow_send_node(flow_id),
+         _ = send(scheduler, {:run_prompt, self(), template}),
+         %{} = request <- Windows.request(window),
+         {:ok, prompt} <- Webhook.render(template, request) do
+      task
+      |> Map.put("webhookPrompt", prompt)
+      |> fire(fire_key, {scheduler, {:run_taken, self()}})
+    else
+      {:error, :not_started} -> :held
+      run_id when is_binary(run_id) -> {:error, @cut_off}
+      {:error, _over_budget} -> :too_long
+      nil -> {:error, "The request this run was for is no longer there."}
+      _ -> {:error, @not_found}
+    end
+  end
+
+  defp fire_run(task, _extras, fire_key), do: fire(task, fire_key)
 
   # Whether a scheduled run's thread still holds, queued, the prompt the task sent
   # it last (held or not, edited or not): the run then sends nothing, rather than
@@ -2321,10 +2475,11 @@ defmodule HalC2.ScheduledTasks do
     if run[:timer], do: Process.cancel_timer(run.timer)
     state = %{state | runs: runs}
     # A webhook run is never held: its sender was answered, so one flows were
-    # down for fails, and lets its duplicate key go so the sender's retry runs.
+    # down for fails, and lets its duplicate key go so the sender's retry runs. A
+    # window's is: its request is kept.
     held? =
-      result == :held and run[:trigger] not in ["manual", "webhook"] and
-        is_map_key(run, :before)
+      result == :held and is_map_key(run, :before) and
+        (run[:trigger] not in ["manual", "webhook"] or run[:window] != nil)
 
     case state.tasks[id] do
       # Deleted while it ran.
@@ -2336,7 +2491,12 @@ defmodule HalC2.ScheduledTasks do
       # record is as it was and still due. Flows arm the timer again as they start
       # (`{:refresh_view, _, _}`), and it fires then.
       task when held? ->
-        task = task |> Map.merge(run.before) |> unlogged(run[:log])
+        task =
+          task
+          |> Map.merge(run.before)
+          |> unlogged(run[:log])
+          |> Windows.wait_again(run[:window])
+
         {put(state, task), task}
 
       # Its last prompt still waits in the thread (`waiting?/3`): no run, so the
@@ -2351,12 +2511,14 @@ defmodule HalC2.ScheduledTasks do
           |> unlogged(run[:log])
 
         # Saved and told by the caller (`changed/1`), once, with the skip logged.
-        {_, state, _} = skipped(put(state, task), task, "busy", @still_queued, at)
+        {_, state, _} = skipped(put(state, task), task["id"], "busy", @still_queued, at)
         {state, state.tasks[id]}
 
       task ->
         task = if result == :held, do: release_key(task, run[:key]), else: task
         result = if result == :held, do: {:error, @flows_down}, else: result
+        task = if result == :too_long, do: too_long(task, run[:log]), else: task
+        result = if result == :too_long, do: {:error, @prompt_too_long}, else: result
         # Its prompt already ended without completing (`run_ended/2`).
         result = if result == :ok and run[:outcome], do: {:error, run.outcome}, else: result
 
@@ -2365,12 +2527,141 @@ defmodule HalC2.ScheduledTasks do
           |> finished(result, started, run[:trigger])
           |> delivered(run[:log] || run[:delivery], result)
           |> Map.put("lastRunSentAfter", run[:sent_after])
+          |> Windows.drop(run[:window])
 
         answer = if run_id, do: %{"task" => task, "runId" => run_id}, else: %{"task" => task}
         if from, do: GenServer.reply(from, {:ok, answer})
         {put(state, task), task}
     end
   end
+
+  # --- grouping windows --------------------------------------------------------
+
+  # A delivery with a grouping key: into the window open for it, or a new one. Its request
+  # is stored before the window that names it is, so a stop between the two leaves a
+  # request the next save sweeps and never a window without one.
+  defp grouped(state, task, %{window: {key, seconds, request}} = info, keys, at) do
+    open = Windows.joinable(task, key)
+
+    cond do
+      state.file_error != nil ->
+        {:reply, {:refused, 500, @not_kept}, state}
+
+      # Its flow is on and its record is not yet: a window would be dropped as a paused task's.
+      task["enabled"] != true ->
+        message = "The task is still being turned on. Send it again later."
+        {:reply, {:refused, 503, message}, ignored(state, task, "busy", message, at)}
+
+      open == nil and length(Windows.waiting(task)) >= @webhook_windows ->
+        message =
+          "This task has #{@webhook_windows} groups of requests open. Send it again later."
+
+        {:reply, {:refused, 429, message}, ignored(state, task, "rateLimited", message, at)}
+
+      true ->
+        window = open || Windows.new(key, seconds, at)
+        window = Map.update!(window, "replayKeys", &(List.wrap(info.key) ++ &1))
+
+        keys =
+          if info.key, do: Map.put(keys, info.key, DateTime.to_unix(at, :millisecond)), else: keys
+
+        task = task |> Map.put("webhookKeys", keys) |> Windows.put(window)
+
+        if Windows.keep(window["id"], request) == :ok,
+          do: state |> stored(window["id"]) |> grouped_reply(task, window, open != nil, at),
+          else: {:reply, {:refused, 500, @not_kept}, state |> stored(window["id"]) |> save()}
+    end
+  end
+
+  defp stored(state, id), do: Map.update!(state, :window_files, &MapSet.put(&1, id))
+
+  # Answered once the window is on disk. One that cannot be saved is taken back, and its
+  # sender told to send it again.
+  defp grouped_reply(state, task, window, joined?, at) do
+    next = put(state, task)
+
+    {next, answer} =
+      if joined? do
+        into = %{"coalescedInto" => window["id"]}
+        detail = "Grouped into the run of an earlier request."
+        {_, next, delivery} = skipped(next, task["id"], "duplicate", detail, at, into)
+        {next, {:ignored, "coalesced", delivery}}
+      else
+        {next, {:accepted, window["id"]}}
+      end
+
+    saved = save(next)
+
+    if saved.file_error == nil,
+      do: {:reply, answer, announced(saved)},
+      else:
+        {:reply, {:refused, 500, @not_kept},
+         announced(swept(%{state | file_error: saved.file_error}))}
+  end
+
+  # Starts the run of the task's window that is due first. One at a time: the next waits
+  # for it to end, as it does for any other run of the task.
+  defp close_window(state, id, at) do
+    task = state.tasks[id]
+
+    due =
+      if armed?(task) and not running?(state, id),
+        do: Enum.filter(Windows.waiting(task), &before?(&1["closesAt"], at, 0)),
+        else: []
+
+    cond do
+      due == [] ->
+        state
+
+      not Application.get_env(:hal_c2, :auto_actions, true) ->
+        put(state, turned_away(task, due, @no_auto_actions))
+
+      true ->
+        start_window(state, task, hd(due))
+    end
+  end
+
+  defp start_window(state, task, %{"id" => id} = window) do
+    {:ok, opened, _} = DateTime.from_iso8601(window["openedAt"])
+    task = task |> Windows.starting(window) |> logged(id, "webhook", opened)
+    start_run(state, task, "webhook", nil, %{window: id, delivery: id, opened: opened})
+  end
+
+  defp untaken?(state, %{id: id, window: window}) when is_binary(window),
+    do: match?(%{"id" => ^window}, Windows.started(state.tasks[id] || %{}))
+
+  defp untaken?(_state, _run), do: false
+
+  # A task switched off, or no longer a webhook, starts nothing for its open windows.
+  defp settled(task) do
+    why =
+      cond do
+        not webhook?(task["schedule"]) -> "The task stopped running on a webhook."
+        task["enabled"] != true -> "The task was paused before this group of requests ran."
+        true -> nil
+      end
+
+    if why, do: turned_away(task, Windows.waiting(task), why), else: task
+  end
+
+  # Drops the windows, saying why in the log, and lets go of their duplicate keys: those
+  # requests ran nothing, so one sent again counts.
+  defp turned_away(task, windows, why) do
+    Enum.reduce(windows, task, fn window, task ->
+      entry = ignored_entry(window["id"], window["openedAt"], "paused", why)
+
+      task
+      |> Windows.drop(window["id"])
+      |> Map.update("webhookKeys", %{}, &Map.drop(&1, window["replayKeys"]))
+      |> put_ignored(entry)
+    end)
+  end
+
+  # The requests of windows no task has any more go. Until the records are read, any may.
+  defp swept(%{loaded: false} = state), do: state
+
+  defp swept(state),
+    do: Map.update!(state, :window_files, &Windows.swept(&1, Map.values(state.tasks)))
 
   # --- the webhook log ---------------------------------------------------------
 
@@ -2402,7 +2693,7 @@ defmodule HalC2.ScheduledTasks do
         %{"status" => "running"} = entry ->
           Map.merge(entry, %{
             "status" => "failed",
-            "error" => "The server stopped during this run."
+            "error" => @cut_off
           })
 
         entry ->
@@ -2440,19 +2731,29 @@ defmodule HalC2.ScheduledTasks do
   defp delivered(task, nil, _result), do: task
 
   defp delivered(task, delivery, result) do
-    Map.update(task, "webhookDeliveries", [], fn entries ->
-      entries
-      |> Enum.take(logged_runs())
-      |> Enum.map(fn
-        %{"id" => ^delivery} = entry ->
-          case result do
-            :ok -> %{entry | "status" => "succeeded"}
-            {:error, message} -> %{entry | "status" => "failed", "error" => message}
-          end
+    task
+    |> Map.update("webhookDeliveries", [], &Enum.take(&1, logged_runs()))
+    |> update_delivery(delivery, fn entry ->
+      case result do
+        :ok -> %{entry | "status" => "succeeded"}
+        {:error, message} -> %{entry | "status" => "failed", "error" => message}
+      end
+    end)
+  end
 
-        entry ->
-          entry
-      end)
+  defp update_delivery(task, id, fun) do
+    Map.update(task, "webhookDeliveries", [], fn entries ->
+      Enum.map(entries, &if(&1["id"] == id, do: fun.(&1), else: &1))
+    end)
+  end
+
+  # A window's run whose prompt came out too long sent nothing, so it is logged with the
+  # requests turned away: however many there are, those that ran stay in the log.
+  defp too_long(task, id) do
+    entries = for %{"id" => ^id} = entry <- task["webhookDeliveries"] || [], do: entry
+
+    Enum.reduce(entries, unlogged(task, id), fn entry, task ->
+      put_ignored(task, Map.merge(entry, %{"status" => "failed", "error" => @prompt_too_long}))
     end)
   end
 
@@ -2464,7 +2765,7 @@ defmodule HalC2.ScheduledTasks do
     do: elem(ignored_entry(state, task, outcome, detail, at), 0)
 
   defp ignored_entry(state, task, outcome, detail, at) do
-    case skipped(state, task, outcome, detail, at) do
+    case skipped(state, task["id"], outcome, detail, at) do
       {:logged, state, delivery} ->
         state = save(state)
         tell(state)
@@ -2478,8 +2779,7 @@ defmodule HalC2.ScheduledTasks do
   # Adds a turned-away entry to the task's log, kept apart from the runs so a flood
   # of them cannot push those out, unless 10 were logged this minute. Neither saves
   # nor tells; the caller does.
-  defp skipped(state, task, outcome, detail, at) do
-    id = task["id"]
+  defp skipped(state, id, outcome, detail, at, more \\ %{}) do
     ms = DateTime.to_unix(at, :millisecond)
     logged = recent(state.webhook_logged[id], ms)
     delivery = HalC2.Environment.uuid4()
@@ -2487,26 +2787,30 @@ defmodule HalC2.ScheduledTasks do
     if length(logged) >= @webhook_ignored_rate do
       {:capped, state, delivery}
     else
-      entry = %{
-        "id" => delivery,
-        "receivedAt" => iso(at),
-        "outcome" => outcome,
-        "detail" => detail,
-        "status" => nil,
-        "error" => nil
-      }
-
-      task =
-        Map.update(task, "webhookIgnored", [entry], &Enum.take([entry | &1], @webhook_ignored))
+      entry = delivery |> ignored_entry(iso(at), outcome, detail) |> Map.merge(more)
 
       state = %{
-        put(state, task)
+        put(state, put_ignored(state.tasks[id], entry))
         | webhook_logged: Map.put(state.webhook_logged, id, [ms | logged])
       }
 
       {:logged, state, delivery}
     end
   end
+
+  defp ignored_entry(id, received_at, outcome, detail) do
+    %{
+      "id" => id,
+      "receivedAt" => received_at,
+      "outcome" => outcome,
+      "detail" => detail,
+      "status" => nil,
+      "error" => nil
+    }
+  end
+
+  defp put_ignored(task, entry),
+    do: Map.update(task, "webhookIgnored", [entry], &Enum.take([entry | &1], @webhook_ignored))
 
   # A scheduled run aims the next one afresh; a run asked for by hand ("manual")
   # leaves the schedule where it was, so the pending run still fires when due.
@@ -2542,7 +2846,7 @@ defmodule HalC2.ScheduledTasks do
   # What a due record does: a page's writes its page, a flow's starts its flow
   # and waits out the run. A prompt is a flow's to send
   # (`HalC2.Flows.Nodes.AgentSend`), never this process's.
-  defp fire(task, fire_key, _thread_id) do
+  defp fire(task, fire_key, tell \\ nil) do
     result =
       cond do
         # Tests fire into a fake of their own.
@@ -2553,7 +2857,7 @@ defmodule HalC2.ScheduledTasks do
           HalC2.Space.Schedule.run(task)
 
         task["flow"] ->
-          HalC2.Flows.scheduled(task, fire_key)
+          HalC2.Flows.scheduled(task, fire_key, tell)
 
         true ->
           {:error, "The scheduled task is still becoming a flow."}
@@ -2787,7 +3091,8 @@ defmodule HalC2.ScheduledTasks do
 
   defp reaimed(task, _at), do: task
 
-  defp put(state, task), do: %{state | tasks: Map.put(state.tasks, task["id"], aim(task))}
+  defp put(state, task),
+    do: %{state | tasks: Map.put(state.tasks, task["id"], task |> settled() |> aim())}
 
   # A held task has no next run, whatever else just aimed it.
   defp aim(%{"held" => true} = task), do: Map.put(task, "nextRunAt", nil)
@@ -2827,6 +3132,7 @@ defmodule HalC2.ScheduledTasks do
         true ->
           entry
       end
+      |> zoned()
       |> unsaved(state.file_error)
     end)
   end
@@ -3034,8 +3340,11 @@ defmodule HalC2.ScheduledTasks do
       state.tasks
       |> Map.values()
       |> Enum.filter(&(armed?(&1) and not running?(state, &1["id"])))
-      |> Enum.flat_map(fn task ->
-        case task["nextRunAt"] && DateTime.from_iso8601(task["nextRunAt"]) do
+      |> Enum.flat_map(
+        &[&1["nextRunAt"] | Enum.map(Windows.waiting(&1), fn w -> w["closesAt"] end)]
+      )
+      |> Enum.flat_map(fn due ->
+        case due && DateTime.from_iso8601(due) do
           {:ok, time, _} -> [max(DateTime.diff(time, at, :millisecond), 0)]
           _ -> []
         end
@@ -3110,15 +3419,18 @@ defmodule HalC2.ScheduledTasks do
         loaded: true
     }
 
+    state = Enum.reduce(Map.values(state.tasks), state, &put(&2, &1))
     Enum.reduce(Map.keys(state.tasks), state, &healed(&2, &1))
   end
 
   # A record as the MC starts: a run it was in the middle of when it stopped did not
-  # finish.
+  # finish. A window's that its flow may not have taken is started again, which finds out
+  # (`fire_run/3`).
   defp recovered(%{"lastRunStatus" => "running"} = task) do
-    task
-    |> stopped_deliveries()
-    |> finished({:error, "The server stopped during this run."}, now())
+    case Windows.started(task) do
+      nil -> task |> stopped_deliveries() |> finished({:error, @cut_off}, now())
+      %{"id" => id} -> task |> Windows.wait_again(id) |> unlogged(id)
+    end
   end
 
   defp recovered(%{"cutShort" => cut} = task) when cut not in [nil, false],
@@ -3158,6 +3470,9 @@ defmodule HalC2.ScheduledTasks do
             &Map.merge(saved["webhookKeys"], &1 || %{})
           ),
         else: armed
+
+    windows = (armed["webhookWindows"] || []) ++ (saved["webhookWindows"] || [])
+    armed = if windows == [], do: armed, else: Map.put(armed, "webhookWindows", windows)
 
     for {log, cap} <- [{"webhookDeliveries", logged_runs()}, {"webhookIgnored", @webhook_ignored}],
         saved[log] not in [nil, []],
@@ -3227,6 +3542,7 @@ defmodule HalC2.ScheduledTasks do
             is_binary(task["flow"]["nodeId"]))) and
       (task["page"] == nil or is_map(task["page"])) and
       Enum.all?(~w(webhookDeliveries webhookIgnored), &list_of_maps?(task[&1])) and
+      Windows.readable?(task["webhookWindows"]) and
       (task["webhookKeys"] == nil or is_map(task["webhookKeys"]))
   end
 
@@ -3238,7 +3554,7 @@ defmodule HalC2.ScheduledTasks do
     do:
       Map.merge(task, %{
         "lastRunStatus" => "failed",
-        "lastRunError" => "The server stopped during this run."
+        "lastRunError" => @cut_off
       })
 
   defp released(task), do: task
@@ -3248,8 +3564,11 @@ defmodule HalC2.ScheduledTasks do
   # What was last saved stays whole when a write fails; the next save tries again.
   defp save(state) do
     case checked(state) do
-      {:ok, state} -> written(state, write(state.path, sorted(state) ++ state.unreadable))
-      {:error, state} -> state
+      {:ok, state} ->
+        state |> written(write(state.path, sorted(state) ++ state.unreadable)) |> swept()
+
+      {:error, state} ->
+        state
     end
   end
 

@@ -302,7 +302,7 @@ Feature: Referencing files, skills, commands and context
 
   # Upstream #26201: a thread on a machine the composer's environment can reach (upstream's linked
   # machines; for HAL-C2, another machine of the MC's cluster) is offered and attached like a local one.
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: The thread picker offers threads on the other machines of the cluster
     Given the machine "beast" is in the MC's cluster and has a thread "Deploy the API"
     When the user types "@Deploy" in a draft on this machine
@@ -312,7 +312,7 @@ Feature: Referencing files, skills, commands and context
     And the message can be sent
 
   # Upstream #26201: a pasted or dropped reference to a cluster machine's thread stays a live reference.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A reference to a thread on another machine of the cluster pastes as a live reference
     Given the user copied a reference to "Deploy the API" on the cluster machine "beast"
     When the user pastes it into a draft on this machine
@@ -1216,7 +1216,7 @@ Feature: Referencing files, skills, commands and context
     Then the file is offered as a suggestion
     And picking it inserts the whole path
   # Upstream #32471: once a worktree was removed its project's skills left the picker.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A thread whose worktree was removed still offers its project's skills
     Given the thread's worktree was removed
     When the user types "$" in the composer

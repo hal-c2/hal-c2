@@ -12,6 +12,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { type ServerProvider, type SpaceAuthor, ThreadId } from "@hal-c2/contracts";
 
+import { makeClusterClient } from "../../../src/clusterClient.ts";
 import { createHost, type Host } from "../../../src/host/host.ts";
 import { flattenModelOptions } from "../../../src/models.ts";
 import type { TuiComposerState, TuiSelectState } from "../../../src/host/composerState.ts";
@@ -31,11 +32,13 @@ import {
   addThread,
   change,
   env,
+  type EnvProject,
+  installClient,
   projectNamed,
   threadNamed,
   ui,
 } from "../environment.ts";
-import { fakeClient, PROVIDERS, thread } from "../fakeClient.ts";
+import { fakeClient, PROVIDERS, shell, thread } from "../fakeClient.ts";
 import {
   BROKEN_FLOWCHART,
   GROWN_FLOWCHART,
@@ -69,6 +72,8 @@ interface SpaceWorld extends World, MermaidWorld {
   /** Page ids by title, kept so a Then can name pages deleted for good. */
   pageIds?: Map<string, string>;
   second?: Host;
+  /** Another machine of the cluster, with the project it has instead of this one. */
+  theirs?: { readonly label: string; readonly project: EnvProject; readonly mc: FakeSpaceMc };
   /** The deck an agent was last asked on. */
   askedDeck?: string;
   /** The page whose history the scenario last opened. */
@@ -3500,7 +3505,11 @@ step("the user scrolls the page past it and back", async (ctx: SpaceWorld) => {
 const EDIT_AS_A_PAGE = "Edit as a page";
 const EDIT_PROJECTS_COPY = "Edit the project's copy as a page";
 const filesPane = (ctx: World) => ctx.host!.state.get("files") as TuiFilesState;
-const projectId = (ctx: World, title: string) => projectNamed(ctx, title).id;
+/** What the client calls the project: by its machine too when that is another one. */
+const projectId = (ctx: SpaceWorld, title: string) =>
+  ctx.theirs?.project.title === title
+    ? `env-${ctx.theirs.label}:${ctx.theirs.project.id}`
+    : projectNamed(ctx, title).id;
 
 /** The client runs, its file browser reading the project folders the MC holds. */
 async function startWithFiles(ctx: SpaceWorld) {
@@ -3808,10 +3817,11 @@ async function sidebar(ctx: SpaceWorld) {
   await settle(ctx);
 }
 
-const sectionRow = (ctx: World, project: string) =>
+const sectionRow = (ctx: SpaceWorld, project: string) =>
   pane(ctx).rows.find((row) => row.key === `project:${projectId(ctx, project)}`);
 
-const expanded = (ctx: World, project: string) => words(sectionRow(ctx, project)!).startsWith("▾");
+const expanded = (ctx: SpaceWorld, project: string) =>
+  words(sectionRow(ctx, project)!).startsWith("▾");
 
 async function toggleSection(ctx: SpaceWorld, project: string, open: boolean) {
   await sidebar(ctx);
@@ -3821,10 +3831,10 @@ async function toggleSection(ctx: SpaceWorld, project: string, open: boolean) {
   expect(expanded(ctx, project)).toBe(open);
 }
 
-const folderRow = (ctx: World, project: string, path: string) =>
+const folderRow = (ctx: SpaceWorld, project: string, path: string) =>
   pane(ctx).rows.find((row) => row.key === `folder:${projectId(ctx, project)}|${path}`);
 
-const folderOpen = (ctx: World, project: string, path: string) =>
+const folderOpen = (ctx: SpaceWorld, project: string, path: string) =>
   words(folderRow(ctx, project, path)!).startsWith("▾");
 
 /** Enter on the folder's row when it is not already `open`. */
@@ -3840,7 +3850,8 @@ async function toggleFolder(ctx: SpaceWorld, project: string, path: string, open
 /** Opens a file's page from its project's section, expanding it and its folders on the way. */
 async function openFromSection(ctx: SpaceWorld, project: string, path: string) {
   await sidebar(ctx);
-  const title = env(ctx).projects.find((candidate) => candidate.id === project)!.title;
+  const { title } =
+    env(ctx).projects.find((candidate) => candidate.id === project) ?? ctx.theirs!.project;
   await toggleSection(ctx, title, true);
   // A file that is gone is named by its whole path, for its folders may be gone too.
   const gone = pane(ctx).rows.find((row) => row.key.startsWith(`gone:${project}|`));
@@ -3874,8 +3885,60 @@ step(
 step("the sidebar's project sections are {string}", async (ctx: SpaceWorld, names: string) => {
   await sidebar(ctx);
   const sections = listed(pane(ctx).rows, "project").map((text) => text.slice(2));
-  expect(sections).toEqual(list(names));
+  // Another machine's says whose it is.
+  const { theirs } = ctx;
+  const heads = list(names).map((name) =>
+    theirs?.project.title === name ? `${name} · ${theirs.label}` : name,
+  );
+  expect(sections).toEqual(heads);
 });
+
+step("the project {string} is on another connected environment", async (ctx: SpaceWorld, title) => {
+  const label = "desktop";
+  const project = projectNamed(ctx, title);
+  change(ctx, ({ projects }) => projects.splice(projects.indexOf(project), 1));
+  const theirs = fakeSpaceMc({
+    cwdOf: () => null,
+    titleOf: () => null,
+    agentThreadId: () => "their-thread",
+    hasProject: (id) => id === project.id,
+  });
+  for (const [path, text] of mc(ctx).projectFilesOf(project.id)) {
+    theirs.writeProjectFile(project.id, path, text);
+  }
+  ctx.theirs = { label, project, mc: theirs };
+  const there = fakeClient({ shellSnapshot: shell([], [project] as never) });
+  theirs.attach(there.settings);
+  installClient(ctx);
+  ctx.fake!.cluster.members = [
+    { id: `env-${label}`, label, addresses: [`${label}:47730`], self: false, connected: true },
+  ] as never;
+  ctx.hostClient = makeClusterClient(ctx.fake!.client, () => there.client);
+  await start(ctx);
+  there.connect();
+  await settle(ctx);
+});
+
+step(
+  "picking {string} in the section of {string} edits it on that environment",
+  async (ctx: SpaceWorld, path: string, project: string) => {
+    const { label, mc: there, project: theirs } = ctx.theirs!;
+    expect(theirs.title).toBe(project);
+    await openFromSection(ctx, projectId(ctx, project), path);
+    expect(pane(ctx).title).toBe(`page · Guide · on ${label}`);
+    await selectRow(ctx, `block:${there.blockNamed("Install it.").id}`);
+    await press(ctx, "e");
+    await answer(ctx, "Install it there.");
+    expect(listed(pane(ctx).rows, "block")).toContain("Install it there.");
+    // That MC has the edit on the file's page, which it writes to the file (an `@mc` scenario's).
+    const guide = there.pageNamed("Guide");
+    expect(guide.file).toMatchObject({ projectId: theirs.id, path });
+    expect(there.blocksOf(guide.id).map((block) => block.text)).toContain("Install it there.");
+    // This machine's MC has the same path under the same id, and was asked for none of it.
+    expect(mc(ctx).projectFilesOf(theirs.id).has(path)).toBe(true);
+    expect(() => mc(ctx).pageNamed("Guide")).toThrow();
+  },
+);
 
 step("the section of {string} is collapsed", async (ctx: SpaceWorld, project: string) => {
   await sidebar(ctx);

@@ -208,7 +208,9 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   };
   /** The typed path with the rest of the folder's name, as far as the listed folders agree on it. */
   const completedPath = () => {
-    const names = filtered().visibleEntries.map((entry) => entry.name);
+    const { visibleEntries, leading } = filtered();
+    if (leading.length === 0 && visibleEntries.length > 1) return query;
+    const names = (leading.length > 0 ? leading : visibleEntries).map((entry) => entry.name);
     const [first] = names;
     if (first === undefined) return query;
     if (names.length === 1) return appendBrowsePathSegment(query, first);

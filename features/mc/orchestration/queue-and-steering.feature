@@ -682,7 +682,7 @@ Feature: Queueing, steering and restarting
     Then "Also check the docs" is queued to run after the active turn
     And "A" is still held
 
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario: The composer offers to queue while the thread compacts
     Given the user's follow-up behaviour is to steer
     And "t1" is running "/compact"

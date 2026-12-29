@@ -35,9 +35,11 @@ import {
   type SpaceId,
   type SpaceImage,
   type SpaceImageProvidersResult,
+  type SpaceListResult,
   type SpacePage,
   type SpacePageAgent,
   type SpacePageAgentTarget,
+  type SpacePageFile,
   type SpacePageHistoryResult,
   type SpacePageId,
   type SpacePageOpenFileResult,
@@ -56,11 +58,11 @@ import {
   EMPTY_STREAM_ENTITIES,
   entitiesOf,
   entityOf,
-  type EntityStreamFrame,
   foldStreamEntities,
   type StreamEntities,
 } from "@hal-c2/client-runtime/state/stream-entities";
 
+import { machineOfProject } from "../clusterClient.ts";
 import type { TuiClient } from "../connection.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
 import { clip, oneLine } from "../format.ts";
@@ -92,6 +94,7 @@ import { escapesLines, type SpaceField } from "./spaceFields.ts";
 import { createGoneFiles, type GoneFile, goneFileKey, goneFileText } from "./spaceGoneFiles.ts";
 import { createSpaceImageView, pageImageAddress, type TuiSpaceImage } from "./spaceImageView.ts";
 import { indentSteps } from "./spaceListIndent.ts";
+import { createSpaceMachines, type SpaceClient } from "./spaceMachines.ts";
 import { createSpacePageCopy } from "./spacePageCopy.ts";
 import { pageSections, type SpaceSection } from "./spaceSections.ts";
 import type { CellPixels } from "./timelineState.ts";
@@ -196,10 +199,7 @@ export interface TuiSpaceState {
 export interface SpaceControllerOptions {
   /** The keys as they are bound now; defaults to none named. */
   readonly keyName?: KeyNameOf;
-  readonly client: Pick<
-    TuiClient,
-    "mcCall" | "subscribeMcStream" | "subscribeSpacePresence" | "uploadToMc" | "getAttachmentImage"
-  >;
+  readonly client: SpaceClient & Partial<Pick<TuiClient, "machineOf">>;
   /** Whether this terminal draws images; without it none is fetched. */
   readonly drawsImages?: boolean;
   /** Pixel size of a terminal cell, when the terminal reported it. */
@@ -234,7 +234,7 @@ export interface SpaceControllerOptions {
   readonly currentThreadId?: () => string | null;
   /** Leave the pane for a thread: the one a page's agent runs in. */
   readonly openThread: (threadId: string) => void;
-  /** This MC's projects, whose files can be opened as pages. */
+  /** Every machine's projects, whose files can be opened as pages. */
   readonly projects?: () => ReadonlyArray<{
     readonly id: string;
     readonly title: string;
@@ -255,6 +255,8 @@ export interface SpaceControllerOptions {
   /** Where this device keeps the typed text no MC has taken yet (default: this run only). */
   readonly drafts?: SpaceDraftStore;
   readonly nowMs?: () => number;
+  /** How long after a machine listed as there did not answer its page is asked for again. */
+  readonly machineRetryMs?: number;
   /** How long after a Space stream change an open links view waits to refresh. */
   readonly linksRefreshMs?: number;
 }
@@ -507,6 +509,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   let spaceId: string | null = null;
   let space: StreamEntities = EMPTY_STREAM_ENTITIES;
   let spaceError: string | null = null;
+  // The open Space's machine, another one, does not answer: what it last said stays on show.
+  let spaceAway = false;
   let unsubscribeSpace: (() => void) | null = null;
   let pageId: string | null = null;
   let pendingReveal: {
@@ -516,9 +520,14 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   } | null = null;
   let highlightedBlockId: string | null = null;
   let centerReveal = false;
-  // The collapsed sections the user opened or closed, by their block; the rest are as written.
-  const chosenSections = new Map<string, boolean>();
-  let viewersPage: string | null = null;
+  // The collapsed sections the user opened or closed, by Space and block; the rest are as written.
+  const chosenIn = new Map<string | null, Map<string, boolean>>();
+  const chosenSections = () => {
+    const chosen = chosenIn.get(spaceId) ?? new Map<string, boolean>();
+    chosenIn.set(spaceId, chosen);
+    return chosen;
+  };
+  let viewersOf: string | null = null;
   let viewers = "";
   let unsubscribeViewers: (() => void) | null = null;
   // The rows the last publish had room for, which a move or a page up or down steps within.
@@ -534,7 +543,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   // The level an image was asked for on, where Esc goes back to.
   let imageFrom: "page" | "version" | "images" = "page";
   const imageView = createSpaceImageView({
-    load: (url) => client.getAttachmentImage(url, url),
+    load: (url) => machines.of(spaceId ?? "").client.getAttachmentImage(url, url),
     explain: (error) => oneLine(refusalText(error)),
     cellPixels: () => options.cellPixels?.() ?? null,
     changed: () => publish(),
@@ -625,6 +634,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   // The user's Space the pages go back to from a project file's page, which is served
   // from the project's own Space: that one is in no list.
   let homeSpaceId: string | null = null;
+  // What the Spaces of other machines are called, as last asked: no stream here lists them.
+  const namesElsewhere = new Map<string, string>();
+  // The projects whose machine answered when their files were last asked for.
+  const reached = new Set<string>();
 
   const track = <T>(promise: Promise<T>): Promise<T> => {
     pending.add(promise);
@@ -633,11 +646,15 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     return promise;
   };
 
-  const call = <T>(method: string, payload: unknown): Promise<T> =>
-    track(client.mcCall<T>(method, payload));
+  const machines = createSpaceMachines(client, options.machineRetryMs);
+  /** Asks the machine that has what `payload` names, else the one `near` is on (`SpaceMachines`). */
+  const call = <T>(method: string, payload: unknown, near?: string | null): Promise<T> =>
+    track(machines.call<T>(method, payload, near));
 
   // --- what the streams hold ---
 
+  /** What the machine of the open Space is called when it is another one, else null. */
+  const elsewhere = () => (spaceId === null ? null : (machines.of(spaceId).machine?.label ?? null));
   const spaceList = (): Space[] => entitiesOf(spaces, "space") as unknown as Space[];
   // The open Space: one of the user's, or a project's own (its files' pages), which the
   // index holds as a `projectSpace` and the list of Spaces leaves out.
@@ -652,16 +669,17 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       ? undefined
       : (blockById(id) ?? (entityOf(space, "slide", id) as unknown as SpaceSlide | undefined));
   const machine = () => options.machineId?.() ?? null;
+  const draftStore = options.drafts && machines.drafts(options.drafts, machine);
   const edits = createSpaceEdits({
     call: (_machine, method, payload) => call(method, payload),
-    stored: partById,
+    stored: (id, of) => (of === spaceId ? partById(id) : undefined),
     things: (typed) => {
       if (spaceId !== typed.spaceId || !space.ready) return undefined;
       const { pageId: at } = typed;
       return [...blocksOf(at), ...slidesOf(at), ...commentsOf(at)];
     },
     space: () => ({ machineId: machine(), spaceId }),
-    store: options.drafts,
+    store: draftStore,
     nowMs: options.nowMs ?? Date.now,
     refused: (why) => options.status(why, "error"),
     reason: refusalText,
@@ -1200,8 +1218,14 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       };
     });
 
-  const projectTitle = (projectId: string) =>
-    options.projects?.().find((project) => project.id === projectId)?.title ?? "its project";
+  /** What a project is called, with its machine when that is another one. */
+  const projectTitle = (projectId: string, on = " on ") => {
+    const label = machines.of(projectId).machine?.label;
+    const known = options.projects?.().find((project) => project.id === projectId);
+    return `${known?.title ?? "its project"}${label ? `${on}${label}` : ""}`;
+  };
+  /** The project of the open page's file, as the list of projects names it. */
+  const fileProject = (file: SpacePageFile) => machines.keyNear(spaceId ?? "", file.projectId);
 
   /** The project file the open page is: its path, that it is gone, and what the file won over. */
   const fileRows = (page: SpacePage): TuiSpaceRow[] => {
@@ -1210,7 +1234,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     return [
       ...noteRows(
         "file:path",
-        `File: ${file.path} of ${projectTitle(file.projectId)} · f opens it`,
+        `File: ${file.path} of ${projectTitle(fileProject(file))} · f opens it`,
         palette.dim,
       ),
       ...(file.missing
@@ -1399,7 +1423,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       const gone = goneFiles.of(project.id);
       if (!paths || (paths.size === 0 && gone.length === 0)) return [];
       const expanded = expandedSections.has(project.id);
-      const head = `${expanded ? "▾" : "▸"} ${project.title}`;
+      const head = `${expanded ? "▾" : "▸"} ${projectTitle(project.id, " · ")}`;
       const rows = [entryRow(`project:${project.id}`, "project", head, {}, palette.accent)];
       if (!expanded) return rows;
       const tree = buildFileTree([...paths].map((path) => ({ path, additions: 0, deletions: 0 })));
@@ -1523,7 +1547,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     if (view === "version") {
       const read = reading?.blocks ?? [];
       const items = listItems(read);
-      const sections = pageSections(read, chosenSections);
+      const sections = pageSections(read, chosenSections());
       return read.flatMap((block, index) =>
         sections.hidden.has(block.id)
           ? []
@@ -1583,7 +1607,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       }));
     };
     const items = listItems(blocks);
-    const sections = pageSections(blocks, chosenSections);
+    const sections = pageSections(blocks, chosenSections());
     const said = Map.groupBy(comments, (comment) => comment.blockId);
     const unsaved = draftRows(
       id,
@@ -1640,7 +1664,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
 
   const titleText = (): string => {
     if (view === "spaces") return "spaces";
-    const name = currentSpace()?.name ?? "";
+    const on =
+      elsewhere() === null ? "" : ` · on ${elsewhere()}${spaceAway ? ", out of reach" : ""}`;
+    const name = `${currentSpace()?.name ?? namesElsewhere.get(spaceId ?? "") ?? ""}${on}`;
     if (view === "pages") return `space · ${name}`;
     if (view === "deck" || view === "present") {
       const deck = deckById(deckId);
@@ -1648,7 +1674,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         const position = `${shownIndex + 1} / ${slidesOf(deckId).length}`;
         return `present · ${deck?.title ?? ""} · ${position}`;
       }
-      return `deck · ${deck?.title ?? ""}${deck?.trashedAt ? " · in the trash" : ""}`;
+      return `deck · ${deck?.title ?? ""}${deck?.trashedAt ? " · in the trash" : ""}${on}`;
     }
     if (view === "images") return `images · ${name}`;
     if (view === "image") return `image · ${oneLine(imageView.name())}`;
@@ -1664,13 +1690,16 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const bin = page && !isLive(page) ? " · in the trash" : "";
     const site = siteOf(pageId);
     const published = site ? (site.behind ? " · published, behind" : " · published") : "";
-    return `page · ${page?.title ?? ""}${from}${bin}${published}`;
+    return `page · ${page?.title ?? ""}${from}${bin}${published}${on}`;
   };
 
   const feedState = (): { status: TuiSpaceState["status"]; message: string } => {
     const error = view === "spaces" ? spacesError : spaceError;
     if (error !== null) return { status: "error", message: error };
     const feed = view === "spaces" ? spaces : space;
+    if (!feed.ready && spaceAway && view !== "spaces") {
+      return { status: "error", message: `${elsewhere()} cannot be reached.` };
+    }
     if (!feed.ready) return { status: "loading", message: "Loading…" };
     return { status: "ready", message: "" };
   };
@@ -1706,8 +1735,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const blocks = blocksOf(pageId);
     if (blocks.some((block) => block.id === target)) {
       pendingReveal = null;
-      for (const section of pageSections(blocks, chosenSections).around(target)) {
-        chosenSections.set(section.id, true);
+      for (const section of pageSections(blocks, chosenSections()).around(target)) {
+        chosenSections().set(section.id, true);
       }
       selected.page = `block:${target}`;
       centerReveal = true;
@@ -1836,26 +1865,24 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
 
   // Being subscribed is being on the page, so only while the page shows.
   const followViewers = () => {
-    const wanted = open && view === "page" && spaceId !== null ? pageId : null;
-    if (wanted === viewersPage) return;
+    const page = open && view === "page" && spaceId !== null && !spaceAway ? pageId : null;
+    const wanted = page === null ? null : JSON.stringify([spaceId, page]);
+    if (wanted === viewersOf) return;
     unsubscribeViewers?.();
     unsubscribeViewers = null;
-    viewersPage = wanted;
+    viewersOf = wanted;
     viewers = "";
-    if (wanted === null) return;
+    if (page === null) return;
     let live = true;
-    const stop = client.subscribeSpacePresence(
-      spaceId as SpaceId,
-      wanted as SpacePageId,
-      (next) => {
-        if (!live) return;
-        const names = next.flatMap((viewer) =>
-          viewer.type === "user" ? viewer.devices : [`the agent of “${viewer.title}”`],
-        );
-        viewers = names.length === 0 ? "" : `Also here: ${names.join(", ")}`;
-        publish();
-      },
-    );
+    const at = machines.of(spaceId ?? "");
+    const stop = at.client.subscribeSpacePresence(at.id as SpaceId, page as SpacePageId, (next) => {
+      if (!live) return;
+      const names = next.flatMap((viewer) =>
+        viewer.type === "user" ? viewer.devices : [`the agent of “${viewer.title}”`],
+      );
+      viewers = names.length === 0 ? "" : `Also here: ${names.join(", ")}`;
+      publish();
+    });
     unsubscribeViewers = () => {
       live = false;
       stop();
@@ -1887,28 +1914,29 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   };
 
   const followSpace = (id: string) => {
-    unsubscribeSpace?.();
-    space = EMPTY_STREAM_ENTITIES;
-    spaceError = null;
+    stopSpace();
     edits.reload();
-    let live = true;
-    const stop = client.subscribeMcStream(
-      spaceStreamId(id as SpaceId),
-      (frame: EntityStreamFrame) => {
-        if (!live) return;
+    unsubscribeSpace = machines.follow(id, {
+      stream: spaceStreamId,
+      frame: (frame) => {
         space = foldStreamEntities(space, frame);
         onSpaceChanged();
       },
-      (message) => {
-        if (!live) return;
+      failed: (message) => {
         spaceError = message;
         publish();
       },
-    );
-    unsubscribeSpace = () => {
-      live = false;
-      stop();
-    };
+      // What it last said stays, and what is typed is kept by `edits` until it answers.
+      away: (away) => {
+        spaceAway = away;
+        const kept = "the page stays as it was, and what you type is kept";
+        options.status(
+          away ? `${elsewhere()} cannot be reached: ${kept}.` : `${elsewhere()} is back.`,
+          "info",
+        );
+        publish();
+      },
+    });
   };
 
   const stopSpace = () => {
@@ -1916,11 +1944,13 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     unsubscribeSpace = null;
     space = EMPTY_STREAM_ENTITIES;
     spaceError = null;
+    spaceAway = false;
   };
 
   // The open Space went away (deleted here or elsewhere): back to the Spaces.
   const onSpacesChanged = () => {
-    if (spaceId !== null && spaces.ready && !currentSpace()) {
+    // This machine's list says nothing about a Space on another one.
+    if (spaceId !== null && elsewhere() === null && spaces.ready && !currentSpace()) {
       options.status(`The Space was deleted.`, "info");
       leaveSpace();
     }
@@ -2127,9 +2157,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
 
   /** The address the MC signs for an image it keeps or finds. */
   const signedAddress = async (resource: { readonly _tag: string } & Record<string, unknown>) => {
-    const { relativeUrl } = await call<{ relativeUrl: string }>(WS_METHODS.assetsCreateUrl, {
-      resource,
-    });
+    const input = { resource };
+    const { relativeUrl } = await call<{ relativeUrl: string }>(WS_METHODS.assetsCreateUrl, input);
     return new URL(relativeUrl, options.origin).href;
   };
 
@@ -2204,12 +2233,25 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     top = 0;
   };
 
+  /** Asks for the files of each project that is new here, or whose machine is back. */
+  const lookAtProjects = () => {
+    const ids = (options.projects?.() ?? []).map((project) => project.id);
+    const there = new Set(ids.filter((id) => machines.of(id).machine?.online ?? true));
+    for (const id of reached) if (!there.has(id)) reached.delete(id);
+    for (const id of there) {
+      if (reached.has(id)) continue;
+      reached.add(id);
+      refreshSpaceFiles(id);
+    }
+  };
+
   const show = () => {
     if (!open) {
       open = true;
       options.setOpen(true);
       // The projects' sections: what each has may have changed while the pane was shut.
-      for (const project of options.projects?.() ?? []) refreshSpaceFiles(project.id);
+      reached.clear();
+      lookAtProjects();
     }
     followSpaces();
     // Listing makes the Personal Space on the first look; the stream shows it.
@@ -2272,11 +2314,15 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     } else if (view === "page" && pageById(pageId)?.file) {
       // A project file's page: back to the user's Space, on the file in its section.
       const file = pageById(pageId)!.file!;
-      const gone = goneFiles.keyOf(file.projectId, pageId!);
+      const projectId = fileProject(file);
+      const gone = goneFiles.keyOf(projectId, pageId!);
       // It went or came back while the page was open: the list is behind, and `knowSpaceFiles`
       // takes the selection along to the row it has in the new one.
-      if (file.missing !== (gone !== null)) refreshSpaceFiles(file.projectId);
-      goHome(gone ?? `file:${file.projectId}|${file.path}`);
+      if (file.missing !== (gone !== null)) refreshSpaceFiles(projectId);
+      goHome(gone ?? `file:${projectId}|${file.path}`);
+    } else if (view === "page" && elsewhere() !== null && !space.ready) {
+      // Its machine never told the page: there is no tree of that Space to go up to.
+      goHome(null);
     } else if (view === "page" || view === "deck") {
       generation += 1;
       view = "pages";
@@ -2316,9 +2362,13 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   // --- what the keys do ---
 
   /** Runs an RPC; a refusal goes to the status line. Resolves to null when refused. */
-  const send = async <T>(method: string, payload: unknown): Promise<T | null> => {
+  const send = async <T>(
+    method: string,
+    payload: unknown,
+    near?: string | null,
+  ): Promise<T | null> => {
     try {
-      return await call<T>(method, payload);
+      return await call<T>(method, payload, near);
     } catch (error) {
       options.status(refusalText(error), "error");
       return null;
@@ -2704,12 +2754,12 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const toggleBlockSection = (block: SpaceBlock): boolean => {
     if (block.kind !== "details" && block.kind !== "details_end") return false;
     const blocks = view === "version" ? (reading?.blocks ?? []) : blocksOf(pageId ?? "");
-    const section = pageSections(blocks, chosenSections).at.get(block.id);
+    const section = pageSections(blocks, chosenSections()).at.get(block.id);
     if (!section) {
       options.status("This section's other end is not on the page, so it stays open.", "info");
       return true;
     }
-    chosenSections.set(section.id, !section.open);
+    chosenSections().set(section.id, !section.open);
     selected[view] = `block:${section.id}`;
     publish();
     return true;
@@ -2821,7 +2871,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     else if (entry.kind === "file") {
       const at = entry.id.indexOf("|");
       openProjectFile(entry.id.slice(0, at), entry.id.slice(at + 1));
-    } else if (entry.kind === "gone") openGonePage(goneFiles.at(entry.id));
+    } else if (entry.kind === "gone") openGonePage(entry.id, goneFiles.at(entry.id));
     else if (entry.kind === "deck") openDeck(entry.id);
     else if (entry.kind === "draft") edit();
     else if (entry.kind === "decktrash") {
@@ -2918,7 +2968,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const placeSlide = async (typed: SpaceSaving, part: "title" | "body") => {
     const { spaceId: id, pageId: deck, blockId } = typed;
     const asked = generation;
-    const after = slidesOf(deck).some((slide) => slide.id === blockId) ? blockId : null;
+    const near = id === spaceId && slidesOf(deck).some((slide) => slide.id === blockId);
+    const after = near ? blockId : null;
     const result = await call<{ slide: SpaceSlide }>(WS_METHODS.spaceSlideInsert, {
       spaceId: id,
       deckId: deck,
@@ -3011,10 +3062,12 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const id = at?.spaceId ?? spaceId;
     const page = at?.pageId ?? pageId;
     if (id === null || page === null) return;
-    const named = blocksOf(page).some((block) => block.id === at?.blockId);
-    const anchor = named ? (at?.blockId ?? null) : page === pageId ? anchorBlock() : null;
+    const blocks = id === spaceId ? blocksOf(page) : [];
+    const named = blocks.some((block) => block.id === at?.blockId);
+    const onShow = id === spaceId && page === pageId;
+    const anchor = named ? (at?.blockId ?? null) : onShow ? anchorBlock() : null;
     // A closed section is one thing to the reader, so what goes after it goes after its end.
-    const section = pageSections(blocksOf(page), chosenSections).at.get(anchor ?? "");
+    const section = pageSections(blocks, chosenSections()).at.get(anchor ?? "");
     const after = section && !section.open ? section.endId : anchor;
     const asked = generation;
     const result = await call<{ block: SpaceBlock }>(WS_METHODS.spaceBlockInsert, {
@@ -3152,7 +3205,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const shown = blocksOf(block.pageId);
     const run = async () => {
       const blocks = spaceId === at.spaceId && space.ready ? blocksOf(block.pageId) : shown;
-      const steps = indentSteps(blocks.map(edits.latest), block.id, by);
+      const steps = indentSteps(
+        blocks.map((item) => edits.latest(item, at.spaceId)),
+        block.id,
+        by,
+      );
       if (typeof steps === "string") {
         options.status(steps, "error");
         return;
@@ -3184,15 +3241,17 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       options.status("Select a block for its menu.", "info");
       return;
     }
+    const at = { machineId: machine(), spaceId };
+    const change: typeof edits.change = (part, make) => edits.change(part, make, at);
     const verbs: SpaceBlockVerb[] = [
-      ...blockVerbs(block, { menu: options.menu, ask: askChange, change: edits.change }),
+      ...blockVerbs(block, { menu: options.menu, ask: askChange, change }),
       ...(isItem(block.kind)
         ? [
             { label: "Indent", run: () => indent(1) },
             { label: "Outdent", run: () => indent(-1) },
           ]
         : []),
-      ...(pageSections(blocksOf(block.pageId), chosenSections).at.has(block.id)
+      ...(pageSections(blocksOf(block.pageId), chosenSections()).at.has(block.id)
         ? [{ label: "Open or close the section", run: () => void toggleBlockSection(block) }]
         : []),
       ...(block.kind === "image" ? [{ label: "See it", run: () => showBlockImage(block) }] : []),
@@ -3742,12 +3801,27 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   };
 
   const pageCopy = createSpacePageCopy({
-    spaces: spaceList,
+    spaces: (near) => {
+      const label = machines.of(near).machine?.label;
+      if (label === undefined) return spaceList();
+      // The MC makes the page, so it goes in a Space of the machine it is on.
+      const asked = generation;
+      return send<SpaceListResult>(WS_METHODS.spaceList, {}, near).then((result) => {
+        const there = (result?.spaces ?? []).map((space) => ({
+          id: machines.keyNear(near, space.id),
+          name: space.name,
+        }));
+        for (const { id, name } of there) namesElsewhere.set(id, name);
+        return result && asked === generation
+          ? there.map(({ id, name }) => ({ id, name: `${name} · ${label}` }))
+          : null;
+      });
+    },
     menu: options.menu,
     status: options.status,
     send,
     open: (id, page) => {
-      if (!spaceList().some((entry) => entry.id === id)) {
+      if (machines.of(id).machine === null && !spaceList().some((entry) => entry.id === id)) {
         options.status("The Space it was made in is gone.", "info");
         return;
       }
@@ -3758,27 +3832,35 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     changed: () => options.commandsChanged?.(),
   });
 
+  /** The page a gone file left, its Space named as this pane names one of the project's machine. */
+  const gonePage = (projectId: string, gone: GoneFile) => ({
+    ...gone.page,
+    spaceId: machines.keyNear(projectId, gone.page.spaceId),
+  });
+
   /** Makes an ordinary page of the open or selected one, or of the selected project file. */
   const copyPage = () => {
     const entry = view === "pages" ? selectedEntry() : null;
     if (entry?.kind === "gone") {
       const gone = goneFiles.at(entry.id);
-      if (gone) pageCopy.copy(gone.page);
+      if (gone) pageCopy.copy(gonePage(entry.id, gone));
       return;
     }
     if (entry?.kind === "file") {
       const at = entry.id.indexOf("|");
       const relativePath = entry.id.slice(at + 1);
       const asked = generation;
+      const projectId = entry.id.slice(0, at);
       call<SpacePageOpenFileResult>(WS_METHODS.spacePageOpenFile, {
-        projectId: entry.id.slice(0, at),
+        projectId,
         relativePath,
       }).then(
         ({ spaceId: id, page }) => {
           // The user went elsewhere, if only to the images or a search: no menu opens over
           // what they do there.
           if (asked !== generation || view !== "pages") return;
-          pageCopy.copy({ spaceId: id, pageId: page.id, title: page.title });
+          const from = machines.keyNear(projectId, id);
+          pageCopy.copy({ spaceId: from, pageId: page.id, title: page.title });
         },
         (error: unknown) => options.status(fileRefusalText(error, relativePath), "error"),
       );
@@ -3800,13 +3882,14 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     }
     const title = pageById(page)?.title ?? "the page";
     // A link made on loopback is no use to anyone else, so the address that reached
-    // this MC goes along, as for a pairing link. Tailscale names its own.
-    const origin = options.origin ?? "";
-    const reached = origin !== "" && !loopbackHost(new URL(origin).hostname);
+    // this MC goes along, as for a pairing link. Tailscale names its own, and so does another
+    // machine, which is not at this one's address.
+    const origin = elsewhere() === null ? (options.origin ?? "") : "";
+    const reachable = origin !== "" && !loopbackHost(new URL(origin).hostname);
     void send<{ site: SpaceSite }>(WS_METHODS.spacePagePublish, {
       spaceId,
       pageId: page,
-      ...(tailscale ? { tailscale: true } : reached ? { baseUrl: origin } : {}),
+      ...(tailscale ? { tailscale: true } : reachable ? { baseUrl: origin } : {}),
     }).then((result) => {
       if (result) options.status(`Published “${title}” at ${result.site.url}`, "info");
     });
@@ -3904,8 +3987,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       const upload = await call<{ attachmentId: string; relativeUrl: string }>(
         WS_METHODS.attachmentsCreateUploadUrl,
         { name, mimeType, sizeBytes: bytes.length },
+        id,
       );
-      await client.uploadToMc(upload.relativeUrl, bytes, mimeType);
+      await machines.of(id).client.uploadToMc(upload.relativeUrl, bytes, mimeType);
       attachmentId = upload.attachmentId;
     } catch (error) {
       options.status(refusalText(error), "error");
@@ -3946,7 +4030,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
    * why it cannot.
    */
   const chooseImageProvider = async (id: string, prompt: string) => {
-    const offer = await send<SpaceImageProvidersResult>(WS_METHODS.spaceImageProviders, {});
+    const offer = await send<SpaceImageProvidersResult>(WS_METHODS.spaceImageProviders, {}, id);
     if (!offer) return;
     const choices = offer.providers.flatMap((provider) =>
       provider.models.map((model) => ({ provider, model })),
@@ -4208,7 +4292,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     call<SpaceFilesListResult>(WS_METHODS.spaceFilesList, { projectId }).then(
       (result) => knowSpaceFiles(projectId, result),
       // Not known, so the next look asks again.
-      () => spaceFiles.delete(projectId),
+      () => {
+        if (!spaceFiles.get(projectId)) spaceFiles.delete(projectId);
+      },
     );
   };
 
@@ -4242,7 +4328,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         show();
         // Back from the page lands on the file, in its folders in its project's section.
         revealFile(projectId, path);
-        openSpace(result.spaceId);
+        openSpace(machines.keyNear(projectId, result.spaceId));
         openPage(result.page.id);
         options.status(
           result.created
@@ -4255,9 +4341,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   };
 
   /** Opens the page a file left behind, as it last read. */
-  const openGonePage = (gone: GoneFile | undefined) => {
+  const openGonePage = (projectId: string, gone: GoneFile | undefined) => {
     if (!gone) return;
-    const { spaceId: id, pageId: page } = gone.page;
+    const { spaceId: id, pageId: page } = gonePage(projectId, gone);
     openSpace(id);
     openPage(page);
     // `openPage` asks only for a page it knows, and this one's Space is still loading: the
@@ -4265,12 +4351,14 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     call(WS_METHODS.spacePageSyncFile, { spaceId: id, pageId: page }).catch(() => {});
   };
 
-  /** Remembers the expanded sections and folders, of projects still here. */
+  /** Remembers the expanded sections and folders, of projects still here or on another machine. */
   const rememberSections = () => {
     const known = new Set((options.projects?.() ?? []).map((project) => project.id));
     for (const id of expandedSections) {
       const at = id.indexOf("|");
-      if (!known.has(at < 0 ? id : id.slice(0, at))) expandedSections.delete(id);
+      const projectId = at < 0 ? id : id.slice(0, at);
+      // Another machine's are listed only while it can be reached.
+      if (!known.has(projectId) && machineOfProject(projectId) === "") expandedSections.delete(id);
     }
     sectionStore.save([...expandedSections]);
     publish();
@@ -4294,18 +4382,18 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     rememberSections();
   };
 
-  /** Picks one of this MC's projects; one alone is picked without asking. */
+  /** Picks one of the projects; one alone is picked without asking. */
   const pickProject = (title: string, then: (projectId: string) => void) => {
     const projects = (options.projects?.() ?? []).filter((project) => !project.archived);
     if (projects.length === 0) {
-      options.status("There are no projects on this machine.", "info");
+      options.status("There are no projects yet.", "info");
     } else if (projects.length === 1) {
       then(projects[0]!.id);
     } else {
       options.menu({
         title,
         searchable: true,
-        options: projects.map((project) => ({ label: project.title, value: project.id })),
+        options: projects.map(({ id }) => ({ label: projectTitle(id, " · "), value: id })),
         onChoose: then,
       });
     }
@@ -4356,7 +4444,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
             else {
               closeHistory();
               show();
-              openGonePage(gone.find((file) => goneFileKey(projectId, file) === value));
+              openGonePage(
+                projectId,
+                gone.find((file) => goneFileKey(projectId, file) === value),
+              );
             }
           },
         });
@@ -4381,13 +4472,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     if (typeof projectId !== "string") pickProject("Edit a file of which project as a page?", then);
     else if ((options.projects?.() ?? []).some((project) => project.id === projectId)) {
       then(projectId);
-    } else {
-      // Its files are pages on its own machine, which this pane does not follow (#860).
-      options.status(
-        "That project is on another machine: its files are edited as pages there.",
-        "info",
-      );
-    }
+    } else options.status("That project is on no machine this client reaches now.", "info");
   };
 
   /** From a page to its file, in the file viewer. */
@@ -4397,7 +4482,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       options.status("This page is not a project file.", "info");
     } else if (file.missing) {
       options.status(`${file.path} is gone from the project.`, "info");
-    } else options.showFile?.(file.projectId, file.path);
+    } else options.showFile?.(fileProject(file), file.path);
   };
 
   /** Proposes the project's spaces section and writes it, or offers replacing one someone wrote. */
@@ -4481,10 +4566,14 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
 
   /** Where the MC would run an ask that names no project; the prompt shows it. */
   const askTarget = () => {
-    void call<SpacePageAgentTarget>(WS_METHODS.spacePageAgentTarget, {}).then(
-      (result) => {
-        if (result.projectId === agentTarget) return;
-        agentTarget = result.projectId;
+    const near = spaceId ?? "";
+    // One named by another machine is no answer about this one.
+    if (agentTarget !== null && !machines.sameMachine(agentTarget, near)) agentTarget = null;
+    void call<SpacePageAgentTarget>(WS_METHODS.spacePageAgentTarget, {}, near).then(
+      ({ projectId }) => {
+        const target = projectId === null ? null : machines.keyNear(near, projectId);
+        if (target === agentTarget || !machines.sameMachine(near, spaceId ?? "")) return;
+        agentTarget = target;
         publish();
       },
       () => {},
@@ -4566,7 +4655,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       title: page?.title || UNTITLED,
       agentActive,
       defaultProjectId: agentTarget,
-      projects: () => options.projects?.() ?? [],
+      // The page's machine runs the ask, in a project of its own.
+      projects: () =>
+        (options.projects?.() ?? []).filter(({ id }) => machines.sameMachine(id, spaceId ?? "")),
       stop: agents.stop,
       leave: () => focusPrompt(false),
     };
@@ -4725,6 +4816,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       if (open) publish();
     },
     threadsChanged: () => {
+      machines.changed();
+      if (open) lookAtProjects();
       const agent = open ? askedOn()?.agent : undefined;
       if (agent && agentLine(agent, options.threads()) !== messageShown) publish();
     },
@@ -4878,7 +4971,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       return entries;
     },
     isSpaceFile: (projectId, path) => {
-      if (!spaceFiles.has(projectId)) refreshSpaceFiles(projectId);
+      const online = machines.of(projectId).machine?.online ?? true;
+      if (online && !spaceFiles.has(projectId)) refreshSpaceFiles(projectId);
       return spaceFiles.get(projectId)?.has(path) ?? false;
     },
     refreshSpaceFiles,

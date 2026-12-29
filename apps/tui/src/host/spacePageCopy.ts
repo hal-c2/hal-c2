@@ -1,4 +1,4 @@
-import { type Space, type SpacePageResult, WS_METHODS } from "@hal-c2/contracts";
+import { type SpacePageResult, WS_METHODS } from "@hal-c2/contracts";
 
 import type { StatusKind } from "../store.ts";
 import type { PickRequest } from "./composerState.ts";
@@ -25,9 +25,15 @@ export interface SpacePageCopy {
   readonly made: () => MadePage | null;
 }
 
+type Offered = ReadonlyArray<{ readonly id: string; readonly name: string }>;
+
 /** Makes ordinary pages of other pages, a project file's page among them. */
 export function createSpacePageCopy(options: {
-  readonly spaces: () => ReadonlyArray<Space>;
+  /**
+   * The Spaces a page of the Space `near` can be made in; asked of its machine when that is
+   * another one, and null when they could not be had or the user went elsewhere meanwhile.
+   */
+  readonly spaces: (near: string) => Offered | Promise<Offered | null>;
   readonly menu: (spec: PickRequest) => void;
   readonly status: (text: string, kind?: StatusKind) => void;
   /** Sends the request; null once the refusal was said. */
@@ -39,37 +45,41 @@ export function createSpacePageCopy(options: {
   readonly changed: () => void;
 }): SpacePageCopy {
   let made: MadePage | null = null;
+  const ask = (page: PageToCopy, spaces: Offered) => {
+    if (spaces.length === 0) {
+      options.status("There is no Space to make the page in: make one first.", "info");
+      return;
+    }
+    options.menu({
+      title: `Make an ordinary page of “${page.title}” in`,
+      searchable: true,
+      options: spaces.map((space) => ({ label: space.name, value: space.id })),
+      onChoose: (toSpaceId) => {
+        const spaceName = spaces.find((space) => space.id === toSpaceId)?.name ?? "";
+        void options
+          .send<SpacePageResult>(WS_METHODS.spacePageCopy, {
+            spaceId: page.spaceId,
+            pageId: page.pageId,
+            toSpaceId,
+          })
+          .then((result) => {
+            if (!result) return;
+            const { id, title } = result.page;
+            made = { spaceId: toSpaceId, spaceName, pageId: id, title };
+            options.status(
+              `Made the page “${title}” in “${spaceName}” · ${options.openKey()} opens it`,
+              "success",
+            );
+            options.changed();
+          });
+      },
+    });
+  };
   return {
     copy: (page) => {
-      const spaces = options.spaces();
-      if (spaces.length === 0) {
-        options.status("There is no Space to make the page in: make one first.", "info");
-        return;
-      }
-      options.menu({
-        title: `Make an ordinary page of “${page.title}” in`,
-        searchable: true,
-        options: spaces.map((space) => ({ label: space.name, value: space.id })),
-        onChoose: (toSpaceId) => {
-          const spaceName = spaces.find((space) => space.id === toSpaceId)?.name ?? "";
-          void options
-            .send<SpacePageResult>(WS_METHODS.spacePageCopy, {
-              spaceId: page.spaceId,
-              pageId: page.pageId,
-              toSpaceId,
-            })
-            .then((result) => {
-              if (!result) return;
-              const { id, title } = result.page;
-              made = { spaceId: toSpaceId, spaceName, pageId: id, title };
-              options.status(
-                `Made the page “${title}” in “${spaceName}” · ${options.openKey()} opens it`,
-                "success",
-              );
-              options.changed();
-            });
-        },
-      });
+      const spaces = options.spaces(page.spaceId);
+      if (!(spaces instanceof Promise)) ask(page, spaces);
+      else void spaces.then((offered) => offered && ask(page, offered));
     },
     openMade: () => {
       if (made) options.open(made.spaceId, made.pageId);

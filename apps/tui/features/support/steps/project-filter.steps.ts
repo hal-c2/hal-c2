@@ -178,6 +178,46 @@ step("the user scoped the list to {string} and {string}", async (ctx: World, a, 
 
 step("the user searches threads for {string}", (ctx: World, query: string) => filterBy(ctx, query));
 
+// --- Searching by branch ----------------------------------------------------------------
+
+interface BranchWorld extends World {
+  /** What each search of the last step listed, by what was typed. */
+  foundBy?: Record<string, string[]>;
+}
+
+step(
+  "a thread {string} in project {string} runs on the flat temporary branch {string}",
+  async (ctx: World, title: string, project: string, branch: string) => {
+    const { threads } = env(ctx);
+    addProject(ctx, project);
+    addThread(ctx, title, { project, branch });
+    // One that names what is typed, so a search is seen to work.
+    addThread(ctx, "Leave t3", { project, branch: "main" });
+    expect(threads.length).toBeGreaterThan(1);
+    await ui(ctx);
+  },
+);
+
+for (const words of ["searches threads for", "searches for"])
+  step(`the user ${words} {string} or {string}`, async (ctx: BranchWorld, ...queries: string[]) => {
+    ctx.foundBy = {};
+    for (const query of queries) {
+      if (sidebar(ctx).filter !== "") await pressKey(ctx, "Esc");
+      await filterBy(ctx, query);
+      expect(sidebar(ctx).filter).toBe(query);
+      ctx.foundBy[query] = listedTitles(ctx);
+    }
+  });
+
+step("{string} is not matched by its temporary branch prefix", (ctx: BranchWorld) => {
+  expect(Object.values(ctx.foundBy!)).toEqual([["Leave t3"], ["Leave t3"]]);
+});
+
+step("{string} is found by the hex part of its branch", async (ctx: BranchWorld, title: string) => {
+  expect(Object.values(ctx.foundBy!)).toEqual([[title], [title]]);
+  expect(await snapshot(ctx)).toContain(title);
+});
+
 step("only matching threads from {string} and {string} are found", (ctx: World, a, b) =>
   expectFrom(ctx, [a, b], (thread) => thread.title.includes("cart")),
 );

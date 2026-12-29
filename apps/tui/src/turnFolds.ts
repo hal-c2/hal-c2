@@ -8,9 +8,10 @@ export interface TurnItem {
   readonly turnId: string | null;
   /**
    * The message that asked for a turn, one sent into it while it ran, the agent's own (a
-   * progress note or its answer), or anything else it did.
+   * progress note or its answer), anything else it did, or a mark that the thread's history
+   * was handed to its agent, which is no work of the turn: it neither folds nor starts a fold.
    */
-  readonly by: "user" | "steer" | "agent" | "work";
+  readonly by: "user" | "steer" | "agent" | "work" | "handoff";
   /** It is shown after the turn settles too: an error, a notice, a subagent still at work. */
   readonly stays: boolean;
 }
@@ -63,6 +64,7 @@ export function splitTurns<T extends TurnItem>(
   const open = new Map<string, Open>();
   let asked: T | null = null;
   for (const item of ordered) {
+    if (item.by === "handoff") continue;
     if (item.by === "user") {
       asked = item;
       continue;

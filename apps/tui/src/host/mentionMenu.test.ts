@@ -8,7 +8,8 @@ const file = (path: string, change: object = {}) =>
   ({ path, kind: "file", ...change }) as ProjectEntry;
 
 /** The menu with its searches held open, and what it lists now. */
-function menu(above: (query: string) => PickRequest["options"] = () => []) {
+type Listed = (query: string) => PickRequest["options"];
+function menu(above: Listed = () => [], below: Listed = () => []) {
   const asked: string[] = [];
   const answers = new Map<string, PromiseWithResolvers<ReadonlyArray<ProjectEntry>>>();
   let request!: PickRequest;
@@ -24,6 +25,7 @@ function menu(above: (query: string) => PickRequest["options"] = () => []) {
       return answer.promise;
     },
     above,
+    below,
     onChoose: () => {},
   });
   return {
@@ -105,4 +107,22 @@ it("lists what else can be named above the files, before they arrive", () => {
   at.type("opus");
   expect(at.listed).toEqual(["✻ Opus"]);
   expect(at.status).not.toBe("loading");
+});
+
+it("lists a thread only under the files, so that Enter still takes the file", async () => {
+  const at = menu(undefined, (query) =>
+    query === "cart" ? [{ label: "Fix the cart", value: "thread:t1" }] : [],
+  );
+  at.type("cart");
+  expect(at.listed).toEqual([]);
+  expect(at.status).toBe("loading");
+  await at.answer("cart", file("src/cart.ts"));
+  expect(at.listed).toEqual(["src/cart.ts", "Fix the cart"]);
+});
+
+it("does not leave the field while a thread's title is being typed", async () => {
+  const at = menu(undefined, () => [{ label: "Deploy the API", value: "thread:t1" }]);
+  at.type("Deploy");
+  await at.answer("Deploy");
+  expect(at.leaves("Deploy the")).toBe(false);
 });

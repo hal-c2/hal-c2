@@ -33,6 +33,7 @@ import {
   type ProjectReadFileResult,
   type ProviderApprovalDecision,
   PositiveInt,
+  ProviderInstanceId,
   type ProviderInteractionMode,
   type RuntimeMode,
   RuntimeRequestId,
@@ -96,6 +97,7 @@ import {
   interruptThreadTurn,
   interruptibleThreadRun,
   markThreadUnread as markThreadUnreadOp,
+  mergeThreadBack as mergeThreadBackOp,
   respondToThreadApproval,
   pinThread,
   reorderActiveThread,
@@ -966,6 +968,19 @@ const isMissingFile = (error: unknown): boolean =>
   "message" in error &&
   /: (enoent|enotdir)$/.test(String(error.message));
 
+/** Whose something is that the merged list names (`TuiClient.machineOf`). */
+export interface MachineOfKey {
+  readonly client: TuiClient;
+  /** What its own MC calls it. */
+  readonly id: string;
+  /** The machine, or null for the one this client is paired with. */
+  readonly machine: {
+    readonly id: string;
+    readonly label: string;
+    readonly online: boolean;
+  } | null;
+}
+
 /** What adding a project asks of the machine it is added on. */
 export type ProjectAdder = Pick<
   TuiClient,
@@ -1095,6 +1110,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
       readonly maxHistoryBytes?: number;
       /** What a shell started by this attach finds in its environment. */
       readonly env?: Readonly<Record<string, string>>;
+      /** The provider instance whose own environment that shell gets too. */
+      readonly providerInstanceId?: ProviderInstanceId;
       /** Asked at every attach: a shell it starts is stopped when the thread settles. */
       readonly stopsOnSettle?: () => boolean;
     },
@@ -1111,6 +1128,7 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     readonly cols: number;
     readonly rows: number;
     readonly env?: Readonly<Record<string, string>>;
+    readonly providerInstanceId?: ProviderInstanceId;
     /** Whether what runs in it is stopped when the thread settles. */
     readonly stopOnSettle?: boolean;
   }) => Promise<void>;
@@ -1152,6 +1170,12 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
    * as the merged list does. Absent on a client of one MC, which adds them itself.
    */
   readonly onMachine?: (environmentId: string) => ProjectAdder;
+  /**
+   * The machine of what the merged list calls `key` (`<environment id>:<its id>` on another
+   * machine), with its client and its own id for it. Ask again before each use: a machine that
+   * left and came back has a new client. Absent on a client of one MC.
+   */
+  readonly machineOf?: (key: string) => MachineOfKey;
   readonly createThread: (input: TuiCreateThreadInput) => Promise<ThreadId>;
   readonly implementPlan: (
     thread: Pick<OrchestrationThread, "id" | "runtimeMode">,
@@ -1241,6 +1265,13 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     selectionBase?: number,
   ) => Promise<number | undefined>;
   readonly renameThread: (threadId: ThreadId, title: string) => Promise<void>;
+  /**
+   * Have the MC make the thread's title anew. It answers at once; the thread's row carries
+   * `requestId` in `titleRegeneration` until the title is made, or kept.
+   */
+  readonly regenerateThreadTitle: (threadId: ThreadId, requestId: string) => Promise<void>;
+  /** Hand what a fork did up to `runId` to the thread it was forked from. */
+  readonly mergeThreadBack: (forkId: ThreadId, sourceId: ThreadId, runId: RunId) => Promise<void>;
   /** Have the thread work in another checkout: a worktree, or (null) the project's own folder. */
   readonly moveThreadToCheckout: (
     threadId: ThreadId,
@@ -2112,6 +2143,22 @@ export function makeTuiClient(
         ),
       ),
 
+    regenerateThreadTitle: (threadId, requestId) =>
+      runtime.runPromise(
+        updateThreadMetadata({
+          threadId,
+          commandId: CommandId.make(requestId),
+          regenerateTitle: true,
+        }).pipe(Effect.asVoid),
+      ),
+
+    mergeThreadBack: (forkId, sourceId, runId) =>
+      runtime.runPromise(
+        mergeThreadBackOp({ sourceThreadId: forkId, targetThreadId: sourceId, runId }).pipe(
+          Effect.asVoid,
+        ),
+      ),
+
     moveThreadToCheckout: (threadId, checkout) =>
       runtime.runPromise(updateThreadMetadata({ threadId, ...checkout }).pipe(Effect.asVoid)),
 
@@ -2341,6 +2388,7 @@ export function makeTuiClient(
           cols: input.cols,
           rows: input.rows,
           ...(input.env ? { env: input.env } : {}),
+          ...(input.providerInstanceId ? { providerInstanceId: input.providerInstanceId } : {}),
           ...(input.stopOnSettle === undefined ? {} : { stopOnSettle: input.stopOnSettle }),
         }).pipe(Effect.asVoid),
       ),

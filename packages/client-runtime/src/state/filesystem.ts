@@ -24,6 +24,20 @@ export function getFilesystemBrowsePath(query: string, platform = "", enabled = 
   };
 }
 
+/** 0 starts with the query, 1 has it, 2 has its letters in that order; null is no match. */
+function matchRank(name: string, query: string): number | null {
+  const at = name.indexOf(query);
+  if (at >= 0) return at === 0 ? 0 : 1;
+  let next = 0;
+  for (const letter of name) if (letter === query[next]) next += 1;
+  return next === query.length ? 2 : null;
+}
+
+/**
+ * The folders the query finds, the best matches first and each kind in the order given.
+ * `leading` are those that start with it, which is what a completion can go by. A query of
+ * a hidden folder (".con") goes by the start alone.
+ */
 export function filterFilesystemBrowseEntries(
   entries: ReadonlyArray<FilesystemBrowseEntry>,
   query: string,
@@ -33,17 +47,20 @@ export function filterFilesystemBrowseEntries(
   const lowerQuery = query.toLowerCase();
   const lowerComposedQuery = composedQuery.toLowerCase();
   const showHidden = query.startsWith(".");
-  const visibleEntries = entries.filter(
-    (entry) =>
-      (entry.name.toLowerCase().startsWith(lowerQuery) ||
-        entry.name.normalize("NFC").toLowerCase().startsWith(lowerComposedQuery)) &&
-      (showHidden || !entry.name.startsWith(".")),
-  );
+  const ranked: FilesystemBrowseEntry[][] = [[], [], []];
+  for (const entry of entries) {
+    if (!showHidden && entry.name.startsWith(".")) continue;
+    const rank = entry.name.toLowerCase().startsWith(lowerQuery)
+      ? 0
+      : matchRank(entry.name.normalize("NFC").toLowerCase(), lowerComposedQuery);
+    if (rank !== null && (rank === 0 || !showHidden)) ranked[rank]!.push(entry);
+  }
+  const visibleEntries = ranked.flat();
   const literal = visibleEntries.find((entry) => entry.name === query);
   // Linux keeps both spellings as folders of their own: two that match are told apart by neither.
   const composed = visibleEntries.filter((entry) => entry.name.normalize("NFC") === composedQuery);
   const exactEntry =
     query.length > 0 ? (literal ?? (composed.length === 1 ? composed[0]! : null)) : null;
 
-  return { visibleEntries, exactEntry };
+  return { visibleEntries, leading: ranked[0]!, exactEntry };
 }

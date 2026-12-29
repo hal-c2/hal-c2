@@ -7,7 +7,7 @@ import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 import { step } from "../../steps.ts";
 import { objectRows } from "../design.ts";
 import { plain, recorded } from "../threadWorld.ts";
-import { pasteText, pressKey, settle, typeText, type World } from "../world.ts";
+import { pasteText, pressKey, settle, snapshot, typeText, type World } from "../world.ts";
 import {
   chooseSource,
   env,
@@ -16,6 +16,11 @@ import {
   openAddProject,
   type ProjectsWorld,
 } from "./projects.steps.ts";
+
+interface RankWorld extends ProjectsWorld {
+  /** The current folder's folders, the best match first. */
+  ranked?: string[];
+}
 
 const none = { _tag: "None" };
 const some = (value: string) => ({ _tag: "Some", value });
@@ -193,6 +198,45 @@ async function lookUp(ctx: ProjectsWorld, repository: string, label: string) {
   expect(recorded(ctx, "lookupRepository").at(-1)).toEqual([KINDS[label], repository]);
   expect(flow(ctx).step).toBe("destination");
 }
+
+// --- What a typed name finds ----------------------------------------------------------
+
+step(
+  "the current folder contains {string}, {string}, {string}, {string} and {string}",
+  (ctx: RankWorld, ...folders: string[]) => {
+    ctx.ranked = folders;
+    // As the MC lists them: by name.
+    const listed = [...folders, "docs"].toSorted();
+    ctx.fake!.override("browseFilesystem", (async () => ({
+      parentPath: "/home/sam",
+      entries: listed.map((name) => ({ name, fullPath: `/home/sam/${name}` })),
+    })) as never);
+  },
+);
+
+step(
+  /^the user searches for "([^"]+)" while choosing a (local project folder|clone destination)$/,
+  async (ctx: RankWorld, text: string, destination: string) => {
+    if (destination === "clone destination") {
+      await openAddProject(ctx);
+      await chooseSource(ctx, "Git URL");
+      await fillField(ctx, "https://example.com/acme/shop.git");
+      await pressKey(ctx, "Enter");
+      await settle(ctx);
+      expect(flow(ctx).step).toBe("destination");
+    } else await browseLocal(ctx);
+    await fillField(ctx, `~/${text}`);
+  },
+);
+
+step("those folders are offered in that order", async (ctx: RankWorld) => {
+  const offered = titles(ctx).filter((title) => title !== "..");
+  expect(offered).toEqual(ctx.ranked!);
+  const screen = await snapshot(ctx);
+  const drawn = offered.map((name) => screen.search(new RegExp(`(?<![\\w/-])${name}(?![\\w-])`)));
+  expect(drawn).not.toContain(-1);
+  expect(drawn).toEqual(drawn.toSorted((a, b) => a - b));
+});
 
 step(
   /^the user looked up "([^"]+)" on (GitHub|Forgejo \/ Gitea|GitLab|Bitbucket|Azure DevOps)$/,

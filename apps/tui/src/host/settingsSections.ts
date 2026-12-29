@@ -442,6 +442,8 @@ export function createSettingsSections(ctx: {
   } | null = null;
   let question: { text: string; yes: () => void; no: (() => void) | undefined } | null = null;
   let inputSeq = 0;
+  /** The page Escape goes back to from this one, for one opened from another. */
+  let returnTo: string | null = null;
   let painted: Painted[] = [];
   /** The rows on screen, top to bottom. */
   let shown: Painted[] = [];
@@ -628,6 +630,7 @@ export function createSettingsSections(ctx: {
     if (!current) return;
     const closing = current;
     current = null;
+    returnTo = null;
     field = null;
     question = null;
     selectedId = null;
@@ -640,6 +643,11 @@ export function createSettingsSections(ctx: {
     }
   };
 
+  const field$ = (payload: unknown, name: string): unknown =>
+    typeof payload === "object" && payload !== null
+      ? (payload as Record<string, unknown>)[name]
+      : undefined;
+
   const open = (id: string, payload: unknown) => {
     const section = sections.get(id);
     if (!section) return false;
@@ -647,6 +655,8 @@ export function createSettingsSections(ctx: {
     if (current && current !== section) close();
     const opening = current !== section;
     current = section;
+    const from = field$(payload, "returnTo");
+    returnTo = typeof from === "string" && from !== id && sections.has(from) ? from : null;
     field = null;
     question = null;
     if (opening) {
@@ -671,11 +681,6 @@ export function createSettingsSections(ctx: {
 
   // The page that is open follows the machines; the others read them when they open.
   ctx.machines.follow(() => current?.machinesChanged?.());
-
-  const field$ = (payload: unknown, name: string): unknown =>
-    typeof payload === "object" && payload !== null
-      ? (payload as Record<string, unknown>)[name]
-      : undefined;
 
   return {
     /** Add a section; `build` gets what it may ask of its page. */
@@ -729,8 +734,10 @@ export function createSettingsSections(ctx: {
           close();
           return true;
         case "section.back":
-          if (current && current.back?.() !== true) close();
-          else if (current) publish();
+          if (!current) return true;
+          if (current.back?.() === true) publish();
+          else if (returnTo !== null) open(returnTo, { returned: true });
+          else close();
           return true;
         case "section.scrollLeft":
         case "section.scrollRight":

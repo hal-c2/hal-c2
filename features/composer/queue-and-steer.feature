@@ -60,7 +60,7 @@ Feature: Follow-ups while the agent is working
     Given a thread whose agent is working on a turn
 
   # Upstream #33298: queued images open in the image viewer.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: The user can browse images within one queued message
     Given two queued messages each have several images and one is still being saved
     When the user opens an image from the message still being saved

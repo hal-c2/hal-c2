@@ -42,6 +42,10 @@ viewing. `mod+z` triggers the most recent Undo when no text field is focused; se
 In the terminal client, **Undo settle** in the command palette brings back the thread
 you settled last, to the place it had.
 
+In the terminal client, **Linked threads…** in a thread's menu or the command palette goes
+to the thread it was forked from and to its own forks, side chats and subagents, including
+settled ones the list does not show.
+
 On desktop, you can also drag files from your computer onto any thread row:
 the thread opens and the files are attached in its composer, ready for
 your next message. The same per-message file limits apply as when attaching
@@ -131,6 +135,10 @@ keys: `Left` closes a folder, `Right` opens it, and `m` opens its menu.
 
 A project without active threads has no folder unless you pin it or filter the list to it.
 There is no Working section while threads are grouped.
+
+Folders follow your own project order. To put the project with the latest message or the newest
+thread first, choose **Change project order…** in the command palette. The choice is for this
+terminal client only.
 
 ## Settle finished work
 

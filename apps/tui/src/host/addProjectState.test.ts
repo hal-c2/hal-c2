@@ -172,6 +172,20 @@ describe("browsing folders by key", () => {
     expect(flow.state().listFocused).toBe(false);
   });
 
+  it("completes a name found by its middle only when it is the one folder found", async () => {
+    const flow = await browsing({ "/work/": ["app-web", "my-web", "webs", "docs"] }, "local");
+    const tab = async (text: string) => {
+      await flow.send("project.add.input", { text });
+      await flow.send("project.add.toggleFocus");
+      return flow.state().query;
+    };
+    expect(await tab("/work/ocs")).toBe("/work/docs/");
+    // What starts with it is completed, whatever else has it.
+    expect(await tab("/work/we")).toBe("/work/webs/");
+    // Two that only have it agree on nothing to type.
+    expect(await tab("/work/-web")).toBe("/work/-web");
+  });
+
   it("goes down into the list and back up out of its first row", async () => {
     const flow = await browsing({ "/work/": ["a", "b"] }, "local");
 
