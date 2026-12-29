@@ -24,6 +24,11 @@ name: CI
 # labelled `main-check` (or comments on the open one) naming the failed jobs and the
 # commits since `verified` (main-check.sh).
 #
+# The main check has up to 76 jobs, so each of its matrices has a `max-parallel`: once its
+# unit tests are through, the five of them (desktop.yml and mobile.yml have one each) run 12
+# jobs at once, which leaves pull requests the other 8 runners. It is done in about two
+# hours, inside the three to the next one. Raise one cap only by lowering another.
+#
 # On a pull request the first failure stops the run: each job ends with a step that, after a
 # failed step, cancels the whole run (`gh run cancel`), and a matrix fails fast. The failed job
 # keeps its conclusion, failure; the jobs it stops report cancelled, and `CI result` still
@@ -551,6 +556,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' }}
+      max-parallel: 2 # the header
       matrix:
         shard: [1, 2, 3, 4, 5, 6, planner, code_review]
     env:
@@ -663,6 +669,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' }}
+      max-parallel: 3 # the header
       matrix:
         proof: ${{ fromJSON(needs.changes.outputs.proofs) }}
     env:
@@ -723,6 +730,7 @@ jobs:
     timeout-minutes: 87
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' }}
+      max-parallel: 3 # the header
       matrix:
         dirs: ${{ fromJSON(needs.changes.outputs.scenarios) }}
     env:
