@@ -74,6 +74,8 @@ pub const ADD: &str = "projectActions.add";
 const KEY: &str = "projectActions";
 const SECTION: &str = "/settings/projects";
 const SCRIPTS: &str = "defaultProjectScripts";
+const RUN_ON_SETTLE: &str = "runOnSettle";
+const STOP_ON_SETTLE: &str = "stopOnSettle";
 const SAVE_FAILED: &str = "Failed to save project actions";
 
 /// packages/contracts MAX_SCRIPT_ID_LENGTH.
@@ -138,6 +140,14 @@ fn to_script(script: &Script, id: &str) -> Json {
     if !script.preview_url.is_empty() {
         object["previewUrl"] = script.preview_url.clone().into();
         object["autoOpenPreview"] = script.auto_open_preview.into();
+    }
+    for (key, on) in [
+        (RUN_ON_SETTLE, script.run_on_settle),
+        (STOP_ON_SETTLE, script.stop_on_settle),
+    ] {
+        if on {
+            object[key] = Json::Bool(true);
+        }
     }
     object
 }
@@ -831,6 +841,14 @@ impl ProjectActions {
             next["previewUrl"] = preview.into();
             next["autoOpenPreview"] = editor.auto_open_preview.into();
         }
+        // What the editor has no control for yet stays as it was.
+        if let Some(before) = self.scripts.iter().find(|s| text(s, "id") == id) {
+            for key in [RUN_ON_SETTLE, STOP_ON_SETTLE] {
+                if let Some(value) = before.get(key) {
+                    next[key] = value.clone();
+                }
+            }
+        }
         let setup = editor.run_on_worktree_create;
         if added {
             // Ids are an environment's: a shortcut names the action by its
@@ -961,15 +979,20 @@ impl ProjectActions {
             .map(|s| text(s, "id").to_owned())
             .collect();
         let mut setup = scripts.iter().any(|s| flag(s, "runOnWorktreeCreate"));
+        let mut settle = scripts.iter().any(|s| flag(s, RUN_ON_SETTLE));
         for mut script in self.importable(engine) {
             if !name.is_empty() && script.name != name {
                 continue;
             }
-            // The project keeps the setup script it has.
+            // The project keeps the setup script it has, and the settle one.
             if setup {
                 script.run_on_worktree_create = false;
             }
             setup = setup || script.run_on_worktree_create;
+            if settle {
+                script.run_on_settle = false;
+            }
+            settle = settle || script.run_on_settle;
             let id = next_id(&script.name, &taken);
             taken.insert(id.clone());
             scripts.push(to_script(&script, &id));
@@ -1174,6 +1197,8 @@ impl ProjectActions {
                     r#async: None,
                     preview_url: text(input, "previewUrl").trim().to_owned(),
                     auto_open_preview: flag(input, "autoOpenPreview"),
+                    run_on_settle: false,
+                    stop_on_settle: false,
                     name,
                     command: command_line,
                 };
@@ -1391,8 +1416,12 @@ mod tests {
             r#async: Some(false),
             preview_url: "http://localhost:3000".into(),
             auto_open_preview: true,
+            run_on_settle: true,
+            stop_on_settle: true,
         };
         let json = to_script(&script, "dev");
+        assert_eq!(json["runOnSettle"], true);
+        assert_eq!(json["stopOnSettle"], true);
         assert_eq!(json["async"], false);
         assert_eq!(json["previewUrl"], "http://localhost:3000");
         assert_eq!(json["autoOpenPreview"], true);
@@ -1400,10 +1429,14 @@ mod tests {
             run_on_worktree_create: false,
             r#async: Some(false),
             preview_url: String::new(),
+            run_on_settle: false,
+            stop_on_settle: false,
             ..script
         };
         let json = to_script(&plain, "dev");
         assert!(json.get("async").is_none());
         assert!(json.get("previewUrl").is_none());
+        assert!(json.get("runOnSettle").is_none());
+        assert!(json.get("stopOnSettle").is_none());
     }
 }
