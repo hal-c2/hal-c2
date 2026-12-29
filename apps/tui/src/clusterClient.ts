@@ -107,7 +107,8 @@ export function makeClusterClient(
   /**
    * The machine a thread lives on. Late in a move both ends list it: the one it is
    * going to holds it by then, whether or not the one it is leaving is still there to let go.
-   * One no machine lists yet is where a link to it found it (`findThread`).
+   * One no machine lists yet is where a link to it found it (`findThread`), or a side chat of it
+   * was made.
    */
   const foundOn = new Map<string, string>();
   /** The machines' lists, in the order they count for a thread that several of them have. */
@@ -601,6 +602,13 @@ export function makeClusterClient(
     renameThread: (threadId, title) => clientForThread(threadId).renameThread(threadId, title),
     regenerateThreadTitle: (threadId, requestId) =>
       clientForThread(threadId).regenerateThreadTitle(threadId, requestId),
+    startSideChat: async (threadId, runs) => {
+      const machineId = [...members].find(([, machine]) => machine === ownerOf(threadId))?.[0];
+      const chat = await clientForThread(threadId).startSideChat(threadId, runs);
+      // Asked about before its thread's row names it.
+      if (machineId !== undefined) foundOn.set(chat, machineId);
+      return chat;
+    },
     mergeThreadBack: (forkId, ...rest) => clientForThread(forkId).mergeThreadBack(forkId, ...rest),
     moveThreadToCheckout: (threadId, checkout) =>
       clientForThread(threadId).moveThreadToCheckout(threadId, checkout),

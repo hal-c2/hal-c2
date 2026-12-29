@@ -3,7 +3,7 @@ import type { PullRequestListEntry, ThreadId, ThreadPullRequestLink } from "@hal
 import { printable } from "../../controlCharacters.ts";
 import type { PullRequestLinkTarget } from "../../featureClient.ts";
 import { sigil } from "../../linkNames.ts";
-import type { TuiThreadShell } from "../../orchestrationV2Adapter.ts";
+import { isSideChat, type TuiThreadShell } from "../../orchestrationV2Adapter.ts";
 import type { PickRequest } from "../composerState.ts";
 import { threadKey } from "../sidebarState.ts";
 import type { FeatureKit, FeatureWorkspace } from "./kit.ts";
@@ -79,7 +79,9 @@ export function pullRequestThreads(
     const projects = new Map(shell?.projects.map((project) => [project.id as string, project]));
     const machine = projects.get(entry.projectId)?.machineId;
     const mayLink = (thread: TuiThreadShell) =>
-      !thread.archivedAt && thread.lineage?.relationshipToParent !== "subagent";
+      !thread.archivedAt &&
+      thread.lineage?.relationshipToParent !== "subagent" &&
+      !isSideChat(thread);
     kit.menu({
       title: `Link ${nameOf(entry)} to a thread`,
       searchable: true,

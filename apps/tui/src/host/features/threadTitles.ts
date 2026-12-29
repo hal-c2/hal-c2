@@ -2,7 +2,7 @@ import * as NodeCrypto from "node:crypto";
 
 import type { ThreadId } from "@hal-c2/contracts";
 
-import { isSubagentThread, type TuiThreadShell } from "../../orchestrationV2Adapter.ts";
+import { isSideChat, isSubagentThread, type TuiThreadShell } from "../../orchestrationV2Adapter.ts";
 import type { MachineFacts } from "../machineFacts.ts";
 import { threadMachineId } from "../projectCheckouts.ts";
 import { idFromKey, threadKey } from "../sidebarState.ts";
@@ -54,6 +54,7 @@ export function createThreadTitlesFeature(kit: FeatureKit): Feature {
     thread.titleRegeneration == null &&
     thread.archivedAt == null &&
     !isSubagentThread(thread) &&
+    !isSideChat(thread) &&
     supported(thread);
 
   /** One line for the whole request, once every thread of it is done. */

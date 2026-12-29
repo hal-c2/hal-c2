@@ -5,9 +5,11 @@ import {
   SOURCE_CONTROL_PANEL_WIDTH,
   resolveChatColumnLayout,
   resolveChatVerticalLayout,
+  sideChatPaneWidth,
   type ChatColumnLayout,
   type ChatVerticalLayout,
 } from "../layout.ts";
+import { SIDE_CHAT_PANE } from "./sideChats.ts";
 import { SOURCE_CONTROL_PANEL } from "./sourceControl.ts";
 
 /** Key-routing modes: the focus modes, the new-thread draft, and `list` (the thread list
@@ -88,6 +90,8 @@ export interface TuiLayoutState extends ChatColumnLayout, ChatVerticalLayout {
     readonly asMain: boolean;
     readonly width: number;
     readonly focused: boolean;
+    /** It stands to the left of the conversation: a thread whose side chat has the prompt. */
+    readonly before: boolean;
   };
   /** The terminal drawer slot (`ShellWindow.drawerComponent`) under the conversation. */
   readonly drawer: { readonly open: boolean; readonly rows: number };
@@ -101,6 +105,7 @@ export interface TuiLayoutInput {
   readonly sidebarCollapsed: boolean;
   readonly rightPanel: string | null;
   readonly rightPanelFocused?: boolean;
+  readonly rightPanelBefore?: boolean;
   readonly mode: TuiMode;
   readonly drawerOpen?: boolean;
   /** The user's drawer height; defaults to 40% of the terminal. */
@@ -120,11 +125,17 @@ export interface TuiLayoutInput {
 
 export function buildTuiLayoutState(input: TuiLayoutInput): TuiLayoutState {
   const { size } = input;
+  const { mainWidth } = resolveChatColumnLayout(size.columns, false, input.sidebarCollapsed);
+  // Without room for two, the one with the prompt has the view: the other never covers it.
+  const besideWidth = input.rightPanel === SIDE_CHAT_PANE ? sideChatPaneWidth(mainWidth) : null;
+  const rightPanel =
+    input.rightPanel === SIDE_CHAT_PANE && besideWidth === null ? null : input.rightPanel;
   const columns = resolveChatColumnLayout(
     size.columns,
-    input.rightPanel !== null,
+    rightPanel !== null,
     input.sidebarCollapsed,
-    input.rightPanel === SOURCE_CONTROL_PANEL ? SOURCE_CONTROL_PANEL_WIDTH : RIGHT_PANEL_WIDTH,
+    besideWidth ??
+      (rightPanel === SOURCE_CONTROL_PANEL ? SOURCE_CONTROL_PANEL_WIDTH : RIGHT_PANEL_WIDTH),
   );
   const contentWidth = Math.min(CHAT_CONTENT_MAX_WIDTH, columns.chatWidth);
   const popoverRows = input.popoverRows ?? 0;
@@ -145,11 +156,12 @@ export function buildTuiLayoutState(input: TuiLayoutInput): TuiLayoutState {
     sidebarCollapsed: input.sidebarCollapsed,
     sidebarAsMain: !columns.sidebarVisible && input.mode === "filter",
     rightPanel: {
-      visible: input.rightPanel !== null,
-      kind: input.rightPanel,
+      visible: rightPanel !== null,
+      kind: rightPanel,
       asMain: columns.rightPanelAsMain,
       width: columns.rightPanelAsMain ? columns.mainWidth : columns.rightWidth,
-      focused: input.rightPanel !== null && input.rightPanelFocused === true,
+      focused: rightPanel !== null && input.rightPanelFocused === true,
+      before: rightPanel === SIDE_CHAT_PANE && input.rightPanelBefore === true,
     },
     drawer: { open: input.drawerOpen === true, rows: vertical.terminalRows },
     contentWidth,
