@@ -115,8 +115,8 @@ defmodule HalC2.Environment do
         method -> put_in(base, ["capabilities", "serverSelfUpdate"], method)
       end
 
-    # The desktop app that started this MC updates when asked (`HalC2.DesktopUpdate`).
-    if HalC2.DesktopUpdate.available?(),
+    # The desktop app that started this MC updates when asked, where it can.
+    if HalC2.DesktopUpdate.installs?(),
       do: put_in(base, ["capabilities", "desktopAppUpdate"], true),
       else: base
   end

@@ -21,7 +21,8 @@ defmodule HalC2.DesktopUpdatePropTest do
       when the desktop app stops listening, saying whether it had acknowledged the run;
     * after the commit, a failed install or none within the deadline is recorded as the
       update's outcome; reports of other runs change nothing;
-    * the latest report is kept.
+    * the latest report is kept, and clients are offered the update (`installs?/0`) only
+      while it says the app's updater is on, never before the first report of a run.
   """
 
   use ExUnit.Case, async: false
@@ -99,9 +100,19 @@ defmodule HalC2.DesktopUpdatePropTest do
   # next: the number of the next request; started: the runs the desktop app was asked
   # for; host: whether its socket is attached; run: the run in flight `%{n, stage, acked}`;
   # install: the committed run awaiting its result; outcome: the last recorded
-  # `{run, reason}`; restored: the install came back from disk after a restart.
+  # `{run, reason}`; restored: the install came back from disk after a restart; installs:
+  # whether the last report since the start said the app's updater is on.
   def initial_state,
-    do: %{next: 1, started: [], host: true, run: nil, install: nil, restored: false, outcome: nil}
+    do: %{
+      next: 1,
+      started: [],
+      host: true,
+      run: nil,
+      install: nil,
+      restored: false,
+      outcome: nil,
+      installs: false
+    }
 
   def command(state) do
     frequency(
@@ -140,7 +151,8 @@ defmodule HalC2.DesktopUpdatePropTest do
         {oneof(~w(idle checking available downloading downloaded)), nil, false},
         {"downloaded", "ready-to-install", false},
         {"idle", "up-to-date", false},
-        {"error", "failed", boolean()}
+        {"error", "failed", boolean()},
+        {"disabled", nil, false}
       ])
 
   def precondition(state, {:call, _, :request, [n]}), do: n == state.next
@@ -154,10 +166,10 @@ defmodule HalC2.DesktopUpdatePropTest do
   def precondition(state, {:call, _, :deadline, [n, _]}), do: n in state.started
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, call), do: elem(step(state, call), 0)
+  def next_state(state, _result, call), do: elem(outcome_of(state, call), 0)
 
   def postcondition(state, call, seen) do
-    {_, expected} = step(state, call)
+    {_, expected} = outcome_of(state, call)
 
     if seen == expected do
       true
@@ -165,6 +177,18 @@ defmodule HalC2.DesktopUpdatePropTest do
       IO.puts("expected #{inspect(expected)}, got #{inspect(seen)}")
       false
     end
+  end
+
+  defp outcome_of(state, call) do
+    installs =
+      case call do
+        {:call, _, :report, [_, {status, _, _}]} -> status != "disabled"
+        {:call, _, :restart, []} -> false
+        _ -> state.installs
+      end
+
+    {state, seen} = step(state, call)
+    {%{state | installs: installs}, Map.put(seen, :installs, installs)}
   end
 
   # The model's next state and what the test sees for one command: the control
@@ -320,6 +344,7 @@ defmodule HalC2.DesktopUpdatePropTest do
       "outcome" => outcome,
       "reason" => if(reason?, do: @reason),
       "state" => %{
+        "enabled" => status != "disabled",
         "status" => status,
         "currentVersion" => "1.0.0",
         "availableVersion" => "1.1.0",
@@ -409,7 +434,7 @@ defmodule HalC2.DesktopUpdatePropTest do
         n = refs[ref]
         gather(pending, %{seen | replies: seen.replies ++ [{n, summary(reply)}]})
     after
-      0 -> Map.put(seen, :outcome, outcome())
+      0 -> Map.merge(seen, %{outcome: outcome(), installs: DesktopUpdate.installs?()})
     end
   end
 

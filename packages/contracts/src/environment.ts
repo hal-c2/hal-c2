@@ -232,8 +232,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   environmentIcon: Schema.optionalKey(Schema.Boolean),
   /** The desktop app supervising this server can be driven over RPC:
       server.updateServer runs its check -> download -> relaunch. Absent on
-      desktop servers whose app predates the remote trigger, where clients
-      must keep telling the user to update the app on that machine. */
+      desktop servers whose app predates the remote trigger, cannot install
+      an update or has not reported yet, where clients must keep telling the
+      user to update the app on that machine. */
   desktopAppUpdate: Schema.optionalKey(Schema.Boolean),
 });
 export type ExecutionEnvironmentCapabilities = typeof ExecutionEnvironmentCapabilities.Type;

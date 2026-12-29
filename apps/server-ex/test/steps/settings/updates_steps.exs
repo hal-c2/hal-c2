@@ -492,6 +492,35 @@ defmodule HalC2.Steps.Settings.Updates do
     context
   end
 
+  step ~r/^the desktop app started its local MC where self-update is (?<state>unavailable, such as an extracted Linux package|available, even when the nightly channel is blocked by policy)$/,
+       %{args: [state]} = context do
+    # What the app's updater says of itself when it connects.
+    connect_report =
+      if String.starts_with?(state, "available"),
+        do: report("idle", %{"channel" => "latest"}),
+        else: report("disabled", %{"enabled" => false})
+
+    desktop_plays(context, [], connect_report)
+  end
+
+  step ~r/^the MC's descriptor (?<state>advertises|does not advertise) desktop-app-managed updates$/,
+       %{args: [state]} = context do
+    {config, _client} =
+      context.mc
+      |> Mc.connect()
+      |> Mc.sub(1, %{"type" => "config", "mc" => mc()})
+      |> Mc.await(&(&1["t"] == "config"))
+
+    for descriptor <- [HalC2.Environment.descriptor(), config["config"]["environment"]] do
+      capabilities = descriptor["capabilities"]
+      assert Map.get(capabilities, "desktopAppUpdate", false) == (state == "advertises")
+      # Either way the update is the app's, so no client offers to install one itself.
+      assert capabilities["serverSelfUpdate"] == "desktop-managed"
+    end
+
+    context
+  end
+
   step "the desktop app does not report an install for longer than allowed", context do
     World.put_app_env(:desktop_install_timeout, 0)
     Mc.ensure(HalC2.Settings)
@@ -1014,11 +1043,13 @@ defmodule HalC2.Steps.Settings.Updates do
   defp mc, do: Atom.to_string(node())
 
   # Starts the MC as the desktop app does, and the app's socket listening for control
-  # messages; `plays` is what it answers a request with.
+  # messages; `plays` is what it answers a request with. It says `connect_report` first.
   @doc false
-  def desktop_plays(%{desktop: %{}} = context, plays), do: %{context | plays: plays}
+  def desktop_plays(context, plays, connect_report \\ nil)
 
-  def desktop_plays(context, plays) do
+  def desktop_plays(%{desktop: %{}} = context, plays, nil), do: %{context | plays: plays}
+
+  def desktop_plays(context, plays, connect_report) do
     World.put_env("HAL_C2_DESKTOP_HOST", "1")
     Application.put_env(:hal_c2, :desktop_token, "desktop-update-token")
     ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :desktop_token) end)
@@ -1033,7 +1064,10 @@ defmodule HalC2.Steps.Settings.Updates do
 
     context = Map.merge(context, %{desktop: desktop, plays: plays})
     # Its connect report: once answered, its subscription before it is in place.
-    send_report(context, report("idle"))
+    context = send_report(context, connect_report || report("idle"))
+    # Answered as it is taken; once this reads it back, it is handled.
+    assert %{"state" => _} = HalC2.DesktopUpdate.latest()
+    context
   end
 
   defp play(context, :hang_up, _request) do

@@ -949,7 +949,7 @@ Feature: Updating the server, the desktop app and providers
       Then the MC's descriptor says the desktop app updates it
 
     # Upstream #30804: an MC started by a desktop build without self-update support advertised desktop updates anyway.
-    @backlog @mc
+    @mc
     Scenario Outline: An MC started by the desktop app advertises desktop updates only when the desktop can install them
       Given the desktop app started its local MC where <capability>
       Then the MC's descriptor <advertises> desktop-app-managed updates
