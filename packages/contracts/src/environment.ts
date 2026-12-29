@@ -184,6 +184,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadPullRequests: Schema.optionalKey(Schema.Boolean),
   /** Messages can be sent as a fresh session (`freshSession` on `message.dispatch`). */
   threadFreshSessions: Schema.optionalKey(Schema.Boolean),
+  /** Threads take side chats (`sideChat` on `thread.fork`), named by `sideChats` on their row. */
+  sideChats: Schema.optionalKey(Schema.Boolean),
   pullRequestStackActions: Schema.optionalKey(Schema.Boolean),
   /** The update path clients should offer for this server. Absent on
       servers that must be relaunched manually (dev checkouts, Windows

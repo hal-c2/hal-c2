@@ -1878,6 +1878,15 @@ export const OrchestrationV2PendingRuntimeRequestSummary = Schema.Struct({
 export type OrchestrationV2PendingRuntimeRequestSummary =
   typeof OrchestrationV2PendingRuntimeRequestSummary.Type;
 
+export const OrchestrationV2SideChatSummary = Schema.Struct({
+  threadId: ThreadId,
+  title: Schema.String,
+  createdAt: Schema.DateTimeUtc,
+  /** What it waits on the user for, newest first; an answer goes to `threadId`. */
+  pendingRuntimeRequests: Schema.Array(OrchestrationV2PendingRuntimeRequestSummary),
+});
+export type OrchestrationV2SideChatSummary = typeof OrchestrationV2SideChatSummary.Type;
+
 export const OrchestrationV2LatestVisibleMessageSummary = Schema.Struct({
   id: MessageId,
   role: OrchestrationV2ConversationMessage.fields.role,
@@ -1956,6 +1965,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   pendingRuntimeRequests: Schema.optional(
     Schema.Array(OrchestrationV2PendingRuntimeRequestSummary),
   ),
+  /** The thread's side chats, oldest first, which have no row of their own; omitted when it has none. */
+  sideChats: Schema.optional(Schema.Array(OrchestrationV2SideChatSummary)),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummary),
   latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtc),
   // The latest message the user typed: not an agent's, a schedule's, a wake's or a
@@ -2563,6 +2574,15 @@ export const OrchestrationV2PendingRuntimeRequestSummaryJson =
 export type OrchestrationV2PendingRuntimeRequestSummaryJson =
   typeof OrchestrationV2PendingRuntimeRequestSummaryJson.Type;
 
+export const OrchestrationV2SideChatSummaryJson = OrchestrationV2SideChatSummary.mapFields(
+  (fields) => ({
+    ...fields,
+    createdAt: Schema.DateTimeUtcFromString,
+    pendingRuntimeRequests: Schema.Array(OrchestrationV2PendingRuntimeRequestSummaryJson),
+  }),
+);
+export type OrchestrationV2SideChatSummaryJson = typeof OrchestrationV2SideChatSummaryJson.Type;
+
 export const OrchestrationV2LatestVisibleMessageSummaryJson =
   OrchestrationV2LatestVisibleMessageSummary.mapFields((fields) => ({
     ...fields,
@@ -2581,6 +2601,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   pendingRuntimeRequests: Schema.optional(
     Schema.Array(OrchestrationV2PendingRuntimeRequestSummaryJson),
   ),
+  sideChats: Schema.optional(Schema.Array(OrchestrationV2SideChatSummaryJson)),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummaryJson),
   latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   latestUserAuthoredMessageAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
@@ -3228,6 +3249,12 @@ export const OrchestrationV2Command = Schema.Union([
     targetThreadId: ThreadId,
     sourcePoint: OrchestrationV2ThreadForkSourcePoint,
     title: Schema.optional(TrimmedNonEmptyString),
+    /** Makes a side chat: a fork beside the thread, in no list. Needs the `sideChats` capability. */
+    sideChat: Schema.optional(Schema.Boolean),
+    /** What the fork runs in and on, instead of what its source does. */
+    runtimeMode: Schema.optional(RuntimeMode),
+    interactionMode: Schema.optional(ProviderInteractionMode),
+    modelSelection: Schema.optional(ModelSelection),
     createdAt: Schema.optional(Schema.DateTimeUtc),
   }),
   Schema.Struct({
