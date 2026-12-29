@@ -843,8 +843,12 @@ defmodule HalC2.Steps.Settings.ManagedPolicy do
     {why, context} = update(context, "99.0.0")
     assert why == "Acme manages HAL-C2 updates."
 
-    # Nor does the MC pass it on to the desktop app that started it.
+    # Nor does the MC pass it on to the desktop app that started it, which can install one.
     World.put_env("HAL_C2_DESKTOP_HOST", "1")
+    Mc.ensure(HalC2.DesktopUpdate)
+    HalC2.DesktopUpdate.report(%{"state" => %{"enabled" => true}})
+    assert %{} = HalC2.DesktopUpdate.latest()
+    assert HalC2.DesktopUpdate.installs?()
     {capabilities, context} = capabilities(context)
     refute Map.has_key?(capabilities, "desktopAppUpdate")
     {why, context} = update(context, "99.0.0")

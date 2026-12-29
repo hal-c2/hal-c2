@@ -30,6 +30,8 @@ defmodule HalC2.ManagedPolicy.LimitsInUseTest do
         else: Application.delete_env(:hal_c2, :acp_commands)
     end)
 
+    # A Codex that failed another test's check makes no images.
+    HalC2.Codex.Provider.record_check("codex", nil)
     start_supervised!(HalC2.Settings)
 
     {:ok, _} =
@@ -154,8 +156,16 @@ defmodule HalC2.ManagedPolicy.LimitsInUseTest do
     assert Upgrade.capability() == nil
     refute Map.has_key?(capabilities.(), "serverSelfUpdate")
 
-    # Nor is the desktop app that started the MC asked.
+    # Nor is the desktop app that started the MC asked, though it can install updates.
     Env.put_system("HAL_C2_DESKTOP_HOST", "1")
+    on_exit(fn -> :persistent_term.erase({HalC2.DesktopUpdate, :installs}) end)
+    start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+    start_supervised!(HalC2.Streams)
+    start_supervised!(HalC2.Shell)
+    start_supervised!(HalC2.DesktopUpdate)
+    HalC2.DesktopUpdate.report(%{"state" => %{"enabled" => true}})
+    assert %{} = HalC2.DesktopUpdate.latest()
+    assert HalC2.DesktopUpdate.installs?()
     assert asked.(target) == off
     refute Map.has_key?(capabilities.(), "desktopAppUpdate")
     limit(dir, %{"updates" => %{"mode" => "auto"}})

@@ -24,7 +24,7 @@ defmodule HalC2.Orchestration.Fork do
   # Where the user put the source, what it waits for and where it is moving: none of it is
   # the fork's, which starts like a new thread (upstream #28378).
   @sources_own ~w(unsettledAt lastSnoozeWakeAt pinOrderKey activeOrderKey limitRecovery
-                  settleRequest watchesStoppedAt moving movedTo)
+                  settleRequest watchesStoppedAt moving movedTo titleFailed)
 
   @spec fork(map) :: :ok | {:error, String.t()}
   def fork(%{"sourceThreadId" => source_id, "targetThreadId" => target_id} = command) do

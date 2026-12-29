@@ -94,7 +94,60 @@ defmodule HalC2.OrchestrationQueuedModeTest do
     await(id, ["interrupted", "running"])
 
     assert told(context) == [{"m1", "default"}, {"m2", "plan"}]
-    assert modes(id) == [nil, nil]
+    assert modes(id) == ["default", "plan"]
+  end
+
+  test "a turn whose message named no mode keeps the one it began in", context do
+    %{id: id} = context
+    mode(id, "plan")
+    send_message(id, "m1")
+    await(id, ["running"])
+    send_message(id, "m2")
+    assert modes(id) == ["plan", nil]
+
+    # The user goes on in Build; the agent still plans, and what continues it does too.
+    mode(id, "default")
+    assert %{"interactionMode" => "plan"} = HalC2.Mcp.Tools.in_turn(thread(id))
+    stop(id)
+    ok(%{"type" => "queued-run.cancel", "threadId" => id, "runId" => run(id, "m2")})
+    send_message(id, "m3", %{"resumedRunId" => run(id, "m1")})
+    await(id, ["interrupted", "cancelled", "running"])
+    assert told(context) == [{"m1", "plan"}, {"m3", "plan"}]
+  end
+
+  test "a mode picked after a turn that named none ended goes for what continues it", context do
+    %{id: id} = context
+    mode(id, "plan")
+    send_message(id, "m1")
+    await(id, ["running"])
+    stop(id)
+    mode(id, "default")
+    assert %{"interactionMode" => "default"} = HalC2.Mcp.Tools.in_turn(thread(id))
+    send_message(id, "m2", %{"resumedRunId" => run(id, "m1")})
+    await(id, ["interrupted", "running"])
+    assert told(context) == [{"m1", "plan"}, {"m2", "default"}]
+  end
+
+  test "queued again as never sent, it follows the thread unless its message named one",
+       context do
+    %{id: id} = context
+
+    for {message, named, expected} <- [
+          {"m1", %{}, "plan"},
+          {"m2", %{"interactionMode" => "default"}, "default"}
+        ] do
+      mode(id, "default")
+      send_message(id, message, named)
+      %{"id" => run} = Enum.find(runs(id), &(&1["status"] == "running"))
+      unsent(id, run)
+      restart(id)
+      mode(id, "plan")
+      ok(%{"type" => "queue.resume", "threadId" => id})
+      assert %{"status" => "running"} = StreamState.get(state(id), "run")[run]
+      assert List.last(modes(id)) == expected
+      assert {^message, ^expected} = List.last(told(context))
+      stop(id)
+    end
   end
 
   test "an access mode set while it waits still applies to it", context do
@@ -417,6 +470,17 @@ defmodule HalC2.OrchestrationQueuedModeTest do
         do: :ok = DynamicSupervisor.terminate_child(HalC2.Codex.Supervisor, pid)
 
     Recovery.settle(id)
+  end
+
+  # As a stop of the MC leaves a run whose message the provider never took.
+  defp unsent(id, run) do
+    attempt = StreamState.get(state(id), "run")[run]["activeAttemptId"]
+
+    {:ok, _} =
+      HalC2.Streams.commit(id, :thread, [
+        {"run", run, %{"s" => %{"status" => "starting", "startedAt" => nil}}},
+        {"run-attempt", attempt, %{"s" => %{"status" => "pending", "providerTurnId" => nil}}}
+      ])
   end
 
   defp state(id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(id))

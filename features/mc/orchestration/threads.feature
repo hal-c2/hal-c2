@@ -107,6 +107,14 @@ Feature: Thread lifecycle in the orchestration engine
     And thread "t1" keeps its title
 
   @mc
+  Scenario: A title that could not be made is told apart from one that was kept
+    Given thread "t1" is regenerating its title
+    When title generation fails
+    Then the row of "t1" says the title of that request could not be made
+    When the user asks for a title again and gets the one "t1" has
+    Then the row of "t1" says nothing of a title that could not be made
+
+  @mc
   Scenario: A thread with no messages cannot regenerate its title
     Given thread "t1" has no messages
     When a client asks to regenerate the title of "t1"

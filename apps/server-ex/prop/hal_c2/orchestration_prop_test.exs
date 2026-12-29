@@ -98,8 +98,8 @@ defmodule HalC2.OrchestrationPropTest do
   does; the user switches the thread's while messages wait. Each run works in the mode
   its message named, the one Codex is told as its turn starts, whatever the thread's
   became and however the message came up from the queue; one that names none (the MC's
-  own, another agent's, an answer) works in the thread's as it starts. What continues a
-  stopped run works in that run's mode, but for one the user picked since (#4315).
+  own, another agent's, an answer) works in the thread's as it starts, and keeps it when
+  the thread is switched meanwhile. What continues a stopped run works in that run's mode, but for one the user picked since (#4315).
 
   Turns run on the fake Codex app-server in `test/support/fake_codex.py`, through the
   bundled Codex plugin as on an MC. Every
@@ -369,7 +369,8 @@ defmodule HalC2.OrchestrationPropTest do
   #   runs: [%{msg, status, held, instance, mode}] in ordinal order: a run is made last, and
   #     when it starts it goes after every run that left the queue, with the runs still
   #     queued after it in queue order (`in_start_order/2`); `mode` is the one its
-  #     message was sent in, nil when it named none;
+  #     message was sent in, or the thread's as it started; nil while a message that named
+  #     none waits, and once the user picked another after it ended;
   #   queue: queued messages, first to start first;
   #   recovery: %{msg, instance}, the limit stop the user chose to resume at its reset and
   #     the agent the thread was on as they chose it, or nil;
@@ -2024,13 +2025,19 @@ defmodule HalC2.OrchestrationPropTest do
     do: if(running(state.threads[tid]), do: {:error, :busy}, else: :ok)
 
   # Answers are refused before they reach a provider when the request cannot be
-  # resumed or the answers are not text; a closed question refuses the rest, except an
-  # answer by message sent again. A file that was never uploaded refuses the answer, and
-  # leaves the question as it was.
+  # resumed, which says why, or the answers are not text; a closed question refuses the
+  # rest, except an answer by message sent again. A file that was never uploaded refuses
+  # the answer, and leaves the question as it was.
   defp expected_reply(state, :answer, [tid, rid, how]) do
     request = state.threads[tid].requests[rid]
 
     cond do
+      request[:with_session] ->
+        {:error, "Provider session failed before this runtime request was resolved."}
+
+      request.status == "expired" ->
+        {:error, "The server restarted before this runtime request was resolved."}
+
       how in [:with_file, :lost_file] and request.kind != :message and
           request.status != "pending" ->
         {:error, "This question is no longer pending."}
@@ -2039,12 +2046,6 @@ defmodule HalC2.OrchestrationPropTest do
         {:error,
          "Attachment 'a.txt' was not uploaded." <>
            if(request.kind == :message, do: "", else: " Attach it again.")}
-
-      request[:with_session] ->
-        {:error, "Provider session failed before this runtime request was resolved."}
-
-      request.status == "expired" ->
-        {:error, "The server restarted before this runtime request was resolved."}
 
       how == :number ->
         {:error, "Each answer must be text or a list of chosen options."}
@@ -2380,6 +2381,7 @@ defmodule HalC2.OrchestrationPropTest do
   defp started(thread, msg) do
     thread = in_start_order(thread, msg)
     off = off_refusal(thread, instance_of(thread, msg))
+    thread = begun(thread, msg)
     thread = if off, do: thread, else: thread |> close_written_over(msg) |> told(msg)
 
     cond do
@@ -2405,11 +2407,13 @@ defmodule HalC2.OrchestrationPropTest do
     end
   end
 
-  # Codex is told the mode the message was sent in, or the thread's when it named none.
-  defp told(thread, msg) do
-    run = Enum.find(thread.runs, &(&1.msg == msg))
-    put_in(thread.ran[msg], run.mode || thread.mode)
-  end
+  # A run whose message named no mode keeps the thread's as it began.
+  defp begun(thread, msg),
+    do: set_runs(thread, &if(&1.msg == msg, do: %{&1 | mode: &1.mode || thread.mode}, else: &1))
+
+  # Codex is told the mode the run began in.
+  defp told(thread, msg),
+    do: put_in(thread.ran[msg], Enum.find(thread.runs, &(&1.msg == msg)).mode)
 
   defp limit_text?(text), do: String.starts_with?(text, "usage limit")
 
@@ -2480,8 +2484,8 @@ defmodule HalC2.OrchestrationPropTest do
 
   defp continued(thread, msg) do
     resume = "resume:#{msg}"
-    # In the mode the stopped run kept, if it still keeps one.
-    mode = Enum.find(thread.runs, &(&1.msg == msg)).mode
+    # In the mode the stopped run kept, or the thread's if the user picked one since.
+    mode = Enum.find(thread.runs, &(&1.msg == msg)).mode || thread.mode
     run = %{msg: resume, status: :completed, held: false, instance: thread.instance, mode: mode}
 
     message = %{
@@ -4960,14 +4964,24 @@ defmodule HalC2.OrchestrationPropTest do
     |> Enum.sort()
   end
 
-  # What Codex is sent for a message: its text with the context it links to (#3089).
-  defp for_provider(message),
-    do:
-      HalC2.ComposerContext.for_provider(
-        message["text"],
-        message["context"],
-        message["attachments"] || []
-      )
+  # What Codex is sent for a message: its text with the context it links to (#3089), then
+  # where each of its files is saved.
+  defp for_provider(message) do
+    files = message["attachments"] || []
+
+    message["text"]
+    |> HalC2.ComposerContext.for_provider(message["context"], files)
+    |> HalC2.Attachments.prompt_text(
+      for file <- files do
+        %{
+          type: file["type"],
+          name: file["name"],
+          source: file["source"],
+          path: HalC2.Attachments.path(file)
+        }
+      end
+    )
+  end
 
   # The texts of every `turn/steer` Codex was sent, in order.
   defp steer_requests,
