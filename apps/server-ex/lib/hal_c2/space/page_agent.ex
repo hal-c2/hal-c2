@@ -743,16 +743,21 @@ defmodule HalC2.Space.PageAgent do
   end
 
   # `settings` is already `HalC2.Settings.for_project/1`'s: the project's override is its
-  # default only if its provider is enabled, and then it comes before the project's own.
+  # default only if its provider is enabled and the user has not hidden it, and then it comes
+  # before the project's own.
   defp project_models(settings, project) do
     default = settings["defaultModelSelection"]
 
     override =
       get_in(settings, ["projectSettingsOverrides", project["id"], "defaultModelSelection"])
 
-    if override == default,
-      do: [default, project["defaultModelSelection"]],
-      else: [project["defaultModelSelection"], default]
+    own = project["defaultModelSelection"]
+
+    cond do
+      HalC2.Settings.ModelPreferences.hidden?(settings, own) -> [default]
+      override == default -> [default, own]
+      true -> [own, default]
+    end
   end
 
   defp runs?(%{"instanceId" => instance}, providers) do

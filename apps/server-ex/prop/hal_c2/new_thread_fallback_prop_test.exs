@@ -11,6 +11,7 @@ defmodule HalC2.NewThreadFallbackPropTest do
       out of usage, the fallback that can run, with what it replaced and until when;
     * a window's reset passing changes the row though nothing was read, and one timer waits
       for the first reset ahead, none when no fallback is set;
+    * the project's own model gives way while the user hides it, and is back once shown;
     * a create that names its model keeps it, whatever is out of usage;
     * a row that did not change is not pushed again.
   """
@@ -89,11 +90,19 @@ defmodule HalC2.NewThreadFallbackPropTest do
 
   # --- model ------------------------------------------------------------------
 
-  # default and fallback: a key of @selections, or nil; off: the providers turned off for
+  # default, own (the project's override) and fallback: a key of @selections, or nil;
+  # hidden: the keys of the models the user hid; off: the providers turned off for
   # the project; readings: `instance => {used, reset}`, `reset` a key of @resets, nil when
   # the provider names none, or `:past`.
   def initial_state,
-    do: %{default: :codex, fallback: nil, off: MapSet.new(), readings: %{}}
+    do: %{
+      default: :codex,
+      own: nil,
+      hidden: MapSet.new(),
+      fallback: nil,
+      off: MapSet.new(),
+      readings: %{}
+    }
 
   def command(_state) do
     frequency([
@@ -103,6 +112,8 @@ defmodule HalC2.NewThreadFallbackPropTest do
       {4, {:call, __MODULE__, :reset_passes, [oneof(Map.keys(@resets))]}},
       {4, {:call, __MODULE__, :set_fallback, [oneof([nil, :claude, :claude, :codex, :gone])]}},
       {2, {:call, __MODULE__, :set_default, [oneof([nil, :codex, :claude])]}},
+      {2, {:call, __MODULE__, :set_own, [oneof([nil, :codex, :claude])]}},
+      {3, {:call, __MODULE__, :set_hidden, [oneof([:codex, :claude]), boolean()]}},
       {1, {:call, __MODULE__, :set_off, [oneof(@instances), boolean()]}},
       {5, {:call, __MODULE__, :create, []}},
       {2, {:call, __MODULE__, :create_with, [oneof([:codex, :claude])]}},
@@ -134,6 +145,14 @@ defmodule HalC2.NewThreadFallbackPropTest do
 
   def next_state(state, _result, {:call, _, :set_default, [default]}),
     do: %{state | default: default}
+
+  def next_state(state, _result, {:call, _, :set_own, [own]}), do: %{state | own: own}
+
+  def next_state(state, _result, {:call, _, :set_hidden, [key, true]}),
+    do: update_in(state.hidden, &MapSet.put(&1, key))
+
+  def next_state(state, _result, {:call, _, :set_hidden, [key, false]}),
+    do: update_in(state.hidden, &MapSet.delete(&1, key))
 
   def next_state(state, _result, {:call, _, :set_off, [instance, true]}),
     do: update_in(state.off, &MapSet.put(&1, instance))
@@ -171,11 +190,12 @@ defmodule HalC2.NewThreadFallbackPropTest do
     end
   end
 
-  # The default set, unless its provider is off, else the first provider that is on.
+  # The project's own unless the user hid it, else the default set, each unless its provider
+  # is off, else the first provider that is on.
   defp default(state) do
-    if state.default != nil and on?(state, state.default),
-      do: state.default,
-      else: Enum.find([:codex, :claude], &on?(state, &1))
+    own = if state.own not in state.hidden, do: state.own
+
+    Enum.find([own, state.default, :codex, :claude], &(&1 != nil and on?(state, &1)))
   end
 
   defp on?(_state, :gone), do: false
@@ -229,6 +249,19 @@ defmodule HalC2.NewThreadFallbackPropTest do
 
   def set_fallback(key), do: set(%{"fallbackModelSelection" => key && @selections[key]})
   def set_default(key), do: set(%{"defaultModelSelection" => key && @selections[key]})
+
+  def set_own(key) do
+    {settings, _version} = Settings.get()
+    path = ["projectSettingsOverrides", @project, "defaultModelSelection"]
+    set(put_in(settings, Enum.map(path, &Access.key(&1, %{})), key && @selections[key]))
+  end
+
+  def set_hidden(key, hidden?) do
+    {settings, _version} = Settings.get()
+    %{"instanceId" => instance, "model" => model} = @selections[key]
+    change = {:hidden, instance, model, hidden?}
+    set(Settings.ModelPreferences.apply_changes(settings, [change]))
+  end
 
   def set_off(instance, off?) do
     {settings, _version} = Settings.get()
