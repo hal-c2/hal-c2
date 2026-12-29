@@ -252,13 +252,12 @@ Item {
             flexDirection: "column"
             flexShrink: 0
             Repeater {
-                model: dock.model.limitLines
+                model: dock.model.limitRows
                 delegate: Text {
                     height: 1
                     flexShrink: 0
                     wrapMode: "none"
                     text: modelData
-                    color: Theme.colors.dim
                 }
             }
         }

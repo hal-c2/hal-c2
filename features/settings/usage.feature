@@ -655,7 +655,7 @@ Feature: Usage and limits
       And an account signed in on a provider instance shows that instance's badge instead
 
     # Upstream #24940: the ChatGPT usage card never said which connected accounts it covered.
-    @backlog @shared @priority-low
+    @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario: The ChatGPT usage card names the connected accounts it covers
       Given two Codex instances "Work" and "Personal" connected with ChatGPT on "studio"
       When the user views limits
@@ -663,7 +663,7 @@ Feature: Usage and limits
 
     # Upstream #24630: limit bars took the provider's colour even when the account had an accent of
     # its own, in Limits and in the limits shown above the composer.
-    @backlog @shared @priority-low
+    @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario Outline: An account's limits are drawn in the account's accent colour
       Given two Claude accounts, one with a blue accent and one with no accent
       When the user views <where>
@@ -676,7 +676,7 @@ Feature: Usage and limits
         | the limits shown above the composer |
 
     # Upstream #24630: the low-allowance warning colours win over the account's accent.
-    @backlog @shared @priority-low
+    @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario: A nearly spent limit above the composer warns in place of the account colour
       Given a Claude account with a blue accent that has 10% of its 5-hour allowance left
       When the user views the limits shown above the composer
@@ -899,10 +899,12 @@ Feature: Usage and limits
       Then the Usage page still shows cost
 
   # The MC's half passes: "The summary splits each cost by speed and token type" above.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Cost breaks down by token type and speed
+    Given Claude ran at standard and Fast speed, Codex at standard, and "server" does not split its costs
     When the user opens the Usage tab
     Then cost is split by token type, and by speed when Fast or Ultrafast was used
+    And what is only known as a total is named as not split, and the parts add up to the total
 
   @shared @backlog-desktop @backlog-mobile
   Scenario: Cost breaks down by model
