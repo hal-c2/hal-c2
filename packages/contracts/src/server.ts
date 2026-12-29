@@ -464,6 +464,8 @@ export const ServerProcessDiagnosticsEntry = Schema.Struct({
   command: TrimmedNonEmptyString,
   depth: NonNegativeInt,
   childPids: Schema.Array(PositiveInt),
+  /** The thread whose agent or terminal this is, or was started by; absent for any other process. */
+  threadId: Schema.optional(ThreadId),
 });
 export type ServerProcessDiagnosticsEntry = typeof ServerProcessDiagnosticsEntry.Type;
 

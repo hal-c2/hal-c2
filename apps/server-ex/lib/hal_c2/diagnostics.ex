@@ -52,12 +52,15 @@ defmodule HalC2.Diagnostics do
 
     case tree(root) do
       {:ok, rows} ->
+        threads = threads(rows, thread_programs())
+
         {:ok,
          Map.merge(base, %{
            "processCount" => length(rows),
            "totalRssBytes" => rows |> Enum.map(& &1.rss) |> Enum.sum(),
            "totalCpuPercent" => rows |> Enum.map(& &1.cpu) |> Enum.sum(),
-           "processes" => Enum.map(rows, &diagnostics_entry/1),
+           "processes" =>
+             for(row <- rows, do: Map.merge(diagnostics_entry(row), thread_id(threads[row.pid]))),
            "error" => none()
          })}
 
@@ -71,6 +74,37 @@ defmodule HalC2.Diagnostics do
            "error" => some(%{"message" => message})
          })}
     end
+  end
+
+  defp thread_id(nil), do: %{}
+  defp thread_id(thread), do: %{"threadId" => thread}
+
+  # The agents and terminal shells the MC runs, each with its thread: nil for a program
+  # that names none, or that several threads share.
+  defp thread_programs do
+    host = HalC2.LocalServers.Host.module()
+
+    (host.agents() ++ host.shells())
+    |> Enum.group_by(& &1.pid, & &1.thread)
+    |> Map.new(fn {pid, threads} ->
+      case Enum.uniq(threads) do
+        [thread] -> {pid, thread}
+        _ -> {pid, nil}
+      end
+    end)
+  end
+
+  @doc """
+  The thread of each process of a tree, by process id: that of the nearest program in
+  `programs` (process id to thread, or nil for one of no thread) at or above it. `rows`
+  list a process after its parent; one under none of the programs has nil.
+  """
+  @spec threads([%{pid: pos_integer, ppid: integer}], %{pos_integer => String.t() | nil}) ::
+          %{pos_integer => String.t() | nil}
+  def threads(rows, programs) do
+    Enum.reduce(rows, %{}, fn row, found ->
+      Map.put(found, row.pid, Map.get(programs, row.pid, found[row.ppid]))
+    end)
   end
 
   defp agent_scopes do

@@ -251,6 +251,17 @@ defmodule HalC2.OrchestrationTest do
     end
   end
 
+  # Read as gone, an answer the disk had no room for was told as "no pending request".
+  test "a session the MC's storage failed says so, rather than being gone" do
+    failed = HalC2.Streams.Unrecorded.of("database or disk is full")
+    call = fn -> exit({{failed, []}, {GenServer, :call, [:stand_in, :work, 0]}}) end
+
+    assert {:error, %{"message" => message, "explanation" => _}} =
+             Orchestration.session_call(call, :gone)
+
+    assert message =~ "free disk space and try again"
+  end
+
   # main-check #2579: the process starting a turn was stopped (its effect worker shut
   # down) while git ran, took the stop for the turn's failure, and recorded it, which
   # opened the thread's stream after its MC was gone. It ends instead, its run as it was.
@@ -1855,6 +1866,50 @@ defmodule HalC2.OrchestrationTest do
       assert %{"titleRegeneration" => %{"requestId" => "cmd-second"}} = thread(thread_id)
       send(second, :release)
       await_thread(thread_id, &(&1["titleRegeneration"] == nil))
+    end
+
+    test "a title that could not be made says so, until the next is asked for or set", %{
+      tmp_dir: dir
+    } do
+      thread_id = launch("list the files")
+      _ = await_run(thread_id, "completed")
+      previous = Application.fetch_env!(:hal_c2, :text_codex_command)
+      on_exit(fn -> Application.put_env(:hal_c2, :text_codex_command, previous) end)
+      {:ok, _} = rename(thread_id, "Mine")
+
+      # No text generator is installed in tests, so the attempt fails.
+      {:ok, _} = regenerate(thread_id, "cmd-fails")
+
+      await_thread(thread_id, &(&1["titleRegeneration"] == nil))
+
+      assert %{"title" => "Mine", "titleFailed" => %{"requestId" => "cmd-fails"}} =
+               thread(thread_id)
+
+      # Asking again takes it back at once, before the title is made.
+      hold_titles()
+      Application.put_env(:hal_c2, :text_codex_command, titling_codex(dir, "Mine"))
+      {:ok, _} = regenerate(thread_id, "cmd-keeps")
+      assert_receive {:title_held, held}, 5_000
+      refute Map.has_key?(thread(thread_id), "titleFailed")
+
+      # The same title again is one kept, not one that failed.
+      send(held, :release)
+      await_thread(thread_id, &(&1["titleRegeneration"] == nil))
+      assert %{"title" => "Mine"} = kept = thread(thread_id)
+      refute Map.has_key?(kept, "titleFailed")
+
+      # An answer with no title in it is none made.
+      Application.put_env(:hal_c2, :text_codex_command, titling_codex(dir, " "))
+      {:ok, _} = regenerate(thread_id, "cmd-blank")
+      assert_receive {:title_held, held}, 5_000
+      send(held, :release)
+      await_thread(thread_id, &(&1["titleRegeneration"] == nil))
+
+      assert %{"title" => "Mine", "titleFailed" => %{"requestId" => "cmd-blank"}} =
+               thread(thread_id)
+
+      {:ok, _} = rename(thread_id, "Chosen")
+      refute Map.has_key?(thread(thread_id), "titleFailed")
     end
 
     test "codex in plan mode proposes a plan and keeps a todo list; implementing completes it" do

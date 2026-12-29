@@ -669,10 +669,12 @@ defmodule HalC2.Orchestration.Rollback do
       rollback = fn -> runtime.rollback(plan.thread_id, plan) end
 
       with {:error, reason} <-
-             Orchestration.session_call(rollback, {:error, "its session stopped"}),
-           do:
-             {:error,
-              "Failed to roll back #{plan.driver} provider thread #{plan.provider_thread["id"]}: #{reason}"}
+             Orchestration.session_call(rollback, {:error, "its session stopped"}) do
+        said = with %{"message" => message} <- reason, do: message
+
+        {:error,
+         "Failed to roll back #{plan.driver} provider thread #{plan.provider_thread["id"]}: #{said}"}
+      end
     else
       {:ok, %{"nativeThreadRef" => nil, "contextDivergent" => true}}
     end
