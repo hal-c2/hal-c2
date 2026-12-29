@@ -44,6 +44,25 @@ it (`hal_c2_space_files_scan`). A section someone already wrote is
 kept unless you ask the scan to replace it. A section that doesn't match the format counts no files
 and leaves the rest of `hal-c2.json` working.
 
+A file can also be a deck or an image:
+
+```json
+{
+  "spaces": {
+    "files": [
+      { "path": "talks/*.md", "kind": "deck" },
+      { "path": "art/*.png", "kind": "image" }
+    ]
+  }
+}
+```
+
+A deck is a Markdown file whose slides are the parts between `---` lines, each titled by its first
+heading. Editing the deck edits the file, by the rules below, except that a deck has no history: an
+edit the file won over is not kept. An image shows the file, and the new picture when the file is
+replaced. For now an agent opens these for you, with the `hal_c2_page_open_file` tool. The scan
+only ever proposes pages, so a deck is one because you said so.
+
 ## When both change
 
 When the file changed since the page last read it, say because an agent wrote it, and you edit the

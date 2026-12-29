@@ -80,6 +80,11 @@ function machine(name: string, status?: () => ClusterStatus) {
       calls.push(`searchThread ${input.threadId} ${input.query}`);
       return Promise.resolve({ totalMatches: 0 });
     },
+    searchMessages: (query: string) => {
+      calls.push(`searchMessages ${query}`);
+      const matches = [{ threadId: `on-${name}`, snippet: query }];
+      return local.answers.then(() => ({ matches, unasked: [] }));
+    },
     getServerConfig: () => {
       calls.push("getServerConfig");
       return Promise.resolve({ availableEditors: [], environment: { capabilities } });
@@ -331,6 +336,7 @@ const HOME_ON_PURPOSE: Partial<Record<keyof TuiClient, string>> = {
   updateProvider: PAIRED_MC,
   getSessionScopes: PAIRED_MC,
   subscribeServerSettings: PAIRED_MC,
+  subscribeKeybindings: PAIRED_MC,
   subscribeEnvironmentThemes: PAIRED_MC,
   subscribeUsageLimits: PAIRED_MC,
   subscribeConfig: NAMES_ITS_MACHINE,
@@ -587,6 +593,21 @@ describe("makeClusterClient", () => {
 
     expect(desktop.calls).toEqual(["interrupt beta", "searchThread beta cart"]);
     expect(laptop.calls).toEqual(["interrupt alpha"]);
+  });
+
+  it("Given a cluster with a machine out of reach, when messages are searched, then the others answer and it is named", async () => {
+    const { laptop, desktop, client } = await clustered();
+    const search = async () => {
+      const { matches, unasked } = await client.searchMessages("cart");
+      return { found: matches.map(({ threadId }) => threadId), unasked };
+    };
+    expect(await search()).toEqual({ found: ["on-laptop", "on-desktop"], unasked: ["server"] });
+
+    desktop.local.answers = Promise.reject(new Error("no answer"));
+    expect(await search()).toEqual({ found: ["on-laptop"], unasked: ["desktop", "server"] });
+
+    laptop.local.answers = Promise.reject(new Error("no answer here"));
+    await expect(client.searchMessages("cart")).rejects.toThrow("no answer here");
   });
 
   it("Given two machines that left settled threads out, when they are read, then each reads its own", async () => {

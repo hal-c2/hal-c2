@@ -1021,6 +1021,14 @@ defmodule HalC2.Attachments do
       else: claims
   end
 
+  # An image that is a project's file changes under the address signed for it.
+  defp attachment_cache(claims, %{"_tag" => "space-image", "spaceId" => s, "imageId" => id}, _),
+    do:
+      if(HalC2.Space.follows_file?(s, id),
+        do: Map.put(claims, "cacheControl", "private, no-cache"),
+        else: claims
+      )
+
   defp attachment_cache(claims, _resource, _mime), do: claims
 
   # A page sent as an attachment runs its own scripts when shown inline. The token says

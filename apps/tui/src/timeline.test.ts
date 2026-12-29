@@ -379,6 +379,13 @@ describe("an interrupted turn's fold label", () => {
     expect(foldLabel({})).toBe("You stopped after 30s");
   });
 
+  it("names the agent that stopped a run and why, not the user", () => {
+    expect(foldLabel({ stoppedBy: "agent" })).toBe("An agent stopped after 30s");
+    expect(foldLabel({ stoppedBy: "agent", stopReason: "superseded" })).toBe(
+      "An agent stopped after 30s: superseded",
+    );
+  });
+
   it("names the restart that cut a run off, not the user", () => {
     expect(foldLabel({ cutOffBy: "restart" })).toBe("Server restarted");
   });

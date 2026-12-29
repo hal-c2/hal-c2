@@ -11,7 +11,7 @@ import {
 
 import { machineOfProject } from "./clusterClient.ts";
 import type { OrchestrationShellSnapshot, TuiClient, TuiThreadPage } from "./connection.ts";
-import { plainLines } from "./format.ts";
+import { oneLine, plainLines } from "./format.ts";
 import { organizeProjects } from "./host/projectCheckouts.ts";
 import { GitActionFailure, gitActionNeedsCommitMessage } from "./gitActions.logic.ts";
 import {
@@ -83,6 +83,8 @@ export interface StoreState {
   readonly statusKind: StatusKind;
   /** Sidebar filter text; empty = unfiltered. */
   readonly filter: string;
+  /** The threads with the words of the filter `query` in a message, each with what it says there. */
+  readonly messageMatches: { readonly query: string; readonly said: ReadonlyMap<string, string> };
   /** The projects the thread list is filtered to; none shows every project. */
   readonly projectScopeIds: ReadonlyArray<string>;
   /** Live git status for the selected thread's worktree, or null. */
@@ -168,7 +170,7 @@ export interface Store {
   /** Leave the open thread, which its MC does not have: for `back`, or the list's first without it. */
   readonly leaveMissing: (back: Selection | null) => void;
   readonly loadMore: (id: string) => void;
-  readonly toggleSection: (section: Exclude<SidebarSection, "active">) => void;
+  readonly toggleSection: (section: Exclude<SidebarSection, "active" | "messages">) => void;
   /** Set whether busy threads fold into the Working section (per device, not synced to the MC). */
   readonly setWorkingShelf: (on: boolean) => void;
   /** Set whether active threads list in a folder per project, and keep that on this device. */
@@ -225,6 +227,17 @@ export interface StoreOptions {
   readonly projectFolders?: ProjectFoldersStore;
 }
 
+/** The lengths of a query the MC takes (`OrchestrationSearchThreadsInput`). */
+const MESSAGE_QUERY = { min: 2, max: 200 };
+const NO_MATCHES: StoreState["messageMatches"] = { query: "", said: new Map() };
+
+/** What the messages the filter finds say, by thread: none while they are another filter's. */
+export const saidFor = ({
+  filter,
+  messageMatches: { query, said },
+}: Pick<StoreState, "filter" | "messageMatches">): ReadonlyMap<string, string> =>
+  query === filter.trim() ? said : NO_MATCHES.said;
+
 /** The project the list is filtered to, when it is exactly one. */
 export const soleProjectScope = (state: Pick<StoreState, "projectScopeIds">): string | null =>
   state.projectScopeIds.length === 1 ? state.projectScopeIds[0]! : null;
@@ -270,6 +283,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     status: "Connecting…",
     statusKind: "busy",
     filter: "",
+    messageMatches: NO_MATCHES,
     projectScopeIds: [],
     vcsStatus: null,
     ...NO_GIT_RUN,
@@ -296,6 +310,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       state.workingShelf,
       state.projectFolders ? state.closedFolders : null,
       state.projectOrder,
+      saidFor({ ...state, filter }),
     );
 
   const emit = () => {
@@ -516,6 +531,41 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     if (state.filter.trim() !== query) await searchSettled();
   };
 
+  let searchingMessages = false;
+  /** Finds the threads with the filter's words in a message: like `searchSettled`, one at a time. */
+  const searchMessages = async () => {
+    const query = state.filter.trim();
+    if (searchingMessages || state.messageMatches.query === query) return;
+    if (query.length < MESSAGE_QUERY.min || query.length > MESSAGE_QUERY.max) {
+      if (state.messageMatches !== NO_MATCHES) set({ messageMatches: NO_MATCHES });
+      return;
+    }
+    searchingMessages = true;
+    const answer = await client
+      .searchMessages(query)
+      .catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+    searchingMessages = false;
+    if (state.filter.trim() !== query) return searchMessages();
+    if (typeof answer === "string") {
+      set({ status: `Messages could not be searched: ${answer}`, statusKind: "warning" });
+      return;
+    }
+    const { matches, unasked } = answer;
+    const said = new Map(
+      matches.map(({ threadId, snippet }) => [threadId, oneLine(plainLines(snippet))]),
+    );
+    state = { ...state, messageMatches: { query, said } };
+    ensureValidSelection(rowsNow(), true);
+    if (unasked.length > 0) {
+      const status = `The messages on ${unasked.join(", ")} could not be searched.`;
+      set({ status, statusKind: "warning" });
+    } else emit();
+    const listed = new Set<string>(state.shell?.threads.map(({ id }) => id));
+    const threadIds = [...said.keys()].filter((id) => !listed.has(id));
+    if (threadIds.length > 0 && state.shell?.settledLeftOut?.length)
+      await readSettled({ threadIds });
+  };
+
   return {
     getState: () => state,
     subscribe: (listener) => {
@@ -657,6 +707,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       ensureValidSelection(rowsNow());
       emit();
       void searchSettled();
+      void searchMessages();
     },
     setWorkingShelf: (workingShelf) => {
       if (workingShelf === state.workingShelf) return;

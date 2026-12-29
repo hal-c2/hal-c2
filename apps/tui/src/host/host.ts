@@ -34,11 +34,12 @@ import {
   reboundLayers,
   type KeyNameOf,
 } from "../keymap.ts";
-import { PROJECT_ACTION_RUN_PREFIX, projectActionKeymap } from "../projectActions.ts";
+import { PROJECT_ACTION_RUN_PREFIX } from "../projectActions.ts";
 import type { EditorCommand } from "../promptEditor.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import {
   createStore,
+  saidFor,
   shellSummary,
   soleProjectScope,
   type StatusKind,
@@ -636,6 +637,7 @@ export function createHost(given: HostOptions): Host {
       next.workingShelf,
       next.projectFolders ? next.closedFolders : null,
       next.projectOrder,
+      saidFor(next),
     );
 
   // Republish a key only when what it is derived from changed, so bindings
@@ -892,6 +894,7 @@ export function createHost(given: HostOptions): Host {
       prev.showSettledPluginThreads !== next.showSettledPluginThreads ||
       prev.selection !== next.selection ||
       prev.filter !== next.filter ||
+      prev.messageMatches !== next.messageMatches ||
       prev.projectScopeIds !== next.projectScopeIds ||
       prev.workingShelf !== next.workingShelf ||
       prev.projectFolders !== next.projectFolders ||
@@ -2588,8 +2591,6 @@ export function createHost(given: HostOptions): Host {
       publishSidebar();
       // Thread links name an environment: which one is ours changes how they read.
       threadView.sync(store.getState(), store.getState());
-      // The shortcuts the user gave project actions join the client's own chords.
-      state.set("projectActionKeys", projectActionKeymap(config.keybindings ?? []));
     },
     () => {
       // Defaults stay usable while disconnected or on an older server.

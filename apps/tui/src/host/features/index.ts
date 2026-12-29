@@ -32,6 +32,8 @@ export interface FeatureOptions extends Partial<EditorOptions>, Partial<PlansOpt
   readonly colourTheme?: ColourThemeStore | undefined;
   readonly saveKeymap?: ((action: string, chord: string) => void) | undefined;
   readonly resetKeymap?: (() => string | null) | undefined;
+  readonly tellsKeysApart?: (() => boolean) | undefined;
+  readonly onKeyReporting?: ((changed: () => void) => () => void) | undefined;
 }
 
 /**

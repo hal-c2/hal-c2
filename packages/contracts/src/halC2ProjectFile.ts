@@ -3,7 +3,7 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
 import { ProjectScriptIcon } from "./project.ts";
-import { SpaceFileKind } from "./space.ts";
+import { SpaceSectionFileKind } from "./space.ts";
 import type { ProjectScopedServerSettingKey, ServerSettings } from "./settings.ts";
 
 /** File name of the checked-in HAL-C2 project file, resolved at the workspace root. */
@@ -98,14 +98,15 @@ export const HalC2ProjectFileSpaces = Schema.Struct({
         },
         HAL_C2_PROJECT_FILE_PATH_MAX_LENGTH,
       ),
-      kind: SpaceFileKind.annotate({
-        description: "What a matching file opens as in a Space.",
+      kind: SpaceSectionFileKind.annotate({
+        description:
+          'What a matching file opens as in a Space: "page" (Markdown), "deck" (Markdown, a slide between each two "---" lines) or "image" (PNG, JPEG, GIF or WebP).',
       }),
     }),
   ).annotate({ description: "The first entry whose path matches a file decides its kind." }),
 }).annotate({
   description:
-    "Which of the repository's files open as Space pages. Without this section every Markdown file does. HAL-C2's scan of the project writes it.",
+    "Which of the repository's files open in a Space, and as what. Without this section every Markdown file is a page. HAL-C2's scan of the project writes the pages; decks and images are yours to add.",
 });
 export type HalC2ProjectFileSpaces = typeof HalC2ProjectFileSpaces.Type;
 

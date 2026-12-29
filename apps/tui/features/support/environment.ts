@@ -372,7 +372,6 @@ export function installClient(ctx: World): void {
             threadVisitedTracking: environment.visitedTracking,
           },
         },
-        keybindings: environment.keybindings,
       }) as never,
     renameThread: (id, title) =>
       update(id, (thread) => {
@@ -483,6 +482,7 @@ export function installClient(ctx: World): void {
       return thread.id as never;
     },
   });
+  fake.settings.resolvedKeybindings = environment.keybindings;
   fake.override("subscribeConfig", (onConfig) => {
     const capabilities = { threadTitleRegeneration: true };
     if (environment.makesTitles)

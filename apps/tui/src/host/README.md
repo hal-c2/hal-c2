@@ -13,7 +13,7 @@ desktop shell's contract names, extended for the terminal), `mode`, `status`,
 `git`, `settings`, `paneScroll`, `terminal`, `files`, `addProject`,
 `settingsSection`, `updateNotice`,
 `keybindings` (`src/keymap.ts`: the chord layers per mode, the reference
-groups and the web parity table), `projectActionKeys` (the server's `script.<id>.run` shortcuts as chords, live in the prompt), `plugins`, `problems`, `connection` (see
+groups and the web parity table), `projectActionKeys` (the MC's `script.<id>.run` shortcuts as chords, live in the prompt), `plugins`, `problems`, `connection` (see
 "Plugins, problems and connection"), `graphics`, and the open thread's keys
 from `threadView.ts` (below).
 
@@ -364,6 +364,12 @@ only in mode `list`, actions `next`/`previous`/`in`/`out`/`menu`/`leave`) and ta
 has the keys. The global layer names Ctrl+C `quit`, the action a keymap file
 uses; the host runs it as `app.quit`. Plugins can ship their own `Keymap`s;
 a higher `priority` wins a chord the shell binds.
+
+The shortcuts the user saved on another client (the MC's keybinding rules) bind
+here too. `src/savedKeys.ts` holds the order (keymap.json, then the saved rules,
+then the built-in keys), the table of contract commands to host actions, and why
+a rule is listed without being bound. They are the home MC's, whose cluster
+shares them; `features/keys.ts` works every layer out anew on each change.
 
 A key given in the client is written as `"rebound": {"<action>": "<chord>"}`,
 applied to the default layers at start: a top-level `null` would take the old
