@@ -248,7 +248,7 @@ Feature: Models
     Then the new model is offered with the current models, not under legacy
     And only models the manifest marks as legacy are labelled legacy
 
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: The model picker says which CLI update unlocks a new model
     Given the manifest lists a current Codex model that needs Codex "0.140.0" or newer
     And the installed Codex is older and does not offer it
@@ -392,7 +392,7 @@ Feature: Models
     And the alias "fable" picks "Fable 5.2"
 
   # Upstream #33511: a model shipped after the MC's hourly manifest fetch stayed hidden for up to an hour.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Opening the model picker checks for new models
     Given the MC fetched its model manifest more than five minutes ago
     And a new model has been published since

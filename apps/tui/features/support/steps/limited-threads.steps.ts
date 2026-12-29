@@ -50,6 +50,8 @@ interface LimitWorld extends TurnWorld {
   limitRow?: Row;
   /** Answers the permission save the resume waits for. */
   saved?: ReturnType<typeof deferred<void>>;
+  /** When the hub says its accounts go on. */
+  hubReset?: string;
   /** Why the environment refuses to go on. */
   refusal?: string;
 }
@@ -342,6 +344,38 @@ step(
     expect(await snapshot(ctx)).toContain(`Resumes 14:00 (${zone})`);
   },
 );
+
+// --- A limit of a hub's accounts -----------------------------------------------------------------
+// Codex says only that it is out of usage; the MC asks the hub the turn went through when it
+// goes on, and the thread's row carries that (usage_limits_steps.exs).
+
+step(
+  "the CLIProxyAPI hub reports that all accounts are cooling down for an hour",
+  async (ctx: LimitWorld) => {
+    await connected(ctx);
+    ctx.hubReset = new Date(NOW_MS + 3_600_000).toISOString();
+  },
+);
+
+step("a turn hits that limit", async (ctx: LimitWorld) => {
+  await limited(ctx, { usageLimitResetAt: ctx.hubReset, modelSelection: CODEX });
+});
+
+step("the thread offers to resume in an hour using the hub's reset", async (ctx: LimitWorld) => {
+  const at = new Date(ctx.hubReset!).toTimeString().slice(0, 5);
+  expect(notice(ctx)).toBe(`⚠ Usage limit reached · resets ${at}`);
+  expect(offers(ctx)).toEqual(["Resume thread", "Resume at the reset"]);
+  expect(await snapshot(ctx)).toContain(`resets ${at}`);
+  // Taking the offer sets the resume for the hub's time, to the letter.
+  ctx.fake!.override("setLimitRecovery", (async (_id: string, recovery: Row) => {
+    await showRow(ctx, { limitRecovery: { ...recovery, instanceId: "codex" } });
+  }) as never);
+  await clickText(ctx, "Resume at the reset");
+  expect(recorded(ctx, "setLimitRecovery")).toEqual([
+    ["t1", { runId: "run-1", resetAt: ctx.hubReset, autoResume: true }],
+  ]);
+  expect(notice(ctx)).toContain(`Usage limit reached · Resumes ${at}`);
+});
 
 // --- One notice --------------------------------------------------------------------------------
 
