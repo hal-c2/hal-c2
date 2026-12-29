@@ -202,6 +202,8 @@ step(
     const small = await settle(ctx);
     expect(small).toContain(NOTE.slice(0, 40));
     expect(small).toContain("Enter submit");
+    expect(small).toContain("Type your answer");
+    expect(small).toContain("Submit answer");
   },
 );
 
