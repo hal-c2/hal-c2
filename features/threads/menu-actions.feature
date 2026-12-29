@@ -83,7 +83,7 @@ Feature: Running a thread's actions from its menu
       Then the menu offers "move"
 
     # Upstream #32507: the menu of an older settled thread not yet loaded did nothing.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: The menu of an older thread works before the thread is loaded
       Given a settled thread from last month that has not been opened since the app started
       When the user opens its menu and renames it

@@ -133,7 +133,7 @@ Feature: Launching a thread with its first message
     Given a launched thread's first run is preparing its worktree
     When adding the worktree fails
     Then the run is failed
-    And the thread can take its next message
+    And the thread's next message waits instead of running in the project's own checkout
 
   # Upstream #23802: a checkout past a fixed five-minute deadline was killed, leaving its branch
   # behind so Retry failed with "branch already exists".
@@ -189,14 +189,32 @@ Feature: Launching a thread with its first message
     Given a launched thread's first run is preparing its worktree
     When the MC restarts
     Then the run is interrupted
-    And no setup progress is reported for that thread
+    And that thread's setup reads as failed, to be retried
 
   @mc
   Scenario: A run whose worktree setup crashes fails rather than wait for good
     Given a launched thread's first run is preparing its worktree
     When the worktree setup crashes
     Then the run is failed because the worktree setup stopped
-    And no setup progress is reported for that thread
+    And that thread's setup reads as failed, to be retried
+
+  @mc
+  Scenario Outline: A worktree setup that ended early can be retried after <what happened>
+    Given a launched thread's first run is preparing its worktree
+    When <what happened>
+    Then retrying the setup runs what the thread was sent, in its new worktree
+
+    Examples:
+      | what happened              |
+      | the MC restarts            |
+      | the worktree setup crashes |
+
+  @mc
+  Scenario: Retrying a failed worktree setup also runs the message that waited
+    Given a launched thread's first run is preparing its worktree
+    When adding the worktree fails
+    And the thread's next message waits instead of running in the project's own checkout
+    Then retrying the setup runs what the thread was sent, in its new worktree
 
   @mc
   Scenario: Reusing an existing thread needs its id

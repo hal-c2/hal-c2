@@ -36,9 +36,10 @@ defmodule HalC2.Test.Mc do
     # (`config :hal_c2, wsl:` stands in for its kernel), so it starts with neither.
     :persistent_term.erase({HalC2.Wsl, :host})
     :persistent_term.erase({HalC2.Wsl, :failed_at})
+    # Nor the identity of the scenario before it: it makes its own, or reads its home's.
+    :persistent_term.erase({HalC2.Environment, :id})
 
     unless is_binary(spec) do
-      :persistent_term.erase({HalC2.Environment, :id})
       :ok = HalC2.Application.prepare_files(Keyword.get(opts, :migration, []))
     end
 

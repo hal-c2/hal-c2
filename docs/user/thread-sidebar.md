@@ -132,6 +132,10 @@ keys: `Left` closes a folder, `Right` opens it, and `m` opens its menu.
 A project without active threads has no folder unless you pin it or filter the list to it.
 There is no Working section while threads are grouped.
 
+Folders follow your own project order. To put the project with the latest message or the newest
+thread first, choose **Change project order…** in the command palette. The choice is for this
+terminal client only.
+
 ## Settle finished work
 
 Choose **Settle thread** from its menu to move finished work out of the active list

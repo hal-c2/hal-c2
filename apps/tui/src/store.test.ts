@@ -438,7 +438,9 @@ describe("project folders", () => {
       return { id, title: id, projectId, updatedAt: "2020-01-01T00:00:00.000Z" };
     }),
   );
-  const start = (projectFolders = memoryProjectFolders({ on: true, closed: [] })) => {
+  const start = (
+    projectFolders = memoryProjectFolders({ on: true, order: "manual", closed: [] }),
+  ) => {
     const f = fakeClient();
     const store = createStore(f.client, { projectFolders });
     store.start();
@@ -510,12 +512,15 @@ describe("project folders", () => {
   it("Given the setting, when it and a folder change, then both are kept on this device", () => {
     const { store, kept } = start();
     store.toggleFolder("p1");
-    expect(kept.load()).toEqual({ on: true, closed: ["p1"] });
+    expect(kept.load()).toEqual({ on: true, order: "manual", closed: ["p1"] });
+    store.setProjectOrder("created_at");
     store.setProjectFolders(false);
-    expect(kept.load()).toEqual({ on: false, closed: ["p1"] });
+    expect(kept.load()).toEqual({ on: false, order: "created_at", closed: ["p1"] });
     expect(store.foldList("out")).toBe(false);
     store.setProjectFolders(true);
-    expect([...start(kept).store.getState().closedFolders]).toEqual(["p1"]);
+    const next = start(kept).store.getState();
+    expect([...next.closedFolders]).toEqual(["p1"]);
+    expect(next.projectOrder).toBe("created_at");
   });
 });
 

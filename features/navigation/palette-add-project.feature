@@ -356,7 +356,7 @@ Feature: Adding a project from the command palette
     Then the screen reader announces its shortcut
 
   # Upstream #26376: add-project folder search matches substrings and fuzzy subsequences.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: Project folder search ranks substrings ahead of fuzzy matches
     Given the current folder contains "webnex", "webnext", "app-webnex", "mywebnex" and "artmann-web-next"
     When the user searches for "webnex" while choosing a <destination>

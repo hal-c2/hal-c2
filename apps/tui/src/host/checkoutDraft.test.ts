@@ -64,7 +64,7 @@ describe("a new thread on a checked out pull request", () => {
     expect(asked).toMatchObject([{ ...checkout, firstMessage: "Half a thought" }]);
   });
 
-  it("gives an ordinary new thread no id of its own", async () => {
+  it("gives an ordinary new thread an id of its own, not the checkout's", async () => {
     const { ctx, asked } = await opened();
     await pressKey(ctx, "Ctrl+N");
     await settle(ctx);
@@ -72,6 +72,7 @@ describe("a new thread on a checked out pull request", () => {
     await pressKey(ctx, "Enter");
     await settle(ctx);
     expect(asked).toHaveLength(1);
-    expect(asked[0]!.threadId).toBeUndefined();
+    expect(asked[0]!.threadId).toBeString();
+    expect(asked[0]!.threadId).not.toBe(checkout.threadId);
   });
 });
