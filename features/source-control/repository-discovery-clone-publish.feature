@@ -802,7 +802,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | nothing                                    | is not asked            | not authenticated and told which variables to set                                  |
 
   # Legacy: apps/server/src/sourceControl/BitbucketApi.ts (resolveRepository: BitbucketRepositoryRemoteNotFoundError)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A checkout with no Bitbucket remote cannot be asked about Bitbucket
     Given the checkout "notes" has only a remote that is not on Bitbucket
     When the user looks up its Bitbucket pull requests

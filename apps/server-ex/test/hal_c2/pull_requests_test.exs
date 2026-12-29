@@ -752,6 +752,90 @@ defmodule HalC2.PullRequestsTest do
              PullRequests.detail(%{@ref | "repository" => "someone/else"})
   end
 
+  test "a host the project is not on is named, with what to do", %{dir: dir} do
+    told = fn host, more ->
+      ref = Map.merge(%{"host" => host, "repository" => "acme/shop", "number" => 7}, more)
+      assert {:error, %{"reason" => "provider-unsupported"} = error} = PullRequests.detail(ref)
+      error["message"]
+    end
+
+    listed = fn input ->
+      {:ok, %{"entries" => [], "errors" => errors}} = PullRequests.list(input)
+      Enum.map(errors, & &1["message"])
+    end
+
+    project!(dir, "notes", "https://gitlab.com/acme/notes.git")
+    notes = %{"projectId" => "notes"}
+
+    said =
+      "No Bitbucket repository remote was detected for notes, whose remote is on gitlab.com. " <>
+        "Use a project cloned from Bitbucket, or point this one's origin there."
+
+    assert told.("bitbucket.org", notes) == said
+    assert listed.(Map.merge(notes, %{"host" => "Bitbucket.org", "state" => "open"})) == [said]
+
+    assert told.("dev.azure.com", %{}) ==
+             "No dev.azure.com repository remote was detected for any project on this machine. " <>
+               "Add a project cloned from dev.azure.com."
+
+    # Another server of the project's own kind is told apart by its name.
+    assert told.("gitlab.acme.test", notes) =~
+             "No gitlab.acme.test repository remote was detected for notes, whose remote is on gitlab.com."
+
+    # A host nothing tells the kind of, and a project left out for another reason.
+    assert told.("git.example.test", notes) ==
+             "Change requests cannot be browsed for this project's host yet."
+
+    assert listed.(Map.merge(notes, %{"host" => "git.example.test", "state" => "open"})) == []
+
+    left_out = %{"host" => "gitlab.com", "projectIds" => ["other"], "state" => "open"}
+    assert listed.(Map.merge(notes, left_out)) == []
+
+    # Nor when it is on another host: another connection was asked about it.
+    for ids <- [[], ["other"]] do
+      left_out = %{"host" => "bitbucket.org", "projectIds" => ids, "state" => "open"}
+      assert listed.(Map.merge(notes, left_out)) == []
+    end
+
+    assert listed.(%{"host" => "bitbucket.org", "state" => "open"}) == []
+  end
+
+  test "a server on a port of its own is told apart in a listing", %{dir: dir} do
+    glab = Path.join(dir, "glab")
+    File.ln_s!(@fake_gh, glab)
+    Application.put_env(:hal_c2, :glab_command, glab)
+    on_exit(fn -> Application.delete_env(:hal_c2, :glab_command) end)
+
+    rules!(dir, [
+      %{"args" => ["api", "merge_requests"], "stdout" => []},
+      %{"args" => ["api", "user"], "stdout" => %{"username" => "ada"}}
+    ])
+
+    project!(dir, "notes", "https://gitlab.acme.test:8443/acme/notes.git")
+    asked = %{"projectId" => "notes", "state" => "open"}
+    list = fn host -> PullRequests.list(Map.put(asked, "host", host)) end
+
+    # By its server, and as `providers` names it.
+    for host <- ["gitlab.acme.test:8443", "gitlab.acme.test"] do
+      assert {:ok, %{"errors" => [], "providers" => [%{"host" => "gitlab.acme.test"}]}} =
+               list.(host)
+    end
+
+    said =
+      "No gitlab.acme.test:9000 repository remote was detected for notes, whose remote is on " <>
+        "gitlab.acme.test:8443. Use a project cloned from gitlab.acme.test:9000, or point this " <>
+        "one's origin there."
+
+    # However it is typed, and as one pull request there is refused.
+    assert {:ok, %{"providers" => [], "errors" => [%{"message" => ^said}]}} =
+             list.(" GitLab.Acme.test:9000")
+
+    ref = %{"host" => "GitLab.Acme.test:9000", "repository" => "acme/notes", "number" => 7}
+
+    assert {:error, %{"message" => ^said}} =
+             PullRequests.detail(Map.put(ref, "projectId", "notes"))
+  end
+
   # The pipeline's jobs are read after the merge request, so a push in between makes
   # GraphQL's head pipeline the new head's. Those jobs are not the reported head's.
   test "a GitLab merge request's checks are of the head it was read at", %{dir: dir} do

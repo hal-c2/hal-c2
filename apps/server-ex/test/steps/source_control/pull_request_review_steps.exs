@@ -3927,6 +3927,10 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     read_activity(context)
   end
 
+  step ~r/^the user (?:opens|reads) the conversation$/, context do
+    read_activity(context)
+  end
+
   # Ten pages: GitHub's of a thread each, GitLab's of a hundred.
   step "the pages read so far are shown", context do
     {threads, first, last} =
