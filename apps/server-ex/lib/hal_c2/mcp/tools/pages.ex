@@ -7,7 +7,7 @@ defmodule HalC2.Mcp.Tools.Pages do
   """
 
   alias HalC2.{Space, StreamState}
-  alias HalC2.Space.{Decks, Files, Pages, Presence}
+  alias HalC2.Space.{Decks, Files, Images, Pages, Presence}
 
   @tools ~w(hal_c2_page_list hal_c2_page_read hal_c2_page_search hal_c2_page_links
             hal_c2_space_dead_links hal_c2_page_block_insert hal_c2_page_block_update
@@ -98,9 +98,9 @@ defmodule HalC2.Mcp.Tools.Pages do
   end
 
   def run("hal_c2_page_open_file", %{"relativePath" => path} = args, caller) do
-    with {:ok, %{"spaceId" => s, "page" => page} = opened} <-
-           Space.open_file(project(args, caller), path, author(caller)) do
-      touched(caller, s, page["id"])
+    with {:ok, opened} <- Space.open_file(project(args, caller), path, author(caller)) do
+      # Only a page shows who is on it.
+      with %{"spaceId" => s, "page" => page} <- opened, do: touched(caller, s, page["id"])
       {:ok, opened}
     end
     |> reply()
@@ -130,8 +130,10 @@ defmodule HalC2.Mcp.Tools.Pages do
   # --- slide decks ---------------------------------------------------------------------
 
   def run("hal_c2_deck_read", %{"spaceId" => s, "deckId" => d}, _caller) do
-    with {:ok, %{deck: deck, slides: slides}} <- Space.deck(s, d) do
-      {:ok, %{"deck" => deck, "slides" => slides}}
+    with {:ok, %{deck: deck, slides: slides}} <- Space.deck(s, d),
+         {:ok, state} <- Space.state(s) do
+      images = for image <- Images.live(state), do: Map.take(image, ~w(id name))
+      {:ok, %{"deck" => deck, "slides" => slides, "images" => images}}
     end
     |> reply()
   end
@@ -143,15 +145,17 @@ defmodule HalC2.Mcp.Tools.Pages do
     do: s |> Space.create_deck(title, author(caller)) |> made(s)
 
   def run("hal_c2_deck_slide_insert", %{"spaceId" => s, "deckId" => d} = args, caller) do
-    spec = Map.take(args, ~w(title body))
+    spec = Map.take(args, ~w(title body imageId))
 
     s
     |> Space.insert_slide(d, spec, Map.get(args, "afterSlideId", :last), author(caller))
     |> slide()
   end
 
-  def run("hal_c2_deck_slide_update", %{"spaceId" => s, "slideId" => id} = args, caller),
-    do: s |> Space.update_slide(id, Map.take(args, ~w(title body)), author(caller)) |> slide()
+  def run("hal_c2_deck_slide_update", %{"spaceId" => s, "slideId" => id} = args, caller) do
+    fields = Map.take(args, ~w(title body imageId))
+    s |> Space.update_slide(id, fields, author(caller)) |> slide()
+  end
 
   def run(
         "hal_c2_deck_slide_move",

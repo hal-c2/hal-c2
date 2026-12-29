@@ -39,6 +39,7 @@ defmodule HalC2.Space.PageAgent do
   # A restart, a continuation that could not start and an interrupt in the thread itself
   # all leave the same run behind. A stop from the page never says this.
   @interrupted "its run was interrupted"
+  @untouched "Nothing was changed."
   @no_tools "If those tools are not available to you, say so plainly instead of answering " <>
               "with the text you would have written."
 
@@ -145,19 +146,29 @@ defmodule HalC2.Space.PageAgent do
   Stops the agent of a page or a deck, by the id of either: its runs are interrupted and
   it says `stopped` once they end, at once when nothing is left to end. An agent no longer
   at work is left as it is.
+
+  `ask` is the `threadId` of the agent the user saw, so a stop that comes late never stops
+  the ask after it: once that one is over nothing is stopped, and the refusal says so. With
+  none, whichever agent is there is meant.
   """
-  def stop(space_id, page_id) do
+  def stop(space_id, page_id, ask \\ nil) do
     marked =
       Space.transact(space_id, fn state ->
         case entity(state, page_id) do
-          %{"status" => "running"} = agent ->
-            change(agent, %{"status" => "stopping"})
-
-          %{} = agent ->
-            {[], {:ok, agent}}
-
           nil ->
             {[], no_agent(page_id)}
+
+          agent ->
+            cond do
+              ask != nil and (agent["threadId"] != ask or not active?(agent)) ->
+                {[], {:error, :invalid, "That agent's work was already over. #{@untouched}"}}
+
+              agent["status"] == "running" ->
+                change(agent, %{"status" => "stopping"})
+
+              true ->
+                {[], {:ok, agent}}
+            end
         end
       end)
 
@@ -168,12 +179,18 @@ defmodule HalC2.Space.PageAgent do
     end
   end
 
-  @doc "Takes away what a page says about an agent that is no longer at work."
-  def dismiss(space_id, page_id) do
+  @doc """
+  Takes away what a page says about an agent that is no longer at work, `ask` naming the
+  one meant as in `stop/3`.
+  """
+  def dismiss(space_id, page_id, ask \\ nil) do
     Space.transact(space_id, fn state ->
       case entity(state, page_id) do
         nil ->
           {[], no_agent(page_id)}
+
+        %{"threadId" => other} when ask != nil and other != ask ->
+          {[], {:error, :invalid, "Another agent was asked here since. #{@untouched}"}}
 
         %{"status" => status} when status in @active ->
           {[], {:error, :invalid, "The agent is still at work. Stop it first."}}
@@ -636,7 +653,7 @@ defmodule HalC2.Space.PageAgent do
      "#{Space.name_of(space_id)}" (spaceId #{space_id}). Read it with hal_c2_deck_read and \
      change it with hal_c2_deck_slide_insert, hal_c2_deck_slide_update, \
      hal_c2_deck_slide_move and hal_c2_deck_slide_delete. A slide's body is plain text, a \
-     line for each point. Your edits appear on the deck as you make them and name this \
+     line for each point, and it can show one image of the Space. Your edits appear on the deck as you make them and name this \
      thread. #{@no_tools}
      """}
   end

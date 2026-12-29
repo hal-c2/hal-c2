@@ -77,6 +77,34 @@ defmodule HalC2.Space.Merge do
       else: Enum.reject([del: a, ins: b], &match?({_, []}, &1))
   end
 
+  @doc """
+  What turns the list `old` into `new`, told apart by their keys: each run of differences
+  as `{what goes, what comes, the last of `old` kept above it or nil}`, bounded as
+  `diff/2`.
+  """
+  def runs(old, old_keys, new, new_keys) do
+    {runs, _, _, anchor, run} =
+      old_keys
+      |> diff(new_keys)
+      |> Enum.reduce({[], old, new, nil, {[], []}}, fn
+        {:eq, keys}, {runs, old, new, anchor, {gone, come}} ->
+          {kept, old} = Enum.split(old, length(keys))
+          new = Enum.drop(new, length(keys))
+          {[{gone, come, anchor} | runs], old, new, List.last(kept), {[], []}}
+
+        {:del, keys}, {runs, old, new, anchor, {gone, come}} ->
+          {more, old} = Enum.split(old, length(keys))
+          {runs, old, new, anchor, {gone ++ more, come}}
+
+        {:ins, keys}, {runs, old, new, anchor, {gone, come}} ->
+          {more, new} = Enum.split(new, length(keys))
+          {runs, old, new, anchor, {gone, come ++ more}}
+      end)
+
+    {gone, come} = run
+    Enum.reverse([{gone, come, anchor} | runs]) |> Enum.reject(&match?({[], [], _}, &1))
+  end
+
   # The blocks a document merge works in: text between blank lines, and the blank lines,
   # with either line end (a CRLF file's text keeps its CRLFs).
   defp blocks(text),

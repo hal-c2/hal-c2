@@ -56,6 +56,13 @@ defmodule HalC2.Space.Rpc do
     do: page(Space.create_page_from_thread(s, t, i["parentPageId"]))
 
   defp call("page.openFile", %{"projectId" => p, "relativePath" => path}),
+    do:
+      with(
+        {:ok, opened} <- Space.open_file(p, path, nil, "page"),
+        do: {:ok, Map.delete(opened, "kind")}
+      )
+
+  defp call("files.open", %{"projectId" => p, "relativePath" => path}),
     do: Space.open_file(p, path)
 
   defp call("page.syncFile", %{"spaceId" => s, "pageId" => p}), do: page(Space.sync_file(s, p))
@@ -105,20 +112,22 @@ defmodule HalC2.Space.Rpc do
 
   defp call("page.agentTarget", _input), do: PageAgent.default_project()
 
-  defp call("page.stopAgent", %{"spaceId" => s, "pageId" => p}),
-    do: agent(Space.stop_page_agent(s, p))
+  defp call("page.stopAgent", %{"spaceId" => s, "pageId" => p} = i),
+    do: agent(Space.stop_page_agent(s, p, i["threadId"]))
 
-  defp call("page.dismissAgent", %{"spaceId" => s, "pageId" => p}),
-    do: with({:ok, _} <- Space.dismiss_page_agent(s, p), do: {:ok, %{"pageId" => p}})
+  defp call("page.dismissAgent", %{"spaceId" => s, "pageId" => p} = i),
+    do:
+      with({:ok, _} <- Space.dismiss_page_agent(s, p, i["threadId"]), do: {:ok, %{"pageId" => p}})
 
   defp call("deck.askAgent", %{"spaceId" => s, "deckId" => d, "request" => request} = input),
     do: agent(Space.ask_deck_agent(s, d, request, Map.take(input, PageAgent.choices())))
 
-  defp call("deck.stopAgent", %{"spaceId" => s, "deckId" => d}),
-    do: agent(Space.stop_page_agent(s, d))
+  defp call("deck.stopAgent", %{"spaceId" => s, "deckId" => d} = i),
+    do: agent(Space.stop_page_agent(s, d, i["threadId"]))
 
-  defp call("deck.dismissAgent", %{"spaceId" => s, "deckId" => d}),
-    do: with({:ok, _} <- Space.dismiss_page_agent(s, d), do: {:ok, %{"deckId" => d}})
+  defp call("deck.dismissAgent", %{"spaceId" => s, "deckId" => d} = i),
+    do:
+      with({:ok, _} <- Space.dismiss_page_agent(s, d, i["threadId"]), do: {:ok, %{"deckId" => d}})
 
   defp call("page.schedule.set", %{"spaceId" => s, "pageId" => p} = i)
        when is_map_key(i, "instruction") and is_map_key(i, "cadence"),
@@ -260,7 +269,7 @@ defmodule HalC2.Space.Rpc do
 
   @methods ~w(list create rename delete page.create page.rename page.move page.trash
     page.restore page.delete page.publish page.unpublish page.exportMarkdown page.importMarkdown
-    page.copy page.createFromThread page.openFile page.syncFile files.list files.scan
+    page.copy page.createFromThread page.openFile page.syncFile files.list files.open files.scan
     page.history page.version page.restoreVersion search page.links links.dead
     page.schedule.set page.schedule.setEnabled page.schedule.runNow page.schedule.remove
     page.askAgent page.agentTarget page.stopAgent page.dismissAgent block.insert block.update block.setChecked
