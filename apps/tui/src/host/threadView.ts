@@ -2245,7 +2245,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const current = detail;
     const rewind = options.rewind?.();
     if (!message || !current || !rewind) return closeRevert();
-    const point = rewindPoint(current, message.id);
+    const point = rewindPoint(current, message.id, page?.hasMore !== true);
     if (!point) return closeRevert();
     const refuse = (text: string) => {
       closeRevert();

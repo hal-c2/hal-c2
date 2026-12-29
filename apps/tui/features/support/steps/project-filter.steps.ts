@@ -193,19 +193,18 @@ step(
     );
     expect(sidebar(ctx).settledTotal).toBe(2);
 
-    // A draft starts in the filter's first project, and one of another project is not counted.
-    for (const [project, drafts] of [
-      [a, 1],
-      ["shop", 0],
-    ] as const) {
+    // A draft in one of the filter's projects is counted, and still is once it is left; one of
+    // another project is not.
+    const counted = `local:${projectNamed(ctx, a).id}`;
+    for (const project of [a, "shop"]) {
       const { id } = projectNamed(ctx, project);
       ctx.host!.dispatch("thread.new", { projectKey: `local:${id}` });
       await settle(ctx);
       await typeText(ctx, "Half written");
       await settle(ctx);
       expect(ctx.host!.state.get("newThread")).toMatchObject({ projectName: project });
-      expect(sidebar(ctx).drafts).toHaveLength(drafts);
-      expect((await snapshot(ctx)).includes(`New thread · ${project}`)).toBe(drafts === 1);
+      expect(sidebar(ctx).drafts.map((draft) => draft.projectKey)).toEqual([counted]);
+      expect((await snapshot(ctx)).includes(`New thread · ${project}`)).toBe(project === a);
       ctx.host!.dispatch("newThread.cancel");
       await settle(ctx);
     }

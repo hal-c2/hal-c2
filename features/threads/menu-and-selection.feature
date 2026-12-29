@@ -85,7 +85,7 @@ Feature: Thread menu and selecting several threads
 
   # Upstream #26202: "Copy thread" copies the thread as a reference that pastes back as one, on
   # this machine or another that can read it; "Copy thread ID" still copies the bare id for scripts.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Copying a thread copies a reference that pastes as the thread
     When the user copies the thread "Tidy logs" from its menu
     And the user pastes into a draft
@@ -95,7 +95,7 @@ Feature: Thread menu and selecting several threads
 
   # Upstream #26202: the copy-thread key and palette entry are now "Copy thread", named by the
   # thread's title; a thread's pull request link still wins.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: The copy-thread key and palette entry copy the thread as a reference
     Given the user is looking at "Tidy logs", <pr>
     When the user <copies>
@@ -250,7 +250,7 @@ Feature: Thread menu and selecting several threads
     And discarding shows the same undo notice as the hover discard
 
   # Upstream #15436: the thread picker opens for unsent drafts
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Linking an unsent draft opens the thread picker
     Given a draft that has not been sent
     When the user chooses "Link to this thread"

@@ -31,23 +31,32 @@ const thread = (extra: Partial<OrchestrationThread> = {}) =>
 
 describe("rewindPoint", () => {
   it("goes back to the last turn that finished before the message", () => {
-    const point = rewindPoint(thread(), "u2")!;
+    const point = rewindPoint(thread(), "u2", true)!;
     expect(point.turnCount).toBe(1);
     expect(point.turn).toBe(2);
     expect(point.attachments.map((entry) => entry.name)).toEqual(["a.png"]);
   });
 
   it("has nowhere to go before the first turn finished", () => {
-    expect(rewindPoint(thread(), "u1")!.turnCount).toBeNull();
+    expect(rewindPoint(thread(), "u1", true)!.turnCount).toBeNull();
+  });
+
+  it("goes back to the thread's start before its first message, once all of it is loaded", () => {
+    const kept = { ...thread(), rewindsToStart: true };
+    expect(rewindPoint(kept, "u1", true)!.turnCount).toBe(0);
+    // Older turns are still to load: the first message shown may not be the thread's.
+    expect(rewindPoint(kept, "u1", false)!.turnCount).toBeNull();
+    // A second message to the first turn is not the start.
+    expect(rewindPoint({ ...kept, checkpoints: [] }, "u2", true)!.turnCount).toBeNull();
   });
 
   it("knows no message that is not shown", () => {
-    expect(rewindPoint(thread(), "nope")).toBeNull();
+    expect(rewindPoint(thread(), "nope", true)).toBeNull();
   });
 });
 
 describe("refusals", () => {
-  const point = rewindPoint(thread(), "u2")!;
+  const point = rewindPoint(thread(), "u2", true)!;
 
   it("names the provider first, then a running turn", () => {
     const working = thread({ session: { status: "running" } } as never);
@@ -57,7 +66,7 @@ describe("refusals", () => {
   });
 
   it("refuses a first message with no checkpoint before it", () => {
-    expect(whyNoRewind(thread(), rewindPoint(thread(), "u1")!, false)).toBe(
+    expect(whyNoRewind(thread(), rewindPoint(thread(), "u1", true)!, false)).toBe(
       REWIND_REFUSALS.noCheckpoint,
     );
   });

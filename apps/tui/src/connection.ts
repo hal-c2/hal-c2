@@ -307,6 +307,7 @@ export interface TuiCreateThreadInput {
   readonly title: string;
   readonly modelSelection: ModelSelection;
   readonly firstMessage: string;
+  readonly context?: OrchestrationMessageContext | undefined;
   readonly attachments: ReadonlyArray<ChatAttachment | UploadChatImageAttachment>;
   /** Set (with `threadId`) by a caller that asks again after a lost connection. */
   readonly ids?: TuiSendIds | undefined;
@@ -1153,9 +1154,10 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly listModels: () => Promise<ModelOption[]>;
   /**
    * Current server settings, including new-thread workspace defaults. With `cwd`, those
-   * of the cluster member whose workspace it is (clusterClient.ts), this MC's otherwise.
+   * of the cluster member whose workspace it is (clusterClient.ts), this MC's otherwise;
+   * `projectId` says which when two machines have the same folder.
    */
-  readonly getServerConfig: (cwd?: string) => Promise<ServerConfig>;
+  readonly getServerConfig: (cwd?: string, projectId?: string) => Promise<ServerConfig>;
   /**
    * `path` of the MC that has it as a path on this machine, or why its files
    * cannot be reached from here. An editor starts only on a path it gives
@@ -1698,6 +1700,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
               role: "user",
               text: input.firstMessage,
               attachments: [...input.attachments],
+              ...(input.context ? { context: input.context } : {}),
             },
             modelSelection: input.modelSelection,
             titleSeed: TrimmedNonEmptyString.make(input.title),

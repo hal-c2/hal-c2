@@ -18,6 +18,7 @@ import type { Row } from "../sidebar.logic.ts";
 import { mayBeSnoozed, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
 import { organizeProjects, type ProjectPinning, projectScopes } from "./projectCheckouts.ts";
 import { type Store } from "../store.ts";
+import { threadLink, threadReference } from "../threadLinks.ts";
 import type { TimestampFormat } from "../timestampFormat.ts";
 import { isUnseen, THEME, visibleWokeAt } from "../theme.ts";
 import { workspacePreparationFailed } from "../workspacePreparation.ts";
@@ -131,10 +132,6 @@ interface ThreadSubmenu {
   readonly items: ReadonlyArray<ContextMenuItem>;
   readonly choose: (id: string) => void;
 }
-
-/** The link the desktop's reader opens a thread by (`hal-c2://thread/<environment>/<thread>`). */
-export const threadLink = (environmentId: string, threadId: string): string =>
-  `hal-c2://thread/${environmentId}/${threadId}`;
 
 const field = (payload: unknown, name: string): unknown =>
   typeof payload === "object" && payload !== null
@@ -388,6 +385,27 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     );
   };
 
+  /** Runs `use` with the environment the thread is on, which may be another machine's. */
+  const withEnvironment = (thread: TuiThreadShell, use: (environmentId: string) => void) => {
+    const { shell } = store.getState();
+    const machine = shell?.projects.find(({ id }) => id === thread.projectId)?.machineId;
+    const away = machine !== undefined && machine !== shell?.machines?.[0]?.id;
+    const environmentId = away ? machine : (ctx.environmentId?.() ?? null);
+    if (environmentId === null) store.setStatus("The environment is not known yet.", "warning");
+    else use(environmentId);
+  };
+
+  /** What the copy-thread key copies: the thread's pull request where it has one. */
+  const copyReference = (thread: TuiThreadShell) => {
+    const links = (thread.pullRequests ?? []).filter(
+      ({ source, url }) => source !== "stack-dismissed" && /^https?:\/\/[^\s\p{Cc}]+$/iu.test(url),
+    );
+    // The one still worked on, else the one linked last.
+    const link = links.findLast(({ snapshot }) => snapshot?.state === "open") ?? links.at(-1);
+    if (link) copy(link.url, "Pull request link");
+    else runMenuAction(thread, "copy-thread");
+  };
+
   const openOverlay = (next: Exclude<TuiOverlayState, null>) => {
     overlay = next;
     publishOverlay();
@@ -427,14 +445,14 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         return;
       case "copy-thread-id":
         return copy(thread.id, "Thread ID");
-      case "copy-thread-link": {
-        const environmentId = ctx.environmentId?.() ?? null;
-        if (environmentId === null) {
-          store.setStatus("The environment is not known yet.", "warning");
-          return;
-        }
-        return copy(threadLink(environmentId, thread.id), "Link");
-      }
+      case "copy-thread":
+        return withEnvironment(thread, (environmentId) =>
+          copy(threadReference(thread.title, environmentId, thread.id), "Thread"),
+        );
+      case "copy-thread-link":
+        return withEnvironment(thread, (environmentId) =>
+          copy(threadLink(environmentId, thread.id), "Link"),
+        );
       case "snooze":
         // The same rule the server enforces: a thread that waits on the user stays in view.
         if (!maySnooze(thread)) {
@@ -638,6 +656,14 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         });
       }
       list.push({
+        id: "copy-thread",
+        title: "Copy thread",
+        keywords: "reference pull request pr link mention",
+        keyOf: "thread.copyReference",
+        action: "thread.copyReference",
+        payload,
+      });
+      list.push({
         id: "copy-thread-link",
         title: "Copy thread link",
         keywords: "url share hal-c2 reference",
@@ -761,8 +787,10 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         const thread = threadFromPayload(payload);
         const title = field(payload, "title");
         if (typeof title === "string") {
+          // Left as it was opened, it keeps a title another device gave the thread meanwhile.
+          const untouched = overlay?.kind === "rename" && title === overlay.title;
           if (overlay?.kind === "rename") closeOverlay();
-          if (thread) rename(thread, title);
+          if (thread && !untouched) rename(thread, title);
           return true;
         }
         if (thread) runMenuAction(thread, "rename");
@@ -865,6 +893,12 @@ export function createThreadActions(ctx: ThreadActionsContext) {
                 ),
           (error: unknown) => store.setStatus(`Retry failed: ${errorText(error)}`, "error"),
         );
+        return true;
+      }
+      case "thread.copyReference": {
+        const thread = threadFromPayload(payload);
+        if (thread) copyReference(thread);
+        else store.setStatus("Open a thread to copy it.", "info");
         return true;
       }
       case "thread.copy": {
