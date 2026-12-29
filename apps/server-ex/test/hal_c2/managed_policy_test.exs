@@ -92,7 +92,24 @@ defmodule HalC2.ManagedPolicyTest do
 
       for {policy, reason} <- [
             {limits.(nil), "limits must be an object"},
-            {limits.(%{"webhookTasks" => false}), "webhookTasks is not a key"},
+            {limits.(%{"connect" => false}), "connect is not a key"},
+            {limits.(%{"webhookTasks" => "off"}), "limits.webhookTasks must be true or false"},
+            {limits.(%{"browserCookieImport" => nil}),
+             "limits.browserCookieImport must be true or false"},
+            {limits.(%{"telemetry" => 0}), "limits.telemetry must be true or false"},
+            {limits.(%{"clients" => "desktop"}), "limits.clients must be a list of desktop,"},
+            {limits.(%{"clients" => ["desktop", "phone"]}), "limits.clients must be a list of"},
+            # The MC could not keep the desktop app out.
+            {limits.(%{"clients" => ["remote"]}), "limits.clients must have desktop"},
+            {limits.(%{"clients" => []}), "limits.clients must have desktop"},
+            {limits.(%{"updates" => "off"}), "limits.updates must be an object"},
+            {limits.(%{"updates" => %{"allowNightly" => false}}),
+             "limits.updates.mode must be one of auto, off"},
+            {limits.(%{"updates" => %{"mode" => "off", "allowNightly" => "no"}}),
+             "limits.updates.allowNightly must be true or false"},
+            # Nothing would look there yet.
+            {limits.(%{"updates" => %{"mode" => "auto", "feedUrl" => "https://x"}}),
+             "feedUrl is not a key this version of HAL-C2 knows in limits.updates"},
             {limits.(%{"maxRuntimeMode" => "Supervised"}),
              "limits.maxRuntimeMode must be one of approval-required, auto-accept-edits, auto, full-access"},
             {limits.(%{"maxRuntimeMode" => nil}), "limits.maxRuntimeMode must be one of"},

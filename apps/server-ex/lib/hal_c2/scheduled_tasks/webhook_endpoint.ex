@@ -25,6 +25,7 @@ defmodule HalC2.ScheduledTasks.WebhookEndpoint do
       answer(conn, HalC2.ScheduledTasks.deliver(id, token, request))
     else
       :not_found -> text(conn, 404, "Not found.")
+      {:refused, status, message} -> text(conn, status, message)
       :too_large -> text(conn, 413, "The body is over 1 MiB.")
       :unreadable -> text(conn, 400, "The body could not be read.")
     end

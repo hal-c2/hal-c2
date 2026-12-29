@@ -40,7 +40,9 @@ defmodule HalC2.Steps.Plugins.Observability do
   # The package ships bundled (`apps/server-ex/priv/bundled-plugins.txt`), so the
   # MC has it from its checkout's `plugins/observability` with nothing installed
   # by hand — which is also what lets its upgrade migration run.
-  step "an MC with the observability plugin installed", context do
+  step("an MC with the observability plugin installed", context, do: installed(context))
+
+  defp installed(context) do
     # The sampler the monitor reads, and the local trace file the MC keeps.
     World.put_app_env(:trace, true)
     Mc.ensure(HalC2.Diagnostics)
@@ -59,6 +61,10 @@ defmodule HalC2.Steps.Plugins.Observability do
   end
 
   step("the observability plugin is on", context, do: turn_on(context))
+
+  @doc "The plugin on, exporting to a collector that tells the scenario what it got."
+  def exporting_to_collector(context),
+    do: context |> installed() |> collector(200) |> point_traces() |> turn_on()
 
   step "the observability plugin is on with no endpoints", context do
     context |> save(%{"otlpTracesUrl" => ""}) |> turn_on()
@@ -193,7 +199,9 @@ defmodule HalC2.Steps.Plugins.Observability do
     export_flow(context, "")
   end
 
-  step "the user runs that flow", context do
+  step("the user runs that flow", context, do: run_export_flow(context))
+
+  defp run_export_flow(context) do
     {%{"runId" => run}, context} =
       World.call!(context, "flow.runNow", %{"flowId" => context.export_flow, "inputs" => %{}})
 
@@ -396,6 +404,29 @@ defmodule HalC2.Steps.Plugins.Observability do
   end
 
   # --- helpers -----------------------------------------------------------------------------------------------
+
+  @doc "Every way this MC sends traces, each with what it answered: the MC's `:export` first."
+  def send_traces(context) do
+    context = post_spans(context, "composer.submit")
+    {config, context} = server_config(context)
+    context = context |> export_flow(traces_url(context)) |> run_export_flow()
+
+    {test, context} =
+      World.call(context, "plugins.call", %{
+        "id" => @id,
+        "method" => "test",
+        "input" => %{"signal" => "traces"}
+      })
+
+    answers = %{
+      posted: context.response,
+      shown: config["observability"],
+      flow: export_run(context),
+      test: test
+    }
+
+    {answers, context}
+  end
 
   defp recorded(context) do
     assert {204, _, _} = context.response

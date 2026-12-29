@@ -480,9 +480,9 @@ defmodule HalC2.ManagedPolicy.Providers do
     newly_on =
       for(id <- ids, on?(settings, id), not on?(stored, id), do: {id, "providerInstances.#{id}"}) ++
         for {project, entry} <- map(settings["projectSettingsOverrides"]),
+            own = map(map(map(stored["projectSettingsOverrides"])[project])["providerInstances"]),
             {id, %{"enabled" => true}} <- map(map(entry)["providerInstances"]),
-            get_in(map(stored["projectSettingsOverrides"]), [project, "providerInstances", id]) !=
-              %{"enabled" => true},
+            map(own[id])["enabled"] != true,
             do: {id, "projectSettingsOverrides.#{project}.providerInstances.#{id}"}
 
     Enum.find_value(newly_on, :ok, fn {id, path} ->

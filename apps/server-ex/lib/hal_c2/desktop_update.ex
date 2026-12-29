@@ -209,9 +209,12 @@ defmodule HalC2.DesktopUpdate do
           timer: nil
         }
 
+        # The app picks the version, so what the machine's policy says of it is known here.
+        refusal = HalC2.ManagedPolicy.Limits.update_refusal(target)
+
         # On disk before anything is promised: the app stops this MC as soon as it
         # is told, and nothing could then hear how the install went.
-        case keep_install(install) do
+        case refusal || keep_install(install) do
           :ok ->
             result = %{
               "targetVersion" => target,
@@ -222,6 +225,10 @@ defmodule HalC2.DesktopUpdate do
             state = finish(state, {:ok, result})
             control(state, "commitDesktopUpdate", run.id)
             %{state | install: %{install | timer: deadline(install_timeout(), run.id, :install)}}
+
+          refusal when is_binary(refusal) ->
+            control(state, "cancelDesktopUpdate", run.id)
+            finish(state, failure(refusal))
 
           {:error, reason} ->
             control(state, "cancelDesktopUpdate", run.id)
