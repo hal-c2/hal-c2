@@ -57,6 +57,7 @@ defmodule HalC2.Space.Blocks do
   @generated "generated"
 
   @lists ~w(bullet numbered checklist)
+  @base_revision "baseRevision is a block's revision, 0 or more."
   @start "A numbered item's start is a number from 0 to 999999999, or null for 1."
   @alert "A callout's alert is note, tip, important, warning or caution, or null for none."
   @label "A footnote's label is a word with no spaces or brackets, such as 1 or note."
@@ -380,7 +381,7 @@ defmodule HalC2.Space.Blocks do
 
   defp merged(_block, %{"baseRevision" => base} = _changes)
        when not is_nil(base) and not (is_integer(base) and base >= 0),
-       do: {:error, :invalid, "baseRevision is a block's revision, 0 or more."}
+       do: {:error, :invalid, @base_revision}
 
   defp merged(_block, changes), do: {:ok, changes}
 
@@ -450,19 +451,41 @@ defmodule HalC2.Space.Blocks do
     end)
   end
 
-  @doc "Edits the table of a table block as `HalC2.Space.Table.edit/2` does."
-  def edit_table(state, id, edit, author) do
+  @doc """
+  Edits the table of a table block as `HalC2.Space.Table.edit/2` does. An edit names its
+  row and column by where they are, so one made from a `base` revision the block is no
+  longer at is refused as a `:conflict`: another row may be there now. With no base it
+  edits the table as it is.
+  """
+  def edit_table(state, id, edit, base, author) do
     change(state, id, author, fn
-      %{"kind" => "table", "table" => table} ->
-        case Table.edit(table, edit) do
-          {:ok, table} -> {:ok, %{"table" => table, "text" => Table.markdown(table)}}
+      %{"kind" => "table", "table" => table} = block ->
+        with :ok <- at_revision(block, base),
+             {:ok, table} <- Table.edit(table, edit) do
+          {:ok, %{"table" => table, "text" => Table.markdown(table)}}
+        else
           {:error, message} -> {:error, :invalid, message}
+          refused -> refused
         end
 
       _ ->
         {:error, :invalid, "Only a table's cells can be edited."}
     end)
   end
+
+  defp at_revision(_block, nil), do: :ok
+
+  defp at_revision(block, base) when is_integer(base) and base >= 0 do
+    if base == revision(block),
+      do: :ok,
+      else:
+        {:error, :conflict,
+         "This table changed since revision #{base} (it is at #{revision(block)}), so its " <>
+           "rows and columns may be elsewhere and nothing was written. Read it again and " <>
+           "make the edit where it belongs now."}
+  end
+
+  defp at_revision(_block, _base), do: {:error, :invalid, @base_revision}
 
   defp text_change(_block, nil), do: {:ok, %{}}
 

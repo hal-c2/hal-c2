@@ -9,6 +9,7 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
 } from "@hal-c2/contracts";
+import { createOrchestrationV2TurnItemVisibility } from "@hal-c2/shared/orchestrationV2Timeline";
 import * as DateTime from "effect/DateTime";
 
 import { presentTuiThread } from "../../src/orchestrationV2Adapter.ts";
@@ -78,6 +79,11 @@ export function projection(ctx: TurnWorld): OrchestrationV2ThreadProjection {
   const fixture = ctx.turns!;
   const base = ctx.thread!;
   const created = time(NOW_MS - 60 * 60_000);
+  const shown = createOrchestrationV2TurnItemVisibility({
+    runs: fixture.runs,
+    attempts: fixture.attempts ?? [],
+    items: fixture.items,
+  } as never) as unknown as (item: Fields) => boolean;
   return {
     thread: {
       id: base.id,
@@ -110,7 +116,7 @@ export function projection(ctx: TurnWorld): OrchestrationV2ThreadProjection {
     providerSessions: fixture.providerSessions ?? [],
     providerThreads: fixture.providerThreads ?? [],
     providerTurns: fixture.providerTurns ?? [],
-    runtimeRequests: fixture.requests,
+    runtimeRequests: fixture.requests.map((request) => ({ createdAt: created, ...request })),
     messages: fixture.messages,
     plans: fixture.plans,
     turnItems: fixture.items,
@@ -118,7 +124,8 @@ export function projection(ctx: TurnWorld): OrchestrationV2ThreadProjection {
     checkpoints: fixture.checkpoints,
     contextHandoffs: [],
     contextTransfers: [],
-    visibleTurnItems: fixture.items.map((item, position) => ({
+    // What the client's own store shows of them: a rewound run's items are held, not shown.
+    visibleTurnItems: fixture.items.filter(shown).map((item, position) => ({
       position,
       visibility: "local",
       sourceThreadId: base.id,

@@ -35,7 +35,7 @@ import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
 import type { CommandOutput } from "../commandOutput.ts";
 import { interactionModeLabel } from "../controls.ts";
-import { clip, oneLine, wrapCells } from "../format.ts";
+import { clip, oneLine, plainLines, wrapCells } from "../format.ts";
 import { readThreadId } from "../halC2Tools.ts";
 import { runnableShellCommand } from "../shellRun.ts";
 import {
@@ -398,6 +398,8 @@ export interface TimelineInput {
   readonly activeApprovalId?: string | null;
   /** Answers sent and not yet settled, by request. */
   readonly answeringApprovals?: ReadonlyMap<string, string>;
+  /** Why an answer did not get there, by request. */
+  readonly failedApprovals?: ReadonlyMap<string, string>;
   readonly questionCount?: number;
   readonly waitingOnBackground?: boolean;
   /** The thread's row in the list. */
@@ -487,7 +489,7 @@ const opensHere = (url: string) =>
   parseThreadLink(url) !== null || parseMergeRequestChangesLink(url) !== null;
 
 /** A line of a message's text; one holding a link the client opens itself does so when clicked. */
-const textLine = ({ text, rtl, table }: MarkdownLine): TimelineLine => {
+export const textLine = ({ text, rtl, table }: MarkdownLine): TimelineLine => {
   const url = text.chunks.find((part) => part.link && opensHere(part.link.url))?.link?.url;
   const drawn = url ? line(text, "link.open", { url }) : line(text);
   return { ...drawn, ...(rtl && { rtl }), ...(table && { whole: true }) };
@@ -699,6 +701,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
     drawnApprovals: new Set(),
     activeApprovalId: input.activeApprovalId ?? null,
     answeringApprovals: input.answeringApprovals ?? new Map(),
+    failedApprovals: input.failedApprovals ?? new Map(),
     pendingApprovals: pending,
     olderTurns: input.loadingOlderTurns ? "loading" : input.olderTurnsError ? "failed" : "idle",
   };
@@ -1453,6 +1456,7 @@ interface RowContext {
   readonly drawnApprovals: Set<string>;
   readonly activeApprovalId: string | null;
   readonly answeringApprovals: ReadonlyMap<string, string>;
+  readonly failedApprovals: ReadonlyMap<string, string>;
   readonly pendingApprovals: ReadonlyArray<PendingApproval>;
   /** Whether what comes before the loaded history is on its way, or did not arrive. */
   readonly olderTurns: "idle" | "loading" | "failed";
@@ -2483,23 +2487,52 @@ function fileChanges(entry: WorkLogEntry): ReadonlyArray<{ path: string; oldPath
 }
 
 /**
- * The rows of an answered question: each question and its answer as the user wrote
- * it, a review comment by its name. The context envelope the provider was sent is
- * not the answer, so it is not shown.
+ * An answered question: the question with the answer beside it, one row that opens into each
+ * question and its answer as the user wrote it, a review comment by its name. The context
+ * envelope the provider was sent is not the answer, so it is not shown.
  */
-function answerRows(entry: WorkLogEntry, ctx: RowContext): string[] | null {
+function answeredLines(entry: WorkLogEntry, ctx: RowContext): TimelineLine[] | null {
   const item = entry.item as Partial<OrchestrationV2TurnItem> | undefined;
   if (item?.type !== "user_input_request" || !item.questionAnswer) return null;
   const { answers } = item.questionAnswer;
-  return (item.questions ?? []).flatMap((question) => {
+  const said = (item.questions ?? []).flatMap((question) => {
     const answer = answers[question.id];
     if (answer === undefined) return [];
-    const said = replaceComposerContextReferences(
+    const words = replaceComposerContextReferences(
       [answer].flat().map(String).join(", "),
       (reference) => reference.label,
     );
-    return wrapCells(`${question.question} → ${said}`, Math.max(8, ctx.width - 6));
+    return [{ question: question.question, answer: words }];
   });
+  const [first, ...others] = said;
+  if (!first) return null;
+  // The answer keeps its room beside a long question.
+  const inRow = (text: string) => oneLine(plainLines(text)).trim();
+  const more = others.length > 0 ? ` · ${others.length} more` : "";
+  const answer = inRow(first.answer);
+  const room = Math.min(Bun.stringWidth(answer + more), Math.floor(ctx.width / 2));
+  const head = line(
+    toolRow(entry, ctx, {
+      label: clip(inRow(first.question), Math.max(8, ctx.width - room - 8)),
+      preview: `${clip(answer, Math.max(8, Math.floor(ctx.width / 2) - more.length))}${more}`,
+    }),
+    "timeline.workGroup.toggle",
+    { id: entry.id },
+  );
+  if (!ctx.view.expandedGroups.has(entry.id)) return [head];
+  const { text, dim } = ctx.palette;
+  const width = Math.max(8, ctx.width - 6);
+  return [
+    head,
+    ...said.flatMap((each) => [
+      ...wrapCells(each.question, width).map((row) =>
+        line(styled(chunk(`    ${row}`, { fg: dim }))),
+      ),
+      ...wrapCells(each.answer, width).map((row) =>
+        line(styled(chunk(`    ${row}`, { fg: text }))),
+      ),
+    ]),
+  ];
 }
 
 function approvalAnchor(
@@ -2712,8 +2745,11 @@ function approvalLines(
       { text: styled(chunk("  ")), action: "", payload: null },
     ];
   };
+  // Why the last answer did not get there stays until the user gives another.
+  const failure = ctx.failedApprovals.get(requestId);
   return [
     ...lines,
+    ...(failure ? wrapped(failure, palette.error) : []),
     {
       ...line(styled()),
       parts: [
@@ -2738,12 +2774,8 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
 function drawnCall(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
   const approval = ctx.approvalFor.get(entry.id);
   if (approval) return approvalLines(entry, approval, ctx);
-  const answered = answerRows(entry, ctx);
-  if (answered)
-    return [
-      line(text),
-      ...answered.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.text })))),
-    ];
+  const answered = answeredLines(entry, ctx);
+  if (answered) return answered;
   const wrapped = errorDetailRows(entry, ctx);
   const diffItem = opensDiff(entry) ? ("diff.item" as const) : null;
   if (wrapped)

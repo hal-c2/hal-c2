@@ -1331,6 +1331,7 @@ defmodule HalC2.PullRequests do
            Reads.forget_kinds(project.host, project.repository, ctx.number, [
              :diff,
              :files_viewed,
+             :versions,
              :breakdown
            ])
 
@@ -1602,10 +1603,12 @@ defmodule HalC2.PullRequests do
         ref,
         "filesViewed",
         fn project, ctx ->
+          project = keyed(project)
+
           answer(
             remembered(project, ctx.number, :files_viewed, @detail_ttl, ref, fn ->
               if project.kind == "gitlab",
-                do: ViewedMarks.files_viewed(project, ctx.number),
+                do: ViewedMarks.files_viewed(project, ctx.number, versions(project, ctx.number)),
                 else: GitHub.files_viewed(ctx)
             end)
           )
@@ -1630,9 +1633,13 @@ defmodule HalC2.PullRequests do
         "setFilesViewed",
         fn project, ctx ->
           try do
-            if project.kind == "gitlab",
-              do: ViewedMarks.set_files_viewed(project, ctx.number, files, seen),
-              else: GitHub.set_files_viewed(ctx, files, seen)
+            if project.kind == "gitlab" do
+              project = keyed(project)
+              memory = versions(project, ctx.number)
+              ViewedMarks.set_files_viewed(project, ctx.number, files, seen, memory)
+            else
+              GitHub.set_files_viewed(ctx, files, seen)
+            end
           after
             Reads.forget_kinds(project.host, project.repository, ctx.number, [:files_viewed])
           end
@@ -1641,6 +1648,9 @@ defmodule HalC2.PullRequests do
       )
     end)
   end
+
+  # Where `ViewedMarks` remembers the versions of the pull request's files.
+  defp versions(project, number), do: {reads_key(project, number, :versions), now()}
 
   # `fun.(seen)` with the commit the client was shown, nil when it named none.
   defp naming_commit(input, operation, fun) do

@@ -2,8 +2,8 @@
 // whose address is its path, the same form the desktop sends
 // (apps/desktop/shell/src/composer_model.rs). The prompt shows it as `@path`. Pure.
 
-/** A file name as a link's label, with what Markdown would read as markup escaped. */
-const linkLabel = (name: string): string =>
+/** A name as a link's label, with what Markdown would read as markup escaped. */
+export const linkLabel = (name: string): string =>
   // A run of underscores inside a word emphasizes nothing and is left as it is.
   name.replace(/[\\[\]*`~]|(?<![\p{L}\p{N}_])_+|_+(?![\p{L}\p{N}_])/gu, (run) =>
     run.replace(/./gu, "\\$&"),

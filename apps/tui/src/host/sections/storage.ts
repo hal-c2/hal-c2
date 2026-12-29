@@ -1,6 +1,8 @@
 import type { StoreSpaceStatus } from "@hal-c2/contracts";
 
+import type { MachineFacts } from "../machineFacts.ts";
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
+import { registeredDirectories } from "./registeredDirectories.ts";
 import {
   changeSettings,
   errorText,
@@ -8,6 +10,7 @@ import {
   environmentOf,
   readSettings,
   type SettingsDocument,
+  sizeText,
 } from "./shared.ts";
 
 /** A cleanup rule: on or off, or a number of days (null is off). */
@@ -94,18 +97,6 @@ interface LastRun {
   error: string | null;
 }
 
-/** Bytes in the units a person reads: "512 B", "1.5 MB". */
-export function sizeText(bytes: number): string {
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return unit === 0 ? `${bytes} B` : `${value.toFixed(1)} ${units[unit]}`;
-}
-
 const GIB = 1024 ** 3;
 
 /** One machine's row of the store reclaim notice. */
@@ -190,7 +181,13 @@ function folderOf(document: SettingsDocument): string {
  * it made. They are read from and written to one machine or all of them; a
  * rule the machines disagree on reads "mixed" until it is set.
  */
-export function storageSection(host: SectionHost): SettingsSection {
+export function storageSection(
+  host: SectionHost,
+  options: {
+    readonly facts: MachineFacts;
+    readonly after: (ms: number, run: () => void) => () => void;
+  },
+): SettingsSection {
   const { client } = host;
   let machines: Machine[] = [];
   /** The machine in scope; null is all of them. Starts on this machine. */
@@ -312,6 +309,7 @@ export function storageSection(host: SectionHost): SettingsSection {
 
   const targets = () =>
     scope === null ? machines : machines.filter((machine) => machine.id === scope);
+  const directories = registeredDirectories(host, { ...options, targets });
   const supported = (machine: Machine) =>
     machine.capabilities === null || machine.capabilities.storageCleanup === true;
 
@@ -328,6 +326,7 @@ export function storageSection(host: SectionHost): SettingsSection {
           scope = next.find((machine) => machine.local)?.id ?? null;
         }
         error = null;
+        directories.load();
         await Promise.all(
           targets()
             .filter((machine) => machine.online && supported(machine))
@@ -462,12 +461,14 @@ export function storageSection(host: SectionHost): SettingsSection {
       failed = [];
       lastRun = null;
       unfollow();
+      directories.open();
       load();
     },
     close: () => {
       generation += 1;
       opening += 1;
       unfollow();
+      directories.close();
     },
     page: () => {
       const items: SectionItem[] = [];
@@ -487,7 +488,7 @@ export function storageSection(host: SectionHost): SettingsSection {
         });
         items.push({ kind: "blank" });
       }
-      items.push(...reclaimItems());
+      items.push(...directories.drives(), ...reclaimItems());
       if (loading && machines.length === 0) {
         items.push({ kind: "note", text: "Reading storage settings…" });
         return { title: "storage", items };
@@ -652,6 +653,7 @@ export function storageSection(host: SectionHost): SettingsSection {
           });
         }
       }
+      items.push(...directories.items());
       return { title: "storage", items };
     },
   };

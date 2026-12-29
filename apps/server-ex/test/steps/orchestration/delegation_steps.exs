@@ -1003,6 +1003,41 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  step "the answer and the follow-up's status say the worktree is missing and what to do",
+       context do
+    assert %{"status" => "queued", "worktreeMissing" => true, "next" => next} = context.sent
+    assert next =~ "hal_c2_queue_resume"
+    assert next =~ "delegate_task"
+
+    assert {:ok, %{"worktreeMissing" => true, "workState" => "idle", "next" => ^next}} =
+             status(context)
+
+    context
+  end
+
+  step "adding a worktree works again and the agent resumes the subagent's queue", context do
+    File.rm!(Path.join([World.project(context).root, ".git", "hooks", "post-checkout"]))
+    child = World.thread_id(context, "subagent")
+
+    assert {:ok, %{"retriedWorktree" => true}} =
+             World.mcp_tool(context, "parent", "hal_c2_queue_resume", %{"threadId" => child})
+
+    context
+  end
+
+  step "the subagent works on {string} in a worktree of its own", %{args: [text]} = context do
+    await_task(context, &(&1["status"] == "completed"))
+    path = World.thread(context, "subagent")["worktreePath"]
+    refute path in [nil, World.project(context).root]
+
+    state = World.state(context, "subagent")
+    run = StreamState.get(state, "run")[context.sent["runId"]]
+    assert run["status"] == "completed"
+    assert StreamState.fetch(state, "message", run["userMessageId"])["text"] =~ text
+    assert %{"cwd" => ^path} = List.last(World.codex_sessions(context))["params"]
+    context
+  end
+
   step "the subagent never ran", context do
     state = World.state(context, "subagent")
     assert StreamState.list(state, "provider-turn") == []

@@ -18,6 +18,7 @@ defmodule HalC2.Mcp.Tools.Queue do
     only: [command_id: 0, named_thread: 3, orchestration: 1, stream: 1, writable: 2]
 
   alias HalC2.{Orchestration, StreamState}
+  alias HalC2.Orchestration.AwaitedWorktree
 
   @tools ~w(hal_c2_queue_list hal_c2_queue_read hal_c2_queue_cancel hal_c2_queue_edit hal_c2_queue_reorder
             hal_c2_queue_promote_to_steer hal_c2_queue_resume hal_c2_pending_request_list
@@ -27,6 +28,16 @@ defmodule HalC2.Mcp.Tools.Queue do
   @agent_decisions ~w(accept acceptForSession decline cancel)
 
   def tools, do: @tools
+
+  # A queue that waits for a worktree that could not be made starts once it is made again.
+  defp retry_worktree(thread_id) do
+    state = stream(thread_id)
+
+    if AwaitedWorktree.stuck?(state, StreamState.get(state, "thread")[thread_id]) do
+      {:ok, %{"retried" => retried}} = HalC2.WorktreeSetup.retry(%{"threadId" => thread_id})
+      retried
+    end
+  end
 
   def run("hal_c2_queue_list", args, %{row: me}) do
     with {:ok, row} <- named_thread(me, args["threadId"], :read) do
@@ -85,6 +96,7 @@ defmodule HalC2.Mcp.Tools.Queue do
   # Resume does.
   def run("hal_c2_queue_resume", args, caller) do
     with {:ok, row} <- writable(caller, args["threadId"]),
+         retried = retry_worktree(row["id"]),
          {:ok, %{"sequence" => sequence}} <-
            orchestration(
              Orchestration.dispatch(%{
@@ -92,8 +104,10 @@ defmodule HalC2.Mcp.Tools.Queue do
                "commandId" => command_id(),
                "threadId" => row["id"]
              })
-           ),
-         do: {:ok, %{"sequence" => sequence}}
+           ) do
+      result = %{"sequence" => sequence}
+      {:ok, if(retried, do: Map.put(result, "retriedWorktree", true), else: result)}
+    end
   end
 
   def run("hal_c2_pending_request_list", args, %{row: me}) do

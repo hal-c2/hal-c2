@@ -129,6 +129,10 @@ function machine(name: string, status?: () => ClusterStatus) {
       calls.push(`linkPullRequest ${threadId} ${link.number}`);
       return Promise.resolve();
     },
+    unlinkPullRequest: (threadId: string, link: { readonly number: number }) => {
+      calls.push(`unlinkPullRequest ${threadId} ${link.number}`);
+      return Promise.resolve();
+    },
     watchPullRequest: (threadId: string, link: { readonly number: number }, watching: boolean) => {
       calls.push(`watchPullRequest ${threadId} ${link.number} ${watching}`);
       return Promise.resolve();
@@ -327,8 +331,10 @@ const HOME_ON_PURPOSE: Partial<Record<keyof TuiClient, string>> = {
   subscribeServerSettings: PAIRED_MC,
   subscribeEnvironmentThemes: PAIRED_MC,
   subscribeUsageLimits: PAIRED_MC,
+  subscribeConfig: NAMES_ITS_MACHINE,
   subscribeProviders: PAIRED_MC,
   subscribeProviderAuth: PAIRED_MC,
+  subscribeProviderInstall: PAIRED_MC,
   subscribeAuthAccess: PAIRED_MC,
   subscribeOpenShellOperation: PAIRED_MC,
   subscribeResourceTelemetry: PAIRED_MC,
@@ -367,6 +373,29 @@ describe("makeClusterClient", () => {
     laptop.pushShell(alone);
 
     expect(shells.at(-1)).toBe(alone);
+  });
+
+  it("Given a subagent on another machine, when it asks for an approval, then its parent says so until it is answered", async () => {
+    const { laptop, desktop, last } = await clustered();
+    const row = { archivedAt: null, hasPendingApprovals: false, hasPendingUserInput: false };
+    const lineage = {
+      rootThreadId: "alpha",
+      parentThreadId: "alpha",
+      relationshipToParent: "subagent",
+    };
+    const child = { ...row, id: "beta", lineage, session: { status: "running" } };
+    const parent = () => last().threads.find((thread) => thread.id === "alpha");
+
+    laptop.pushShell(shell([], [{ ...row, id: "alpha" }]));
+    desktop.pushShell(shell([], [{ ...child, hasPendingApprovals: true }]));
+    expect(parent()).toMatchObject({
+      hasPendingApprovals: true,
+      childRequest: { threadId: "beta", kind: "approval" },
+    });
+
+    desktop.pushShell(shell([], [child]));
+    expect(parent()).toMatchObject({ hasPendingApprovals: false });
+    expect(parent()).not.toHaveProperty("childRequest");
   });
 
   it("Given a cluster, when each machine's shell arrives, then the rows name their machine", async () => {
@@ -844,6 +873,12 @@ describe("makeClusterClient", () => {
     await client.listRefs("/src/shop");
     expect(desktop.calls).toEqual(["createThread p1", "listRefs /src/shop"]);
 
+    // A folder of the same path on both: the project says whose providers and settings to read.
+    await client.getServerConfig("/src/shop", theirs!.id);
+    expect(desktop.calls.splice(2)).toEqual(["getServerConfig"]);
+    await client.getServerConfig("/src/shop", mine!.id);
+    expect(laptop.calls.splice(1)).toEqual(["getServerConfig"]);
+
     // The MC this terminal is paired with places a thread, and a move answers, in the machine's own ids.
     const placed = await client.placeThread({
       environmentId: "env-desktop",
@@ -917,12 +952,14 @@ describe("makeClusterClient", () => {
       expect(threads.map((thread) => thread.projectId as string)).toEqual([THEIRS]);
       await client.linkPullRequest(beta, link);
       await client.watchPullRequest(beta, link, false);
+      await client.unlinkPullRequest(beta, link);
 
       expect(desktop.calls).toEqual([
         "listPullRequests p1 all tax",
         "linkedThreads p1 42",
         "linkPullRequest beta 42",
         "watchPullRequest beta 42 false",
+        "unlinkPullRequest beta 42",
       ]);
       expect(laptop.calls).toEqual([]);
     });

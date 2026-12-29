@@ -29,6 +29,18 @@ export function formatBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
+/** Bytes in the units a person reads: "512 B", "1.5 MB". */
+export function sizeText(bytes: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return unit === 0 ? `${bytes} B` : `${value.toFixed(1)} ${units[unit]}`;
+}
+
 export const formatPercent = (value: number): string => `${value.toFixed(1)}%`;
 
 export const plural = (count: number, one: string, many = `${one}s`): string =>

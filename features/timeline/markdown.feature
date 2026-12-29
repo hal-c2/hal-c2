@@ -1868,7 +1868,7 @@ Feature: Formatted messages
     Then the link opens the file as a normal file link
     And the stored message and its copied text stay as the agent wrote them
 
-  @backlog @mc
+  @mc
   Scenario: A media link under the home directory resolves
     Given a reply links media as "~/Downloads/repro.mp4"
     When the media is requested

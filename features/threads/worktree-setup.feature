@@ -318,14 +318,14 @@ Feature: Preparing a new thread's worktree
     Then the worktree starts from staging without asking for a base again
 
   # Upstream #31738: avoid worktree setup flash after editing first message.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Editing the first message leaves completed setup hidden
     Given the first turn in a new worktree finished
     When the user edits and resends its first message
     Then completed setup stays hidden throughout the replacement turn
 
   # Upstream #34452: a worktree launch from a missing base branch names the branch.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A failed worktree launch identifies the missing base branch
     When the user starts a new worktree thread from the missing branch "release-old"
     Then the launch error says the base branch "release-old" was not found

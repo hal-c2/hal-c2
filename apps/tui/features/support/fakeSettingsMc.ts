@@ -7,9 +7,11 @@ import type {
   AuthAccessStreamEvent,
   AwsStatus,
   EnvironmentTheme,
+  LowDrive,
   OpenShellOperationState,
   ResourceTelemetrySnapshot,
   ProviderAuthState,
+  ProviderInstallState,
   ScheduledTask,
   ServerSettings,
   SpacePresenceViewer,
@@ -102,6 +104,15 @@ export interface FakeSettingsMc {
   readonly emitProviders: (providers: ReadonlyArray<unknown>, environmentId?: string) => void;
   /** What a follower of another machine's entries is told at once; one with none sends nothing. */
   readonly memberProviders: Map<string, ReadonlyArray<unknown>>;
+  /**
+   * What each machine's config says of itself ("" is this machine's); one with none sends
+   * nothing. Set it, then `emitConfig`.
+   */
+  readonly configs: Map<string, FakeConfig>;
+  /** Send a machine's config ("" is this one's) to whoever follows it (`subscribeConfig`). */
+  readonly emitConfig: (environmentId: string) => void;
+  /** How many follow a machine's config right now ("" is this one's). */
+  readonly configWatchers: (environmentId: string) => number;
   /** The AWS connections as the MC holds them; set them, then `emitAws`. */
   aws: AwsStatus;
   /** Tell whoever follows the AWS connections what `aws` holds now. */
@@ -144,6 +155,10 @@ export interface FakeSettingsMc {
   providerAuth:
     | ((instanceId: string, onState: (state: ProviderAuthState) => void) => () => void)
     | null;
+  /** Serves `subscribeProviderInstall`: returns the leaving of it. Unset, no state is ever told. */
+  providerInstall:
+    | ((instanceId: string, onState: (state: ProviderInstallState) => void) => () => void)
+    | null;
   /** Serves `subscribeSpacePresence`: returns the leaving of the page. Unset, nobody else is on it. */
   presence:
     | ((
@@ -165,6 +180,16 @@ export interface FakeSettingsMc {
     | null;
 }
 
+/** The part of a machine's config the client reads from its stream. */
+export interface FakeConfig {
+  lowDrives?: ReadonlyArray<LowDrive>;
+  environment?: {
+    capabilities?: Record<string, unknown>;
+    installation?: string;
+    platform?: { os: string; arch: string };
+  };
+}
+
 export function fakeSettingsMc(): FakeSettingsMc {
   const handlers = new Map<string, FakeMcHandler>();
   const calls: FakeMcCall[] = [];
@@ -184,6 +209,7 @@ export function fakeSettingsMc(): FakeSettingsMc {
   const awsWatchers = new Set<(status: AwsStatus) => void>();
   const settingsWatchers = new Set<(settings: ServerSettings) => void>();
   const providerWatchers = new Map<(providers: ReadonlyArray<any>) => void, string | undefined>();
+  const configWatchers = new Map<(config: any) => void, string>();
   const themeWatchers = new Set<(themes: ReadonlyArray<EnvironmentTheme>) => void>();
   const openShellWatchers = new Set<(state: OpenShellOperationState) => void>();
   const storeWatchers = new Set<{
@@ -237,6 +263,15 @@ export function fakeSettingsMc(): FakeSettingsMc {
         if (followed === environmentId) watcher(structuredClone(providers) as any);
     },
     memberProviders: new Map(),
+    configs: new Map(),
+    emitConfig: (environmentId) => {
+      const config = fake.configs.get(environmentId);
+      if (!config) return;
+      for (const [watcher, followed] of configWatchers)
+        if (followed === environmentId) watcher(structuredClone(config));
+    },
+    configWatchers: (environmentId) =>
+      [...configWatchers.values()].filter((followed) => followed === environmentId).length,
     aws: { connections: [], profiles: [], signIn: null },
     emitAws: () => {
       for (const watcher of awsWatchers) watcher(fake.aws);
@@ -302,6 +337,7 @@ export function fakeSettingsMc(): FakeSettingsMc {
     },
     presence: null,
     providerAuth: null,
+    providerInstall: null,
     streams: null,
     capabilitiesOf: () => null,
     client: {
@@ -374,6 +410,14 @@ export function fakeSettingsMc(): FakeSettingsMc {
         if (said) onProviders(structuredClone(said) as any);
         return () => {
           providerWatchers.delete(onProviders);
+        };
+      },
+      subscribeConfig: (onConfig, environmentId = "") => {
+        configWatchers.set(onConfig, environmentId);
+        const said = fake.configs.get(environmentId);
+        if (said) onConfig(structuredClone(said) as any);
+        return () => {
+          configWatchers.delete(onConfig);
         };
       },
       // Like the config stream, a subscriber gets the published set at once.
@@ -458,6 +502,8 @@ export function fakeSettingsMc(): FakeSettingsMc {
       },
       subscribeProviderAuth: (instanceId, onState) =>
         fake.providerAuth?.(instanceId, onState) ?? (() => {}),
+      subscribeProviderInstall: (instanceId, onState) =>
+        fake.providerInstall?.(instanceId, onState) ?? (() => {}),
       subscribeSpacePresence: (_spaceId, pageId, onViewers) =>
         fake.presence?.(pageId, onViewers) ?? (() => {}),
     },

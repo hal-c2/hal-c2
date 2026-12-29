@@ -15,8 +15,10 @@ import {
   type PluginEntry,
   type ProviderInstanceId,
   type ProviderAuthState,
+  type ProviderInstallState,
   type ResourceTelemetrySnapshot,
   type ScheduledTask,
+  type ServerConfig,
   type ServerProvider,
   type ServerSettings,
   type SpaceId,
@@ -180,6 +182,15 @@ export interface TuiSettingsClient {
     environmentId?: string,
   ) => () => void;
   /**
+   * A machine's config each time its MC sends it whole (`environmentId` as for
+   * `subscribeUsageLimits`): on each (re)connection, and when a fact in it that has no event
+   * of its own changes, as a drive falling low (`lowDrives`).
+   */
+  readonly subscribeConfig?: (
+    onConfig: (config: ServerConfig) => void,
+    environmentId?: string,
+  ) => () => void;
+  /**
    * This machine's pairing links and paired clients: a snapshot, then each
    * change. `onError` gets the MC's refusal (a session that may not read access).
    */
@@ -256,6 +267,11 @@ export interface TuiSettingsClient {
     instanceId: string,
     onState: (state: ProviderAuthState) => void,
   ) => () => void;
+  /** Where the install of the runtime an instance's MC manages stands: at once, then on every change. */
+  readonly subscribeProviderInstall: (
+    instanceId: string,
+    onState: (state: ProviderInstallState) => void,
+  ) => () => void;
 }
 
 /** The first wait before a cluster member that could not be reached is tried again. */
@@ -330,6 +346,12 @@ export function makeTuiSettingsClient(
         );
       }),
     );
+  const configEvents = (environmentId: string | undefined) =>
+    environmentId === undefined
+      ? subscribe(WS_METHODS.subscribeServerConfig, {})
+      : onMachine(environmentId, (session) =>
+          session.subscribeServerConfig({}).pipe(Stream.catchCause(() => Stream.empty)),
+        );
   const callMc = <T>(method: string, payload: unknown, environmentId?: string) =>
     Effect.gen(function* () {
       const supervisor = yield* EnvironmentSupervisor;
@@ -493,14 +515,19 @@ export function makeTuiSettingsClient(
         ),
       );
     },
+    subscribeConfig: (onConfig, environmentId) =>
+      drain(
+        configEvents(environmentId).pipe(
+          Stream.tap((event) =>
+            Effect.sync(() => {
+              if (event.type === "snapshot") onConfig(event.config);
+            }),
+          ),
+        ),
+      ),
     subscribeProviders: (onProviders, environmentId) =>
       drain(
-        (environmentId === undefined
-          ? subscribe(WS_METHODS.subscribeServerConfig, {})
-          : onMachine(environmentId, (session) =>
-              session.subscribeServerConfig({}).pipe(Stream.catchCause(() => Stream.empty)),
-            )
-        ).pipe(
+        configEvents(environmentId).pipe(
           Stream.tap((event) =>
             Effect.sync(() => {
               if (event.type === "snapshot") onProviders(event.config.providers);
@@ -570,6 +597,14 @@ export function makeTuiSettingsClient(
       drain(
         subscribe(
           WS_METHODS.providerAuthSubscribe,
+          { instanceId: instanceId as ProviderInstanceId },
+          { onExpectedFailure: () => Effect.void },
+        ).pipe(Stream.tap((state) => Effect.sync(() => onState(state)))),
+      ),
+    subscribeProviderInstall: (instanceId, onState) =>
+      drain(
+        subscribe(
+          WS_METHODS.providerInstallSubscribe,
           { instanceId: instanceId as ProviderInstanceId },
           { onExpectedFailure: () => Effect.void },
         ).pipe(Stream.tap((state) => Effect.sync(() => onState(state)))),

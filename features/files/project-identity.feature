@@ -47,7 +47,7 @@ Feature: Project and environment identity
     Then the identity belongs to that exact directory
 
   # Upstream #35764: gh default remote lookup ignores an inherited GIT_DIR.
-  @backlog @mc
+  @mc
   Scenario: GitHub default remote lookup uses the project checkout
     Given the MC inherited GIT_DIR for another checkout
     When the MC identifies the project's default GitHub remote

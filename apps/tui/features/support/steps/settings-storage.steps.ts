@@ -2,12 +2,21 @@
 // page over one machine or all of them. Other machines are environments the MC
 // is linked to, each with its own settings document.
 import { expect } from "bun:test";
-import type { StoreSpaceStatus } from "@hal-c2/contracts";
+import type { LowDrive, StoreSpaceStatus, ThreadDirectoriesResult } from "@hal-c2/contracts";
 
 import { step } from "../../steps.ts";
 import { ruleValue, STORAGE_RULES } from "../../../src/host/sections/storage.ts";
+import { threadKey } from "../../../src/host/sidebarState.ts";
 import { runPaletteCommand } from "./controls.steps.ts";
-import { pressKey, settle } from "../world.ts";
+import {
+  chooseCommand,
+  chooseMenuItem,
+  contextMenu,
+  openMenu,
+  selectThread,
+  sidebar,
+} from "../threadUi.ts";
+import { clickObject, pressKey, settle, snapshot } from "../world.ts";
 import {
   chooseRow,
   connected,
@@ -588,5 +597,229 @@ step(
     await chooseRow(ctx, REGISTERED);
     expect(sectionState(ctx).confirm).toBeNull();
     expect(cleanupOf(ctx).threadDirectoriesOnMerge).toBe(false);
+  },
+);
+
+// --- What each machine knows of its disks ---------------------------------------------------------
+
+/** A machine whose MC lists what its threads keep on disk ("" is this one). */
+function listsDirectories(ctx: SettingsWorld, environmentId = "") {
+  mc(ctx).configs.set(environmentId, {
+    environment: { capabilities: { threadDirectories: true } },
+  });
+}
+
+const GO = "/scratch/build-cache";
+const STAY = "/scratch/bisect";
+
+/** What the MC answers next; a scenario moves it on as sizes are measured. */
+interface DirectoriesWorld extends SettingsWorld {
+  directories?: ThreadDirectoriesResult;
+  directoriesMeasured?: ThreadDirectoriesResult;
+  /** The waits the page asked for, run by hand. */
+  waits?: Array<() => void>;
+}
+
+const holdWaits = (ctx: DirectoriesWorld) => {
+  const waits: Array<() => void> = (ctx.waits = []);
+  ctx.later = (_ms, run) => {
+    waits.push(run);
+    return () => void waits.splice(waits.indexOf(run), 1);
+  };
+};
+
+step("one registered directory that will go and one that stays", async (ctx: DirectoriesWorld) => {
+  fixture(ctx).projects.push("api");
+  fixture(ctx).threads = [
+    ["api", "Build cache"],
+    ["api", "Bisect the crash"],
+  ];
+  listsDirectories(ctx);
+  // An older MC beside it has neither the RPC nor the capability.
+  linkMachine(ctx, "attic");
+  mc(ctx).configs.set("env-attic", { environment: { capabilities: {} } });
+  const stays = {
+    path: STAY,
+    kind: "registered",
+    threadId: "thread-Bisect the crash",
+    willGo: false,
+    keptBecause: "pull request #12 is open\u001b[31m",
+  };
+  ctx.directories = {
+    directories: [{ path: GO, kind: "registered", threadId: "thread-Build cache" }, stays],
+    measuring: true,
+  } as never;
+  mc(ctx).on("hal-c2.threadDirectories", () => ctx.directories);
+  holdWaits(ctx);
+});
+
+step("each shows its thread, its size and whether it will go", async (ctx: DirectoriesWorld) => {
+  // Not measured yet: it says so, never 0, and does not guess.
+  expect(words(pageText(ctx))).toContain(`Build cache measuring… · not known yet ${GO}`);
+  expect(pageText(ctx)).not.toContain("0 B");
+  const measuredAt = "2026-07-15T11:00:00.000Z";
+  const [go, stay] = ctx.directories!.directories;
+  ctx.directories = {
+    directories: [
+      { ...go!, measuredAt, sizeBytes: 3 * 1024 ** 3, willGo: true },
+      { ...stay!, measuredAt, sizeBytes: 5 * 1024 ** 3 },
+    ],
+    totalBytes: 8 * 1024 ** 3,
+    measuring: false,
+  } as never;
+  expect(ctx.waits).toHaveLength(1);
+  ctx.waits!.shift()!();
+  await settle(ctx);
+  expect(words(pageText(ctx))).toContain(`Build cache 3.0 GB · will be deleted ${GO}`);
+  expect(words(pageText(ctx))).toContain("Bisect the crash 5.0 GB · stays");
+  // All of it is measured: nothing asks again.
+  expect(ctx.waits).toEqual([]);
+  // The older machine was asked nothing and is not blamed for it.
+  expect(
+    mc(ctx).calls.filter(
+      (call) => call.method === "hal-c2.threadDirectories" && call.environmentId !== undefined,
+    ),
+  ).toEqual([]);
+});
+
+step("the one that stays says why", async (ctx: DirectoriesWorld) => {
+  expect(words(pageText(ctx))).toContain("5.0 GB · stays: pull request #12 is open");
+  expect(pageText(ctx)).not.toContain("\u001b");
+  // Enter on a directory goes to the thread that has it.
+  await chooseRow(ctx, "Bisect the crash");
+  expect(sidebar(ctx).activeThreadKey).toBe(threadKey("thread-Bisect the crash"));
+});
+
+step(
+  "a thread with a worktree of {int} GB and a registered directory of {int} GB",
+  async (ctx: DirectoriesWorld, worktree: number, registered: number) => {
+    fixture(ctx).projects.push("api");
+    fixture(ctx).threads = [["api", "Build cache"]];
+    listsDirectories(ctx);
+    const measuredAt = "2026-07-15T11:00:00.000Z";
+    const threadId = "thread-Build cache";
+    const measured = {
+      directories: [
+        {
+          path: "/work/worktrees/build-cache",
+          kind: "worktree",
+          threadId,
+          measuredAt,
+          sizeBytes: worktree * 1024 ** 3,
+        },
+        { path: GO, kind: "registered", threadId, measuredAt, sizeBytes: registered * 1024 ** 3 },
+      ],
+      totalBytes: (worktree + registered) * 1024 ** 3,
+      measuring: false,
+    };
+    mc(ctx).on("hal-c2.threadDirectories", (payload) => {
+      expect(payload).toEqual({ threadId });
+      return ctx.directories;
+    });
+    ctx.directories = {
+      directories: measured.directories.map(({ path, kind }) => ({ path, kind, threadId })),
+      measuring: true,
+    } as never;
+    holdWaits(ctx);
+    await connected(ctx);
+    ctx.directoriesMeasured = measured as never;
+  },
+);
+
+/** The open details, as drawn. */
+const details = (ctx: SettingsWorld) =>
+  contextMenu(ctx)!
+    .rows.flatMap((row) => (row.kind === "item" ? [row.label] : []))
+    .join("\n");
+
+step("the user opens the thread's details", async (ctx: DirectoriesWorld) => {
+  // From its menu, by mouse; Escape is the way back.
+  await openMenu(ctx, "Build cache");
+  await chooseMenuItem(ctx, "Thread details…");
+  expect(details(ctx)).toContain("Its directories take measuring…");
+  await pressKey(ctx, "Escape");
+  await settle(ctx);
+  expect(contextMenu(ctx)).toBeNull();
+  // The wait of the closed details asks nothing.
+  const asked = mc(ctx).callsTo("hal-c2.threadDirectories").length;
+  for (const run of ctx.waits!.splice(0)) run();
+  await settle(ctx);
+  expect(mc(ctx).callsTo("hal-c2.threadDirectories")).toHaveLength(asked);
+  // And from the palette, for the open thread.
+  await selectThread(ctx, "Build cache");
+  await chooseCommand(ctx, "Thread details");
+  await settle(ctx);
+});
+
+step("they say its directories take {int} GB", async (ctx: DirectoriesWorld, total: number) => {
+  expect(details(ctx)).toContain("Its directories take measuring…");
+  ctx.directories = ctx.directoriesMeasured!;
+  // The machine measured them while the details were open: they follow by themselves.
+  for (const run of ctx.waits!.splice(0)) run();
+  await settle(ctx);
+  expect(details(ctx)).toContain(`Its directories take ${total}.0 GB`);
+  expect(await snapshot(ctx)).toContain(`Its directories take ${total}.0 GB`);
+  expect(details(ctx)).toContain("2.0 GB · worktree · /work/worktrees/build-cache");
+  // Enter on a directory copies its path.
+  await pressKey(ctx, "Down");
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+  expect(ctx.clipboard!.at(-1)).toBe(GO);
+});
+
+const lowDrive = (freeGb: number, limitGb: number): LowDrive =>
+  ({
+    mount: "/home",
+    freeBytes: freeGb * 1e9,
+    totalBytes: 500e9,
+    limitBytes: limitGb * 1e9,
+    readAt: "2026-07-15T11:00:00.000Z",
+  }) as LowDrive;
+
+interface DriveWorld extends SettingsWorld {
+  limitGb?: number;
+}
+
+step("a drive with a limit of {int} GB", async (ctx: DriveWorld, limit: number) => {
+  ctx.limitGb = limit;
+  // It is on another machine of the cluster; this one's drives are fine.
+  linkMachine(ctx, "server");
+  mc(ctx).configs.set("", { lowDrives: [] });
+  mc(ctx).configs.set("env-server", { lowDrives: [] });
+  await connected(ctx);
+  expect(ctx.host!.state.get("notifications")).toEqual({ items: [] });
+});
+
+step("it falls to {int} GB free", async (ctx: DriveWorld, free: number) => {
+  mc(ctx).configs.set("env-server", { lowDrives: [lowDrive(free, ctx.limitGb!)] });
+  mc(ctx).emitConfig("env-server");
+  await settle(ctx);
+});
+
+step(
+  "the user sees which machine's drive is low and that it has {int} GB free",
+  async (ctx: DriveWorld, free: number) => {
+    const alert = `Low drive on server · ${free} GB free on /home, limit`;
+    const id = "low-drive:env-server:/home";
+    expect((await snapshot(ctx)).replace(/\s+/g, " ")).toContain(alert);
+    // The storage page tells it too, also once the alert is dismissed, by its button or its ×.
+    await clickObject(ctx, `notificationAction-${id}-storage`);
+    await settle(ctx);
+    expect(words(pageText(ctx))).toContain(`server: ${free} GB free on /home, limit 50 GB`);
+    expect(ctx.host!.state.get("notifications")).toEqual({ items: [] });
+    // Still low when the machine says it again: a dismissed alert stays away until it recovers.
+    mc(ctx).emitConfig("env-server");
+    await settle(ctx);
+    expect(ctx.host!.state.get("notifications")).toEqual({ items: [] });
+    mc(ctx).configs.set("env-server", { lowDrives: [] });
+    mc(ctx).emitConfig("env-server");
+    await settle(ctx);
+    expect(pageText(ctx)).not.toContain("GB free");
+    mc(ctx).configs.set("env-server", { lowDrives: [lowDrive(free, ctx.limitGb!)] });
+    mc(ctx).emitConfig("env-server");
+    await settle(ctx);
+    // The alerts are over the conversation, a page back.
+    await pressKey(ctx, "Escape");
+    expect((await snapshot(ctx)).replace(/\s+/g, " ")).toContain("Low drive on server");
   },
 );

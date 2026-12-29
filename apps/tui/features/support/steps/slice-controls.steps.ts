@@ -21,7 +21,9 @@ const status = (ctx: World) => ctx.host!.state.get("status") as { text: string; 
 const sent = (ctx: World) => ctx.fake!.calls.filter((call) => call.method === "sendReply");
 
 /** The fixture's providers as the server reports them, each changed by `change`. */
-function providers(change: (provider: ServerProvider) => Partial<ServerProvider> = () => ({})) {
+export function providers(
+  change: (provider: ServerProvider) => Partial<ServerProvider> = () => ({}),
+) {
   return PROVIDERS.map(
     (provider) =>
       ({
@@ -37,7 +39,7 @@ function providers(change: (provider: ServerProvider) => Partial<ServerProvider>
 }
 
 /** The server's provider state changed; the client learns of it on a refresh. */
-async function serverReports(ctx: World, next: ServerProvider[]) {
+export async function serverReports(ctx: World, next: ServerProvider[]) {
   ctx.fake!.server.providers = next;
   ctx.fake!.override(
     "getServerConfig",

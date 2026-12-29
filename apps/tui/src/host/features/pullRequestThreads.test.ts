@@ -39,6 +39,7 @@ function setup(row: Record<string, unknown> = {}, threads: object[] = [], refusa
       linkedThreads: async () => ({ threads }),
     },
     store: { getState: () => state },
+    state: { get: () => null },
     status: (text: string) => statuses.push(text),
     track: (promise: Promise<unknown>) => promise,
     menu: (request: PickRequest) => void menus.push(request),

@@ -212,6 +212,17 @@ Feature: Delegating tasks to subagents
     And the subagent never ran
     And retrying the subagent's setup is refused
 
+  # hal-c2/hal-c2#4372: the follow-up only said it was queued, and nothing would start it.
+  @mc
+  Scenario: A follow-up to a subagent whose worktree failed says so, and its caller can retry
+    Given adding the next worktree fails
+    And the agent in "parent" delegated a task with workspace "{'type':'worktree'}"
+    And the task ends "failed" with the result "Workspace preparation failed"
+    When "parent" sends the subagent "Carry on" in the same child thread
+    Then the answer and the follow-up's status say the worktree is missing and what to do
+    When adding a worktree works again and the agent resumes the subagent's queue
+    Then the subagent works on "Carry on" in a worktree of its own
+
   @mc
   Scenario: Cancelling a worktree's preparation ends the task
     Given the next worktree is held while it is prepared

@@ -3174,6 +3174,20 @@ defmodule HalC2.Acp do
   end
 
   @doc """
+  Reads one instance's agent again for a client's refresh, as `reload/1`, except that a
+  Pi being read for the first time is left to finish: this returns at once, its entry
+  says it is still being checked, and the read's end tells the clients.
+  """
+  def refresh(id) do
+    first_read? =
+      driver(id) == "pi" and loading?(id) and
+        :persistent_term.get({__MODULE__, id, :models}, nil) == nil and
+        :persistent_term.get({__MODULE__, id, :error}, nil) == nil
+
+    if first_read?, do: :ok, else: reload(id)
+  end
+
+  @doc """
   Reads one instance's agent again, now: what it reads is the instance's state when
   this returns, unless a `forget/1` (a settings change) overtook it.
   """
@@ -3184,19 +3198,6 @@ defmodule HalC2.Acp do
     # A registry agent that cannot run yet is not started (`entry/1` says why).
     enabled = (enabled?(id) or HalC2.Settings.provider_on_in_a_project?(id)) and ready?(id)
 
-    # Pi being read for the first time already is left to finish: its entry
-    # says it is still being checked meanwhile, and a settings change forgets
-    # the read first.
-    if enabled and driver(id) == "pi" and loading?(id) and
-         :persistent_term.get({__MODULE__, id, :models}, nil) == nil and
-         :persistent_term.get({__MODULE__, id, :error}, nil) == nil do
-      :ok
-    else
-      reload_now(id, enabled)
-    end
-  end
-
-  defp reload_now(id, enabled) do
     # A Grok refresh that finds no models keeps these (see the Grok read).
     if driver(id) == "grok" do
       Process.put(

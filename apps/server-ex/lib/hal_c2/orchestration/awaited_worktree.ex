@@ -24,6 +24,15 @@ defmodule HalC2.Orchestration.AwaitedWorktree do
   def missing?(state, thread), do: waiting(state, thread) != []
 
   @doc """
+  Whether nothing the thread is sent starts until someone retries its setup: it waits for
+  its worktree, and none is being made.
+  """
+  def stuck?(state, thread) do
+    missing?(state, thread) and
+      not Enum.any?(StreamState.list(state, "run"), &(&1["status"] == "preparing"))
+  end
+
+  @doc """
   The run a retry prepares the worktree for, or nil when none waits for it. A run whose
   setup failed or ended with the MC runs then. One the user stopped or cancelled does
   not: the first message held since goes ahead, which hands the agent what the stopped
