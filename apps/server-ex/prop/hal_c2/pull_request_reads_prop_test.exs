@@ -540,7 +540,12 @@ defmodule HalC2.PullRequestReadsPropTest do
       pid = Process.whereis(Reads)
       ref = Process.monitor(pid)
       Process.exit(pid, :kill)
-      receive(do: ({:DOWN, ^ref, _, _, _} -> :ok))
+
+      receive do
+        {:DOWN, ^ref, _, _, _} -> :ok
+      after
+        5_000 -> exit(:would_not_die)
+      end
     else
       GenServer.stop(Reads, :shutdown)
     end

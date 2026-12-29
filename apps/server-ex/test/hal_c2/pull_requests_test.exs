@@ -2348,7 +2348,7 @@ defmodule HalC2.PullRequestsTest do
       assert {401, %{"_tag" => "EnvironmentAuthInvalidError", "reason" => "missing_credential"}} =
                post(url, nil, @ref)
 
-      project!(dir, "p2", "https://bitbucket.org/acme/app.git")
+      project!(dir, "p2", "https://codeberg.org/acme/app.git")
 
       assert {503, %{"_tag" => "PullRequestUnavailableError", "reason" => "provider-unsupported"}} =
                post(url, token, %{"projectId" => "p2", "repository" => "acme/app", "number" => 1})

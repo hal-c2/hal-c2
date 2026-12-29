@@ -202,7 +202,8 @@ defmodule HalC2.PullRequests.Bitbucket do
   defp said(comment) do
     with id when is_integer(id) <- comment["id"],
          true <- comment["deleted"] != true and comment["pending"] != true,
-         body when body != nil <- trimmed(get_in(comment, ["content", "raw"])),
+         body = get_in(comment, ["content", "raw"]),
+         true <- trimmed(body) != nil,
          at when at != nil <- utc(comment["created_on"]) do
       %{
         "id" => "#{id}",
@@ -323,9 +324,11 @@ defmodule HalC2.PullRequests.Bitbucket do
 
     with true <- sha =~ ~r/\A[0-9a-f]{7,64}\z/,
          {:ok, commits} <- values(project, path <> "/commits?pagelen=100"),
-         %{"hash" => whole} <- Enum.find(commits, &String.starts_with?(&1["hash"] || "", sha)),
+         %{"hash" => whole} = found <-
+           Enum.find(commits, &String.starts_with?(&1["hash"] || "", sha)),
          {:ok, repository} <- repository(project.repository) do
-      {:ok, repository <> "/diff/#{encode(whole)}"}
+      # A fork's commit is in the fork, which its own address names.
+      {:ok, named_diff(found) || repository <> "/diff/#{encode(whole)}"}
     else
       false -> {:error, {:failed, "The named commit was not a commit sha."}}
       nil -> {:error, {:failed, "The named commit is not one of this pull request's."}}
@@ -356,16 +359,17 @@ defmodule HalC2.PullRequests.Bitbucket do
             {:ok, known}
 
           {head, _} ->
-            with {:ok, patch} <- ask(project, pinned_diff(raw) || path <> "/diff", text: true),
+            with {:ok, patch} <- ask(project, named_diff(raw) || path <> "/diff", text: true),
                  do: {:ok, {head, file_versions(patch)}}
         end
       end
     end
   end
 
-  # The patch between the very commits `raw` names, which a push meanwhile does not move.
-  # Of the address, only what follows the API's own is asked for (`pages/3`).
-  defp pinned_diff(raw) do
+  # Where a pull request or a commit says its patch is: a pull request's is between the very
+  # commits it names, which a push meanwhile does not move. Of the address, only what follows
+  # the API's own is asked for (`pages/3`).
+  defp named_diff(raw) do
     with href when href != nil <- trimmed(get_in(raw, ["links", "diff", "href"])),
          [_, path] <- String.split(href, "/2.0", parts: 2),
          do: path,

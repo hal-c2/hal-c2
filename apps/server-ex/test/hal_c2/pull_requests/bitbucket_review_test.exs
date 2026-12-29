@@ -52,7 +52,7 @@ defmodule HalC2.PullRequests.BitbucketReviewTest do
       read =
         activity([
           [
-            comment(3, "Later"),
+            comment(3, "    indented = code"),
             comment(1, "First"),
             comment(4, "Gone", %{"deleted" => true}),
             comment(5, "Not yet", %{"pending" => true}),
@@ -71,7 +71,7 @@ defmodule HalC2.PullRequests.BitbucketReviewTest do
                  "path" => nil
                },
                %{"id" => "2", "kind" => "review-comment", "path" => "src/cart.ts"},
-               %{"id" => "3"}
+               %{"id" => "3", "body" => "    indented = code"}
              ] = read["comments"]
 
       assert %{"commentCount" => 3, "commentsTruncated" => false, "commits" => []} = read
@@ -232,6 +232,19 @@ defmodule HalC2.PullRequests.BitbucketReviewTest do
       serve(%{@patch => FakeBitbucketPull.text("+caf" <> <<0xE9>> <> "\n")})
       assert {:ok, %{"patch" => patch}} = Bitbucket.diff(@project, 7, nil, nil)
       assert String.valid?(patch)
+    end
+
+    test "of a fork's commit is asked of the fork" do
+      whole = String.duplicate("c", 40)
+      path = "/2.0/repositories/kim/shop/diff/" <> whole
+      link = %{"diff" => %{"href" => "https://api.bitbucket.org" <> path}}
+
+      serve(%{
+        (@pull <> "/commits") => {200, %{"values" => [%{"hash" => whole, "links" => link}]}},
+        path => FakeBitbucketPull.text("theirs")
+      })
+
+      assert {:ok, %{"patch" => "theirs"}} = Bitbucket.diff(@project, 7, nil, whole)
     end
 
     test "of a commit is of one of the pull request's" do
