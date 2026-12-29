@@ -88,6 +88,8 @@ export interface FakeSpaceMc {
   tailnetName: string | null;
   /** Whether a site link answers at the moment. */
   readonly siteOpens: (url: string) => boolean;
+  /** What a browser opening the link is served: the page's or the deck's site. */
+  readonly siteAt: (url: string) => Entity | undefined;
   /** The site a page is published as. */
   readonly siteOf: (title: string) => Entity | undefined;
   /** The changes of the newest `space:<id>` transaction. */
@@ -115,6 +117,8 @@ export interface FakeSpaceMc {
   /** Another device comes to the page, and goes from wherever it is. */
   readonly deviceOn: (pageId: string, device: string) => void;
   readonly deviceGone: (device: string) => void;
+  /** The device, on the page already, says it is at this block and whether it types there. */
+  readonly deviceAt: (pageId: string, device: string, blockId: string, typing: boolean) => void;
   /** Answers the followers of every page again, as a reconnect's subscribe does. */
   readonly retellViewers: () => void;
   /** An agent, by its thread's title, comes to the page, and goes from wherever it is. */
@@ -311,14 +315,24 @@ export function fakeSpaceMc(options: {
   // Who is on each page, and the clients to tell.
   const devicesOn = new Map<string, Set<string>>();
   const agentsOn = new Map<string, Set<string>>();
+  // Where on a page each device said it is, by page and device; its typing is kept until it says else.
+  const placesOn = new Map<string, Map<string, { blockId: string; typing: boolean }>>();
   const pageClients = new Map<string, Set<(viewers: ReadonlyArray<SpacePresenceViewer>) => void>>();
   const viewersOf = (pageId: string) => {
     const devices = [...(devicesOn.get(pageId) ?? [])].sort();
     const agents = [...(agentsOn.get(pageId) ?? [])];
+    const places = devices.flatMap((device) => {
+      const place = placesOn.get(pageId)?.get(device);
+      return place
+        ? [{ device, blockId: place.blockId, ...(place.typing ? { typing: true } : {}) }]
+        : [];
+    });
     return [
-      ...(devices.length > 0 ? [{ type: "user", devices }] : []),
+      ...(devices.length > 0
+        ? [{ type: "user", devices, ...(places.length > 0 ? { places } : {}) }]
+        : []),
       ...agents.map((title) => ({ type: "agent", threadId: `thread-${title}`, title })),
-    ] as ReadonlyArray<SpacePresenceViewer>;
+    ] as unknown as ReadonlyArray<SpacePresenceViewer>;
   };
   const tellPage = (pageId: string) => {
     for (const client of pageClients.get(pageId) ?? []) client(viewersOf(pageId));
@@ -362,6 +376,7 @@ export function fakeSpaceMc(options: {
         ["deck", new Map()],
         ["slide", new Map()],
         ["site", new Map()],
+        ["deckSite", new Map()],
         ["image", new Map()],
       ]);
       content.set(spaceId, kinds);
@@ -395,17 +410,86 @@ export function fakeSpaceMc(options: {
   /** What a site shows of its page. */
   const siteSnapshot = (spaceId: string, entry: Entity) => ({
     title: entry.title,
-    blocks: blocksOf(spaceId, entry.id).map(({ kind, text, checked }) => ({ kind, text, checked })),
+    blocks: blocksOf(spaceId, entry.id).map(({ kind, text, checked, imageId }) => ({
+      kind,
+      text,
+      checked,
+      ...(imageId ? { imageId } : {}),
+    })),
   });
 
-  /** A site whose page left goes down; one whose page changed falls behind. */
-  const followSites = (spaceId: string): Change[] =>
-    [...table(spaceId, "site").values()].flatMap((site): Change[] => {
-      const entry = table(spaceId, "page").get(site.pageId);
-      if (!entry || !isLive(spaceId, entry)) return [["site", site.id, { d: true }]];
-      const behind = JSON.stringify(site.snapshot) !== JSON.stringify(siteSnapshot(spaceId, entry));
-      return behind === site.behind ? [] : [["site", site.id, { s: { behind } }]];
+  /** What a site shows of its deck. */
+  const deckSnapshot = (spaceId: string, entry: Entity) => ({
+    title: entry.title,
+    slides: slidesOf(spaceId, entry.id).map(({ title, body, imageId }) => ({
+      title,
+      body,
+      ...(imageId ? { imageId } : {}),
+    })),
+  });
+
+  /** The site's own copies of the images it shows, as they are when it is published. */
+  const picturesOf = (spaceId: string, shown: ReadonlyArray<{ imageId?: string }>) =>
+    [...new Set(shown.flatMap(({ imageId }) => (imageId ? [imageId] : [])))].flatMap((imageId) => {
+      const { mimeType } = table(spaceId, "image").get(imageId) ?? {};
+      return mimeType
+        ? [{ id: nextId("picture"), imageId, mimeType, width: 640, height: 480 }]
+        : [];
     });
+
+  /** Publishes a page or a deck, or brings its site up to date under the same link. */
+  const publish = (kind: "site" | "deckSite", of: Entity, snapshot: Entity, input: Entity) => {
+    const sites = table(input.spaceId, kind);
+    const existing = [...sites.values()].find((site) => (site.pageId ?? site.deckId) === of.id);
+    if (input.tailscale && mc.tailnetName === null) {
+      refuse("unavailable", "Tailscale cannot publish the site.");
+    }
+    const address = input.tailscale
+      ? `https://${mc.tailnetName}`
+      : (input.baseUrl ?? mc.siteAddress);
+    const id = existing?.id ?? nextId("token");
+    const pictures = picturesOf(input.spaceId, snapshot.blocks ?? snapshot.slides);
+    const site = {
+      id,
+      spaceId: input.spaceId,
+      ...(kind === "site" ? { pageId: of.id } : { deckId: of.id }),
+      url: `${address}/sites/${input.spaceId}/${id}`,
+      localOnly: /\/\/(localhost|127\.)/.test(address),
+      publishedAt: now(),
+      behind: false,
+      snapshot,
+      pictures: pictures.length > 0 ? pictures : undefined,
+    };
+    commit(`space:${input.spaceId}`, [[kind, id, { s: site }]]);
+    return { site: sites.get(id) };
+  };
+  const unpublish = (kind: "site" | "deckSite", spaceId: string, id: string) => {
+    const found = [...table(spaceId, kind).values()].find(
+      (site) => (site.pageId ?? site.deckId) === id,
+    );
+    if (found) commit(`space:${spaceId}`, [[kind, found.id, { d: true }]]);
+  };
+
+  /** A site whose page or deck left goes down; one whose page or deck changed falls behind. */
+  const followSites = (spaceId: string): Change[] => {
+    const follow = (kind: "site" | "deckSite", now: (site: Entity) => Entity | null) =>
+      [...table(spaceId, kind).values()].flatMap((site): Change[] => {
+        const snapshot = now(site);
+        if (!snapshot) return [[kind, site.id, { d: true }]];
+        const behind = JSON.stringify(site.snapshot) !== JSON.stringify(snapshot);
+        return behind === site.behind ? [] : [[kind, site.id, { s: { behind } }]];
+      });
+    return [
+      ...follow("site", ({ pageId }) => {
+        const entry = table(spaceId, "page").get(pageId);
+        return entry && isLive(spaceId, entry) ? siteSnapshot(spaceId, entry) : null;
+      }),
+      ...follow("deckSite", ({ deckId }) => {
+        const entry = table(spaceId, "deck").get(deckId);
+        return entry && entry.trashedAt === null ? deckSnapshot(spaceId, entry) : null;
+      }),
+    ];
+  };
 
   /** Apply one transaction's changes and send them to the stream's watchers as one frame. */
   const commit = (stream: string, changes: ReadonlyArray<Change>) => {
@@ -1199,44 +1283,29 @@ export function fakeSpaceMc(options: {
       ]);
       return { deletedPageIds: [...gone] };
     },
+    "space.presence.update": (input) => {
+      if (!pageClients.get(input.pageId)?.size) {
+        refuse("invalid", "This client does not have that page open.");
+      }
+      return {};
+    },
     "space.page.publish": (input) => {
       const found = livePage(input.spaceId, input.pageId);
-      const sites = table(input.spaceId, "site");
-      const existing = [...sites.values()].find((site) => site.pageId === found.id);
-      if (input.tailscale && mc.tailnetName === null) {
-        refuse("unavailable", "Tailscale cannot publish the site.");
-      }
-      const address = input.tailscale
-        ? `https://${mc.tailnetName}`
-        : (input.baseUrl ?? mc.siteAddress);
-      const id = existing?.id ?? nextId("token");
-      commit(`space:${input.spaceId}`, [
-        [
-          "site",
-          id,
-          {
-            s: {
-              id,
-              spaceId: input.spaceId,
-              pageId: found.id,
-              url: `${address}/sites/${input.spaceId}/${id}`,
-              localOnly: /\/\/(localhost|127\.)/.test(address),
-              publishedAt: now(),
-              behind: false,
-              snapshot: siteSnapshot(input.spaceId, found),
-            },
-          },
-        ],
-      ]);
-      return { site: sites.get(id) };
+      return publish("site", found, siteSnapshot(input.spaceId, found), input);
     },
     "space.page.unpublish": (input) => {
       const found = page(input.spaceId, input.pageId);
-      const site = [...table(input.spaceId, "site").values()].find(
-        (entry) => entry.pageId === found.id,
-      );
-      if (site) commit(`space:${input.spaceId}`, [["site", site.id, { d: true }]]);
+      unpublish("site", input.spaceId, found.id);
       return { pageId: found.id };
+    },
+    "space.deck.publish": (input) => {
+      const found = liveDeck(input.spaceId, input.deckId);
+      return publish("deckSite", found, deckSnapshot(input.spaceId, found), input);
+    },
+    "space.deck.unpublish": (input) => {
+      const found = deck(input.spaceId, input.deckId);
+      unpublish("deckSite", input.spaceId, found.id);
+      return { deckId: found.id };
     },
     "space.page.exportMarkdown": (input) => {
       const found = page(input.spaceId, input.pageId);
@@ -1457,6 +1526,13 @@ export function fakeSpaceMc(options: {
     },
     "space.block.editTable": (input, by) => {
       const found = liveBlock(input.spaceId, input.blockId);
+      const revision = found.revision ?? 0;
+      if (input.baseRevision !== undefined && input.baseRevision !== revision) {
+        refuse(
+          "conflict",
+          `This table changed since revision ${input.baseRevision} (it is at ${revision}), so its rows and columns may be elsewhere and nothing was written. Read it again and make the edit where it belongs now.`,
+        );
+      }
       const fields = { ...editedTable(found, input.edit, refuse), ...stamp(found, by, now()) };
       commit(`space:${input.spaceId}`, [["block", found.id, { s: fields }]]);
       return { block: table(input.spaceId, "block").get(found.id) };
@@ -1594,6 +1670,7 @@ export function fakeSpaceMc(options: {
         deckId: target.id,
         title: input.title ?? "",
         body: input.body ?? "",
+        ...(input.imageId ? { imageId: image(input.spaceId, input.imageId).id } : {}),
         order: slideOrderAt(input.spaceId, target.id, input.afterSlideId),
         createdAt: at,
         updatedAt: at,
@@ -1608,6 +1685,9 @@ export function fakeSpaceMc(options: {
       const patch = {
         ...(input.title === undefined ? {} : { title: input.title }),
         ...(input.body === undefined ? {} : { body: input.body }),
+        ...(input.imageId === undefined
+          ? {}
+          : { imageId: input.imageId && image(input.spaceId, input.imageId).id }),
         updatedAt: now(),
         updatedBy: by,
       };
@@ -2133,7 +2213,8 @@ export function fakeSpaceMc(options: {
     refusals: [],
     siteAddress: "http://192.168.1.20:3773",
     tailnetName: null,
-    siteOpens: (url) => all("site").some((site) => site.url === url),
+    siteOpens: (url) => mc.siteAt(url) !== undefined,
+    siteAt: (url) => [...all("site"), ...all("deckSite")].find((site) => site.url === url),
     siteOf: (title) => {
       const found = named("page", "title", title);
       return all("site").find((site) => site.pageId === found.id);
@@ -2168,7 +2249,17 @@ export function fakeSpaceMc(options: {
       }
     },
     deviceOn: (pageId, device) => on(devicesOn, pageId, device),
-    deviceGone: (device) => gone(devicesOn, device),
+    deviceGone: (device) => {
+      for (const places of placesOn.values()) places.delete(device);
+      gone(devicesOn, device);
+    },
+    deviceAt: (pageId, device, blockId, typing) => {
+      if (!devicesOn.get(pageId)?.has(device)) throw new Error(`"${device}" is not on the page`);
+      let places = placesOn.get(pageId);
+      if (!places) placesOn.set(pageId, (places = new Map()));
+      places.set(device, { blockId, typing });
+      tellPage(pageId);
+    },
     retellViewers: () => {
       for (const pageId of pageClients.keys()) tellPage(pageId);
     },

@@ -280,6 +280,32 @@ describe("who else is on the page", () => {
     expect(t.onPage.size).toBe(0);
   });
 
+  test("the others on the page are told which block the user is at, and that they type in it", async () => {
+    const t = inResearch([
+      page("p1", "Roadmap"),
+      block("b1", "p1", "Ship it", "i"),
+      block("b2", "p1", "Later", "j"),
+    ]);
+    t.select("page:p1");
+    t.controller.dispatch("space.activate", {});
+    const told = () => t.calls.filter(({ method }) => method === "space.presence.update");
+    t.select("block:b2");
+    expect(told()).toEqual([]);
+    t.tellPage[0]!([{ type: "user", devices: ["Phone"] }]);
+    const at = { spaceId: "s1", pageId: "p1", blockId: "b2" };
+    expect(told().map(({ payload }) => payload)).toEqual([{ ...at, typing: false }]);
+    t.reply("space.presence.update", {});
+    await Bun.sleep(0);
+    t.controller.dispatch("space.edit", {});
+    expect(told()).toHaveLength(1);
+    t.asks.at(-1)!.onEdit!();
+    expect(told().at(-1)!.payload).toEqual({ ...at, typing: true });
+    t.reply("space.presence.update", {});
+    await Bun.sleep(0);
+    t.asks.at(-1)!.onClose!();
+    expect(told().at(-1)!.payload).toEqual({ ...at, typing: false });
+  });
+
   test("closing the pane leaves the page and forgets who was on it", () => {
     const t = onRoadmap();
     t.tellPage[0]!([{ type: "user", devices: ["Phone"] }]);

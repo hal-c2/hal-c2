@@ -733,6 +733,7 @@ export const KEYMAP_LAYERS = {
     tab: "space.indent",
     "shift+tab": "space.outdent",
     p: "space.presentOrPublish",
+    "shift+l": "space.publish",
     "shift+p": "space.publishTailscale",
     "shift+y": "space.copySiteLink",
     "shift+u": "space.unpublish",

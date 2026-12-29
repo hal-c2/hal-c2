@@ -18,12 +18,8 @@ import { flattenModelOptions } from "../../../src/models.ts";
 import type { TuiComposerState, TuiSelectState } from "../../../src/host/composerState.ts";
 import type { TuiFilesState } from "../../../src/host/filesState.ts";
 import { memoryMutedThreads } from "../../../src/host/mutedThreads.ts";
-import {
-  SITE_BEHIND_HINT,
-  SITE_LOCAL_ONLY_HINT,
-  type TuiSpaceRow,
-  type TuiSpaceState,
-} from "../../../src/host/spaceState.ts";
+import { type TuiSpaceRow, type TuiSpaceState } from "../../../src/host/spaceState.ts";
+import { SITE_BEHIND_HINT, SITE_LOCAL_ONLY_HINT } from "../../../src/host/spaceSites.ts";
 import type { TuiClient } from "../../../src/connection.ts";
 import { THEME } from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
@@ -427,6 +423,40 @@ step("the page {string} is open on the device {string}", (ctx: SpaceWorld, title
 step("the device {string} opens the page {string}", async (ctx: SpaceWorld, device, title) => {
   mc(ctx).deviceOn(pageId(ctx, title), device);
   await settle(ctx);
+});
+
+/** The block the other device is at: the second of two, so its mark is not on every block. */
+const THEIR_BLOCK = "Written elsewhere";
+const deviceAt = async (ctx: SpaceWorld, device: string, title: string, typing: boolean) => {
+  seedBlock(ctx, title, "paragraph", "Left alone");
+  seedBlock(ctx, title, "paragraph", THEIR_BLOCK);
+  await openPage(ctx, title);
+  mc(ctx).deviceAt(pageId(ctx, title), device, mc(ctx).blockNamed(THEIR_BLOCK).id, typing);
+  await settle(ctx);
+};
+/** The marks the page shows of others, each with the words of the block it is at. */
+const marksOf = (ctx: SpaceWorld) =>
+  pane(ctx).rows.flatMap((row) => {
+    const [text, mark] = words(row).split("  ◂ ");
+    return mark === undefined ? [] : [[text!.replace(/^▌ /, ""), mark]];
+  });
+
+step("the device {string} selects a block on the page {string}", (ctx: SpaceWorld, device, title) =>
+  deviceAt(ctx, device, title, false),
+);
+
+step("someone types in a block on the device {string}", (ctx: SpaceWorld, device: string) =>
+  deviceAt(ctx, device, "Roadmap", true),
+);
+
+step("the page marks that block with {string}", async (ctx: SpaceWorld, device: string) => {
+  expect(marksOf(ctx)).toEqual([[THEIR_BLOCK, `${device} is here`]]);
+  expect(await settle(ctx)).toContain(`${THEIR_BLOCK}  ◂ ${device} is here`);
+});
+
+step("the page shows {string} is typing there", async (ctx: SpaceWorld, device: string) => {
+  expect(marksOf(ctx)).toEqual([[THEIR_BLOCK, `${device} is typing…`]]);
+  expect(await settle(ctx)).toContain(`${THEIR_BLOCK}  ◂ ${device} is typing…`);
 });
 
 const deviceGone = async (ctx: SpaceWorld, device: string) => {
@@ -2459,6 +2489,57 @@ step("the user publishes the page {string} as a site", async (ctx: SpaceWorld, t
 step("the user publishes the page {string} over Tailscale", async (ctx: SpaceWorld, title) => {
   await selectPage(ctx, title);
   await press(ctx, "P");
+});
+
+/** The site the open page or deck gives the link of, as a browser with that link has it. */
+const siteShown = (ctx: SpaceWorld) => {
+  const link = siteRowsOf(pane(ctx)).find((text) => text.startsWith("Site: "));
+  expect(link).toBeDefined();
+  const site = mc(ctx).siteAt(link!.slice("Site: ".length));
+  expect(site).toBeDefined();
+  return site!;
+};
+
+step("the page {string} has an image", (ctx: SpaceWorld, title: string) => {
+  const { id } = mc(ctx).seedImage(currentSpaceId(ctx), "cat.png");
+  mc(ctx).run("space.block.insert", {
+    spaceId: currentSpaceId(ctx),
+    pageId: seedPage(ctx, title),
+    kind: "image",
+    text: "A cat",
+    imageId: id,
+  });
+});
+
+step("the browser shows the image", async (ctx: SpaceWorld) => {
+  await openPage(ctx, "Roadmap");
+  const { snapshot, pictures } = siteShown(ctx);
+  const { id } = mc(ctx).imageNamed("cat.png");
+  expect(snapshot.blocks).toContainEqual(expect.objectContaining({ kind: "image", imageId: id }));
+  expect(pictures).toEqual([expect.objectContaining({ imageId: id })]);
+});
+
+step("the user publishes the deck {string} as a site", async (ctx: SpaceWorld, title: string) => {
+  // Two slides to step through.
+  for (const slide of ["Why", "When"]) {
+    mc(ctx).run("space.slide.insert", {
+      spaceId: currentSpaceId(ctx),
+      deckId: seedDeck(ctx, title),
+      title: slide,
+      body: `${slide}, in short`,
+      ...(slide === "When" ? { afterSlideId: mc(ctx).slideNamed("Why").id } : {}),
+    });
+  }
+  await openDeck(ctx, title);
+  expect(pane(ctx).title).not.toContain("published");
+  await press(ctx, "L");
+  expect(pane(ctx).title).toBe(`deck · ${title} · published`);
+});
+
+step("the browser steps through the slides", (ctx: SpaceWorld) => {
+  const shown = siteShown(ctx).snapshot.slides as Array<{ title: string; body: string }>;
+  expect(shown.map(({ title, body }) => [title, body])).toEqual(slideTable(pane(ctx).rows));
+  expect(shown.map(({ title }) => title)).toEqual(expect.arrayContaining(["Why", "When"]));
 });
 
 step("the page {string} is published as a site", (ctx: SpaceWorld, title: string) => {
