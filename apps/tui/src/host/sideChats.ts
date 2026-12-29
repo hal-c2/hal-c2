@@ -18,7 +18,6 @@ import type { PickRequest } from "./composerState.ts";
 import type { MachineFacts } from "./machineFacts.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 import { threadMachineId } from "./projectCheckouts.ts";
-import { threadKey } from "./sidebarState.ts";
 import { drawnLabel } from "./textDirection.ts";
 import { buildTimelineState, EMPTY_TIMELINE_VIEW, type TimelineLine } from "./timelineState.ts";
 
