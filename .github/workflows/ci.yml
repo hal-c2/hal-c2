@@ -24,10 +24,11 @@ name: CI
 # labelled `main-check` (or comments on the open one) naming the failed jobs and the
 # commits since `verified` (main-check.sh).
 #
-# The main check has up to 76 jobs, so each of its matrices has a `max-parallel`: once its
-# unit tests are through, the five of them (desktop.yml and mobile.yml have one each) run 12
-# jobs at once, which leaves pull requests the other 8 runners. It is done in about two
-# hours, inside the three to the next one. Raise one cap only by lowering another.
+# The main check has up to 76 jobs, so every matrix but the short unit tests has a
+# `max-parallel`: once those are through, the five capped ones (desktop.yml and mobile.yml
+# have one each) run 12 jobs at once, which leaves pull requests the other 8 runners. It is
+# done in about two hours, inside the three to the next one. Raise one cap only by lowering
+# another.
 #
 # On a pull request the first failure stops the run: each job ends with a step that, after a
 # failed step, cancels the whole run (`gh run cancel`), and a matrix fails fast. The failed job
