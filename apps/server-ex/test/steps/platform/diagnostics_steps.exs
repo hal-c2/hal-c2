@@ -982,44 +982,36 @@ defmodule HalC2.Steps.Platform.Diagnostics do
 
   # --- available memory ------------------------------------------------------------
 
-  # Memory moves while the MC reads it, so the MC's figure is checked against
-  # /proc/meminfo read just before and just after a fresh request, within a margin.
+  # The machine's own memory moves as it is read, and the MC says less of it where its own
+  # cgroup is limited (`features/settings/load-balancing.feature` has that), so the figure
+  # is checked on a machine of the test's, most of whose memory holds cached files.
   step "available memory is the figure the operating system reports as available, not merely free",
        context do
     assert context.host["availableMemoryBytes"] > 0
 
     case :os.type() do
       {:unix, :linux} ->
+        root = Mc.tmp_dir(context.mc, "machine")
+        File.mkdir_p!(Path.join(root, "proc"))
+
+        File.write!(Path.join(root, "proc/meminfo"), """
+        MemTotal:       64000000 kB
+        MemFree:         2000000 kB
+        MemAvailable:   48000000 kB
+        Cached:         46000000 kB
+        """)
+
+        put_env(:host_root, root)
         # A reading of its own, not the one shared with the request before it.
         put_env(:host_reading_ttl_ms, 0)
-        before = meminfo()
         {host, context} = rpc!(context, "server.getHostResources")
-        after_ = meminfo()
-        slack = 256 * @mib
-
-        {low, high} = Enum.min_max([before.available, after_.available])
-
-        # MemFree sits far below MemAvailable on a host with any page cache, so a
-        # figure taken from MemFree falls outside this band.
-        assert host["availableMemoryBytes"] in (low - slack)..(high + slack),
-               "#{host["availableMemoryBytes"]} is not MemAvailable (#{inspect(before)} .. #{inspect(after_)})"
-
+        assert host["availableMemoryBytes"] == 48_000_000 * 1024
+        assert host["totalMemoryBytes"] == 64_000_000 * 1024
         context
 
       _ ->
         context
     end
-  end
-
-  defp meminfo do
-    info = File.read!("/proc/meminfo")
-
-    kb = fn key ->
-      [value] = Regex.run(~r/#{key}:\s+(\d+)/, info, capture: :all_but_first)
-      String.to_integer(value) * 1024
-    end
-
-    %{available: kb.("MemAvailable"), free: kb.("MemFree")}
   end
 
   step "it is never above the host's total memory", context do

@@ -443,21 +443,29 @@ defmodule HalC2.Steps.Orchestration.Projects do
   step "a project was imported from a Node server's history", context do
     root = World.git_repo(context, "imported")
 
-    # The `project.created` payload an earlier install wrote: the id is `projectId`.
+    # The `project.created` payload an earlier install wrote: the id is `projectId`. The
+    # model it names there is the install's own pick; the user's comes in an update.
     payload = %{
       "projectId" => "imported",
       "title" => "Imported",
       "workspaceRoot" => root,
-      "defaultModelSelection" => model(),
+      "defaultModelSelection" => %{"instanceId" => "codex", "model" => "gpt-6-astra"},
       "scripts" => [script()],
       "createdAt" => @old,
+      "updatedAt" => @old
+    }
+
+    chosen = %{
+      "projectId" => "imported",
+      "defaultModelSelection" => model(),
       "updatedAt" => @old
     }
 
     source = Path.join(Mc.tmp_dir(context.mc, "mc-log"), "state.sqlite")
 
     World.node_log(source, [
-      {"project", "imported", "project.created", payload, 1_577_836_800_000}
+      {"project", "imported", "project.created", payload, 1_577_836_800_000},
+      {"project", "imported", "project.meta-updated", chosen, 1_577_836_800_000}
     ])
 
     {:ok, _} = HalC2.Import.V2.run(source)

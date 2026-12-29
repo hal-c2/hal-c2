@@ -389,9 +389,7 @@ defmodule HalC2.Steps.Providers.Cursor do
   step "Cursor is working on the user's prompt", context do
     ctx = context |> ready_cursor() |> launch_cursor(@working_on)
 
-    Acp.await_stream(ctx.threads["Cursor"], fn _ ->
-      Enum.any?(log(ctx), &(&1["event"] == "send"))
-    end)
+    Acp.await_log(ctx, "cursor-cursor", fn log -> Enum.any?(log, &(&1["event"] == "send")) end)
 
     # How "the user steers it" (in the Pi steps) steers Cursor.
     Map.put(ctx, :steer, fn ctx ->
@@ -3364,16 +3362,18 @@ defmodule HalC2.Steps.Providers.Cursor do
     ctx
   end
 
+  # Threads continue after a restart by default, which is what reconnects to this one.
   step "the MC restarts and reconnects to that thread", context do
     ctx = %{context | mc: Mc.restart(context.mc), clients: %{}}
     # The restart took the stream this test listened to with it.
     :ok = HalC2.Streams.subscribe(ctx.threads["Cursor"], self(), nil)
-    Acp.follow_up(ctx, "Cursor", "hello")
     ctx
   end
 
   step "recovery follows run-list pagination until it finds the current run", context do
-    assert [_, %{"status" => "completed"}] = Acp.await_runs(context.threads["Cursor"], 2)
+    assert [%{"status" => "interrupted"}, %{"status" => "completed"}] =
+             Acp.await_runs(context.threads["Cursor"], 2)
+
     assert Acp.assistant_text(context.threads["Cursor"]) =~ "Hello from Cursor"
 
     entries = log(context)

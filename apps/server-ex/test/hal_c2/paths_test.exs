@@ -158,13 +158,19 @@ defmodule HalC2.PathsTest do
       assert Paths.canonical(Path.join(dir, "settings.json")) == target
       assert Paths.canonical(Path.join(dir, "hop/../actual.json")) == target
       assert Paths.real(Path.join(dir, "settings.json")) == {:ok, target}
-      # Past what exists the rest is read as written, but a `..` there that leads
-      # back into folders that exist still follows the links in them.
+      # A part that does not exist is kept as written, and a `..` that leads back from it
+      # into folders that exist still follows the links in them.
       assert Paths.canonical(Path.join(dir, "gone/../dotfiles/x")) ==
                Path.join([dir, "dotfiles", "x"])
 
       assert Paths.canonical(Path.join(dir, "gone/../hop/x")) ==
                Path.join([dir, "dotfiles", "subdir", "x"])
+
+      # As does a `..` after one of them.
+      assert Paths.canonical(Path.join(dir, "gone/../hop/..")) == Path.join(dir, "dotfiles")
+
+      assert Paths.canonical(Path.join(dir, "gone/deep/../../hop/../new/x")) ==
+               Path.join([dir, "dotfiles", "new", "x"])
     end
   end
 

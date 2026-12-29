@@ -2954,7 +2954,9 @@ Feature: Claude
     And the skills of a disabled plugin are not
 
   # Upstream #18392: a Claude task list vanished from the composer as soon as a turn settled.
-  @shared @backlog-desktop @backlog-mobile @plugin-claude
+  # Client-only: the MC sends each task as Claude left it, and the composer tells from the run
+  # and the thread's provider what to show of it, so the feature's @mc keeps @backlog-mc.
+  @shared @backlog-mc @backlog-desktop @backlog-mobile @plugin-claude
   Scenario: Claude's unfinished task list stays with the composer between turns
     Given a Claude turn ended with tasks still unfinished
     Then the composer still shows the task list
