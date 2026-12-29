@@ -26,6 +26,9 @@ export interface Place {
   protocol?: number;
   /** It turns the session down. */
   revoked?: boolean;
+  /** It says who is there and then gives no connection: always, or for the next try only. */
+  fails?: boolean;
+  failsOnce?: boolean;
 }
 
 export interface Routes {
@@ -127,6 +130,11 @@ export async function connectedOver(
       sent.push({ ...to, environmentId: idOf(to.origin) });
       if (places.get(to.origin)?.revoked) {
         throw Object.assign(new Error("invalid"), { _tag: "EnvironmentAuthInvalidError" });
+      }
+      const place = places.get(to.origin);
+      if (place?.fails || place?.failsOnce) {
+        delete place.failsOnce;
+        throw new Error("the server is starting");
       }
       return `${to.origin.replace("http", "ws")}/ws?wsTicket=${sent.length}`;
     },

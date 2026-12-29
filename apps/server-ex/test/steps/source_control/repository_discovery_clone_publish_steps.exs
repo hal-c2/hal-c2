@@ -1549,13 +1549,40 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
   # repository, so the clone runs git's real transport and progress.
   step "the user adds a project by cloning {string}", %{args: [url]} = context do
     bare = World.git_remote(context, World.git_repo(context, "shop"))
+    # A page's address too, down to its repository: git is never to ask the host for either.
+    repository = url |> String.split("/") |> Enum.take(5) |> Enum.join("/")
     Shared.put_env("GIT_CONFIG_COUNT", "1")
     Shared.put_env("GIT_CONFIG_KEY_0", "url.file://#{bare}.insteadOf")
-    Shared.put_env("GIT_CONFIG_VALUE_0", url)
+    Shared.put_env("GIT_CONFIG_VALUE_0", repository)
+    Shared.put_env("GIT_ALLOW_PROTOCOL", "file")
 
     context
     |> start_clone(%{"remoteUrl" => url})
     |> Map.put(:remote_url, url)
+  end
+
+  step "{string} is cloned", %{args: [repository]} = context do
+    id = context.clone_id
+    ended = await_clones(&(clone(&1, id)["phase"] in ["done", "failed", "cancelled"]))
+    assert %{"phase" => "done"} = clone(ended, id)
+    assert World.git!(context.dest, ~w(config remote.origin.url)) == repository
+    assert File.exists?(Path.join(context.dest, "README.md"))
+    context
+  end
+
+  # The client suggests it before the MC is asked, from the address the user gave.
+  step "the suggested folder is named {string}", %{args: [folder]} = context do
+    helper =
+      Path.expand("../../../../../packages/client-runtime/src/operations/projects.ts", __DIR__)
+
+    script =
+      "import(process.argv[1]).then((m) => console.log(m.getCloneDirectoryName(process.argv[2])))"
+
+    {out, status} =
+      System.cmd("bun", ["-e", script, helper, context.remote_url], stderr_to_stdout: true)
+
+    assert {status, String.trim(out)} == {0, folder}
+    context
   end
 
   step "the project appears straight away", context do

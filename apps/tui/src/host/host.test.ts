@@ -692,6 +692,83 @@ describe("removing a machine from the cluster", () => {
   });
 });
 
+describe("switching a machine of the cluster off", () => {
+  const member = (off?: boolean) => ({
+    id: "env2",
+    label: "server",
+    addresses: [],
+    connected: true,
+    ...(off === undefined ? {} : { off }),
+  });
+  const offered = (get: ReturnType<typeof boot>["get"]) =>
+    (get("palette").commands as Array<{ title: string }>)
+      .map(({ title }) => title)
+      .filter((title) => title.startsWith("Switch server"));
+
+  it("offers the way there and back, and says why it failed", async () => {
+    const { host, connect, get, cluster, override } = boot();
+    cluster.members = [member(false)];
+    connect();
+    await host.idle();
+    host.dispatch("palette.open");
+    expect(offered(get)).toEqual(["Switch server off"]);
+    host.dispatch("cluster.switch", { id: "env2", on: false });
+    await host.idle();
+    expect(get("status").text).toBe("Switched server off.");
+    expect(offered(get)).toEqual(["Switch server on"]);
+    override("clusterSwitch", async () => {
+      throw new Error("The machine could not be reached.");
+    });
+    host.dispatch("cluster.switch", { id: "env2", on: true });
+    await host.idle();
+    expect(get("status")).toMatchObject({
+      kind: "error",
+      text: "Switch on failed: The machine could not be reached.",
+    });
+    expect(offered(get)).toEqual(["Switch server on"]);
+    host.destroy();
+  });
+
+  it("offers nothing where the MC is from before it", async () => {
+    const { host, connect, get, cluster } = boot();
+    cluster.members = [member()];
+    connect();
+    await host.idle();
+    host.dispatch("palette.open");
+    expect(offered(get)).toEqual([]);
+    host.destroy();
+  });
+
+  it("keeps the machine on while a new thread is being written there", async () => {
+    const { host, connect, emitShell, get, cluster, calls } = boot();
+    cluster.members = [member(false)];
+    connect();
+    const there = {
+      ...project,
+      id: "env2:p1",
+      title: "shop",
+      machine: "server",
+      machineId: "env2",
+    };
+    emitShell(
+      Object.assign(shell([], [there] as never), {
+        machines: [
+          { id: "env1", label: "laptop", online: true },
+          { id: "env2", label: "server", online: true },
+        ],
+      }),
+    );
+    await host.idle();
+    host.dispatch("thread.new", { projectKey: "local:env2:p1" });
+    host.dispatch("composer.text.set", { text: "half a thought" });
+    host.dispatch("cluster.switch", { id: "env2", on: false });
+    await host.idle();
+    expect(calls.filter(({ method }) => method === "clusterSwitch")).toEqual([]);
+    expect(get("status").text).toBe("Send or close the new thread you are writing there first.");
+    host.destroy();
+  });
+});
+
 describe("command palette titles", () => {
   it("uses the desktop/mobile titles for shared actions and keeps keyword search working", () => {
     const { host, connect, get } = boot();

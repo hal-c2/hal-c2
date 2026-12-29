@@ -68,7 +68,7 @@ import { showsCommits } from "./features/commits.ts";
 import { createFeatures, type FeatureOptions } from "./features/index.ts";
 import { createClientActivity } from "./clientActivity.ts";
 import { withFreshRefs } from "./freshRefs.ts";
-import { createClusterController, NO_CLUSTER_STATE } from "./clusterState.ts";
+import { createClusterController, NO_CLUSTER_STATE, switchable } from "./clusterState.ts";
 import { createComposer, type KeptDrafts } from "./composerState.ts";
 import { createCopiedImages } from "./copiedImages.ts";
 import type { LocalFile } from "./uploads.ts";
@@ -1556,7 +1556,7 @@ export function createHost(given: HostOptions): Host {
     openDraft: (projectId) => dispatch("thread.new", { projectKey: projectKey(projectId) }),
     publish: (next) => state.set("addProject", next),
   });
-  // The cluster: status in settings, invite / join / remove from the palette.
+  // The cluster: status in settings, invite / join / remove / switch off from the palette.
   const cluster = createClusterController({
     client,
     store,
@@ -1564,9 +1564,19 @@ export function createHost(given: HostOptions): Host {
     restingMode,
     copyToClipboard: options.copyToClipboard,
     removed: space.machineRemoved,
+    holds: (id) => {
+      const draft = composer!.draft();
+      if (draft?.hasContent && machineOf(draft.projectId) === id)
+        return "Send or close the new thread you are writing there first.";
+      const unsaved = files.unsaved();
+      return unsaved !== null && machineOf(filesProject) === id ? `Save ${unsaved} first.` : null;
+    },
+    // The MC tells of a machine that comes or goes, not of one that was already away.
+    switched: followMachines,
     publish: (next) => {
       state.set("cluster", next);
       if (settingsOpen) publishSettings();
+      sections?.clusterChanged();
       palette.sync();
     },
   });
@@ -1633,6 +1643,8 @@ export function createHost(given: HostOptions): Host {
           environments: options.environments,
           phase: () => connectionPhase,
           blocked: cannotLeave,
+          machines: () => switchable(cluster.state().status),
+          switchMachine: (id, on) => dispatch("cluster.switch", { id, on }),
         }
       : null,
     appVersion: options.appVersion ?? null,

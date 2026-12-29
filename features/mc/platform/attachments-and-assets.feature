@@ -410,7 +410,7 @@ Feature: Attachments and assets served by the MC
 
   # Upstream #27440: a thread with hundreds of images asked for every image's signed URL at once,
   # and over a remote connection the burst queued behind itself.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A thread with many images asks its machine for a few image addresses at a time
     Given the thread "Screenshots" on a remote machine has 300 images
     When the user opens "Screenshots"

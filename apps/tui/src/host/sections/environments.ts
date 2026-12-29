@@ -7,6 +7,7 @@ import {
   type McTarget,
   type PairingInput,
 } from "../../mcDiscovery.ts";
+import { printable } from "../../controlCharacters.ts";
 import { firstRanked, mcpAddress, mcpCommand } from "../../mcpAddress.ts";
 import type {
   SectionHost,
@@ -14,6 +15,7 @@ import type {
   SectionTone,
   SettingsSection,
 } from "../settingsSections.ts";
+import type { switchable } from "../clusterState.ts";
 import { errorText, tickets } from "./shared.ts";
 
 // Settings → Environments: the MCs this terminal client can connect to. Enter
@@ -21,6 +23,10 @@ import { errorText, tickets } from "./shared.ts";
 // page asks each environment once whether it answers; nothing asks again while
 // it is open. A switch signs in to the new environment before the old one is
 // left, so a failed one changes nothing.
+//
+// Below them, the other machines of this MC's cluster, each switched off and on
+// for the whole cluster by its MC, which keeps the choice. One that is off is
+// not asked anything here either, though this client is paired with it.
 
 const ROUTES: Readonly<Record<EnvironmentRoute, string>> = {
   thisMachine: "This machine",
@@ -46,6 +52,8 @@ const PHASES: Readonly<Record<TuiConnectionPhase, string>> = {
 /** What the one question asked of an environment came to: the address it was reached at, or why not. */
 type Check = "checking" | { readonly at: string } | { readonly error: unknown };
 
+const OFF = { text: "switched off", tone: "dim" } as const;
+
 const checkText = (check: Check): { readonly text: string; readonly tone: SectionTone } => {
   if (check === "checking") return { text: "checking…", tone: "dim" };
   if ("at" in check) return { text: "reachable", tone: "text" };
@@ -63,6 +71,9 @@ export function environmentsSection(
     readonly phase: () => TuiConnectionPhase;
     /** Why this environment cannot be left now, or null: leaving would lose something. */
     readonly blocked: () => string | null;
+    /** The other machines of the cluster that can be switched off, as last read. */
+    readonly machines: () => ReturnType<typeof switchable>;
+    readonly switchMachine: (id: string, on: boolean) => void;
   },
 ): SettingsSection {
   const { environments } = options;
@@ -85,6 +96,19 @@ export function environmentsSection(
     if (!holds()) return;
     known = listed;
     host.refresh();
+  };
+
+  /** Its MC is a machine of the cluster the user switched off: the client leaves it alone. */
+  const isOff = (key: string) => options.machines().some(({ id, off }) => off && id === key);
+
+  /** Asks an environment whether it answers, once while the page is open. */
+  const ask = (environment: KnownEnvironment, holds: () => boolean): Promise<void> => {
+    const { key, current } = environment;
+    if (isOff(key)) checking.delete(key);
+    if (current || isOff(key) || checking.has(key)) return Promise.resolve();
+    const asked = check(environment, holds);
+    checking.set(key, asked);
+    return asked;
   };
 
   const check = async ({ key }: KnownEnvironment, holds: () => boolean) => {
@@ -151,8 +175,14 @@ export function environmentsSection(
     );
   };
 
+  const askAll = () => {
+    const holds = requests.held("page");
+    return Promise.all(known.map((environment) => ask(environment, holds)));
+  };
+
   const activate = ({ key, label, current }: KnownEnvironment) => {
     if (current) host.status(`Already on ${label}.`);
+    else if (isOff(key)) host.status(`${label} is switched off. Switch it on first.`, "warning");
     else
       go({ going: `Connecting to ${label}`, failed: `Could not connect to ${label}` }, key, () =>
         environments.reach(key),
@@ -242,7 +272,9 @@ export function environmentsSection(
           text: PHASES[options.phase()],
           tone: options.phase() === "connected" ? ("success" as const) : ("warning" as const),
         }
-      : checkText(checks.get(key) ?? "checking");
+      : isOff(key)
+        ? OFF
+        : checkText(checks.get(key) ?? "checking");
     return [
       {
         kind: "row",
@@ -288,6 +320,18 @@ export function environmentsSection(
     ];
   };
 
+  const machineRows = (): SectionItem[] =>
+    options.machines().map(({ id, label, connected, off }) => ({
+      kind: "row",
+      id: `environment-switch-${id}`,
+      label: printable(label),
+      value: off
+        ? `${OFF.text} · Enter switches it on`
+        : `${connected ? "connected" : "offline"} · Enter switches it off`,
+      tone: off || !connected ? "dim" : "success",
+      run: () => options.switchMachine(id, off),
+    }));
+
   const adding: ReadonlyArray<SectionItem> = [
     { kind: "heading", text: "Add an environment" },
     {
@@ -329,20 +373,12 @@ export function environmentsSection(
       checks.clear();
       checking.clear();
       copied = null;
-      const holds = requests.held("page");
-      void host.track(
-        list().then(() =>
-          Promise.all(
-            known
-              .filter((environment) => !environment.current)
-              .map((environment) => {
-                const asked = check(environment, holds);
-                checking.set(environment.key, asked);
-                return asked;
-              }),
-          ),
-        ),
-      );
+      void host.track(list().then(askAll));
+    },
+    // One switched back on is asked what one that was on already answered.
+    clusterChanged: () => {
+      void host.track(askAll());
+      host.refresh();
     },
     close: () => {
       if (going !== null) host.status("Stopped connecting.");
@@ -356,7 +392,18 @@ export function environmentsSection(
         // Nothing to choose until the list is read, so the page opens on its first environment.
         ...(known.length === 0
           ? []
-          : [...known.flatMap(rowsFor), { kind: "blank" } as const, ...adding]),
+          : [
+              ...known.flatMap(rowsFor),
+              { kind: "blank" } as const,
+              ...(machineRows().length === 0
+                ? []
+                : [
+                    { kind: "heading", text: "Machines of this cluster" } as const,
+                    ...machineRows(),
+                    { kind: "blank" } as const,
+                  ]),
+              ...adding,
+            ]),
         ...(failure !== null && failure.key === null
           ? [{ kind: "note", text: failure.text, tone: "error" } as const]
           : []),

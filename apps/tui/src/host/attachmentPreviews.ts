@@ -79,6 +79,9 @@ export async function fetchStart(url: string, max: number) {
   return { bytes: Buffer.concat(chunks).subarray(0, max), truncated: length > max };
 }
 
+/** Addresses asked for at once: a thread with hundreds of images would hold up all else it asks. */
+export const MOST_ADDRESSES_ASKED = 6;
+
 interface Entry {
   link: AttachmentLink;
   /** When the link was resolved (epoch ms); null while it is still being asked for. */
@@ -117,6 +120,37 @@ export function createAttachmentPreviews(options: {
     return promise;
   };
 
+  let asking = 0;
+  /** What waits its turn, the last wanted first: a thread opens at its end, and shows that. */
+  const waiting: Array<{ readonly ask: () => void; readonly leave: () => void }> = [];
+  const askNext = () => {
+    const next = asking < MOST_ADDRESSES_ASKED ? waiting.pop() : undefined;
+    if (next === undefined) return;
+    next.ask();
+    askNext();
+  };
+  const address = (id: string, entry: Entry): Promise<string | null> =>
+    new Promise((resolve) => {
+      waiting.push({
+        ask: () => {
+          asking += 1;
+          void askForUrl(client, id, entry.servedAs)
+            .catch(() => null)
+            .then((url) => {
+              asking -= 1;
+              resolve(url);
+              askNext();
+            });
+        },
+        leave: () => {
+          if (entry.link.state === "pending") entries.delete(id);
+          resolve(null);
+        },
+      });
+      // Once all that is drawn with it is known, so that the last of it goes first.
+      queueMicrotask(askNext);
+    });
+
   const start = (id: string, kind: Entry["kind"], file: Partial<ServedAs> = {}): Entry => {
     const { name, mimeType } = file;
     const servedAs = kind === "file" && name && mimeType ? { name, mimeType } : undefined;
@@ -136,7 +170,7 @@ export function createAttachmentPreviews(options: {
     entry.resolvedAt = null;
     void track(
       (async () => {
-        const url = await askForUrl(client, attachmentId, entry.servedAs).catch(() => null);
+        const url = await address(attachmentId, entry);
         if (entries.get(attachmentId) !== entry) return;
         if (!url && previous.state === "ready") {
           entry.resolvedAt = nowMs() - ATTACHMENT_LINK_TTL_MS + REFRESH_RETRY_MS;
@@ -170,6 +204,8 @@ export function createAttachmentPreviews(options: {
       return { link, image, draws: image !== null || (options.inlineImages && !lost) };
     },
     forgetFailures: () => {
+      // The thread they waited for is not on screen now; it asks again when it is.
+      for (const { leave } of waiting.splice(0)) leave();
       for (const [id, entry] of entries) {
         if (entry.failed || entry.link.state === "unavailable") entries.delete(id);
       }

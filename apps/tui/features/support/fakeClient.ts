@@ -562,6 +562,13 @@ export function fakeClient({
       cluster.members = cluster.members.filter((member) => member.id !== id);
       return clusterStatus();
     },
+    // Off, a member stays listed and is out of reach; on, it is reached again.
+    clusterSwitch: async (id: string, on: boolean) => {
+      cluster.members = cluster.members.map((member) =>
+        member.id === id ? { ...member, off: !on, connected: on } : member,
+      );
+      return clusterStatus();
+    },
     // Each connected member on another version takes this one, or says why not.
     clusterUpdate: async () => {
       const version = cluster.version ?? "";

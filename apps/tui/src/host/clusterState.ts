@@ -33,6 +33,17 @@ export const otherVersions = (status: TuiClusterState["status"]) =>
       )
     : [];
 
+/**
+ * The other machines the user can switch off and on. An MC from before that does not say
+ * whether a member is off, and is offered no switch.
+ */
+export const switchable = (status: TuiClusterState["status"]) =>
+  status?.clustered
+    ? status.members.flatMap(({ off, ...member }) =>
+        off === undefined ? [] : [{ ...member, off }],
+      )
+    : [];
+
 /** What the loopback hint tells the user to do instead. */
 export const LOCAL_ONLY_HINT =
   "Only this machine can open it: the MC listens on loopback. Invite over Tailscale instead.";
@@ -56,8 +67,8 @@ export function updateSummary(result: ClusterUpdateResult): { text: string; fail
 
 /**
  * The cluster from the terminal: status in settings, and invite, join,
- * remove and sending this machine's version to the others from the
- * palette. The MC does the work (`cluster.*`); this reads the status again when the MC says a machine came or went, when settings
+ * remove, switching a machine off or on, and sending this machine's version to
+ * the others from the palette. The MC does the work (`cluster.*`); this reads the status again when the MC says a machine came or went, when settings
  * or the palette open, and after each change.
  */
 export function createClusterController(ctx: {
@@ -69,6 +80,10 @@ export function createClusterController(ctx: {
   readonly publish: (state: TuiClusterState) => void;
   /** The user took the machine `id` out of the cluster: it is gone, not only out of reach. */
   readonly removed?: (id: string) => void;
+  /** Why the machine `id` cannot be switched off now, or null: its projects go, and what is unsaved in one. */
+  readonly holds?: (id: string) => string | null;
+  /** The user switched a machine off or on. */
+  readonly switched?: () => void;
 }) {
   const { client, store } = ctx;
   let current = NO_CLUSTER_STATE;
@@ -148,7 +163,21 @@ export function createClusterController(ctx: {
   };
 
   const members = () => (current.status?.clustered ? current.status.members : []);
+  const labelOf = (id: string) => members().find((member) => member.id === id)?.label ?? id;
   const behind = () => otherVersions(current.status);
+
+  const switchMember = (id: string, on: boolean) => {
+    const held = on ? null : (ctx.holds?.(id) ?? null);
+    if (held !== null) return store.setStatus(held, "warning");
+    const label = labelOf(id);
+    const way = on ? "on" : "off";
+    change(
+      client.clusterSwitch(id, on),
+      `Switched ${label} ${way}.`,
+      `Switch ${way} failed`,
+      ctx.switched,
+    );
+  };
 
   // Members restart or load the version in place, so the cluster is read again after.
   const update = () => {
@@ -205,6 +234,13 @@ export function createClusterController(ctx: {
             },
           ]
         : []),
+      ...switchable(current.status).map(({ id, label, off }) => ({
+        id: `cluster.switch.${id}`,
+        title: `Switch ${label} ${off ? "on" : "off"}`,
+        keywords: "cluster member machine environment connect disconnect enable disable",
+        action: "cluster.switch",
+        payload: { id, on: off },
+      })),
       ...members().map((member) => ({
         id: `cluster.remove.${member.id}`,
         title: `Remove ${member.label} from the cluster`,
@@ -246,10 +282,16 @@ export function createClusterController(ctx: {
         case "cluster.update":
           update();
           return true;
+        case "cluster.switch": {
+          const id = field("id");
+          const on = field("on");
+          if (typeof id === "string" && typeof on === "boolean") switchMember(id, on);
+          return true;
+        }
         case "cluster.remove": {
           const id = field("id");
           if (typeof id !== "string") return true;
-          const label = members().find((member) => member.id === id)?.label ?? id;
+          const label = labelOf(id);
           change(
             client.clusterRemove(id),
             `Removed ${label} from the cluster.`,

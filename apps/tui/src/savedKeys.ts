@@ -20,6 +20,7 @@ import {
   type KeymapLayer,
   movedInFile,
   reboundLayers,
+  SEND_AND_START_NEW,
   splitChords,
   withAddedKeys,
 } from "./keymap.ts";
@@ -72,7 +73,7 @@ export const COMMAND_ACTIONS: Record<StaticCommand, string | null> = {
   "shellLayout.back": null,
   "composer.stash": "composer.stash",
   "composer.sendAlternate": null,
-  "composer.sendBackground": null,
+  "composer.sendBackground": SEND_AND_START_NEW,
   "composer.host": null,
   "composer.effort": "composer.effortPicker.toggle",
   "composer.increaseEffort": "composer.increaseEffort",

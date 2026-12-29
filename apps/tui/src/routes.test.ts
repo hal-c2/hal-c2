@@ -142,7 +142,8 @@ it("ranks this machine, the local network, the tailnet and then everything else"
   expect(routeRank("http://100.64.0.5:1", "lan")).toBe(1);
 });
 
-type Answer = "answers" | "refuses" | "silent" | "breaks";
+/** "breaks" is no use now and may be soon, "blocked" is none until the user acts. */
+type Answer = "answers" | "refuses" | "silent" | "breaks" | "blocked";
 
 /** A walk over routes that do as `answers` says after `delays`, on a clock the test moves. */
 function walking(answers: ReadonlyArray<Answer>, delays: ReadonlyArray<number>, ends?: number) {
@@ -169,11 +170,12 @@ function walking(answers: ReadonlyArray<Answer>, delays: ReadonlyArray<number>, 
         use: (route) =>
           Effect.suspend(() => {
             used.push({ route, at: now });
-            return answers[route] === "breaks"
-              ? Effect.fail(`broke ${route}`)
+            return answers[route] === "breaks" || answers[route] === "blocked"
+              ? Effect.fail(`${answers[route]} ${route}`)
               : Effect.succeed(route);
           }),
         ends: (error) => error === `no ${ends}`,
+        soonAgain: (error) => error.startsWith("breaks"),
       }),
     ),
     clock,
@@ -220,13 +222,32 @@ describe("trying the addresses of an environment", () => {
     expect(walk.used).toEqual([]);
   });
 
+  it("waits for no silent one past the head start once another was used in vain", async () => {
+    const walk = walking(["breaks", "silent"], [5, 0]);
+    let over = false;
+    void walk.outcome.then(() => (over = true));
+    await walk.pass(HEAD_START_MS - 1);
+    expect(over).toBe(false);
+    await walk.pass(1);
+    expect(await walk.outcome).toMatchObject({ failure: [{ route: 0, error: "breaks 0" }] });
+  });
+
+  it.each([["refuses"], ["blocked"]] as const)(
+    "waits for a silent one when the other %s",
+    async (other) => {
+      const walk = walking([other, "answers"], [5, 700]);
+      await walk.pass(700);
+      expect(await walk.outcome).toMatchObject({ success: 1 });
+    },
+  );
+
   it("holds its promises whatever order the addresses answer in", async () => {
     let seed = 20_261_229;
     const random = (below: number) => {
       seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
       return (seed >>> 8) % below;
     };
-    const kinds: Answer[] = ["answers", "refuses", "silent", "breaks"];
+    const kinds: Answer[] = ["answers", "refuses", "silent", "breaks", "blocked"];
     for (let run = 0; run < 60; run++) {
       const answers = Array.from({ length: 1 + random(4) }, () => kinds[random(4)]!);
       // Coarse, so that answers often come together and at the end of the head start.
@@ -234,22 +255,42 @@ describe("trying the addresses of an environment", () => {
       const walk = walking(answers, delays);
       const said = `run ${run}: ${answers.map((a, i) => `${a}@${delays[i]}`).join(", ")}`;
       await walk.pass(801);
-      const works = answers.flatMap((answer, route) => (answer === "answers" ? [route] : []));
+      // Once one broke, only what answered by the end of the head start or before it is tried.
+      const broke = answers.flatMap((answer, at) => (answer === "breaks" ? [delays[at]!] : []));
+      const until = Math.max(HEAD_START_MS, Math.min(...broke));
+      const inTime = (route: number) => broke.length === 0 || delays[route]! < until;
+      const works = answers.flatMap((answer, route) =>
+        answer === "answers" && inTime(route) ? [route] : [],
+      );
+      // Heard at that very moment, one may have been tried or not.
+      const may = answers.flatMap((answer, route) =>
+        answer === "answers" && delays[route] === until ? [route] : [],
+      );
       const order = walk.used.map(({ route }) => route);
       expect(new Set(order).size, said).toBe(order.length);
       if (works.length === 0) {
-        if (answers.includes("silent")) continue;
-        const { failure } = (await walk.outcome) as unknown as {
-          failure: Array<{ route: number }>;
+        if (answers.includes("silent") && broke.length === 0) continue;
+        const ended = (await walk.outcome) as unknown as {
+          failure?: Array<{ route: number }>;
+          success?: number;
         };
-        expect(
-          failure.map(({ route }) => route),
-          said,
-        ).toEqual([...answers.keys()]);
+        if (ended.failure === undefined) {
+          expect(may, said).toContain(ended.success!);
+          continue;
+        }
+        const failed = ended.failure.map(({ route }) => route);
+        expect(failed, said).toEqual(
+          [...answers.keys()].filter(
+            (route) => (inTime(route) && answers[route] !== "silent") || failed.includes(route),
+          ),
+        );
+        expect(failed, said).toSatisfy((all: number[]) =>
+          all.every((route) => broke.length === 0 || delays[route]! <= until),
+        );
         continue;
       }
       const { success } = (await walk.outcome) as unknown as { success: number };
-      expect(works, said).toContain(success);
+      expect([...works, ...may], said).toContain(success);
       for (const { route, at: when } of walk.used) {
         // Nothing nearer had answered and was passed over.
         const passedOver = answers

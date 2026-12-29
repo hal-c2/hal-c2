@@ -138,6 +138,8 @@ export type WalkFailure<R, E> = ReadonlyArray<{ readonly route: R; readonly erro
  * used when those before it have failed or their head start is over, so a dead address holds
  * nothing up, and those that answered are used before any that is still silent. `ends` says
  * that a failure is the environment's own, which another address would not change.
+ * `soonAgain` says that an address used in vain is worth another try soon: the walk then ends
+ * without waiting for those still silent after the head start, which `failures` leaves out.
  */
 export const walkRoutes = <R, P, A, E, S>(
   routes: ReadonlyArray<R>,
@@ -145,6 +147,7 @@ export const walkRoutes = <R, P, A, E, S>(
     readonly probe: (route: R) => Effect.Effect<P, E>;
     readonly use: (route: R, probed: P) => Effect.Effect<A, E, S>;
     readonly ends?: (error: E) => boolean;
+    readonly soonAgain?: (error: E) => boolean;
   },
 ): Effect.Effect<A, WalkFailure<R, E>, S> =>
   Effect.gen(function* () {
@@ -172,6 +175,7 @@ export const walkRoutes = <R, P, A, E, S>(
         );
       }
       let headStart = true;
+      let leavesSilent = false;
       for (;;) {
         const best = Math.min(...answered.keys());
         const ready = answered.size > 0 && !(headStart && [...silent].some((at) => at < best));
@@ -182,7 +186,8 @@ export const walkRoutes = <R, P, A, E, S>(
           if (used._tag === "Success") return used.success;
           failed.set(best, used.failure);
           if (options.ends?.(used.failure)) return yield* Effect.fail(failures());
-        } else if (silent.size === 0) {
+          leavesSilent ||= options.soonAgain?.(used.failure) === true;
+        } else if (silent.size === 0 || (leavesSilent && !headStart && answered.size === 0)) {
           return yield* Effect.fail(failures());
         }
         // After a try, what was heard meanwhile; otherwise there is only waiting left.

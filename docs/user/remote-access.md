@@ -132,7 +132,9 @@ Cluster page stops every member from admitting it, and its projects and threads 
 the sidebar.
 
 Switching a machine off on the Cluster page hides it and its threads on every member but
-keeps it listed, so switching it back on reconnects it without a new invite. A machine
+keeps it listed, so switching it back on reconnects it without a new invite. In the terminal
+client, choose the machine under **Machines of this cluster** on the Environments page, or
+**Switch** it **off** or **on** from the command palette. A machine
 that has not answered for five minutes is marked offline and tried only every few
 minutes; the thread notice about it offers **Reconnect** to try at once, and after 20
 seconds unavailable, **Disconnect** to switch it off. The machine the app runs on

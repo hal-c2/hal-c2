@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 
 import type { ServerDirectEndpoint } from "@hal-c2/contracts";
 
+import { HEAD_START_MS } from "../../../src/routes.ts";
 import { step } from "../../steps.ts";
 import {
   baseDir,
@@ -288,5 +289,78 @@ step(
       lent ? [[ctx.learned!, SESSION]] : [],
     );
     expect(routes.asked.some(({ origin }) => origin === ctx.learned)).toBe(lent);
+  },
+);
+
+// --- A silent address beside one that fails -------------------------------------------------
+
+const DIRECT = "https://mc.example.com";
+/** The client's waits before its first and second try. */
+const WAITS = [1_000, 2_000] as const;
+
+step(
+  "an environment has a direct route and a second route that stayed silent for its reachability check",
+  async (ctx: RoutesWorld) => {
+    ctx.routes = await connectedOver(ctx, { [DIRECT]: SESSION, [LAN]: SESSION });
+    expect(ctx.routes.at()).toBe(DIRECT);
+  },
+);
+
+step(
+  "the direct route fails with a retryable error during reconnect",
+  async ({ routes }: RoutesWorld) => {
+    const { places, connection, asked, sent } = routes!;
+    // It says who it is, and then cannot give the client a connection.
+    places.set(DIRECT, { answer: "answers", failsOnce: true });
+    asked.length = 0;
+    sent.length = 0;
+    await connection.drop();
+  },
+);
+
+step(
+  "the client skips the silent route instead of waiting out its full descriptor timeout",
+  async ({ routes }: RoutesWorld) => {
+    const { connection, pass, now, asked, sent, at } = routes!;
+    const before = connection.connects.length;
+    const since = now();
+    await pass(30_000, () => connection.connects.length > before);
+    expect(at()).toBe(DIRECT);
+    expect(sent.map(({ origin }) => origin)).toEqual([DIRECT, DIRECT]);
+    // Both were asked each time; nobody waited the ten seconds the silent one has.
+    expect(asked.filter(({ origin }) => origin === LAN)).toHaveLength(2);
+    // It is the nearer one, so each try gives it its head start, and no more.
+    expect(now() - since).toBe(WAITS[0] + HEAD_START_MS + WAITS[1] + HEAD_START_MS);
+  },
+);
+
+/** As `reconnected`, for a client whose waits have grown with each connection lost so soon. */
+async function comeBack({ connection, pass }: Routes): Promise<void> {
+  const before = connection.connects.length;
+  await connection.drop();
+  await pass(2 * MINUTE, () => connection.connects.length > before);
+}
+
+step(
+  "the silent route is still tried when no other route was attempted or the only other failure is blocked",
+  async ({ routes }: RoutesWorld) => {
+    const { places, at } = routes!;
+    const slow = 3_000;
+    for (const direct of [
+      // Nobody there to attempt, then one that turns the session down.
+      { answer: "refuses" },
+      { answer: "answers", revoked: true },
+      // And one that never gets better holds a slow one up for a single try.
+      { answer: "answers", fails: true },
+    ] as const) {
+      places.set(DIRECT, { answer: "answers" });
+      places.delete(LAN);
+      if (at() !== DIRECT) await comeBack(routes!);
+      expect(at()).toBe(DIRECT);
+      places.set(LAN, { answer: "answers", afterMs: slow });
+      places.set(DIRECT, direct);
+      await comeBack(routes!);
+      expect(at()).toBe(LAN);
+    }
   },
 );

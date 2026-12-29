@@ -1,0 +1,54 @@
+{
+  "pages": [
+    ["https://github.com/acme/shop/tree/main", "https://github.com/acme/shop"],
+    ["https://github.com/acme/shop/tree/feat/new/cart", "https://github.com/acme/shop"],
+    ["https://github.com/acme/shop/blob/main/README.md?plain=1#L3", "https://github.com/acme/shop"],
+    ["https://github.com/acme/shop/tree/release.git", "https://github.com/acme/shop"],
+    ["https://www.GitHub.com/acme/shop/tree/main", "https://www.GitHub.com/acme/shop"],
+    ["https://me:t0k@github.com/acme/shop/tree/main", "https://me:t0k@github.com/acme/shop"],
+    ["https://gitlab.com/group/shop/-/tree/main", "https://gitlab.com/group/shop"],
+    [
+      "https://gitlab.com/group/sub/deep/shop/-/blob/fix/a/lib/x.git",
+      "https://gitlab.com/group/sub/deep/shop"
+    ],
+    ["https://gitlab.com/src/branch/shop/-/tree/main", "https://gitlab.com/src/branch/shop"],
+    [
+      "https://git.example.org:8443/group/shop/-/tree/main",
+      "https://git.example.org:8443/group/shop"
+    ],
+    ["http://[2001:db8::1]:3000/group/shop/-/tree/main", "http://[2001:db8::1]:3000/group/shop"],
+    ["https://codeberg.org/acme/shop/src/branch/fix/cart", "https://codeberg.org/acme/shop"],
+    ["https://codeberg.org/acme/shop/src/tag/v1/README.md", "https://codeberg.org/acme/shop"],
+    [
+      "https://forgejo.example.org/acme/shop/src/commit/abc123",
+      "https://forgejo.example.org/acme/shop"
+    ],
+    ["https://bitbucket.org/acme/shop/src/main/", "https://bitbucket.org/acme/shop"]
+  ],
+  "addresses": [
+    "https://github.com/acme/shop",
+    "https://github.com/acme/shop.git",
+    "https://github.com/acme/tree",
+    "https://github.com/acme/shop/tree",
+    "https://github.com/acme/shop.git?ref=main#readme",
+    "https://gitlab.com/group/tree/main/shop",
+    "https://gitlab.com/acme/shop/src/branch/main.git",
+    "https://gitlab.com/acme/shop/src/branch/main",
+    "https://git.example.org/acme/shop/src/branch/main",
+    "https://git.example.org/acme/shop/tree/main",
+    "https://git.example.org/a/b/-/tree/main.git",
+    "https://git.example.org/acme/shop/src/branch/main/-/tree/x",
+    "https://git.example.org/a/-/tree/main",
+    "https://codeberg.org/git/src/src/branch/shop.git",
+    "https://codeberg.org/acme/shop/src/main",
+    "https://dev.azure.com/org/project/_git/shop",
+    "https://github.com.example.org/acme/shop/tree/main",
+    "git@github.com:acme/shop/tree/main",
+    "ssh://git@github.com/acme/shop/tree/main",
+    "file:///srv/acme/shop/-/tree/main",
+    "/srv/github.com/acme/shop/tree/main",
+    "C:\\github.com\\acme\\shop\\tree\\main",
+    "acme/shop",
+    ""
+  ]
+}

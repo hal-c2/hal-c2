@@ -3,6 +3,9 @@
 // reference grouped by context that the Settings overlay lists. Every chord a
 // layer binds must appear in the reference (`chords`); keymap.test.ts checks it.
 
+/** Sends the prompt as Enter does, and opens a fresh new-thread draft. */
+export const SEND_AND_START_NEW = "composer.submit.startNew";
+
 /** The keys that can follow the leader (^X), and the host action each runs. */
 export const LEADER_ACTIONS: ReadonlyArray<{
   readonly key: string;
@@ -12,6 +15,12 @@ export const LEADER_ACTIONS: ReadonlyArray<{
   readonly action: string;
 }> = [
   { key: "n", short: "new", title: "New thread", action: "thread.new" },
+  {
+    key: "u",
+    short: "send + new",
+    title: "Send and start a new thread",
+    action: SEND_AND_START_NEW,
+  },
   { key: "k", short: "commands", title: "Command palette", action: "palette.open" },
   { key: "f", short: "filter", title: "Filter threads", action: "sidebar.filter.focus" },
   { key: "/", short: "find", title: "Find in thread", action: "thread.find.open" },
@@ -109,6 +118,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         chords: [
           "ctrl+x",
           "n",
+          "u",
           "k",
           "f",
           "/",
@@ -178,6 +188,11 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         keys: "Enter",
         description: "Send the reply · on a Space page: write a block, or ask an agent",
         chords: ["return"],
+      },
+      {
+        keys: "^X u · Ctrl+Alt+Enter",
+        description: "Send, and start a new thread (the second where the terminal can send it)",
+        chords: ["ctrl+alt+return"],
       },
       {
         keys: "↑/↓",
@@ -557,6 +572,7 @@ const COMPOSE: KeymapLayer = {
   "ctrl+u": "userInput.reopen",
   escape: "composer.escape",
   return: "composer.submit",
+  "ctrl+alt+return": SEND_AND_START_NEW,
 };
 /** An open thread's prompt: what acts on the thread itself is not a new thread's. */
 const CONVERSATION: KeymapLayer = {

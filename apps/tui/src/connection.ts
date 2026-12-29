@@ -666,16 +666,27 @@ export const makeTuiSupervisor = (
         }
       });
 
+    /** The last walk left silent addresses out: this one waits for them, as one may only be slow. */
+    let leftSilent = false;
     const runConnection = Effect.gen(function* () {
+      const known = routes();
+      const waits = leftSilent;
+      leftSilent = false;
       const first =
         generation === 0 && attempt === 1
           ? yield* openAt(start, options.orchestrationProtocolVersion)
-          : yield* walkRoutes(routes(), {
+          : yield* walkRoutes(known, {
               probe: check,
               use: openAt,
               ends: (error) =>
                 error._tag === "ConnectionBlockedError" && error.reason === "unsupported",
-            }).pipe(Effect.mapError(walkError));
+              soonAgain: (error) => !waits && error._tag === "ConnectionTransientError",
+            }).pipe(
+              Effect.mapError((failures) => {
+                leftSilent = !waits && failures.length < known.length;
+                return walkError(failures);
+              }),
+            );
       return yield* holding(first, nearer);
     });
 
@@ -1054,6 +1065,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly clusterInvite: (input: ClusterInviteInput) => Promise<ClusterInvite>;
   readonly clusterJoin: (link: string) => Promise<ClusterStatus>;
   readonly clusterRemove: (id: string) => Promise<ClusterStatus>;
+  /** Switches a machine of the cluster off, or back on, for every member; the MC keeps the choice. */
+  readonly clusterSwitch: (id: string, on: boolean) => Promise<ClusterStatus>;
   /** Has every connected member on another version take the one this machine runs. */
   readonly clusterUpdate: () => Promise<ClusterUpdateResult>;
   /** The other machines of the cluster a thread could move to, and their projects. */
@@ -1774,6 +1787,7 @@ export function makeTuiClient(
     clusterInvite: (input) => runtime.runPromise(request(WS_METHODS.clusterInvite, input)),
     clusterJoin: (link) => runtime.runPromise(request(WS_METHODS.clusterJoin, { link })),
     clusterRemove: (id) => runtime.runPromise(request(WS_METHODS.clusterRemove, { id })),
+    clusterSwitch: (id, on) => runtime.runPromise(request(WS_METHODS.clusterSwitch, { id, on })),
     clusterUpdate: () => runtime.runPromise(request(WS_METHODS.clusterUpdate, {})),
     moveDestinations: (threadId) =>
       runtime

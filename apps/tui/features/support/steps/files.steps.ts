@@ -15,6 +15,7 @@ import type { Environment } from "../environment.ts";
 import { project, shell } from "../fakeClient.ts";
 import { PREVIEW_FILES } from "../filePreviewFixtures.ts";
 import { chooseCommand } from "../threadUi.ts";
+import { manyImagesOpener } from "./timeline-attachments.steps.ts";
 import { heavyThreadOpener } from "./heavy-runs.steps.ts";
 import { foldOpener } from "./timeline-holds.steps.ts";
 import { limitedThreadOpener } from "./limited-threads.steps.ts";
@@ -318,6 +319,8 @@ step("the user opens {string}", (ctx: FilesWorld, label: string) => {
   if (fold) return fold();
   const limited = limitedThreadOpener(ctx, label);
   if (limited) return limited();
+  const images = manyImagesOpener(ctx, label);
+  if (images) return images();
   const heavy = heavyThreadOpener(ctx, label);
   if (heavy) return heavy();
   const served = servedThreadOpener(ctx, label);

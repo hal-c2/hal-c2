@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import type { ClusterStatus } from "@hal-c2/contracts";
+import type { ClusterMember, ClusterStatus } from "@hal-c2/contracts";
 
 import { filesOnMachine, makeClusterClient } from "./clusterClient.ts";
 import {
@@ -71,6 +71,10 @@ function machine(name: string, status?: () => ClusterStatus) {
     },
     clusterStatus: () =>
       status ? Promise.resolve(status()) : Promise.reject(new Error("no cluster")),
+    clusterSwitch: (id: string, on: boolean) => {
+      calls.push(`clusterSwitch ${id} ${on}`);
+      return Promise.resolve(status!());
+    },
     findThread: (threadId: string, _environmentId: string, signal?: AbortSignal) => {
       calls.push(`find ${threadId}`);
       if (signal?.aborted) return Promise.reject(signal.reason);
@@ -279,7 +283,7 @@ function machine(name: string, status?: () => ClusterStatus) {
   };
 }
 
-const member = (id: string, label: string, connected: boolean, off = false) => ({
+const member = (id: string, label: string, connected: boolean, off = false): ClusterMember => ({
   id,
   label,
   addresses: [],
@@ -463,6 +467,91 @@ describe("makeClusterClient", () => {
     setStatus(cluster([member("env-desktop", "desktop", true), server(false)]));
     await client.clusterStatus();
     expect(last().machines?.map((entry) => entry.off)).toEqual([undefined, undefined, undefined]);
+  });
+
+  describe("switching a machine off", () => {
+    const desk = (off: boolean, connected = !off) =>
+      cluster([
+        { ...member("env-desktop", "desktop", connected), off },
+        member("env-server", "server", false),
+      ]);
+    const lists = async () => {
+      const made = await clustered();
+      made.setStatus(desk(false));
+      await made.client.clusterStatus();
+      made.laptop.pushShell(shell([{ id: "p1" }], [{ id: "alpha" }]));
+      made.desktop.pushShell(shell([{ id: "p1" }], [{ id: "beta" }]));
+      expect(rows(made.last())).toEqual(["alpha@laptop", "beta@desktop"]);
+      made.connected.length = 0;
+      return made;
+    };
+
+    it("takes its rows away and leaves it alone, until it is switched back on", async () => {
+      const { laptop, desktop, client, last, connected, setStatus } = await lists();
+      setStatus(desk(true));
+      await client.clusterSwitch("env-desktop", false);
+      expect(laptop.calls).toEqual(["clusterSwitch env-desktop false"]);
+      expect(desktop.calls).toEqual(["dispose"]);
+      expect(rows(last())).toEqual(["alpha@laptop"]);
+      expect(last().projects.map(({ id }) => String(id))).toEqual(["p1"]);
+      // Whatever its MC says of it, the user's choice stands.
+      setStatus(desk(true, true));
+      await client.clusterStatus();
+      expect(connected).toEqual([]);
+      expect(last().machines?.[1]).toEqual({
+        id: "env-desktop",
+        label: "desktop",
+        online: true,
+        off: true,
+      });
+
+      setStatus(desk(false));
+      await client.clusterSwitch("env-desktop", true);
+      expect(connected).toEqual(["env-desktop"]);
+      desktop.pushShell(shell([{ id: "p1" }], [{ id: "beta" }]));
+      expect(rows(last())).toEqual(["alpha@laptop", "beta@desktop"]);
+    });
+
+    it("refuses what is asked of it with why, and searches the others without naming it", async () => {
+      const { client, setStatus } = await lists();
+      setStatus(desk(true));
+      await client.clusterSwitch("env-desktop", false);
+      await expect(
+        client.updateProject("env-desktop:p1" as never, { title: "New" } as never),
+      ).rejects.toThrow("desktop is switched off.");
+      expect((await client.searchMessages("cart")).unasked).toEqual(["server"]);
+    });
+
+    // Reads the client had out when the user switched it off, answered in every order.
+    it.each([
+      ["before", "after"],
+      ["after", "before"],
+      ["after", "after"],
+    ])(
+      "stays off when a read asked earlier answers %s it and another %s it",
+      async (...answered) => {
+        const { laptop, client, last, connected, setStatus } = await lists();
+        const out = answered.map(() => Promise.withResolvers<ClusterStatus>());
+        const reads = out.map(({ promise }) => {
+          Object.assign(laptop.client, { clusterStatus: () => promise });
+          return client.clusterStatus();
+        });
+        const answer = async (when: string) => {
+          for (const [at, moment] of answered.entries()) {
+            if (moment !== when) continue;
+            out[at]!.resolve(desk(false));
+            await reads[at];
+          }
+        };
+        await answer("before");
+        setStatus(desk(true));
+        await client.clusterSwitch("env-desktop", false);
+        await answer("after");
+        expect(connected).toEqual([]);
+        expect(rows(last())).toEqual(["alpha@laptop"]);
+        expect(last().machines?.[1]?.off).toBe(true);
+      },
+    );
   });
 
   it("Given a member whose MC learns to keep project pins and start fresh sessions, when it comes back, then its machine says so", async () => {

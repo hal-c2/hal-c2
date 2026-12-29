@@ -695,7 +695,7 @@ Feature: Connection health
     And "server" was never saved as switched off
 
   # Upstream #15052: only the user's own choice keeps an environment off
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: An environment the user switched off stays off
     Given the user switched "server" off
     When "server" becomes reachable and compatible
@@ -942,7 +942,7 @@ Feature: Connection health
   # Upstream #34623: a route that timed out its reachability check still waited out a full
   # descriptor timeout after another route failed with a retryable error; Clerk token timeout
   # in the same PR applies only to Connect relay which HAL-C2 does not have.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Reconnecting skips a silent unreachable route after a retryable route failure
     Given an environment has a direct route and a second route that stayed silent for its reachability check
     When the direct route fails with a retryable error during reconnect

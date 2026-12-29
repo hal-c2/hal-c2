@@ -331,3 +331,69 @@ step("a sent {string} still shows as a video", async (ctx: World, name: string) 
   expect(itemWith(ctx, name).boxed).toBe(false);
   showsVideo(ctx, name);
 });
+
+// --- Hundreds of images -----------------------------------------------------------------
+
+interface ManyWorld extends SentWorld {
+  addresses?: { readonly asked: string[]; open: number; most: number };
+  many?: number;
+}
+
+step(
+  "the thread {string} on a remote machine has {int} images",
+  (ctx: ManyWorld, _title: string, count: number) => {
+    ctx.many = count;
+    ctx.addresses = { asked: [], open: 0, most: 0 };
+  },
+);
+
+/** `the user opens "Screenshots"` (files.steps.ts), in a scenario that gave the thread its images. */
+export const manyImagesOpener = (ctx: ManyWorld, title: string): (() => Promise<void>) | null =>
+  ctx.addresses ? () => openWithImages(ctx, title) : null;
+
+async function openWithImages(ctx: ManyWorld, title: string): Promise<void> {
+  const addresses = ctx.addresses!;
+  ctx.hostOptions = { ...ctx.hostOptions, inlineImages: "direct", imageProtocol: "kitty" };
+  const messages = Array.from({ length: ctx.many! }, (_, at) =>
+    message(`m-${at}`, "user", "", at, {
+      attachments: [
+        { type: "image", id: `att-${at}`, name: `${at}.png`, mimeType: "image/png", sizeBytes: 9 },
+      ],
+    } as never),
+  );
+  await openThread(ctx, { ...thread(), title, messages } as never, {
+    getAttachmentUrl: async (id) => {
+      addresses.asked.push(id);
+      addresses.open += 1;
+      addresses.most = Math.max(addresses.most, addresses.open);
+      // The machine is far away: every other ask that is going to come has come by then.
+      await new Promise((resolve) => setImmediate(resolve));
+      addresses.open -= 1;
+      return `https://far.example/${id}`;
+    },
+    getAttachmentImage: async () => decodeImage(PNG),
+  });
+}
+
+step(
+  "at most {int} image addresses are asked of that machine at once",
+  async (ctx: ManyWorld, most: number) => {
+    await settle(ctx);
+    const { asked, most: together } = ctx.addresses!;
+    expect(together).toBe(most);
+    // The client keeps the end of a long thread drawn, which is still far more than that.
+    expect(asked.length).toBeGreaterThan(10 * most);
+    expect(new Set(asked).size).toBe(asked.length);
+  },
+);
+
+step("the images on screen are shown as their addresses arrive", (ctx: ManyWorld) => {
+  // The thread opens at its end: what is there was asked for before all that is above it.
+  const last = ctx.many! - 1;
+  expect(ctx.addresses!.asked.slice(0, 6)).toEqual(
+    Array.from({ length: 6 }, (_, at) => `att-${last - at}`),
+  );
+  const [tile] = itemWith(ctx, `${last}.png`).lines.flatMap((line) => line.tiles ?? []);
+  expect(tile).toMatchObject({ name: `${last}.png` });
+  expect(tile!.source).not.toBeNull();
+});
