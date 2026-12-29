@@ -320,6 +320,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       { keys: "Enter", description: "Open the worker's thread", chords: ["return"] },
       { keys: "c", description: "Interrupt the worker's run (asks first)", chords: ["c"] },
       { keys: "u", description: "Back to the thread that started this one", chords: ["u"] },
+      { keys: "^L", description: "Toggle source-control panel", chords: ["ctrl+l"] },
       { keys: "Esc / ^P", description: "Return to the conversation", chords: ["escape", "ctrl+p"] },
     ],
   },
