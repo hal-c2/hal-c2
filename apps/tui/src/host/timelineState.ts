@@ -440,8 +440,12 @@ export interface TimelineInput {
   readonly cannotResume?: (instanceId: string) => boolean;
   /** The next message goes to another provider than the one the thread last ran on. */
   readonly handoffPending?: boolean;
-  /** The thread this one is a subagent of. */
-  readonly parent?: { readonly threadId: string; readonly title: string } | null;
+  /** The thread this one is a subagent or a fork of. */
+  readonly parent?: {
+    readonly threadId: string;
+    readonly title: string;
+    readonly fork: boolean;
+  } | null;
   /** Width of the conversation pane (border and padding included). */
   readonly paneWidth: number;
   readonly nowMs: number;
@@ -696,6 +700,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
     launchHeld: (task) =>
       task.launchId !== undefined ||
       (input.hasOlderTurns && (task.taskType === "monitor" || isCommandTask(task))),
+    subagents: (detail as OrchestrationThread & TuiThreadExtras).subagents ?? [],
     nowMs: input.nowMs,
     timestampFormat: input.timestampFormat ?? "locale",
     withMeta: repliesWithMeta(detail),
@@ -737,7 +742,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
         [
           line(
             styled(
-              chunk("↳ Subagent of ", { fg: palette.dim }),
+              chunk(input.parent.fork ? "↳ Fork of " : "↳ Subagent of ", { fg: palette.dim }),
               chunk(input.parent.title, { fg: palette.accent }),
             ),
             "thread.open",
@@ -1083,7 +1088,7 @@ const clockOf = (task: TuiBackgroundTask, nowMs: number): string => {
   return ran === null ? "" : ` · ${runningFor(ran)}`;
 };
 
-/** A row of background work that opens into more, with the keys to it at its end. */
+/** A row of background work that opens into more (told whether it was cut), with the way in at its end. */
 function openableWork(
   id: string,
   {
@@ -1092,7 +1097,7 @@ function openableWork(
     head,
     tail = "",
   }: { icon?: string; lead?: string; head: string; tail?: string },
-  opened: () => ReadonlyArray<TimelineLine>,
+  opened: (cut: boolean) => ReadonlyArray<TimelineLine>,
   { palette, view, width }: RowContext,
 ): TimelineLine[] {
   const open = view.expandedGroups.has(id);
@@ -1110,18 +1115,49 @@ function openableWork(
     "timeline.workGroup.toggle",
     { id },
   );
-  return open ? [row, ...opened()] : [row];
+  if (!open) return [row];
+  const below = opened(said !== `${lead}${head}`);
+  return [{ ...row, opened: { id, rows: below.length } }, ...below];
 }
 
-/** What background work runs, whole, and the way to the call that launched it. */
-function launchLines(task: TuiBackgroundTask, whole: string | null, ctx: RowContext) {
+/**
+ * What background work runs, whole (after what it is called, where its row had to cut that),
+ * what it printed so far, the subagent that started it and the way to the call that launched it.
+ */
+function launchLines(
+  task: TuiBackgroundTask,
+  whole: string | null,
+  cut: boolean,
+  ctx: RowContext,
+): TimelineLine[] {
   const { palette, width } = ctx;
-  const rows = whole === null ? [] : wrapCells(whole, Math.max(8, width - 4), COMMAND_DETAIL_ROWS);
-  const more = rows.length > COMMAND_DETAIL_ROWS ? ["… more lines"] : [];
+  const dim = (words: string) => line(styled(chunk(`    ${words}`, { fg: palette.dim })));
+  const wrapped = (text: string) => {
+    const rows = wrapCells(text, Math.max(8, width - 4), COMMAND_DETAIL_ROWS);
+    const more = rows.length > COMMAND_DETAIL_ROWS ? ["… more lines"] : [];
+    return [...rows.slice(0, COMMAND_DETAIL_ROWS), ...more].map(dim);
+  };
+  const title = workTitle(task);
+  const output =
+    task.printed && task.launchId
+      ? (printedRows(ctx.commandOutput(task.launchId), ctx) ?? []).map((row) => line(row))
+      : [];
+  const starter = ctx.subagents.find((agent) => agent.id === task.startedBy);
   return [
-    ...[...rows.slice(0, COMMAND_DETAIL_ROWS), ...more].map((row) =>
-      line(styled(chunk(`    ${row}`, { fg: palette.dim }))),
-    ),
+    ...(cut && title !== undefined && !whole?.startsWith(title) ? wrapped(title) : []),
+    ...(whole === null ? [] : wrapped(whole)),
+    ...(output.length > 0 ? [dim("Printed so far:"), ...output] : []),
+    ...(starter
+      ? [
+          starter.childThreadId
+            ? line(
+                styled(chunk(`    ↳ Started by ${agentTitle(starter)}`, { fg: palette.accent })),
+                "thread.open",
+                { key: threadKey(starter.childThreadId) },
+              )
+            : dim(`Started by ${agentTitle(starter)}`),
+        ]
+      : []),
     ...(ctx.launchHeld(task)
       ? [
           line(
@@ -1164,7 +1200,7 @@ function taskLines(task: TuiBackgroundTask, ctx: RowContext): TimelineLine[] {
   return openableWork(
     `background:${task.taskId}`,
     { lead: kind, head: about, tail: clock },
-    () => launchLines(task, task.command ?? null, ctx),
+    (cut) => launchLines(task, task.command ?? null, cut, ctx),
     ctx,
   );
 }
@@ -1228,11 +1264,14 @@ function workLeftRunning(
   return rows.map((row, index) =>
     index > 0
       ? row
-      : line(row.text, row.action, row.payload, {
-          action: only ? "agents.stop" : "composer.interrupt",
-          payload: only ? { id: only.id } : null,
-          text: styled(chunk("■ Stop", { fg: palette.error })),
-        }),
+      : {
+          ...row,
+          right: {
+            action: only ? "agents.stop" : "composer.interrupt",
+            payload: only ? { id: only.id } : null,
+            text: styled(chunk("■ Stop", { fg: palette.error })),
+          },
+        },
   );
 }
 
@@ -1283,7 +1322,8 @@ const COMMAND_DETAIL_ROWS = 200;
 
 /**
  * "Running: <command>" for a command a finished turn left behind. One the row cannot say
- * whole (too wide, or cut by the MC) opens into the command as the agent ran it.
+ * whole (too wide, or cut by the MC), or that printed something or has a subagent behind it,
+ * opens into the command as the agent ran it and the rest of what is known.
  */
 function runningCommandLines(
   task: TuiBackgroundTask,
@@ -1294,12 +1334,13 @@ function runningCommandLines(
   const head = `● Running: ${name}`;
   const tail = clockOf(task, nowMs);
   const whole = task.command ?? name;
-  if (whole.trim() === name && Bun.stringWidth(head + tail) <= width - STOP_CELLS)
+  const said = whole.trim() === name && Bun.stringWidth(head + tail) <= width - STOP_CELLS;
+  if (said && !task.printed && !task.startedBy)
     return [line(styled(chunk(`${head}${tail}`, { fg: palette.dim })))];
   return openableWork(
     `background:${task.taskId}`,
     { head, tail },
-    () => launchLines(task, whole, ctx),
+    (cut) => launchLines(task, whole, cut, ctx),
     ctx,
   );
 }
@@ -1497,6 +1538,8 @@ interface RowContext {
   readonly commandOutput: (itemId: string) => CommandOutput | { readonly failed: true } | null;
   /** Whether the call that launched background work can be shown: it is loaded, or may be further up. */
   readonly launchHeld: (task: TuiBackgroundTask) => boolean;
+  /** The thread's workers, as the agents panel lists them. */
+  readonly subagents: ReadonlyArray<TuiSubagent>;
   readonly nowMs: number;
   readonly timestampFormat: TimestampFormat;
   /** The replies that end a settled turn, which carry its time and actions. */
@@ -1683,17 +1726,18 @@ function wordlessImageLines(
   const columnsOf = (pixels: number) =>
     Math.min(maxWidth, Math.max(1, Math.round(pixels / cellPixels.width)));
   const rowsOf = (pixels: number) => Math.max(1, Math.round(pixels / cellPixels.height));
-  const drawn = images.filter(({ id, sending }) => !sending && ctx.attachments(id, "image").draws);
-  const tile = ({ id, name }: ImageAttachment, columns: number, rows: number): TimelineTile => ({
-    id,
-    name,
-    source: ctx.attachments(id, "image").image?.source ?? null,
+  const previewOf = (image: ImageAttachment) => ctx.attachments(image.id, "image", image);
+  const drawn = images.filter((image) => previewOf(image).draws);
+  const tile = (image: ImageAttachment, columns: number, rows: number): TimelineTile => ({
+    id: image.id,
+    name: image.name,
+    source: previewOf(image).image?.source ?? null,
     columns,
     rows,
   });
   const rows: TimelineTile[][] = [];
   if (drawn.length === 1) {
-    const { image } = ctx.attachments(drawn[0]!.id, "image");
+    const { image } = previewOf(drawn[0]!);
     const pixels = image
       ? Math.max(TILE_MIN_WIDTH_PX, (image.imageWidth / image.imageHeight) * TILE_HEIGHT_PX)
       : TILE_LOADING_WIDTH_PX;
@@ -2971,7 +3015,7 @@ function openedCallLines(
   const head = line(text, "command.toggle", { id });
   if (!ctx.view.openCommands.has(id)) return [head];
   const output = ctx.commandOutput(id);
-  const printed = output !== null && "lines" in output ? output : null;
+  const empty = output !== null && "lines" in output && output.lines.length === 0;
   const given = callInputRows(
     item,
     Math.max(8, ctx.width - 6),
@@ -2979,22 +3023,10 @@ function openedCallLines(
     ctx.palette,
     text.chunks.map((part) => part.text).join(""),
   );
-  if (printed?.lines.length === 0 && images.length === 0 && !working && given.length === 0)
-    return [line(text)];
+  if (empty && images.length === 0 && !working && given.length === 0) return [line(text)];
   const said = (words: string) => [styled(chunk(`    ${words}`, { fg: ctx.palette.dim }))];
-  const body = printed?.lines.length
-    ? outputRows(
-        inItsLanguage(printed, ctx.codeColours, ctx.palette),
-        Math.max(8, ctx.width - 6),
-        ctx.palette,
-      )
-    : output === null
-      ? said("Loading output…")
-      : !printed
-        ? said("Output unavailable")
-        : images.length > 0 || !working
-          ? []
-          : said("No output yet");
+  const body =
+    printedRows(output, ctx) ?? (images.length > 0 || !working ? [] : said("No output yet"));
   const below = [
     ...given.map((row) => line(row)),
     ...body.map((row) => line(row)),
@@ -3004,6 +3036,24 @@ function openedCallLines(
   ];
   const rows = below.reduce((sum, row) => sum + (row.image?.rows ?? 1), 0);
   return [{ ...head, opened: { id, rows } }, ...below];
+}
+
+/** What the MC holds of a call's output as rows, or why there are none; null when it printed nothing. */
+function printedRows(
+  output: ReturnType<RowContext["commandOutput"]>,
+  { codeColours, palette, width }: RowContext,
+): ReadonlyArray<StyledText> | null {
+  if (output === null || !("lines" in output))
+    return [
+      styled(
+        chunk(output === null ? "    Loading output…" : "    Output unavailable", {
+          fg: palette.dim,
+        }),
+      ),
+    ];
+  return output.lines.length === 0
+    ? null
+    : outputRows(inItsLanguage(output, codeColours, palette), Math.max(8, width - 6), palette);
 }
 
 /** A search's per-file results that carry a count or snippet, as "file  preview". */

@@ -1,3 +1,4 @@
+import type { ImagePreview } from "@hal-c2/opentui-image";
 import { playableAttachment } from "@hal-c2/shared/attachmentKind";
 
 import { pathLine } from "../controlCharacters.ts";
@@ -19,8 +20,10 @@ export interface SentAttachment {
   readonly sizeBytes: number;
   /** `_tag: "pasted-text"` for a long paste; a snapshot says its window instead. */
   readonly source?: object | undefined;
-  /** Its message is still on its way: nothing of it can be opened yet. */
+  /** Its message is still on its way: its machine has nothing of it to open yet. */
   readonly sending?: boolean;
+  /** What the draft drew of an image that is `sending`. */
+  readonly preview?: ImagePreview | null;
 }
 
 /** What stands on the message in place of a file's type and size until it is sent. */
@@ -72,15 +75,24 @@ export function placeSent<T extends SentAttachment>(attachments: ReadonlyArray<T
 export const isCard = (attachment: SentAttachment) =>
   attachment.type === "file" && playable(attachment) === null;
 
-/** A draft's images and files as what its message shows until the thread has it. */
-export function sendingAttachments(content: DraftContent): ReadonlyArray<SentAttachment> {
-  const stored = (content.stored ?? []).map(({ attachment }) => attachment);
-  const images = content.images.map(({ upload }, at) => ({ ...upload, id: `image-${at}` }));
-  const files = (content.files ?? []).map((file) => ({ type: "file", ...file }));
-  return [...stored, ...images, ...files].map((one) => {
-    const { type, id, name, mimeType } = one;
-    return { type, id, name, mimeType, sizeBytes: 0, sending: true };
+/** A draft's images and files as what its message, `messageId`, shows until the thread has it. */
+export function sendingAttachments(
+  messageId: string,
+  content: DraftContent,
+): ReadonlyArray<SentAttachment> {
+  // An image of an earlier message is on the thread's machine already, and shows from there.
+  const stored = (content.stored ?? []).map(({ attachment }) => ({
+    ...attachment,
+    sending: attachment.type !== "image",
+  }));
+  const images = content.images.map(({ upload: { type, name, mimeType }, preview }, at) => {
+    const id = `${messageId}:image-${at}`;
+    return { type, id, name, mimeType, preview, sizeBytes: 0, sending: true };
   });
+  const files = (content.files ?? []).map(({ id, name, mimeType }) => {
+    return { type: "file", id, name, mimeType, sizeBytes: 0, sending: true };
+  });
+  return [...stored, ...images, ...files];
 }
 
 /** The card: its icon and name, and under them its type and size with what can be done with it. */
