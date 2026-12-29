@@ -158,11 +158,11 @@ The workflow assumes these; until they exist its preflight or signing jobs fail 
 
 `windows-x64` and `windows-arm64` sit in `.github/release-platforms.json` with `"enabled": false`:
 the weekly run builds and smokes them so the gaps stay visible in the run (a failure there is
-allowed, and files no issue), and a tag never waits on them. Enabling one is flipping its row to
+allowed, and files no issue), and a tag never waits on them. `windows-arm64` stops at installing
+the tools: Erlang/OTP publishes no arm64 build for Windows. Enabling one is flipping its row to
 `true` once the MC bundle and desktop build and pass `mise run release:smoke` there — tracked in
 [#1243](https://github.com/hal-c2/hal-c2/issues/1243),
-[#1484](https://github.com/hal-c2/hal-c2/issues/1484),
-[#1568](https://github.com/hal-c2/hal-c2/issues/1568) and
+[#1484](https://github.com/hal-c2/hal-c2/issues/1484) and
 [#1079](https://github.com/hal-c2/hal-c2/issues/1079) — plus the Windows signing decision above and
 a `"desktop"` packaging kind for its row.
 

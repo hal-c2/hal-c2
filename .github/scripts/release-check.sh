@@ -28,7 +28,7 @@ log_end() {
 }
 
 # As release.yml names its build jobs.
-allowed=$(jq -c '[.[] | select(.os == "windows") | "Build and smoke (\(.id))"]' \
+skipped=$(jq -c '[.[] | select(.os == "windows") | "Build and smoke (\(.id))"]' \
   "$(dirname "${BASH_SOURCE[0]}")/../release-platforms.json")
 # Listed before the loop, so a listing that fails fails this script.
 jobs=$(failed_jobs)
@@ -39,7 +39,7 @@ while IFS=$'\t' read -r id line; do
   log=$(log_end "$id")
   # A fence longer than any a log line would hold.
   [ -z "$log" ] || failed+=$'\n~~~~~~~~~~~~text\n'"$log"$'\n~~~~~~~~~~~~\n\n'
-done < <(jq -r --argjson allowed "$allowed" 'select(.name | IN($allowed[]) | not)
+done < <(jq -r --argjson skipped "$skipped" 'select(.name | IN($skipped[]) | not)
   | "\(.id)\t[\(.name)](\(.html_url)): \(.conclusion)" + (if .steps == [] then "" else " in “\(.steps | join("”, “"))”" end)' <<<"$jobs")
 
 file_issue release-check "The weekly release build fails; the issue says which jobs and where" \
