@@ -129,6 +129,90 @@ step("the user sees how long it has been running", async (ctx: StatusWorld) => {
   expect(hostState(ctx, "timeline").backgroundRefreshInMs).toBe(60_000);
 });
 
+// --- a background command's details (timeline/tool-calls) ----------------------------------------
+
+const TESTS = { command: "bun test --watch cart", description: "bun test --watch cart" };
+const TESTER = { id: "thread-claude-1", title: "Try the coupons" };
+
+step(
+  "the agent started a background command that outlived its turn",
+  async (ctx: CommandWorld & StatusWorld) => {
+    ctx.columns = 130;
+    ctx.printed = "\u001b]0;own\u0007 3 pass\n";
+    await listChildThread(ctx, [TESTER]);
+    await startRun(ctx, 300);
+    ctx.fake!.override("getCommandOutput", async () => ({ output: ctx.printed!, running: true }));
+    await addClaudeSubagent(ctx, 1, TESTER.title);
+    // What a subagent leaves running is the parent thread's, under the subagent's card.
+    await addItem(ctx, "command_execution", {
+      id: "tests",
+      ...native("toolu_tests"),
+      parentItemId: "card-1",
+      status: "running",
+      input: TESTS.command,
+      outputSize: ctx.printed.length,
+      startedAt: time(NOW_MS - 120_000),
+    });
+    await subagentEnds(ctx, 1, "completed", "Watching the tests.");
+    await settleRun(ctx, "completed", 60);
+    await setItem(ctx, "tests", { status: "running", completedAt: null });
+    await leaveRunning(ctx, [
+      { taskId: "toolu_tests", taskType: "local_bash", description: TESTS.description },
+    ]);
+  },
+);
+
+step(
+  "the user opens the command's details from the background-work banner",
+  async (ctx: StatusWorld) => {
+    expect(recorded(ctx, "getCommandOutput")).toEqual([]);
+    await clickText(ctx, "▸ details");
+    await settle();
+  },
+);
+
+step(
+  "they show the task's description, its whole command and whether it is running or waiting",
+  async (ctx: StatusWorld) => {
+    expect(background(ctx).slice(0, 2)).toEqual([
+      `● Running: ${TESTS.description} · 2m ▾ hide details`,
+      `    ${TESTS.command}`,
+    ]);
+  },
+);
+
+step(
+  "the output captured so far, when the provider gives it",
+  async (ctx: CommandWorld & StatusWorld) => {
+    expect(background(ctx).slice(2, 4)).toEqual(["    Printed so far:", "     3 pass"]);
+    ctx.printed += " 1 fail\n";
+    // The client holds a fetch back for the throttle's window.
+    await Bun.sleep(150);
+    await setItem(ctx, "tests", { outputSize: ctx.printed!.length });
+    await settle();
+    await expectInOrder(ctx, ["▾ hide details", "Printed so far:", "3 pass", "1 fail"]);
+    // Closed, it is not asked for again, however much is printed.
+    const asked = recorded(ctx, "getCommandOutput");
+    expect(asked).toEqual([
+      ["t1", "tests"],
+      ["t1", "tests"],
+    ]);
+    await clickText(ctx, "▾ hide details");
+    await setItem(ctx, "tests", { outputSize: ctx.printed!.length + 9 });
+    await settle();
+    expect(background(ctx)).toEqual([`● Running: ${TESTS.description} · 2m ▸ details`]);
+    expect(recorded(ctx, "getCommandOutput")).toHaveLength(2);
+    await clickText(ctx, "▸ details");
+    await settle();
+  },
+);
+
+step("a way to open the subagent that started it, when one did", async (ctx: StatusWorld) => {
+  await clickText(ctx, `Started by ${TESTER.title}`);
+  await settle();
+  expect(hostState(ctx, "page").threadId).toBe(TESTER.id);
+});
+
 // --- a monitor ---------------------------------------------------------------------------------
 
 const MONITOR = { description: "Watch the dev log", command: "tail -f log/dev.log" };

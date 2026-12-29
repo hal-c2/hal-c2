@@ -38,7 +38,7 @@ import { type CommandOutput, parseCommandOutput, parseToolResult } from "../comm
 import { clip, oneLine } from "../format.ts";
 import { relativeTime, resolveThreadStatus, THEME, visibleWokeAt, type Palette } from "../theme.ts";
 import { rewindableMessages, rewindPoint, whyNoRewind, whyNoRoom } from "../rewind.ts";
-import { drawnMessageText } from "../orchestrationV2Adapter.ts";
+import { drawnMessageText, type TuiThreadExtras } from "../orchestrationV2Adapter.ts";
 import { otherLabel, sentByOther } from "../sentByOthers.ts";
 import { revertableCheckpoints } from "../timeline.ts";
 import {
@@ -1112,12 +1112,29 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     return null;
   };
 
+  /** The calls whose output the opened details of background work show. */
+  const detailedLaunches = (): ReadonlyArray<string> => {
+    const work = timeline?.items.findLast((item) => item.kind === "background");
+    const opened = new Set(work?.lines.map((row) => row.opened?.id));
+    const tasks =
+      (detail as (OrchestrationThread & TuiThreadExtras) | null)?.pendingBackgroundTasks ?? [];
+    return tasks.flatMap(({ taskId, launchId, printed }) =>
+      printed && launchId && opened.has(`background:${taskId}`) ? [launchId] : [],
+    );
+  };
+
+  const syncDetails = () => {
+    for (const id of detailedLaunches()) syncCommand(id);
+  };
+
+  const showsOutput = (id: string) => view.openCommands.has(id) || detailedLaunches().includes(id);
+
   /**
    * Fetches an opened command's output when what the thread says of it moved: more
    * printed, or it ended. While it prints, at most every `COMMAND_OUTPUT_MS`.
    */
   const syncCommand = (id: string) => {
-    if (!detail || !view.openCommands.has(id)) return;
+    if (!detail || !showsOutput(id)) return;
     const item = callItem(id);
     const key = `${String(item?.status)}:${String(item?.outputSize ?? "")}`;
     const held = commandOutputs.get(id);
@@ -1127,7 +1144,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const fetchNow = () => {
       const current = commandOutputs.get(id);
       if (current) current.timer = null;
-      if (!detail || !view.openCommands.has(id)) return;
+      if (!detail || !showsOutput(id)) return;
       const latest = callItem(id);
       const latestKey = `${String(latest?.status)}:${String(latest?.outputSize ?? "")}`;
       const threadId = detail.id;
@@ -1183,6 +1200,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       if (held?.timer) clearTimeout(held.timer);
       commandOutputs.delete(id);
       setView({ openCommands: open });
+      syncDetails();
       return;
     }
     open.add(id);
@@ -3095,6 +3113,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
     for (const id of view.openCommands) syncCommand(id);
     publishTimeline();
+    syncDetails();
     settleOlderPage();
     settleStart();
     settleFollowing();
@@ -3302,6 +3321,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       }
       case "timeline.workGroup.toggle":
         setView({ expandedGroups: toggled(view.expandedGroups, String(field(payload, "id"))) });
+        syncDetails();
         return true;
       case "timeline.launch.show":
         showLaunch(String(field(payload, "taskId")));
