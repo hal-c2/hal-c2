@@ -1179,13 +1179,17 @@ navigation/appearance.feature: Word wrap applies to code
 navigation/command-palette.feature: A command that fails says so
 navigation/command-palette.feature: A leading ">" limits the palette to actions
 navigation/command-palette.feature: A number shortcut runs the Nth entry
+navigation/command-palette.feature: A project with only settled or snoozed threads opens a fresh draft
 navigation/command-palette.feature: A settings result opens that setting
 navigation/command-palette.feature: A thread entry names its project and branch
+navigation/command-palette.feature: A thread row says why it matched [branch, Branch: zebra]
+navigation/command-palette.feature: A thread row says why it matched [linked pull request, PR: #42]
 navigation/command-palette.feature: A thread with a linked pull request copies the link instead of the id
 navigation/command-palette.feature: Add project walks the user to a new project
 navigation/command-palette.feature: Adding a project while the list is scoped moves the scope to it
 navigation/command-palette.feature: Archived threads are not offered
 navigation/command-palette.feature: Backspace on an empty query leaves a submenu
+navigation/command-palette.feature: Choosing a project opens its latest main thread, not a subagent or side chat
 navigation/command-palette.feature: Choosing a project opens its latest thread
 navigation/command-palette.feature: Choosing a project with no threads starts a new thread in it
 navigation/command-palette.feature: Closing the palette returns focus to the composer
@@ -1217,6 +1221,7 @@ navigation/command-palette.feature: No matches at all
 navigation/command-palette.feature: No matching actions
 navigation/command-palette.feature: Open pull requests is offered when any environment supports pull requests
 navigation/command-palette.feature: Open pull requests shows the pull requests page as the user left it
+navigation/command-palette.feature: Opening a project skips settled and snoozed threads
 navigation/command-palette.feature: Picking a sub-item applies it [Change appearance, Dark, the app appearance is dark]
 navigation/command-palette.feature: Picking a sub-item applies it [Change theme, Nord, the active theme is "Nord"]
 navigation/command-palette.feature: Picking a sub-item applies it [New thread in..., docs-site, a new thread starts in "docs-site"]
@@ -1226,12 +1231,14 @@ navigation/command-palette.feature: Pull requests are only offered where the env
 navigation/command-palette.feature: Reopening the palette starts from the root list
 navigation/command-palette.feature: Settings are listed after actions and projects and before threads
 navigation/command-palette.feature: Shortcut entries sort after the settings they mirror
+navigation/command-palette.feature: Subagent threads are not offered
 navigation/command-palette.feature: The current thread is marked
 navigation/command-palette.feature: The palette closes from its shortcut
 navigation/command-palette.feature: The palette opens from its shortcut
 navigation/command-palette.feature: The palette opens in each mode from its own shortcut [command]
 navigation/command-palette.feature: The palette opens in each mode from its own shortcut [go to file]
 navigation/command-palette.feature: The palette opens in each mode from its own shortcut [project search]
+navigation/command-palette.feature: Thread search ignores the generated prefix of flat temporary worktree branches
 navigation/command-palette.feature: Threads are found by more than their title [branch]
 navigation/command-palette.feature: Threads are found by more than their title [id]
 navigation/command-palette.feature: Threads are found by more than their title [linked pull request]
@@ -4101,6 +4108,8 @@ threads/archive-delete.feature: Deleting several threads at once
 threads/archive-delete.feature: Deleting the last thread in a worktree offers to remove the worktree
 threads/archive-delete.feature: Deleting the open thread opens the latest thread left in its project
 threads/archive-delete.feature: Deleting the open thread opens the next thread in the project
+threads/archive-delete.feature: Deleting the open thread skips a <parked> thread [settled]
+threads/archive-delete.feature: Deleting the open thread skips a <parked> thread [snoozed]
 threads/archive-delete.feature: Deleting the open thread, the last in its project, lands on a new thread
 threads/archive-delete.feature: The archived threads list says where it stands [no thread has been archived, No archived threads]
 threads/archive-delete.feature: The archived threads list says where it stands [the archived threads cannot be loaded, Could not load archived threads]
@@ -4280,6 +4289,11 @@ threads/search.feature: Searching from the thread list opens the command palette
 threads/search.feature: Searching spans every connected environment
 threads/search.feature: Several quick presses of next all count
 threads/search.feature: Switching to a thread while finding shows the match
+threads/search.feature: Threads are found by their linked pull requests [#12]
+threads/search.feature: Threads are found by their linked pull requests [acme/app#12]
+threads/search.feature: Threads are found by their linked pull requests [https://github.com/acme/app/pull/12]
+threads/search.feature: Threads are found by their linked pull requests [refresh tokens]
+threads/search.feature: Threads matching by title or pull request come before threads matching by message
 threads/settle.feature: A settled thread that woke earlier does not say it woke
 threads/settle.feature: A thread whose pull request merges moves to the settled section on its own
 threads/settle.feature: A thread's auto-settle can be turned off and back on
