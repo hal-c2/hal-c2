@@ -107,7 +107,7 @@ defmodule HalC2.Space.Files do
   when the section already is the proposal, `"kept"` or `"empty"` when there is no
   Markdown to propose; the entries are the proposal, which is of pages only.
 
-  What a project's own section says are decks and images stays so (`kept`, written above
+  What a project's own section says are decks and images stays so (`others`, written above
   the pages), and one with a kind this MC does not know is never written over.
   """
   def scan(project_id, replace \\ false) do
@@ -128,7 +128,7 @@ defmodule HalC2.Space.Files do
 
       proposal = others ++ pages
       result = %{"entries" => pages}
-      result = if others == [], do: result, else: Map.put(result, "kept", others)
+      result = if others == [], do: result, else: Map.put(result, "others", others)
 
       status =
         case spaces do
@@ -990,13 +990,17 @@ defmodule HalC2.Space.Files do
   # Whether what is at `path` is not what the page or image last took from its file.
   defp changed("image", image, path) do
     with {:ok, bytes, _} <- picture(path),
-         do: stale?(image, bytes) or ImageFile.existing(image["id"]) == nil
+         do: image["file"]["missing"] or not kept?(image, bytes)
   end
 
   defp changed(_type, page, path), do: with({:ok, text} <- text(path), do: stale?(page, text))
 
   defp stale?(entity, bytes),
     do: hash(bytes) != entity["file"]["hash"] or entity["file"]["missing"]
+
+  # Whether the MC has `bytes` as the image's already.
+  defp kept?(image, bytes),
+    do: hash(bytes) == image["file"]["hash"] and ImageFile.existing(image["id"]) != nil
 
   defp follow_entity(_space_id, "image", image, path), do: follow_image(image, path)
 
@@ -1010,7 +1014,7 @@ defmodule HalC2.Space.Files do
 
     case with({:ok, path} <- locate(file), do: picture(path)) do
       {:ok, bytes, info} ->
-        with :ok <- ImageFile.put(image["id"], bytes),
+        with :ok <- if(kept?(image, bytes), do: :ok, else: ImageFile.put(image["id"], bytes)),
              do: put_image(image, taken_image(file, bytes, info))
 
       {:error, reason} when reason in @gone ->
@@ -1039,7 +1043,12 @@ defmodule HalC2.Space.Files do
       "sizeBytes" => info.size_bytes,
       "width" => info.width,
       "height" => info.height,
-      "file" => Map.merge(file, %{"hash" => hash(bytes), "missing" => false})
+      "file" =>
+        Map.merge(file, %{
+          "hash" => hash(bytes),
+          "size" => byte_size(bytes),
+          "missing" => false
+        })
     }
   end
 

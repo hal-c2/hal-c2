@@ -391,6 +391,7 @@ import {
   SpaceDeckAskAgentInput,
   SpaceDeckCreateFromPageInput,
   SpaceDeckCreateInput,
+  SpaceDeckAgentRef,
   SpaceDeckDeleteResult,
   SpaceDeckPublishInput,
   SpaceDeckPublishResult,
@@ -421,6 +422,8 @@ import {
   SpacePageOpenFileResult,
   SpaceFilesListResult,
   SpaceFilesProjectInput,
+  SpaceFileOpenInput,
+  SpaceFileOpenResult,
   SpaceFilesScanInput,
   SpaceFilesScanResult,
   SpacePageMoveInput,
@@ -697,6 +700,7 @@ export const WS_METHODS = {
   spacePageOpenFile: "space.page.openFile",
   spacePageSyncFile: "space.page.syncFile",
   spaceFilesList: "space.files.list",
+  spaceFilesOpen: "space.files.open",
   spaceFilesScan: "space.files.scan",
   spacePageCreateFromThread: "space.page.createFromThread",
   spacePageHistory: "space.page.history",
@@ -2327,6 +2331,12 @@ const WsSpaceFilesListRpc = Rpc.make(WS_METHODS.spaceFilesList, {
   error: SpaceRpcError,
 });
 
+const WsSpaceFilesOpenRpc = Rpc.make(WS_METHODS.spaceFilesOpen, {
+  payload: SpaceFileOpenInput,
+  success: SpaceFileOpenResult,
+  error: SpaceRpcError,
+});
+
 const WsSpaceFilesScanRpc = Rpc.make(WS_METHODS.spaceFilesScan, {
   payload: SpaceFilesScanInput,
   success: SpaceFilesScanResult,
@@ -2538,13 +2548,13 @@ const WsSpaceDeckAskAgentRpc = Rpc.make(WS_METHODS.spaceDeckAskAgent, {
 });
 
 const WsSpaceDeckStopAgentRpc = Rpc.make(WS_METHODS.spaceDeckStopAgent, {
-  payload: SpaceDeckRef,
+  payload: SpaceDeckAgentRef,
   success: SpaceDeckAgentResult,
   error: SpaceRpcError,
 });
 
 const WsSpaceDeckDismissAgentRpc = Rpc.make(WS_METHODS.spaceDeckDismissAgent, {
-  payload: SpaceDeckRef,
+  payload: SpaceDeckAgentRef,
   success: SpaceDeckDeleteResult,
   error: SpaceRpcError,
 });
@@ -2873,6 +2883,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSpacePageOpenFileRpc,
   WsSpacePageSyncFileRpc,
   WsSpaceFilesListRpc,
+  WsSpaceFilesOpenRpc,
   WsSpaceFilesScanRpc,
   WsSpacePageCreateFromThreadRpc,
   WsSpacePageHistoryRpc,

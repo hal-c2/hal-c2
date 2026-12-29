@@ -687,11 +687,11 @@ defmodule HalC2.Space do
   def ask_agent_in_comment(space_id, page_id, block_id, body, author \\ @user),
     do: PageAgent.ask_in_comment(space_id, page_id, block_id, body, author)
 
-  @doc "Stops the agent of a page or a deck; see `HalC2.Space.PageAgent.stop/2`."
-  defdelegate stop_page_agent(space_id, id), to: PageAgent, as: :stop
+  @doc "Stops the agent of a page or a deck; see `HalC2.Space.PageAgent.stop/3`."
+  defdelegate stop_page_agent(space_id, id, ask \\ nil), to: PageAgent, as: :stop
 
-  @doc "Takes away what a page or a deck says of its agent (`HalC2.Space.PageAgent.dismiss/2`)."
-  defdelegate dismiss_page_agent(space_id, id), to: PageAgent, as: :dismiss
+  @doc "Takes away what a page or a deck says of its agent (`HalC2.Space.PageAgent.dismiss/3`)."
+  defdelegate dismiss_page_agent(space_id, id, ask \\ nil), to: PageAgent, as: :dismiss
 
   @doc "The block `id` of the Space, or nil: only this one entity is read."
   def block(space_id, id) do
@@ -781,6 +781,12 @@ defmodule HalC2.Space do
     else
       _ -> :error
     end
+  end
+
+  @doc "Whether the image is a project's file, so that what it shows can change."
+  def follows_file?(space_id, id) do
+    with({:ok, state} <- state(space_id), do: (Images.get(state, id) || %{})["file"] != nil) ==
+      true
   end
 
   # --- Markdown and threads -----------------------------------------------------------

@@ -112,20 +112,22 @@ defmodule HalC2.Space.Rpc do
 
   defp call("page.agentTarget", _input), do: PageAgent.default_project()
 
-  defp call("page.stopAgent", %{"spaceId" => s, "pageId" => p}),
-    do: agent(Space.stop_page_agent(s, p))
+  defp call("page.stopAgent", %{"spaceId" => s, "pageId" => p} = i),
+    do: agent(Space.stop_page_agent(s, p, i["threadId"]))
 
-  defp call("page.dismissAgent", %{"spaceId" => s, "pageId" => p}),
-    do: with({:ok, _} <- Space.dismiss_page_agent(s, p), do: {:ok, %{"pageId" => p}})
+  defp call("page.dismissAgent", %{"spaceId" => s, "pageId" => p} = i),
+    do:
+      with({:ok, _} <- Space.dismiss_page_agent(s, p, i["threadId"]), do: {:ok, %{"pageId" => p}})
 
   defp call("deck.askAgent", %{"spaceId" => s, "deckId" => d, "request" => request} = input),
     do: agent(Space.ask_deck_agent(s, d, request, Map.take(input, PageAgent.choices())))
 
-  defp call("deck.stopAgent", %{"spaceId" => s, "deckId" => d}),
-    do: agent(Space.stop_page_agent(s, d))
+  defp call("deck.stopAgent", %{"spaceId" => s, "deckId" => d} = i),
+    do: agent(Space.stop_page_agent(s, d, i["threadId"]))
 
-  defp call("deck.dismissAgent", %{"spaceId" => s, "deckId" => d}),
-    do: with({:ok, _} <- Space.dismiss_page_agent(s, d), do: {:ok, %{"deckId" => d}})
+  defp call("deck.dismissAgent", %{"spaceId" => s, "deckId" => d} = i),
+    do:
+      with({:ok, _} <- Space.dismiss_page_agent(s, d, i["threadId"]), do: {:ok, %{"deckId" => d}})
 
   defp call("page.schedule.set", %{"spaceId" => s, "pageId" => p} = i)
        when is_map_key(i, "instruction") and is_map_key(i, "cadence"),
