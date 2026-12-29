@@ -86,6 +86,17 @@ export interface Machine {
   readonly host: string | null;
 }
 
+/** The MC the terminal is connected to, for the calls that need nothing else of it. */
+export const LOCAL: Machine = {
+  id: "local",
+  label: "This machine",
+  local: true,
+  online: true,
+  version: null,
+  capabilities: null,
+  host: null,
+};
+
 interface WireDescriptor {
   readonly environmentId?: string;
   readonly label?: string;
