@@ -192,7 +192,10 @@ The linked pull request participates in automatic settlement.
 
 On desktop, open the command palette with `Cmd/Ctrl+K` or **Search** in
 the sidebar to search threads across connected environments by title, project,
-branch or linked pull request.
+branch or linked pull request. A thread found by its branch or a pull request says so.
+From two characters on, threads whose messages have those words are listed below the others.
+Choosing a project opens the thread you last wrote in there, leaving out settled and snoozed
+ones; when none is left, it starts a new one.
 
 In the terminal client, press `Ctrl+F` and type part of a title, a project's name or a branch.
 From two characters on, threads whose messages have those words are listed too, under

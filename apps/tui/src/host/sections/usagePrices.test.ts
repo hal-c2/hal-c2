@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
 import type { SectionHost, SectionItem } from "../settingsSections.ts";
-import { applyPriceDrafts, mappedTo, parseRate, type PriceDraft } from "./usagePriceDrafts.ts";
+import {
+  applyPriceDrafts,
+  mappedTo,
+  mappingLoop,
+  parseRate,
+  type PriceDraft,
+} from "./usagePriceDrafts.ts";
 import { createPriceEditor } from "./usagePrices.ts";
 
 const PRICE = { inputCostPerMillionTokens: 3, outputCostPerMillionTokens: 15 };
@@ -41,6 +47,56 @@ describe("the model another is counted as", () => {
     expect(mapped({ a: "b", b: "a" })).toBeNull();
     expect(mapped({ a: "b", b: "b" })).toBeNull();
     expect(mapped({ a: "b", b: "c", c: "b" })).toBeNull();
+  });
+});
+
+describe("staged mappings", () => {
+  const loop = (
+    saved: Record<string, string>,
+    drafts: Record<string, string | null>,
+    model = "a",
+  ) => mappingLoop({ usageModelAliases: saved }, new Map(Object.entries(drafts)), model);
+  const save = (settings: object, drafts: Record<string, string | null>, prices = {}) =>
+    applyPriceDrafts(
+      settings as Record<string, unknown>,
+      new Map(Object.entries(prices)) as Map<string, PriceDraft>,
+      "laptop",
+      new Map(Object.entries(drafts)),
+    );
+
+  test("loop as a whole draft over what is saved, however long the way around", () => {
+    expect(loop({}, { a: "a" })).toBe("a → a");
+    expect(loop({ b: "a" }, { a: "b" })).toBe("a → b → a");
+    expect(loop({ b: "c" }, { a: "b", c: "a" })).toBe("a → b → c → a");
+    // Into a loop it is not in: the MC would ignore it all the same.
+    expect(loop({ b: "c", c: "b" }, { a: "b" })).toBe("a → b → c → b");
+    expect(loop({ b: "a" }, { a: "b", b: null })).toBeNull();
+    expect(loop({ b: "a" }, { a: "b", b: "c" })).toBeNull();
+    expect(loop({}, { constructor: "__proto__" }, "constructor")).toBeNull();
+  });
+
+  test("are saved together, and refused together when one loops", () => {
+    expect(save({ theme: "dark", usageModelAliases: { a: "b" } }, { a: null, b: "a" })).toEqual({
+      theme: "dark",
+      usageModelAliases: { b: "a" },
+    });
+    expect(save({ usageModelAliases: { a: "b" } }, { a: null })).toEqual({});
+    expect(save({ usageModelAliases: { a: "b" } }, { a: "b" })).toBeNull();
+    expect(() => save({}, { a: "b", b: "c", c: "a" })).toThrow(
+      "a would loop on laptop: a → b → c → a. Count one of them as itself first.",
+    );
+  });
+
+  test("leave a loop saved elsewhere alone, and a cleared model takes a price at once", () => {
+    const looped = { usageModelAliases: { x: "y", y: "x" } };
+    expect(save(looped, {}, { m: staged(PRICE) })).toEqual({
+      ...looped,
+      usagePriceOverrides: { m: PRICE },
+    });
+    expect(save({ usageModelAliases: { m: "b" } }, { m: null }, { m: staged(PRICE) })).toEqual({
+      usagePriceOverrides: { m: PRICE },
+    });
+    expect(() => save({}, { m: "b" }, { m: staged(PRICE) })).toThrow("still maps m to b");
   });
 });
 
@@ -187,6 +243,14 @@ function harness(ids: readonly string[], unpriced: readonly string[] = []) {
     }
     editor.back(() => {});
   };
+  /** Stages what the model counts as, at its own page and back to the list. */
+  const map = (model: string, target: string) => {
+    row("add")!.run!();
+    type(model);
+    row("counts-as")!.run!();
+    type(target);
+    editor.back(() => {});
+  };
   return {
     at,
     environments,
@@ -195,6 +259,7 @@ function harness(ids: readonly string[], unpriced: readonly string[] = []) {
     row,
     type,
     price,
+    map,
     statuses,
     asked: () => asked,
     question: () => question,
@@ -246,6 +311,32 @@ describe("the model prices page", () => {
     expect(page.at("server").writes).toBe(0);
     expect(page.row("environment:server")!.value).toContain("server still maps m to other.");
     expect(page.row("save")!.label).toBe("Retry failed saves");
+  });
+
+  test("the list says what a model counts as where that is known, and alike everywhere", async () => {
+    const page = harness(["laptop", "server"]);
+    for (const id of ["laptop", "server"]) page.at(id).settings = { usageModelAliases: { a: "b" } };
+    await page.open();
+    expect(page.row("model:a")!.value).toBe("counts as b");
+    page.at("server").settings = { usageModelAliases: { a: "c" } };
+    await page.open();
+    expect(page.row("model:a")!.value).toBe("counts as another model on some environments");
+    page.at("server").online = false;
+    await page.open();
+    expect(page.row("model:a")!.value).toBe("Unavailable");
+  });
+
+  test("a mapping another client saved meanwhile that would close a loop refuses the save", async () => {
+    const page = harness(["laptop"]);
+    await page.open();
+    page.map("a", "b");
+    page.at("laptop").between = () => {
+      page.at("laptop").settings = { usageModelAliases: { b: "a" } };
+      page.at("laptop").version += 1;
+    };
+    await page.save();
+    expect(page.at("laptop").writes).toBe(0);
+    expect(page.row("environment:laptop")!.value).toContain("a would loop on laptop: a → b → a.");
   });
 
   test("one environment that cannot take the price keeps all of them from being written", async () => {

@@ -2998,7 +2998,7 @@ Feature: Reviewing a pull request
       | Forgejo      | it is not mergeable                           | conflicting  |
       | Forgejo      | it says nothing                               | unknown      |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A Bitbucket pull request is mergeable only when it has no conflicting paths
     Given a Bitbucket pull request whose conflicts list has <paths>
     When the user opens it
@@ -3293,7 +3293,7 @@ Feature: Reviewing a pull request
     When the user asks for its stack
     Then it is in no stack and GitLab was not asked for one
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A Bitbucket build status is read as a check state
     Given a commit of a Bitbucket pull request has a build in the state "<state>"
     When the user reads its checks
@@ -3307,7 +3307,7 @@ Feature: Reviewing a pull request
       | INPROGRESS | pending   |
       | anything else | neutral |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Votes on a Bitbucket pull request read as reviews
     Given on a Bitbucket pull request "alice" approved and "bob" was only added as a reviewer
     When the user reads the conversation
@@ -3548,7 +3548,7 @@ Feature: Reviewing a pull request
     And the replies of each thread follow it oldest first
 
   # Legacy: apps/server/src/pullRequest/bitbucketPullRequestJson.ts (buildReviewThreads)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Bitbucket reply to a reply belongs to the conversation of the comment that began it
     Given a Bitbucket line comment, a reply to it, and a reply to that reply
     When the user opens the review threads
@@ -3556,7 +3556,7 @@ Feature: Reviewing a pull request
     And the thread is placed on the line of the first comment
 
   # Legacy: apps/server/src/pullRequest/bitbucketPullRequestJson.ts (buildReviewThreads: orphan reply)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Bitbucket reply whose original cannot be read stays in the conversation without a thread of its own
     Given a Bitbucket reply whose parent comment was deleted
     When the user opens the conversation

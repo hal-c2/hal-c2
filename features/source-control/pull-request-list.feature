@@ -536,7 +536,7 @@ Feature: Browsing pull requests
     Then the pull requests of "proj/repo" are read through the configured address
 
   # Upstream #17725: "az devops login" signs in with a token that "az account show" does not know.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An Azure DevOps CLI signed in with a token lists its pull requests
     Given the Azure DevOps CLI is signed in only with a personal access token
     And the user has opened a pull request in "dev.azure.com/acme/shop/_git/web"

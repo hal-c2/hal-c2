@@ -125,6 +125,15 @@ pub fn group(engine: &Engine, key: &str) -> Option<ProjectGroup> {
         .cloned()
 }
 
+/// The key of the thread a project opens at ([`model::latest_in_play`]).
+pub fn latest_thread(engine: &Engine, of_project: impl Fn(&str) -> bool) -> Option<String> {
+    let now = now_ms(engine);
+    store::with(engine, |s| {
+        let capabilities = |environment: &str| s.capabilities(environment);
+        model::latest_in_play(&s.threads(), of_project, &capabilities, now).map(|t| t.key())
+    })
+}
+
 /// The logical project `<environmentId>:<projectId>` belongs to.
 pub fn logical_project_key(
     engine: &Engine,
@@ -384,7 +393,7 @@ fn text(payload: &Json, key: &str) -> String {
 /// Where a window that showed a parked thread goes: settling and snoozing
 /// move to the next card, else a new thread in the project; archiving to a
 /// new thread in the project; deleting to the project's first other thread
-/// ([`model::fallback_after_delete`]), else nowhere, which lands the window
+/// still in play ([`model::fallback_after_delete`]), else nowhere, which lands the window
 /// on a draft.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Leave {
@@ -1508,8 +1517,16 @@ impl Sidebar {
         let navigate: Option<Then> = if !shows {
             None
         } else if leave == Leave::ProjectFallback {
-            let fallback =
-                model::fallback_after_delete(&threads(engine), key, &self.thread_sort_order);
+            let threads = threads(engine);
+            let fallback = store::with(engine, |s| {
+                model::fallback_after_delete(
+                    &threads,
+                    key,
+                    &self.thread_sort_order,
+                    &|environment| s.capabilities(environment),
+                    now_ms(engine),
+                )
+            });
             Some(Box::new(move |engine: &Engine| {
                 let route = fallback.map_or(Route::Home, Route::Thread);
                 controller::with::<Navigation, _>(engine, |n, e| n.replace(e, route));

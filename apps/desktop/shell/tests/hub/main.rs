@@ -79,6 +79,7 @@ mod overlay;
 mod page;
 mod palette;
 mod palette_search_prop;
+mod palette_threads_prop;
 mod panel;
 mod panel_bodies;
 mod plan;

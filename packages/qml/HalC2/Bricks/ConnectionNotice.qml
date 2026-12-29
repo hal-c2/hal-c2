@@ -298,6 +298,8 @@ Item {
         ToolTip.visible: hovered && !notice.open
         ToolTip.delay: 300
         ToolTip.text: notice.tip
+        // Markup (ShellToolTip), its parts `escaped`.
+        readonly property bool richToolTip: true
 
         background: Rectangle {
             radius: notice.flat ? 0 : height / 2

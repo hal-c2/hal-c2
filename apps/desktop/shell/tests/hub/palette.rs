@@ -619,6 +619,279 @@ fn a_late_answer_for_an_old_query_is_dropped() {
     );
 }
 
+/// Sends the laptop's MC's rows for threads of p1, as `fields` over a plain
+/// thread.
+fn thread_rows(hub: &Hub, threads: &[(&str, Json)]) {
+    let rows: Vec<Json> = threads
+        .iter()
+        .map(|(id, fields)| {
+            let mut row = json!({"id": id, "projectId": "p1", "title": id,
+                "createdAt": AT, "updatedAt": AT});
+            for (name, value) in fields.as_object().into_iter().flatten() {
+                row[name] = value.clone();
+            }
+            json!([id, "thread", row])
+        })
+        .collect();
+    hub.mc.frame(
+        &hub.engine,
+        "shell",
+        "",
+        json!({"t": "shell.rows", "mc": "a", "epoch": "e", "rev": 9, "rows": rows}),
+    );
+}
+
+fn pull_request(number: i64, title: &str) -> Json {
+    json!({"repository": "acme/app", "number": number, "source": "manual",
+        "url": format!("https://github.com/acme/app/pull/{number}"),
+        "snapshot": {"title": title}})
+}
+
+/// The description and the reason a thread's row shows for `query`; none
+/// when it is not listed.
+fn says(hub: &Hub, query: &str, thread: &str) -> Option<(String, String)> {
+    type_query(hub, query);
+    let row = index_of(hub, "thread", &key(thread))?;
+    let read = |name| role(&hub.engine, object(hub), row, name);
+    Some((read("description"), read("reason")))
+}
+
+#[test]
+fn a_thread_found_by_more_than_its_title_says_by_what() {
+    let (hub, _dir) = hub(&[]);
+    let links = [
+        pull_request(12, "Rotate refresh tokens"),
+        pull_request(42, "Zebra stripes"),
+    ];
+    thread_rows(
+        &hub,
+        &[
+            ("one", json!({"title": "Tidy", "branch": "zebra"})),
+            (
+                "two",
+                json!({"title": "Tidy too", "branch": "main", "pullRequests": links}),
+            ),
+            ("six", json!({"title": "Zebra", "branch": "zebra"})),
+        ],
+    );
+    invoke(&hub, "show", &[]);
+    let said = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
+    assert_eq!(says(&hub, "zebra", "one"), said("Shop", "Branch: zebra"));
+    // The one of its pull requests that has the words.
+    assert_eq!(says(&hub, "zebra", "two"), said("Linked thread", "PR: #42"));
+    assert_eq!(
+        says(&hub, "tokens", "two"),
+        said("Linked thread", "PR: #12")
+    );
+    // Its title says it all.
+    assert_eq!(says(&hub, "zebra", "six"), said("Shop · #zebra", ""));
+    assert_eq!(
+        says(&hub, "tidy zebra", "one"),
+        said("Shop", "Branch: zebra")
+    );
+    // The description names the project.
+    assert_eq!(says(&hub, "shop", "one"), said("Shop · #zebra", ""));
+    // What it said goes with the query.
+    assert_eq!(says(&hub, "", "one"), said("Shop · #zebra", ""));
+}
+
+/// With no project to name, a thread found by its branch has nothing left to
+/// describe it by: the branch is said once, as the reason.
+#[test]
+fn a_branch_that_found_a_thread_is_said_once() {
+    let (hub, _dir) = hub(&[]);
+    let untitled = |extra: Json| {
+        let mut row = json!({"title": "Tidy", "branch": "zebra", "projectId": "untitled"});
+        for (name, value) in extra.as_object().into_iter().flatten() {
+            row[name] = value.clone();
+        }
+        row
+    };
+    let links = [pull_request(42, "Add stripes")];
+    thread_rows(
+        &hub,
+        &[
+            ("one", untitled(json!({}))),
+            ("two", untitled(json!({"pullRequests": links}))),
+        ],
+    );
+    invoke(&hub, "show", &[]);
+    let said = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
+    assert_eq!(says(&hub, "zebra", "one"), said("", "Branch: zebra"));
+    // Found any other way, it says what it is on.
+    assert_eq!(says(&hub, "tidy", "one"), said("#zebra", ""));
+    assert_eq!(
+        says(&hub, "stripes", "two"),
+        said("Linked thread", "PR: #42")
+    );
+    type_query(&hub, "beta");
+    hub.advance(SEARCH_DELAY_MS);
+    answer_messages(&hub, &[("one", "beta notes")]);
+    let row = index_of(&hub, "thread", &key("one")).expect("found by its messages");
+    let description = role(&hub.engine, object(&hub), row, "description");
+    assert_eq!(description, "beta notes");
+}
+
+/// Subagents and side chats show with the thread they belong to; a fork is
+/// a thread of the user's own.
+#[test]
+fn only_the_users_own_threads_are_offered() {
+    let (hub, _dir) = hub(&[]);
+    let child = |relationship: &str, side_chat: bool| {
+        json!({"title": "Checkout", "lineage": {"parentThreadId": "own",
+            "relationshipToParent": relationship, "sideChat": side_chat}})
+    };
+    thread_rows(
+        &hub,
+        &[
+            ("own", json!({"title": "Checkout"})),
+            ("fork", child("fork", false)),
+            ("aside", child("fork", true)),
+            ("agent", child("subagent", false)),
+        ],
+    );
+    invoke(&hub, "show", &[]);
+    for query in ["", "checkout"] {
+        type_query(&hub, query);
+        let listed =
+            ["own", "fork", "aside", "agent"].map(|t| index_of(&hub, "thread", &key(t)).is_some());
+        assert_eq!(listed, [true, true, false, false], "{query:?}");
+    }
+}
+
+/// Every temporary branch starts alike, so none is found by its start.
+#[test]
+fn a_temporary_branch_is_found_by_its_hex_alone() {
+    let (hub, _dir) = hub(&[]);
+    let uuid = "hal-c2/abcd1234-0000-4000-8000-000000000001";
+    thread_rows(
+        &hub,
+        &[
+            ("one", json!({"title": "Flat", "branch": "t3-abcd1234"})),
+            ("two", json!({"title": "Whole", "branch": uuid})),
+            (
+                "six",
+                json!({"title": "Named", "branch": "t3-abcd1234-more"}),
+            ),
+        ],
+    );
+    invoke(&hub, "show", &[]);
+    let found = |query: &str| {
+        type_query(&hub, query);
+        ["one", "two", "six"].map(|t| index_of(&hub, "thread", &key(t)).is_some())
+    };
+    assert_eq!(found("t3"), [false, false, true]);
+    assert_eq!(found("hal-c2"), [false; 3]);
+    assert_eq!(found("t3-"), [false, false, true]);
+    assert_eq!(found("abcd12"), [true; 3]);
+    assert_eq!(found("t3-abcd shop"), [true; 3]);
+    assert_eq!(found("hal-c2/abcd1234-0000"), [false, true, false]);
+    // From the start of the hex: "1234" is in every one of a hundred.
+    assert_eq!(found("cd1234"), [false, false, true]);
+    assert_eq!(
+        says(&hub, "abcd", "one"),
+        Some((PROJECT.into(), "Branch: t3-abcd1234".into()))
+    );
+}
+
+/// The threads another machine's messages match, answered last, are listed
+/// last, however recent; asked again, neither machine's rows move.
+#[test]
+fn a_late_answer_from_another_machine_moves_no_row() {
+    let (hub, _dir) = hub(&[]);
+    let thread = |mc: &str, id: &str, at: &str| {
+        json!([mc, id, "thread", {"id": id, "projectId": "p1", "title": "Notes",
+            "createdAt": AT, "updatedAt": at}])
+    };
+    let member = |mc: &str, environment: &str| {
+        json!({"mc": mc, "online": true, "epoch": "e", "rev": 2,
+            "environment": {"environmentId": environment, "label": environment}})
+    };
+    // Both have a thread "one"; the other machine's is the latest.
+    hub.mc.frame(
+        &hub.engine,
+        "shell",
+        "",
+        json!({"t": "shell", "mcs": [member("a", "env-1"), member("b", "env-2")], "rows": [
+            thread("a", "one", "2026-09-23T09:01:00Z"),
+            thread("a", "two", "2026-09-23T09:02:00Z"),
+            thread("b", "one", "2026-09-23T09:59:00Z")]}),
+    );
+    invoke(&hub, "show", &[]);
+    type_query(&hub, "beta");
+    hub.advance(SEARCH_DELAY_MS);
+    let answer = |environment: &str, threads: &[&str]| {
+        let calls = hub.mc.calls.borrow().clone();
+        let asked = (0..calls.len())
+            .find(|&i| calls[i].0 == environment && calls[i].1 == MESSAGES && hub.mc.is_pending(i));
+        let matches: Vec<Json> = threads
+            .iter()
+            .map(|t| json!({"threadId": t, "snippet": format!("beta on {environment}")}))
+            .collect();
+        let asked = asked.expect("a search on its way");
+        hub.mc
+            .reply(&hub.engine, asked, Ok(json!({"matches": matches})));
+    };
+    let ids = || -> Vec<String> {
+        hub.with_controller::<Palette, _>(|c, _| (0..c.count()).map(|r| c.id_at(r)).collect())
+    };
+    answer("env-1", &["two", "one"]);
+    assert_eq!(ids(), ["env-1:two", "env-1:one"]);
+    invoke(&hub, "move", &[Value::Int(1)]);
+    answer("env-2", &["one"]);
+    let all = ["env-1:two", "env-1:one", "env-2:one"];
+    assert_eq!(ids(), all);
+    assert_eq!(prop(&hub, "highlighted").to_number(), 1.0);
+    // The first machine drops out and comes back with fewer, found anew.
+    laptop_online(&hub, false);
+    assert_eq!(ids(), all);
+    laptop_online(&hub, true);
+    hub.advance(0);
+    answer("env-1", &["one"]);
+    assert_eq!(ids(), all);
+    assert_eq!(prop(&hub, "highlighted").to_number(), 1.0);
+}
+
+/// Each key filters every thread, and a change to one thread reads that one
+/// again. Not a limit, which a busy machine would miss: run it with
+/// `--nocapture` for the times.
+#[test]
+fn thousands_of_threads_are_searched_on_every_key() {
+    const THREADS: usize = 4000;
+    let (hub, _dir) = hub(&[]);
+    let fields = |i: usize| {
+        json!({"title": format!("Rework the checkout step {i}"),
+            "branch": format!("feature/step-{i}"),
+            "latestUserMessageAt": format!("2026-09-{:02}T09:{:02}:00Z", 1 + i % 22, i % 60),
+            "pullRequests": [pull_request(i as i64, "Rework the checkout")]})
+    };
+    let ids: Vec<String> = (0..THREADS).map(|i| format!("thread-{i}")).collect();
+    let rows: Vec<(&str, Json)> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), fields(i)))
+        .collect();
+    thread_rows(&hub, &rows);
+    let timed = |what: &str, f: &dyn Fn()| {
+        let start = std::time::Instant::now();
+        f();
+        println!("{what}: {:?}", start.elapsed());
+    };
+    timed("opened", &|| {
+        invoke(&hub, "show", &[]);
+    });
+    for query in ["c", "ch", "checkout", "checkout step-3999", "#3999"] {
+        timed(query, &|| type_query(&hub, query));
+        let row = index_of(&hub, "thread", &key("thread-3999"));
+        assert!(row.is_some(), "{query}");
+    }
+    assert_eq!(row_count(&hub), 1);
+    timed("one thread renamed", &|| {
+        thread_rows(&hub, &[("thread-7", json!({"title": "Now #3999"}))]);
+    });
+    assert_eq!(row_count(&hub), 2);
+}
+
 // -- Files and content ---------------------------------------------------------
 
 #[test]

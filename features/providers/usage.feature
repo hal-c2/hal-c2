@@ -649,7 +649,7 @@ Feature: Usage
     And clearing the mapping lists the preview model on its own row again
 
   # Upstream #23963: model price mappings that would loop are rejected before saving.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Model price mappings that loop cannot be saved
     Given the model prices map "model-a" to "model-b"
     When the user maps "model-b" to "model-a"
@@ -657,7 +657,7 @@ Feature: Usage
     And the model prices cannot be saved until the loop is removed
     But clearing "model-a" to "model-b" and mapping "model-b" to "model-a" in one save is accepted
 
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Model shares and order follow the selected metric
     Given the Usage page shows model shares
     When the user switches the metric from cost to tokens
@@ -666,7 +666,7 @@ Feature: Usage
 
   # Upstream #15632: provider summaries on Usage kept their declaration order whatever the
   # selected metric ranked first.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Provider summaries are ranked by the selected metric
     Given the usage shows Claude at $15 and 1M tokens and Codex at $5 and 2M tokens
     When the user views it by cost

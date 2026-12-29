@@ -33,8 +33,8 @@ Popup {
     Accessible.name: qsTr("Command palette")
 
     // fit: the tallest height within room whose list, at rest, ends on the
-    // bottom of a row; a group's header goes with the row under it. The list
-    // is the last thing in the column, so only the padding sits below it.
+    // bottom of a row; a group's header goes with the row under it. Below the
+    // list are only the footer, while it says something, and the padding.
     // Set from the list's signals rather than bound, since the rows it reads
     // are laid out again whenever the height changes. Run once a change
     // settles, after the list has placed its rows: moving into a submenu swaps
@@ -42,15 +42,16 @@ Popup {
     function refit() {
         list.forceLayout();
         const top = topPadding + list.y;
+        const below = bottomPadding + (footer.visible ? column.spacing + footer.implicitHeight : 0);
         let end = 0;
         for (let i = 0; i < list.count; ++i) {
             const row = list.itemAtIndex(i);
             const bottom = row ? row.y + row.height - list.originY : Infinity;
-            if (top + bottom + bottomPadding > room)
+            if (top + bottom + below > room)
                 break;
             end = bottom;
         }
-        fit = end > 0 ? top + end + bottomPadding : room;
+        fit = end > 0 ? top + end + below : room;
     }
 
     Component.onCompleted: PaletteModel.setSettingsSections(Pages.paletteEntries(Qt.platform.os))
@@ -82,6 +83,8 @@ Popup {
     background: ShellPopoverSurface {}
 
     contentItem: ColumnLayout {
+        id: column
+
         // Its keys stay the window's (ShellWindow.popupHoldsKeys).
         objectName: "commandPaletteContent"
         spacing: 8
@@ -147,17 +150,6 @@ Popup {
                 text: PaletteModel.submitLabel + "  " + PaletteModel.submitShortcut
                 onClicked: PaletteModel.addBrowsedFolder()
             }
-        }
-
-        // A thread search names the environments it could not reach.
-        Text {
-            visible: PaletteModel.mode === "command" && text.length > 0
-            Layout.fillWidth: true
-            text: PaletteModel.status
-            color: Theme.palette.color("textMuted", "#a1a1aa")
-            font.pixelSize: Theme.type.caption.size
-            leftPadding: 4
-            elide: Text.ElideRight
         }
 
         // Project search: its options and how many matches it found.
@@ -250,6 +242,7 @@ Popup {
                 bottomPadding: 4
                 leftPadding: 8
                 text: section
+                textFormat: Text.PlainText
                 elide: Text.ElideRight
                 color: Theme.palette.color("textMuted", "#a1a1aa")
                 font.pixelSize: Theme.type.caption.size
@@ -262,13 +255,14 @@ Popup {
                 required property int index
                 required property string title
                 required property string description
+                required property string reason
                 required property string shortcut
                 required property bool runnable
                 required property bool current
 
                 // Read by title, then what the row adds; pressed to run.
                 Accessible.role: Accessible.ListItem
-                Accessible.name: row.title + (row.description.length > 0 ? ", " + row.description : "") + (row.shortcut.length > 0 ? ", " + row.shortcut : "")
+                Accessible.name: row.title + (row.description.length > 0 ? ", " + row.description : "") + (row.reason.length > 0 ? ", " + row.reason : "") + (row.shortcut.length > 0 ? ", " + row.shortcut : "")
                 Accessible.selected: row.index === PaletteModel.highlighted
                 Accessible.onPressAction: PaletteModel.run(row.index)
 
@@ -296,6 +290,7 @@ Popup {
 
                             anchors.fill: parent
                             text: row.title
+                            textFormat: Text.PlainText
                             color: Theme.palette.color("text", "#e4e4e7")
                             font.pixelSize: Theme.type.body.size
                             elide: Text.ElideRight
@@ -306,7 +301,19 @@ Popup {
 
                         Layout.fillWidth: true
                         text: row.description
+                        textFormat: Text.PlainText
                         color: Theme.palette.color("textMuted", "#a1a1aa")
+                        font.pixelSize: Theme.type.meta.size
+                        elide: Text.ElideRight
+                    }
+                    // Why a thread is listed when its title does not say.
+                    Text {
+                        objectName: "commandPaletteReason"
+                        visible: text.length > 0
+                        Layout.maximumWidth: row.width * 0.4
+                        text: row.reason
+                        textFormat: Text.PlainText
+                        color: Theme.palette.color("text", "#e4e4e7")
                         font.pixelSize: Theme.type.meta.size
                         elide: Text.ElideRight
                     }
@@ -346,6 +353,23 @@ Popup {
                 color: Theme.palette.color("textMuted", "#a1a1aa")
                 font.pixelSize: Theme.type.body.size
             }
+        }
+
+        // A thread search names the environments it could not reach: under the
+        // list, as one that goes or comes back must not move the rows.
+        Text {
+            id: footer
+
+            objectName: "commandPaletteFooter"
+            visible: PaletteModel.mode === "command" && text.length > 0
+            onVisibleChanged: Qt.callLater(popup.refit)
+            Layout.fillWidth: true
+            text: PaletteModel.status
+            textFormat: Text.PlainText
+            color: Theme.palette.color("textMuted", "#a1a1aa")
+            font.pixelSize: Theme.type.caption.size
+            leftPadding: 8
+            elide: Text.ElideRight
         }
     }
 }

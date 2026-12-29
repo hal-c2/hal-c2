@@ -117,6 +117,11 @@ fn extension(mc: &mut FakeMc) {
     });
 }
 
+/// The thread a scenario is about, as the steps that made it left it.
+pub(super) fn that(world: &mut World) -> String {
+    state(world).that.clone()
+}
+
 fn state(world: &mut World) -> &mut PaletteState {
     world.mc.part::<PaletteState>()
 }
@@ -148,12 +153,13 @@ pub fn act<R>(
     Ok(done)
 }
 
-struct Listed {
-    title: String,
-    description: String,
-    group: String,
-    kind: String,
-    id: String,
+pub(super) struct Listed {
+    pub title: String,
+    pub description: String,
+    pub reason: String,
+    pub group: String,
+    pub kind: String,
+    pub id: String,
 }
 
 fn snapshot(world: &World) -> Vec<Listed> {
@@ -161,6 +167,7 @@ fn snapshot(world: &World) -> Vec<Listed> {
         .map(|row| Listed {
             title: role_text(world, row, "title"),
             description: role_text(world, row, "description"),
+            reason: role_text(world, row, "reason"),
             group: role_text(world, row, "group"),
             kind: kind_at(world, row),
             id: id_at(world, row),
@@ -169,17 +176,22 @@ fn snapshot(world: &World) -> Vec<Listed> {
 }
 
 /// What the palette lists once its searches against the MC are answered.
-fn rows(world: &mut World) -> Outcome<Vec<Listed>> {
+pub(super) fn rows(world: &mut World) -> Outcome<Vec<Listed>> {
     world.sync()?;
     hook(world);
     world.wait_for("the palette's searches to be answered", |w| !searching(w))?;
     Ok(snapshot(world))
 }
 
-fn describe(world: &World) -> String {
+pub(super) fn describe(world: &World) -> String {
     let lines: Vec<String> = snapshot(world)
         .iter()
-        .map(|row| format!("{}: {} ({})", row.group, row.title, row.description))
+        .map(|row| {
+            format!(
+                "{}: {} ({}) {}",
+                row.group, row.title, row.description, row.reason
+            )
+        })
         .collect();
     format!(
         "the palette ({}, submenu \"{}\", query \"{}\") lists [{}]",
@@ -239,12 +251,12 @@ fn open(world: &mut World) -> Outcome {
     Ok(())
 }
 
-fn search(world: &mut World, query: &str) -> Outcome {
+pub(super) fn search(world: &mut World, query: &str) -> Outcome {
     open(world)?;
     set_query(world, query)
 }
 
-fn add_project(world: &mut World, id: &str) {
+pub(super) fn add_project(world: &mut World, id: &str) {
     let row = json!({
         "id": id,
         "title": id,
@@ -259,7 +271,12 @@ fn add_project(world: &mut World, id: &str) {
 
 /// A thread newer than every one before it, on this MC unless `peer` (another
 /// MC of the cluster) serves it.
-fn add_thread(world: &mut World, title: &str, extra: Value, peer: bool) -> Outcome<String> {
+pub(super) fn add_thread(
+    world: &mut World,
+    title: &str,
+    extra: Value,
+    peer: bool,
+) -> Outcome<String> {
     let minute = {
         let fake = state(world);
         fake.minute += 1;
@@ -307,7 +324,7 @@ fn set_capabilities(world: &mut World, changes: Value) -> Outcome {
     world.sync()
 }
 
-fn key_of(world: &mut World, title: &str) -> Outcome<String> {
+pub(super) fn key_of(world: &mut World, title: &str) -> Outcome<String> {
     match state(world).keys.get(title).and_then(|keys| keys.last()) {
         Some(key) => Ok(key.clone()),
         None => fail!("no thread \"{title}\""),
@@ -320,7 +337,7 @@ fn thread_key(world: &World) -> String {
         .unwrap_or_default()
 }
 
-fn id_of_key(key: &str) -> &str {
+pub(super) fn id_of_key(key: &str) -> &str {
     key.split_once(':').map_or(key, |(_, id)| id)
 }
 

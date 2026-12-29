@@ -33,8 +33,11 @@ import {
   collectLimitNotices,
   collectLimitPools,
   formatResetsIn,
+  type LimitAccount,
+  type LimitPoolMember,
   hasProviderUsageLimits,
   isUsageLimitsCommand,
+  remainingPercent,
   USAGE_LIMITS_COMMAND,
   withUsageLimitsCommands,
 } from "@hal-c2/shared/usageLimits";
@@ -170,7 +173,7 @@ import {
   type KeyNameOf,
   SEND_AND_START_NEW,
 } from "../keymap.ts";
-import { THEME, type Palette } from "../theme.ts";
+import { readableColour, THEME, type Palette } from "../theme.ts";
 import { isWorking } from "../timeline.ts";
 import { derivePendingUserInputs } from "../userInput.ts";
 import {
@@ -204,9 +207,10 @@ import { liftItem, nestItem, newLineInList, type EditPrompt } from "./promptList
 import { createPromptStash, type PromptStashStore, type StashPrompt } from "./promptStash.ts";
 import { answerInTime, SendUnanswered } from "./sendDeadline.ts";
 import { type SentAttachment, sendingAttachments } from "./sentAttachments.ts";
+import { limitColour } from "./sections/usageLimits.ts";
 import { idFromKey, projectKey, threadKey } from "./sidebarState.ts";
 import { SIDE_CHAT_COMMANDS, type SideChats, sideQuestion, START_SIDE_CHAT } from "./sideChats.ts";
-import { chunk, styled, type StyledText } from "./styledText.ts";
+import { chunk, plainText, styled, type StyledText } from "./styledText.ts";
 
 // The composer, its pickers and the new-thread flow. Owns the drafts (per
 // target), the per-thread control overrides and the one select overlay, and
@@ -542,6 +546,8 @@ export interface TuiComposerState {
   } | null;
   /** What "/usage-limits" answered, until the next message is sent: one entry per row. */
   readonly limitLines: ReadonlyArray<string>;
+  /** The same rows as they are drawn, each account's limits in its own colour. */
+  readonly limitRows: ReadonlyArray<StyledText>;
   /** The next message starts a fresh session ("/clear"), until it is sent or dismissed. */
   readonly freshNotice: string | null;
   /** Rows besides the editor: borders, footer, question, attachments, context row. */
@@ -769,6 +775,8 @@ export type PickUpdate = (
 let citationSeq = 0;
 const nextCitationId = () => `citation-${(citationSeq += 1)}`;
 
+/** Percent of an allowance left at which a limit above the composer warns. */
+const NEARLY_SPENT = 10;
 const BAR_HEIGHTS = "▁▂▃▄▅▆▇█";
 /** `count` bars rising to full height, one cell each. */
 const barGlyphs = (count: number) =>
@@ -1483,8 +1491,21 @@ export function createComposer(options: ComposerOptions): Composer {
     publish();
   };
   const nowMs = () => options.nowMs?.() ?? Date.now();
-  /** The limits of one driver's accounts (this machine's and its hubs'), a row each. */
-  const limitRows = (driver: ServerProvider["driver"]): string[] => {
+  /** An account's window in its colour, or the warning's once nearly spent, which it says too. */
+  const limitPart = (text: string, member: LimitPoolMember) =>
+    remainingPercent(member.window) <= NEARLY_SPENT
+      ? chunk(`${text} · nearly spent`, { fg: palette.warning })
+      : chunk(text, { fg: readableColour(limitColour(member.account)) ?? palette.dim });
+  /** An account by its name; one known only by an email stays unnamed, as it is hidden here. */
+  const limitName = ({ displayName }: LimitAccount, at: number) =>
+    displayName === null || displayName.includes("@")
+      ? `account ${at + 1}`
+      : printable(displayName);
+  /**
+   * The limits of one driver's accounts (this machine's and its hubs'): a row for each window,
+   * and one for each account when they are several.
+   */
+  const limitRows = (driver: ServerProvider["driver"]): StyledText[] => {
     const now = nowMs();
     const shown = new Map([
       [
@@ -1499,18 +1520,36 @@ export function createComposer(options: ComposerOptions): Composer {
     const pool = collectLimitPools(collectLimitAccounts(shown as never), now).find(
       (candidate) => candidate.driver === driver,
     );
-    const rows = [...collectLimitNotices(shown as never)];
-    if (!pool) return [...rows, `${label}: no limits reported.`];
+    const plain = (text: string) => styled(chunk(text, { fg: palette.dim }));
+    const rows = collectLimitNotices(shown as never).map(plain);
+    if (!pool) return [...rows, plain(`${label}: no limits reported.`)];
+    const several = pool.accounts.length > 1;
     for (const window of pool.windows) {
       const resets = window.members
         .map((member) => formatResetsIn(member.window, now))
         .find(Boolean);
+      const left = `${label} ${window.label}: ${window.remainingPercent}% left`;
       rows.push(
-        [`${label} ${window.label}: ${window.remainingPercent}% left`, resets]
-          .filter(Boolean)
-          .join(" · "),
+        styled(
+          several ? chunk(left, { fg: palette.dim }) : limitPart(left, window.members[0]!),
+          resets ? chunk(` · ${resets}`, { fg: palette.dim }) : null,
+        ),
       );
     }
+    if (several)
+      pool.accounts.forEach((account, at) => {
+        const parts = pool.windows.flatMap((window) =>
+          window.members.flatMap((member) =>
+            member.account === account
+              ? [
+                  chunk(" · ", { fg: palette.dim }),
+                  limitPart(`${window.label} ${remainingPercent(member.window)}% left`, member),
+                ]
+              : [],
+          ),
+        );
+        rows.push(styled(chunk(`  ${limitName(account, at)}`, { fg: palette.dim }), ...parts));
+      });
     return rows;
   };
   // No draft this composer opens is number 0, so nothing asked for one of them lands here.
@@ -2266,7 +2305,7 @@ export function createComposer(options: ComposerOptions): Composer {
           action: childQuestion ? ("userInput.reopen" as const) : ("thread.open" as const),
           payload: { key: threadKey(asked.threadId) },
         });
-    const limitLines =
+    const shownLimits =
       limitsShown !== null && limitsShown.key === key ? limitRows(limitsShown.driver) : [];
     const freshNotice = startsFresh(key) ? "The next message starts a fresh session" : null;
     chromeParts = {
@@ -2278,7 +2317,7 @@ export function createComposer(options: ComposerOptions): Composer {
         noticeLines.length +
         (childRequest ? 1 : 0) +
         (fallback ? fallback.lines.length + 1 : 0) +
-        limitLines.length +
+        shownLimits.length +
         (freshNotice ? 1 : 0),
       references:
         references.length + models.length + contexts.length + citations.length > 0 ? 1 : 0,
@@ -2407,7 +2446,8 @@ export function createComposer(options: ComposerOptions): Composer {
       noticeLines,
       childRequest: childRequest || null,
       fallback,
-      limitLines,
+      limitLines: shownLimits.map(plainText),
+      limitRows: shownLimits,
       freshNotice,
       chromeRows,
     };
