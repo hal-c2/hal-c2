@@ -44,6 +44,7 @@ import { scopeNames } from "./projectCheckouts.ts";
 import { pullRequestMark } from "./sidebarPullRequest.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
 import { drawnLabel } from "./textDirection.ts";
+import type { Worktree, WorktreeState } from "./worktreeStates.ts";
 
 /**
  * The TUI talks to one environment, so every key is scoped to this id. It
@@ -69,6 +70,8 @@ export interface TuiSidebarThread extends ShellSidebarThread {
   readonly projectName: string;
   /** The machine it lives on, when the list spans a cluster. */
   readonly machine: string | null;
+  /** The worktree it works in, which the row marks; null for one in its project's own checkout. */
+  readonly worktree: (Worktree & { readonly state: WorktreeState | null }) | null;
   /** Relative age of the row's timestamp ("5m", "2d"). */
   readonly age: string;
   /** Single-cell status dot and its ANSI colour name (`Theme.ansi(name)`). */
@@ -229,6 +232,8 @@ export interface TuiSidebarStateInput {
   readonly palette?: Palette;
   /** The mark a running plugin gives a thread it started, shown before its title. */
   readonly markOf?: (thread: TuiThreadShell) => string | null;
+  /** What the MC says of a thread's worktree, when that is not what the thread says. */
+  readonly worktreeState?: (worktree: Worktree) => WorktreeState | null;
 }
 
 function sidebarStatus(status: ThreadStatus): ShellSidebarThreadStatus {
@@ -250,11 +255,19 @@ function sidebarStatus(status: ThreadStatus): ShellSidebarThreadStatus {
   }
 }
 
+function worktreeOf(
+  { worktreePath: cwd, projectId }: TuiThreadShell,
+  stateOf: TuiSidebarStateInput["worktreeState"],
+): TuiSidebarThread["worktree"] {
+  return cwd == null ? null : { cwd, projectId, state: stateOf?.({ cwd, projectId }) ?? null };
+}
+
 function toSidebarThread(
   row: Extract<Row, { kind: "thread" }>,
   now: string,
   workNowMs: number,
   canSettle: boolean,
+  worktree: TuiSidebarThread["worktree"],
 ): TuiSidebarThread {
   const { thread } = row;
   const status = resolveThreadStatus(thread, now);
@@ -268,7 +281,9 @@ function toSidebarThread(
     status: sidebarStatus(status),
     statusLabel: status.key === "idle" ? null : threadStatusText(status, workNowMs) || null,
     unread: isUnseen(thread),
-    branch: thread.branch,
+    // The branch of a deleted worktree, or one that is on none now, is only what it was.
+    branch: worktree?.state ? null : thread.branch,
+    worktree,
     createdAt: thread.createdAt,
     latestUserMessageAt: thread.latestUserMessageAt,
     updatedAt: thread.updatedAt,
@@ -303,6 +318,7 @@ function rowLines(
   workNowMs: number,
   palette: Palette,
   markOf: (thread: TuiThreadShell) => string | null,
+  worktree: TuiSidebarThread["worktree"],
 ): StyledText[] {
   const nowMs = Date.parse(now);
   const hidesHeavy =
@@ -424,7 +440,7 @@ function rowLines(
   const contentWidth = Math.max(6, innerWidth - 2);
   const textBudget = Math.max(1, contentWidth - 5 - markText.length - Bun.stringWidth(trailing));
   const { projectTitle } = row;
-  const { branch } = row.thread;
+  const branch = branchLabel(row.thread.branch, worktree);
   // "project · branch" sits under the title, two cells past the dot. The project keeps at most
   // half the line and the branch takes the rest, losing its middle as the desktop's does. The
   // thread's pull request ends the line.
@@ -454,6 +470,13 @@ function rowLines(
   ];
 }
 
+/** What a card says of its branch, marked when a worktree has it; null for nothing. */
+function branchLabel(branch: string | null, worktree: TuiSidebarThread["worktree"]) {
+  if (!worktree) return branch;
+  if (worktree.state === "gone") return null;
+  return `⎇ ${worktree.state === "detached" ? "detached" : (branch ?? "")}`.trimEnd();
+}
+
 /** Port of the web's `buildShellSidebarState` onto the TUI's `buildRows`. */
 export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarState {
   const { shell, now } = input;
@@ -481,6 +504,7 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
         : selectionEquals(selection, row);
   const listed = input.rows.map((row): UnplacedRow => {
     const selected = isSelected(row);
+    const worktree = row.kind === "thread" ? worktreeOf(row.thread, input.worktreeState) : null;
     const lines = rowLines(
       row,
       selected,
@@ -489,10 +513,17 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
       workNowMs,
       palette,
       input.markOf ?? (() => null),
+      worktree,
     );
     switch (row.kind) {
       case "thread": {
-        const thread = toSidebarThread(row, now, workNowMs, input.settlementSupported ?? true);
+        const thread = toSidebarThread(
+          row,
+          now,
+          workNowMs,
+          input.settlementSupported ?? true,
+          worktree,
+        );
         byBucket[row.section].push(thread);
         return { kind: "thread", key: thread.key, selected, thread, lines };
       }
