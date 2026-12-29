@@ -441,8 +441,9 @@ defmodule HalC2.PiSessionTest do
       work: work,
       tmp_dir: dir
     } do
+      previous = Application.get_env(:hal_c2, :pi_text_models_ms)
       Application.put_env(:hal_c2, :pi_text_models_ms, 0)
-      on_exit(fn -> Application.delete_env(:hal_c2, :pi_text_models_ms) end)
+      on_exit(fn -> Application.put_env(:hal_c2, :pi_text_models_ms, previous) end)
       configure(dir, %{"models" => [@one], "extensionModels" => [@ext]})
       assert {:ok, %{writes_text: true, models: [_, _] = models}} = Pi.discover("pi", work)
       refute Enum.any?(models, &Map.has_key?(&1, "supportsTextGeneration"))
