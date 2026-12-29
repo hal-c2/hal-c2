@@ -65,6 +65,7 @@ import { clip, wrapCells } from "../format.ts";
 import { CONTINUE_PROMPT, limitedRun } from "../limitedThread.ts";
 import {
   drawnMessageText,
+  isSubagentThread,
   projectLabel,
   type TuiProjectShell,
   type TuiQueuedMessage,
@@ -80,6 +81,7 @@ import {
   type ProjectPinning,
 } from "./projectCheckouts.ts";
 import {
+  getReasoningEffort,
   interactionModeLabel,
   RUNTIME_MODE_META,
   RUNTIME_MODES,
@@ -90,12 +92,13 @@ import { sentByOther } from "../sentByOthers.ts";
 import {
   defaultModelSlug,
   effortReadout,
-  flattenModelOptions,
   fallbackModelSlug,
   modelOptionStates,
   isModelFavorite,
   isModelHidden,
+  flattenModelOptions,
   modelPickerRows,
+  modelsBehindUpdates,
   modelSelectionForOption,
   nextPick,
   ownChangeAhead,
@@ -287,6 +290,8 @@ export interface ComposerOptions {
   readonly onUploads?: () => void;
   /** The models a message can name changed. */
   readonly onModels?: () => void;
+  /** Opens the settings of one provider. */
+  readonly openProvider?: (instanceId: string) => void;
   /** Attachment chips carry an 8×3 preview (the terminal draws inline images). */
   readonly inlineImages?: boolean;
   readonly palette?: Palette;
@@ -301,6 +306,8 @@ export interface ComposerOptions {
  * project for each page; the page decides what the words become (a block, a chart, an ask).
  */
 export interface ComposerPage {
+  /** A slide deck's prompt only asks an agent; a page's writes on it too. */
+  readonly on: "page" | "deck";
   /** Its draft's key, never a thread's. */
   readonly key: string;
   readonly title: string;
@@ -1199,6 +1206,10 @@ export function createComposer(options: ComposerOptions): Composer {
   let settings: ServerSettings = DEFAULT_SERVER_SETTINGS;
   // Every configured provider (signed out and disabled ones too), for the composer's notice.
   let providers: ReadonlyArray<ServerProvider> = [];
+  /** The MC has pushed its providers: they are newer than any `listModels` or config read. */
+  let providersPushed = false;
+  /** Whether the MC checks for new models alone; an older one would read every provider again. */
+  let catalogRefresh = false;
   let named = {
     options: modelOptions,
     providers,
@@ -1215,6 +1226,12 @@ export function createComposer(options: ComposerOptions): Composer {
   >();
   /** The accounts the MC's usage hubs report, as its config last said. */
   let usageSources: UsageLimitSourceSnapshots = [];
+  const readConfig = (config: Awaited<ReturnType<typeof client.getServerConfig>>) => {
+    settings = config.settings;
+    if (!providersPushed) providers = config.providers ?? [];
+    usageSources = config.usageLimitSources ?? [];
+    catalogRefresh = config.environment?.capabilities?.modelCatalogRefresh === true;
+  };
   /** "/usage-limits" was asked in this thread: the driver whose limits show above the prompt. */
   let limitsShown: { readonly key: string; readonly driver: ServerProvider["driver"] } | null =
     null;
@@ -1541,6 +1558,11 @@ export function createComposer(options: ComposerOptions): Composer {
   /** What a started thread's composer shows: the user's pick, else what it runs, never another account. */
   const threadModel = (detail: RunsOn): ModelSelection | null =>
     modelOverrides.get(detail.id)?.selection ?? ownModel(detail.modelSelection);
+  /** A subagent whose agent has not said its effort: the model's default would be a guess. */
+  const effortUnreported = (detail: RunsOn): boolean =>
+    !modelOverrides.has(detail.id) &&
+    isSubagentThread(rowOf(detail.id) ?? {}) &&
+    getReasoningEffort(detail.modelSelection) === null;
   /** A thread's selection on its own account, a model saved under an alias ("5.4") named as listed. */
   const ownModel = (selection: ModelSelection | null | undefined): ModelSelection | null => {
     if (!selection) return null;
@@ -1825,8 +1847,9 @@ export function createComposer(options: ComposerOptions): Composer {
     // An effort the prompt asks for (Ultrathink) is the one shown.
     const effort =
       promptEffort(modelOptions, model, draft.text)?.value ??
-      reasoningChoicesForSelection(modelOptions, model)?.selectedId ??
-      null;
+      (detail && effortUnreported(detail)
+        ? null
+        : (reasoningChoicesForSelection(modelOptions, model)?.selectedId ?? null));
     const readout = model && effort ? effortReadout(modelOptions, model, effort) : null;
     const effortBars =
       (options.effortDisplay?.() ?? "label") === "bars" ? (readout?.bars ?? null) : null;
@@ -1839,7 +1862,12 @@ export function createComposer(options: ComposerOptions): Composer {
             chunk(barGlyphs(effortBars.count).slice(effortBars.filled), { fg: palette.dim }),
             chunk(" ▾", { fg: palette.text }),
           )
-        : footerChip("effort", readout?.label ?? effort ?? "—", { muted: !effort, dropdown: true });
+        : footerChip(
+            "effort",
+            // "Max (capped to Extra High)" would push the permissions off a narrow footer.
+            (readout?.label ?? effort ?? "—").replace(/ \(capped to (.+)\)$/, " → $1"),
+            { muted: !effort, dropdown: true },
+          );
     const interactionMode: ProviderInteractionMode = newDraft
       ? newDraft.interactionMode
       : page
@@ -1858,7 +1886,9 @@ export function createComposer(options: ComposerOptions): Composer {
         ? `What should we build in ${project.title}?`
         : "What should we build?"
       : page
-        ? `Write on ${page.title}, / for a kind of block, or @agent to ask an agent`
+        ? page.on === "deck"
+          ? `Ask an agent about the deck ${page.title}`
+          : `Write on ${page.title}, / for a kind of block, or @agent to ask an agent`
         : detail
           ? "Ask anything, @tag files/folders, $use skills, or / for commands"
           : store.getState().selection?.kind === "project"
@@ -2651,9 +2681,9 @@ export function createComposer(options: ComposerOptions): Composer {
   const loadModels = () =>
     track(
       client.listModels().then((models) => {
-        modelOptions = models;
+        if (!providersPushed) modelOptions = models;
         publish();
-        return models;
+        return modelOptions;
       }),
     );
 
@@ -2680,8 +2710,22 @@ export function createComposer(options: ComposerOptions): Composer {
       value: JSON.stringify({ instanceId: option.instanceId, model: option.model }),
     };
   };
+  /** What an update of its provider brings: choosing one goes to that provider's settings. */
+  const behindUpdateRows = (needle: string): SelectOption[] =>
+    modelsBehindUpdates(providers)
+      .filter(({ label, providerLabel }) =>
+        [label, providerLabel].some((text) => text.toLowerCase().includes(needle)),
+      )
+      .map(({ instanceId, label, providerLabel, minVersion }) => ({
+        label,
+        description: `update ${providerLabel} to v${minVersion} or newer to use it · settings ▸`,
+        value: JSON.stringify({ updateOf: instanceId, label }),
+      }));
   const modelPickerOptions = (models: ReadonlyArray<ModelOption>): SelectOption[] => {
     const needle = modelQuery.trim().toLowerCase();
+    return [...offeredModelRows(models, needle), ...behindUpdateRows(needle)];
+  };
+  const offeredModelRows = (models: ReadonlyArray<ModelOption>, needle: string): SelectOption[] => {
     if (needle !== "") {
       return models
         .filter((option) =>
@@ -2794,9 +2838,25 @@ export function createComposer(options: ComposerOptions): Composer {
     return true;
   };
 
+  /**
+   * Has the MC look for models published since it last did. What it finds arrives as any other
+   * change of its providers does, and the open picker lists it.
+   */
+  const checkForNewModels = () => {
+    if (!catalogRefresh) return;
+    // A check that fails leaves the models that are listed.
+    void track(
+      client.mcCall("server.refreshProviders", { modelCatalogOnly: true }).then(
+        () => {},
+        () => {},
+      ),
+    );
+  };
+
   const openModelPicker = () => {
     if (toggles("model")) return;
     if (!newDraft && !openPage() && !selectedDetail()) return;
+    checkForNewModels();
     const selection = activeModel();
     modelQuery = "";
     openPicker({
@@ -2825,7 +2885,7 @@ export function createComposer(options: ComposerOptions): Composer {
           : -1;
         updatePicker("model", (current) => ({
           ...current,
-          status: models.length > 0 ? "ready" : "empty",
+          status: options.length > 0 ? "ready" : "empty",
           options,
           index: Math.max(0, at),
         }));
@@ -3265,12 +3325,16 @@ export function createComposer(options: ComposerOptions): Composer {
       if (!detail) return;
       pickOnThread(detail, next);
     }
-    const label =
-      modelOptionStates(modelOptions, selection).find((option) => option.id === id)?.label ??
-      "Effort";
+    const trait = modelOptionStates(modelOptions, selection).find((option) => option.id === id);
     const reasoning = reasoningChoicesForSelection(modelOptions, selection)?.descriptorId === id;
+    const chosen =
+      typeof value === "boolean"
+        ? value
+          ? "on"
+          : "off"
+        : (trait?.choices.find((choice) => choice.id === value)?.label ?? value);
     store.setStatus(
-      `${reasoning ? "Effort" : label} → ${typeof value === "boolean" ? (value ? "on" : "off") : value} ${whenPickRuns(next)}`,
+      `${reasoning ? "Effort" : (trait?.label ?? "Effort")} → ${chosen} ${whenPickRuns(next)}`,
       "success",
     );
     publish();
@@ -3327,11 +3391,14 @@ export function createComposer(options: ComposerOptions): Composer {
       store.setStatus("This model has no options.", "info");
       return;
     }
+    // Fast mode not chosen is off; whether a model thinks is then the model's own default.
     const shown = (trait: ModelOptionState) =>
       trait.type === "boolean"
         ? trait.value === true
           ? "on"
-          : "off"
+          : trait.value === null && trait.id === "thinking"
+            ? "default"
+            : "off"
         : (trait.choices.find((choice) => choice.id === trait.value)?.label ?? "—");
     pick({
       title: "options",
@@ -5276,14 +5343,21 @@ export function createComposer(options: ComposerOptions): Composer {
     const entry = providers.find((candidate) => candidate.instanceId === model?.instanceId);
     if (trigger === "@") {
       // On a page, "@agent" leads the list: an ask, not a file.
-      const asking = openPage() !== null && draftFor(target()).text === "@";
+      const page = openPage();
+      const asking = page !== null && draftFor(target()).text === "@";
       const cwd = composerCwd();
       openMentionMenu({
         pick,
         search: (query, limit) => track(client.searchEntries(cwd, query, limit)),
         above: (query) => [
           ...(asking && "@agent".includes(query.toLowerCase())
-            ? [{ label: "@agent", description: "Ask an agent about this page", value: "@agent" }]
+            ? [
+                {
+                  label: "@agent",
+                  description: `Ask an agent about this ${page?.on}`,
+                  value: "@agent",
+                },
+              ]
             : []),
           ...matchModels(mentionable(), query).map((model) => ({
             label: modelChip(model),
@@ -5521,10 +5595,16 @@ export function createComposer(options: ComposerOptions): Composer {
     const { value } = option;
     // The model picker's "Show more" row stays open on itself.
     if (current.kind === "model") {
-      const { legacy, hiddenModels } = JSON.parse(value) as {
+      const { legacy, hiddenModels, updateOf } = JSON.parse(value) as {
         legacy?: string;
         hiddenModels?: boolean;
+        updateOf?: string;
       };
+      if (updateOf !== undefined) {
+        closePicker();
+        options.openProvider?.(updateOf);
+        return;
+      }
       if (legacy !== undefined) {
         toggleLegacyModels(legacy);
         return;
@@ -5835,19 +5915,30 @@ export function createComposer(options: ComposerOptions): Composer {
         stepEffort(-1);
         return true;
       case "composer.providers.reload":
-        void loadModels().catch(() => {});
+        void loadModels().then(
+          () => refreshModelPicker(),
+          () => {},
+        );
         void track(
           client.getServerConfig().then(
             (config) => {
-              settings = config.settings;
-              providers = config.providers ?? [];
-              usageSources = config.usageLimitSources ?? [];
+              readConfig(config);
               refreshModelPicker();
               publish();
             },
             () => {},
           ),
         );
+        return true;
+      // The MC pushed its providers: the models, the open picker and the notice follow.
+      case "composer.providers.changed":
+        if (Array.isArray(payload)) {
+          providers = payload as ReadonlyArray<ServerProvider>;
+          providersPushed = true;
+          modelOptions = flattenModelOptions(providers);
+          refreshModelPicker();
+          publish();
+        }
         return true;
       // The MC pushed new settings: the defaults and the sandbox chip follow.
       case "composer.settings.changed":
@@ -5951,9 +6042,7 @@ export function createComposer(options: ComposerOptions): Composer {
   void track(
     client.getServerConfig().then(
       (config) => {
-        settings = config.settings;
-        providers = config.providers ?? [];
-        usageSources = config.usageLimitSources ?? [];
+        readConfig(config);
         publish();
       },
       () => {},
