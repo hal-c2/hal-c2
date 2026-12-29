@@ -154,7 +154,7 @@ Feature: Acting on a pull request
 
   # Upstream #25761: after an action, clients waited for fresh reads although the host's reply
   # already said what changed.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A pull request action shows the host's reply at once
     When the user <action> pull request 42 on GitHub
     Then the pull request, its row in the list and its thread's card show it <state> from the host's reply
@@ -938,7 +938,7 @@ Feature: Acting on a pull request
 
   # Upstream #29005: a merge started on one pull request showed as pending on another after
   # switching threads.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A pending action shows only on the pull request it was started on
     Given the user started merging pull request 42 and it has not finished
     When the user switches to a thread whose pull request is 57

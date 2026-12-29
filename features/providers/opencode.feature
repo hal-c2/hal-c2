@@ -1534,7 +1534,6 @@ Feature: OpenCode
     Then the question is shown and can be answered
 
   # Upstream #33758: OpenCode's own goals were not mirrored in the thread.
-  @backlog
   Scenario: OpenCode's goal shows in the thread
     When OpenCode sets a goal for the session
     Then the thread shows the goal and its state
@@ -1713,7 +1712,7 @@ Feature: OpenCode
     Then the resume is refused, asking for a message to continue
 
   # Upstream #23120: a native OpenCode fork counts shared usage once.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A native OpenCode fork counts shared usage once
     Given an OpenCode fork copied earlier replies under new message IDs
     When the user checks usage across both threads
@@ -1827,7 +1826,7 @@ Feature: OpenCode
 
   # Upstream #35272: OpenCode threads did not support explicit hal_c2_background_wait markers on
   # running background shell processes.
-  @backlog @mc
+  @mc
   Scenario: OpenCode threads support explicit background waits
     Given an OpenCode thread has a background shell command running
     When the agent calls "hal_c2_background_wait" for that background process

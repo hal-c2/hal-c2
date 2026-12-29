@@ -38,6 +38,12 @@ export const LEADER_ACTIONS: ReadonlyArray<{
   },
   { key: "i", short: "stop the turn", title: "Stop the turn", action: "composer.interrupt" },
   { key: "x", short: "force stop", title: "Force stop", action: "composer.forceStop" },
+  {
+    key: "h",
+    short: "stop heavy",
+    title: "Stop a thread that uses a lot",
+    action: "thread.heavy.stop",
+  },
   { key: "r", short: "resume", title: "Resume", action: "composer.run.resume" },
   {
     key: "w",
@@ -115,6 +121,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
           "d",
           "i",
           "x",
+          "h",
           "r",
           "w",
           "c",
@@ -280,7 +287,8 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       { keys: "↑/↓ · j/k", description: "Move the selection", chords: ["up", "down", "j", "k"] },
       {
         keys: "Enter · →",
-        description: "Run / open / apply · Spaces: follow a link, edit a block",
+        description:
+          "Run / open / apply · Spaces: follow a link, edit a block, open a section, see an image",
         chords: ["return", "right"],
       },
       {
@@ -370,8 +378,22 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       {
         keys: "Space · x",
-        description: "Spaces: tick / untick a checklist item, resolve / reopen a comment",
+        description:
+          "Spaces: tick / untick a checklist item, resolve / reopen a comment, open / close a section",
         chords: ["space", "x"],
+      },
+      { keys: "w", description: "Spaces: copy a block, code without its fence", chords: ["w"] },
+      {
+        keys: ".",
+        description:
+          "Spaces: a block's menu, a heading's level, an alert's kind, code's language, a table's cells",
+        chords: ["."],
+      },
+      {
+        keys: "tab / shift+tab",
+        description: "Spaces: indent / outdent a list item",
+        chords: ["tab", "shift+tab"],
+        mode: "space",
       },
       { keys: "l", description: "Spaces: link a subpage", chords: ["l"] },
       { keys: "u", description: "Spaces: give a page an update", chords: ["u"] },
@@ -608,6 +630,7 @@ export const KEYMAP_LAYERS = {
     o: "diff.openFile",
     r: "diff.refresh",
     c: "context.diffNote",
+    "ctrl+k": "palette.open",
     "escape, ctrl+p": "diff.close",
   },
   files: {
@@ -677,6 +700,10 @@ export const KEYMAP_LAYERS = {
     l: "space.link",
     u: "space.update",
     y: "space.export",
+    w: "space.copyBlock",
+    ".": "space.blockMenu",
+    tab: "space.indent",
+    "shift+tab": "space.outdent",
     p: "space.presentOrPublish",
     "shift+p": "space.publishTailscale",
     "shift+y": "space.copySiteLink",

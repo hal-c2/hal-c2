@@ -2,7 +2,6 @@ import * as NodeCrypto from "node:crypto";
 
 import {
   ThreadId,
-  type ProjectId,
   type PullRequestAction,
   type PullRequestDetail,
   type PullRequestLabelChangeInput,
@@ -19,13 +18,28 @@ import { resolveBranchSelectionTarget } from "@hal-c2/shared/git";
 import * as Option from "effect/Option";
 
 import { errorText, type Feature, type FeatureKit, type FeatureWorkspace } from "./kit.ts";
+import { printable } from "../../controlCharacters.ts";
 import { sigil } from "../../linkNames.ts";
 import { isWorking } from "../../timeline.ts";
 import type { DraftCheckout, PickRequest } from "../composerState.ts";
+import { checkoutsOf, type CheckoutRow } from "../projectCheckouts.ts";
 import { projectKey } from "../sidebarState.ts";
+import { linkedPullRequests, stateOf } from "./linkedPullRequests.ts";
+import { pullRequestList, refOf } from "./pullRequestList.ts";
+import { pullRequestThreads } from "./pullRequestThreads.ts";
 import { hasReviewThreads, reviewThreadsMenu } from "./reviewThreads.ts";
 
 const NEW = "__new__";
+
+/** A worktree of one of a project's checkouts, or, with no path, a checkout that was not read. */
+interface WorktreeRow {
+  /** The project's id on the checkout's machine, and the checkout's folder there. */
+  readonly id: string | undefined;
+  readonly cwd: string;
+  readonly path: string | null;
+  readonly label: string;
+  readonly description: string;
+}
 
 /**
  * The repository behind the open thread, beyond the panel's stacked actions:
@@ -38,6 +52,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
   const cwd = () => kit.workspace()?.cwd ?? null;
   const status = () => store.getState().vcsStatus;
   const isRepo = () => status()?.isRepo === true;
+  const linked = linkedPullRequests(kit);
 
   const report = <T>(promise: Promise<T>, done: (value: T) => string, failed: string) =>
     kit.track(
@@ -59,9 +74,11 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     menu: (listed: VcsListRefsResult) => PickRequest,
     /** Calls back when what the menu says of the refs may have changed; returns the way to stop. */
     watch: (changed: () => void) => () => void = () => () => {},
+    /** The project `where` is a checkout of, when another machine may have a folder of that path. */
+    projectId?: string,
   ) =>
     kit.track(
-      client.listRefs(where).then(
+      client.listRefs(where, undefined, projectId).then(
         (listed) => {
           let refs = listed;
           let shown = menu(refs);
@@ -74,10 +91,14 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
             shown = menu(refs);
             update({ options: shown.options });
           };
-          const unfollow = client.followRefs(where, (next) => {
-            refs = next;
-            again();
-          });
+          const unfollow = client.followRefs(
+            where,
+            (next) => {
+              refs = next;
+              again();
+            },
+            projectId,
+          );
           const unwatch = watch(again);
           const stop = () => {
             unfollow();
@@ -137,6 +158,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
           label: "＋ New branch…",
           description: `Create it from ${status()?.refName ?? "the current commit"} and switch to it.`,
           value: NEW,
+          command: true,
         },
         // A remote branch is switched to by its own name: the MC checks out a local
         // branch tracking it, or refuses, and never detaches HEAD.
@@ -247,11 +269,57 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
 
   // --- worktrees -------------------------------------------------------------
 
+  /**
+   * The worktrees of the open thread's project: its own checkout's at once, then those of the
+   * project's other checkouts, on any machine, as each of them answers.
+   */
   const worktrees = () => {
-    const where = cwd();
-    if (!where) return;
-    void refsMenu(where, "worktrees", (listed) => {
-      const existing = listed.refs.filter((ref) => ref.worktreePath !== null);
+    const workspace = kit.workspace();
+    if (!workspace) return;
+    const where = workspace.cwd;
+    const projects = store.getState().shell?.projects ?? [];
+    const project = projects.find((candidate) => candidate.id === workspace.projectId);
+    const others = (project ? checkoutsOf(projects, project) : []).filter(
+      (checkout) => checkout.id !== project?.id,
+    );
+    /** What the other checkouts answered: their refs, or why they could not be read. */
+    const answers = new Map<CheckoutRow, ReadonlyArray<VcsRef> | string>();
+    const readOthers = (changed: () => void) => {
+      let open = true;
+      const take = (checkout: CheckoutRow, answer: ReadonlyArray<VcsRef> | string) => {
+        answers.set(checkout, answer);
+        if (open) changed();
+      };
+      for (const checkout of others)
+        void client.listRefs(checkout.workspaceRoot, undefined, checkout.id).then(
+          ({ refs }) => take(checkout, refs),
+          (error: unknown) => take(checkout, errorText(error)),
+        );
+      return () => {
+        open = false;
+      };
+    };
+
+    const menu = (listed: VcsListRefsResult): PickRequest => {
+      const own = { id: workspace.projectId ?? undefined, cwd: where, machine: project?.machine };
+      const rows = [
+        { ...own, answer: listed.refs as ReadonlyArray<VcsRef> | string },
+        ...others.map((checkout) => ({
+          id: checkout.id as string,
+          cwd: checkout.workspaceRoot,
+          machine: checkout.machine,
+          answer: answers.get(checkout) ?? [],
+        })),
+      ].flatMap(({ id, cwd, machine, answer }): WorktreeRow[] => {
+        // One machine alone needs no naming.
+        const on = others.length > 0 && machine ? `${machine} · ` : "";
+        if (typeof answer === "string")
+          return [{ id, cwd, path: null, label: on + cwd, description: `Not read: ${answer}` }];
+        return answer.flatMap(({ name, worktreePath: path }) =>
+          path === null ? [] : [{ id, cwd, path, label: name, description: on + path }],
+        );
+      });
+      const valueOf = (row: WorktreeRow) => JSON.stringify([row.id, row.cwd, row.path]);
       return {
         title: "worktrees",
         searchable: true,
@@ -261,10 +329,11 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
             description: `A new branch off ${status()?.refName ?? "the current branch"}, in its own folder.`,
             value: NEW,
           },
-          ...existing.map((ref) => ({
-            label: ref.name,
-            description: ref.worktreePath!,
-            value: ref.worktreePath!,
+          ...rows.map((row) => ({
+            label: row.label,
+            description: row.description,
+            value: valueOf(row),
+            disabled: row.path === null,
           })),
         ],
         onChoose: (value) => {
@@ -275,7 +344,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
               onSubmit: (branch) => {
                 if (branch === "") return;
                 void report(
-                  client.createWorktree(where, status()?.refName ?? "HEAD", branch),
+                  client.createWorktree(where, status()?.refName ?? "HEAD", branch, own.id),
                   (worktree) => `Worktree for ${worktree.refName} at ${worktree.path}.`,
                   "Could not create the worktree",
                 );
@@ -283,29 +352,32 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
             });
             return;
           }
-          const ref = existing.find((candidate) => candidate.worktreePath === value);
+          const row = rows.find((candidate) => valueOf(candidate) === value);
+          if (!row || row.path === null) return;
+          const { path, label, description: place } = row;
           kit.menu({
-            title: `worktree ${ref?.name ?? value}`,
+            title: `worktree ${label}`,
             options: [
-              { label: "Keep it", description: value, value: "keep" },
+              { label: "Keep it", description: place, value: "keep" },
               {
                 label: "Remove the worktree",
-                description: `Deletes ${value}; the branch ${ref?.name ?? ""} stays.`,
+                description: `Deletes ${place}; the branch ${label} stays.`,
                 value: "remove",
               },
             ],
             onChoose: (choice) => {
               if (choice !== "remove") return;
               void report(
-                client.removeWorktree(where, value),
-                () => `Removed the worktree at ${value}; ${ref?.name ?? "its branch"} is kept.`,
+                client.removeWorktree(row.cwd, path, row.id),
+                () => `Removed the worktree at ${place}; ${label} is kept.`,
                 "Could not remove the worktree",
               );
             },
           });
         },
       };
-    });
+    };
+    void refsMenu(where, "worktrees", menu, readOthers, workspace.projectId ?? undefined);
   };
 
   // --- pull requests -----------------------------------------------------------
@@ -449,7 +521,10 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     } = {},
     notice?: string,
   ) => {
-    kit.status("Asking the host…", "busy");
+    const name = `${sigil(entry.url)}${entry.number}`;
+    const startedOn = kit.workspace()?.threadId;
+    const done = linked.begin(entry, action);
+    kit.status(`Asking the host about ${name}…`, "busy");
     void kit.track(
       client
         .runPullRequestAction({
@@ -461,23 +536,23 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
           ...extra,
         })
         .then(
-          () =>
+          () => {
+            done();
             kit.status(
-              `${actionDone[action] ?? action} ${sigil(entry.url)}${entry.number}.${notice ? ` ${notice}` : ""}`,
+              `${actionDone[action] ?? action} ${name}.${notice ? ` ${notice}` : ""}`,
               "success",
-            ),
-          // The host's own words: it says why, and what already holds.
-          (error: unknown) => kit.status(reasonText(error), "error"),
+            );
+          },
+          // The host's own words: it says why, and what already holds. On another thread by
+          // now, they need the pull request they are about.
+          (error: unknown) => {
+            done();
+            const moved = kit.workspace()?.threadId !== startedOn;
+            kit.status(`${moved ? `${name}: ` : ""}${reasonText(error)}`, "error");
+          },
         ),
     );
   };
-
-  const refOf = (entry: PullRequestListEntry) => ({
-    projectId: entry.projectId,
-    host: entry.host,
-    repository: entry.repository,
-    number: entry.number,
-  });
 
   /**
    * One candidate per press, the menu read again and opened again after each so several are
@@ -652,7 +727,11 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
    * pull request is in now. Nothing is remembered: each open reads the pull request again,
    * so a change that failed shows as the choice it was.
    */
-  const actionMenu = (entry: PullRequestListEntry, detail: PullRequestDetail) => {
+  const actionMenu = (
+    entry: PullRequestListEntry,
+    detail: PullRequestDetail,
+    workspace: FeatureWorkspace,
+  ) => {
     const can = (action: PullRequestAction) =>
       detail.viewerPermissions.actions.includes(action) &&
       detail.capabilities.actions.includes(action);
@@ -730,18 +809,20 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
         value: "labels",
       });
     }
-    if (options.length === 0) {
-      const why = detail.viewerPermissions.notice;
-      kit.status(
-        `Nothing to do with ${sigil(entry.url)}${entry.number} here.${why ? ` ${why}` : ""}`,
-        "info",
-      );
-      return;
-    }
+    options.push({
+      label: "Continue in a thread…",
+      description: "Open one that works on it, or start a new one.",
+      value: "threads-on-it",
+    });
+    const watch = open ? threads.watchOption(entry) : null;
+    if (watch) options.push(watch);
+    const state = stateOf(detail);
     kit.menu({
-      title: `${sigil(entry.url)}${entry.number} ${detail.title}`,
+      title: `${sigil(entry.url)}${entry.number} ${printable(detail.title)}${state === "open" ? "" : ` · ${state}`}`,
       options,
       onChoose: (value) => {
+        if (value === "watch") return watch?.run();
+        if (value === "threads-on-it") return threads.continueIn(entry, workspace);
         if (value === "code") {
           return kit.showDiff({
             label: [`${sigil(entry.url)}${entry.number}`, lines].filter(Boolean).join(" · "),
@@ -805,77 +886,26 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     });
   };
 
-  const pullRequestActions = () => {
-    const workspace = kit.workspace();
-    if (!workspace?.projectId) {
-      kit.status("Open a project to see its pull requests.", "info");
-      return;
-    }
-    kit.status("Reading the open pull requests…", "busy");
+  const openPullRequest = (entry: PullRequestListEntry, workspace: FeatureWorkspace) => {
+    const name = `${sigil(entry.url)}${entry.number}`;
+    kit.status(`Reading ${name}…`, "busy");
     void kit.track(
-      client.listPullRequests(workspace.projectId as ProjectId).then(
-        ({ entries, errors, providers }) => {
-          // What the MC could not read is said in its own words, so an unreadable host is
-          // never taken for a project with nothing open.
-          const unread = [
-            ...errors.map((error) => `${error.projectTitle} could not be read: ${error.message}`),
-            ...providers.map((provider) =>
-              provider.detail
-                ? `${provider.host} is not set up: ${provider.detail}`
-                : `${provider.host} is not set up.`,
-            ),
-          ].join(" ");
-          if (entries.length === 0) {
-            kit.status(unread || "No open pull requests.", unread ? "error" : "info");
-            return;
-          }
-          if (unread) kit.status(unread, "error");
-          kit.menu({
-            title: "pull requests",
-            searchable: true,
-            options: entries.map((entry) => ({
-              label: `${sigil(entry.url)}${entry.number} ${entry.title}`,
-              description: `${entry.headBranch} → ${entry.baseBranch}${entry.isDraft ? " · draft" : ""}`,
-              value: String(entry.number),
-            })),
-            onChoose: (value) => {
-              const entry = entries.find((candidate) => String(candidate.number) === value);
-              if (!entry) return;
-              kit.status(`Reading ${sigil(entry.url)}${entry.number}…`, "busy");
-              void kit.track(
-                client
-                  .pullRequestDetail({
-                    projectId: entry.projectId,
-                    host: entry.host,
-                    repository: entry.repository,
-                    number: entry.number,
-                  })
-                  .then(
-                    (detail) => {
-                      // What is missing for want of a known permission is explained, not just absent.
-                      const why = detail.viewerPermissions.notice;
-                      const name = `${sigil(entry.url)}${entry.number}`;
-                      kit.status(
-                        why ? `${name}: ${why}` : `${name} ${detail.title}`,
-                        why ? "warning" : "info",
-                      );
-                      actionMenu(entry, detail);
-                    },
-                    (error: unknown) =>
-                      kit.status(
-                        `Could not read ${sigil(entry.url)}${entry.number}: ${reasonText(error)}`,
-                        "error",
-                      ),
-                  ),
-              );
-            },
-          });
+      client.pullRequestDetail(refOf(entry)).then(
+        (detail) => {
+          // What is missing for want of a known permission is explained, not just absent.
+          const why = detail.viewerPermissions.notice;
+          kit.status(
+            why ? `${name}: ${why}` : `${name} ${printable(detail.title)}`,
+            why ? "warning" : "info",
+          );
+          actionMenu(entry, detail, workspace);
         },
-        (error: unknown) =>
-          kit.status(`Could not list pull requests: ${reasonText(error)}`, "error"),
+        (error: unknown) => kit.status(`Could not read ${name}: ${reasonText(error)}`, "error"),
       ),
     );
   };
+  const pullRequestActions = pullRequestList(kit, openPullRequest, reasonText);
+  const threads = pullRequestThreads(kit, startThreadOn, reasonText);
 
   // --- providers and publishing ------------------------------------------------
 
@@ -994,6 +1024,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
   };
 
   return {
+    sync: linked.sync,
     commands: () => {
       if (cwd() === null) return [];
       const repo = isRepo();

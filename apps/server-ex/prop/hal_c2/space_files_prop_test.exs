@@ -5,7 +5,7 @@ defmodule HalC2.SpaceFilesPropTest do
   to them and deleted, each with or without the signal that the checkout changed; files
   opened as pages of the project's Space and opened again; pages edited and read again
   from their file; pages an earlier MC made of files in a Space of the user's, which the
-  next start makes ordinary pages there, and those edited; every Space of the user's
+  next start makes ordinary pages there, copies made there, and both edited; every Space of the user's
   deleted; and the server that follows the files restarting, which reads every file again.
 
   Every file reads `# Doc`, a blank line and a word: a paragraph, a table, a code block,
@@ -47,7 +47,9 @@ defmodule HalC2.SpaceFilesPropTest do
   - one file is behind at most one page, and opening a file again goes to its page,
     whoever opens it: an agent's open is the same as a person's;
   - the pages of files are in the project's Space, which no list of the user's Spaces
-    has: deleting them all leaves Personal alone, and the project's pages as they were.
+    has: deleting them all leaves Personal alone, and the project's pages as they were;
+  - the project's list has the files that can be opened, each with its page, and apart
+    from them the pages whose file is gone, noticed yet or not: never one path in both.
   """
 
   use ExUnit.Case, async: false
@@ -141,8 +143,8 @@ defmodule HalC2.SpaceFilesPropTest do
   # person wrote its block's words last (not the file), whether a refused edit waits on
   # the block, and what an agent last read of its block
   # (%{rev, word, fresh}: the revision, the word, and whether nothing happened since).
-  # unlinked: pages
-  # made ordinary, %{id, word}: the pages of files an earlier MC put in the user's Space.
+  # unlinked: pages made ordinary, %{id, word}: the pages of files an earlier MC put in
+  # the user's Space, and copies made there of the pages of files.
   defp stale_call(s, p, w) do
     %{id: id, look: look} = s.links[p]
     {:call, __MODULE__, :stale_edit, [p, id, look.rev, look.word, w]}
@@ -166,6 +168,7 @@ defmodule HalC2.SpaceFilesPropTest do
         {3, {:call, __MODULE__, :open, [path(), oneof([nil, "thread-agent"])]}},
         {2, {:call, __MODULE__, :symlink, [oneof(@tops), oneof(@tops), boolean()]}},
         {1, {:call, __MODULE__, :restart, []}},
+        {2, {:call, __MODULE__, :list, []}},
         {1, {:call, __MODULE__, :legacy, [path()]}}
       ] ++
         if(s.disk == %{},
@@ -183,6 +186,7 @@ defmodule HalC2.SpaceFilesPropTest do
             {4,
              let(p <- oneof(linked), do: {:call, __MODULE__, :edit, [p, s.links[p].id, word()]})},
             {1, let(p <- oneof(linked), do: {:call, __MODULE__, :sync, [p, s.links[p].id]})},
+            {1, let(p <- oneof(linked), do: {:call, __MODULE__, :copy, [p, s.links[p].id]})},
             {2, let(p <- oneof(linked), do: {:call, __MODULE__, :look, [p, s.links[p].id]})}
           ]
         ) ++
@@ -217,6 +221,8 @@ defmodule HalC2.SpaceFilesPropTest do
     do: match?(%{id: ^id}, s.links[path]) and editable?(word, s.links[path].word)
 
   def precondition(s, {:call, _, :sync, [path, id]}), do: match?(%{id: ^id}, s.links[path])
+
+  def precondition(s, {:call, _, :copy, [path, id]}), do: match?(%{id: ^id}, s.links[path])
 
   def precondition(s, {:call, _, :look, [path, id]}),
     do: match?(%{id: ^id}, s.links[path]) and s.links[path].word in @plain
@@ -326,6 +332,7 @@ defmodule HalC2.SpaceFilesPropTest do
     do: put_in(s, [:links, path], read(s.links[path], text(s, path)))
 
   def step(s, _res, {:call, _, :look, _}), do: s
+  def step(s, _res, {:call, _, :list, []}), do: s
 
   # Nothing happened since the look: the edit lands as any does. The block's words
   # changed since: refused as a conflict, which the block keeps, so the page, changed,
@@ -397,6 +404,10 @@ defmodule HalC2.SpaceFilesPropTest do
     s = follow(s)
     %{s | unlinked: [%{id: res, word: word_of(text(s, path))} | s.unlinked]}
   end
+
+  # An ordinary page in the user's Space, as the page was: the file is none of its.
+  def step(s, res, {:call, _, :copy, [path, _id]}),
+    do: %{s | unlinked: [%{id: res, word: s.links[path].word} | s.unlinked]}
 
   def step(s, _res, {:call, _, :delete_user_spaces, []}), do: s
 
@@ -524,7 +535,7 @@ defmodule HalC2.SpaceFilesPropTest do
     expected and agrees(next_state(s, res, call))
   end
 
-  def postcondition(s, {:call, _, :legacy, _} = call, res),
+  def postcondition(s, {:call, _, name, _} = call, res) when name in [:legacy, :copy],
     do: is_binary(res) and agrees(next_state(s, res, call))
 
   # Personal is made again, whatever the project's Space holds.
@@ -533,6 +544,18 @@ defmodule HalC2.SpaceFilesPropTest do
 
   def postcondition(s, {:call, _, :look, _} = call, res),
     do: is_integer(res) and agrees(next_state(s, res, call))
+
+  def postcondition(s, {:call, _, :list, []} = call, {files, missing}) do
+    pages = Map.new(s.links, fn {path, link} -> {path, link.id} end)
+    {there, gone} = Map.split_with(pages, fn {path, _} -> text(s, path) != nil end)
+
+    # A link that leads nowhere is still a name in the folder; with a page it is a gone file.
+    nowhere = for {path, _} <- s.sym, text(s, path) == nil, do: path
+    listed = Map.drop(files, nowhere -- Map.keys(gone))
+
+    missing == gone and listed == Map.merge(Map.new(view(s), fn {p, _} -> {p, nil} end), there) and
+      agrees(next_state(s, {files, missing}, call))
+  end
 
   def postcondition(s, call, res) do
     expected =
@@ -670,6 +693,13 @@ defmodule HalC2.SpaceFilesPropTest do
 
   def edit_unlinked(id, word), do: edit_in(Process.get(:space), id, word)
 
+  # What the list says: path => the id of its page, of the files and of the missing ones.
+  def list do
+    {:ok, list} = Files.list("demo")
+    ids = fn rows -> Map.new(rows, &{&1["relativePath"], &1["page"]["pageId"]}) end
+    {ids.(list["files"]), ids.(list["missing"])}
+  end
+
   # The revision of the page's block, as an agent reading it gets it.
   def look(_path, id) do
     {:ok, state} = Space.state(Space.project_space_id("demo"))
@@ -705,6 +735,13 @@ defmodule HalC2.SpaceFilesPropTest do
 
     {:ok, page} = Space.import_markdown(Process.get(:space), text, nil, nil, %{"file" => file})
     restart()
+    page["id"]
+  end
+
+  # The page of a file made an ordinary page of the user's Space, with nobody's comment.
+  def copy(_path, id) do
+    project = Space.project_space_id("demo")
+    {:ok, page} = Space.copy_page(project, id, Process.get(:space))
     page["id"]
   end
 

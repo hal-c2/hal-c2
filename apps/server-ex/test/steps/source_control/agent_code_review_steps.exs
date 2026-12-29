@@ -20,6 +20,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   import ExUnit.Assertions
 
   alias HalC2.Steps.Plugins.Fixtures
+  alias HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn, as: BuiltIn
   alias HalC2.Steps.SourceControl.Shared
   alias HalC2.OpenShell
   alias HalC2.Test.{FakeOpenShell, FakeSandbox}
@@ -47,6 +48,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     dir = Path.join([context.mc.home, "plugins", @id])
     File.mkdir_p!(Path.dirname(dir))
     File.cp_r!(@package, dir)
+    Fixtures.compile_once()
 
     context =
       context
@@ -1125,7 +1127,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   end
 
   step "\#{int} is reviewed", %{args: [number]} = context do
-    context |> open(number) |> start(number) |> started(number)
+    context |> open(number) |> start(number) |> started(number) |> BuiltIn.working()
   end
 
   step "\#{int} {string} into {string} is reviewed", %{args: [number, title, base]} = context do
@@ -1278,36 +1280,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
   step "the head of \#{int} pins the submodule {string} of {string} behind its newest commit",
        %{args: [number, path, repository]} = context do
-    # The fake GitHub serves every repository from the directory acme/api's remote is in.
-    remotes =
-      context.source |> World.git!(~w(remote get-url origin)) |> Path.dirname() |> Path.dirname()
-
-    bare = Path.join(remotes, "#{repository}.git")
-    World.git!(remotes, ["init", "-q", "--bare", "-b", "main", bare])
-    seed = Path.join(Mc.tmp_dir(context.mc, "submodule-source"), "repo")
-    World.git!(Path.dirname(seed), ["init", "-q", "-b", "main", seed])
-    pinned = World.commit!(seed, %{"README.md" => "pinned\n"}, "Pinned")
-    World.commit!(seed, %{"README.md" => "newer\n"}, "Newer")
-    World.git!(seed, ["push", "-q", bare, "main:main"])
-
-    source = context.source
-    World.git!(source, ~w(fetch -q origin))
-    World.git!(source, ~w(checkout -q --detach origin/main))
-
-    File.write!(
-      Path.join(source, ".gitmodules"),
-      "[submodule \"#{path}\"]\n\tpath = #{path}\n\turl = https://github.com/#{repository}.git\n"
-    )
-
-    World.git!(source, ~w(add .gitmodules))
-    World.git!(source, ["update-index", "--add", "--cacheinfo", "160000,#{pinned},#{path}"])
-    World.git!(source, ["commit", "-q", "-m", "Pull request #{number}"])
-    head = World.git!(source, ~w(rev-parse HEAD))
-    World.git!(source, ["push", "-q", "--force", "origin", "HEAD:refs/pull/#{number}/head"])
-
-    context
-    |> put_in([:heads, number], head)
-    |> Map.put(:pinned, pinned)
+    pin_submodule(context, number, path, repository, "https://github.com/#{repository}.git")
   end
 
   step "the checkout of \#{int} has {string} at the commit its head pins",
@@ -1326,34 +1299,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
   step "the head of \#{int} pins the submodule {string} at an address on a host nothing here uses",
        %{args: [number, path]} = context do
-    remotes =
-      context.source |> World.git!(~w(remote get-url origin)) |> Path.dirname() |> Path.dirname()
-
-    bare = Path.join(remotes, "acme/lib.git")
-    World.git!(remotes, ["init", "-q", "--bare", "-b", "main", bare])
-    seed = Path.join(Mc.tmp_dir(context.mc, "submodule-source"), "repo")
-    World.git!(Path.dirname(seed), ["init", "-q", "-b", "main", seed])
-    pinned = World.commit!(seed, %{"README.md" => "pinned\n"}, "Pinned")
-    World.git!(seed, ["push", "-q", bare, "main:main"])
-
-    source = context.source
-    World.git!(source, ~w(fetch -q origin))
-    World.git!(source, ~w(checkout -q --detach origin/main))
-
-    File.write!(
-      Path.join(source, ".gitmodules"),
-      "[submodule \"#{path}\"]\n\tpath = #{path}\n\turl = https://evil.example/acme/lib.git\n"
-    )
-
-    World.git!(source, ~w(add .gitmodules))
-    World.git!(source, ["update-index", "--add", "--cacheinfo", "160000,#{pinned},#{path}"])
-    World.git!(source, ["commit", "-q", "-m", "Pull request #{number}"])
-    head = World.git!(source, ~w(rev-parse HEAD))
-    World.git!(source, ["push", "-q", "--force", "origin", "HEAD:refs/pull/#{number}/head"])
-
-    context
-    |> put_in([:heads, number], head)
-    |> Map.put(:pinned, pinned)
+    pin_submodule(context, number, path, "acme/lib", "https://evil.example/acme/lib.git")
   end
 
   step "the checkout of \#{int} has no {string} checked out",
@@ -1593,8 +1539,16 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     sandbox(context, reports: 2)
   end
 
+  # In the built-in sandbox its first model call uses them, and is answered once the
+  # review is seen at work.
   step "the sandboxed agent uses {int} tokens without reporting", %{args: [tokens]} = context do
-    sandbox(context, report: nil, tokens: tokens)
+    if context[:built_in] do
+      call = %{"input" => tokens, "hold" => true}
+      HalC2.Test.BuiltInReview.ask(context.stand_in, %{"call" => call})
+      context
+    else
+      sandbox(context, report: nil, tokens: tokens)
+    end
   end
 
   # A subagent's messages carry only their starting counts; its task's progress, the rest.
@@ -2137,7 +2091,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   step "the review of \#{int} is failed saying it used up its token budget",
        %{args: [number]} = context do
     {review, context} = await_review(context, number, &(&1["status"] == "failed"))
-    assert review["error"] =~ "used up its token budget"
+    assert review["error"] =~ ~r/(used up its|reached its sandbox) token budget/
     context
   end
 
@@ -4231,16 +4185,18 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
-  defp save(context, patch) do
+  @doc false
+  def save(context, patch) do
     {_, context} =
       World.call!(context, "plugins.saveSettings", %{"id" => @id, "settings" => patch})
 
     context
   end
 
+  @doc false
   # Makes this VM "desk" in a cluster with `label`, which runs the plugin with
   # `settings` and has the repository as a project.
-  defp join(context, label, settings) do
+  def join(context, label, settings) do
     context =
       context
       |> Machines.cluster("desk", [label])
@@ -4251,6 +4207,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     dir = Path.join([Machines.home(context, label), "plugins", @id])
     File.mkdir_p!(Path.dirname(dir))
     File.cp_r!(@package, dir)
+    Fixtures.compile_once(context, label)
     {:ok, _} = Machines.on(context, label, HalC2.Plugins, :handle, ["rescan", %{}])
     accepted = Enum.map(Fixtures.entry(@id)["permissions"], & &1["id"])
     enable = %{"id" => @id, "acceptPermissions" => accepted}
@@ -4289,13 +4246,15 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     Map.merge(context, %{peer: label, peer_reviews: last})
   end
 
-  defp on_plugin(context, label, method, input \\ %{}) do
+  @doc false
+  def on_plugin(context, label, method, input \\ %{}) do
     call = %{"id" => @id, "method" => method, "input" => input}
     Machines.on(context, label, HalC2.Plugins, :handle, ["call", call])
   end
 
+  @doc false
   # `await_review/3` on the peer's `reviews` topic.
-  defp await_peer(context, number, fun) do
+  def await_peer(context, number, fun) do
     review = context.peer_reviews && review(context.peer_reviews, number)
 
     if review && fun.(review) do
@@ -4321,7 +4280,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   # The proxy's client key, sensitive as the plugin puts it.
   defp proxy_key(name), do: %{"name" => name, "value" => "sk-test-proxy", "sensitive" => true}
 
-  defp trust(context, trusted) do
+  @doc false
+  def trust(context, trusted) do
     World.put_os_env("OPENAI_API_KEY", nil)
     World.put_os_env("ANTHROPIC_API_KEY", nil)
 
@@ -4369,7 +4329,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
-  defp plugin(context, method, input) do
+  @doc false
+  def plugin(context, method, input) do
     World.call(context, "plugins.call", %{"id" => @id, "method" => method, "input" => input})
   end
 
@@ -4391,9 +4352,10 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     |> Map.merge(%{reviews_sub: sub, reviews_last: nil})
   end
 
+  @doc false
   # `{review, context}` once `fun` holds for the review of `number` on the `reviews`
   # topic; the last value seen is kept, as the topic only moves forward.
-  defp await_review(context, number, fun) do
+  def await_review(context, number, fun) do
     # A restart of the MC dropped the subscription with its client.
     context = if context.clients["reviews"], do: context, else: watch(context)
 
@@ -4444,8 +4406,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     end
   end
 
+  @doc false
   # Asserts the review of `number` comes to `fun`; returns the context.
-  defp await_review!(context, number, fun), do: context |> await_review(number, fun) |> elem(1)
+  def await_review!(context, number, fun), do: context |> await_review(number, fun) |> elem(1)
 
   defp review(snapshot, number), do: Enum.find(snapshot["reviews"], &(&1["number"] == number))
 
@@ -4509,9 +4472,10 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
   defp key(context, number), do: "#{context.repository}##{number}"
 
+  @doc false
   # Lists pull request `number` (opened with a head commit if it is new) with `fields`
   # over what it had.
-  defp open(context, number, fields \\ %{}) do
+  def open(context, number, fields \\ %{}) do
     context =
       if context.heads[number],
         do: context,
@@ -4767,13 +4731,51 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
-  defp push_head(context, number, files) do
+  @doc false
+  def push_head(context, number, files) do
     source = context.source
     World.git!(source, ~w(fetch -q origin))
     World.git!(source, ~w(checkout -q --detach origin/main))
     head = World.commit!(source, files, "Pull request #{number}")
     World.git!(source, ["push", "-q", "--force", "origin", "HEAD:refs/pull/#{number}/head"])
     head
+  end
+
+  @doc false
+  # Pushes a head for `number` that pins `path` to a commit of `repository`, behind that
+  # one's newest, under the address `url`. The commit is `context.pinned`.
+  def pin_submodule(context, number, path, repository, url) do
+    source = context.source
+
+    # The fake GitHub serves every repository from the directory acme/api's remote is in.
+    remotes =
+      source |> World.git!(~w(remote get-url origin)) |> Path.dirname() |> Path.dirname()
+
+    bare = Path.join(remotes, "#{repository}.git")
+    World.git!(remotes, ["init", "-q", "--bare", "-b", "main", bare])
+    seed = Path.join(Mc.tmp_dir(context.mc, "submodule-source"), "repo")
+    World.git!(Path.dirname(seed), ["init", "-q", "-b", "main", seed])
+    pinned = World.commit!(seed, %{"README.md" => "pinned\n"}, "Pinned")
+    World.commit!(seed, %{"README.md" => "newer\n"}, "Newer")
+    World.git!(seed, ["push", "-q", bare, "main:main"])
+
+    World.git!(source, ~w(fetch -q origin))
+    World.git!(source, ~w(checkout -q --detach origin/main))
+
+    File.write!(
+      Path.join(source, ".gitmodules"),
+      "[submodule \"#{path}\"]\n\tpath = #{path}\n\turl = #{url}\n"
+    )
+
+    World.git!(source, ~w(add .gitmodules))
+    World.git!(source, ["update-index", "--add", "--cacheinfo", "160000,#{pinned},#{path}"])
+    World.git!(source, ["commit", "-q", "-m", "Pull request #{number}"])
+    head = World.git!(source, ~w(rev-parse HEAD))
+    World.git!(source, ["push", "-q", "--force", "origin", "HEAD:refs/pull/#{number}/head"])
+
+    context
+    |> put_in([:heads, number], head)
+    |> Map.put(:pinned, pinned)
   end
 
   # Lists `number` as opened by `author`, whom GitHub calls neither a member nor a
@@ -4839,9 +4841,10 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     Map.put(context, :snapshot, snapshot)
   end
 
+  @doc false
   # A pull request nobody trusted starts on the user's approval of its head, once
   # asking for its review read it.
-  defp start(%{untrusted: true} = context, number) do
+  def start(%{untrusted: true} = context, number) do
     {reply, context} =
       plugin(context, "start", %{"repository" => context.repository, "number" => number})
 
@@ -4850,7 +4853,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     approve!(context, number)
   end
 
-  defp start(context, number) do
+  def start(context, number) do
     {reply, context} =
       plugin(context, "start", %{"repository" => context.repository, "number" => number})
 
@@ -4858,16 +4861,18 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     Map.put(context, :snapshot, snapshot)
   end
 
+  @doc false
   # The review of `number` has a thread; puts it in `context.thread`, the review in
   # `context.review`.
-  defp started(context, number) do
+  def started(context, number) do
     {review, context} = await_review(context, number, &(&1["threadId"] && &1["checkout"]))
     World.await_row(review["threadId"], & &1)
     Map.merge(context, %{thread: review["threadId"], review: review})
   end
 
+  @doc false
   # The review of `number` running, its thread working on the change.
-  defp running(context, number) do
+  def running(context, number) do
     context = context |> open(number) |> start(number) |> started(number)
     assert context.review["status"] == "running"
     context
@@ -5042,15 +5047,17 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     |> Map.update(:review_threads, %{number => threads}, &Map.put(&1, number, threads))
   end
 
+  @doc false
   # The agent of the review's thread calls the report tool with `arguments`.
-  defp report(context, arguments) do
+  def report(context, arguments) do
     result = call_report(context, arguments)
     assert result["isError"] != true, inspect(result)
     context
   end
 
+  @doc false
   # The tool result the report tool gives for `arguments`.
-  defp call_report(context, arguments) do
+  def call_report(context, arguments) do
     %{authorization: auth} = HalC2.Mcp.server(context.thread, "codex")
 
     {200, %{"result" => result}} =
@@ -5085,7 +5092,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     result
   end
 
-  defp findings(verdict, count) do
+  @doc false
+  def findings(verdict, count) do
     %{
       "verdict" => verdict,
       "summary" => "Found #{count}.",

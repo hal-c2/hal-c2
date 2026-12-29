@@ -48,14 +48,17 @@ import {
   COLOUR_THEME_CHOICES,
   currentColourTheme,
   setColourTheme,
+  THEME,
   type ColourThemeId,
 } from "../theme.ts";
+import { terminalColours, type OuterColours } from "../terminalColours.ts";
 import { memoryColourTheme, type ColourThemeStore } from "./colourThemeSetting.ts";
 import { revertableCheckpoints } from "../timeline.ts";
 import { createAddProjectController } from "./addProjectState.ts";
 import { createAsk } from "./askState.ts";
 import { createFeatures, type FeatureOptions } from "./features/index.ts";
 import { createClientActivity } from "./clientActivity.ts";
+import { withFreshRefs } from "./freshRefs.ts";
 import { createClusterController, NO_CLUSTER_STATE } from "./clusterState.ts";
 import { createComposer, type KeptDrafts } from "./composerState.ts";
 import type { LocalFile } from "./uploads.ts";
@@ -63,7 +66,9 @@ import { detailCommands } from "./detailCommands.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import type { EditPrompt } from "./promptLists.ts";
 import type { PromptStashStore } from "./promptStash.ts";
+import type { SpaceDraftStore } from "./spaceDraftStore.ts";
 import { memoryUsageView, type UsageViewStore } from "./usageViewSetting.ts";
+import type { PreferredEditorStore } from "./preferredEditorSetting.ts";
 import { memoryTimestampFormat, type TimestampFormatStore } from "./timestampFormatSetting.ts";
 import {
   EFFORT_DISPLAY_LABELS,
@@ -78,6 +83,7 @@ import { TIMESTAMP_FORMAT_LABELS, TIMESTAMP_FORMATS } from "../timestampFormat.t
 import { createFilesController, type TuiFilesState } from "./filesState.ts";
 import { createCodeColours } from "./codeColours.ts";
 import { createMermaidDiagrams } from "./mermaidDiagrams.ts";
+import { threadWait } from "./spaceAgentLine.ts";
 import { createSpaceController } from "./spaceState.ts";
 import {
   buildTuiLayoutState,
@@ -90,7 +96,10 @@ import { createPalette, type PaletteCommand } from "./paletteState.ts";
 import { createPluginCatalog, type PluginCatalogOptions } from "./pluginCatalog.ts";
 import type { PluginPort, PluginStore, TuiPluginsState } from "./plugins.ts";
 import { createPluginParts, NO_PLUGIN_EXTRAS, NO_PLUGIN_TABS } from "./pluginParts.ts";
+import { forgettingDeletedThreads } from "./deletedThreads.ts";
+import { leavingOutRemovedProjects } from "./removedProjects.ts";
 import { registerSettingsSections } from "./sections/index.ts";
+import { effectiveScopes } from "./sections/secrets.ts";
 import { createMachineList } from "./sections/shared.ts";
 import { createVisits } from "./visits.ts";
 import { createUpdateNotice } from "./sections/updates.ts";
@@ -103,6 +112,7 @@ import { buildTuiSettingsState } from "./settingsState.ts";
 import { buildTuiSidebarState, idFromKey, projectKey, threadKey } from "./sidebarState.ts";
 import { createSourceControl, SOURCE_CONTROL_PANEL } from "./sourceControl.ts";
 import { AGENTS_PANEL, createAgentsPanel } from "./agentsPanel.ts";
+import { createHeavyRuns } from "./heavyRuns.ts";
 import { buildStatusRow } from "./statusState.ts";
 import {
   createTerminalController,
@@ -197,6 +207,8 @@ export interface HostOptions {
   readonly origin?: string;
   /** Put text on the system clipboard; false when the terminal cannot (OSC 52). */
   readonly copyToClipboard?: (text: string) => boolean;
+  /** The colours of the user's own terminal, for what the theme leaves to it. */
+  readonly outerColours?: () => OuterColours;
   /** `VISUAL` / `EDITOR` for Ctrl+G (default: the process environment). */
   readonly env?: { readonly VISUAL?: string | undefined; readonly EDITOR?: string | undefined };
   /** Expands `~` in pasted image paths (default: the user's home). */
@@ -238,6 +250,8 @@ export interface HostOptions {
   readonly colourTheme?: ColourThemeStore;
   /** Where this device keeps the view the usage page was last set to (default: this run only). */
   readonly usageView?: UsageViewStore;
+  /** Where this device keeps the editor files open in (default: this run only). */
+  readonly preferredEditor?: PreferredEditorStore;
   /** Where this device keeps the Space pane's expanded project sections (default: this run only). */
   readonly projectSections?: MutedThreadsStore;
   /**
@@ -251,6 +265,8 @@ export interface HostOptions {
   readonly dismissedFallbacks?: MutedThreadsStore;
   /** The prompts this device set aside; without it nothing can be stashed. */
   readonly promptStash?: PromptStashStore;
+  /** The text typed on Spaces' pages no MC took; without it, it lasts as long as the client. */
+  readonly spaceDrafts?: SpaceDraftStore;
   /** Sees every action dispatched, from QML, keymaps or the palette (tests, debugging). */
   readonly trace?: (action: string, payload: unknown) => void;
   /** Run `run` after `ms`, returning its cancel (default: setTimeout); tests fire it by hand. */
@@ -409,7 +425,15 @@ const SHOWN_WITH_THE_THREADS = new Set([
 ]);
 
 export function createHost(options: HostOptions): Host {
-  const { client, log } = options;
+  const { log } = options;
+  const client = forgettingDeletedThreads(
+    withFreshRefs(leavingOutRemovedProjects(options.client)),
+    () => store.getState().shell?.threads ?? [],
+    (threadId) => {
+      composer?.forgetThread(threadId);
+      terminal.forgetThread(threadId);
+    },
+  );
   const now = options.now ?? (() => new Date().toISOString());
   const store = createStore(client, {
     now,
@@ -484,6 +508,7 @@ export function createHost(options: HostOptions): Host {
     pluginTabs: NO_PLUGIN_TABS,
     pluginExtras: NO_PLUGIN_EXTRAS,
     plannerHeader: null,
+    heavyUse: null,
     reviewHeader: null,
     problems: { items: [] },
     connection: { state: "connecting" } satisfies TuiConnectionState,
@@ -617,6 +642,7 @@ export function createHost(options: HostOptions): Host {
     mode: () => mode,
     setMode: (next) => setMode(next),
     nowMs: () => Date.parse(now()),
+    after: (ms, run) => after(ms, run),
     mcNowMs: mcClock.nowMs,
     timestampFormat: () => timestampFormat,
     environmentId: () => environmentId,
@@ -634,6 +660,7 @@ export function createHost(options: HostOptions): Host {
     agentName: (instanceId) => composer?.agentName(instanceId),
     modelLabel: (reference) => composer?.modelLabel(reference) ?? null,
     cannotResume: (instanceId) => composer?.cannotResume(instanceId) ?? false,
+    handsOff: (detail) => composer?.handsOff(detail) ?? false,
     rewind: () => composer?.rewind,
     giveBack: (threadId, text, records, files) =>
       composer?.giveBack(threadId, text, records, files),
@@ -881,6 +908,8 @@ export function createHost(options: HostOptions): Host {
     }
     sourceControl.publish(prev, next);
     agents.publish(prev, next);
+    if (!prev || prev.shell !== next.shell || prev.selection !== next.selection)
+      heavyRuns.publish();
     if (!prev || prev.detail !== next.detail || prev.vcsStatus !== next.vcsStatus) {
       publishSettings();
     }
@@ -923,9 +952,23 @@ export function createHost(options: HostOptions): Host {
     mode = next;
     state.set("mode", mode);
     publishLayout();
+    // The page that took the diff's pane is closed.
+    if (requested === "compose" && next === threadView.composeMode() && !settingsOpen) {
+      threadView.resumeDiff();
+    }
   };
   // Where keys go when a menu, prompt or palette closes (setMode resolves it).
-  const restingMode = (): TuiMode => "compose";
+  const restingMode = (): TuiMode =>
+    // An open diff has them, unless something shows over it.
+    threadView.diffOpen() &&
+    !filesOpen &&
+    !spaceOpen &&
+    !settingsOpen &&
+    !sections?.isOpen() &&
+    pluginParts.selected() === "" &&
+    !composer?.draft()
+      ? "diff"
+      : "compose";
   /** The draft's sidebar row: only a draft with a project and content is listed. */
   const sidebarDraft = () => {
     const draft = composer?.draft();
@@ -1015,6 +1058,15 @@ export function createHost(options: HostOptions): Host {
     },
     copyToClipboard: options.copyToClipboard,
   });
+  const mayOperate = async () => {
+    const scopes = await client.getSessionScopes?.();
+    return !scopes || effectiveScopes(scopes).has("orchestration:operate");
+  };
+  const track = (request: Promise<unknown>) => {
+    const done = () => void requests.delete(request);
+    requests.add(request);
+    request.then(done, done);
+  };
   const agents = createAgentsPanel({
     store,
     state,
@@ -1039,11 +1091,19 @@ export function createHost(options: HostOptions): Host {
     interrupt: (threadId, runId) => client.interrupt(ThreadId.make(threadId), runId),
     interruptibleRun: (threadId) => client.interruptibleRun(ThreadId.make(threadId)),
     stopWithoutRun: (threadId) => client.stopWithoutRun(ThreadId.make(threadId)),
-    track: (request) => {
-      const done = () => void requests.delete(request);
-      requests.add(request);
-      request.then(done, done);
-    },
+    stopSubagent: (threadId, ...rest) => client.stopSubagent(ThreadId.make(threadId), ...rest),
+    mayOperate,
+    track,
+  });
+  const heavyRuns = createHeavyRuns({
+    client,
+    store,
+    state,
+    menu: (spec) => composer!.pick(spec),
+    offline: () => offline(),
+    mayOperate,
+    track,
+    keyName,
   });
 
   /** The selected thread's terminal and file workspace: its worktree, else the project root. */
@@ -1064,7 +1124,8 @@ export function createHost(options: HostOptions): Host {
       cwd: worktreePath ?? workspaceRoot,
       worktreePath,
       projectId: projectId ?? null,
-      env: projectScriptRuntimeEnv({ project: { cwd: workspaceRoot }, worktreePath }),
+      env: (worktreePath) =>
+        projectScriptRuntimeEnv({ project: { cwd: workspaceRoot }, worktreePath }),
     };
   };
   /** The machine a project is on; undefined without a cluster, or for one no longer listed. */
@@ -1138,6 +1199,7 @@ export function createHost(options: HostOptions): Host {
       else if (mode === "terminal") setMode(restingMode());
     },
     copyToClipboard: options.copyToClipboard ?? (() => false),
+    colours: () => terminalColours(THEME, options.outerColours?.() ?? null),
     publish: (next) => state.set("terminal", next),
   });
   /** The MC that has `project` keeps its pin and archive: without that, neither is offered. */
@@ -1188,6 +1250,14 @@ export function createHost(options: HostOptions): Host {
       const id = machineOf(filesProject) ?? machines[0]?.id;
       return machines.find((machine) => machine.id === id)?.label || null;
     },
+    project: () =>
+      store.getState().shell?.projects.find((project) => project.id === filesProject)?.title ??
+      null,
+    drawsImages: (options.inlineImages ?? null) !== null,
+    ...(options.cellPixels ? { cellPixels: options.cellPixels } : {}),
+    ...(options.decodeImage ? { decodeImage: options.decodeImage } : {}),
+    ...(options.preferredEditor ? { preferredEditor: options.preferredEditor } : {}),
+    menu: (spec) => composer!.pick(spec),
     height: () => layout.panesRows,
     width: () => layout.chatWidth,
     setOpen: (open) => {
@@ -1202,8 +1272,7 @@ export function createHost(options: HostOptions): Host {
       publishLayout();
       if (open) setMode("files");
       // A file opened from a diff goes back to it.
-      else if (mode === "files" || mode === "fileEdit")
-        setMode(threadView.diffOpen() ? "diff" : restingMode());
+      else if (mode === "files" || mode === "fileEdit") setMode(restingMode());
     },
     status: (text, kind) => store.setStatus(text, kind),
     setEditing: (editing) => {
@@ -1237,7 +1306,7 @@ export function createHost(options: HostOptions): Host {
         files.close();
         sections!.close();
         if (settingsOpen) dispatch("settings.close");
-        if (mode === "diff") dispatch("diff.close");
+        dispatch("diff.leave");
       }
       publishLayout();
       if (open) setMode("space");
@@ -1249,6 +1318,8 @@ export function createHost(options: HostOptions): Host {
     ask: (spec) => ask.ask(spec),
     menu: (spec) => composer!.pick(spec),
     copy: (text) => options.copyToClipboard?.(text) === true,
+    drawsImages: (options.inlineImages ?? null) !== null,
+    cellPixels: () => options.cellPixels?.() ?? null,
     ...(options.origin ? { origin: options.origin } : {}),
     readLocalText:
       options.readLocalText ??
@@ -1267,6 +1338,7 @@ export function createHost(options: HostOptions): Host {
       (store.getState().shell?.threads ?? []).map((thread) => ({
         id: thread.id,
         title: thread.title,
+        wait: threadWait(thread),
       })),
     moreThreads: () => (store.getState().shell?.settledLeftOut?.length ?? 0) > 0,
     currentThreadId: () => {
@@ -1288,6 +1360,9 @@ export function createHost(options: HostOptions): Host {
       );
     },
     ...(options.projectSections ? { projectSections: options.projectSections } : {}),
+    machineId: () => environmentId,
+    nowMs: () => Date.parse(now()),
+    ...(options.spaceDrafts ? { drafts: options.spaceDrafts } : {}),
     showFile: (projectId, path) => {
       const project = homeProjects().find((entry) => entry.id === projectId);
       if (!project) {
@@ -1331,8 +1406,6 @@ export function createHost(options: HostOptions): Host {
             : soleProjectScope(current);
       return current.shell?.projects.find((project) => project.id === projectId) ?? null;
     },
-    // Pending the settings key: new paths start in the home folder.
-    baseDirectory: () => null,
     foldsCase: () => environmentOs === "windows" || environmentOs === "darwin",
     viewport: () => {
       const { width, maxRows } = popoverViewport();
@@ -1368,6 +1441,10 @@ export function createHost(options: HostOptions): Host {
     restingMode,
     pane: () => ({ width: layout.chatWidth, rows: layout.panesRows }),
     copyToClipboard: options.copyToClipboard,
+    openThread: (threadId, projectId) => {
+      store.followProject(projectId);
+      dispatch("thread.open", { key: threadKey(threadId) });
+    },
     ...(options.origin ? { origin: options.origin } : {}),
     now: () => Date.parse(now()),
     publish: (next) => state.set("settingsSection", next),
@@ -1566,7 +1643,7 @@ export function createHost(options: HostOptions): Host {
     state,
     viewport: () => popoverViewport(),
     mode: () => mode,
-    setMode,
+    setMode: (next) => setMode(next === "compose" ? restingMode() : next),
     context: () => {
       const context = composer!.context();
       const detail = store.getState().detail;
@@ -1620,6 +1697,7 @@ export function createHost(options: HostOptions): Host {
     // load-balancing entries.
     extraCommands: () => [
       ...threadActions.paletteCommands(),
+      ...heavyRuns.commands(),
       ...threadView.paletteCommands(),
       ...detailCommands({
         panelOpen: rightPanel === SOURCE_CONTROL_PANEL,
@@ -1857,7 +1935,8 @@ export function createHost(options: HostOptions): Host {
         if (typeof key !== "string") return true;
         if (composer!.draft()) composer!.dispatch("newThread.cancel");
         sections!.close();
-        setMode("compose");
+        // The thread already open keeps its diff, and that the keys.
+        setMode(restingMode());
         // A thread a link found before the list has it stays open until the list does.
         if (payloadField(payload, "unlisted") === true) store.openMade(idFromKey(key));
         else store.select({ kind: "thread", id: idFromKey(key) });
@@ -1980,8 +2059,7 @@ export function createHost(options: HostOptions): Host {
           space.close();
           sections!.close();
           if (settingsOpen) dispatch("settings.close");
-          // A diff or an image in the conversation pane gives it back, whatever has the keys:
-          // the palette this came from leaves the mode at "compose".
+          // A diff or an image in the conversation pane gives it back, whatever has the keys.
           if (threadView.paneReplaced()) {
             dispatch("diff.close");
             dispatch("image.close");
@@ -2009,7 +2087,7 @@ export function createHost(options: HostOptions): Host {
       case "section.open":
         // A settings page takes the pane from the overview, the diff and the files.
         if (settingsOpen) dispatch("settings.close");
-        if (mode === "diff") dispatch("diff.close");
+        dispatch("diff.leave");
         files.close();
         space.close();
         return sections!.dispatch(action, payload);
@@ -2022,7 +2100,7 @@ export function createHost(options: HostOptions): Host {
           options.environments !== undefined && dispatch("section.open", { id: "environments" })
         );
       case "settings.open":
-        if (mode === "diff") dispatch("diff.close");
+        dispatch("diff.leave");
         sections!.close();
         space.close();
         settingsOpen = true;
@@ -2288,6 +2366,7 @@ export function createHost(options: HostOptions): Host {
         if (threadView.dispatch(action, payload)) return true;
         if (sourceControl.dispatch(action, payload)) return true;
         if (agents.dispatch(action, payload)) return true;
+        if (heavyRuns.dispatch(action, payload)) return true;
         if (files.dispatch(action, payload) || addProject.dispatch(action, payload)) return true;
         if (space.dispatch(action, payload)) return true;
         if (cluster.dispatch(action, payload)) return true;
@@ -2331,6 +2410,7 @@ export function createHost(options: HostOptions): Host {
     canMove: move.available,
     move: move.start,
     resume: (thread) => void composer!.dispatch("composer.run.resume", { threadId: thread.id }),
+    heavyStop: heavyRuns.offered,
     canFind: () => findableThread() !== null,
     find: () => void dispatch("thread.find.open"),
     pinning,
@@ -2377,6 +2457,7 @@ export function createHost(options: HostOptions): Host {
       citations: () => composer!.citations(),
       commentCitation: (id, comment) => composer!.commentCitation(id, comment),
       terminalText: () => terminal.viewportText(),
+      onActionRun: (listener) => terminal.onActionRun(listener),
       dispatch: (action, payload) => dispatch(action, payload),
       commandsChanged: () => palette.sync(),
       settingsChanged: () => publishSettings(),
@@ -2488,9 +2569,14 @@ export function createHost(options: HostOptions): Host {
     });
     return dispose;
   });
+  let shellSeen = store.getState().shell;
   const unsubscribe = store.subscribe(() => {
     mcClock.follow(store.getState());
     publish();
+    if (store.getState().shell !== shellSeen) {
+      shellSeen = store.getState().shell;
+      space.threadsChanged();
+    }
     composer!.sync();
     features.sync();
     palette.sync();

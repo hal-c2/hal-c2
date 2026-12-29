@@ -28,13 +28,19 @@ import {
   selectThread,
   sidebar,
 } from "../threadUi.ts";
-import { pressKey, settle, snapshot, typeText, type World } from "../world.ts";
+import { deferred } from "../threadWorld.ts";
+import { findObject, pressKey, settle, snapshot, typeText, type World } from "../world.ts";
 
 interface FilesWorld extends World {
   /** The thread a scenario's actions run in. */
   actionThread?: string;
   /** The project's actions before the step under test. */
   scriptsBefore?: ProjectScript[];
+}
+
+interface RemovalWorld extends World {
+  /** The MC's answer to where a new thread goes, while it is out. */
+  placing?: ReturnType<typeof deferred>;
 }
 
 const WORKTREE = "/work/shop/.worktrees/current";
@@ -170,6 +176,25 @@ step(
   },
 );
 
+step(
+  "{string} has threads whose provider kept its own session files",
+  (ctx: World, project: string) => {
+    for (const title of ["Cart totals", "Fix login"]) addThread(ctx, title, { project });
+  },
+);
+
+step("the user is told the threads are deleted from HAL-C2", async (ctx: World) => {
+  expect(removal(ctx)).toBe("Clears its 2 threads and their conversation history.");
+  expect(await screenWords(ctx)).toContain(
+    "Those threads and any archived threads are deleted from HAL-C2.",
+  );
+  expect(projectsMc(ctx).mutations).toEqual([]);
+});
+
+step("the user is told the provider's sessions are kept", async (ctx: World) => {
+  expect(await screenWords(ctx)).toContain("The provider's own sessions are kept.");
+});
+
 step("the user is told the files on disk are kept", async (ctx: World) => {
   expect(select(ctx).title).toContain("its files on disk are kept");
   expect(await screenWords(ctx)).toContain("remove shop? its files on disk are kept");
@@ -198,6 +223,86 @@ step("the user confirms removing {string}", async (ctx: World, project: string) 
   await pressKey(ctx, "Enter");
   await settle(ctx);
 });
+
+step(
+  "{string} is the project the user worked in most recently",
+  async (ctx: RemovalWorld, project: string) => {
+    const mc = projectsMc(ctx);
+    env(ctx).machines.push(
+      { id: "env-laptop", label: "laptop", online: true },
+      { id: "env-desk", label: "desk", online: true },
+    );
+    addThread(ctx, "Old page", { project: "site" });
+    addThread(ctx, "Cart totals", { project });
+    for (const entry of env(ctx).projects) entry.machine = "laptop";
+    await start(ctx);
+    // The MC says yes before its list has dropped the project.
+    ctx.fake!.override("deleteProject", async (projectId) => {
+      mc.mutations.push({ type: "project.delete", projectId });
+    });
+    const id = projectNamed(ctx, project).id;
+    ctx.placing = deferred();
+    ctx.fake!.override("placeThread", async () => {
+      await ctx.placing!.promise;
+      return { environmentId: "env-laptop", projectId: id } as never;
+    });
+    await selectThread(ctx, "Cart totals");
+    // A new thread there is on its way: which machine gets it is still being asked.
+    await pressKey(ctx, "Ctrl+N");
+    await typeText(ctx, "Fix the checkout");
+    ctx.held = 1;
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(callsTo(ctx, "placeThread")).toHaveLength(1);
+    expect(newThread(ctx)?.projectName).toBe(project);
+  },
+);
+
+step(
+  "the app does not land on a new thread for {string}, even before the list has caught up",
+  async (ctx: RemovalWorld, project: string) => {
+    const { id } = projectNamed(ctx, project);
+    const elsewhere = async () => {
+      expect(newThread(ctx)).toBeNull();
+      expect(sidebar(ctx).projects.map((entry) => entry.displayName)).toEqual(["site"]);
+      expect(ctx.host!.state.get("page")).toMatchObject({ kind: "thread", title: "Old page" });
+      // One the user starts now is in the project that is left.
+      await pressKey(ctx, "Ctrl+N");
+      await settle(ctx);
+      expect(newThread(ctx)?.projectName).toBe("site");
+      await pressKey(ctx, "Escape");
+      await settle(ctx);
+    };
+    expect(projectsMc(ctx).mutations).toEqual([{ type: "project.delete", projectId: id }]);
+    expect(ctx.fake!.latestShell().projects.map((entry) => entry.id as string)).toContain(id);
+    await elsewhere();
+    change(ctx, (next) => {
+      next.projects.splice(
+        next.projects.findIndex((entry) => entry.id === id),
+        1,
+      );
+      next.threads = next.threads.filter((thread) => thread.projectId !== id);
+    });
+    await settle(ctx);
+    await elsewhere();
+  },
+);
+
+step(
+  "a new thread that was already being started for {string} is not created",
+  async (ctx: RemovalWorld, _project: string) => {
+    ctx.placing!.resolve(undefined);
+    ctx.held = 0;
+    await settle(ctx);
+    expect(callsTo(ctx, "createThread")).toEqual([]);
+    expect(status(ctx)).toMatchObject({ kind: "error" });
+    expect(status(ctx).text).toContain("its project was removed");
+    // What it said is not lost: the next new thread has it.
+    await pressKey(ctx, "Ctrl+N");
+    await settle(ctx);
+    expect(findObject(ctx, "composerInput").get("text")).toBe("Fix the checkout");
+  },
+);
 
 step("{string} is no longer listed for {string}", async (ctx: World, project: string) => {
   const screen = await settle(ctx);

@@ -212,7 +212,7 @@ defmodule HalC2.Steps.SourceControl.StackedPullRequests do
   # --- merge answers and layer states ---------------------------------------------------
 
   defp merge_async(context, put_answer, poll_answer \\ nil) do
-    World.put_app_env(:stack_merge_backoff_ms, 5)
+    context = merge_clock(context)
 
     rules = [
       %{"args" => ["--method PUT", "merge-async"], "stdout" => put_answer}
@@ -223,6 +223,46 @@ defmodule HalC2.Steps.SourceControl.StackedPullRequests do
     ]
 
     World.cli_rules(context, rules)
+  end
+
+  # The merge's clock, which moves only as the merge waits. Each wait is kept with how
+  # often GitHub had been asked how the merge stands by then.
+  defp merge_clock(context) do
+    now = :counters.new(1, [])
+    {:ok, waits} = Agent.start_link(fn -> [] end)
+
+    World.put_app_env(:stack_merge_clock, fn
+      :now ->
+        :counters.get(now, 1)
+
+      {:wait, ms} ->
+        asked = length(World.cli_calls(context, "merge-async/job-1"))
+        Agent.update(waits, &[{ms, asked} | &1])
+        :counters.add(now, 1, ms)
+    end)
+
+    Map.put(context, :merge_waits, fn -> Agent.get(waits, &Enum.reverse/1) end)
+  end
+
+  step "GitHub reports the stack merge as pending", context do
+    pending = %{"status" => "pending", "details" => %{"uuid" => "job-1"}}
+    merge_async(context, pending, pending)
+  end
+
+  step "the MC asks GitHub again after one second, then two, four and eight", context do
+    # One wait before each time GitHub is asked.
+    assert [{1_000, 0}, {2_000, 1}, {4_000, 2}, {8_000, 3} | _] = context.merge_waits.()
+    context
+  end
+
+  step "it never waits more than ten seconds between asks", context do
+    waits = for {ms, _asked} <- context.merge_waits.(), do: ms
+    assert Enum.max(waits) == 10_000
+    # Asked a last time when the five minutes are over, and not after.
+    assert Enum.sum(waits) == 5 * 60_000
+    assert length(World.cli_calls(context, "merge-async/job-1")) == length(waits)
+    assert World.failure(context) =~ "The merge is still running on GitHub."
+    context
   end
 
   step "GitHub is asked once to merge pull request {int} by squash at the head the user reviewed",
@@ -272,19 +312,15 @@ defmodule HalC2.Steps.SourceControl.StackedPullRequests do
   end
 
   step "GitHub is still working on the stack merge after five minutes", context do
-    World.put_app_env(:stack_merge_deadline_ms, 30)
-
-    merge_async(
-      context,
-      %{"status" => "pending", "details" => %{"uuid" => "job-1"}},
-      %{"status" => "pending", "details" => %{"uuid" => "job-1"}}
-    )
+    pending = %{"status" => "pending", "details" => %{"uuid" => "job-1"}}
+    merge_async(context, pending, pending)
   end
 
   step "the MC stops polling instead of waiting without limit", context do
     assert {:error, _, _} = context.reply
     # The merge was asked for and its status polled, then the MC gave up polling.
     assert [_ | _] = World.cli_calls(context, "merge-async/job-1")
+    assert context.merge_waits.() |> Enum.map(&elem(&1, 0)) |> Enum.sum() == 5 * 60_000
     context
   end
 
@@ -517,6 +553,157 @@ defmodule HalC2.Steps.SourceControl.StackedPullRequests do
     context
   end
 
+  # --- what the links of a stack keep ----------------------------------------------------
+
+  step "pull requests {int}, {int} and {int} are each linked to a thread",
+       %{args: numbers} = context do
+    context = answer_layers(context)
+    context = Enum.reduce(numbers, context, &link(&2, &1, "Layer #{&1}"))
+    # A layer linked by a sweep is read by the next.
+    for n <- numbers, do: HalC2.Streams.flush_shell(World.thread_id(context, "Layer #{n}"))
+    :ok = HalC2.PullRequests.Sync.sweep()
+    for n <- numbers, do: await_layers(context, n, numbers)
+    context
+  end
+
+  # The agent that works on the layer below makes the new one, so it is linked there.
+  step "pull request {int} is stacked on {int} and linked to a thread",
+       %{args: [number, below]} = context do
+    context = put_in(context, [:stack, :layers], context.stack.layers ++ [layer(number)])
+    context = context |> answer_stack() |> answer_layers()
+    asked = length(World.cli_calls(context, "stacks?pull_request="))
+    context = link(context, number, "Layer #{below}")
+
+    # GitHub is asked for the new layer's stack only: nothing changed of those below.
+    assert World.cli_calls(context, "stacks?pull_request=")
+           |> Enum.drop(asked)
+           |> Enum.reject(&(Enum.join(&1["args"], " ") =~ "stacks?pull_request=#{number}")) == []
+
+    context
+  end
+
+  step "the threads of {int}, {int} and {int} each show the layers {int}, {int}, {int} and {int}",
+       %{args: [a, b, c | layers]} = context do
+    for n <- [a, b, c], do: await_layers(context, n, layers)
+    context
+  end
+
+  step "the stack of pull request {int} was synced earlier", %{args: [number]} = context do
+    context = context |> answer_layers() |> link(number, "Checkout")
+    layers = Enum.map(context.stack.layers, & &1.number)
+    World.await_row(World.thread_id(context, "Checkout"), &(stack_of(&1, number) == layers))
+    Map.put(context, :synced, layers)
+  end
+
+  step "GitHub fails with something other than {string} when asked for the stack again",
+       %{args: ["not found"]} = context do
+    context = put_in(context, [:stack, :layers], context.stack.layers ++ [layer(44)])
+
+    context
+    |> answer_stack()
+    |> answer_layers("2026-09-04T00:00:00Z")
+    |> Map.put(:failures, [
+      %{"stderr" => "gh: Bad Gateway (HTTP 502)\n", "exit" => 1},
+      # An answer that is no list of stacks.
+      %{"stdout" => %{"message" => "Try again later."}}
+    ])
+  end
+
+  step "the stack of pull request {int} is refreshed", %{args: [number]} = context do
+    working = File.read!(context.cli.rules)
+
+    context =
+      for failure <- context.failures, reduce: context do
+        context ->
+          File.write!(context.cli.rules, working)
+          rule = Map.put(failure, "args", ["stacks?pull_request="])
+          context |> World.cli_rules(rule) |> refresh_stack(number)
+      end
+
+    File.write!(context.cli.rules, working)
+    Map.put(context, :refreshed, number)
+  end
+
+  step "the last synced stack stays", context do
+    assert [_, _] = context.refreshes
+
+    for {reply, shown} <- context.refreshes do
+      # The client is told of a failure, not that there is no stack.
+      assert {:error, _, %{"detail" => detail}} = reply
+      assert detail =~ "HTTP 502" or detail =~ "unexpected shape"
+      assert shown == context.synced
+    end
+
+    context
+  end
+
+  step "the refresh can be tried again", context do
+    %{refreshes: [{{:ok, stack}, shown} | _]} = refresh_stack(context, context.refreshed)
+    assert Enum.map(stack["layers"], & &1["number"]) == context.synced ++ [44]
+    assert shown == context.synced ++ [44]
+    context
+  end
+
+  step ~r/^pull request 18 saved the layers 18 and 20, and pull request 84 saved 18, 20, 83 and 84$/,
+       context do
+    context = World.create_thread(context, "Checkout", "acme/shop")
+    saved = %{18 => [18, 20], 20 => [18, 20], 83 => [18, 20, 83, 84], 84 => [18, 20, 83, 84]}
+
+    for {number, layers} <- Enum.sort(saved) do
+      ref = %{
+        "threadId" => World.thread_id(context, "Checkout"),
+        "host" => "github.com",
+        "repository" => "acme/shop",
+        "number" => number
+      }
+
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(
+          Map.merge(ref, %{
+            "type" => "thread.pull-request.link",
+            "url" => "https://github.com/acme/shop/pull/#{number}",
+            "source" => "agent"
+          })
+        )
+
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(
+          Map.merge(ref, %{
+            "type" => "thread.pull-request-link.sync",
+            "snapshot" => %{"state" => "open", "title" => "Layer #{number}"},
+            "stack" => %{
+              "id" => "9001",
+              "number" => 7,
+              "kind" => "native",
+              "layers" => for(n <- layers, do: %{"number" => n, "headBranch" => "feature/#{n}"})
+            }
+          })
+        )
+    end
+
+    context
+  end
+
+  step "the user opens the stack from pull request {int}", %{args: [number]} = context do
+    {:ok, %{"pullRequests" => listed}} =
+      World.mcp_tool(context, "Checkout", "list_thread_pull_requests")
+
+    Map.merge(context, %{listed: listed, opened: number})
+  end
+
+  step "the layers are {int}, {int}, {int} and {int}, and {int} is the current one",
+       %{args: [a, b, c, d, current]} = context do
+    assert context.opened == current
+
+    places =
+      for {n, place} <- Enum.with_index([a, b, c, d], 1),
+          into: %{},
+          do: {n, %{"kind" => "native", "position" => place, "size" => 4}}
+
+    assert Map.new(context.listed, &{&1["number"], &1["stack"]}) == places
+    context
+  end
+
   # --- helpers -------------------------------------------------------------------------
 
   defp sha(prefix, number), do: String.duplicate(prefix, 38) <> "#{number}"
@@ -596,7 +783,47 @@ defmodule HalC2.Steps.SourceControl.StackedPullRequests do
     {context, rebases(context)}
   end
 
-  # The stack as GitHub's REST API and the rebase's GraphQL reads give it.
+  # The client reads the stack of `number` and has its links read again: what it is told and
+  # the layers its thread then shows, the last refresh first.
+  defp refresh_stack(context, number) do
+    ref = %{Shared.pr_ref(context) | "number" => number}
+    {reply, context} = World.call(context, "pullRequests.stack", ref)
+    HalC2.PullRequests.Sync.request(%{"repository" => "acme/shop", "number" => number})
+    :ok = HalC2.PullRequests.Sync.sweep()
+    id = World.thread_id(context, "Checkout")
+    HalC2.Streams.flush_shell(id)
+    shown = id |> World.await_row(& &1) |> stack_of(number)
+    Map.update(context, :refreshes, [{reply, shown}], &[{reply, shown} | &1])
+  end
+
+  # The layers `row`'s link to `number` keeps.
+  defp stack_of(row, number) do
+    link = Enum.find(row["pullRequests"] || [], &(&1["number"] == number))
+    for layer <- (link["stack"] || %{})["layers"] || [], do: layer["number"]
+  end
+
+  # The thread of layer `number` links every layer, and each link says they are its stack.
+  defp await_layers(context, number, layers) do
+    World.await_row(World.thread_id(context, "Layer #{number}"), fn row ->
+      linked = Enum.map(row["pullRequests"], & &1["number"])
+      Enum.sort(linked) == layers and Enum.all?(linked, &(stack_of(row, &1) == layers))
+    end)
+  end
+
+  # Every layer on its own, as last changed at `updated_at`.
+  defp answer_layers(context, updated_at \\ "2026-09-02T00:00:00Z") do
+    World.cli_rules(context, %{
+      "args" => ["api graphql"],
+      "stdin" => ["PullRequestSummaries"],
+      "summaries" =>
+        Map.new(context.stack.layers, fn %{number: n} ->
+          {"acme/shop##{n}", Map.put(summary(updated_at), "headRefName", "feature/#{n}")}
+        end)
+    })
+  end
+
+  # The stack as GitHub's REST API (https://docs.github.com/en/rest/pulls/stacks) and the
+  # rebase's GraphQL reads give it.
   defp answer_stack(context) do
     %{base: base, layers: layers} = context.stack
     number = context.stack[:number] || @stack_number
@@ -703,8 +930,8 @@ defmodule HalC2.Steps.SourceControl.StackedPullRequests do
     |> answer_summaries("2026-09-02T00:00:00Z")
   end
 
-  defp answer_summaries(context, updated_at) do
-    pr = %{
+  defp summary(updated_at) do
+    %{
       "title" => "Layer",
       "url" => "https://github.com/acme/shop/pull/42",
       "state" => "OPEN",
@@ -715,6 +942,10 @@ defmodule HalC2.Steps.SourceControl.StackedPullRequests do
       "mergedAt" => nil,
       "author" => %{"login" => "octocat"}
     }
+  end
+
+  defp answer_summaries(context, updated_at) do
+    pr = summary(updated_at)
 
     World.cli_rules(context, %{
       "args" => ["api graphql"],

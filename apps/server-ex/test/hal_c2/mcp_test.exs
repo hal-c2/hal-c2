@@ -990,6 +990,27 @@ defmodule HalC2.McpTest do
              tool.("hal_c2_worktree_status", %{})
   end
 
+  # Upstream #29645: storage cleanup removes the folder and the thread still names it.
+  test "branches are the project's once the thread's worktree is gone, not while it is unreadable",
+       %{dir: dir} do
+    {thread_id, tool} = caller("wait for it")
+    folder = Path.join(dir, "worktree")
+    set = %{"worktreePath" => folder}
+    {:ok, _} = HalC2.Streams.commit(thread_id, :thread, [{"thread", thread_id, %{"s" => set}}])
+
+    # The tools read the sidebar row, which is put a moment after the commit.
+    assert_receive {:hal_c2_shell, {:rows, _, [{^thread_id, {_, %{"worktreePath" => ^folder}}}]}},
+                   HalC2.Test.Wait.ms()
+
+    assert {:ok, %{"isRepo" => true, "refs" => [_ | _]}} = tool.("hal_c2_worktree_list", %{})
+
+    File.mkdir_p!(folder)
+    on_exit(fn -> File.chmod(folder, 0o755) end)
+    File.chmod!(folder, 0o000)
+    assert {:error, text} = tool.("hal_c2_worktree_list", %{})
+    assert text =~ "Could not look at the thread's worktree folder: permission denied."
+  end
+
   describe "an agent's worktree cleanup" do
     setup do
       Application.put_env(:hal_c2, :storage_cleanup_first_ms, nil)
@@ -1207,6 +1228,41 @@ defmodule HalC2.McpTest do
              tool.("list_thread_pull_requests", %{})
 
     assert {:ok, %{"alreadyLinked" => true}} = tool.("link_pull_request", %{"url" => url})
+  end
+
+  # Upstream #20388: each layer's link keeps the stack as its own last read saw it.
+  test "a stack is listed in the order of the longest layer list its links hold" do
+    {caller, tool} = caller("wait for it")
+
+    for {number, layers} <- [{3, [1, 3]}, {2, [2, 1]}, {1, [1, 2, 3]}] do
+      ref = %{
+        "threadId" => caller,
+        "host" => "github.com",
+        "repository" => "acme/app",
+        "number" => number
+      }
+
+      {:ok, _} =
+        tool.("link_pull_request", %{"url" => "https://github.com/acme/app/pull/#{number}"})
+
+      stack = %{
+        "kind" => "native",
+        "id" => "9",
+        "layers" => for(n <- layers, do: %{"number" => n})
+      }
+
+      {:ok, _} =
+        Orchestration.dispatch(
+          Map.merge(ref, %{
+            "type" => "thread.pull-request-link.sync",
+            "snapshot" => %{"state" => "open", "title" => "PR #{number}"},
+            "stack" => stack
+          })
+        )
+    end
+
+    assert {:ok, %{"chains" => [%{"kind" => "native", "numbers" => [1, 2, 3]}]}} =
+             tool.("list_thread_pull_requests", %{})
   end
 
   test "several pull requests are linked and unlinked in one call each, and the work log says how many" do

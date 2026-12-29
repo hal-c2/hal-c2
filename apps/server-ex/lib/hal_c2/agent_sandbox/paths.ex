@@ -224,7 +224,7 @@ defmodule HalC2.AgentSandbox.Paths do
     |> Enum.reject(
       &(AgentSandbox.within?(home, &1) or AgentSandbox.within?(real(home), real(&1)))
     )
-    |> Enum.filter(&File.exists?/1)
+    |> Enum.filter(&match?({:ok, _}, HalC2.Executable.stat(&1)))
     |> Enum.uniq()
   end
 
@@ -333,7 +333,7 @@ defmodule HalC2.AgentSandbox.Paths do
     path
     |> String.split(":", trim: true)
     |> Enum.map(&Path.join(&1, program))
-    |> Enum.find(&File.regular?/1)
+    |> Enum.find(&HalC2.Executable.regular?/1)
   end
 
   @doc "Where `path` leads after following its symlinks, at most 32 of them."

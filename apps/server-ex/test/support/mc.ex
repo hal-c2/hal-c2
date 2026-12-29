@@ -359,6 +359,26 @@ defmodule HalC2.Test.Mc do
   # --- added by W4 (terminal) ---
 
   @doc """
+  Makes this VM distributed on first use, under the scenario's running MC. An MC has its
+  name before its shell starts, so the shell starts again under the new one: the rows it
+  wrote so far are under the old, where nothing looks for them.
+  """
+  def distribute do
+    unless :erlang.is_alive() do
+      {_, 0} = System.cmd("epmd", ["-daemon"])
+      name = :"hal_c2_features#{System.unique_integer([:positive])}@127.0.0.1"
+      {:ok, _} = :net_kernel.start(name, %{name_domain: :longnames})
+
+      if Process.whereis(HalC2.Shell) do
+        :ok = Supervisor.terminate_child(HalC2.Shell.Supervisor, HalC2.Shell)
+        {:ok, _} = Supervisor.restart_child(HalC2.Shell.Supervisor, HalC2.Shell)
+      end
+    end
+
+    :ok
+  end
+
+  @doc """
   Starts a second MC joined to this one: a `:peer` VM running the whole app in
   its own home under the scenario's `mc.home`. This VM becomes distributed on
   first use. Returns the peer's MC name; the peer stops when the scenario ends.
@@ -367,11 +387,22 @@ defmodule HalC2.Test.Mc do
   the scenario stop the MC itself (`:init.stop/0`) and still clean up after it.
   """
   def start_peer(mc, opts \\ []) do
-    unless :erlang.is_alive() do
-      {_, 0} = System.cmd("epmd", ["-daemon"])
-      name = :"hal_c2_features#{System.unique_integer([:positive])}@127.0.0.1"
-      {:ok, _} = :net_kernel.start(name, %{name_domain: :longnames})
-    end
+    name = peer_vm(opts)
+
+    HalC2.Test.PeerEnv.start_mc(
+      &:erpc.call(name, &1, &2, &3),
+      [start_mc: true, home: Path.join(mc.home, "peer"), port: 0] ++ Keyword.get(opts, :env, [])
+    )
+
+    name
+  end
+
+  @doc """
+  The VM of a second MC with none started yet, for a step that watches one start
+  (`HalC2.Test.PeerEnv.start_mc/2`). Takes `:stoppable` as `start_peer/2` does.
+  """
+  def peer_vm(opts \\ []) do
+    distribute()
 
     {:ok, peer, name} =
       :peer.start(%{
@@ -383,12 +414,6 @@ defmodule HalC2.Test.Mc do
       })
 
     ExUnit.Callbacks.on_exit(fn -> :peer.stop(peer) end)
-
-    HalC2.Test.PeerEnv.start_mc(
-      &:erpc.call(name, &1, &2, &3),
-      [start_mc: true, home: Path.join(mc.home, "peer"), port: 0] ++ Keyword.get(opts, :env, [])
-    )
-
     name
   end
 
@@ -1185,6 +1210,18 @@ defmodule HalC2.Test.Mc.World do
     case HalC2.Shell.row(node(), id) do
       {_kind, row} -> if fun.(row), do: row, else: await_next_row(id, fun, timeout, row)
       nil -> await_next_row(id, fun, timeout, nil)
+    end
+  end
+
+  @doc """
+  Forgets the rows told so far. `await_row/3` also takes a row told before it was called,
+  so call this before a change whose outcome an older row looks like.
+  """
+  def forget_rows do
+    receive do
+      {:hal_c2_shell, {:rows, _, _}} -> forget_rows()
+    after
+      0 -> :ok
     end
   end
 
@@ -3857,6 +3894,25 @@ defmodule HalC2.Test.Mc.World do
     {pid, state} = codex_runtime(context, title)
     send(pid, {:json_rpc, state.conn, {:notification, method, params}})
     context
+  end
+
+  @doc """
+  Has the agent of `title`'s running Codex turn ask with `method`, as the (fake) app-server
+  sends it, and waits until the thread's sidebar row holds the request; returns its id.
+  """
+  def codex_ask(context, title, method, params) do
+    {pid, runtime} = codex_runtime(context, title)
+    rpc = System.unique_integer([:positive])
+    params = Map.put(params, "itemId", "item-#{rpc}")
+    send(pid, {:json_rpc, runtime.conn, {:request, rpc, method, params}})
+    id = "runtime-request:codex:item-#{rpc}"
+
+    await_state(context, title, fn state ->
+      get_in(HalC2.StreamState.get(state, "runtime-request"), [id, "status"]) == "pending"
+    end)
+
+    :ok = HalC2.Streams.flush_shell(thread_id(context, title))
+    id
   end
 
   @doc """

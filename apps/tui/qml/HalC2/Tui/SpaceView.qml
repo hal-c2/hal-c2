@@ -17,6 +17,8 @@ Rectangle {
     border.color: Theme.colors.accent
     color: Theme.colors.bg
     paddingX: 1
+    // An open image closes on a click, as the chat's does; the click that opened it is its row's.
+    onMouseDown: if (view.space.view === "image") Shell.dispatch("space.back")
 
     Text {
         objectName: "spaceHeader"
@@ -42,7 +44,9 @@ Rectangle {
         objectName: "spaceMessage"
         visible: view.space.message !== ""
         text: view.space.message
-        color: view.space.status === "error" ? Theme.colors.error : Theme.colors.dim
+        color: view.space.status === "error" ? Theme.colors.error
+            : view.space.status === "waiting" ? Theme.colors.warning : Theme.colors.dim
+        onMouseDown: Shell.dispatch("space.pressMessage")
     }
 
     Repeater {
@@ -51,12 +55,26 @@ Rectangle {
             flexShrink: 0
             height: 1
             color: modelData.selected || modelData.highlighted ? Theme.colors.selectedBg : Theme.colors.bg
-            onMouseDown: Shell.dispatch("space.select", { key: modelData.key })
+            onMouseDown: (mouse) => {
+                mouse.accepted = true
+                if (mouse.button === 2) Shell.dispatch("space.blockMenuAt", { key: modelData.key })
+                else Shell.dispatch("space.press", { key: modelData.key })
+            }
             Text {
                 wrapMode: "none"
                 truncate: true
                 text: modelData.line
             }
         }
+    }
+
+    Image {
+        objectName: "spaceImage"
+        visible: view.space.image !== null
+        width: view.space.image ? view.space.image.columns : 0
+        height: view.space.image ? view.space.image.rows : 0
+        fit: "fill"
+        protocol: Shell.state.graphics.protocol
+        source: view.space.image ? view.space.image.source : null
     }
 }

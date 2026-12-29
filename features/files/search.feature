@@ -35,14 +35,14 @@ Feature: Searching project files
     And "shop" holds "src/cart.ts", "src/lib/cart-total.ts", "docs/shopping-cart.md" and "assets/logo.png"
 
   # Upstream #36588: find files in newline-named nested worktrees.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Exact paths reach nested worktrees with newlines in their names
     Given an ignored nested worktree has a newline in its directory name
     When the user looks up a file by its exact project path
     Then the file can be attached or opened from a thread link
 
   # Upstream #24578: workspace search finds symbolic links by their own names.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Workspace search finds symbolic links by their own names
     Given the project has file and directory aliases matching "link" and an ignored alias
     When the user searches for "link" in Files or with @
@@ -50,7 +50,7 @@ Feature: Searching project files
     And the search does not descend through directory aliases
 
   # Upstream #36273: a large file being indexed leaves other threads accessible.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A large file being indexed leaves other threads accessible
     Given the file watcher is reading a large changed file
     When the user starts a file search and opens another thread
@@ -410,7 +410,7 @@ Feature: Searching project files
     # stale results if a newer change lands before a slow read finishes.
     # Upstream #35460: after #35291 reverted #35059's worker threads, file index refreshes and
     # scan progress polls run off the main thread with shared in-flight scans and safe destroy.
-    @mc @backlog
+    @mc
     Scenario: A slow file read in the search watcher does not stall other requests
       Given a changed file in "shop" hangs while being read
       When the search watcher refreshes that file and a client sends another request to the MC

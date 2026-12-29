@@ -833,7 +833,9 @@ step("the command is not run as if typed", (ctx: World) => {
 });
 // Into whatever has focus: the terminal's program, or the prompt (which
 // remembers what it held, for composer.steps.ts' outcomes).
-step("the user pastes {string}", (ctx: World & { textBeforePaste?: string }, text: string) => {
+type PasteWorld = World & { textBeforePaste?: string; paste?: (text: string) => Promise<void> };
+step("the user pastes {string}", (ctx: PasteWorld, text: string) => {
+  if (ctx.paste) return ctx.paste(text);
   const prompt = ctx.host?.state.get("composer") as { text: string } | undefined;
   if (prompt) ctx.textBeforePaste = prompt.text;
   return pasteText(ctx, text);

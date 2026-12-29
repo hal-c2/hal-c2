@@ -26,6 +26,7 @@ import {
   itemsOf,
   lastOf,
   linesOf,
+  messageItem,
   NOW_MS,
   setItem,
   settleRun,
@@ -39,6 +40,7 @@ import { findObject, geometry, pressKey, settle as settleWorld, snapshot } from 
 import { formatUpcomingTimestamp } from "../../../src/timestampFormat.ts";
 import { PNG } from "./appearance.steps.ts";
 import { callsTo, composer } from "./composer.steps.ts";
+import { steerInto } from "./queue-steer.steps.ts";
 
 // --- How a message reached the agent -------------------------------------------------
 
@@ -80,6 +82,36 @@ step("the message is not marked", async (ctx: TurnWorld) => {
   }
   expect(await snapshot(ctx)).not.toContain("Queued behind the active turn");
 });
+
+const WAITING_STEER = "Keep the old prices";
+
+step(
+  "the provider took the user's steer but the running turn has not read it",
+  async (ctx: TurnWorld) => {
+    const run = await startRun(ctx);
+    await steerInto(ctx, WAITING_STEER, run, { steerWaiting: true });
+  },
+);
+
+step("the message is marked as waiting for the agent to read it", async (ctx: TurnWorld) => {
+  const waiting = "Waiting for the agent to read this steer";
+  expect(linesOf(messageItem(ctx, `steer:${WAITING_STEER}`))).toContain(waiting);
+  expect(linesOf(messageItem(ctx, `steer:${WAITING_STEER}`))).not.toContain(
+    "Steered the active turn",
+  );
+  expect(await snapshot(ctx)).toContain(waiting);
+});
+
+step(
+  "once the agent reads it the message is marked {string}",
+  async (ctx: TurnWorld, marker: string) => {
+    const steer = ctx.turns!.messages.find((message) => message.text === WAITING_STEER)!;
+    delete steer.steerWaiting;
+    await sync(ctx);
+    expect(linesOf(messageItem(ctx, `steer:${WAITING_STEER}`))).toContain(marker);
+    expect(await snapshot(ctx)).not.toContain("to read this steer");
+  },
+);
 
 // --- Sent attachments ----------------------------------------------------------------
 
@@ -449,7 +481,11 @@ step("its size reads {string}", async (ctx: ThreadWorld, size: string) => {
 // --- A thread's error ----------------------------------------------------------------
 
 /** The shell row of the open thread reports `error` as why its latest run failed. */
-async function showError(ctx: ThreadWorld, error: string, extra: Record<string, unknown> = {}) {
+const showError = (ctx: ThreadWorld, error: string, extra: Record<string, unknown> = {}) =>
+  showRow(ctx, { session: { status: "error", lastError: error }, latestTurn: null, ...extra });
+
+/** The open thread's shell row, with these fields. */
+async function showRow(ctx: ThreadWorld, fields: Record<string, unknown>) {
   if (!ctx.thread) await updateThread(ctx, () => ({}));
   ctx.fake!.emitShell(
     shell(
@@ -459,9 +495,7 @@ async function showError(ctx: ThreadWorld, error: string, extra: Record<string, 
           projectId: "p1",
           title: ctx.threadTitle ?? "Thread one",
           updatedAt: "2026-07-13T00:00:00.000Z",
-          session: { status: "error", lastError: error },
-          latestTurn: null,
-          ...extra,
+          ...fields,
         },
       ] as never,
       [{ ...project, title: ctx.projectTitle ?? project.title }] as never,
@@ -785,6 +819,97 @@ const showLimitRow = (ctx: ThreadWorld, armed: boolean) =>
       assistantMessageId: null,
     },
   });
+
+// --- A usage limit that resets at 3 pm ---------------------------------------------------
+
+/** 3 pm today, local time; the scenario's own clock starts an hour before it. */
+const THREE_PM = new Date().setHours(15, 0, 0, 0);
+const AN_HOUR_BEFORE = THREE_PM - 3_600_000;
+
+step(
+  "the thread stopped because the provider's usage limit was reached",
+  async (ctx: ThreadWorld) => {
+    await updateThread(ctx, () => ({}));
+    ctx.nowMs = AN_HOUR_BEFORE; // opening the thread put the real clock back
+    ctx.limitReset = new Date(THREE_PM).toISOString();
+  },
+);
+
+step(/^the limit resets at 3 pm$/, async (ctx: ThreadWorld) => {
+  await showLimitRow(ctx, false);
+  expect(await snapshot(ctx)).toContain("Usage limit reached · resets ");
+});
+
+/** What the thread's one limit line offers now, in the words a click reaches. */
+async function offers(ctx: ThreadWorld, armed: boolean) {
+  const screen = await snapshot(ctx);
+  expect(screen.includes("Usage limit reached · Resumes ")).toBe(armed);
+  expect(screen.includes("⧉ Resumes on its own · cancel")).toBe(armed);
+  expect(screen.includes("⧉ Resume at the reset")).toBe(!armed);
+  if (armed) {
+    expect(screen).toContain(
+      `Resumes ${formatUpcomingTimestamp(ctx.limitReset!, "locale", AN_HOUR_BEFORE)}`,
+    );
+  }
+}
+
+step("the user chooses to resume at reset", async (ctx: ThreadWorld) => {
+  await offers(ctx, false);
+  await clickText(ctx, "Resume at the reset");
+  await settleWorld(ctx);
+});
+
+step("the user cancels the auto-resume", async (ctx: ThreadWorld) => {
+  // The setting that resumes limited threads had the MC arm it.
+  await showLimitRow(ctx, true);
+  await offers(ctx, true);
+  await clickText(ctx, "· cancel");
+  await settleWorld(ctx);
+});
+
+/** The one thing asked of the MC: this run, at this reset, resumed or not. */
+const askedToResume = (ctx: ThreadWorld, autoResume: boolean) =>
+  expect(callsTo(ctx, "setLimitRecovery").map((call) => call.args)).toEqual([
+    ["t1", { runId: "run-limit", resetAt: ctx.limitReset, autoResume }],
+  ]);
+
+step("the thread continues at 3 pm", async (ctx: ThreadWorld) => {
+  askedToResume(ctx, true);
+  expect(statusText(ctx)).toBe("Saved: resume at the reset.");
+  await showLimitRow(ctx, true);
+  await offers(ctx, true);
+  // At 3 pm the MC starts the run; the client asks for nothing more, and the limit is gone.
+  ctx.nowMs = THREE_PM + 1000;
+  await showRow(ctx, {
+    session: { status: "running", lastError: null },
+    latestTurn: {
+      turnId: "run-resumed",
+      state: "running",
+      requestedAt: ctx.limitReset,
+      startedAt: ctx.limitReset,
+      completedAt: null,
+      assistantMessageId: null,
+    },
+  });
+  expect(await snapshot(ctx)).not.toContain("Usage limit reached");
+  askedToResume(ctx, true);
+  expect(callsTo(ctx, "resumeRun")).toEqual([]);
+});
+
+step("the thread waits for the user after 3 pm", async (ctx: ThreadWorld) => {
+  askedToResume(ctx, false);
+  expect(statusText(ctx)).toBe("Saved: no resume at the reset.");
+  await showLimitRow(ctx, false);
+  await offers(ctx, false);
+  // Past the reset nothing starts on its own, and the line no longer promises it.
+  ctx.nowMs = THREE_PM + 1000;
+  await updateThread(ctx, (thread) => ({ ...thread, updatedAt: ctx.limitReset! }));
+  const screen = await snapshot(ctx);
+  expect(screen).toContain("Usage limit reached · reset ");
+  expect(screen).not.toContain("Resumes ");
+  askedToResume(ctx, false);
+  expect(callsTo(ctx, "resumeRun")).toEqual([]);
+});
 
 step("the user chose to resume at the reset", async (ctx: ThreadWorld) => {
   await clickText(ctx, "Resume at the reset");

@@ -195,7 +195,10 @@ step("a message mentions {string}", (ctx: FindWorld, path: string) =>
   ]),
 );
 
-step("the user searches for {string}", (ctx: FindWorld, text: string) => find(ctx, text));
+// In whatever the scenario has opened to search; the thread itself when it names nothing else.
+step("the user searches for {string}", (ctx: FindWorld, text: string) =>
+  (ctx.search ?? find)(ctx, text),
+);
 
 step("the message matches with the underscores intact", async (ctx: FindWorld) => {
   expect(findBar(ctx)!.count).toBe("1/2");

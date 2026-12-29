@@ -91,6 +91,28 @@ defmodule HalC2.Acp.OpenCode do
   def hidden?(_update), do: false
 
   @doc """
+  The goal a session update tells of, as a provider thread keeps it
+  (`OrchestrationV2ProviderThreadGoal`), or nil inside the tuple for one that was cleared.
+  `:error` for an update that says nothing of a goal. Only OpenCode 2 reports its goals.
+  """
+  @spec goal(map) :: {:ok, map | nil} | :error
+  def goal(%{"sessionUpdate" => "session_info_update", "_meta" => %{"opencode/goal" => goal}}) do
+    case goal do
+      nil ->
+        {:ok, nil}
+
+      %{"objective" => objective, "status" => status} when is_binary(objective) ->
+        status = if status in ~w(active complete), do: status, else: "paused"
+        {:ok, %{"objective" => objective, "status" => status}}
+
+      _ ->
+        :error
+    end
+  end
+
+  def goal(_update), do: :error
+
+  @doc """
   A turn's token usage (`TurnTokenUsage` in the contracts, less `hasSubagents`) from the
   `usage` of the prompt's reply, by the OpenCode `major` that replied and how the turn
   ended. OpenCode 2 adds up every step that ended, so a completed turn's is complete and
@@ -268,11 +290,14 @@ defmodule HalC2.Acp.OpenCode do
 
   @doc """
   Forks `session` before the message `before` (all of it for nil): the fork's id and
-  each kept message's new id by its old one.
+  each kept message's new id by its old one. What the server drops or fails at is asked
+  once more. A session it no longer has is an error `gone?/2` tells from the others.
   """
   @spec fork(server, String.t(), String.t() | nil) ::
           {:ok, String.t(), %{String.t() => String.t()}} | {:error, String.t()}
   def fork(server, session, before) do
+    server = Map.put(server, :retry, true)
+
     with {:ok, source} <- messages(server, session),
          {:ok, kept} <- kept(source, before),
          {:ok, fork} <- fork_session(server, session, before),
@@ -282,6 +307,11 @@ defmodule HalC2.Acp.OpenCode do
         else: {:error, "OpenCode did not preserve the requested rewind boundary."}
     end
   end
+
+  @doc "Whether the server says it has no `session`. One that says nothing does not."
+  @spec gone?(server, String.t()) :: boolean
+  def gone?(server, session),
+    do: match?({:ok, 404, _}, request(server, :get, "/session/#{session}", nil))
 
   @doc "Titles `session`, so OpenCode does not name it itself."
   @spec retitle(server, String.t(), String.t()) :: :ok | {:error, String.t()}
@@ -461,6 +491,43 @@ defmodule HalC2.Acp.OpenCode do
       [{"OPENCODE_DISABLE_PROJECT_CONFIG", "1"}]
   end
 
+  @writer "hal-c2-writer"
+
+  @doc """
+  `env` for a run that may use no tool and that nobody can answer, such as one that writes a
+  title. OpenCode runs most tools without asking, so refusing what it asks is not enough:
+  the run gets an agent of its own that is denied them all. An agent's own rules come after
+  every other, so none in the user's configuration opens one again. The rest of an
+  `OPENCODE_CONFIG_CONTENT` in `env`, or else the MC's own, is kept.
+  """
+  @spec without_tools([{String.t(), String.t()}]) :: [{String.t(), String.t()}]
+  def without_tools(env) do
+    {own, env} = Enum.split_with(env, &(elem(&1, 0) == "OPENCODE_CONFIG_CONTENT"))
+
+    content =
+      case List.last(own) do
+        {_name, value} -> value
+        nil -> System.get_env("OPENCODE_CONFIG_CONTENT")
+      end
+
+    config =
+      case JSON.decode(content || "") do
+        {:ok, %{} = config} -> config
+        _ -> %{}
+      end
+
+    agents = if is_map(config["agent"]), do: config["agent"], else: %{}
+    writer = %{"mode" => "primary", "permission" => %{"*" => "deny"}}
+
+    config =
+      Map.merge(config, %{
+        "agent" => Map.put(agents, @writer, writer),
+        "default_agent" => @writer
+      })
+
+    env ++ [{"OPENCODE_CONFIG_CONTENT", JSON.encode!(config)}]
+  end
+
   defp kept(source, nil), do: {:ok, source}
 
   defp kept(source, before) do
@@ -503,7 +570,21 @@ defmodule HalC2.Acp.OpenCode do
   defp authorization(server),
     do: {"authorization", "Basic " <> Base.encode64("opencode:#{server.password}")}
 
-  defp request(server, method, path, body, headers \\ []) do
+  defp request(server, method, path, body, headers \\ [])
+
+  # A fork's (`fork/3`): one that got no answer, or a failure of the server's own, is made
+  # again. One that ran out of time is not: it would take as long again.
+  defp request(%{retry: true} = server, method, path, body, headers) do
+    server = Map.delete(server, :retry)
+
+    case request(server, method, path, body, headers) do
+      {:ok, status, _body} when status >= 500 -> request(server, method, path, body, headers)
+      {:error, reason} when reason != :timeout -> request(server, method, path, body, headers)
+      answer -> answer
+    end
+  end
+
+  defp request(server, method, path, body, headers) do
     headers =
       for {name, value} <- [authorization(server) | headers],
           do: {to_charlist(name), to_charlist(value)}

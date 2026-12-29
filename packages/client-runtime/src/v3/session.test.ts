@@ -739,7 +739,9 @@ describe("the settled threads a shell leaves out", () => {
       const items = yield* shellOf(session).pipe(
         Stream.tap((item) =>
           item.kind === "settled.leftOut" && item.leftOut[0]?.count === 3
-            ? Effect.orDie(session.readSettled!(ask))
+            ? Effect.orDie(session.readSettled!(ask)).pipe(
+                Effect.map((ids) => expect(ids).toEqual(["older"])),
+              )
             : Effect.void,
         ),
         Stream.take(5),

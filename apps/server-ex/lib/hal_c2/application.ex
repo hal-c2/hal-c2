@@ -23,7 +23,9 @@ defmodule HalC2.Application do
         _ = HalC2.LogFile.install()
         :ok = load_policy()
         :ok = check_store()
-        children()
+        children = Enum.map(children(), &Supervisor.child_spec(&1, []))
+        :ok = answer_while_migrating(children)
+        children
       else
         []
       end
@@ -62,6 +64,8 @@ defmodule HalC2.Application do
   """
   def children do
     [
+      # First, so everything that starts a program finds it here.
+      HalC2.Executable,
       # Boot took the home's lock (`lock_home/0`); an MC updated in place takes it here.
       HalC2.HomeLock,
       # Distribution starts here, before anything reads `node()`.
@@ -169,6 +173,8 @@ defmodule HalC2.Application do
       # After it, and so stopped first: it hands the devices of the pools over to it.
       HalC2.Devices.Simlock,
       HalC2.Diagnostics,
+      # Marks the threads whose agent keeps using a lot of the machine.
+      HalC2.RunUse,
       HalC2.ProviderLog.Retention,
       HalC2.PullRequests.Refreshes,
       HalC2.GitHub.Limits,
@@ -179,7 +185,6 @@ defmodule HalC2.Application do
       HalC2.PullRequests.Branches,
       HalC2.PullRequests.Discovery,
       HalC2.PullRequests.Sync,
-      HalC2.PullRequests.Wakes,
       HalC2.Orchestration.Settlement,
       # A delegated task's item in its parent says what its child waits on.
       HalC2.Orchestration.SubagentWaits,
@@ -201,6 +206,8 @@ defmodule HalC2.Application do
       # Ephemeral in-memory provider routing overrides owned by running plugins.
       HalC2.Plugins.ProviderRoutes,
       HalC2.Plugins,
+      # After the plugin host: a pull request whose host's plugin is off wakes nothing.
+      HalC2.PullRequests.Wakes,
       # Threads stopped on a usage limit resume at the reset, where the user asked. After the
       # plugin host: a resume refused for want of its provider's plugin is given up.
       HalC2.Orchestration.LimitRecovery,
@@ -225,6 +232,7 @@ defmodule HalC2.Application do
       HalC2.UsageLimitSources,
       HalC2.StorageCleanup,
       HalC2.Drives,
+      HalC2.DirectorySizes,
       HalC2.StoreSpace,
       HalC2.Store.Compactor,
       HalC2.Orchestration.IdleSessions,
@@ -259,6 +267,8 @@ defmodule HalC2.Application do
       %{id: :cut_off_updates, start: {HalC2.ProviderUpdates, :start_cut_off, []}},
       # Before the listener: a message reaching a thread first would start a second program.
       %{id: :reattach, start: {HalC2.Orchestration.Recovery, :start_reattach, []}},
+      # What told clients that the store was migrating leaves the address to the listener.
+      %{id: :starting, start: {HalC2.Web.Starting, :close, []}},
       HalC2.Web,
       # server-runtime.json, once the listener is bound; removed first on the way down.
       HalC2.RuntimeRecord,
@@ -337,6 +347,14 @@ defmodule HalC2.Application do
       {:error, message} ->
         refuse(message, @store_damaged)
     end
+  end
+
+  # The listener is up only once the store is ready, so while a store has migrations to run
+  # another says at its address that the MC is starting (`HalC2.Web.Starting`).
+  defp answer_while_migrating(children) do
+    if HalC2.Store.pending_migrations(HalC2.Store.home_path()) == [],
+      do: :ok,
+      else: children |> Enum.find(&(&1.id == HalC2.Web)) |> HalC2.Web.Starting.open()
   end
 
   # The exit status of an MC whose managed policy cannot be enforced (EX_NOPERM). It fails

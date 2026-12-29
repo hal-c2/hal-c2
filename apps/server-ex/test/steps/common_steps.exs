@@ -1437,6 +1437,11 @@ defmodule HalC2.Steps.Common do
       thread = context[:message_to] ->
         send_to(context, "Hi", thread)
 
+      # One the MC is to fail: its answer, whatever it is, is kept as `:reply`.
+      thread = context[:refused_message_to] ->
+        {reply, context} = World.dispatch(context, World.message_command(context, thread, "Hi"))
+        Map.put(context, :reply, reply)
+
       true ->
         user_sends_message(context)
     end

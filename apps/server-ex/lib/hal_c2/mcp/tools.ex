@@ -43,7 +43,7 @@ defmodule HalC2.Mcp.Tools do
               hal_c2_environment_read hal_c2_project_list hal_c2_project_read
               list_scheduled_tasks run_scheduled_task_now orchestrator_capabilities
               hal_c2_page_list hal_c2_page_read hal_c2_page_search hal_c2_page_links
-              hal_c2_space_dead_links)
+              hal_c2_space_dead_links hal_c2_deck_read)
   @preview HalC2.Mcp.Preview.names()
   @devices HalC2.Mcp.Devices.names()
 
@@ -71,7 +71,7 @@ defmodule HalC2.Mcp.Tools do
                 hal_c2_queue_list hal_c2_queue_read list_thread_pull_requests
                 list_pull_request_subscriptions
                 hal_c2_page_list hal_c2_page_read hal_c2_page_search
-                hal_c2_page_links hal_c2_space_dead_links send_to_user
+                hal_c2_page_links hal_c2_space_dead_links hal_c2_deck_read send_to_user
                 hal_c2_directory_list hal_c2_drive_list)
 
   @doc "The read-only tools' Claude names, of those this MC advertises."
@@ -676,8 +676,11 @@ defmodule HalC2.Mcp.Tools do
 
   @nothing_awaited "None of these IDs is running background work on this thread, so this request registers no wait for them. If the task already finished, read its output now. Otherwise pass the task ID of a background command or Monitor you started. Subagent, Agent tool and delegate_task IDs don't go here."
 
+  @no_background_wait "This provider cannot mark background work as awaited."
+
   # Marks the caller's own background work as awaited (or not), so it holds the thread
-  # Working; only adapters that track a background roster can.
+  # Working; only adapters that track a background roster can, and of the ACP agents, which
+  # share one, only OpenCode.
   def run("hal_c2_background_wait", args, %{row: me} = caller) do
     ids =
       for id <- List.wrap(args["taskIds"]), is_binary(id), id = String.trim(id), id != "", do: id
@@ -689,12 +692,15 @@ defmodule HalC2.Mcp.Tools do
         {:error, "invalid_request", "taskIds must list 1 to 20 background task ids."}
 
       not (Code.ensure_loaded?(runtime) and function_exported?(runtime, :await_background, 3)) ->
-        {:error, "invalid_request", "This provider cannot mark background work as awaited."}
+        {:error, "invalid_request", @no_background_wait}
 
       true ->
         waiting = args["waiting"] != false
 
         case runtime.await_background(me["id"], ids, waiting) do
+          :unsupported ->
+            {:error, "invalid_request", @no_background_wait}
+
           # A wait that marks nothing would read as one the agent can end its turn on,
           # and nothing would wake it (upstream #29773). Clearing a mark on work that
           # has ended is no mistake.

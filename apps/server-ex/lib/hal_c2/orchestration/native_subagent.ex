@@ -566,15 +566,29 @@ defmodule HalC2.Orchestration.NativeSubagent do
     Map.merge(sub, %{held: held, said: text})
   end
 
-  @doc "Writes the text `hold/3` held; the handle holds none after it."
+  @doc "Writes the subagent's thinking so far, `text`, as its item `native`."
+  def thought(sub, native, text),
+    do: item(sub, native, "reasoning", "completed", %{"text" => text, "streaming" => false})
+
+  @doc "`hold/3` for a thought `thought/3` has started, which is nothing the subagent said."
+  def hold_thought(sub, native, text) do
+    held = sub |> Map.get(:held, %{}) |> Map.put(native, {:thought, text})
+    Map.put(sub, :held, held)
+  end
+
+  @doc "Writes the text `hold/3` and `hold_thought/3` held; the handle holds none after it."
   def write_held(%{held: held} = sub) do
-    said = sub.said
+    said = Map.get(sub, :said)
 
     held
-    |> Enum.reduce(Map.delete(sub, :held), fn {native, text}, sub ->
-      item(sub, native, "assistant_message", "completed", %{"text" => text})
+    |> Enum.reduce(Map.delete(sub, :held), fn
+      {native, {:thought, text}}, sub ->
+        thought(sub, native, text)
+
+      {native, text}, sub ->
+        item(sub, native, "assistant_message", "completed", %{"text" => text})
     end)
-    |> Map.put(:said, said)
+    |> then(&if(said, do: Map.put(&1, :said, said), else: &1))
   end
 
   def write_held(sub), do: sub
@@ -647,12 +661,34 @@ defmodule HalC2.Orchestration.NativeSubagent do
     :ok
   end
 
+  @doc """
+  Records `model`, the first the provider names for the subagent, unless its record has one:
+  the runtime that asks may not know what the launch named, as over an update of the MC.
+  """
+  def name_model(sub, model) do
+    record = HalC2.Streams.read(sub.thread, &StreamState.fetch(&1, "subagent", sub.id))
+    if record["model"] == nil, do: reported(sub, %{"model" => model}), else: :ok
+  end
+
   defp ran(thread, said, offers?) do
     was = thread["modelSelection"] || %{}
     selection = subagent_selection(was, said["model"])
-    known = Enum.find_value(was["options"] || [], &(&1["id"] == "effort" && &1["value"]))
-    effort = (said["effort"] && offers?.(selection["model"]) && said["effort"]) || known
-    selection = if effort, do: with_effort(selection, "effort", effort), else: selection
+
+    known =
+      for %{"id" => id, "value" => effort} <- was["options"] || [],
+          id in ["reasoningEffort", "effort"],
+          do: {id, effort}
+
+    heard =
+      if said["effort"] && offers?.(selection["model"]),
+        do: [{"effort", said["effort"]}],
+        else: []
+
+    selection =
+      Enum.reduce(known ++ heard, selection, fn {id, effort}, selection ->
+        with_effort(selection, id, effort)
+      end)
+
     Map.put(thread, "modelSelection", selection)
   end
 

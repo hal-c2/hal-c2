@@ -15,8 +15,9 @@ import { parseThreadLink, type ThreadLink } from "../../threadLinks.ts";
 import { threadKey } from "../sidebarState.ts";
 import { fileLink, type FileLink } from "../styledText.ts";
 import { shellSummary } from "../../store.ts";
-import type { TuiPageState } from "../host.ts";
+import type { TuiConnectionState, TuiPageState } from "../host.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
+import { openMergeRequestChanges } from "./mergeRequestChanges.ts";
 
 /** A Markdown link's destination, else a path with an extension standing on its own, and its line. */
 const FILE_MENTION =
@@ -193,8 +194,8 @@ export function createConversationFeature(kit: FeatureKit): Feature {
    * the cluster knows where it went (`movedAway`), and the user is told; one on a
    * machine still loading its list is not listed yet either, and says so. Any other
    * thread the list does not have may be just made, by another client too: its MC is
-   * asked, for as long as `LOOK_MS`, and the open thread stays until it is found. A link
-   * opens no archived thread; the archive does.
+   * asked, for as long as `LOOK_MS`, and the open thread stays until it is found. With the
+   * MC out of reach the link opens at once. A link opens no archived thread; the archive does.
    */
   let look: { readonly from: string; readonly end: () => void } | null = null;
   /** What the user has open: a thread, a project or a new thread's draft. */
@@ -257,17 +258,27 @@ export function createConversationFeature(kit: FeatureKit): Feature {
           : `Thread on another machine: ${away.label} can't be reached from here.`,
         "warning",
       );
-    } else void kit.track(lookForThread(link));
+    } else if ((kit.state.get("connection") as TuiConnectionState).state === "reconnecting")
+      // Nobody can say where it is now: it opens with what is held of it, and loads later.
+      kit.dispatch("thread.open", { key: threadKey(link.threadId), unlisted: true });
+    else void kit.track(lookForThread(link));
+    return true;
+  };
+
+  /** The changes of a merge request are elsewhere too: a thread still looked for stays away. */
+  const openChangesLink = (url: string): boolean => {
+    if (!openMergeRequestChanges(kit, url)) return false;
+    stopLooking();
     return true;
   };
 
   const askForThreadLink = () =>
     kit.ask({
       label: "thread link",
-      placeholder: "hal-c2://thread/…",
+      placeholder: "hal-c2://thread/… or a merge request's changes",
       onSubmit: (text) => {
         kit.dispatch("citation.cancel");
-        if (text !== "" && !openThreadLink(text))
+        if (text !== "" && !openThreadLink(text) && !openChangesLink(text))
           kit.status("That is not a thread link.", "warning");
       },
     });
@@ -275,7 +286,7 @@ export function createConversationFeature(kit: FeatureKit): Feature {
   const openLink = (url: string) => {
     // The user is going elsewhere: a quote still waiting for its reply is dropped.
     kit.dispatch("citation.cancel");
-    if (openThreadLink(url)) return;
+    if (openThreadLink(url) || openChangesLink(url)) return;
     if (kit.copy(url)) kit.status("Link copied: open it in your browser.", "success");
     // No clipboard either: the status line shows the link to copy by hand.
     else kit.status(url, "info");

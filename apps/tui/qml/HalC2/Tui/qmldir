@@ -8,6 +8,7 @@ SidebarThreadRow 1.0 SidebarThreadRow.qml
 StatusLine 1.0 StatusLine.qml
 Conversation 1.0 Conversation.qml
 FindBar 1.0 FindBar.qml
+HeavyUse 1.0 HeavyUse.qml
 ContextMenu 1.0 ContextMenu.qml
 ImageViewer 1.0 ImageViewer.qml
 CommandPalette 1.0 CommandPalette.qml

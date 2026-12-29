@@ -1497,7 +1497,7 @@ defmodule HalC2.GitActions do
     do: GitHub.asked(fn -> create_github_pull_request(cwd, branch, kind, target, pushed?) end)
 
   defp create_github_pull_request(cwd, branch, kind, target, pushed?) do
-    System.find_executable(Application.get_env(:hal_c2, :gh_command, "gh")) ||
+    HalC2.Executable.find(Application.get_env(:hal_c2, :gh_command, "gh")) ||
       fail!("Creating a PR needs the GitHub CLI (gh).")
 
     {base, base_qualified} = pr_base(cwd, branch)

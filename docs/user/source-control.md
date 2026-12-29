@@ -154,6 +154,10 @@ To work on an existing pull request, run **Start a thread on a pull request…**
 palette, paste its link or number, and choose the local checkout or a new worktree once its title
 and branches are shown.
 
+In the terminal client, **Pull request actions…** lists the project's open pull requests; type to
+search them, here and on the host. Choose one and then **Continue in a thread…** to open a thread
+already on it or start a new one, or **Watch for changes** to have its news wake the thread you are in.
+
 ## Review and merge
 
 Open **Pull requests** to review changes and comments, request reviewers, check out a branch,
@@ -234,7 +238,8 @@ also lists the threads that link to it, including archived threads, so you can r
 
 Thread badges show a stack's layer count or the current review number with a count of additional
 links. On mobile, the Git overview lists linked reviews and their stacks; tap a review to open it.
-Linking and unlinking are available in the desktop client.
+Linking and unlinking are available in the desktop client; in the
+terminal client, **Watch for changes** links the pull request too.
 
 The **Linked pull requests** panel lists every review and groups stacks. Unlink a review from its
 row menu. An unlinked stack layer, or a pull request the thread opened, is not linked again
@@ -245,10 +250,10 @@ review is terminal. An open or unsynced link keeps it active.
 Cross-repository links use a project on the same host. Azure DevOps reviews require a project checked
 out from the matching organization and repository.
 
-Pull requests on a Forgejo or Gitea server refresh and wake their thread as GitHub ones do, read as
-the account `fj` or `tea` is signed in with. Reviews count from the repository's owner, its
-collaborators and the reviewers asked for; checks are the commit statuses of the pull request's head,
-which Forgejo Actions writes. Forgejo has no stacks and no merge queue, so it never tells of leaving one.
+Pull requests on a Forgejo or Gitea server show on the thread of their branch, refresh and wake it as
+GitHub ones do, read as the account `fj` or `tea` is signed in with. Reviews count from the
+repository's owner, its collaborators and the reviewers asked for; checks are the commit statuses of
+the pull request's head, which Forgejo Actions writes. Forgejo has no stacks and no merge queue, so it never tells of leaving one.
 
 A linked pull request wakes its thread for every kind of news: reviews, comments, checks failing,
 passing again or waiting for a maintainer's approval (on GitHub), merge conflicts, a rebase it needs

@@ -38,6 +38,14 @@ const absentClient = (reason: string): TuiClient =>
   });
 
 /**
+ * Which machine a project of the merged list is on: the environment id its name starts with, or
+ * "" for one of this machine's own. It holds from before the cluster is known until after the
+ * machine left, when the list no longer has the project.
+ */
+export const machineOfProject = (projectId: string): string =>
+  projectId.slice(0, Math.max(0, projectId.indexOf(":")));
+
+/**
  * One client over every machine of a cluster. An MC serves its own projects
  * and threads, so each connected member gets a client of its own (`connect`,
  * through the MC this terminal is paired with); this merges their shells into
@@ -399,7 +407,7 @@ export function makeClusterClient(
       };
     },
     readSettledThreads: async (ask) => {
-      const asked: Array<Promise<void>> = [];
+      const asked: Array<Promise<ReadonlyArray<string>>> = [];
       if ("projectIds" in ask) {
         const owners = Map.groupBy(
           ask.projectIds.map((id) => projectOwner(id)),
@@ -418,6 +426,7 @@ export function makeClusterClient(
       const answers = await Promise.allSettled(asked);
       const failed = answers.find((answer) => answer.status === "rejected");
       if (failed) throw failed.reason;
+      return answers.flatMap((answer) => (answer.status === "fulfilled" ? answer.value : []));
     },
     findThread: async (threadId, environmentId, signal) => {
       const found = await (members.get(environmentId)?.client ?? home).findThread(
@@ -453,8 +462,8 @@ export function makeClusterClient(
           ...placement,
           projectId: projectKey(placement.environmentId, placement.projectId),
         })),
-    subscribeTerminal: (input, onEvent) =>
-      clientForThread(input.threadId).subscribeTerminal(input, onEvent),
+    subscribeTerminal: (input, ...rest) =>
+      clientForThread(input.threadId).subscribeTerminal(input, ...rest),
     sendReply: (thread, ...rest) => clientForThread(thread.id).sendReply(thread, ...rest),
     uploadFile: (machineId, ...rest) => clientOn(machineId).uploadFile(machineId, ...rest),
     discardUpload: (machineId, attachmentId) =>
@@ -470,15 +479,22 @@ export function makeClusterClient(
       return owner.client.deleteProject(owner.projectId);
     },
     // Every later request about a row is made with the project id the row carries.
-    listPullRequests: async (projectId) => {
+    listPullRequests: async (projectId, options) => {
       const { client, projectId: theirs, named } = projectOwner(projectId);
-      const listing = await client.listPullRequests(theirs);
+      const listing = await client.listPullRequests(theirs, options);
       return {
         ...listing,
         entries: listing.entries.map(named),
         errors: listing.errors.map(named),
       };
     },
+    linkedThreads: async (ref) => {
+      const { client, projectId, named } = projectOwner(ref.projectId);
+      return { threads: (await client.linkedThreads({ ...ref, projectId })).threads.map(named) };
+    },
+    linkPullRequest: (threadId, link) => clientForThread(threadId).linkPullRequest(threadId, link),
+    watchPullRequest: (threadId, ...rest) =>
+      clientForThread(threadId).watchPullRequest(threadId, ...rest),
     pullRequestDetail: async (ref) => {
       const { client, projectId, named } = projectOwner(ref.projectId);
       return named(await client.pullRequestDetail({ ...ref, projectId }));
@@ -499,6 +515,7 @@ export function makeClusterClient(
     setLabels: (input) => askOwner(input, (client, theirs) => client.setLabels(theirs)),
     interrupt: (threadId, runId) => clientForThread(threadId).interrupt(threadId, runId),
     stopWithoutRun: (threadId) => clientForThread(threadId).stopWithoutRun(threadId),
+    stopSubagent: (threadId, ...rest) => clientForThread(threadId).stopSubagent(threadId, ...rest),
     interruptibleRun: (threadId) => clientForThread(threadId).interruptibleRun(threadId),
     forceStop: (threadId, runId) => clientForThread(threadId).forceStop(threadId, runId),
     allowSandboxHost: (threadId, itemId) =>
@@ -626,26 +643,31 @@ export function makeClusterClient(
       viewedProject = projectId;
     },
     browseFilesystem: (partialPath, cwd) => clientForPath(cwd).browseFilesystem(partialPath, cwd),
-    subscribeVcsStatus: (cwd, onStatus) => clientForPath(cwd).subscribeVcsStatus(cwd, onStatus),
+    // A checkout named with its project is on that project's machine, whatever is on screen.
+    subscribeVcsStatus: (cwd, onStatus, projectId) =>
+      clientForCheckout(cwd, projectId ?? null).subscribeVcsStatus(cwd, onStatus),
     subscribeProjectClones: (cwd, onClones) => {
       const client = clientForPath(cwd);
       return client.subscribeProjectClones(cwd, (clones) =>
         onClones(clones.map((clone) => keyed(client, clone))),
       );
     },
-    refreshVcsStatus: (cwd) => clientForPath(cwd).refreshVcsStatus(cwd),
+    refreshVcsStatus: (cwd, projectId) =>
+      clientForCheckout(cwd, projectId ?? null).refreshVcsStatus(cwd),
     initRepository: (cwd) => clientForPath(cwd).initRepository(cwd),
     createRef: (cwd, refName) => clientForPath(cwd).createRef(cwd, refName),
-    createWorktree: (cwd, ...rest) => clientForPath(cwd).createWorktree(cwd, ...rest),
-    removeWorktree: (cwd, path) => clientForPath(cwd).removeWorktree(cwd, path),
+    createWorktree: (cwd, baseRef, newRef, projectId) =>
+      clientForCheckout(cwd, projectId ?? null).createWorktree(cwd, baseRef, newRef),
+    removeWorktree: (cwd, path, projectId) =>
+      clientForCheckout(cwd, projectId ?? null).removeWorktree(cwd, path),
     // Asked for a thread's project, whichever project a draft over it is in.
     resolvePullRequest: (cwd, reference, projectId) =>
       clientForCheckout(cwd, projectId).resolvePullRequest(cwd, reference, projectId),
     preparePullRequest: (input, projectId) =>
       clientForCheckout(input.cwd, projectId).preparePullRequest(input, projectId),
     reviewDiff: (cwd, ...rest) => clientForPath(cwd).reviewDiff(cwd, ...rest),
-    runGitStackedAction: (input, onProgress) =>
-      clientForPath(input.cwd).runGitStackedAction(input, onProgress),
+    runGitStackedAction: (input, onProgress, projectId) =>
+      clientForCheckout(input.cwd, projectId ?? null).runGitStackedAction(input, onProgress),
     publishRepository: (input, projectId) =>
       clientForCheckout(input.cwd, projectId).publishRepository(input, projectId),
     // Adding a project names no checkout: that is about this machine's tools.
@@ -660,6 +682,7 @@ export function makeClusterClient(
         absentClient(`${labels.get(environmentId)} has left the cluster.`);
       const { browseFilesystem, discoverSourceControl, lookupRepository, cloneRepository } = client;
       return {
+        getServerConfig: () => client.getServerConfig(),
         browseFilesystem,
         discoverSourceControl,
         lookupRepository,
@@ -672,9 +695,11 @@ export function makeClusterClient(
         },
       };
     },
-    runGitPull: (cwd) => clientForPath(cwd).runGitPull(cwd),
-    listRefs: (cwd, query) => clientForPath(cwd).listRefs(cwd, query),
-    followRefs: (cwd, onListed) => clientForPath(cwd).followRefs(cwd, onListed),
+    runGitPull: (cwd, projectId) => clientForCheckout(cwd, projectId ?? null).runGitPull(cwd),
+    listRefs: (cwd, query, projectId) =>
+      clientForCheckout(cwd, projectId ?? null).listRefs(cwd, query),
+    followRefs: (cwd, onListed, projectId) =>
+      clientForCheckout(cwd, projectId ?? null).followRefs(cwd, onListed),
     switchRef: (cwd, refName) => clientForPath(cwd).switchRef(cwd, refName),
     listEntries: (cwd) => clientForPath(cwd).listEntries(cwd),
     searchFiles: (cwd, query) => clientForPath(cwd).searchFiles(cwd, query),

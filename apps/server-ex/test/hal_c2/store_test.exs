@@ -1,8 +1,9 @@
 defmodule HalC2.StoreTest do
   use ExUnit.Case, async: false
 
-  alias HalC2.Store
   alias Exqlite.Sqlite3
+  alias HalC2.Store
+  alias HalC2.Test.{HeldMigrations, Wait}
 
   @moduletag :tmp_dir
 
@@ -727,6 +728,113 @@ defmodule HalC2.StoreTest do
 
     assert Store.search_messages(path, ["%cafe%"], 10) == []
     assert [{"t1", _, "user", "Thé fermé", _}] = Store.search_messages(path, ["%the%"], 10)
+  end
+
+  describe "an older store's migrations" do
+    @older """
+    DROP INDEX events_shell;
+    DROP INDEX messages_typed;
+    ALTER TABLE messages DROP COLUMN typed;
+    DROP TRIGGER messages_refold;
+    DROP INDEX messages_unfolded;
+    ALTER TABLE messages DROP COLUMN folded;
+    DROP TRIGGER searched_inserted;
+    DROP TRIGGER searched_updated;
+    ALTER TABLE messages DROP COLUMN hidden;
+    INSERT INTO messages (stream, id, role, text, created_at)
+      SELECT key, 'm1', 'user', 'Café', '2026-01-01T09:00:00Z' FROM streams;
+    """
+
+    setup %{path: path} do
+      {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
+      :ok = stop_supervised(Store)
+      {:ok, db} = Sqlite3.open(path)
+      :ok = Sqlite3.execute(db, @older)
+      :ok = Sqlite3.close(db)
+    end
+
+    test "say how far they are, and one cut short goes on at the next", %{path: path} do
+      :ok = HeldMigrations.hold()
+
+      names = [
+        "adding the events_shell index",
+        "marking the messages the user typed",
+        "preparing messages for search",
+        "marking the messages the transcript hides",
+        "noting how far search has read"
+      ]
+
+      assert Store.pending_migrations(path) == names
+
+      first = open(path)
+
+      assert {store, "store migration 1 of 5: adding the events_shell index"} =
+               HeldMigrations.next()
+
+      HeldMigrations.go(store)
+
+      assert {^store, "store migration 2 of 5: marking the messages the user typed"} =
+               HeldMigrations.next()
+
+      HeldMigrations.go(store)
+      # Two are done and the third has not begun: the MC ends here.
+      assert {^store, "store migration 3 of 5: " <> _} = HeldMigrations.next()
+      HeldMigrations.cut(store)
+      assert_receive {^first, {:error, :killed}}, Wait.ms()
+
+      assert Store.pending_migrations(path) == Enum.drop(names, 2)
+      second = open(path)
+
+      assert {store, "store migration 1 of 3: preparing messages for search"} =
+               HeldMigrations.next()
+
+      HeldMigrations.go(store)
+
+      assert {^store, "store migration 2 of 3: marking the messages the transcript hides"} =
+               HeldMigrations.next()
+
+      HeldMigrations.go(store)
+
+      assert {^store, "store migration 3 of 3: noting how far search has read"} =
+               HeldMigrations.next()
+
+      HeldMigrations.go(store)
+      assert_receive {^second, {:ok, ^store}}, Wait.ms()
+
+      assert Store.pending_migrations(path) == []
+      assert [{"t1", "m1", "user", "Café", _}] = Store.search_messages(path, "%cafe%", 10)
+      GenServer.stop(store)
+
+      # Nothing is left, so nothing is said and nothing waits.
+      {:ok, store} = Store.start_link(path: path)
+      refute_received {:migration, _, _}
+      GenServer.stop(store)
+    end
+
+    test "are none for a store that is new, missing or no store", %{path: path} do
+      dir = Path.dirname(path)
+      assert Store.pending_migrations(Path.join(dir, "missing.sqlite")) == []
+      refute File.exists?(Path.join(dir, "missing.sqlite"))
+      File.write!(Path.join(dir, "text.sqlite"), String.duplicate("no database", 500))
+      assert Store.pending_migrations(Path.join(dir, "text.sqlite")) == []
+
+      # A new one says nothing of the tables it makes.
+      :ok = HeldMigrations.hold()
+      {:ok, store} = Store.start_link(path: Path.join(dir, "new.sqlite"))
+      refute_received {:migration, _, _}
+      GenServer.stop(store)
+    end
+
+    # Opens the store beside the test, which holds it in the middle.
+    defp open(path) do
+      test = self()
+
+      spawn(fn ->
+        Process.flag(:trap_exit, true)
+        send(test, {self(), Store.start_link(path: path)})
+        Process.sleep(:infinity)
+      end)
+    end
   end
 
   test "a text re-indexed with only its case or accents changed is found at once", %{

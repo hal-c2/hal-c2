@@ -18,6 +18,7 @@ import {
   presentTuiShell,
   compactsRun,
   drawnMessageText,
+  mayBeSnoozed,
   presentTuiThread,
   waitsOnBackground,
   type TuiQueuedMessage,
@@ -187,8 +188,13 @@ describe("orchestration V2 TUI presentation", () => {
   });
 
   it("asks for a nested subagent on the thread that has the row, an approval first", () => {
-    const child = (id: string, parent: string, kind: string | null) =>
+    const child = (id: string, parent: string, kind: string | null, secret = false) =>
       shell({
+        // Its agent waits for the answer.
+        status: "running",
+        latestRunId: RunId.make(`run-${id}`),
+        activeRunId: RunId.make(`run-${id}`),
+        activityRunStatus: "running",
         id: ThreadId.make(id),
         lineage: {
           rootThreadId: threadId,
@@ -197,7 +203,14 @@ describe("orchestration V2 TUI presentation", () => {
         },
         ...(kind === null
           ? {}
-          : { pendingRuntimeRequest: { id: `ask-${id}`, kind, createdAt: now } as never }),
+          : {
+              pendingRuntimeRequest: {
+                id: `ask-${id}`,
+                kind,
+                createdAt: now,
+                ...(secret ? { secret } : {}),
+              } as never,
+            }),
       });
     const present = (...children: ReturnType<typeof child>[]) =>
       presentTuiShell({
@@ -218,6 +231,26 @@ describe("orchestration V2 TUI presentation", () => {
       hasPendingUserInput: false,
       childRequest: { threadId: "runs", kind: "approval" },
     });
+    // Its parent's agent can answer a question, but not give a secret.
+    const question = present(child("asks", threadId, "user_input"));
+    expect(question).toMatchObject({
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      childRequest: { threadId: "asks", kind: "input" },
+    });
+    expect(question.pendingUserInputAt).toBeUndefined();
+    expect(mayBeSnoozed(question, "2026-07-15T12:00:00.000Z")).toBe(true);
+    const secret = present(
+      child("asks", threadId, "user_input"),
+      child("signs-in", threadId, "user_input", true),
+    );
+    expect(secret).toMatchObject({
+      hasPendingApprovals: false,
+      hasPendingUserInput: true,
+      pendingUserInputAt: DateTime.formatIso(now),
+      childRequest: { threadId: "signs-in", kind: "secret" },
+    });
+    expect(mayBeSnoozed(secret, "2026-07-15T12:00:00.000Z")).toBe(false);
     // Two that name each other have no thread above them; nothing is asked on anyone's behalf.
     const lost = present(child("a", "b", "command"), child("b", "a", null));
     expect(lost.childRequest).toBeUndefined();
@@ -373,6 +406,36 @@ describe("orchestration V2 TUI presentation", () => {
       expect(sent(PROMPT, [])).toEqual([PROMPT, PROMPT]);
       expect(sent(`Why does it say ${PROMPT}?`)[0]).toContain(PROMPT);
     });
+  });
+
+  it("says when a message that waited in the queue went out, and not when a turn's first one did", () => {
+    const later = DateTime.add(now, { minutes: 5 });
+    const [message, { item }] = [
+      { threadId, nodeId: null, role: "user", text: "a", attachments: [], streaming: false },
+      projection().visibleTurnItems[0]!,
+    ];
+    const wentOut = (inputIntent: string) => {
+      const [shown] = presentTuiThread({
+        ...projection(),
+        messages: [{ ...message, id: "m", runId: "run-1", createdAt: now, updatedAt: now }],
+        turnItems: [
+          {
+            ...item,
+            type: "user_message",
+            messageId: "m",
+            text: "a",
+            inputIntent,
+            startedAt: later,
+          },
+        ],
+      } as never).messages;
+      expect(shown!.createdAt).toBe(DateTime.formatIso(now));
+      return (shown as { wentOutAt?: string }).wentOutAt;
+    };
+    expect(wentOut("queued_turn")).toBe(DateTime.formatIso(later));
+    expect(wentOut("promoted_queued_to_steer")).toBe(DateTime.formatIso(later));
+    // One sent while its worktree was being made began before the turn did.
+    expect(wentOut("turn_start")).toBeUndefined();
   });
 
   describe("text that holds escape sequences", () => {
@@ -615,6 +678,76 @@ describe("orchestration V2 TUI presentation", () => {
       ["planned", false],
       ["continued", true],
     ]);
+  });
+
+  it("says HAL-C2 sent a restart's prompt an older MC stored as an agent's, naming no agent", () => {
+    const message = (id: string, fields: object) => ({
+      id,
+      threadId,
+      runId: null,
+      role: "user",
+      text: id,
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: "agent",
+      creationSource: "server",
+      ...fields,
+    });
+    const { messages } = presentTuiThread({
+      ...projection(),
+      messages: [message("resumed", {}), message("sent", { senderThreadId: "thread:child" })],
+    } as never);
+    expect(
+      messages.map((entry) => (entry as { sentByHalC2?: boolean }).sentByHalC2 ?? false),
+    ).toEqual([true, false]);
+  });
+
+  it("draws neither a restart's prompt nor a model change with their control characters", () => {
+    const run = RunId.make("run-1");
+    const notification = {
+      source: { kind: "system" },
+      outcome: "updated",
+      summary: "HAL-C2 restarted and resumed this turn",
+    };
+    const base = projection();
+    const [visible] = base.visibleTurnItems;
+    const items = [
+      { ...visible!.item, id: "notice", type: "notification", ...notification },
+      {
+        ...visible!.item,
+        id: "typed",
+        type: "user_message",
+        messageId: "typed",
+        selectionChange: "High \u001b[31m→ Low",
+      },
+    ];
+    const message = {
+      threadId,
+      runId: run,
+      role: "user",
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const shown = presentTuiThread({
+      ...base,
+      turnItems: items,
+      visibleTurnItems: items.map((item, position) => ({ ...visible!, position, item })),
+      messages: [
+        { ...message, id: "m1", text: "Continue \u001b]52;c;eA==\u0007here", notification },
+        { ...message, id: "typed", text: "Go", createdBy: "user" },
+      ],
+    } as never);
+    const { turnItem } = shown.activities.find((entry) => (entry.id as string) === "notice")!
+      .payload as { turnItem: { prompt: string } };
+    expect(turnItem.prompt).toStartWith("Continue ");
+    const { selectionChange } = shown.messages.at(-1) as { selectionChange?: string };
+    expect(selectionChange).toStartWith("High ");
+    for (const text of [turnItem.prompt, selectionChange!])
+      for (const character of ["\u001b", "\u0007"]) expect(text).not.toContain(character);
   });
 
   it("names the model that answered a run on its replies when it is not the pick", () => {

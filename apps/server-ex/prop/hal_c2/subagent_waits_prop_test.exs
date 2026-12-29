@@ -7,8 +7,8 @@ defmodule HalC2.SubagentWaitsPropTest do
   child is a task of its own, with its own item. After each command the items in the
   parent are read back. The last task's says:
 
-  - `"waiting"`, on `"question"` or `"approval"` as the child's latest pending request
-    is a question or not, while the task has not ended;
+  - `"waiting"`, on `"approval"` while any of the child's pending requests is one, else on
+    `"question"`, while the task has not ended;
   - `"running"` without `"waitingOn"` once nothing is pending, also when the last
     request closed while the service was down, and once the child goes on after an MC
     restart, which ends its requests and its run before the service starts;
@@ -151,8 +151,8 @@ defmodule HalC2.SubagentWaitsPropTest do
         item["status"] == "running" and not Map.has_key?(item, "waitingOn")
 
       true ->
-        {_n, kind} = List.last(state.pending)
-        wait = if kind == "user_input", do: "question", else: "approval"
+        questions? = Enum.all?(state.pending, fn {_n, kind} -> kind == "user_input" end)
+        wait = if questions?, do: "question", else: "approval"
         item["status"] == "waiting" and item["waitingOn"] == wait
     end
   end

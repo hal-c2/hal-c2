@@ -38,7 +38,7 @@ defmodule HalC2.Codex.Provider do
 
     with true <- checked? || off_entry(id),
          [executable | _] <- command(id),
-         path when is_binary(path) <- System.find_executable(executable) do
+         path when is_binary(path) <- HalC2.Executable.find(executable) do
       path = HalC2.ProviderCli.target(id, path)
       version = version(path)
 
@@ -347,7 +347,7 @@ defmodule HalC2.Codex.Provider do
   @doc false
   def installed?(id \\ "codex") do
     case command(id) do
-      [executable | _] -> System.find_executable(executable) != nil
+      [executable | _] -> HalC2.Executable.find(executable) != nil
       _ -> false
     end
   end
@@ -366,7 +366,8 @@ defmodule HalC2.Codex.Provider do
   # The whole check, from starting the app-server to its last answer, has twice the
   # budget other providers' checks get: it starts a server and reads the account,
   # models and config (pingdotgg/t3code#15945). `:codex_probe_timeout_ms` replaces
-  # the budget and `:codex_probe_time_scale` scales it (tests run it shorter).
+  # the budget and `:codex_probe_time_scale` scales it (tests run it shorter), and
+  # `HalC2.ProbeTimeout` extends it for a slow machine.
   @check_budget_ms 20_000
   @config_read_ms 3_000
   @catalog_wait_ms 3_000
@@ -379,7 +380,7 @@ defmodule HalC2.Codex.Provider do
     # fail this check, not take the probe with it before it records anything.
     Process.flag(:trap_exit, true)
     spawned_at = System.os_time(:millisecond)
-    deadline = System.monotonic_time(:millisecond) + check_budget()
+    deadline = System.monotonic_time(:millisecond) + check_budget(id)
     # Taken first: settings that change under the check leave it outdated.
     checked_with = :persistent_term.get(@checked_with, %{})
     HalC2.PersistentTerm.put(@checked_with, Map.put(checked_with, id, runs_with(id)))
@@ -559,9 +560,10 @@ defmodule HalC2.Codex.Provider do
     :exit, reason -> Connection.gone(conn, reason)
   end
 
-  defp check_budget do
+  defp check_budget(id) do
     budget = Application.get_env(:hal_c2, :codex_probe_timeout_ms, @check_budget_ms)
-    round(budget * Application.get_env(:hal_c2, :codex_probe_time_scale, 1))
+    scaled = round(budget * Application.get_env(:hal_c2, :codex_probe_time_scale, 1))
+    HalC2.ProbeTimeout.ms("codex", id, scaled)
   end
 
   defp remaining(deadline), do: max(deadline - System.monotonic_time(:millisecond), 0)
@@ -722,7 +724,8 @@ defmodule HalC2.Codex.Provider do
   """
   @spec refresh_workspace(String.t(), String.t()) :: :ok | {:error, String.t()}
   def refresh_workspace(id, cwd) do
-    timeout = Application.get_env(:hal_c2, :codex_skills_timeout_ms, 20_000)
+    default = Application.get_env(:hal_c2, :codex_skills_timeout_ms, 20_000)
+    timeout = HalC2.ProbeTimeout.ms("codex", id, default)
     parent = self()
     {pid, ref} = spawn_monitor(fn -> send(parent, {:skills, read_skills(id, cwd, timeout)}) end)
 
@@ -1004,7 +1007,7 @@ defmodule HalC2.Codex.Provider do
 
   defp forget_version(instance) do
     with [executable | _] <- command(instance),
-         path when is_binary(path) <- System.find_executable(executable) do
+         path when is_binary(path) <- HalC2.Executable.find(executable) do
       versions = :persistent_term.get({__MODULE__, :version}, %{})
 
       HalC2.PersistentTerm.put(
@@ -1481,7 +1484,7 @@ defmodule HalC2.Codex.Provider do
   # The version of the CLI instance `id` runs, nil when it does not say.
   defp installed_version(id) do
     with [executable | _] <- command(id),
-         path when is_binary(path) <- System.find_executable(executable),
+         path when is_binary(path) <- HalC2.Executable.find(executable),
          version when version != "unknown" <- version(HalC2.ProviderCli.target(id, path)) do
       version
     else
@@ -1493,7 +1496,7 @@ defmodule HalC2.Codex.Provider do
   # it never starts the CLI.
   defp read_version(id) do
     with [executable | _] <- command(id),
-         path when is_binary(path) <- System.find_executable(executable),
+         path when is_binary(path) <- HalC2.Executable.find(executable),
          versions = :persistent_term.get({__MODULE__, :version}, %{}),
          version when is_binary(version) <- versions[HalC2.ProviderCli.target(id, path)] do
       version

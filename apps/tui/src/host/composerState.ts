@@ -13,6 +13,7 @@ import {
   type ModelSelection,
   type OrchestrationThread,
   ProjectId,
+  PROVIDER_DISPLAY_NAMES,
   type ProviderInteractionMode,
   type RuntimeMode,
   type ServerProvider,
@@ -59,7 +60,7 @@ import {
   countWrappedComposerLines,
 } from "../layout.ts";
 import type { TuiClient, TuiCreateThreadInput, TuiSendIds } from "../connection.ts";
-import { printable } from "../controlCharacters.ts";
+import { pathLine, printable } from "../controlCharacters.ts";
 import { clip, wrapCells } from "../format.ts";
 import { CONTINUE_PROMPT, limitedRun } from "../limitedThread.ts";
 import {
@@ -85,6 +86,7 @@ import {
   runtimeModeLabel,
 } from "../controls.ts";
 import { placeNewThread } from "../loadBalancing.ts";
+import { sentByOther } from "../sentByOthers.ts";
 import {
   defaultModelSlug,
   effortReadout,
@@ -624,6 +626,8 @@ interface SelectOption {
   readonly detail?: string;
   /** The label is a hyperlink (OSC 8) to this address: the terminal opens it on Ctrl-click. */
   readonly href?: string;
+  /** Does something else than pick from the list: a search finds it by its label only, last. */
+  readonly command?: boolean;
 }
 
 interface Picker {
@@ -765,6 +769,8 @@ export interface Composer {
   readonly outgoing: (threadId: string) => ReadonlyArray<OutgoingRow>;
   /** The MC refuses to resume a stopped turn this provider took, and asks for a message. */
   readonly cannotResume: (instanceId: string) => boolean;
+  /** The thread's next message goes to another provider instance than its latest run did. */
+  readonly handsOff: (detail: RunsOn & Pick<TuiThreadExtras, "ranOnInstance">) => boolean;
   /** What the provider of this instance is called; undefined for one this client does not know. */
   readonly agentName: (instanceId: string | null) => string | undefined;
   /** The model a message's reference (`model:claude/opus`) names, by icon and name; null for none. */
@@ -794,6 +800,8 @@ export interface Composer {
   readonly sending: () => boolean;
   /** One that `kept` cannot carry on with: the user stays until it is answered. */
   readonly mustAnswer: () => boolean;
+  /** The thread was deleted: drops its draft and what waits to be sent there, with their files. */
+  readonly forgetThread: (threadId: string) => void;
   /** Re-derive after a store change (selection, detail, shell). */
   readonly sync: () => void;
   /** Re-derive after a layout change (compact footer). */
@@ -1402,7 +1410,8 @@ export function createComposer(options: ComposerOptions): Composer {
     for (const { lane, content } of uploads.outgoing())
       hold(content, sentThread(lane) ? null : (threadMachine(lane) ?? ""));
     for (const { file, threadId } of options.answers?.files() ?? [])
-      held.push({ file, place: threadMachine(threadId) ?? "" });
+      if (!deleted.has(threadTarget(threadId)))
+        held.push({ file, place: threadMachine(threadId) ?? "" });
     return held;
   };
   const uploads = createUploads({
@@ -1449,8 +1458,18 @@ export function createComposer(options: ComposerOptions): Composer {
     !draft.editing;
   /** What a draft's text named before it was erased: an undo brings the text back. */
   const erased = new Map<string, Pick<Draft, "references" | "linked">>();
+  /** The drafts of threads that are gone: nothing on its way comes back to one. */
+  const deleted = new Set<string>();
+  const forgetThread = (threadId: string) => {
+    const key = threadTarget(threadId);
+    deleted.add(key);
+    for (const { id, lane } of uploads.outgoing()) if (lane === threadId) uploads.takeBack(id);
+    drafts.delete(key);
+    erased.delete(key);
+    publish();
+  };
   const setDraft = (key: string | null, update: (draft: Draft) => Draft) => {
-    if (!key) return;
+    if (!key || deleted.has(key)) return;
     const had = drafts.has(key);
     const next = update(draftFor(key));
     if (isBlank(next)) {
@@ -1473,7 +1492,10 @@ export function createComposer(options: ComposerOptions): Composer {
     const recalling = recall !== null && recall.key === key && recall.text === current;
     if (!recalling && (direction === "next" || current.length > 0)) return false;
     const sent = detail.messages
-      .filter((message) => message.role === "user" && message.text.trim().length > 0)
+      .filter(
+        (message) =>
+          message.role === "user" && message.text.trim().length > 0 && !sentByOther(message),
+      )
       .map((message) => withoutFileLinks(message.text));
     const index = (recalling ? recall!.index : sent.length) + (direction === "previous" ? -1 : 1);
     if (index < 0) return recalling;
@@ -1529,6 +1551,12 @@ export function createComposer(options: ComposerOptions): Composer {
         ? createModelSelection(selection.instanceId, slug, selection.options)
         : selection;
     return resolveModelSelection(modelOptions, listed) ?? listed;
+  };
+  /** A provider the next send cannot use takes no handoff, nor does a thread nothing ran on. */
+  const handsOff: Composer["handsOff"] = (detail) => {
+    const next = threadModel(detail)?.instanceId;
+    if (detail.ranOnInstance === undefined || next === detail.ranOnInstance) return false;
+    return providers.some((account) => account.instanceId === next && providerReady(account));
   };
   /** Whether the draft's project's machine can run a picked model. */
   const runsThere = (draft: NewDraft, selection: ModelSelection): boolean => {
@@ -1896,7 +1924,7 @@ export function createComposer(options: ComposerOptions): Composer {
     const context = page ? pageContext(page) : composerContext(detail);
     const references = referencesIn(draft).map((path) => ({
       path,
-      label: clip(`@${path}`, 28),
+      label: clip(pathLine(`@${path}`), 28),
     }));
     const models = modelsIn(draft.text, namedModels()).map((model) => ({
       token: model.token,
@@ -2096,7 +2124,10 @@ export function createComposer(options: ComposerOptions): Composer {
   };
 
   const providerName = (provider: ServerProvider) =>
-    provider.displayName ?? provider.driver ?? provider.instanceId;
+    provider.displayName ??
+    PROVIDER_DISPLAY_NAMES[provider.driver] ??
+    provider.driver ??
+    provider.instanceId;
   /** The account a selection runs on, as the user knows it. */
   const providerLabel = (model: ModelSelection): string => {
     const provider = providers.find((candidate) => candidate.instanceId === model.instanceId);
@@ -2451,13 +2482,17 @@ export function createComposer(options: ComposerOptions): Composer {
   const narrow = (spec: PickRequest, query: string): SelectOption[] => {
     if (spec.listsOwn) return spec.options.map(selectOption);
     const needle = query.trim().toLowerCase();
-    return spec.options
-      .filter(
-        (option) =>
-          needle === "" ||
-          option.label.toLowerCase().includes(needle) ||
-          (option.description ?? "").toLowerCase().includes(needle),
-      )
+    const found = (option: PickRequest["options"][number]) =>
+      needle === "" ||
+      option.label.toLowerCase().includes(needle) ||
+      (!option.command && (option.description ?? "").toLowerCase().includes(needle));
+    const matches = spec.options.filter(found);
+    // A search is for what the list holds: its commands come after that.
+    return (
+      needle === ""
+        ? matches
+        : [...matches.filter((each) => !each.command), ...matches.filter((each) => each.command)]
+    )
       .concat(needle === "" && spec.trailing ? [spec.trailing] : [])
       .map(selectOption);
   };
@@ -3003,7 +3038,7 @@ export function createComposer(options: ComposerOptions): Composer {
     options.onDraftChange?.();
   };
 
-  const branchOptions = (refs: ReadonlyArray<VcsRef>): SelectOption[] =>
+  const branchOptions = (refs: ReadonlyArray<VcsRef>) =>
     refs.map((ref) => {
       const badges = [
         ref.current ? "current" : null,
@@ -3027,15 +3062,19 @@ export function createComposer(options: ComposerOptions): Composer {
     if (!newDraft || newDraft.plainFolder) return;
     if (toggles("branch")) return;
     const refs = newDraft.refs;
+    const options = branchOptions(refs);
+    const title = newDraft.workspaceMode === "new-worktree" ? "base branch" : "branch";
+    const index = Math.max(
+      0,
+      refs.findIndex((ref) => ref.name === newDraft!.branch),
+    );
     openPicker({
       kind: "branch",
-      title: newDraft.workspaceMode === "new-worktree" ? "base branch" : "branch",
+      title,
       status: refs.length > 0 ? "ready" : "empty",
-      options: branchOptions(refs),
-      index: Math.max(
-        0,
-        refs.findIndex((ref) => ref.name === newDraft!.branch),
-      ),
+      options,
+      index,
+      request: { title, options, index, searchable: true, onChoose: selectBranch },
     });
   };
 
@@ -3583,10 +3622,12 @@ export function createComposer(options: ComposerOptions): Composer {
       };
       updatePicker("branch", (current) => {
         const chosen = current.options[current.index]?.value;
-        const options = branchOptions(result.refs);
+        const request = { ...current.request!, options: branchOptions(result.refs) };
+        const options = narrow(request, current.query ?? "");
         const index = options.findIndex((option) => option.value === chosen);
         return {
           ...current,
+          request,
           status: options.length > 0 ? "ready" : "empty",
           options,
           index: Math.max(0, index),
@@ -4208,6 +4249,7 @@ export function createComposer(options: ComposerOptions): Composer {
       },
       handBack: (reason) => {
         over();
+        if (deleted.has(key)) return;
         if (startsOver) fresh.add(key);
         setDraft(key, (current) =>
           current.editing ? giveTo(current, content) : mergeDrafts(content, current),
@@ -4487,7 +4529,10 @@ export function createComposer(options: ComposerOptions): Composer {
     store.setStatus("Stopping background work…");
     void track(
       client.interrupt(threadId).then(
-        () => store.setStatus("Asked the background work to stop.", "success"),
+        (asked) =>
+          asked
+            ? store.setStatus("Asked the background work to stop.", "success")
+            : store.setStatus("The background work had already ended.", "info"),
         (error: unknown) =>
           store.setStatus(`Failed to stop background work. ${errorText(error)}`, "error"),
       ),
@@ -5474,11 +5519,6 @@ export function createComposer(options: ComposerOptions): Composer {
     const option = current.options[index];
     if (option === undefined || option.disabled) return;
     const { value } = option;
-    if (current.kind === "branch") {
-      closePicker();
-      selectBranch(value);
-      return;
-    }
     // The model picker's "Show more" row stays open on itself.
     if (current.kind === "model") {
       const { legacy, hiddenModels } = JSON.parse(value) as {
@@ -5515,6 +5555,7 @@ export function createComposer(options: ComposerOptions): Composer {
       case "project-scope":
         setProjectScope(scopeOf(value));
         return;
+      case "branch":
       case "choice":
         current.request?.onChoose(value);
         return;
@@ -6053,6 +6094,7 @@ export function createComposer(options: ComposerOptions): Composer {
       const model = namedModels().get(reference);
       return model ? modelChip(model) : null;
     },
+    handsOff,
     cannotResume: (instanceId) =>
       providers.some(
         (provider) => provider.instanceId === instanceId && provider.resumesStoppedTurns === false,
@@ -6085,6 +6127,7 @@ export function createComposer(options: ComposerOptions): Composer {
         }
       },
     },
+    forgetThread,
     sync,
     relayout: publish,
     chromeRows: (overlay) =>

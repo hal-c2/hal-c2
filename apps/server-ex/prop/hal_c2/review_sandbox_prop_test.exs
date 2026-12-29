@@ -28,7 +28,8 @@ defmodule HalC2.ReviewSandboxPropTest do
     with reason `"tokens"` as soon as the keys' sum, or the calls' when more, exceeds the
     thread's token budget;
   - what a review adds to its home and scratch folder since it opened closes it with
-    `"storage"` once past the limit, and a measurement of a lease since replaced or
+    `"storage"` once past the limit, what cannot be measured closes it with
+    `"unmeasured"`, and a measurement of a lease since replaced or
     closed changes nothing, nor does a charge for one of its model calls.
   """
   use ExUnit.Case, async: false
@@ -113,6 +114,7 @@ defmodule HalC2.ReviewSandboxPropTest do
       {:call, __MODULE__, :do_charged, [oneof(@threads), oneof([0, 100, 300, 600])]},
       {:call, __MODULE__, :do_fill,
        [oneof(@threads), oneof([:home, :scratch]), oneof([100, 200])]},
+      {:call, __MODULE__, :do_unmeasured, [oneof(@threads)]},
       {:call, __MODULE__, :do_late_measurement, [oneof(@threads)]},
       {:call, __MODULE__, :do_late_charge, [oneof(@threads)]},
       {:call, __MODULE__, :do_model_calls, [oneof(@threads), oneof([1, 12, 20])]},
@@ -170,6 +172,17 @@ defmodule HalC2.ReviewSandboxPropTest do
           end
 
         %{state | threads: Map.put(state.threads, thread, next_t)}
+    end
+  end
+
+  def next_state(state, _res, {:call, _, :do_unmeasured, [thread]}) do
+    case thread_state(state, thread) do
+      %{status: :open} = t ->
+        t = %{t | status: :closed, spent: %{}, ended: t.ended || "unmeasured"}
+        %{state | threads: Map.put(state.threads, thread, t)}
+
+      _ ->
+        state
     end
   end
 
@@ -321,6 +334,17 @@ defmodule HalC2.ReviewSandboxPropTest do
     end
   end
 
+  def postcondition(state, {:call, _, :do_unmeasured, [thread]}, ended_after) do
+    case thread_state(state, thread) do
+      %{status: :open} = t ->
+        ended_after == (t.ended || "unmeasured") and
+          ReviewSandbox.binding(tid(thread)) == nil and token_revoked?(thread)
+
+      t ->
+        ended_after == t.ended and ReviewSandbox.binding(tid(thread)) == nil
+    end
+  end
+
   def postcondition(state, {:call, _, :do_fill, [thread, _place, kib]}, ended_after) do
     case thread_state(state, thread) do
       %{status: :open, filled: filled} = t when filled + kib > @storage_kib ->
@@ -452,6 +476,16 @@ defmodule HalC2.ReviewSandboxPropTest do
       exceeded = ReviewSandbox.Storage.exceeded(spec, filled)
       send(ReviewSandbox, {:measured, thread_id, binding.gateway_token, exceeded, 0})
     end
+
+    ReviewSandbox.ended_settled(thread_id)
+  end
+
+  # What the server hears once its tries to measure the open lease are used up.
+  def do_unmeasured(thread) do
+    thread_id = tid(thread)
+
+    with %{gateway_token: token} <- ReviewSandbox.binding(thread_id),
+         do: send(ReviewSandbox, {:measured, thread_id, token, "unmeasured", 0})
 
     ReviewSandbox.ended_settled(thread_id)
   end

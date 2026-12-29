@@ -4962,6 +4962,23 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert message["text"] =~ "hal_c2_queue_resume (threadId c)"
     end
 
+    # A restart's continuation is a notice too, and goes on with the task itself.
+    test "still owes the work a restart's held continuation goes on with" do
+      delegate("interrupted")
+      id = "message:restart-continuation:cr"
+      message = %{"id" => id, "role" => "user", "runId" => "q1", "notification" => %{}}
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          {"message", id, %{"s" => message}},
+          run("q1", 2, "queued", %{"queueHeld" => true, "userMessageId" => id})
+        ])
+
+      Delegation.finished("c", "cr", "interrupted")
+      assert task()["status"] == "running"
+      assert [_] = messages("message:delegate-held:")
+    end
+
     test "says why in an adapter's own words when its failure is plain text" do
       delegate("failed")
 

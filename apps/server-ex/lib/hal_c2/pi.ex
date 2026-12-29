@@ -257,7 +257,7 @@ defmodule HalC2.Pi do
     with {:ok, argv, env} <- launch(instance, ephemeral: true, trusted: trusted) do
       writers = Task.async(fn -> text_models(instance, cwd, trusted) end)
       started = HalC2.ProviderCli.starting(instance, argv)
-      found = Connection.trapping(fn -> discover({argv, started}, env, cwd) end)
+      found = Connection.trapping(fn -> discover({argv, started}, instance, env, cwd) end)
 
       case with_text_models(found, writers) do
         {:not_started, reason} ->
@@ -334,7 +334,7 @@ defmodule HalC2.Pi do
     failed
   end
 
-  defp discover({argv, started}, env, cwd) do
+  defp discover({argv, started}, instance, env, cwd) do
     with {:ok, conn} <-
            Connection.start_link(
              cmd: argv,
@@ -350,7 +350,7 @@ defmodule HalC2.Pi do
       try do
         # Discovery waits up to 30 seconds per read: Pi's extensions can load
         # slowly, and their models are part of what discovery finds.
-        wait = Application.get_env(:hal_c2, :pi_discover_ms, 30_000)
+        wait = discovery_ms(instance)
 
         with {:ok, state} <- first_call(conn, wait),
              :ok = HalC2.ProviderCli.worked(started),
@@ -428,6 +428,11 @@ defmodule HalC2.Pi do
   @doc "Instance `id`'s workspace snapshots (`refresh_workspace/2`), each with its `cwd`."
   defdelegate workspaces(id), to: HalC2.Acp
 
+  defp discovery_ms(instance) do
+    default = Application.get_env(:hal_c2, :pi_discover_ms, 30_000)
+    HalC2.ProbeTimeout.ms("pi", instance, default)
+  end
+
   defp workspace_commands(instance, cwd) do
     with {:contain, {:ok, contain}} <-
            {:contain, HalC2.AgentSandbox.outside_turn(instance, cwd)},
@@ -446,7 +451,7 @@ defmodule HalC2.Pi do
              dialect: :pi
            ) do
       try do
-        wait = Application.get_env(:hal_c2, :pi_discover_ms, 30_000)
+        wait = discovery_ms(instance)
 
         with {:ok, data} <- Connection.call(conn, "get_commands", %{}, wait),
              do: {:ok, parse_commands(data)}

@@ -33,7 +33,7 @@ defmodule HalC2.ProviderUsageLimits.Claude do
 
   def installed?(instance \\ "claudeAgent") do
     case command(instance) do
-      [executable | _] -> System.find_executable(executable) != nil
+      [executable | _] -> HalC2.Executable.find(executable) != nil
       _ -> false
     end
   end

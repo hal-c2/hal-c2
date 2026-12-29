@@ -485,7 +485,7 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #27992: an older provider list could be published after the update's final state,
   # and open clients stayed on "Updating Claude" until reloaded.
-  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: Open clients see an update's final state
     Given a client is open on Settings while Claude updates
     When the update finishes without changing Claude's version
@@ -663,6 +663,19 @@ Feature: Provider setup, updates and sign-in
     Then the command updates that installation rather than starting a cached copy
     And an install it cannot identify copies a relaunch command saying that it does not update the installed MC
 
+  # What a client chooses that command by.
+  @mc
+  Scenario Outline: The MC says how it was installed
+    Given the MC was started from <place>
+    When a client asks the MC for its configuration
+    Then the MC says its installation is "<kind>"
+
+    Examples:
+      | place                                | kind     |
+      | where the release installer puts it  | release  |
+      | a release that was put anywhere else | unknown  |
+      | a source checkout                    | checkout |
+
   # Upstream #15501: both update icons open the version details
   @backlog @shared @priority-low
   Scenario: Wherever a provider offers an update, its version details open
@@ -787,7 +800,7 @@ Feature: Provider setup, updates and sign-in
     Then the stale update error or unchanged notice clears from the provider row
 
   # Upstream #33275: provider readiness probes had hardcoded timeouts that could not be overridden per provider on slow machines.
-  @backlog @mc
+  @mc
   Scenario: Provider readiness probes honor valid per-provider timeout overrides
     Given a valid per-provider readiness timeout override is configured
     When the MC runs that provider's readiness probe and nested discovery checks

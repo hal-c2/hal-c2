@@ -299,6 +299,111 @@ describe("createStore", () => {
   });
 });
 
+describe("git actions of two checkouts", () => {
+  const two = (over: Partial<TuiClient>) => {
+    const f = fakeClient();
+    const store = createStore(Object.assign(f.client, over));
+    store.start();
+    f.pushShell(oneProjectTwoThreads);
+    const open = (id: string) => {
+      store.select({ kind: "thread", id });
+      f.pushThread({ id, projectId: "p1", worktreePath: `/w/${id}` } as never, null);
+    };
+    const git = () => {
+      const { gitBusy, gitLog, status } = store.getState();
+      return [gitBusy, gitLog.map((line) => line.text), status];
+    };
+    return { store, open, git };
+  };
+
+  it("Given a push that fails while another checkout is open, then only its own checkout says so", async () => {
+    let fail: (error: Error) => void = () => {};
+    const { store, open, git } = two({
+      runGitStackedAction: () => new Promise((_, reject) => (fail = reject)),
+      refreshVcsStatus: () => Promise.resolve(null as never),
+    });
+    open("t1");
+    store.runGitAction("push");
+    open("t2");
+    expect(git()).toEqual([false, [], ""]);
+    fail(new Error("refused"));
+    await Bun.sleep(0);
+    expect(git()).toEqual([false, [], ""]);
+    open("t1");
+    expect(git()).toEqual([false, ["refused"], "Git failed: Error: refused"]);
+    // Said once: the log stays until it is dismissed, the status line moves on.
+    store.setStatus("Copied.");
+    open("t2");
+    open("t1");
+    expect(git()).toEqual([false, ["refused"], "Copied."]);
+  });
+
+  it("Given actions in both checkouts, when one ends, then the other still runs", async () => {
+    const ends = new Map<string, () => void>();
+    const { store, open, git } = two({
+      runGitPull: (cwd) => new Promise<void>((end) => ends.set(cwd, end)),
+    });
+    open("t1");
+    store.pullGit();
+    open("t2");
+    store.pullGit();
+    ends.get("/w/t1")!();
+    await Bun.sleep(0);
+    expect(git()).toEqual([true, [], "Pulling…"]);
+    open("t1");
+    expect(git()).toEqual([false, [], "Pulled."]);
+    open("t2");
+    expect(git()).toEqual([true, [], "Pulling…"]);
+  });
+
+  it("Given two machines with a checkout at one path, when a push on one fails, then only that one says so and is read again", async () => {
+    let fail: (error: Error) => void = () => {};
+    const asked: unknown[] = [];
+    const f = fakeClient();
+    const store = createStore(
+      Object.assign(f.client, {
+        runGitStackedAction: (_input, _onProgress, projectId) => {
+          asked.push(["push", projectId]);
+          return new Promise((_, reject) => (fail = reject));
+        },
+        refreshVcsStatus: (cwd, projectId) => {
+          asked.push(["refresh", cwd, projectId]);
+          return Promise.resolve({ refName: "theirs" } as never);
+        },
+        subscribeVcsStatus: (cwd, _onStatus, projectId) => {
+          asked.push(["watch", cwd, projectId]);
+          return () => {};
+        },
+      } satisfies Partial<TuiClient>),
+    );
+    store.start();
+    f.pushShell(oneProjectTwoThreads);
+    const open = (id: string, projectId: string) => {
+      store.select({ kind: "thread", id });
+      f.pushThread({ id, projectId, worktreePath: "/w/shop" } as never, null);
+    };
+    const git = () => {
+      const { gitBusy, gitLog, status, vcsStatus } = store.getState();
+      return [gitBusy, gitLog.map((line) => line.text), status, vcsStatus];
+    };
+    open("t1", "env-desktop:p1");
+    store.runGitAction("push");
+    open("t2", "p1");
+    expect(git()).toEqual([false, [], "", null]);
+    fail(new Error("refused"));
+    await Bun.sleep(0);
+    expect(git()).toEqual([false, [], "", null]);
+    expect(asked).toEqual([
+      ["watch", "/w/shop", "env-desktop:p1"],
+      ["push", "env-desktop:p1"],
+      ["watch", "/w/shop", "p1"],
+      ["refresh", "/w/shop", "env-desktop:p1"],
+    ]);
+    open("t1", "env-desktop:p1");
+    expect(git()).toEqual([false, ["refused"], "Git failed: Error: refused", null]);
+  });
+});
+
 describe("outcomeLines", () => {
   const result = (over: Record<string, unknown>) =>
     ({
@@ -427,9 +532,9 @@ describe("settled threads the shell left out", () => {
   /** A store on a list that left some out; the test answers each read. */
   const reading = (snapshot = leftOut(["p1", false], ["p1", true])) => {
     const f = fakeClient();
-    const asked: Array<{ ask: unknown; answer: PromiseWithResolvers<void> }> = [];
+    const asked: Array<{ ask: unknown; answer: PromiseWithResolvers<ReadonlyArray<string>> }> = [];
     const readSettledThreads = (ask: unknown) => {
-      const answer = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<ReadonlyArray<string>>();
       asked.push({ ask, answer });
       return answer.promise;
     };
@@ -459,7 +564,7 @@ describe("settled threads the shell left out", () => {
     const { store, asked, asks } = reading();
     for (const filter of ["b", "bi", "bill"]) store.setFilter(filter);
     expect(asks()).toEqual([{ query: "b" }]);
-    asked[0]!.answer.resolve();
+    asked[0]!.answer.resolve([]);
     await asked[0]!.answer.promise;
     await Promise.resolve();
     await Promise.resolve();

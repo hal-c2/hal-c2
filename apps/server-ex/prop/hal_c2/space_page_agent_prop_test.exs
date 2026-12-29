@@ -1,7 +1,8 @@
 defmodule HalC2.SpacePageAgentPropTest do
   @moduledoc """
-  A state machine over the agents asked from the pages of one Space
-  (`HalC2.Space.PageAgent`): asks, valid and blank; edits by the agent; runs ending as
+  A state machine over the agents asked from the pages, a slide deck and the comments of
+  one Space (`HalC2.Space.PageAgent`): asks, valid and blank; comments that ask, and the
+  agent's answers to them; edits by the agent; runs ending as
   completed, failed or interrupted; stops; dismissals; a page trashed, restored and
   deleted for good; reports from a thread an earlier ask started; launches and reports a
   crash lost, and the reconciliation at the next start; threads deleted, moving, moved
@@ -13,6 +14,9 @@ defmodule HalC2.SpacePageAgentPropTest do
 
   - a page has at most one agent, and an ask while it is at work is refused and writes
     nothing, as is one on a page in the trash;
+  - a deck has its agent as a page has, and says that its agent changed it as it does;
+  - a comment that asks is written with its agent or, refused, not at all, and an answer
+    of an agent starts no other, whatever it says;
   - an image an ask sends inline is saved for its thread and reaches its launch, and a
     refused ask leaves no image behind, nor one whose thread could not start or whose
     launch the crash lost;
@@ -47,7 +51,8 @@ defmodule HalC2.SpacePageAgentPropTest do
   @moduletag timeout: :infinity
   @moduletag capture_log: true
 
-  @pages ~w(p1 p2)
+  # d1 is a slide deck, which has its agent as a page has.
+  @pages ~w(p1 p2 d1)
   @active ~w(running stopping)
   @background_item "background-command"
   @ended %{"completed" => "completed", "failed" => "failed", "interrupted" => "stopped"}
@@ -99,7 +104,7 @@ defmodule HalC2.SpacePageAgentPropTest do
 
   # --- model ----------------------------------------------------------------------
 
-  # pages: name => %{trashed, blocks, asks, agent}; an agent is nil or %{status, edited,
+  # pages: name => %{trashed, blocks, comments, asks, agent}; an agent is nil or %{status, edited,
   # wrote, said, run, moving}: it wrote as it edits, and says edited once it ends; said is
   # whether it gave a reason; run is what its run is (nil before a launch that never
   # came); moving is whether its thread is in a move. asks counts this page's threads, so
@@ -120,6 +125,10 @@ defmodule HalC2.SpacePageAgentPropTest do
             {5,
              {:call, __MODULE__, :ask,
               [elements(pages), elements(["tidy", "@agent tidy", " "]), boolean()]}},
+            {3,
+             {:call, __MODULE__, :ask_in_comment,
+              [elements(pages), elements(["@agent tidy", " @Agent  tidy", "@agent "])]}},
+            {3, {:call, __MODULE__, :answer, [elements(pages)]}},
             {1, {:call, __MODULE__, :ask_lost, [elements(pages), boolean()]}},
             {1, {:call, __MODULE__, :ask_unstartable, [elements(pages), boolean()]}},
             {4, {:call, __MODULE__, :lose_report, [elements(pages), elements(Map.keys(@ended))]}},
@@ -159,6 +168,12 @@ defmodule HalC2.SpacePageAgentPropTest do
 
   def precondition(_s, {:call, _, cmd, []}) when cmd in [:restart, :start, :reconcile],
     do: true
+
+  def precondition(s, {:call, _, :ask_in_comment, [name, _]}),
+    do: Map.has_key?(s.pages, name) and not deck?(name)
+
+  def precondition(s, {:call, _, :answer, [name]}),
+    do: going?(s, name) and s.pages[name].comments > 0
 
   def precondition(s, {:call, _, :edit, [name]}),
     do: going?(s, name) and not s.pages[name].trashed
@@ -204,6 +219,8 @@ defmodule HalC2.SpacePageAgentPropTest do
 
   def precondition(s, {:call, _, _, [name | _]}), do: Map.has_key?(s.pages, name)
 
+  defp deck?(name), do: name == "d1"
+
   defp active?(s, name),
     do: match?(%{agent: %{status: status}} when status in @active, s.pages[name])
 
@@ -220,7 +237,7 @@ defmodule HalC2.SpacePageAgentPropTest do
   # many events a change takes); nil for the page's own commands, which
   # `HalC2.SpacePropTest` keeps count of.
   defp step(s, :create_page, [name]),
-    do: {:ok, put(s, name, %{trashed: false, blocks: 0, asks: 0, agent: nil}), nil}
+    do: {:ok, put(s, name, %{trashed: false, blocks: 0, comments: 0, asks: 0, agent: nil}), nil}
 
   defp step(s, :ask, [name, request, image]) do
     page = s.pages[name]
@@ -239,6 +256,17 @@ defmodule HalC2.SpacePageAgentPropTest do
         asked = put(s, name, %{page | asks: page.asks + 1, agent: agent("running", image, s)})
         {:ok, %{asked | images: s.images + if(image, do: 1, else: 0)}, 1}
     end
+  end
+
+  defp step(s, :ask_in_comment, [name, body]) do
+    with {:ok, asked, 1} <- step(s, :ask, [name, String.replace(body, "@Agent", "@agent"), false]),
+         do: {:ok, update_in(asked.pages[name].comments, &(&1 + 1)), 1}
+  end
+
+  defp step(s, :answer, [name]) do
+    if s.pages[name].trashed,
+      do: {:trashed, s, 0},
+      else: {:ok, update_in(s.pages[name].comments, &(&1 + 1)), 1}
   end
 
   # Its image stays until the reconciliation settles it: a launch could still be writing.
@@ -278,8 +306,8 @@ defmodule HalC2.SpacePageAgentPropTest do
   defp step(s, :edit, [name]) do
     page = s.pages[name]
 
-    {:ok, put(s, name, %{page | blocks: page.blocks + 1, agent: %{page.agent | wrote: true}}),
-     nil}
+    agent = %{page.agent | wrote: true, edited: page.agent.edited or deck?(name)}
+    {:ok, put(s, name, %{page | blocks: page.blocks + 1, agent: agent}), nil}
   end
 
   defp step(s, :end_run, [name, ended]) do
@@ -471,14 +499,17 @@ defmodule HalC2.SpacePageAgentPropTest do
           into: %{},
           do: {name, {agent.status, agent.edited, agent.said}}
 
-    {agents, s.images}
+    comments = for {name, %{comments: n}} <- s.pages, n > 0, into: %{}, do: {name, n}
+    {agents, comments, s.images}
   end
 
   # --- commands -------------------------------------------------------------------
 
   def create_page(name) do
     act(fn space ->
-      {:ok, page} = Space.create_page(space, name)
+      {:ok, page} =
+        if deck?(name), do: Space.create_deck(space, name), else: Space.create_page(space, name)
+
       Process.put(:names, Map.put(Process.get(:names), name, page["id"]))
       :ok
     end)
@@ -486,7 +517,7 @@ defmodule HalC2.SpacePageAgentPropTest do
 
   def ask(name, request, image) do
     act(fn space ->
-      case PageAgent.ask(space, id(name), request, choices(image), &nowhere/1) do
+      case ask_on(space, name, request, image) do
         {:ok, %{"threadId" => thread}} ->
           receive do
             {:launched, ^thread, attachments} ->
@@ -512,6 +543,47 @@ defmodule HalC2.SpacePageAgentPropTest do
     end)
   end
 
+  # The agent it starts is told the comment to answer (`answer/1`).
+  def ask_in_comment(name, body) do
+    act(fn space ->
+      user = %{"type" => "user"}
+
+      case PageAgent.ask_in_comment(space, id(name), nil, body, user, &nowhere/1) do
+        {:ok, %{"id" => comment}} ->
+          state = Streams.state(Space.stream_id(space))
+
+          %{"commentId" => ^comment, "threadId" => thread} =
+            StreamState.get(state, "pageAgent")[id(name)]
+
+          receive do
+            {:launched, ^thread, []} -> :ok
+          after
+            5_000 -> flunk("the thread was never launched")
+          end
+
+          Process.put(
+            :threads,
+            Map.update(Process.get(:threads), name, [thread], &[thread | &1])
+          )
+
+          :ok
+
+        {:error, reason, _} ->
+          reason
+      end
+    end)
+  end
+
+  # Text that would ask an agent if a person wrote it.
+  def answer(name) do
+    act(fn space ->
+      comments = Streams.state(Space.stream_id(space)) |> StreamState.list("comment")
+      comment = Enum.find(comments, &(&1["pageId"] == id(name)))
+      author = Space.agent(thread(name))
+      status(Space.reply_to_comment(space, comment["id"], "@agent done", author))
+    end)
+  end
+
   # An ask whose launch dies with the MC: no thread is ever written.
   def ask_lost(name, image) do
     act(fn space ->
@@ -519,7 +591,7 @@ defmodule HalC2.SpacePageAgentPropTest do
       Application.put_env(:hal_c2, :page_agent_launch, &lost_launch(&1, test))
 
       reply =
-        case PageAgent.ask(space, id(name), "tidy", choices(image), &nowhere/1) do
+        case ask_on(space, name, "tidy", image) do
           {:ok, %{"threadId" => thread}} ->
             receive do
               {:launched, ^thread, _attachments} -> :ok
@@ -552,7 +624,7 @@ defmodule HalC2.SpacePageAgentPropTest do
       Application.put_env(:hal_c2, :page_agent_launch, fn _ -> {:error, "No provider."} end)
 
       reply =
-        case PageAgent.ask(space, id(name), "tidy", choices(image), &nowhere/1) do
+        case ask_on(space, name, "tidy", image) do
           {:ok, %{"threadId" => thread}} ->
             await_failed(stream, id(name), thread)
 
@@ -575,7 +647,10 @@ defmodule HalC2.SpacePageAgentPropTest do
   end
 
   defp await_failed(stream, page_id, thread) do
-    case StreamState.get(Streams.state(stream), "pageAgent")[page_id] do
+    state = Streams.state(stream)
+
+    case StreamState.get(state, "pageAgent")[page_id] ||
+           StreamState.get(state, "deckAgent")[page_id] do
       %{"threadId" => ^thread, "status" => "failed"} ->
         :ok
 
@@ -602,8 +677,19 @@ defmodule HalC2.SpacePageAgentPropTest do
   def edit(name) do
     act(fn space ->
       author = Space.agent(thread(name))
-      spec = %{"kind" => "paragraph", "text" => "edit"}
-      {:ok, _} = Space.insert_block(space, id(name), spec, :last, author)
+
+      {:ok, _} =
+        if deck?(name),
+          do: Space.insert_slide(space, id(name), %{"title" => "edit"}, :last, author),
+          else:
+            Space.insert_block(
+              space,
+              id(name),
+              %{"kind" => "paragraph", "text" => "edit"},
+              :last,
+              author
+            )
+
       :ok
     end)
   end
@@ -818,12 +904,16 @@ defmodule HalC2.SpacePageAgentPropTest do
 
   def stop(name), do: act(fn space -> status(PageAgent.stop(space, id(name))) end)
   def dismiss(name), do: act(fn space -> status(PageAgent.dismiss(space, id(name))) end)
-  def trash(name), do: act(fn space -> status(Space.trash_page(space, id(name))) end)
-  def restore(name), do: act(fn space -> status(Space.restore_page(space, id(name))) end)
+
+  def trash(name),
+    do: act(fn space -> status(on(name, space, &Space.trash_page/2, &Space.trash_deck/2)) end)
+
+  def restore(name),
+    do: act(fn space -> status(on(name, space, &Space.restore_page/2, &Space.restore_deck/2)) end)
 
   def delete(name) do
     act(fn space ->
-      reply = status(Space.delete_page(space, id(name)))
+      reply = status(on(name, space, &Space.delete_page/2, &Space.delete_deck/2))
 
       if reply == :ok do
         Process.put(:names, Map.delete(Process.get(:names), name))
@@ -846,7 +936,24 @@ defmodule HalC2.SpacePageAgentPropTest do
     stream = Space.stream_id(space)
     before = Streams.sequence(stream)
     reply = fun.(space)
-    {reply, Streams.sequence(stream) - before, {agents(stream), images()}}
+    {reply, Streams.sequence(stream) - before, {agents(stream), comments(stream), images()}}
+  end
+
+  defp comments(stream) do
+    names = Map.new(Process.get(:names), fn {name, id} -> {id, name} end)
+
+    stream
+    |> Streams.state()
+    |> StreamState.list("comment")
+    |> Enum.frequencies_by(&names[&1["pageId"]])
+  end
+
+  defp on(name, space, page, deck),
+    do: if(deck?(name), do: deck.(space, id(name)), else: page.(space, id(name)))
+
+  defp ask_on(space, name, request, image) do
+    ask = if deck?(name), do: &PageAgent.ask_deck/5, else: &PageAgent.ask/5
+    ask.(space, id(name), request, choices(image), &nowhere/1)
   end
 
   defp images,
@@ -855,8 +962,11 @@ defmodule HalC2.SpacePageAgentPropTest do
   defp agents(stream) do
     names = Map.new(Process.get(:names), fn {name, id} -> {id, name} end)
 
-    for agent <- StreamState.list(Streams.state(stream), "pageAgent"), into: %{} do
-      {names[agent["pageId"]], {agent["status"], agent["edited"], agent["error"] != nil}}
+    state = Streams.state(stream)
+
+    for kind <- ~w(pageAgent deckAgent), agent <- StreamState.list(state, kind), into: %{} do
+      {names[agent["pageId"] || agent["deckId"]],
+       {agent["status"], agent["edited"], agent["error"] != nil}}
     end
   end
 
@@ -894,6 +1004,7 @@ defmodule HalC2.SpacePageAgentPropTest do
       "id" => thread_id,
       "projectId" => input["projectId"],
       "spacePage" => input["spacePage"],
+      "spaceDeck" => input["spaceDeck"],
       "deletedAt" => nil
     }
 

@@ -8,6 +8,7 @@ import {
   type VcsStatusResult,
 } from "@hal-c2/contracts";
 
+import { machineOfProject } from "./clusterClient.ts";
 import type { OrchestrationShellSnapshot, TuiClient, TuiThreadPage } from "./connection.ts";
 import { plainLines } from "./format.ts";
 import { organizeProjects } from "./host/projectCheckouts.ts";
@@ -45,6 +46,13 @@ import { continueWorkingSince, isOwnThread } from "./orchestrationV2Adapter.ts";
  */
 export type StatusKind = "info" | "success" | "warning" | "error" | "busy";
 
+/** Where a git action runs. `key` tells one path on two machines apart. */
+interface Checkout {
+  readonly key: string;
+  readonly cwd: string;
+  readonly projectId: OrchestrationThread["projectId"];
+}
+
 export interface StoreState {
   readonly shell: OrchestrationShellSnapshot | null;
   readonly expanded: ReadonlySet<string>;
@@ -76,7 +84,7 @@ export interface StoreState {
   readonly projectScopeIds: ReadonlyArray<string>;
   /** Live git status for the selected thread's worktree, or null. */
   readonly vcsStatus: VcsStatusResult | null;
-  /** True while a git stacked action is running. */
+  /** True while a git stacked action is running in the open checkout. */
   readonly gitBusy: boolean;
   /**
    * What the last git action reported as it ran: its phases, hooks and their
@@ -92,6 +100,10 @@ export interface StoreState {
   /** What the MC offers to fix the last action's failure; kept with `gitLog`. */
   readonly gitRemedy: GitActionFailureCta | null;
 }
+
+type GitRun = Pick<StoreState, "gitBusy" | "gitLog" | "gitProgress" | "gitRemedy">;
+type Said = Pick<StoreState, "status" | "statusKind">;
+const NO_GIT_RUN: GitRun = { gitBusy: false, gitLog: [], gitProgress: null, gitRemedy: null };
 
 /** How long a git action has run, in whole seconds ("7s", "1m 05s"). */
 export function gitElapsed(elapsedMs: number): string {
@@ -253,17 +265,14 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     filter: "",
     projectScopeIds: [],
     vcsStatus: null,
-    gitBusy: false,
-    gitLog: [],
-    gitProgress: null,
-    gitRemedy: null,
+    ...NO_GIT_RUN,
   };
   const listeners = new Set<() => void>();
   let unsubShell: (() => void) | null = null;
   let unsubThread: (() => void) | null = null;
   let unsubVcs: (() => void) | null = null;
-  // The worktree currently subscribed for git status, so we only resubscribe on change.
-  let vcsCwd: string | null = null;
+  // The checkout (by key) currently subscribed for git status, so we only resubscribe on change.
+  let vcsKey: string | null = null;
 
   const selectedThreadId = () => (state.selection?.kind === "thread" ? state.selection.id : null);
   const rowsNow = (filter = state.filter, selectedId = selectedThreadId()) =>
@@ -301,25 +310,56 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     return listed.join("\n") === state.projectScopeIds.join("\n") ? state.projectScopeIds : listed;
   };
 
-  /** The cwd to query git status for: the thread's worktree, else its project root. */
-  const currentCwd = (): string | null => {
+  /** The checkout git works on: the open thread's worktree, else its project's root. */
+  const currentCheckout = (): Checkout | null => {
     const detail = state.detail;
     if (!detail) return null;
-    if (detail.worktreePath) return detail.worktreePath;
     const project = state.shell?.projects.find((p) => p.id === detail.projectId);
-    return project?.workspaceRoot ?? null;
+    const cwd = detail.worktreePath || project?.workspaceRoot;
+    if (!cwd) return null;
+    const { projectId } = detail;
+    return { key: `${machineOfProject(projectId)}\n${cwd}`, cwd, projectId };
   };
 
-  /** (Re)subscribe the git-status stream when the selected worktree changes. */
+  /**
+   * What each checkout's last git action reported, by the checkout's key: an action belongs
+   * to the checkout it was started in, and runs on there when the user opens another thread.
+   */
+  const gitRuns = new Map<string, GitRun>();
+  /** What an action said while another checkout was open, for the status line on return. */
+  const gitUnheard = new Map<string, Said>();
+  /** Note what a checkout's action reports; it is shown only while that checkout is open. */
+  const setGit = ({ key }: Checkout, patch: Partial<GitRun>, said?: Said) => {
+    const run = { ...(gitRuns.get(key) ?? NO_GIT_RUN), ...patch };
+    gitRuns.set(key, run);
+    if (currentCheckout()?.key === key) set({ ...run, ...said });
+    else if (said) gitUnheard.set(key, said);
+  };
+
+  /** (Re)subscribe the git-status stream when the selected checkout changes. */
   const syncVcs = () => {
-    const cwd = currentCwd();
-    if (cwd === vcsCwd) return;
-    vcsCwd = cwd;
+    const checkout = currentCheckout();
+    const key = checkout?.key ?? null;
+    if (key === vcsKey) return;
+    // A running action's words are the checkout's that is left, not the next one's.
+    const left = state.gitBusy && state.statusKind === "busy";
+    if (left && vcsKey) gitUnheard.set(vcsKey, { status: state.status, statusKind: "busy" });
+    vcsKey = key;
     unsubVcs?.();
     unsubVcs = null;
-    set({ vcsStatus: null });
-    if (!cwd) return;
-    unsubVcs = client.subscribeVcsStatus(cwd, (status) => set({ vcsStatus: status }));
+    const said = key ? gitUnheard.get(key) : undefined;
+    if (key) gitUnheard.delete(key);
+    set({
+      vcsStatus: null,
+      ...((key && gitRuns.get(key)) || NO_GIT_RUN),
+      ...(said ?? (left ? { status: "", statusKind: "info" } : {})),
+    });
+    if (!checkout) return;
+    unsubVcs = client.subscribeVcsStatus(
+      checkout.cwd,
+      (status) => set({ vcsStatus: status }),
+      checkout.projectId,
+    );
   };
 
   const subscribeDetail = (threadId: string | null) => {
@@ -355,7 +395,12 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
   // absence says nothing, least of all that it was deleted.
   let unlisted: string | null = null;
 
-  const ensureValidSelection = (listed: Row[], movedByList = false) => {
+  /** `leftFrom` is the project of an open thread the list just lost, whose others come first. */
+  const ensureValidSelection = (
+    listed: Row[],
+    movedByList = false,
+    leftFrom: string | null = null,
+  ) => {
     const rows = selectable(listed);
     if (unlisted !== null) {
       if (state.shell?.threads.some((thread) => thread.id === unlisted)) unlisted = null;
@@ -389,7 +434,9 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     if (state.selection && rows.some((row) => selectionEquals(state.selection, row))) {
       return;
     }
-    const fallback = rows.find((row) => row.kind === "thread") ?? rows[0];
+    const threads = rows.filter((row) => row.kind === "thread");
+    const fallback =
+      threads.find((row) => row.thread.projectId === leftFrom) ?? threads[0] ?? rows[0];
     applySelection(fallback ? selectionFromRow(fallback) : null, movedByList);
   };
 
@@ -465,6 +512,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     },
     start: () => {
       unsubShell = client.subscribeShell((shell) => {
+        const open = state.shell?.threads.find((thread) => thread.id === selectedThreadId());
         const nextShell = continueWorkingSince(state.shell, shell);
         const projectScopeIds = listedScope(nextShell);
         state = {
@@ -474,7 +522,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
           status: shellSummary(nextShell, projectScopeIds),
           statusKind: "info",
         };
-        ensureValidSelection(rowsNow(), true);
+        ensureValidSelection(rowsNow(), true, open?.projectId ?? null);
         emit();
       });
     },
@@ -627,32 +675,35 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
         set({ status: "Commit needs a message.", statusKind: "warning" });
         return;
       }
-      const cwd = currentCwd();
-      if (!cwd) {
+      const checkout = currentCheckout();
+      if (!checkout) {
         runOptions.onNotCommitted?.();
         set({ status: "No worktree for git actions.", statusKind: "warning" });
         return;
       }
+      const { key, cwd, projectId } = checkout;
       const startedAtMs = Date.parse(now());
-      set({
-        gitBusy: true,
-        gitLog: [],
-        gitRemedy: null,
-        gitProgress: { stage: `Running ${action}…`, phase: null, startedAtMs, elapsedMs: 0 },
-        status: `Running ${action}…`,
-        statusKind: "busy",
-      });
-      const log = (line: GitLogLine) => set({ gitLog: [...state.gitLog, line] });
+      const run = (patch: Partial<GitRun>, said?: Said) => setGit(checkout, patch, said);
+      const logged = (...lines: GitLogLine[]) => [...gitRuns.get(key)!.gitLog, ...lines].slice(-50);
+      run(
+        {
+          gitBusy: true,
+          gitLog: [],
+          gitRemedy: null,
+          gitProgress: { stage: `Running ${action}…`, phase: null, startedAtMs, elapsedMs: 0 },
+        },
+        { status: `Running ${action}…`, statusKind: "busy" },
+      );
+      const log = (line: GitLogLine) => run({ gitLog: logged(line) });
       /** Each report from the server moves the stage's clock on. */
       const progress = (patch: Partial<GitProgress> = {}) => {
-        const current = state.gitProgress;
+        const current = gitRuns.get(key)?.gitProgress;
         if (!current) return;
         const next = { ...current, ...patch, elapsedMs: Date.parse(now()) - startedAtMs };
-        set({
-          gitProgress: next,
-          status: `${next.stage} ${gitElapsed(next.elapsedMs)}`,
-          statusKind: "busy",
-        });
+        run(
+          { gitProgress: next },
+          { status: `${next.stage} ${gitElapsed(next.elapsedMs)}`, statusKind: "busy" },
+        );
       };
       void client
         .runGitStackedAction(
@@ -672,65 +723,74 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
               log({ kind: "hook", text: `hook ${event.hookName}` });
             } else if (event.kind === "hook_output") log({ kind: "output", text: event.text });
           },
+          projectId,
         )
         .then((result) =>
-          set({
-            gitBusy: false,
-            gitProgress: null,
-            gitLog: [
-              ...state.gitLog,
-              ...outcomeLines(result, runOptions.generateMessage === true).map((text) => ({
-                kind: "output" as const,
-                text,
-              })),
-            ],
+          run(
+            {
+              gitBusy: false,
+              gitProgress: null,
+              gitLog: logged(
+                ...outcomeLines(result, runOptions.generateMessage === true).map((text) => ({
+                  kind: "output" as const,
+                  text,
+                })),
+              ),
+            },
             // The server's own summary ("Committed 1a2b3c4", "Pushed to origin/x").
-            status: result?.toast.title ?? "Git action complete.",
-            statusKind: "success",
-          }),
+            { status: result?.toast.title ?? "Git action complete.", statusKind: "success" },
+          ),
         )
         .catch((error: unknown) => {
           // The phase it stopped in stays with the error.
-          const phase = state.gitProgress?.phase;
+          const phase = gitRuns.get(key)?.gitProgress?.phase;
           if (phase !== "push" && phase !== "pr") runOptions.onNotCommitted?.();
           const reason = error instanceof Error ? error.message : String(error);
-          set({
-            gitBusy: false,
-            gitProgress: null,
-            gitLog: [
-              ...state.gitLog,
-              { kind: "error", text: phase ? `${phase} failed: ${reason}` : reason },
-            ],
-            status: `Git failed: ${String(error)}`,
-            statusKind: "error",
-            gitRemedy: error instanceof GitActionFailure ? error.remedy : null,
-          });
+          run(
+            {
+              gitBusy: false,
+              gitProgress: null,
+              gitLog: logged({
+                kind: "error",
+                text: phase ? `${phase} failed: ${reason}` : reason,
+              }),
+              gitRemedy: error instanceof GitActionFailure ? error.remedy : null,
+            },
+            { status: `Git failed: ${String(error)}`, statusKind: "error" },
+          );
           // A failed action may have got part of the way (a commit made before the
           // push was refused): read the checkout again rather than wait for the stream.
-          void client.refreshVcsStatus(cwd).then(
+          void client.refreshVcsStatus(cwd, projectId).then(
             (status) => {
-              if (currentCwd() === cwd) set({ vcsStatus: status });
+              if (currentCheckout()?.key === key) set({ vcsStatus: status });
             },
             () => {},
           );
         });
     },
     dismissGitLog: () => {
-      if (state.gitLog.length > 0) set({ gitLog: [], gitRemedy: null });
+      const checkout = currentCheckout();
+      if (checkout && state.gitLog.length > 0) setGit(checkout, { gitLog: [], gitRemedy: null });
     },
     pullGit: () => {
       if (state.gitBusy) return;
-      const cwd = currentCwd();
-      if (!cwd) {
+      const checkout = currentCheckout();
+      if (!checkout) {
         set({ status: "No worktree for git actions.", statusKind: "warning" });
         return;
       }
-      set({ gitBusy: true, status: "Pulling…", statusKind: "busy" });
+      setGit(checkout, { gitBusy: true }, { status: "Pulling…", statusKind: "busy" });
       void client
-        .runGitPull(cwd)
-        .then(() => set({ gitBusy: false, status: "Pulled.", statusKind: "success" }))
+        .runGitPull(checkout.cwd, checkout.projectId)
+        .then(() =>
+          setGit(checkout, { gitBusy: false }, { status: "Pulled.", statusKind: "success" }),
+        )
         .catch((error: unknown) =>
-          set({ gitBusy: false, status: `Pull failed: ${String(error)}`, statusKind: "error" }),
+          setGit(
+            checkout,
+            { gitBusy: false },
+            { status: `Pull failed: ${String(error)}`, statusKind: "error" },
+          ),
         );
     },
   };

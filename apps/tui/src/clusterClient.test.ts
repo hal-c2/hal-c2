@@ -121,8 +121,30 @@ function machine(name: string, status?: () => ClusterStatus) {
       calls.push(`deleteProject ${projectId}`);
       return Promise.resolve();
     },
-    listPullRequests: (projectId: string) => {
-      calls.push(`listPullRequests ${projectId}`);
+    linkedThreads: (ref: { readonly projectId: string; readonly number: number }) => {
+      calls.push(`linkedThreads ${ref.projectId} ${ref.number}`);
+      return Promise.resolve({ threads: [{ id: "beta", projectId: ref.projectId }] });
+    },
+    linkPullRequest: (threadId: string, link: { readonly number: number }) => {
+      calls.push(`linkPullRequest ${threadId} ${link.number}`);
+      return Promise.resolve();
+    },
+    watchPullRequest: (threadId: string, link: { readonly number: number }, watching: boolean) => {
+      calls.push(`watchPullRequest ${threadId} ${link.number} ${watching}`);
+      return Promise.resolve();
+    },
+    createWorktree: (cwd: string, base: string, name: string) => {
+      calls.push(`createWorktree ${cwd} ${base} ${name}`);
+      return Promise.resolve({});
+    },
+    removeWorktree: (cwd: string, path: string) => {
+      calls.push(`removeWorktree ${cwd} ${path}`);
+      return Promise.resolve();
+    },
+    listPullRequests: (projectId: string, options?: { state?: string; query?: string }) => {
+      calls.push(
+        ["listPullRequests", projectId, options?.state, options?.query].filter(Boolean).join(" "),
+      );
       return local.answers.then(() => ({
         entries: [{ projectId, number: 42 }],
         errors: [{ projectId, message: "rate limited" }],
@@ -179,6 +201,14 @@ function machine(name: string, status?: () => ClusterStatus) {
     ) => {
       calls.push(`runGitStackedAction ${input.cwd}`);
       onProgress?.(`${name} commits`);
+      return Promise.resolve(null);
+    },
+    runGitPull: (cwd: string) => {
+      calls.push(`runGitPull ${cwd}`);
+      return Promise.resolve();
+    },
+    refreshVcsStatus: (cwd: string) => {
+      calls.push(`refreshVcsStatus ${cwd}`);
       return Promise.resolve(null);
     },
     subscribeVcsStatus: (cwd: string) => {
@@ -877,6 +907,45 @@ describe("makeClusterClient", () => {
       expect(laptop.calls).toEqual(["pullRequestDetail p1 42"]);
     });
 
+    it("Given a pull request with the same number on both machines, when it is searched for, watched and gone on with, then only its own machine is asked", async () => {
+      const { laptop, desktop, client } = await withProjects();
+      const link = { host: "github.com", repository: "acme/shop", number: 42, url: "" };
+      const beta = "beta" as Parameters<TuiClient["linkPullRequest"]>[0];
+
+      await client.listPullRequests(THEIRS, { state: "all", query: "tax" });
+      const { threads } = await client.linkedThreads(ref(THEIRS));
+      expect(threads.map((thread) => thread.projectId as string)).toEqual([THEIRS]);
+      await client.linkPullRequest(beta, link);
+      await client.watchPullRequest(beta, link, false);
+
+      expect(desktop.calls).toEqual([
+        "listPullRequests p1 all tax",
+        "linkedThreads p1 42",
+        "linkPullRequest beta 42",
+        "watchPullRequest beta 42 false",
+      ]);
+      expect(laptop.calls).toEqual([]);
+    });
+
+    it("Given its checkout is in the same folder as this machine's, when its worktrees are listed, followed, made and removed, then its machine does it", async () => {
+      const { laptop, desktop, client } = await clustered();
+      laptop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], [{ id: "alpha" }]));
+      desktop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], [{ id: "beta" }]));
+
+      await client.listRefs("/src/shop", undefined, THEIRS);
+      client.followRefs("/src/shop", () => {}, THEIRS);
+      await client.createWorktree("/src/shop", "main", "tax", THEIRS);
+      await client.removeWorktree("/src/shop", "/trees/tax", THEIRS);
+
+      expect(desktop.calls).toEqual([
+        "listRefs /src/shop",
+        "followRefs /src/shop",
+        "createWorktree /src/shop main tax",
+        "removeWorktree /src/shop /trees/tax",
+      ]);
+      expect(laptop.calls).toEqual([]);
+    });
+
     it("Given its threads and checkouts, when one is snoozed, given a terminal, published or committed, then its machine does it", async () => {
       const { laptop, desktop, client } = await withProjects();
       const beta = "beta" as Parameters<TuiClient["interrupt"]>[0];
@@ -937,6 +1006,36 @@ describe("makeClusterClient", () => {
       await expect(
         client.publishRepository({ cwd: checkout.cwd } as never, THEIRS),
       ).rejects.toThrow(reason);
+      expect(laptop.calls).toEqual([]);
+    });
+
+    it("Given both machines have a checkout at one path, when git works in one's, then its own machine does it, whatever is on screen and also after it left", async () => {
+      const { laptop, desktop, client, setStatus } = await withProjects();
+      laptop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], [{ id: "alpha" }]));
+      const cwd = "/src/shop";
+      const git = (projectId: string) => {
+        const of = projectId as Ref["projectId"];
+        client.subscribeVcsStatus(cwd, () => {}, of)();
+        return [
+          client.runGitStackedAction({ cwd, action: "push" }, undefined, of),
+          client.runGitPull(cwd, of),
+          client.refreshVcsStatus(cwd, of),
+        ];
+      };
+      const asked = ["subscribeVcsStatus", "runGitStackedAction", "runGitPull", "refreshVcsStatus"];
+      const calls = asked.map((method) => `${method} ${cwd}`);
+
+      client.viewProject("p1");
+      await Promise.all(git(THEIRS));
+      expect([desktop.calls.splice(0), laptop.calls]).toEqual([calls, []]);
+      client.viewProject(THEIRS);
+      await Promise.all(git("p1"));
+      expect([desktop.calls, laptop.calls.splice(0)]).toEqual([[], calls]);
+
+      setStatus(cluster([]));
+      await client.clusterStatus();
+      const reason = "This project's MC cannot be reached: desktop has left the cluster.";
+      for (const refused of git(THEIRS)) await expect(refused).rejects.toThrow(reason);
       expect(laptop.calls).toEqual([]);
     });
 

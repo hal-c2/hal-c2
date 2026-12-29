@@ -1,7 +1,8 @@
 defmodule HalC2.Steps.Providers.OpencodeUsage do
   @moduledoc """
   Steps for what OpenCode's own history adds to usage totals, in
-  `features/providers/usage.feature` and `features/settings/usage.feature`, read by the
+  `features/providers/usage.feature`, `features/providers/opencode.feature` and
+  `features/settings/usage.feature`, read by the
   OpenCode plugin the MC comes with (`plugins/opencode`). The histories are databases
   written as OpenCode writes them (`HalC2.Test.OpencodeHistory`), under the scenario's
   home.
@@ -120,6 +121,39 @@ defmodule HalC2.Steps.Providers.OpencodeUsage do
 
     assert [%{"records" => 1, "totals" => %{"outputTokens" => 10}}] = opencode(context.usage)
     assert [_] = sources(context.usage)
+    context
+  end
+
+  # OpenCode's fork writes the earlier replies again, as they were, under ids of its own.
+  step "an OpenCode fork copied earlier replies under new message IDs", context do
+    rates(context, %{})
+    now = System.system_time(:millisecond)
+
+    said = fn id, session, at, input, cost ->
+      data =
+        Map.merge(reply("deepseek", input, 10), %{"cost" => cost, "time" => %{"created" => at}})
+
+      {"message", id, nil, at, data, session}
+    end
+
+    OpencodeHistory.write(default_folder(), [
+      said.("msg_1", "ses_original", now - 3000, 100, 0.5),
+      said.("msg_2", "ses_original", now - 2000, 200, 0.25),
+      said.("msg_3", "ses_fork", now - 3000, 100, 0.5),
+      said.("msg_4", "ses_fork", now - 2000, 200, 0.25),
+      said.("msg_5", "ses_fork", now - 1000, 4000, 0.125)
+    ])
+
+    start(context)
+  end
+
+  step("the user checks usage across both threads", context, do: summary(context))
+
+  step "only requests after the fork add tokens and cost to the original totals", context do
+    assert [%{"records" => 3, "sessions" => 2} = bucket] = opencode(context.usage)
+
+    assert %{"uncachedInputTokens" => 4300, "outputTokens" => 30} = bucket["totals"]
+    assert_in_delta bucket["costUsd"], 0.5 + 0.25 + 0.125, 1.0e-12
     context
   end
 

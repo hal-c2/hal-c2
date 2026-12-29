@@ -156,7 +156,7 @@ Feature: Updating the server, the desktop app and providers
 
     # Upstream #23532: a client that lost its progress connection said the update failed and
     # offered to retry while the server was still installing.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: A client that loses the update's progress does not call it failed
       Given the user started updating "server" and it has begun downloading
       When the client's connection to "server" drops

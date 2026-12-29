@@ -1,4 +1,4 @@
-import { canSnooze, snoozeWakeLabel } from "@hal-c2/client-runtime/state/thread-settled";
+import { snoozeWakeLabel } from "@hal-c2/client-runtime/state/thread-settled";
 import type {
   ShellSidebarDraft,
   ShellSidebarProject,
@@ -20,7 +20,13 @@ import {
   inScope,
 } from "../sidebar.logic.ts";
 import { clip, clipMiddle, padClip } from "../format.ts";
-import { isOwnThread, projectLabel, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
+import { heavyUseWords } from "../heavyUse.ts";
+import {
+  isOwnThread,
+  mayBeSnoozed,
+  projectLabel,
+  type TuiThreadShell,
+} from "../orchestrationV2Adapter.ts";
 import {
   ansi,
   relativeTime,
@@ -138,7 +144,7 @@ export interface TuiSidebarLine {
   readonly key: string;
   /** The shelf a section header toggles. */
   readonly section: string | null;
-  /** Which line of its row this is (an active card has three). */
+  /** Which line of its row this is (an active card has three, four while it uses a lot). */
   readonly part: number;
   readonly text: StyledText;
   /** Inside an active thread's card: padded one cell each side. */
@@ -267,7 +273,7 @@ function toSidebarThread(
         : null,
     wokeAt: visibleWokeAt(thread, now),
     canSettle,
-    canSnooze: thread.childRequest === undefined && canSnooze(thread, { now }),
+    canSnooze: mayBeSnoozed(thread, now),
     section: row.section,
     ...(row.folder === undefined ? {} : { folder: projectKey(row.folder) }),
     projectName: row.projectTitle,
@@ -292,12 +298,18 @@ function rowLines(
   markOf: (thread: TuiThreadShell) => string | null,
 ): StyledText[] {
   const nowMs = Date.parse(now);
+  const hidesHeavy =
+    (row.kind === "section" || row.kind === "folder") && row.heavy
+      ? `${row.heavy} ${row.heavy === 1 ? "uses" : "use"} a lot`
+      : null;
   if (row.kind === "section") {
     const fg = row.section === "snoozed" || selected ? palette.accent : palette.dim;
     const count = row.expanded ? "" : ` (${row.count})`;
     return [
       styled(
-        chunk(`${selected ? "▌" : " "} ${row.expanded ? "▾" : "▸"} ${row.title}${count} ─`, { fg }),
+        chunk(`${selected ? "▌" : " "} ${row.expanded ? "▾" : "▸"} ${row.title}${count}`, { fg }),
+        ...(hidesHeavy ? [chunk(` ${hidesHeavy}`, { fg: palette.warning })] : []),
+        chunk(" ─", { fg }),
       ),
     ];
   }
@@ -335,6 +347,9 @@ function rowLines(
         chunk(" ".repeat(room - Bun.stringWidth(title))),
         chunk(state, { fg: status ? ansi(status.color) : palette.dim }),
       ),
+      ...(hidesHeavy
+        ? [styled(chunk(`    ${padClip(hidesHeavy, width - 4)}`, { fg: palette.warning }))]
+        : []),
     ];
   }
   const status = resolveThreadStatus(row.thread, now);
@@ -348,6 +363,17 @@ function rowLines(
   const trailing = idle ? time : threadStatusText(status, workNowMs);
   const trailingFg = idle ? palette.dim : ansi(status.color);
   const threadTitle = (room: number) => padClip(drawnLabel(row.thread.title, room), room);
+  // Under the title, in words: a mark alone would not say what the machine is short of.
+  const heavy = heavyUseWords(row.thread.heavyUse);
+  const heavyLines = (indent: number, width = innerWidth) =>
+    heavy === null
+      ? []
+      : [
+          styled(
+            chunk(" ".repeat(indent)),
+            chunk(padClip(heavy, Math.max(1, width - indent)), { fg: palette.warning }),
+          ),
+        ];
   if (row.folder !== undefined) {
     // One line under its folder, two cells in; the folder names the project.
     const room = innerWidth - 7 - markText.length - Bun.stringWidth(trailing);
@@ -360,6 +386,7 @@ function rowLines(
         chunk(threadTitle(Math.max(1, room)), { fg: palette.text }),
         chunk(` ${trailing}`, { fg: trailingFg }),
       ),
+      ...heavyLines(6),
     ];
   }
   if (!cardSection(row.section)) {
@@ -372,6 +399,7 @@ function rowLines(
         chunk(threadTitle(titleBudget), { fg: palette.text }),
         chunk(` ${time}`, { fg: palette.dim }),
       ),
+      ...heavyLines(4),
     ];
   }
   const contentWidth = Math.max(6, innerWidth - 2);
@@ -397,6 +425,7 @@ function rowLines(
       chunk(` ${trailing}`, { fg: trailingFg }),
     ),
     styled(chunk(`    ${padClip(detail, detailWidth)}`, { fg: palette.dim })),
+    ...heavyLines(4, contentWidth),
     styled(),
   ];
 }
@@ -622,8 +651,8 @@ export function scrollWindow(
     row.lines.forEach((text, part) => {
       const at = row.top + part;
       if (at < scrollTop || at >= end) return;
-      // The card's padded box is its first two lines; the third is a gap.
-      const inCard = card && part < 2;
+      // The card's padded box is all but its last line, which is a gap.
+      const inCard = card && part < row.lines.length - 1;
       lines.push({
         kind: row.kind,
         key: row.key,

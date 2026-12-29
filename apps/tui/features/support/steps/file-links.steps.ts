@@ -22,6 +22,8 @@ import {
 import { project } from "../fakeClient.ts";
 import { ENVIRONMENT_ID } from "../environment.ts";
 import { resize, settle as settleUi, snapshot } from "../world.ts";
+import { threadOpens } from "./thread-deletion.steps.ts";
+import type { ThreadsWorld } from "./threads.steps.ts";
 
 const FILES: Record<string, string> = { "data/q3.csv": "Region,Total\nNorth,12\nSouth,30\n" };
 
@@ -157,7 +159,7 @@ step("the agent's reply links to {string} in the workspace", async (ctx: TurnWor
   answer(ctx, `The totals are in [the file](${path}).`),
 );
 
-step("the user opens it", (ctx: TurnWorld) => clickText(ctx, "the file"));
+step("the user opens it", (ctx: TurnWorld) => clickText(ctx, ctx.toOpen ?? "the file"));
 
 step("{string} opens in the file viewer as a table", async (ctx: TurnWorld, path: string) => {
   expect(viewer(ctx)).toMatchObject({ path });
@@ -209,7 +211,9 @@ async function expectOpen(ctx: LinkedWorld, path: string, line = 1) {
   );
 }
 
-step("{string} opens", (ctx: LinkedWorld, path: string) => expectOpen(ctx, path));
+step("{string} opens", (ctx: LinkedWorld & ThreadsWorld, name: string) =>
+  ctx.saysYes ? threadOpens(ctx, name) : expectOpen(ctx, name),
+);
 step("{string} opens at line {int}", expectOpen);
 step("{string} in the thread's workspace opens", async (ctx: LinkedWorld, path: string) => {
   await expectOpen(ctx, path);
@@ -218,8 +222,9 @@ step("{string} in the thread's workspace opens", async (ctx: LinkedWorld, path: 
 step("the link opens as written", async (ctx: LinkedWorld) => {
   expect(viewer(ctx)).toMatchObject({
     path: "index.ts",
-    message: `failed to read file: there is no ${ROOT}/index.ts here. Several files here end in index.ts.`,
+    message: `failed to read file: there is no ${ROOT}/index.ts here (looked up in ${ROOT}). Several files here end in index.ts.`,
   });
+  await resize(ctx, 200, 40);
   expect(await snapshot(ctx)).toContain("Several files here end in index.ts.");
 });
 
@@ -294,9 +299,9 @@ step(
   async (ctx: LinkedWorld, machine: string) => {
     await clickText(ctx, "the page after");
     await settleUi(ctx);
-    const message = `failed to read file: there is no ${ROOT}/shots/after.png on ${machine}.`;
+    const message = `failed to read file: there is no ${ROOT}/shots/after.png on ${machine} (looked up in ${ROOT}).`;
     expect(viewer(ctx)).toMatchObject({ path: "shots/after.png", message });
-    expect(await snapshot(ctx)).toContain(`on ${machine}.`);
+    expect(await snapshot(ctx)).toContain(`on ${machine}`);
   },
 );
 

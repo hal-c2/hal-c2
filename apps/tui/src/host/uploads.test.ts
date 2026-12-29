@@ -116,6 +116,14 @@ async function open(ctx: UploadWorld, threadId: string) {
   await settle(ctx);
 }
 
+/** Delete thread t1. The list still names it, as one from before the deletion does. */
+async function deleteThread(ctx: UploadWorld) {
+  ctx.host!.dispatch("thread.delete", { key: threadKey("t1") });
+  ctx.host!.dispatch("thread.delete.confirm");
+  await settle(ctx);
+  expect(callsTo(ctx, "deleteThread")).toHaveLength(1);
+}
+
 /** The messages the MC was given: their thread, their words and the ids of their files. */
 const sent = (ctx: UploadWorld) =>
   callsTo(ctx, "sendReply").map(({ args: [to, text, files] }) => [
@@ -708,6 +716,28 @@ describe("a file nobody holds any more", () => {
     expect(discarded(ctx)).toEqual([]);
     await endUpload(ctx, done("pending-a"));
     expect(discarded(ctx)).toEqual(["pending-a"]);
+  });
+
+  it("is discarded with the message that waits for it when its thread is deleted", async () => {
+    const ctx = await start();
+    await attachByPath(ctx, "design.pdf");
+    await send(ctx, "review this");
+    await deleteThread(ctx);
+    await endUpload(ctx, done("pending-a"));
+    expect(discarded(ctx)).toEqual(["pending-a"]);
+    expect(sent(ctx)).toEqual([]);
+    await open(ctx, "t1");
+    expect([composer(ctx).text, names(ctx)]).toEqual(["", []]);
+  });
+
+  it("is not staged once it was read when its thread is deleted meanwhile", async () => {
+    const { ctx, finish } = await opening();
+    ctx.fake!.override("uploadFile", async () => "pending");
+    await deleteThread(ctx);
+    await finish();
+    expect(callsTo(ctx, "uploadFile")).toEqual([]);
+    await open(ctx, "t1");
+    expect(names(ctx)).toEqual([]);
   });
 });
 

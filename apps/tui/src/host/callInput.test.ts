@@ -8,10 +8,10 @@ import { createCodeColours, readWithTreeSitter } from "./codeColours.ts";
 const colours = createCodeColours();
 
 /** What an opened call shows of its input once its colours are read, without the indent. */
-async function shown(item: Record<string, unknown>, width = 400) {
-  callInputRows(item, width, colours.lines, THEME);
+async function shown(item: Record<string, unknown>, width = 400, row = "") {
+  callInputRows(item, width, colours.lines, THEME, row);
   await colours.settled();
-  return callInputRows(item, width, colours.lines, THEME);
+  return callInputRows(item, width, colours.lines, THEME, row);
 }
 const text = (rows: Awaited<ReturnType<typeof shown>>) =>
   rows
@@ -50,10 +50,15 @@ describe("callInputRows", () => {
   });
 
   it("shows nothing where the row says it all", async () => {
-    expect(await shown(command("bun test cart-1"))).toEqual([]);
+    expect(await shown(command("bun test cart-1"), 400, "⌘ bun test cart-1 ✓")).toEqual([]);
     expect(await shown(command(" \n"))).toEqual([]);
     expect(await shown(tool({}))).toEqual([]);
     expect(await shown(tool(" "))).toEqual([]);
+  });
+
+  it("shows a plain command its row had to clip", async () => {
+    const row = "⌘ bun test ca… ✗ exit 1";
+    expect(text(await shown(command("bun test cart-1"), 400, row))).toBe("bun test cart-1");
   });
 
   it("stops a huge input at 200 rows and says there is more", async () => {

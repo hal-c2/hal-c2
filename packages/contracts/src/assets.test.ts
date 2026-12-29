@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "bun:test";
 
-import { AttachmentCreateUploadUrlInput } from "./assets.ts";
+import { AssetResource, AttachmentCreateUploadUrlInput } from "./assets.ts";
 import {
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
@@ -56,5 +56,20 @@ describe("AttachmentCreateUploadUrlInput", () => {
         sizeBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1,
       }),
     ).toBe(false);
+  });
+});
+
+describe("AssetResource", () => {
+  it("names an image in a Space page by the address the page writes", () => {
+    const isResource = Schema.is(AssetResource);
+    const image = {
+      _tag: "space-page-image",
+      spaceId: "s",
+      pageId: "p",
+      url: "../img/a%20cat.png",
+    };
+    expect(isResource(image)).toBe(true);
+    expect(isResource({ ...image, url: "" })).toBe(false);
+    expect(isResource({ ...image, url: "a".repeat(2049) })).toBe(false);
   });
 });

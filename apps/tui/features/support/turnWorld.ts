@@ -31,6 +31,7 @@ interface Fixture {
   /** The agent processes that ran them, running or stopped. */
   providerSessions?: Fields[];
   providerTurns?: Fields[];
+  attempts?: Fields[];
   /** Fields of the thread itself (interaction mode, model). */
   thread: Fields;
   created: number;
@@ -38,6 +39,8 @@ interface Fixture {
 
 export interface TurnWorld extends ThreadWorld {
   turns?: Fixture;
+  /** What "the user opens it" clicks, when it is not the file the reply links to. */
+  toOpen?: string;
   /** What the MC keeps of each file change's diff, by its item. */
   fileDiffs?: Record<string, string>;
 }
@@ -101,7 +104,7 @@ export function projection(ctx: TurnWorld): OrchestrationV2ThreadProjection {
       ...fixture.thread,
     },
     runs: fixture.runs,
-    attempts: [],
+    attempts: fixture.attempts ?? [],
     nodes: [],
     subagents: fixture.subagents,
     providerSessions: fixture.providerSessions ?? [],
@@ -426,6 +429,8 @@ export interface ShownItem {
   readonly kind: string;
   readonly align: string;
   readonly boxed: boolean;
+  readonly marginTop: number;
+  readonly marginBottom: number;
   readonly lines: ReadonlyArray<ShownLine>;
   /** The rows a collapsed message is cut to; null when it shows in full. */
   readonly clip: { readonly rows: number } | null;

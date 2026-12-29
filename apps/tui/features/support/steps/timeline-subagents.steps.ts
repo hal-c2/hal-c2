@@ -32,10 +32,10 @@ import {
 
 const time = (ms: number) => DateTime.makeUnsafe(new Date(ms));
 
-const CHILD = { id: "thread-child", title: "Tax tests" };
+export const CHILD = { id: "thread-child", title: "Tax tests" };
 
-/** The MC lists the subagent's thread under its parent. */
-async function listChildThread(ctx: TurnWorld) {
+/** The MC lists the subagents' threads under their parent. */
+export async function listChildThread(ctx: TurnWorld, children = [CHILD]) {
   await turns(ctx);
   const current = ctx.fake!.latestShell();
   const parent = current.threads[0]!;
@@ -43,19 +43,19 @@ async function listChildThread(ctx: TurnWorld) {
     ...current,
     threads: [
       ...current.threads,
-      {
+      ...children.map((child) => ({
         ...parent,
-        ...CHILD,
+        ...child,
         lineage: {
           rootThreadId: parent.id,
           parentThreadId: parent.id,
           relationshipToParent: "subagent",
         },
-      },
+      })),
     ],
   } as never);
-  // What the subagent's own thread holds, for when it is opened.
-  ctx.fake!.emitThread({ ...baseThread(), ...CHILD } as never);
+  // What each subagent's own thread holds, for when it is opened.
+  for (const child of children) ctx.fake!.emitThread({ ...baseThread(), ...child } as never);
   await settle();
 }
 
@@ -127,13 +127,14 @@ step("the user reads the message in the parent thread", async (ctx: TurnWorld) =
 
 step("it says which thread it came from", async (ctx: TurnWorld) => {
   const bubble = shownItems(ctx).find((item) => item.kind === "message")!;
-  expect(linesOf(bubble)).toEqual([`↩ from ${CHILD.title}`, "12 tests added"]);
-  expect(plain(bubble.lines[0]!.text)).toBe(`↩ from ${CHILD.title}`);
-  expect(await snapshot(ctx)).toContain(`↩ from ${CHILD.title}`);
+  // One line, as every message another agent sent.
+  expect(linesOf(bubble)).toEqual([`▸ ${CHILD.title} · 12 tests added`]);
+  expect(await snapshot(ctx)).toContain(`▸ ${CHILD.title} · 12 tests added`);
 });
 
 step("the user can open that thread", async (ctx: TurnWorld) => {
-  await clickText(ctx, `↩ from ${CHILD.title}`);
+  await clickText(ctx, `▸ ${CHILD.title}`);
+  await clickText(ctx, "Open thread");
   await settle();
   expect(openThreadId(ctx)).toBe(CHILD.id);
   expect(hostState(ctx, "page").title).toBe(CHILD.title);
@@ -142,7 +143,7 @@ step("the user can open that thread", async (ctx: TurnWorld) => {
 // --- what the MC sent the agent for itself ---------------------------------------------
 
 /** A run the MC started for the agent: its message carries the notification its item shows. */
-async function startNotifiedRun(ctx: TurnWorld, text: string, notification: object) {
+export async function startNotifiedRun(ctx: TurnWorld, text: string, notification: object) {
   const run = await startRun(ctx);
   const fixture = await turns(ctx);
   Object.assign(fixture.messages.at(-1)!, { text, notification });
@@ -320,7 +321,7 @@ step("a thread stored the agent's own wake-up as a user message", async (ctx: Tu
 // --- a subagent's latest word ----------------------------------------------------------
 
 /** The subagent's row, opening the work group it sits in when that is closed. */
-async function subagentRow(ctx: TurnWorld) {
+export async function subagentRow(ctx: TurnWorld) {
   const find = () =>
     lastOf(ctx, "work")
       .lines.map((line) => plain(line.text))
@@ -333,7 +334,7 @@ async function subagentRow(ctx: TurnWorld) {
   return find();
 }
 
-const SUBAGENT = {
+export const SUBAGENT = {
   subagentId: "task-1",
   origin: "app_owned",
   driver: "codex",
@@ -653,16 +654,20 @@ step(
 
 // --- a subagent's question on its parent -----------------------------------------------
 
-interface AskingWorld extends TurnWorld {
+export interface AskingWorld extends TurnWorld {
   /** The subagent's own thread, streamed by the same client. */
   child?: TurnWorld;
   sentAnswer?: Promise<void>;
 }
 
 /** The MC's rows of the parent and its subagent, with what the client makes of them together. */
-async function sendFamilyRows(ctx: AskingWorld) {
+export async function sendFamilyRows(ctx: AskingWorld) {
   const { child } = ctx;
-  const asked = child!.turns!.requests.find((request) => request.status === "pending");
+  /** The request each thread itself waits on, as the MC lists it. */
+  const waitsOn = (world: TurnWorld) => {
+    const asked = world.turns!.requests.find((request) => request.status === "pending");
+    return asked ? { id: asked.id, kind: asked.kind, createdAt: asked.createdAt } : null;
+  };
   const snapshot = ctx.fake!.latestShell();
   ctx.fake!.emitShell({
     ...snapshot,
@@ -670,16 +675,14 @@ async function sendFamilyRows(ctx: AskingWorld) {
       snapshotSequence: 1,
       projects: [],
       threads: [
-        mcThreadRow(ctx, {}),
+        mcThreadRow(ctx, { pendingRuntimeRequest: waitsOn(ctx) }),
         mcThreadRow(child!, {
           lineage: {
             rootThreadId: ctx.thread!.id,
             parentThreadId: ctx.thread!.id,
             relationshipToParent: "subagent",
           },
-          pendingRuntimeRequest: asked
-            ? { id: asked.id, kind: "user_input", createdAt: asked.createdAt }
-            : null,
+          pendingRuntimeRequest: waitsOn(child!),
         }),
       ],
       archivedThreads: [],

@@ -242,6 +242,39 @@ defmodule HalC2.Projection.ShellTest do
              "kind" => "approval",
              "createdAt" => "2026-09-01T10:30:00.000Z"
            }
+
+    # It is not the only one, so the row has them all.
+    assert Enum.map(shell["pendingRuntimeRequests"], & &1["id"]) == ~w(newest tie old new)
+
+    # What waits on the user: not a token refresh. An older MC's row has the newest alone.
+    refresh = %{"id" => "r", "kind" => "auth_refresh"}
+    row = Map.update!(shell, "pendingRuntimeRequests", &[refresh | &1])
+    assert Enum.map(Shell.user_requests(row), & &1["id"]) == ~w(newest tie old new)
+    older = Map.delete(shell, "pendingRuntimeRequests")
+    assert [%{"id" => "newest"}] = Shell.user_requests(older)
+    assert Shell.user_requests(%{older | "pendingRuntimeRequest" => refresh}) == []
+    assert Shell.user_requests(%{older | "pendingRuntimeRequest" => nil}) == []
+  end
+
+  test "a pending request for a secret says so, without what it asks for" do
+    request = %{
+      "id" => "secret",
+      "kind" => "user_input",
+      "status" => "pending",
+      "createdAt" => "2026-09-01T10:00:00.000Z",
+      "secret" => %{"label" => "Deploy token", "reason" => "To deploy"}
+    }
+
+    shell = Shell.thread_shell(state([{"thread", @thread}, {"runtime-request", request}]))
+
+    assert shell["pendingRuntimeRequest"] == %{
+             "id" => "secret",
+             "kind" => "user_input",
+             "createdAt" => "2026-09-01T10:00:00.000Z",
+             "secret" => true
+           }
+
+    refute Map.has_key?(shell, "pendingRuntimeRequests")
   end
 
   test "only an active proposed plan is actionable" do

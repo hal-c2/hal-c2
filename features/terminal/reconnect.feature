@@ -64,7 +64,7 @@ Feature: Reattaching to terminals
       Then the running program sees 130 columns and 40 rows
 
     # Upstream #24352: each client draws the shared size, clamped to the room it has.
-    @backlog @desktop @mobile @tui
+    @backlog-desktop @backlog-mobile @desktop @mobile @tui
     Scenario: A client draws a shared terminal at the size its program sees
       Given a terminal is shared at 50 columns and 15 rows
       When the user opens it on a client with room for more
@@ -121,7 +121,7 @@ Feature: Reattaching to terminals
 
     # Upstream #29696: after the connection dropped and came back, the MC sized the terminal as when
     # it was first opened and the client never sent its size again.
-    @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile
     Scenario: A terminal fits its pane again after the client reconnects
       Given a client attached to a running terminal and then made its pane larger
       When the client's connection drops and comes back
@@ -169,7 +169,7 @@ Feature: Reattaching to terminals
       And a client attaching afterwards receives a snapshot that already includes the exit
 
     # Upstream #33942: attaching to a terminal with a large server history sent megabytes that clients immediately discarded.
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario: Attaching to a terminal replays only up to the client's history limit
       Given a terminal has several megabytes of retained output on the MC
       When a client attaches with a 512 KiB history limit
@@ -297,14 +297,14 @@ Feature: Reattaching to terminals
       Then the colour change is applied and no stray characters appear
 
     # Upstream #36355: non-ASCII text ending an incomplete CSI survives replay.
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario: Non-ASCII text ending an incomplete CSI survives replay
       Given the terminal prints an unfinished CSI followed by "é build done"
       When the user reconnects to the session
       Then the replay includes "é build done"
 
     # Upstream #36368: trimmed history starts outside terminal control sequences.
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario: Trimmed history starts outside terminal control sequences
       Given the history limit cuts through a long window title command followed by "OK"
       When the user reconnects to the terminal
@@ -384,7 +384,7 @@ Feature: Reattaching to terminals
       Then the OSC sequence stays intact until its actual BEL or ESC backslash terminator
 
     # Upstream #35537: tertiary Device Attributes (CSI = c / CSI = 0 c) queries were left in replay history and caused terminal emulators to emit replies on attach.
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario: Tertiary device-attribute queries are stripped before terminal history is replayed
       Given a terminal's recorded history contains a tertiary device-attribute query
       When a client attaches to that terminal

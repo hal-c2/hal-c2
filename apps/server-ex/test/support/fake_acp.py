@@ -122,6 +122,10 @@ def save(sid, msgs):
 def directory_file(sid):
     return os.path.join(SESSIONS, "%s.dir" % sid)
 
+# Whether the store has `sid`, with or without messages.
+def known(sid):
+    return os.path.exists(os.path.join(SESSIONS, "%s.json" % sid)) or os.path.exists(directory_file(sid))
+
 def set_directory(sid, cwd):
     os.makedirs(SESSIONS, exist_ok=True)
     with open(directory_file(sid), "w") as f:
@@ -165,6 +169,12 @@ class Api(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def handle_any(self, method):
+        # A session that is not in the store can be neither read nor forked.
+        parts = self.path.partition("?")[0].strip("/").split("/")
+        reads = method == "GET" and len(parts) == 2 and parts[1] != "status"
+        if parts[0] == "session" and (reads or parts[2:] == ["fork"]) and not known(parts[1]):
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            return self.reply(404, {"message": "Session not found: %s" % parts[1]})
         if asks.handle(self, method):
             return
         length = int(self.headers.get("content-length") or 0)
@@ -284,6 +294,11 @@ def finish_turn(pid, sid, allowed=True):
         update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "msg-1", "content": {"type": "text", "text": part}})
     end_prompt(pid, sid)
 
+def agent_rules():
+    # The permission rules of the agent OpenCode's own configuration makes the default.
+    config = json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT") or "{}")
+    return config.get("agent", {}).get(config.get("default_agent"), {}).get("permission")
+
 def answer_title():
     # Text generation: log what the agent was allowed, then answer the schema's keys.
     global titling
@@ -294,6 +309,7 @@ def answer_title():
     with open(os.environ["FAKE_TEXT_LOG"], "a") as f:
         f.write(json.dumps({"acp": INSTANCE, "argv": sys.argv[1:], "cwd": cwd, "listing": os.listdir(cwd),
                             "prompt": text, "model": model, "refused": answers,
+                            "rules": agent_rules(),
                             "account": os.environ.get("FAKE_CURSOR_ACCOUNT"),
                             "images": titling_images}) + "\n")
     out = {"title": "%s title" % INSTANCE, "needsRefinement": False}

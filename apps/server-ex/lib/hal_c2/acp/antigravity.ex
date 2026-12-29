@@ -450,7 +450,7 @@ defmodule HalC2.Acp.Antigravity do
   defp require_node do
     found =
       case Application.get_env(:hal_c2, :antigravity_node, :find) do
-        :find -> System.find_executable("node")
+        :find -> HalC2.Executable.find("node")
         false -> nil
         path -> path
       end
@@ -580,7 +580,7 @@ defmodule HalC2.Acp.Antigravity do
       # A review's sandbox clears what the MC inherited itself, and sets the key of its
       # own gateway, which `env -u` would take away again.
       cleared =
-        if review?, do: [], else: [System.find_executable("env") | List.flatten(unset)]
+        if review?, do: [], else: [HalC2.Executable.find("env") | List.flatten(unset)]
 
       {:ok, cleared ++ [found.executable | args], env}
     end
@@ -740,8 +740,11 @@ defmodule HalC2.Acp.Antigravity do
 
   # --- timeouts and the preferred model ------------------------------------------
 
-  @doc "How long a health check waits for the runtime, in milliseconds."
-  def health_timeout, do: Application.get_env(:hal_c2, :antigravity_health_timeout_ms, 90_000)
+  @doc "How long a health check of `instance` waits for the runtime, in milliseconds."
+  def health_timeout(instance) do
+    default = Application.get_env(:hal_c2, :antigravity_health_timeout_ms, 90_000)
+    HalC2.ProbeTimeout.ms("antigravity", instance, default)
+  end
 
   @doc "How long a model refresh waits for the runtime, in milliseconds."
   def model_refresh_timeout,

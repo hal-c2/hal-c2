@@ -16,6 +16,12 @@ export const mc = (ctx: World): FakeSettingsMc => (ctx.fake ?? useClient(ctx)).s
 export const sectionState = (ctx: World) =>
   ctx.host!.state.get("settingsSection") as TuiSettingsSectionState;
 
+/** The projects the Projects page lists ("api · Build box"), by the rows a user can open. */
+export const listedProjects = (ctx: World) =>
+  sectionState(ctx)
+    .rows.filter((row) => row.id.startsWith("project-"))
+    .map((row) => row.text.trim().split(/\s{2,}/)[0]!);
+
 /** Another machine in this MC's cluster; `syncMembers` lists it as a member. */
 export interface FakeLink {
   readonly id: string;
@@ -30,8 +36,8 @@ export interface FakeLink {
 export interface SettingsFixture {
   /** Project ids are their titles ("api"); empty leaves the fake client's default shell. */
   readonly projects: string[];
-  /** The projects' threads as the shell lists them: [project id, title]. */
-  threads?: Array<[string, string]>;
+  /** The projects' threads as the shell lists them: [project id, title, the model if it matters]. */
+  threads?: Array<[string, string, { instanceId: string; model: string }?]>;
   readonly links: FakeLink[];
   /** This machine as its descriptor names it. */
   readonly local: {
@@ -174,10 +180,11 @@ export async function connected(ctx: SettingsWorld): Promise<void> {
     fake.emitConnection("connected");
     fake.emitShell(
       shell(
-        (ctx.settingsFixture?.threads ?? []).map(([projectId, title]) => ({
+        (ctx.settingsFixture?.threads ?? []).map(([projectId, title, modelSelection]) => ({
           id: `thread-${title}`,
           projectId,
           title,
+          ...(modelSelection ? { modelSelection } : {}),
           updatedAt: "2026-07-13T00:00:00.000Z",
           session: { status: "idle" },
           latestTurn: null,

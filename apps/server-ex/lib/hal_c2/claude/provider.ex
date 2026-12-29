@@ -907,7 +907,7 @@ defmodule HalC2.Claude.Provider do
         %{cli: path, id: nil}
       )
 
-    case run_check(exe, ["auth", "status"], env) do
+    case run_check(id, exe, ["auth", "status"], env) do
       {:ok, %{stdout: output}} ->
         case JSON.decode(String.trim(output)) do
           {:ok, %{"loggedIn" => true}} -> :signed_in
@@ -927,9 +927,10 @@ defmodule HalC2.Claude.Provider do
 
   # A health check's run of the CLI. One still running at the deadline is ended, by
   # force when it ignores SIGTERM (`HalC2.Command.run/3`), so none is left behind.
-  defp run_check(exe, args, env) do
+  defp run_check(id, exe, args, env) do
     env = HalC2.Subprocess.Env.probe_vars() ++ Enum.to_list(env)
-    timeout = Application.get_env(:hal_c2, :claude_health_timeout_ms, @health_timeout)
+    default = Application.get_env(:hal_c2, :claude_health_timeout_ms, @health_timeout)
+    timeout = HalC2.ProbeTimeout.ms("claudeAgent", id, default)
     HalC2.Command.run(exe, args, [env: env, timeout: timeout] ++ check_dir())
   end
 
@@ -983,7 +984,7 @@ defmodule HalC2.Claude.Provider do
   # another copy may run through that by now.
   defp launcher(id, path) do
     with [exe | _] <- command(id),
-         found when is_binary(found) <- System.find_executable(exe),
+         found when is_binary(found) <- HalC2.Executable.find(exe),
          true <- HalC2.ProviderCli.target(id, found) != found do
       found
     else
@@ -1053,7 +1054,7 @@ defmodule HalC2.Claude.Provider do
 
         health =
           try do
-            probe_version(path)
+            probe_version(id, path)
           rescue
             _ -> {:error, "Failed to execute Claude Agent CLI health check.", nil}
           end
@@ -1065,8 +1066,8 @@ defmodule HalC2.Claude.Provider do
     end
   end
 
-  defp probe_version(path) do
-    case run_check(path, ["--version"], []) do
+  defp probe_version(id, path) do
+    case run_check(id, path, ["--version"], []) do
       {:ok, %{code: 0} = ran} ->
         {:ok, version_token(ran.stdout <> ran.stderr) || "unknown"}
 
@@ -1092,7 +1093,7 @@ defmodule HalC2.Claude.Provider do
   end
 
   defp not_run(path) do
-    if System.find_executable(path),
+    if HalC2.Executable.find(path),
       do: {:error, "Failed to execute Claude Agent CLI health check.", nil},
       else: {:error, "Claude Agent CLI (`claude`) was not found on PATH.", nil}
   end
@@ -1266,7 +1267,7 @@ defmodule HalC2.Claude.Provider do
             {:EXIT, ^session, reason} ->
               HalC2.ProviderCli.failover(started, reason)
           after
-            @probe_timeout -> :error
+            HalC2.ProbeTimeout.ms("claudeAgent", id, @probe_timeout) -> :error
           end
 
         if match?({:ok, _, _}, result),
@@ -2301,7 +2302,7 @@ defmodule HalC2.Claude.Provider do
   # The instance's `claude` on this machine, or nil when it names nothing.
   defp executable(id) do
     with [executable | _] <- command(id),
-         path when is_binary(path) <- System.find_executable(executable),
+         path when is_binary(path) <- HalC2.Executable.find(executable),
          do: HalC2.ProviderCli.target(id, path),
          else: (_ -> nil)
   end
@@ -2461,7 +2462,7 @@ defmodule HalC2.Claude.Provider do
 
       _ ->
         version =
-          case probe_version(path) do
+          case probe_version("claudeAgent", path) do
             {:ok, version} -> version
             {:error, _message, version} -> version || "unknown"
           end

@@ -591,7 +591,7 @@ export function fakeClient({
       };
     },
     peekThread: (threadId: string) => details.get(threadId) ?? null,
-    readSettledThreads: async () => {},
+    readSettledThreads: async () => [],
     findThread: async () => "missing",
     subscribeVcsStatus: (_cwd: string, onStatus: (status: VcsStatusResult) => void) => {
       vcsSubscribers.add(onStatus);
@@ -686,10 +686,11 @@ export function fakeClient({
       setInteractionMode ?? echo((interactionMode) => ({ interactionMode }) as never),
     setRuntimeMode: echo((runtimeMode) => ({ runtimeMode }) as never),
     setThreadModel: echo((modelSelection) => ({ modelSelection }) as never) as never,
-    interrupt: async () => {},
+    interrupt: async () => true,
     // Every fake thread has a run to stop unless a step says otherwise.
     interruptibleRun: async (threadId: string) => `run-${threadId}`,
     stopWithoutRun: async () => {},
+    stopSubagent: async () => {},
     resumeQueue: async () => {},
     allowSandboxHost: async () => {},
     sendQueuedNow: async () => {},
@@ -743,6 +744,8 @@ export function fakeClient({
       for (const event of fakeGitProgress(input)) onProgress?.(event);
       return settleGit(gitOutcome.kind === "succeed" ? (gitOutcome.result ?? null) : null);
     },
+    // One machine: a scenario with several overrides it.
+    onMachine: () => undefined,
     runGitPull: (cwd: string) => (runGitPull ? runGitPull(cwd) : settleGit(undefined)),
   } as unknown as TuiClient;
   const calls: FakeClientCall[] = [];

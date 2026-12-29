@@ -46,7 +46,8 @@ defmodule HalC2.SourceControl do
   @doc """
   `server.discoverSourceControl`. The tools are asked together, each command within
   `HalC2.SourceControl.Probe.timeout/1`, and one found working is not asked again for a
-  few seconds (`HalC2.SourceControl.RecentTools`).
+  few seconds (`HalC2.SourceControl.RecentTools`). Each hosting provider says whether it is
+  offered when a project is added or published (`HalC2.SourceControl.Offered`).
   """
   def discover(_input \\ %{}) do
     HalC2.LoginShell.Refresh.refresh()
@@ -92,16 +93,18 @@ defmodule HalC2.SourceControl do
     # Each command a probe runs is bounded, so these end on their own.
     {github_gitlab, azure} = providers |> Task.await_many(:infinity) |> Enum.split(2)
 
+    found =
+      github_gitlab ++
+        [Task.await(forgejo, :infinity)] ++ azure ++ [bitbucket_result(bitbucket)]
+
     {:ok,
      %{
        "versionControlSystems" => Task.await_many(vcs, :infinity),
-       "sourceControlProviders" =>
-         github_gitlab ++
-           [Task.await(forgejo, :infinity)] ++ azure ++ [bitbucket_result(bitbucket)]
+       "sourceControlProviders" => HalC2.SourceControl.Offered.mark(found)
      }}
   end
 
-  defp find(exe), do: System.find_executable(command(exe))
+  defp find(exe), do: HalC2.Executable.find(command(exe))
 
   # The logins saved in Settings a tool is asked with, so an answer is kept only while they
   # stay the same.
@@ -461,7 +464,7 @@ defmodule HalC2.SourceControl do
 
   # The path of `exe` when it was found but is built for another processor, else nil.
   defp other_processor(exe) do
-    path = System.find_executable(command(exe))
+    path = HalC2.Executable.find(command(exe))
     if path && built_for_another_processor?(path), do: path
   end
 
@@ -481,7 +484,7 @@ defmodule HalC2.SourceControl do
     end
   end
 
-  # Reads the first bytes of an executable System.find_executable found on PATH,
+  # Reads the first bytes of an executable HalC2.Executable.find found on PATH,
   # never a path a client sent.
   # sobelow_skip ["Traversal.FileModule"]
   defp read_header(path) do

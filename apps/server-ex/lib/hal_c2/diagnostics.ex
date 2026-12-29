@@ -119,7 +119,7 @@ defmodule HalC2.Diagnostics do
   defp stop_process(name, pid, rows) do
     command = codex_command(rows, pid)
     if command, do: HalC2.Codex.ThreadRuntime.command_stop(command, :sent)
-    result = System.cmd("kill", ["-#{name}", "#{pid}"], stderr_to_stdout: true)
+    result = HalC2.Executable.cmd("kill", ["-#{name}", "#{pid}"], stderr_to_stdout: true)
 
     if command && not match?({_, 0}, result),
       do: HalC2.Codex.ThreadRuntime.command_stop(command, :failed)
@@ -152,7 +152,7 @@ defmodule HalC2.Diagnostics do
       with {:error, _} <- File.read("/proc/#{pid}/environ"),
            {:unix, :darwin} <- :os.type(),
            {out, 0} <-
-             System.cmd("ps", ~w(-E -ww -o command= -p #{pid}), stderr_to_stdout: true) do
+             HalC2.Executable.cmd("ps", ~w(-E -ww -o command= -p #{pid}), stderr_to_stdout: true) do
         {:ok, String.replace(out, ~r/\s+/, <<0>>)}
       end
 
@@ -958,7 +958,10 @@ defmodule HalC2.Diagnostics do
   defp tree(root) do
     format = "pid=,ppid=,pgid=,stat=,%cpu=,rss=,vsz=,time=,etime=,lstart=,command="
 
-    case System.cmd("ps", ["-axo", format], stderr_to_stdout: true, env: [{"LC_ALL", "C"}]) do
+    case HalC2.Executable.cmd("ps", ["-axo", format],
+           stderr_to_stdout: true,
+           env: [{"LC_ALL", "C"}]
+         ) do
       {out, 0} ->
         # `ps` is a child of the MC and lists itself; its row is not a process the MC started.
         rows =
@@ -1075,8 +1078,8 @@ defmodule HalC2.Diagnostics do
     _ -> 0
   end
 
-  # `ps` cumulative CPU time: `[[dd-]hh:]mm:ss[.cc]`.
-  defp cpu_time_ms(time) do
+  @doc "`ps`'s cumulative CPU time, `[[dd-]hh:]mm:ss[.cc]`, in milliseconds; 0 when unreadable."
+  def cpu_time_ms(time) do
     {days, clock} =
       case String.split(time, "-") do
         [days, clock] -> {String.to_integer(days), clock}
@@ -1149,7 +1152,7 @@ defmodule HalC2.Diagnostics do
     case :os.type() do
       {:unix, :darwin} ->
         page = sysctl("hw.pagesize")
-        {out, _} = System.cmd("vm_stat", [])
+        {out, _} = HalC2.Executable.cmd("vm_stat", [])
 
         pages =
           for name <- ["Pages free", "Pages inactive", "Pages speculative"],
@@ -1173,7 +1176,7 @@ defmodule HalC2.Diagnostics do
   end
 
   defp sysctl(key) do
-    {out, 0} = System.cmd("sysctl", ["-n", key])
+    {out, 0} = HalC2.Executable.cmd("sysctl", ["-n", key])
     String.to_integer(String.trim(out))
   end
 

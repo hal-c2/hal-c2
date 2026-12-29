@@ -439,7 +439,7 @@ Feature: Thread lifecycle in the orchestration engine
     And earlier turns can still be loaded
 
   # Upstream #24442: concurrent intake could assign a user message a later run ordinal than an agent message sent after it.
-  @backlog @mc
+  @mc
   Scenario: Concurrent messages on a thread keep their arrival order across lineage reads
     Given a user message arrives on a thread just before an agent message is dispatched on the same thread
     When both messages are accepted concurrently

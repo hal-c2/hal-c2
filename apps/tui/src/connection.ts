@@ -64,6 +64,7 @@ import {
   type VcsStatusResult,
   type VcsSwitchRefResult,
   McSettingsDocument,
+  NodeId,
   RunId,
   type OrchestrationV2LimitRecoveryUpdate,
   type OrchestrationV2ThreadProjection,
@@ -110,6 +111,7 @@ import {
   startThreadTurn,
   revertThreadCheckpoint,
   stopThreadSession,
+  stopSubagent,
   stopThreadWithoutRun,
   unarchiveThread as unarchiveThreadOp,
   unsettleThread as unsettleThreadOp,
@@ -157,6 +159,7 @@ import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -193,6 +196,8 @@ export interface TuiThreadPage {
   readonly error?: string | null;
   /** Why the thread's MC cannot be reached (it left the cluster); the cluster client says so. */
   readonly unreachable?: string | null;
+  /** The MC still sends what the thread missed while this client was away. */
+  readonly catchingUp?: boolean;
 }
 
 export function historyToPage(
@@ -793,6 +798,7 @@ export type ProjectAdder = Pick<
   | "cloneRepository"
   | "createProject"
   | "createNewProject"
+  | "getServerConfig"
 >;
 
 export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
@@ -873,8 +879,9 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   /**
    * Reads settled threads the shell left out (`TuiShellSnapshot.settledLeftOut`) into it: the
    * next older ones of some projects, those whose title has the query, or threads by id.
+   * Gives the ids of those it read.
    */
-  readonly readSettledThreads: (ask: SettledAsk) => Promise<void>;
+  readonly readSettledThreads: (ask: SettledAsk) => Promise<ReadonlyArray<string>>;
   /**
    * What the MC has under a thread id the list does not show, and lists it if it is an
    * older settled one the shell left out: "missing" when it has no
@@ -905,12 +912,16 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
       readonly terminalId: string;
       readonly cwd: string;
       readonly worktreePath: string | null;
-      readonly cols: number;
-      readonly rows: number;
+      /** The room for it, asked at every attach: a connection that comes back attaches again. */
+      readonly size: () => { readonly cols: number; readonly rows: number };
+      /** The most history a snapshot replays, its newest. */
+      readonly maxHistoryBytes?: number;
       /** What a shell started by this attach finds in its environment. */
       readonly env?: Readonly<Record<string, string>>;
     },
     onEvent: (event: TerminalAttachStreamEvent, ack?: (sequence: number) => void) => void,
+    /** The MC refused the attach; it is asked again when the connection comes back. */
+    onRefused?: (error: unknown) => void,
   ) => () => void;
   /** Start the terminal's shell (again, when it has ended) so a command can be written to it. */
   readonly terminalOpen: (input: {
@@ -967,11 +978,13 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   ) => Promise<void>;
   /**
    * Stop a thread's run and what it delegated (`run.interrupt`, `stopDelegated`):
-   * `runId`, else the one `interruptibleRun` names; nothing is sent when there is none.
+   * `runId`, else the one `interruptibleRun` names. False when there is none: nothing is sent.
    */
-  readonly interrupt: (threadId: ThreadId, runId?: string) => Promise<void>;
+  readonly interrupt: (threadId: ThreadId, runId?: string) => Promise<boolean>;
   /** Stop a worker's thread that has no run to interrupt (`run.interrupt` without a run). */
   readonly stopWithoutRun: (threadId: ThreadId) => Promise<void>;
+  /** Stop one subagent the provider runs in `runId`, and nothing else (`subagent.stop`). */
+  readonly stopSubagent: (threadId: ThreadId, runId: string, subagentId: string) => Promise<void>;
   /** The run an interrupt would stop now: the active run, or one with background work. */
   readonly interruptibleRun: (threadId: ThreadId) => Promise<string | null>;
   /** Force stops a run whose agent did not answer its Stop (`run.force-stop`); user only. */
@@ -1085,10 +1098,14 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     turnCount: number,
     restoreFiles?: boolean,
   ) => Promise<void>;
-  /** Live git status for a worktree (folded from the snapshot/local/remote stream). */
+  /**
+   * Live git status for a worktree (folded from the snapshot/local/remote stream). Here and in
+   * the git calls below, `projectId` says whose checkout it is: two machines can have one path.
+   */
   readonly subscribeVcsStatus: (
     cwd: string,
     onStatus: (status: VcsStatusResult) => void,
+    projectId?: ProjectId,
   ) => () => void;
   /** The clones the MC that holds `cwd` runs for new projects: all of them now, then on every change. */
   readonly subscribeProjectClones: (
@@ -1110,9 +1127,10 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     },
     /** Sees each phase, hook and line of hook output as the server reports it. */
     onProgress?: (event: GitActionProgressEvent) => void,
+    projectId?: ProjectId,
   ) => Promise<GitRunStackedActionResult | null>;
   /** Pull the worktree's branch from its upstream. */
-  readonly runGitPull: (cwd: string) => Promise<void>;
+  readonly runGitPull: (cwd: string, projectId?: ProjectId) => Promise<void>;
   /** Fetch the unified diff for the turn that produced the given checkpoint. */
   readonly getTurnDiff: (threadId: ThreadId, toTurnCount: number) => Promise<string>;
   /** Fetch the cumulative diff of all changes in the thread up to `toTurnCount`. */
@@ -1146,13 +1164,24 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
    * it is (`files.localPath`).
    */
   readonly localPathFor: (path: string, environmentId?: string) => Promise<LocalPath>;
-  /** The first branches of the folder, or of those `query` finds; `nextCursor` says there are more. */
-  readonly listRefs: (cwd: string, query?: string) => Promise<VcsListRefsResult>;
+  /**
+   * The first branches of the folder, or of those `query` finds; `nextCursor` says there are
+   * more. In a cluster `projectId` says whose checkout `cwd` is, here and in `followRefs`.
+   */
+  readonly listRefs: (
+    cwd: string,
+    query?: string,
+    projectId?: string,
+  ) => Promise<VcsListRefsResult>;
   /**
    * The refs of `cwd` again on each connection after this one, for a list on screen: a branch
    * may have been made while the client was away. A read that fails is retried without a word.
    */
-  readonly followRefs: (cwd: string, onListed: (listed: VcsListRefsResult) => void) => () => void;
+  readonly followRefs: (
+    cwd: string,
+    onListed: (listed: VcsListRefsResult) => void,
+    projectId?: string,
+  ) => () => void;
   /** Switch the selected checkout to a ref before creating a thread in it. */
   readonly switchRef: (cwd: string, refName: string) => Promise<VcsSwitchRefResult>;
   readonly terminalWrite: (threadId: ThreadId, terminalId: string, data: string) => Promise<void>;
@@ -1537,10 +1566,10 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     subscribeThread: (threadId, onThread) =>
       readThread(threadId, (state) => {
         if (Option.isSome(state.data)) {
-          onThread(
-            presentTuiThread(state.data.value),
-            historyToPage(state.history, state.data.value.runs),
-          );
+          onThread(presentTuiThread(state.data.value), {
+            ...historyToPage(state.history, state.data.value.runs),
+            catchingUp: state.status === "synchronizing",
+          });
         }
       }),
 
@@ -1580,19 +1609,21 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
 
     peekThread: (threadId) => latestThreads.get(threadId as string) ?? null,
 
-    subscribeTerminal: (input, onEvent) => {
-      const stream = subscribeDynamicWithSession(WS_METHODS.terminalAttach, () =>
-        Effect.succeed({
-          threadId: input.threadId,
-          terminalId: input.terminalId,
-          cwd: input.cwd,
-          worktreePath: input.worktreePath,
-          cols: input.cols,
-          rows: input.rows,
-          ...(input.env ? { env: input.env } : {}),
-          restartIfNotRunning: true,
-          acks: true,
-        }),
+    subscribeTerminal: ({ size, maxHistoryBytes, env, ...input }, onEvent, onRefused) => {
+      const stream = subscribeDynamicWithSession(
+        WS_METHODS.terminalAttach,
+        () =>
+          Effect.sync(() => ({
+            ...input,
+            ...size(),
+            ...(maxHistoryBytes ? { maxHistoryBytes: PositiveInt.make(maxHistoryBytes) } : {}),
+            ...(env ? { env } : {}),
+            restartIfNotRunning: true,
+            acks: true,
+          })),
+        {
+          onExpectedFailure: (cause) => Effect.sync(() => onRefused?.(Cause.squash(cause))),
+        },
       ).pipe(
         Stream.tap(([session, event]) =>
           Effect.sync(() =>
@@ -1754,11 +1785,21 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         interruptThreadTurn({
           threadId,
           ...(runId === undefined ? {} : { runId: RunId.make(runId) }),
-        }).pipe(Effect.asVoid),
+          // A command the MC took has a sequence of its own; 0 is no command sent.
+        }).pipe(Effect.map(({ sequence }) => sequence > 0)),
       ),
 
     stopWithoutRun: (threadId) =>
       runtime.runPromise(stopThreadWithoutRun({ threadId }).pipe(Effect.asVoid)),
+
+    stopSubagent: (threadId, runId, subagentId) =>
+      runtime.runPromise(
+        stopSubagent({
+          threadId,
+          runId: RunId.make(runId),
+          subagentId: NodeId.make(subagentId),
+        }).pipe(Effect.asVoid),
+      ),
 
     interruptibleRun: (threadId) =>
       runtime.runPromise(

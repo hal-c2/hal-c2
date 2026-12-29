@@ -11,13 +11,14 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { KeyEvent } from "@opentui/core";
 import type { QmlObject } from "opentui-qml";
-import { testQml, type QmlTestApp } from "opentui-qml/testing";
+import { testQml, type QmlTestApp, type TestQmlOptions } from "opentui-qml/testing";
 
 import { memoryWorkingSection } from "../../src/host/workingSectionSetting.ts";
 import { drawnTypes } from "../../src/host/drawnTypes.ts";
 import { createHost, type Host, type HostOptions } from "../../src/host/host.ts";
 import { enginePluginPort } from "../../src/host/plugins.ts";
 import { filePromptStash } from "../../src/host/promptStash.ts";
+import { fileSpaceDrafts } from "../../src/host/spaceDraftStore.ts";
 import {
   editAtPromptCursor,
   movePromptCursorToEnd,
@@ -44,6 +45,8 @@ export interface BootOptions {
   context?: Record<string, unknown>;
   /** Extra singletons next to Shell and Theme. */
   singletons?: Record<string, unknown>;
+  /** Runs QML timers and `Qt.callLater` instead of the test app's own clock. */
+  scheduler?: NonNullable<TestQmlOptions["scheduler"]>;
 }
 
 export interface World extends StepContext {
@@ -99,6 +102,8 @@ export interface World extends StepContext {
   stashDir?: string;
   /** Set at any time: writes the stash's files instead of the disk. */
   writeStash?: (path: string, data: string | Uint8Array) => void;
+  /** Where unsaved text of Spaces' pages goes; a client started again with it has it. */
+  spaceDraftsDir?: string;
   /** Where downloads go (made on first write, removed after the scenario), never ~/Downloads. */
   downloadsDir?: string;
 }
@@ -133,10 +138,16 @@ export async function boot(
     `tui-stash-${process.pid}-${NodeCrypto.randomUUID()}`,
   ));
   ctx.cleanups.push(() => NodeFS.rmSync(stashDir, { recursive: true, force: true }));
+  const spaceDraftsDir = (ctx.spaceDraftsDir ??= NodePath.join(
+    NodeOS.tmpdir(),
+    `tui-space-drafts-${process.pid}-${NodeCrypto.randomUUID()}`,
+  ));
+  ctx.cleanups.push(() => NodeFS.rmSync(spaceDraftsDir, { recursive: true, force: true }));
   const host = createHost({
     promptStash: filePromptStash(stashDir, (path, data) =>
       (ctx.writeStash ?? NodeFS.writeFileSync)(path, data),
     ),
+    spaceDrafts: fileSpaceDrafts(spaceDraftsDir),
     // The product default: on. Scenarios about the order the user arranges say
     // "the Working section is off" (threads-working.steps.ts).
     workingSection: memoryWorkingSection(true),

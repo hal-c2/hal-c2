@@ -156,16 +156,19 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
   };
 
   /** The file the browser shows or has highlighted, and the line at the top of the viewer. */
-  const browsed = (): { path: string; line: number | null } | null => {
+  const browsed = (): { path: string; line: number | null; readOnly?: string | null } | null => {
     const files = kit.state.get("files") as
       | {
           open: boolean;
-          viewer: { path: string; top: number } | null;
+          viewer: { path: string; top: number; readOnly: string | null } | null;
           rows: ReadonlyArray<{ kind: string; path: string; selected: boolean }>;
         }
       | undefined;
     if (!files?.open) return null;
-    if (files.viewer) return { path: files.viewer.path, line: files.viewer.top + 1 };
+    if (files.viewer) {
+      const { path, top, readOnly } = files.viewer;
+      return { path, line: top + 1, readOnly };
+    }
     const row = files.rows.find((candidate) => candidate.selected && candidate.kind === "file");
     return row ? { path: row.path, line: null } : null;
   };
@@ -187,6 +190,10 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
       if (action === "files.edit") {
         const target = browsed();
         if (!target) return false;
+        if (target.readOnly) {
+          kit.status(target.readOnly, "warning");
+          return true;
+        }
         edit(target.path, target.line);
         return true;
       }

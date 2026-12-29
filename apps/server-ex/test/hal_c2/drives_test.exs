@@ -445,6 +445,80 @@ defmodule HalC2.DrivesTest do
     assert Drives.limits("t") == %{}
   end
 
+  describe "what clients hear" do
+    setup do
+      :ok = HalC2.Settings.watch(self())
+      :ok
+    end
+
+    test "a drive below its limit, once, until it has recovered" do
+      {:ok, _} = Drives.watch("t", "/build", @limit)
+      assert Drives.low() == []
+      heard?()
+
+      drive(40)
+      assert [low] = Drives.low()
+      assert %{"mount" => "/build", "freeBytes" => 40_000_000_000} = low
+      assert %{"totalBytes" => 100_000_000_000, "limitBytes" => @limit} = low
+      assert {:ok, _, 0} = DateTime.from_iso8601(low["readAt"])
+      assert heard?()
+
+      # Another byte is there to read, and no reason to send every client its config.
+      drive(30)
+      assert [%{"freeBytes" => 30_000_000_000}] = Drives.low()
+      drive(52)
+      assert [%{"freeBytes" => 52_000_000_000}] = Drives.low()
+      refute heard?()
+
+      drive(56)
+      assert Drives.low() == []
+      assert heard?()
+    end
+
+    test "the highest limit it is below, and nothing once nobody watches it" do
+      drive(40)
+      {:ok, _} = Drives.watch("t", "/build", @limit)
+      {:ok, _} = Drives.watch("u", "/build", 60 * @gb)
+      assert [%{"limitBytes" => 60_000_000_000, "freeBytes" => 40_000_000_000}] = Drives.low()
+      heard?()
+
+      {:ok, _} = Drives.unwatch("u", "/build")
+      assert [%{"limitBytes" => @limit}] = Drives.low()
+      assert heard?()
+      {:ok, _} = Drives.unwatch("t", "/build")
+      assert Drives.low() == []
+      assert heard?()
+    end
+
+    test "one that recovered while the service was down" do
+      {:ok, _} = Drives.watch("t", "/build", @limit)
+      drive(40)
+      heard?()
+      stop_supervised!(Drives)
+      assert Drives.low() == []
+      start_supervised!(Drives)
+      drive(90)
+      assert Drives.low() == []
+      assert heard?()
+    end
+  end
+
+  defp drive(free) do
+    FakeDf.put("/build", {free * @gb, 100 * @gb})
+    look()
+  end
+
+  # Whether clients were sent their config again since the last time this was asked.
+  defp heard? do
+    :sys.get_state(HalC2.Settings)
+
+    receive do
+      {:hal_c2_discovered, _} -> heard?() || true
+    after
+      0 -> false
+    end
+  end
+
   # A minute after the last.
   defp look do
     FakeDf.pass(1)

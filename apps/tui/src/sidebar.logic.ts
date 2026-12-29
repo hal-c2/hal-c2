@@ -1,5 +1,5 @@
 import {
-  isSubagentThread,
+  isOwnThread,
   projectLabel,
   type TuiThreadShell as OrchestrationThreadShell,
 } from "./orchestrationV2Adapter.ts";
@@ -51,6 +51,8 @@ export type Row =
       readonly expanded: boolean;
       /** The most urgent state among its threads; null when all are at rest. */
       readonly status: ThreadStatus | null;
+      /** How many of the threads it hides use a lot (`heavyUse`); absent for none. */
+      readonly heavy?: number;
     }
   | {
       readonly kind: "section";
@@ -59,6 +61,8 @@ export type Row =
       readonly title: string;
       readonly count: number;
       readonly expanded: boolean;
+      /** As a folder's. */
+      readonly heavy?: number;
     }
   | {
       readonly kind: "more";
@@ -277,7 +281,7 @@ export function buildRows(
   const visibleThreads = shell.threads.filter((thread) => {
     if (thread.archivedAt != null) return false;
     if (!isListed(thread)) return false;
-    if (isSubagentThread(thread) && thread.id !== selectedThreadId) return false;
+    if (!isOwnThread(thread) && thread.id !== selectedThreadId) return false;
     if (!inScope(projectScopeIds, thread.projectId)) return false;
     if (needle.length === 0) return true;
     const projectTitle = projectTitleById.get(thread.projectId as string) ?? thread.projectId;
@@ -341,11 +345,21 @@ export function buildRows(
     ...(folder === undefined ? {} : { folder }),
   });
 
+  /** Says on a group how many threads that use a lot are out of sight in it. */
+  const hiding = (
+    threads: ReadonlyArray<OrchestrationThreadShell>,
+    shown: ReadonlyArray<OrchestrationThreadShell>,
+  ): { readonly heavy?: number } => {
+    const heavy = threads.filter((thread) => thread.heavyUse && !shown.includes(thread)).length;
+    return heavy === 0 ? {} : { heavy };
+  };
+
   const rows: Row[] = [];
   const searchExpanded = needle.length > 0;
   if (working.length > 0) {
     // Unlike the other shelves it starts folded, as the desktop's does.
     const sectionExpanded = searchExpanded || expanded.has(SIDEBAR_WORKING_SECTION_ID);
+    const shown = sectionExpanded ? working : keepSelectedVisible([], working, selectedThreadId);
     rows.push({
       kind: "section",
       id: SIDEBAR_WORKING_SECTION_ID,
@@ -353,8 +367,8 @@ export function buildRows(
       title: "Working",
       count: working.length,
       expanded: sectionExpanded,
+      ...hiding(working, shown),
     });
-    const shown = sectionExpanded ? working : keepSelectedVisible([], working, selectedThreadId);
     rows.push(...shown.map((thread) => rowFor(thread, "working")));
   }
   if (closedFolders === null) {
@@ -377,13 +391,23 @@ export function buildRows(
         searchExpanded || !projectIds.some((project) => closedFolders.has(project));
       const status = resolveProjectStatus(threads, now);
       const count = threads.length;
-      rows.push({ kind: "folder", id, title, projectIds, count, expanded: folderExpanded, status });
       const shown = folderExpanded ? threads : keepSelectedVisible([], threads, selectedThreadId);
+      rows.push({
+        kind: "folder",
+        id,
+        title,
+        projectIds,
+        count,
+        expanded: folderExpanded,
+        status,
+        ...hiding(threads, shown),
+      });
       rows.push(...shown.map((thread) => rowFor(thread, "active", id)));
     }
   }
   if (snoozed.length > 0) {
     const sectionExpanded = searchExpanded || expanded.has(SIDEBAR_SNOOZED_SECTION_ID);
+    const shown = sectionExpanded ? snoozed : keepSelectedVisible([], snoozed, selectedThreadId);
     rows.push({
       kind: "section",
       id: SIDEBAR_SNOOZED_SECTION_ID,
@@ -391,8 +415,8 @@ export function buildRows(
       title: "Snoozed",
       count: snoozed.length,
       expanded: sectionExpanded,
+      ...hiding(snoozed, shown),
     });
-    const shown = sectionExpanded ? snoozed : keepSelectedVisible([], snoozed, selectedThreadId);
     rows.push(...shown.map((thread) => rowFor(thread, "snoozed")));
   }
 
@@ -400,6 +424,10 @@ export function buildRows(
   const settledCount = toRead.reduce((sum, { count }) => sum + count, settled.length);
   if (settledCount > 0) {
     const sectionExpanded = searchExpanded || expanded.has(SIDEBAR_SETTLED_SECTION_ID);
+    const preview = settled.slice(0, settledShown);
+    const shown = sectionExpanded
+      ? keepSelectedVisible(preview, settled, selectedThreadId)
+      : keepSelectedVisible([], settled, selectedThreadId);
     rows.push({
       kind: "section",
       id: SIDEBAR_SETTLED_SECTION_ID,
@@ -407,11 +435,8 @@ export function buildRows(
       title: "Settled",
       count: settledCount,
       expanded: sectionExpanded,
+      ...hiding(settled, shown),
     });
-    const preview = settled.slice(0, settledShown);
-    const shown = sectionExpanded
-      ? keepSelectedVisible(preview, settled, selectedThreadId)
-      : keepSelectedVisible([], settled, selectedThreadId);
     rows.push(...shown.map((thread) => rowFor(thread, "settled")));
     const hidden = settledCount - shown.length;
     if (sectionExpanded && hidden > 0) {

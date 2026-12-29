@@ -13,6 +13,7 @@ import {
   type TurnItemId,
   type OrchestrationV2Command,
   type OrchestrationV2CreationSource,
+  type OrchestrationV2ThreadProjection,
   type PlanId,
   type ProjectId,
   type ProjectIconOverride,
@@ -20,6 +21,7 @@ import {
   type ProviderApprovalDecision,
   type ProviderInteractionMode,
   type ProviderUserInputAnswers,
+  type NodeId,
   type RunId,
   type RuntimeMode,
   type RuntimeRequestId,
@@ -31,10 +33,13 @@ import { modelSelectionCommandType } from "@hal-c2/shared/model";
 import { derivePendingBackgroundWork } from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
+import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import { getInitialServerConfig, request } from "../rpc/client.ts";
 import { diffCheckpoints } from "../state/threadCheckpoints.ts";
 import { latestUnheldRun } from "../state/threadExecution.ts";
+import { ThreadHistoryController } from "../state/threadHistoryController.ts";
 
 interface CommandMetadata {
   readonly commandId?: CommandId;
@@ -812,37 +817,51 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
  */
 export const interruptibleThreadRun = Effect.fn("EnvironmentCommands.interruptibleThreadRun")(
   function* (threadId: ThreadId) {
-    const projection = yield* getProjection(threadId);
-    const active = projection.runs.findLast(
-      (run) =>
-        run.status === "preparing" ||
-        run.status === "starting" ||
-        run.status === "running" ||
-        run.status === "waiting",
-    )?.id;
-    if (active !== undefined) return active;
-    // Ordinal order, not creation order: a held run that a newer run passed is
-    // renumbered above it, so the last-created run need not be the latest.
-    const latestRun = latestUnheldRun(projection);
-    return derivePendingBackgroundWork({
-      latestRun,
-      providerThreads: projection.providerThreads,
-      turnItems: projection.turnItems,
-      activeProviderThreadId: projection.thread.activeProviderThreadId,
-      runs: projection.runs,
-    }).length > 0
-      ? latestRun?.id
-      : undefined;
+    return interruptibleRunOf(yield* getProjection(threadId));
   },
 );
 
+function interruptibleRunOf(projection: OrchestrationV2ThreadProjection): RunId | undefined {
+  const active = projection.runs.findLast(
+    (run) =>
+      run.status === "preparing" ||
+      run.status === "starting" ||
+      run.status === "running" ||
+      run.status === "waiting",
+  )?.id;
+  if (active !== undefined) return active;
+  // Ordinal order, not creation order: a held run that a newer run passed is
+  // renumbered above it, so the last-created run need not be the latest.
+  const latestRun = latestUnheldRun(projection);
+  return derivePendingBackgroundWork({
+    latestRun,
+    providerThreads: projection.providerThreads,
+    turnItems: projection.turnItems,
+    activeProviderThreadId: projection.thread.activeProviderThreadId,
+    runs: projection.runs,
+  }).length > 0
+    ? latestRun?.id
+    : undefined;
+}
+
+/**
+ * Stop a thread's run. Given no run it asks the MC for the thread to find one, and the
+ * open thread then shows as ended what that answer says ended: a command the client's
+ * copy still had running has nothing left to stop, and no event would clear it.
+ */
 export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThreadTurn")(function* (
   input: InterruptThreadTurnInput,
 ) {
-  const runId =
-    input.runId ??
-    (input.turnId as RunId | undefined) ??
-    (yield* interruptibleThreadRun(input.threadId));
+  let runId = input.runId ?? (input.turnId as RunId | undefined);
+  if (runId === undefined) {
+    const projection = yield* getProjection(input.threadId);
+    runId = interruptibleRunOf(projection);
+    const { target } = yield* EnvironmentSupervisor;
+    const followed = yield* Effect.serviceOption(ThreadHistoryController);
+    if (Option.isSome(followed)) {
+      yield* followed.value.adoptEnded(target.environmentId, projection);
+    }
+  }
   if (runId === undefined) return { sequence: 0 };
   return yield* dispatch({
     type: "run.interrupt",
@@ -868,6 +887,27 @@ export const stopThreadWithoutRun = Effect.fn("EnvironmentCommands.stopThreadWit
     });
   },
 );
+
+export interface StopSubagentInput extends ThreadCommandInput {
+  readonly runId: RunId;
+  readonly subagentId: NodeId;
+}
+
+/**
+ * The user's Stop of one subagent the provider runs itself (`subagent.stop`): the run it works
+ * for and its siblings go on. The MC refuses one the provider does not confirm.
+ */
+export const stopSubagent = Effect.fn("EnvironmentCommands.stopSubagent")(function* (
+  input: StopSubagentInput,
+) {
+  return yield* dispatch({
+    type: "subagent.stop",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    runId: input.runId,
+    subagentId: input.subagentId,
+  });
+});
 
 /**
  * Force stop a run whose agent did not answer the user's Stop (`run.force-stop`): the MC
@@ -1150,11 +1190,26 @@ export type UnlinkThreadPullRequestInput = Omit<
   "type" | "commandId"
 > &
   CommandMetadata;
+export type WatchThreadPullRequestInput = Omit<
+  Extract<OrchestrationV2Command, { type: "thread.pull-request-link.notify" }>,
+  "type" | "commandId"
+> &
+  CommandMetadata;
 export const linkThreadPullRequest = Effect.fn("EnvironmentCommands.linkThreadPullRequest")(
   function* (input: LinkThreadPullRequestInput) {
     return yield* dispatch({
       ...input,
       type: "thread.pull-request.link",
+      commandId: yield* allocateCommandId(input),
+    });
+  },
+);
+/** Which news of a linked pull request wakes the thread: null is every kind, none ends the watch. */
+export const watchThreadPullRequest = Effect.fn("EnvironmentCommands.watchThreadPullRequest")(
+  function* (input: WatchThreadPullRequestInput) {
+    return yield* dispatch({
+      ...input,
+      type: "thread.pull-request-link.notify",
       commandId: yield* allocateCommandId(input),
     });
   },
