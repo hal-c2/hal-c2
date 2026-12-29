@@ -12,6 +12,7 @@ import { createComputed, createPropertyMap, createRoot, type PropertyMap } from 
 import { filesOnMachine } from "../clusterClient.ts";
 import type { TuiClient, TuiConnectionPhase } from "../connection.ts";
 import {
+  listedAs,
   projectLabel,
   type TuiProjectShell,
   type TuiQueuedMessage,
@@ -63,6 +64,7 @@ import { memoryColourTheme, type ColourThemeStore } from "./colourThemeSetting.t
 import { revertableCheckpoints } from "../timeline.ts";
 import { createAddProjectController } from "./addProjectState.ts";
 import { createAsk } from "./askState.ts";
+import { showsCommits } from "./features/commits.ts";
 import { createFeatures, type FeatureOptions } from "./features/index.ts";
 import { createClientActivity } from "./clientActivity.ts";
 import { withFreshRefs } from "./freshRefs.ts";
@@ -124,6 +126,7 @@ import {
 } from "./settingsSections.ts";
 import { buildTuiSettingsState } from "./settingsState.ts";
 import { buildTuiSidebarState, idFromKey, projectKey, threadKey } from "./sidebarState.ts";
+import { createSideChats, SIDE_CHAT_PANE } from "./sideChats.ts";
 import { createSourceControl, SOURCE_CONTROL_PANEL } from "./sourceControl.ts";
 import { AGENTS_PANEL, createAgentsPanel } from "./agentsPanel.ts";
 import { createHeavyRuns } from "./heavyRuns.ts";
@@ -384,6 +387,7 @@ const MAX_PROBLEMS = 50;
  * recall, a chord for a panel that is not open): not unknown, not logged.
  */
 const DECLINABLE_ACTIONS = new Set([
+  "sideChat.switch",
   "git.log.dismiss",
   "composer.history.previous",
   "composer.history.next",
@@ -637,7 +641,7 @@ export function createHost(given: HostOptions): Host {
       next.shell,
       next.expanded,
       next.settledShown,
-      next.selection?.kind === "thread" ? next.selection.id : null,
+      next.selection?.kind === "thread" ? listedAs(next.shell?.threads, next.selection.id) : null,
       next.filter,
       next.projectScopeIds,
       now(),
@@ -700,6 +704,10 @@ export function createHost(given: HostOptions): Host {
     offersSkill: (name) => composer?.offersSkill(name) ?? false,
     agentName: (instanceId) => composer?.agentName(instanceId),
     modelLabel: (reference) => composer?.modelLabel(reference) ?? null,
+    commitDiffs: () => {
+      const { detail, shell } = store.getState();
+      return showsCommits(machineFacts, shell, detail?.projectId ?? null);
+    },
     cannotResume: (instanceId) => composer?.cannotResume(instanceId) ?? false,
     handsOff: (detail) => composer?.handsOff(detail) ?? false,
     rewind: () => composer?.rewind,
@@ -714,6 +722,24 @@ export function createHost(given: HostOptions): Host {
     answers: options.kept?.answers,
   });
   let layout: TuiLayoutState;
+  state.set("sideChat", null);
+  const sideChats = createSideChats({
+    client,
+    store,
+    state,
+    facts: machineFacts,
+    keyName,
+    nowMs: mcClock.nowMs,
+    offline: () => offline(),
+    paneWidth: () => paneBeside()?.width ?? null,
+    layoutChanged: () => publishLayout(),
+    openThread: (threadId, unlisted) =>
+      void dispatch("thread.open", { key: threadKey(threadId), unlisted }),
+    status: (text, kind) => store.setStatus(text, kind),
+    attempt: statusLog.attempt,
+    menu: (spec) => composer!.pick(spec),
+    track: (request) => track(request),
+  });
   // The rows each popover above the prompt asks for, as ChatView sums them.
   const wantedPopoverRows = () =>
     (addProject.isOpen() ? Math.floor(size.rows * 0.55) : 0) +
@@ -730,8 +756,11 @@ export function createHost(given: HostOptions): Host {
         ) + 3
       : 0) +
     (mode === "confirmDelete" ? 4 : 0);
+  /** The other of a thread and its side chat is beside the one with the prompt. */
+  const paneBeside = () => (layout?.rightPanel.kind === SIDE_CHAT_PANE ? layout.rightPanel : null);
   const publishLayout = () => {
     const previous = layout;
+    const beside = composer?.draft() ? null : sideChats.current();
     const popoverOpen = wantedPopoverRows() > 0 || mode === "contextMenu";
     // ChatView's rename, commit and filter focus: the prompt is one line.
     const oneLineComposer =
@@ -748,8 +777,9 @@ export function createHost(given: HostOptions): Host {
       rightPanel:
         filesOpen || spaceOpen || settingsOpen || sections?.isOpen() || threadView.paneReplaced()
           ? null
-          : rightPanel,
+          : (rightPanel ?? (beside ? SIDE_CHAT_PANE : null)),
       rightPanelFocused,
+      rightPanelBefore: beside?.before === true,
       mode,
       // The drawer slot follows the selected thread's terminal.
       drawerOpen: terminal.visible(),
@@ -771,6 +801,7 @@ export function createHost(given: HostOptions): Host {
     }
     sourceControl.resize();
     agents.resize();
+    sideChats.publish();
     // The footer's compact form follows the conversation width.
     composer?.relayout();
     // The palette and the add-project list window to the rows they were given.
@@ -841,13 +872,16 @@ export function createHost(given: HostOptions): Host {
     const next = store.getState();
     const box = sidebarSize();
     sidebarSized = JSON.stringify(box);
-    const selectedThreadId = next.selection?.kind === "thread" ? next.selection.id : null;
+    // A side chat has no row of its own: its thread's is the one that is open.
+    const selectedThreadId =
+      next.selection?.kind === "thread" ? listedAs(next.shell?.threads, next.selection.id) : null;
     const at = now();
     const sidebar = buildTuiSidebarState({
       shell: next.shell,
       rows: rowsNow(next),
       selectedThreadId,
-      selection: next.selection,
+      selection:
+        selectedThreadId === null ? next.selection : { kind: "thread", id: selectedThreadId },
       focusedFolder: next.focusedFolder,
       projectScopeIds: next.projectScopeIds,
       filter: next.filter,
@@ -963,6 +997,7 @@ export function createHost(given: HostOptions): Host {
     }
     sourceControl.publish(prev, next);
     agents.publish(prev, next);
+    if (!prev || prev.shell !== next.shell || prev.selection !== next.selection) sideChats.sync();
     if (!prev || prev.shell !== next.shell || prev.selection !== next.selection)
       heavyRuns.publish();
     if (!prev || prev.detail !== next.detail || prev.vcsStatus !== next.vcsStatus) {
@@ -1716,6 +1751,7 @@ export function createHost(given: HostOptions): Host {
     onModels: () => threadView.modelsChanged(),
     openProvider: (instanceId) => dispatch("section.open", { id: "providers", instanceId }),
     startsFresh,
+    sideChats,
     inlineImages: (options.inlineImages ?? null) !== null,
     env: options.env ?? { VISUAL: process.env.VISUAL, EDITOR: process.env.EDITOR },
     homeDir: home,
@@ -1815,6 +1851,7 @@ export function createHost(given: HostOptions): Host {
     extraCommands: () => [
       ...threadActions.paletteCommands(),
       ...heavyRuns.commands(),
+      ...(composer?.draft() ? [] : sideChats.commands()),
       ...threadView.paletteCommands(),
       ...detailCommands({
         panelOpen: rightPanel === SOURCE_CONTROL_PANEL,
@@ -2496,7 +2533,7 @@ export function createHost(given: HostOptions): Host {
         if (threadView.dispatch(action, payload)) return true;
         if (sourceControl.dispatch(action, payload)) return true;
         if (agents.dispatch(action, payload)) return true;
-        if (heavyRuns.dispatch(action, payload)) return true;
+        if (heavyRuns.dispatch(action, payload) || sideChats.dispatch(action)) return true;
         if (files.dispatch(action, payload) || addProject.dispatch(action, payload)) return true;
         if (space.dispatch(action, payload)) return true;
         if (cluster.dispatch(action, payload)) return true;
@@ -2541,6 +2578,8 @@ export function createHost(given: HostOptions): Host {
     move: move.start,
     resume: (thread) => void composer!.dispatch("composer.run.resume", { threadId: thread.id }),
     heavyStop: heavyRuns.offered,
+    sideChats: () => sideChats,
+    pick: (spec) => composer!.pick(spec),
     canFind: () => findableThread() !== null,
     find: () => void dispatch("thread.find.open"),
     facts: machineFacts,
@@ -2611,6 +2650,7 @@ export function createHost(given: HostOptions): Host {
   // What a machine says of itself shows in the alerts and in what a thread's menu offers.
   machineFacts.follow(() => {
     threadView.alertsChanged();
+    threadView.modelsChanged();
     sourceControl.publish(store.getState(), store.getState());
     features.sync();
     palette.sync();
@@ -2703,6 +2743,7 @@ export function createHost(given: HostOptions): Host {
       if (!changed) return;
       queueMicrotask(() => {
         composer!.sync();
+        sideChats.publish();
         threadView.keysChanged();
         terminal.sync();
         features.sync();
@@ -2866,6 +2907,7 @@ export function createHost(given: HostOptions): Host {
       cancelDropNotice?.();
       unsubscribeCluster();
       machineFacts.dispose();
+      sideChats.dispose();
       worktreeStates.follow([]);
       unsubscribe();
       terminal.dispose();

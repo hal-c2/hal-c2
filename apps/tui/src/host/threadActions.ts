@@ -3,6 +3,7 @@ import {
   resolveSnoozePresets,
 } from "@hal-c2/client-runtime/state/thread-settled";
 import type { ContextMenuItem, ThreadDirectoriesResult } from "@hal-c2/contracts";
+import { resolveWorktreeCleanup } from "@hal-c2/shared/projectSettings";
 import type { PropertyMap } from "opentui-qml";
 
 import type { TuiClient } from "../connection.ts";
@@ -16,8 +17,8 @@ import { pathLine, printable } from "../controlCharacters.ts";
 import { clip } from "../format.ts";
 import { machineGlyph } from "../icons.ts";
 import { limitedRun } from "../limitedThread.ts";
-import type { Row } from "../sidebar.logic.ts";
-import { mayBeSnoozed, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
+import { settledLeftOut, type Row } from "../sidebar.logic.ts";
+import { isSideChat, mayBeSnoozed, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
 import {
   organizeProjects,
   type ProjectPinning,
@@ -43,6 +44,8 @@ import type { TuiMode, TuiSize } from "./layoutState.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 import { pullRequestOf } from "./sidebarPullRequest.ts";
 import { idFromKey, projectKey, threadKey } from "./sidebarState.ts";
+import type { PickRequest } from "./composerState.ts";
+import type { SideChats } from "./sideChats.ts";
 import type { MachineFacts } from "./machineFacts.ts";
 import { detailItems, followDirectories, saysDirectories } from "./threadDirectories.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
@@ -134,6 +137,8 @@ export interface ThreadActionsContext {
   readonly resume?: (thread: TuiThreadShell) => void;
   /** What the stop of a thread that uses a lot is called (heavyRuns.ts); null when it uses none. */
   readonly heavyStop?: (thread: TuiThreadShell) => string | null;
+  /** Side chats, for what the menu of one offers. */
+  readonly sideChats?: () => Pick<SideChats, "canBringBack">;
   /** The open thread's conversation is on screen, so text can be found in it. */
   readonly canFind: () => boolean;
   readonly find: () => void;
@@ -142,9 +147,22 @@ export interface ThreadActionsContext {
   readonly after?: (ms: number, run: () => void) => unknown;
   /** Pins a project or takes its pin off; null where that is not kept. */
   readonly pinning: ProjectPinning;
+  /** Ask the user to choose (the picker). */
+  readonly pick: (spec: PickRequest) => unknown;
   /** Any host action, for what a project folder's menu starts. */
   readonly dispatch: (action: string, payload: unknown) => void;
 }
+
+/** The palette's entries about a thread's place in the list and its machine: a side chat has neither. */
+const NOT_OF_SIDE_CHATS = new Set([
+  "archive",
+  "settle",
+  "auto-settle",
+  "snooze",
+  "unsnooze",
+  "mark-unread",
+  "action:move-thread",
+]);
 
 /** A second menu where the first was (snooze times): its items and what choosing does. */
 interface ThreadSubmenu {
@@ -318,6 +336,9 @@ export function createThreadActions(ctx: ThreadActionsContext) {
             : "making"
           : null,
       isFork: forkSource(thread) !== null,
+      sideChat: isSideChat(thread)
+        ? { canBringBack: ctx.sideChats?.().canBringBack(thread.id) ?? false }
+        : null,
       offline: thread.offline === true,
       hasRelatives: hasRelatives(store.getState().shell, thread),
     });
@@ -541,6 +562,10 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         return ctx.dispatch(REGENERATE_TITLE_ACTION, { key: threadKey(thread.id) });
       case "merge-back":
         return ctx.dispatch(MERGE_BACK_ACTION, { key: threadKey(thread.id) });
+      case "side-chat-back":
+        return ctx.dispatch("sideChat.bringBack", null);
+      case "side-chat-close":
+        return ctx.dispatch("sideChat.close", null);
       case "relatives":
         return ctx.dispatch(RELATIVES_ACTION, { key: threadKey(thread.id) });
       case "details":
@@ -649,6 +674,63 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       },
     );
     report(undone, `${thread.title} is active again.`, "Undo settle failed");
+  };
+
+  /**
+   * What to ask once thread `id` is deleted: whether its worktree goes too, when nothing listed
+   * works there but the side chats that are deleted with it. Settled threads the list leaves out
+   * may; the question says so, and keeping the worktree is its first answer.
+   */
+  const worktreeOffer = (id: string): (() => void) => {
+    const { shell } = store.getState();
+    const thread = shellThread(id);
+    const place = (path: string | null) => path?.replace(/(?<=.)\/+$/, "") ?? null;
+    const path = place(thread?.worktreePath ?? null);
+    const project = shell?.projects.find((entry) => entry.id === thread?.projectId);
+    if (!thread || !project || path === null) return () => {};
+    const shared = shell!.threads.some(
+      (other) =>
+        other.id !== id &&
+        place(other.worktreePath) === path &&
+        machineIdOf(other) === machineIdOf(thread) &&
+        !(isSideChat(other) && other.lineage.parentThreadId === id),
+    );
+    if (shared) return () => {};
+    const unread = settledLeftOut(shell, (projectId) => projectId === project.id);
+    const removes = `Deletes ${pathLine(path)}${thread.branch ? `; the branch ${pathLine(thread.branch)} stays` : ""}.`;
+    const ask = () =>
+      void ctx.pick({
+        title: "Remove its worktree too?",
+        options: [
+          { label: "Keep the worktree", description: pathLine(path), value: "keep" },
+          {
+            label: "Remove the worktree",
+            description:
+              unread > 0
+                ? `${removes} ${unread} settled threads are not listed and may work in it.`
+                : removes,
+            value: "remove",
+          },
+        ],
+        onChoose: (choice) => {
+          if (choice !== "remove") return;
+          report(
+            client.removeWorktree(project.workspaceRoot, path, project.id),
+            "Worktree removed.",
+            "Failed to delete worktree",
+          );
+        },
+      });
+    // "Delete worktrees with deleted threads", the project's own rule first: its MC removes it,
+    // once it is safe to, so keeping it is no answer to offer.
+    return () =>
+      void client
+        .getServerConfig(project.workspaceRoot, project.id)
+        .then(
+          ({ settings }) =>
+            resolveWorktreeCleanup(settings, project.id as never).worktreeOnDelete || ask(),
+          ask,
+        );
   };
 
   /** The active thread listed after this one, else the one before it; null when it is alone. */
@@ -837,6 +919,9 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       keywords: "search",
       action: "sidebar.filter.focus",
     });
+    if (thread && isSideChat(thread)) {
+      return list.filter(({ id }) => !NOT_OF_SIDE_CHATS.has(id));
+    }
     if (thread?.offline) {
       // What names the thread in its payload asks its machine, all but the copies.
       return list.filter(
@@ -934,7 +1019,8 @@ export function createThreadActions(ctx: ThreadActionsContext) {
           store.setStatus("Delete failed: the environment is offline.", "error");
           return true;
         }
-        report(client.deleteThread(id as never), "Deleted.", "Delete failed");
+        const offer = worktreeOffer(id);
+        report(client.deleteThread(id as never).then(offer), "Deleted.", "Delete failed");
         return true;
       }
       case "thread.details": {

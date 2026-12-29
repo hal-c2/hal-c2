@@ -246,6 +246,14 @@ export interface ForkThreadFromRunInput extends CommandMetadata {
   readonly title?: string;
 }
 
+export interface StartSideChatInput extends CommandMetadata {
+  readonly sourceThreadId: ThreadId;
+  readonly targetThreadId: ThreadId;
+  /** What it runs on and in, where that is not what its thread does. */
+  readonly modelSelection?: ModelSelection;
+  readonly interactionMode?: ProviderInteractionMode;
+}
+
 export interface MergeThreadBackInput extends CommandMetadata {
   readonly sourceThreadId: ThreadId;
   readonly targetThreadId: ThreadId;
@@ -1042,6 +1050,24 @@ export const forkThreadFromRun = Effect.fn("EnvironmentCommands.forkThreadFromRu
     targetThreadId: input.targetThreadId,
     sourcePoint: { type: "run", runId: input.runId },
     ...(input.title === undefined ? {} : { title: input.title }),
+  });
+});
+
+/** Fork a side chat off a thread's last finished run (`capabilities.sideChats`). */
+export const startSideChat = Effect.fn("EnvironmentCommands.startSideChat")(function* (
+  input: StartSideChatInput,
+) {
+  return yield* dispatch({
+    type: "thread.fork",
+    commandId: yield* allocateCommandId(input),
+    createdBy: "user",
+    creationSource: input.creationSource ?? "web",
+    sourceThreadId: input.sourceThreadId,
+    targetThreadId: input.targetThreadId,
+    sourcePoint: { type: "latest_stable" },
+    sideChat: true,
+    ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
+    ...(input.interactionMode === undefined ? {} : { interactionMode: input.interactionMode }),
   });
 });
 

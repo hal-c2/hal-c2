@@ -65,6 +65,7 @@ import { clip, oneLine, plainLines, wrapCells } from "../format.ts";
 import { CONTINUE_PROMPT, limitedRun } from "../limitedThread.ts";
 import {
   drawnMessageText,
+  isSideChat,
   isSubagentThread,
   projectLabel,
   type TuiProjectShell,
@@ -196,6 +197,7 @@ import { createPromptStash, type PromptStashStore, type StashPrompt } from "./pr
 import { answerInTime, SendUnanswered } from "./sendDeadline.ts";
 import { type SentAttachment, sendingAttachments } from "./sentAttachments.ts";
 import { idFromKey, projectKey, threadKey } from "./sidebarState.ts";
+import { SIDE_CHAT_COMMANDS, type SideChats, sideQuestion, START_SIDE_CHAT } from "./sideChats.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
 
 // The composer, its pickers and the new-thread flow. Owns the drafts (per
@@ -213,6 +215,10 @@ const FRESH_COMMAND = {
   name: "clear",
   description: "Start a fresh session with the next message",
 };
+
+/** Whether "/<name>" is one of the commands that ask in a side chat. */
+const sideCommand = (name: string) =>
+  SIDE_CHAT_COMMANDS.some((command) => command.name === name.toLowerCase());
 
 /** Do what the mode's key does. An agent's own commands of these names give way to them. */
 const MODE_COMMANDS = [
@@ -272,6 +278,8 @@ export interface ComposerOptions {
   readonly offline?: () => boolean;
   /** The thread's MC can start a fresh session in it: "/clear" is offered there. */
   readonly startsFresh?: (threadId: string) => boolean;
+  /** Side chats beside the open thread (`sideChats.ts`). */
+  readonly sideChats?: Pick<SideChats, "has" | "refusal" | "offered" | "open" | "sending">;
   /** The popover's inner width and content rows; an open picker windows to them. */
   readonly popover?: () => { readonly width: number; readonly maxRows: number };
   /** How the picker's hint spells the chord that runs `action` there (keymap.json included); null when none does. */
@@ -1356,6 +1364,20 @@ export function createComposer(options: ComposerOptions): Composer {
       options.startsFresh?.(selection.id) === true
     );
   };
+  /**
+   * What the draft asks in a side chat; null when it is an ordinary message. On an MC that has no
+   * side chats the command is the provider's where it has one of the name, else it is refused.
+   */
+  const askedBeside = (draft: Draft): string | null => {
+    const { selection } = store.getState();
+    if (newDraft || openPage() || draft.editing || selection?.kind !== "thread") return null;
+    const question = options.sideChats ? sideQuestion(draft.text) : null;
+    if (question === null || options.sideChats?.has(selection.id) === true) return question;
+    const name = /^\/(\S+)/.exec(draft.text.trim())?.[1]?.toLowerCase();
+    const active = activeProvider();
+    const own = active ? providerInFolder(active, skillsCwd()).slashCommands : [];
+    return own?.some((command) => command.name.toLowerCase() === name) ? null : question;
+  };
   const startsFresh = (key: string | null) => key !== null && fresh.has(key) && canStartFresh();
   /** Answer "/clear": nothing is sent, and the thread's next message starts over. */
   const armFresh = (key: string) => {
@@ -1383,6 +1405,11 @@ export function createComposer(options: ComposerOptions): Composer {
     publish();
     return true;
   };
+  /** Whether "/<name>" asks in a side chat on the open thread's MC, not in the thread. */
+  const offersBeside = (name: string) => {
+    const threadId = selectedDetail()?.id;
+    return sideCommand(name) && threadId !== undefined && options.sideChats?.has(threadId) === true;
+  };
   /**
    * A provider's own commands, with "/usage-limits" where the MC knows its limits. Never its
    * "/clear": that would end a session HAL-C2 still takes to be running.
@@ -1390,7 +1417,7 @@ export function createComposer(options: ComposerOptions): Composer {
   const providerCommands = (provider: ServerProvider | undefined) =>
     (
       withUsageLimitsCommands(provider ? [provider] : [], usageSources)[0]?.slashCommands ?? []
-    ).filter((command) => command.name.toLowerCase() !== FRESH_COMMAND.name);
+    ).filter(({ name }) => name.toLowerCase() !== FRESH_COMMAND.name && !offersBeside(name));
   /** The models a message can name, by what it holds; read again when one of the lists changes. */
   const namedModels = () => {
     if (named.options !== modelOptions || named.providers !== providers) {
@@ -2183,19 +2210,27 @@ export function createComposer(options: ComposerOptions): Composer {
     const asked = detail ? childRequestOf(detail.id) : undefined;
     const childQuestion = asked ? (options.childQuestion?.() ?? null) : null;
     const askedOpen = asked?.kind === "approval" ? "Review" : "Answer";
-    const childRequest = asked &&
-      !childQuestion?.open && {
-        text: clip(
-          childQuestion?.text.replace(/\s+/g, " ") ??
-            (asked.kind === "approval"
-              ? "A subagent needs approval"
-              : "A subagent needs an answer"),
-          Math.max(8, noticeRoom - askedOpen.length - 3),
-        ),
-        open: askedOpen,
-        action: childQuestion ? ("userInput.reopen" as const) : ("thread.open" as const),
-        payload: { key: threadKey(asked.threadId) },
-      };
+    const besideAsks = !asked && detail ? rowOf(detail.id)?.sideChatRequest : undefined;
+    const childRequest =
+      (besideAsks && {
+        text: `Side chat needs ${besideAsks.kind === "approval" ? "approval" : "an answer"}`,
+        open: besideAsks.kind === "approval" ? "Review" : "Answer",
+        action: "thread.open" as const,
+        payload: { key: threadKey(besideAsks.threadId) },
+      }) ||
+      (asked &&
+        !childQuestion?.open && {
+          text: clip(
+            childQuestion?.text.replace(/\s+/g, " ") ??
+              (asked.kind === "approval"
+                ? "A subagent needs approval"
+                : "A subagent needs an answer"),
+            Math.max(8, noticeRoom - askedOpen.length - 3),
+          ),
+          open: askedOpen,
+          action: childQuestion ? ("userInput.reopen" as const) : ("thread.open" as const),
+          payload: { key: threadKey(asked.threadId) },
+        });
     const limitLines =
       limitsShown !== null && limitsShown.key === key ? limitRows(limitsShown.driver) : [];
     const freshNotice = startsFresh(key) ? "The next message starts a fresh session" : null;
@@ -2221,6 +2256,8 @@ export function createComposer(options: ComposerOptions): Composer {
       chromeParts.context +
       chromeParts.notice +
       chromeParts.references;
+    // What is asked in a side chat neither stops nor steers the turn that runs here.
+    const stops = working && askedBeside(draft) === null;
     const footerWidth = Math.max(1, surfaceWidth - 2);
     const showOptions = footerWidth >= 24;
     return {
@@ -2243,7 +2280,7 @@ export function createComposer(options: ComposerOptions): Composer {
       // The legacy footer lets Stop win, which hides Submit answer behind a
       // running turn (a question always arrives mid-turn) and labels Esc as
       // stop while Esc defers the question; the open question wins here.
-      primaryAction: answering ? "Submit answer" : working ? "Stop" : "Send",
+      primaryAction: answering ? "Submit answer" : stops ? "Stop" : "Send",
       selectedInstanceId: model?.instanceId ?? null,
       selectedModel: model?.model ?? null,
       effort,
@@ -2313,7 +2350,7 @@ export function createComposer(options: ComposerOptions): Composer {
               }),
               chunk(" ⏎", { fg: palette.dim }),
             )
-          : working
+          : stops
             ? styled(chunk("■ Stop", { fg: palette.error }), chunk(" Esc", { fg: palette.dim }))
             : styled(
                 chunk("▸ Send", { fg: hasText ? palette.accent : palette.dim }),
@@ -4499,6 +4536,7 @@ export function createComposer(options: ComposerOptions): Composer {
             id: detail.id,
             selectionRevision: base ?? lastHeard(detail).selectionRevision,
           });
+        options.sideChats?.sending(detail.id);
         const revision = await inTime(client.sendReply(...held.asked), late);
         answered(revision);
         if (held.by === "send") rememberModel(selection ?? threadModel(detail));
@@ -4656,6 +4694,74 @@ export function createComposer(options: ComposerOptions): Composer {
     }
   };
 
+  /**
+   * Opens a side chat of the thread and asks it what `question` holds: nothing goes to the thread
+   * itself. It runs on what the thread's prompt shows, sent there or not. Without `typed`, the
+   * draft the question was written in, the thread's prompt stays as it is.
+   */
+  const askBeside = (detail: OrchestrationThread, question: Draft, typed: Draft | null) => {
+    const key = threadTarget(detail.id);
+    const beside = options.sideChats;
+    if (!beside) return;
+    if (replyPending) return stillSending();
+    const refused = (reason: string) => {
+      if (typed) sendFailures.set(key, reason);
+      store.setStatus(`No side chat: ${reason}`, "warning");
+      publish();
+    };
+    const why = beside.refusal(detail.id);
+    if (why !== null) return refused(why);
+    if (attachmentCount(question) > 0)
+      return refused("a side chat takes text only. Take the files off, or ask in the thread.");
+    sendFailures.delete(key);
+    replyPending = true;
+    replyKey = key;
+    store.setStatus("Starting a side chat…", "busy");
+    publish();
+    const start = async () => {
+      // A mode or model the user changed here is the thread's by the time it is copied.
+      await ownChangesSettled(detail.id);
+      const interactionMode = threadInteraction(detail);
+      const picked = modelOverrides.get(detail.id)?.selection;
+      const chat = await beside.open(detail.id, {
+        interactionMode,
+        ...(picked ? { modelSelection: picked } : {}),
+      });
+      if (typed) setDraft(key, (current) => withoutSent(current, typed));
+      if (!holdsAnything(question)) return store.setStatus("Side chat opened.", "success");
+      // The question is the side chat's from here on: refused, it waits in its prompt.
+      const there = threadTarget(chat);
+      setDraft(there, () => contentOf(question));
+      const { text, context } = messageOf(question, [], threadMachine(detail.id));
+      try {
+        beside.sending(chat);
+        await client.sendReply(
+          { id: chat, runtimeMode: detail.runtimeMode, interactionMode },
+          text,
+          [],
+          undefined,
+          context,
+          undefined,
+          undefined,
+          sendIds(),
+        );
+        setDraft(there, (current) => withoutSent(current, contentOf(question)));
+        store.setStatus("Asked in a side chat.", "success");
+      } catch (error) {
+        sendFailures.set(there, errorText(error));
+        store.setStatus(`Not sent: ${errorText(error)}`, "error");
+      }
+    };
+    void track(
+      start()
+        .catch((error: unknown) => refused(errorText(error)))
+        .finally(() => {
+          replyPending = false;
+          publish();
+        }),
+    );
+  };
+
   const sendReply = (dispatchMode?: "queue") => {
     const ahead = uploads.outgoing();
     if (replyPending) return stillSending();
@@ -4727,6 +4833,11 @@ export function createComposer(options: ComposerOptions): Composer {
       sendFailures.set(key, reason);
       store.setStatus(`Not sent: ${reason}`, "error");
       publish();
+      return;
+    }
+    const question = askedBeside(draft);
+    if (question !== null) {
+      askBeside(detail, { ...draft, text: question }, draft);
       return;
     }
     // A message sent while approvals wait redirects the agent: they are declined first, and it
@@ -5512,6 +5623,7 @@ export function createComposer(options: ComposerOptions): Composer {
           names(thread.title) &&
           !thread.archivedAt &&
           thread.lineage?.relationshipToParent !== "subagent" &&
+          !isSideChat(thread) &&
           thread.id !== own,
       )
       .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
@@ -5855,12 +5967,15 @@ export function createComposer(options: ComposerOptions): Composer {
       const commands = [
         ...providerCommands(provider).filter(({ name }) => !modeCommand(name)),
         ...MODE_COMMANDS,
+        ...(options.sideChats?.offered(selectedDetail()?.id ?? null) ? SIDE_CHAT_COMMANDS : []),
         ...(canStartFresh() ? [FRESH_COMMAND] : []),
       ];
       if (commands.length === 0) return;
       pick({
         title: "commands",
         searchable: true,
+        // What follows "/side" is the question.
+        leaves: (query) => query.includes(" ") && offersBeside(query.split(" ")[0]!),
         options: commands.map((command) => ({
           label: `/${command.name}`,
           description: command.description ?? "",
@@ -6149,6 +6264,13 @@ export function createComposer(options: ComposerOptions): Composer {
         if (newDraft) submitNewThread();
         else if (page) submitPage(page);
         else sendReply();
+        return true;
+      }
+      case START_SIDE_CHAT: {
+        const detail = newDraft || openPage() ? null : selectedDetail();
+        if (!detail) store.setStatus("Open a thread to start a side chat beside it.", "info");
+        else if (options.offline?.()) store.setStatus("Not started: not connected.", "error");
+        else askBeside(detail, EMPTY_DRAFT, null);
         return true;
       }
       case "composer.submit.queue": {

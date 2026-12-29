@@ -7,6 +7,7 @@ import {
   type OrchestrationV2Notification,
   type OrchestrationV2Run,
   type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2SideChatSummary,
   type OrchestrationV2SubagentWorkflow,
   type OrchestrationV2ThreadMoveTarget,
   type OrchestrationV2ThreadProjection,
@@ -131,6 +132,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly hasPendingSecret?: boolean;
     /** What a delegated subagent, at any depth, asks: its thread has no row to say it on. */
     readonly childRequest?: { readonly threadId: string; readonly kind: ChildRequestKind };
+    /** What a side chat of it asks: the thread itself waits for nothing. */
+    readonly sideChatRequest?: { readonly threadId: string; readonly kind: ChildRequestKind };
     /** Why a starting session has not started work yet. */
     readonly startingAs?: StartingState;
     /** The plugin that started it, such as a code review. */
@@ -400,6 +403,92 @@ export const isSideChat = (thread: {
   readonly lineage?: TuiThreadShell["lineage"] | undefined;
 }): boolean => thread.lineage?.sideChat === true;
 
+/**
+ * A thread's row, saying what a side chat of it asks, and a row for each of its side chats. The
+ * MC sends none of those: `sideChats` on their thread's names them, with no more than their title
+ * and what they ask. The rest is the thread's until the side chat is read (`asRead`).
+ */
+export function withSideChats(
+  thread: TuiThreadShell,
+  sideChats: ReadonlyArray<OrchestrationV2SideChatSummary> | undefined,
+): ReadonlyArray<TuiThreadShell> {
+  const chats = (sideChats ?? []).map((chat): TuiThreadShell => {
+    const openRequests = openRequestsOf(chat.pendingRuntimeRequests);
+    const createdAt = iso(chat.createdAt);
+    return {
+      id: chat.threadId,
+      projectId: thread.projectId,
+      title: chat.title,
+      lineage: {
+        rootThreadId: thread.lineage?.rootThreadId ?? thread.id,
+        parentThreadId: thread.id,
+        relationshipToParent: "fork",
+        sideChat: true,
+      },
+      modelSelection: thread.modelSelection,
+      runtimeMode: thread.runtimeMode,
+      interactionMode: thread.interactionMode,
+      branch: thread.branch,
+      worktreePath: thread.worktreePath,
+      pullRequests: [],
+      latestTurn: null,
+      createdAt,
+      updatedAt: createdAt,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      snoozedUntil: null,
+      snoozedAt: null,
+      pinnedAt: null,
+      pinOrderKey: null,
+      activeOrderKey: null,
+      titleRegeneration: null,
+      session: null,
+      latestUserMessageAt: null,
+      hasPendingApprovals: openRequests.some(({ kind }) => kind === "approval"),
+      hasPendingUserInput: openRequests.some(({ kind }) => kind !== "approval"),
+      ...(openRequests.length === 0 ? {} : { openRequests }),
+      hasActionableProposedPlan: false,
+      backgroundLiveness: null,
+      ...(thread.machine === undefined ? {} : { machine: thread.machine }),
+    };
+  });
+  const asking = chats.flatMap(({ id, openRequests }) =>
+    (openRequests ?? []).map(({ kind }) => ({ threadId: id as string, kind })),
+  );
+  const [request] = [
+    ...asking.filter(({ kind }) => kind === "approval"),
+    ...asking.filter(({ kind }) => kind !== "approval"),
+  ];
+  return [request ? { ...thread, sideChatRequest: request } : thread, ...chats];
+}
+
+/** A side chat's row with what its thread says of it, itself while that is what it says already. */
+export function asRead(row: TuiThreadShell, thread: OrchestrationThread): TuiThreadShell {
+  const facts = ({
+    title,
+    modelSelection,
+    runtimeMode,
+    interactionMode,
+    latestTurn,
+    session,
+  }: Pick<
+    TuiThreadShell,
+    "title" | "modelSelection" | "runtimeMode" | "interactionMode" | "latestTurn" | "session"
+  >) => ({ title, modelSelection, runtimeMode, interactionMode, latestTurn, session });
+  const said = facts(thread);
+  return JSON.stringify(facts(row)) === JSON.stringify(said) ? row : { ...row, ...said };
+}
+
+/** The thread whose row stands for `threadId` in the lists: a side chat's is its parent's. */
+export function listedAs(
+  threads: ReadonlyArray<TuiThreadShell> | undefined,
+  threadId: string,
+): string {
+  const row = threads?.find(({ id }) => id === threadId);
+  return (row && isSideChat(row) ? row.lineage.parentThreadId : null) ?? threadId;
+}
+
 /** What a subagent asks. Its parent's agent can answer an `input`; the others are the user's. */
 export type ChildRequestKind = "approval" | "secret" | "input";
 
@@ -496,7 +585,11 @@ export function presentTuiShell(snapshot: OrchestrationV2ShellSnapshot): TuiShel
   return {
     snapshotSequence: snapshot.snapshotSequence,
     projects: snapshot.projects,
-    threads: withChildRequests(sourceThreads.map(presentTuiThreadShell)),
+    threads: withChildRequests(
+      sourceThreads.flatMap((thread) =>
+        withSideChats(presentTuiThreadShell(thread), thread.sideChats),
+      ),
+    ),
     updatedAt,
     ...(snapshot.settledLeftOut ? { settledLeftOut: snapshot.settledLeftOut } : {}),
   };
@@ -1031,6 +1124,32 @@ export interface TuiThreadExtras {
   readonly ranOnInstance?: string;
   /** The thread's workers (delegated tasks and provider subagents), for the agents panel. */
   readonly subagents?: ReadonlyArray<TuiSubagent>;
+  /** Its worktree is still being made, or was never made: only since the last run that started. */
+  readonly awaitsWorktree?: true;
+  /** A side chat: the runs that are its own, not the ones it was forked with. */
+  readonly ownRuns?: number;
+}
+
+const NO_WORKTREE_YET = new Set(["preparing", "failed", "cancelled", "interrupted"]);
+
+/** The MC's rule for a worktree a thread waits for (HalC2.Orchestration.AwaitedWorktree). */
+function awaitsWorktree({ thread, runs }: OrchestrationV2ThreadProjection): boolean {
+  if (thread.worktreePath !== null) return false;
+  const waits = (run: OrchestrationV2Run) =>
+    run.workspacePreparation?.type === "worktree" && NO_WORKTREE_YET.has(run.status);
+  const started = Math.max(
+    0,
+    ...runs.filter((run) => !waits(run) && run.startedAt !== null).map(({ ordinal }) => ordinal),
+  );
+  return runs.some((run) => waits(run) && run.ordinal > started);
+}
+
+/** The runs a side chat started itself; undefined for any other thread. */
+function ownRunsOf({ thread, runs }: OrchestrationV2ThreadProjection): number | undefined {
+  if (!isSideChat(thread)) return undefined;
+  const from = thread.forkedFrom?.type === "run" ? thread.forkedFrom.runId : null;
+  const forked = runs.find(({ id }) => id === from)?.ordinal ?? 0;
+  return runs.filter(({ ordinal }) => ordinal > forked).length;
 }
 
 /**
@@ -1568,6 +1687,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   const latestRun = deriveLatestThreadRun(settled);
   const runStop = runStopOf(projection);
   const awaitedSubagents = awaitedSubagentsOf(projection);
+  const ownRuns = ownRunsOf(projection);
   const runtime = deriveThreadRuntime(settled);
   // The compaction's own row says it was stopped; the stop's rows would only repeat it.
   const stoppedCompactions = new Set<string>(
@@ -1834,6 +1954,8 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       : {}),
     ...(runStop === null ? {} : { runStop }),
     ...(awaitedSubagents === 0 ? {} : { awaitedSubagents }),
+    ...(awaitsWorktree(projection) ? { awaitsWorktree: true as const } : {}),
+    ...(ownRuns === undefined ? {} : { ownRuns }),
     ...(startingAs === null ? {} : { startingAs }),
     ...(opening === null ? {} : { opening }),
     ...(runtime?.lastErrorClass === "usage_limit" ? { usageLimited: true } : {}),

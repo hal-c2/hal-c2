@@ -1302,9 +1302,9 @@ defmodule HalC2.Settings do
 
     case HalC2.Keybindings.parse(seen) do
       {:ok, entries} ->
-        entries = fun.(entries)
-        HalC2.Keybindings.path() |> stage!(entries) |> commit_waiting!(text_stamp(seen))
-        {:ok, entries}
+        text = HalC2.Keybindings.written(seen, fun.(entries))
+        HalC2.Keybindings.path() |> stage!({:text, text}) |> commit_waiting!(text_stamp(seen))
+        {:ok, text}
 
       {:error, message} ->
         {:error, message <> ". Fix or remove it, then save again."}
@@ -1335,9 +1335,9 @@ defmodule HalC2.Settings do
       if rules == HalC2.Keybindings.rules(entries) do
         put_merged(state, merged, [])
       else
-        placed = HalC2.Keybindings.place(entries, rules)
-        file = {HalC2.Keybindings.path(), placed, {:only_over, state.keybindings.stamp}}
-        state |> put_merged(merged, [file]) |> saved_keybindings(placed)
+        text = HalC2.Keybindings.written(file, HalC2.Keybindings.place(entries, rules))
+        placed = {HalC2.Keybindings.path(), {:text, text}, {:only_over, state.keybindings.stamp}}
+        state |> put_merged(merged, [placed]) |> saved_keybindings(text)
       end
     else
       _ -> state
@@ -1379,11 +1379,11 @@ defmodule HalC2.Settings do
     tell_shared(state, shared)
   end
 
-  # Takes up `entries` once they were written: what was written, not what the file holds by
-  # now, which a hand edit can have changed again.
-  defp saved_keybindings(state, entries) do
-    text = entries |> JSON.encode_to_iodata!() |> IO.iodata_to_binary()
-    take_up_keybindings(state, {:ok, text}, {:ok, entries})
+  # Takes up `text` once it was written: what was written, not what the file holds by now,
+  # which a hand edit can have changed again.
+  defp saved_keybindings(state, text) do
+    file = {:ok, text}
+    take_up_keybindings(state, file, HalC2.Keybindings.parse(file))
   end
 
   defp keybindings([]), do: %{}
@@ -1565,12 +1565,11 @@ defmodule HalC2.Settings do
 
   def handle_call({:edit_keybindings, fun}, _from, state) do
     case edit_keybindings_file(fun) do
-      {:ok, entries} ->
-        rules = HalC2.Keybindings.rules(entries)
+      {:ok, text} ->
+        state = saved_keybindings(state, text)
+        rules = state.keybindings.config.rules
         shared = local_shared(state.shared, keybindings(rules), ["keybindings"], state)
-
-        {:reply, {:ok, %{"rules" => rules}},
-         state |> saved_keybindings(entries) |> put_shared(shared)}
+        {:reply, {:ok, %{"rules" => rules}}, put_shared(state, shared)}
 
       error ->
         {:reply, error, state}
@@ -2081,10 +2080,14 @@ defmodule HalC2.Settings do
     path = target!(path)
     File.mkdir_p!(Path.dirname(path))
     tmp = path <> suffix
-    File.write!(tmp, JSON.encode_to_iodata!(settings))
+    File.write!(tmp, file_text(settings))
     File.chmod!(tmp, 0o600)
     {tmp, path}
   end
+
+  # What `stage!/3` writes: a value as JSON, or the text of a file the user writes by hand.
+  defp file_text({:text, text}), do: text
+  defp file_text(value), do: JSON.encode_to_iodata!(value)
 
   # Each of `files` written beside itself, then all moved into place in order, so one
   # that cannot be written moves none. Whatever fails, nothing this call wrote is left

@@ -77,7 +77,7 @@ defmodule HalC2.Plugins.ProviderAdapter do
   The user's Force stop kills the process under the sessions supervisor that it runs
   in and, with SIGKILL, every program that process and those it started run through
   `HalC2.Subprocess`, unless it also drives another thread's turn: a process threads
-  share stays.
+  share stays, and the run's end says how many working threads it still serves.
 
   A turn names its provider instance (`turn.ids.instance`) and that instance's own
   provider thread: another instance of one driver runs with its own settings, home and

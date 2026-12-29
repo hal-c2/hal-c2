@@ -103,16 +103,22 @@ export const runText = (run: TimelineRun): StyledText => ({
   ]),
 });
 
-/** The file whose chip is at `column` of `chunks`' text line `row`. */
-export function fileAt(chunks: ReadonlyArray<TextChunk>, row: number, column: number) {
+/** The chunk at `column` of `chunks`' text line `row`. */
+function chunkAt(chunks: ReadonlyArray<TextChunk>, row: number, column: number) {
   let [at, end] = [0, 0];
   for (const part of chunks)
     for (const [index, text] of part.text.split("\n").entries()) {
       if (index > 0) [at, end] = [at + 1, 0];
       end += cellsOf(text);
-      if (at === row && column < end) return chipFile(part);
+      if (at === row && column < end) return part;
     }
   return null;
+}
+
+/** The file whose chip is at `column` of `chunks`' text line `row`. */
+export function fileAt(chunks: ReadonlyArray<TextChunk>, row: number, column: number) {
+  const part = chunkAt(chunks, row, column);
+  return part && chipFile(part);
 }
 
 /** What a click on a run does, and the code block the wheel over it pans. */
@@ -144,8 +150,11 @@ export function placeInRun(run: TimelineRun, row: number, column: number): RunPl
     const part = line.parts.find((entry) => column < (end += cellsOf(plainText(entry.text))));
     return { action: part?.action ?? null, payload: part?.payload ?? null, pan };
   }
-  const file = fileAt(lineChunks(line, run), row - first, column);
+  const part = chunkAt(lineChunks(line, run), row - first, column);
+  const file = part && chipFile(part);
   if (file) return { action: "files.view", payload: { ...file, linked: true }, pan };
+  const url = part?.link?.url;
+  if (url && line.commits?.includes(url)) return { action: "link.open", payload: { url }, pan };
   const right = run.right === null ? rightOf(line) : null;
   const hit = right && column >= run.width - cellsOf(plainText(right.text)) ? right : line;
   return { action: hit.action ?? null, payload: hit.payload ?? null, pan };
@@ -191,6 +200,22 @@ function selectBareWords(text: TextBufferRenderable) {
 
 /** The texts that draw runs: only these are copied from. */
 const runTexts = new WeakSet<Renderable>();
+
+const watched = new WeakSet<CliRenderer>();
+
+/**
+ * Drops the selection a click leaves, which holds no text: OpenTUI takes a Ctrl+click for the
+ * end of the selection there is, and nothing is told of that click.
+ */
+function dropEmptySelections(renderer: CliRenderer) {
+  if (watched.has(renderer)) return;
+  watched.add(renderer);
+  renderer.on("selection", ({ anchor, focus, behavior }: Selection) => {
+    // Not `clearSelection`: that forgets the click too, and the next would not select a word.
+    if (behavior === "cell" && anchor.x === focus.x && anchor.y === focus.y)
+      renderer["clearSelectionState"]();
+  });
+}
 
 /** Makes the text selected in `text` what `selectedInRun` gives for the run it draws. */
 function selectAsWritten(text: TextBufferRenderable, shown: () => TimelineRun | null) {
@@ -254,6 +279,15 @@ function followPress(
   renderer.once("selection", letGo);
 }
 
+/** A link clicked with a modifier held is for the browser, as in one. */
+const withModifier = (
+  place: RunPlace | null,
+  held: { shift: boolean; alt: boolean; ctrl: boolean } | undefined,
+): RunPlace | null =>
+  place?.action === "link.open" && (held?.ctrl || held?.alt || held?.shift)
+    ? { ...place, payload: { ...(place.payload as object), browser: true } }
+    : place;
+
 /**
  * The QML type that draws a run: a `Text` with `run`, whose `at(mouse)` is the `RunPlace` under
  * a mouse event, and whose `press(mouse, click, copy)` calls `click` with that place once the
@@ -271,6 +305,7 @@ export function timelineText(Text: new (engine: QmlEngine, typeName: string) => 
     constructor(engine: QmlEngine, typeName: string) {
       super(engine, typeName);
       const text = this.renderable as TextBufferRenderable;
+      dropEmptySelections(text.ctx as CliRenderer);
       selectBareWords(text);
       selectAsWritten(text, () => this.peek("run") as TimelineRun | null);
       this.defineProperty("run", {
@@ -291,11 +326,15 @@ export function timelineText(Text: new (engine: QmlEngine, typeName: string) => 
       this.defineMethod(
         "press",
         (
-          mouse: { readonly x: number; readonly y: number },
+          mouse: {
+            readonly x: number;
+            readonly y: number;
+            readonly modifiers?: { shift: boolean; alt: boolean; ctrl: boolean };
+          },
           click: (place: RunPlace | null) => void,
           copy: (text: string) => void,
         ) => {
-          const place = at(mouse);
+          const place = withModifier(at(mouse), mouse.modifiers);
           followPress(text.ctx as CliRenderer, !!place?.action, () => click(place), copy);
         },
       );

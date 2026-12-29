@@ -21,8 +21,8 @@ defmodule HalC2.SettingsPropTest do
   this one, and win only when newer; a keybinding edit queued behind them is made on
   top of them. Both files are edited by hand too, and nobody looks yet: settings.json
   becomes another document, half of one, nothing, or is removed, then put back as it was
-  or repaired; keybindings.json gets entries that are no rules and keys the MC does not
-  know, is emptied, removed or left as something that is no list, then put back. Either is
+  or repaired; keybindings.json gets entries that are no rules, keys the MC does not
+  know and rules spelled another way than clients name them, is emptied, removed or left as something that is no list, then put back. Either is
   also saved between a member's records being read against it and written. Whatever comes
   next (a client's edit, a member's records, a check, a restart), what the user wrote is
   still there. A settings.json that cannot be read takes no save, and the MC runs on with
@@ -991,11 +991,15 @@ defmodule HalC2.SettingsPropTest do
   # A key bound in the user's list: last, with the comment of the rule it replaces, and
   # everything else where it was.
   defp bound(entries, key) do
-    {old, kept} = Enum.split_with(entries, &(rule_of(&1) == rule(key)))
-    kept ++ [Enum.find(old, rule(key), &Map.has_key?(&1, "comment"))]
+    {old, kept} = Enum.split_with(entries, &binds?(&1, key))
+    kept ++ [old |> Enum.find(%{}, &Map.has_key?(&1, "comment")) |> Map.merge(rule(key))]
   end
 
-  defp unbound(entries, key), do: Enum.reject(entries, &(rule_of(&1) == rule(key)))
+  defp unbound(entries, key), do: Enum.reject(entries, &binds?(&1, key))
+
+  # Whether an entry is the rule of `key`, in the page's spelling or the user's.
+  defp binds?(entry, key), do: rule_of(entry) in [rule(key), by_hand(key)]
+  defp by_hand(key), do: %{rule(key) | "key" => "Mod + " <> String.upcase(key)}
 
   # What the user leaves in keybindings.json: a list, some of it no rules or with keys the MC
   # does not know; nothing; no file; or something that is no list (half a save, an object).
@@ -1016,6 +1020,7 @@ defmodule HalC2.SettingsPropTest do
         frequency([
           {3, let(key <- rule_key(), do: rule(key))},
           {2, let(key <- rule_key(), do: Map.put(rule(key), "comment", "mine"))},
+          {2, let(key <- rule_key(), do: by_hand(key))},
           {2, oneof(["// a note", 7, nil, %{"key" => "mod+k"}, %{"command" => "c", "key" => 1}])}
         ])
       )
@@ -1023,7 +1028,9 @@ defmodule HalC2.SettingsPropTest do
   end
 
   # The rule an entry the model writes is, or nil.
-  defp rule_of(%{"key" => "mod" <> _, "command" => "c"} = entry), do: Map.delete(entry, "comment")
+  defp rule_of(%{"key" => <<_, "od", _::binary>>, "command" => "c"} = entry),
+    do: Map.delete(entry, "comment")
+
   defp rule_of(_entry), do: nil
 
   defp rules_in(entries), do: for(entry <- entries, rule = rule_of(entry), do: rule)
