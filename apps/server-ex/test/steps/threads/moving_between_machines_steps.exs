@@ -500,7 +500,29 @@ defmodule HalC2.Steps.Threads.MovingBetweenMachines do
   end
 
   step "the user imports the file on {string}", %{args: [machine]} = context do
-    import_file(context, machine, [])
+    context |> ensure_file("alpha.hal-c2-thread") |> import_file(machine, [])
+  end
+
+  step "the user is told where the copy of {string}'s data from before the import was kept",
+       %{args: [machine]} = context do
+    assert {:ok, %{thread: thread, notes: notes}} = context.imported
+
+    told = ~r/data from before the import is at (.+)\. Only you can read it\.$/
+    assert [[_, copy]] = notes |> Enum.map(&Regex.run(told, &1)) |> Enum.reject(&is_nil/1)
+
+    # What is there is the store without the thread; the store has it by now.
+    store = Machines.on(context, machine, HalC2.Store, :path, [])
+    assert Path.dirname(copy) == Path.dirname(store)
+    ids = fn path -> for stream <- HalC2.Store.list_streams(path), do: stream.id end
+    assert ids.(copy) != []
+    assert Enum.sort(ids.(store) -- ids.(copy)) == [thread]
+    Map.put(context, :store_copy, copy)
+  end
+
+  step "only the owner can read the copy", context do
+    assert Bitwise.band(File.stat!(context.store_copy).mode, 0o777) == 0o600
+    assert Bitwise.band(File.stat!(Path.dirname(context.store_copy)).mode, 0o077) == 0
+    context
   end
 
   step "the user is told the attachment already exists with different contents", context do

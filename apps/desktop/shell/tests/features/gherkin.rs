@@ -136,13 +136,14 @@ pub fn parse(file: &str, text: &str) -> Vec<Scenario> {
         }
     };
 
-    // A doc string (`"""`) reaches its step as a table of one cell: the lines
-    // between the marks, less the opening mark's indent.
-    let mut doc: Option<(usize, Vec<String>)> = None;
+    // A doc string (`"""` or three backticks, a media type may follow the
+    // opening mark) reaches its step as a table of one cell: the lines between
+    // the marks, less the opening mark's indent.
+    let mut doc: Option<(&str, usize, Vec<String>)> = None;
     for (index, raw) in text.split('\n').enumerate() {
         let line = raw.trim();
-        if let Some((indent, lines)) = doc.as_mut() {
-            if line != "\"\"\"" {
+        if let Some((mark, indent, lines)) = doc.as_mut() {
+            if line != *mark {
                 let cut = raw.len() - raw.trim_start().len();
                 lines.push(raw[cut.min(*indent)..].trim_end().to_owned());
                 continue;
@@ -160,8 +161,8 @@ pub fn parse(file: &str, text: &str) -> Vec<Scenario> {
             }
             continue;
         }
-        if line == "\"\"\"" {
-            doc = Some((raw.len() - raw.trim_start().len(), Vec::new()));
+        if let Some(mark) = ["\"\"\"", "```"].into_iter().find(|m| line.starts_with(m)) {
+            doc = Some((mark, raw.len() - raw.trim_start().len(), Vec::new()));
             continue;
         }
         if line.is_empty() || line.starts_with('#') {

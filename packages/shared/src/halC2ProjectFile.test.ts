@@ -52,7 +52,9 @@ describe("buildHalC2ProjectFileJsonSchema", () => {
       "icon",
       "name",
       "previewUrl",
+      "runOnSettle",
       "runOnWorktreeCreate",
+      "stopOnSettle",
     ]);
   });
 

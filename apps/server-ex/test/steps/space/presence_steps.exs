@@ -84,6 +84,31 @@ defmodule HalC2.Steps.Space.Presence do
     context
   end
 
+  step "the device {string} selects a block on the page {string}",
+       %{args: [device, title]} = context do
+    say_place(context, device, title, false)
+  end
+
+  step "someone types in a block on the device {string}", %{args: [device]} = context do
+    say_place(context, device, "Roadmap", true)
+  end
+
+  step "the page marks that block with {string}", %{args: [device]} = context do
+    sees(context, @user, at_block(device, %{"blockId" => context.block}))
+  end
+
+  # It says so while the typing lasts, and stops by itself.
+  step "the page shows {string} is typing there", %{args: [device]} = context do
+    context =
+      sees(context, @user, at_block(device, %{"blockId" => context.block, "typing" => true}))
+
+    key = {context.space, page_id(context, "Roadmap")}
+    %{devices: devices} = :sys.get_state(Presence).pages[key]
+    [{pid, stamp}] = for {pid, %{place: %{typing: {stamp, _}}}} <- devices, do: {pid, stamp}
+    send(Presence, {:typing_idle, pid, key, stamp})
+    sees(context, @user, at_block(device, %{"blockId" => context.block}))
+  end
+
   step("the page shows nobody else", context, do: sees(context, @user, []))
 
   step "the page shows the user also on {string}", %{args: [device]} = context do
@@ -136,6 +161,38 @@ defmodule HalC2.Steps.Space.Presence do
   end
 
   defp user_on(devices), do: [%{"type" => "user", "devices" => devices}]
+
+  defp at_block(device, place),
+    do: [
+      %{"type" => "user", "devices" => [device], "places" => [Map.put(place, "device", device)]}
+    ]
+
+  # `device` says over its own connection that it is at a block of the page, made for it.
+  # The user opens the page first when no step has.
+  defp say_place(context, device, title, typing) do
+    context = if connections(context, @user) == [], do: open(context, @user, title), else: context
+    page = page_id(context, title)
+    spec = %{"kind" => "paragraph", "text" => "Ship it"}
+    {:ok, %{"id" => block}} = Space.insert_block(context.space, page, spec)
+
+    place = %{
+      "spaceId" => context.space,
+      "pageId" => page,
+      "blockId" => block,
+      "typing" => typing
+    }
+
+    [conn | rest] = connections(context, device)
+
+    {result, client} =
+      Mc.call!(conn.client, context.mc.environment, "space.presence.update", place)
+
+    assert result == %{}
+
+    context
+    |> put_connections(device, [%{conn | client: client} | rest])
+    |> Map.put(:block, block)
+  end
 
   defp open(context, device, title) do
     Mc.ensure(Presence)

@@ -16,7 +16,7 @@ defmodule HalC2.Steps.Connections.DeviceHub do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
-  alias HalC2.Test.Mc
+  alias HalC2.Test.{FakeSimlock, Mc}
   alias HalC2.Test.Mc.World
 
   @support Path.expand("../../support", __DIR__)
@@ -1177,6 +1177,157 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     context
   end
 
+  # --- a thread's end ----------------------------------------------------------------------
+
+  # "t1" drives an emulator of this machine and has a device of a pool whose gateway then
+  # stops. Its terminals' clean-up fails. "t2", for the last step, is the other way around:
+  # its terminal can close and its emulator cannot be released.
+  step ~s(thread "t1" has claimed devices on two hosts and one of those hosts is unreachable),
+       context do
+    emulators =
+      for n <- 1..2,
+          do: %{
+            "id" => "emulator-#{n}",
+            "name" => "Phone #{n}",
+            "platform" => "android",
+            "booted" => true
+          }
+
+    context =
+      context
+      |> put_env("FAKE_HUB_EMULATORS", JSON.encode!(emulators))
+      |> put_env("AGENT_DEVICE_DAEMON_BASE_URL", nil)
+      |> put_env("AGENT_DEVICE_DAEMON_AUTH_TOKEN", nil)
+      |> write_settings(%{"enableAgentDeviceAccess" => true})
+
+    pool = FakeSimlock.start(tokens: %{"pool-token" => %{"name" => "lab", "role" => "agent"}})
+    devices()
+    Mc.ensure(HalC2.Devices.Simlock)
+    # It keeps what failed; without it an effect runs once and is gone.
+    Mc.ensure(HalC2.Orchestration.Effects)
+
+    :ok =
+      World.merge_settings(%{
+        "simlockDeviceHostsEnabled" => true,
+        "simlockDeviceHosts" => %{
+          "pool" => %{
+            "label" => "Lab pool",
+            "gatewayUrl" => pool.url <> "/v1/agent-device",
+            "agentToken" => %{"value" => "pool-token"}
+          }
+        }
+      })
+
+    :sys.get_state(HalC2.Devices.Simlock)
+
+    context =
+      for {title, project, emulator} <- [
+            {"t1", "api", "emulator-1"},
+            {"t2", "web", "emulator-2"}
+          ],
+          reduce: context do
+        context ->
+          context =
+            context |> World.create_project(project) |> World.create_thread(title, project)
+
+          context =
+            context
+            |> Map.put(:agent_thread, World.thread_id(context, title))
+            |> agent_call("device_open", %{"deviceId" => emulator})
+
+          assert {_, 0} = drive(context)
+          context
+      end
+
+    t1 = World.thread_id(context, "t1")
+
+    {:ok, _} =
+      HalC2.Devices.open(%{
+        "threadId" => t1,
+        "hostId" => "pool",
+        "deviceId" => "simlock:ios:iPhone 17",
+        "platform" => "ios"
+      })
+
+    assert ["local", "pool"] = t1 |> sessions() |> Enum.map(& &1["hostId"]) |> Enum.sort()
+    FakeSimlock.unreachable(pool)
+
+    agent_post("/fake/config", %{"failRelease" => ["emulator-2"]})
+    t2 = World.thread_id(context, "t2")
+    shell = World.open_terminal(t2, World.project(context, "web").root)
+    World.put_app_env(:effect_retry_ms, 1)
+    World.put_app_env(:effects_hook, {__MODULE__, :fail_terminal_clean_up, [t1]})
+    Map.put(context, :shell, shell)
+  end
+
+  step ~s(the user archives "t1"), context do
+    context |> Map.put(:end_thread, &archive/2) |> archive("t1")
+  end
+
+  step "the user deletes its project", context do
+    context |> Map.put(:end_thread, &delete_project/2) |> delete_project("t1")
+  end
+
+  step "the reachable host's device session is released even though the other host is unreachable",
+       context do
+    t1 = World.thread_id(context, "t1")
+    :ok = HalC2.Orchestration.Effects.drain(t1)
+    assert sessions(t1) == []
+    # Agent-device holds the emulator for nobody: only "t2" still has one.
+    assert Map.values(agent_json("/fake/sessions")) == ["emulator-2"]
+    context
+  end
+
+  step "terminal cleanup and device cleanup each run even if the other fails", context do
+    assert failed_effects(context, "t1") == ["terminal.cleanup"]
+
+    # The user deletes "t2" too, unless the scenario ends its thread in another way.
+    context = Map.get(context, :end_thread, &delete_thread/2).(context, "t2")
+    assert failed_effects(context, "t2") == ["device.cleanup"]
+    assert [%{"deviceId" => "emulator-2"}] = context |> World.thread_id("t2") |> sessions()
+    HalC2.Test.Mc.Terminal.await_exit(context.shell)
+    context
+  end
+
+  # The fake effect hook: the terminals of `thread` cannot be cleaned up.
+  def fail_terminal_clean_up(thread, :execute, %{
+        "threadId" => thread,
+        "type" => "terminal.cleanup"
+      }),
+      do: raise("no luck")
+
+  def fail_terminal_clean_up(_thread, _stage, _record), do: :ok
+
+  defp archive(context, title), do: end_thread(context, title, "archive", "archivedAt")
+  defp delete_thread(context, title), do: end_thread(context, title, "delete", "deletedAt")
+
+  defp end_thread(context, title, command, field) do
+    id = World.thread_id(context, title)
+    {reply, context} = World.dispatch(context, %{"type" => "thread.#{command}", "threadId" => id})
+    assert {:ok, _} = reply
+    World.await_row(id, & &1[field])
+    context
+  end
+
+  defp delete_project(context, title) do
+    project = %{"t1" => "api", "t2" => "web"}[title]
+    id = World.project(context, project).id
+    change = %{"type" => "project.delete", "projectId" => id, "force" => true}
+    {reply, context} = World.call(context, "projects.mutate", change)
+    assert {:ok, _} = reply
+    context |> World.thread_id(title) |> World.await_row(& &1["deletedAt"])
+    context
+  end
+
+  # What is left of the thread's clean-up once all of it was tried.
+  defp failed_effects(context, title) do
+    id = World.thread_id(context, title)
+    :ok = HalC2.Orchestration.Effects.drain(id)
+    records = HalC2.Orchestration.Effects.effects(id)
+    assert Enum.all?(records, &(&1["status"] == "failed"))
+    Enum.map(records, & &1["type"])
+  end
+
   # --- booting and shutting down -----------------------------------------------------------
 
   step ~r/^an Android virtual device "(?<name>[^"]+)" that is not running$/,
@@ -1188,6 +1339,61 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     """)
 
     Map.put(context, :avd, name)
+  end
+
+  # Every command the fakes need but `ffmpeg`, which this machine may have.
+  step "the device host has no ffmpeg", context do
+    path = Mc.tmp_dir(context.mc, "no-ffmpeg")
+
+    for command <- ~w(node sh mkdir cp dirname touch cat),
+        do: script(Path.join(path, command), ~s(#!/bin/sh\nexec #{sh(found(command))} "$@"\n))
+
+    context
+    |> put_env("PATH", context.devices.bin <> ":" <> path)
+    |> put_env("SERVE_EMU_FFMPEG", nil)
+  end
+
+  # Fedora's own build has the RGB one alone in some versions, whose name starts the same.
+  step "the device host has an ffmpeg without the x264 encoder", context do
+    script(Path.join(context.devices.bin, "ffmpeg"), """
+    #!/bin/sh
+    echo " V....D libx264rgb           libx264 H.264 / AVC / MPEG-4 AVC RGB (codec h264)"
+    echo " V....D libvpx-vp9           libvpx VP9 (codec vp9)"
+    """)
+
+    put_env(context, "SERVE_EMU_FFMPEG", nil)
+  end
+
+  step "a client opens an Android emulator in a thread", context do
+    avds(context, ["Pixel_9"])
+
+    context
+    |> connected_phone()
+    |> rpc("device.open", %{
+      "threadId" => "t1",
+      "deviceId" => "Pixel_9",
+      "platform" => "android"
+    })
+  end
+
+  step ~r/^it fails saying (?<missing>ffmpeg|ffmpeg with libx264) is needed to stream the emulator$/,
+       %{args: [missing]} = context do
+    assert {:error, message, %{"_tag" => "DevicePlatformUnavailableError"}} = context.reply
+    assert message =~ "Showing an emulator's screen needs #{missing}, "
+    assert sessions("t1") == []
+    context
+  end
+
+  step "the emulator is not booted", context do
+    refute Enum.any?(hub_requests(), &(&1["url"] =~ "boot"))
+    assert HalC2.Devices.state()["bootingDevices"] == []
+    context
+  end
+
+  step "physical Android devices still open", context do
+    context = open(context, "t1", "R5CT20ABCDE", "android")
+    assert [%{"deviceId" => "R5CT20ABCDE"}] = sessions("t1")
+    context
   end
 
   step "a client has asked the MC to set up device support", context do
@@ -2103,16 +2309,7 @@ defmodule HalC2.Steps.Connections.DeviceHub do
   end
 
   step "the device hub found a connected Android phone", context do
-    phone = %{
-      "id" => "R5CT20ABCDE",
-      "name" => "Pixel 9",
-      "version" => "Android 15.0",
-      "platform" => "android",
-      "booted" => true,
-      "physical" => true
-    }
-
-    put_env(context, "FAKE_HUB_EMULATORS", JSON.encode!([phone]))
+    connected_phone(context)
   end
 
   step "listing the Android virtual devices fails", context do
@@ -2752,6 +2949,7 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     |> put_env("PATH", bin <> ":" <> System.get_env("PATH", ""))
     |> put_env("ANDROID_HOME", sdk)
     |> put_env("ANDROID_SDK_ROOT", nil)
+    |> put_env("SERVE_EMU_FFMPEG", Path.join(@support, "fake_ffmpeg.sh"))
     |> put_env("FAKE_HUB_SIMULATORS", nil)
     |> put_env("FAKE_HUB_EMULATORS", nil)
     |> tap(fn _ ->
@@ -2827,6 +3025,22 @@ defmodule HalC2.Steps.Connections.DeviceHub do
 
     put_env(context, "FAKE_HUB_EMULATORS", JSON.encode!([emulator]))
   end
+
+  # A phone on a cable beside the emulators, "R5CT20ABCDE".
+  defp connected_phone(context) do
+    phone = %{
+      "id" => "R5CT20ABCDE",
+      "name" => "Pixel 9",
+      "version" => "Android 15.0",
+      "platform" => "android",
+      "booted" => true,
+      "physical" => true
+    }
+
+    put_env(context, "FAKE_HUB_EMULATORS", JSON.encode!([phone]))
+  end
+
+  defp found(command), do: System.find_executable(command) || flunk("no #{command} on PATH")
 
   defp script(path, content) do
     File.mkdir_p!(Path.dirname(path))

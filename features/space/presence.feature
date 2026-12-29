@@ -280,6 +280,21 @@ Feature: Who else is on a page
       When the MC can say who is on a page again
       Then the page shows the user also on "Phone"
 
+  # A client says it of itself, over the connection that has the page open. Typing lapses
+  # by itself when the client stops saying it.
+  @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+  Rule: The page says where on it others are
+
+    Scenario: The user sees where others are on the page
+      Given the page "Roadmap" is open on the device "Phone"
+      When the device "Phone" selects a block on the page "Roadmap"
+      Then the page marks that block with "Phone"
+
+    Scenario: The user sees someone typing
+      Given the page "Roadmap" is open on the device "Phone"
+      When someone types in a block on the device "Phone"
+      Then the page shows "Phone" is typing there
+
   @backlog @mc @desktop @mobile @tui
   Rule: Still to come
 
@@ -297,13 +312,3 @@ Feature: Who else is on a page
       And the page "Roadmap" is open on the device "Phone" through the second MC
       When the user opens the page "Roadmap"
       Then the page shows the user also on "Phone"
-
-    Scenario: The user sees where others are on the page
-      Given the page "Roadmap" is open on the device "Phone"
-      When the device "Phone" selects a block on the page "Roadmap"
-      Then the page marks that block with "Phone"
-
-    Scenario: The user sees someone typing
-      Given the page "Roadmap" is open on the device "Phone"
-      When someone types in a block on the device "Phone"
-      Then the page shows "Phone" is typing there

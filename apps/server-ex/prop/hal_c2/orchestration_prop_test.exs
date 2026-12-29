@@ -342,7 +342,10 @@ defmodule HalC2.OrchestrationPropTest do
               "environment" => named.("codex-work")
             },
             @disabled => %{"driver" => "codex", "enabled" => false}
-          }
+          },
+          # The model's restart continues nothing; `continuation_delivery_prop_test.exs`
+          # has the ones that do.
+          "continueThreadsAfterServerUpdate" => false
         },
         elem(HalC2.Settings.get(), 1)
       )

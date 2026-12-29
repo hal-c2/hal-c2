@@ -104,6 +104,22 @@ defmodule HalC2.Settings do
   """
   def for_project(project_id), do: resolve(settings(), project_id)
 
+  @doc """
+  Whether a turn of the project's that a restart cut off is continued: yes, unless the
+  user turned "Continue threads after restarts" off. While the settings cannot say, no: a
+  turn is not started for a user who may have turned it off.
+  """
+  def continue_threads?(project_id) do
+    case try_get() do
+      {:ok, {settings, _version}} ->
+        not unreadable?() and
+          Map.get(resolve(settings, project_id), "continueThreadsAfterServerUpdate", true) == true
+
+      :unavailable ->
+        false
+    end
+  end
+
   @doc false
   def resolve(settings, project_id) do
     overrides = get_in(settings, ["projectSettingsOverrides", project_id]) || %{}
@@ -1468,6 +1484,8 @@ defmodule HalC2.Settings do
       settings
       |> HalC2.Plugins.Host.seal_records(state.settings, writer == :client)
       |> carry_over(base, disk)
+      # What the client chose is told from what it had, whatever the file holds by now.
+      |> HalC2.ProjectScripts.one_on_settle_in_settings(state.settings)
     end
 
     handle_call({:update, save}, from, state)
@@ -1719,7 +1737,8 @@ defmodule HalC2.Settings do
 
     case disk(state, file) do
       {:ok, disk} ->
-        state = save(%{state | stamp: text_stamp(file)}, settings.(disk), :save)
+        settings = HalC2.ProjectScripts.one_on_settle_in_settings(settings.(disk), disk)
+        state = save(%{state | stamp: text_stamp(file)}, settings, :save)
         {:reply, {:ok, state.version}, state}
 
       {:error, reason} ->

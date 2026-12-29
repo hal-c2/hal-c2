@@ -162,16 +162,35 @@ defmodule HalC2.Web.Router do
         send_resp(conn, 404, "not found")
 
       site ->
-        @cors_headers
-        |> Enum.reduce(conn, fn {name, _}, conn -> delete_resp_header(conn, name) end)
+        conn
+        |> site_headers(HalC2.Space.Sites.policy(site))
         |> put_resp_content_type("text/html")
-        |> put_resp_header("content-security-policy", HalC2.Space.Sites.policy())
-        |> put_resp_header("referrer-policy", "no-referrer")
-        |> put_resp_header("x-content-type-options", "nosniff")
-        |> put_resp_header("x-robots-tag", "noindex")
-        |> put_resp_header("cache-control", "no-store")
         |> send_resp(200, HalC2.Space.Sites.html(site))
     end
+  end
+
+  # A picture in that site, a copy of the site's own: no other image is found by its link.
+  get "/sites/:space/:token/:picture" do
+    case HalC2.Space.site_picture(space, token, picture) do
+      {:ok, file, mime} ->
+        conn
+        |> site_headers("default-src 'none'; sandbox")
+        |> put_resp_content_type(mime, nil)
+        |> send_file(200, file)
+
+      :error ->
+        send_resp(conn, 404, "not found")
+    end
+  end
+
+  defp site_headers(conn, policy) do
+    @cors_headers
+    |> Enum.reduce(conn, fn {name, _}, conn -> delete_resp_header(conn, name) end)
+    |> put_resp_header("content-security-policy", policy)
+    |> put_resp_header("referrer-policy", "no-referrer")
+    |> put_resp_header("x-content-type-options", "nosniff")
+    |> put_resp_header("x-robots-tag", "noindex")
+    |> put_resp_header("cache-control", "no-store")
   end
 
   # Pairing: exchange a one-time pairing token for a bearer access token, or with a

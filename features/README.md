@@ -189,5 +189,6 @@ root, and holds what passes in its own `RATCHET`; like the desktop's it leaves o
 
 The runners select by their own glob lists and RATCHETs, not by tag alone, so a scenario can
 look passing here while no runner runs it. `mise run features:check` fails on those (CI's Ledger
-check runs it); `--fix` adds the missing `@backlog-desktop` / `@backlog-mobile` tags. It also runs `mix features.ambiguous` (CI's MC check
+check runs it); `--fix` adds the missing `@backlog-desktop` / `@backlog-mobile` tags. It fails too on a desktop or phone step line, backlog ones included, that two of that
+runner's definitions match, and on a claimed one none matches, reading the patterns from the Rust source without a build. It also runs `mix features.ambiguous` (CI's MC check
 does), which fails on any `@mc` step line, backlog ones included, that two MC step definitions match: cucumber only finds out when that scenario runs.

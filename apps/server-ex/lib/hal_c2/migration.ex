@@ -198,12 +198,16 @@ defmodule HalC2.Migration do
     :ok
   end
 
-  # A consistent copy of a database another process may have open for writing. With
-  # no write-ahead log the source is opened immutable, which reads it without creating
-  # any file beside it; with one, a read-only connection reads through the log. The copy
-  # is written so the MC can give space back to the disk while it runs, which one made
-  # with the source's own setting may never do (`HalC2.Store.reclaim/2`).
-  defp snapshot(from, to) do
+  @doc """
+  Writes a consistent copy of the database `from`, which another process may have open
+  for writing, to `to`: a file that is not there, or an empty one. With no write-ahead
+  log the source is opened immutable, which reads it without creating any file beside
+  it; with one, a read-only connection reads through the log. The copy is written so the
+  MC can give space back to the disk while it runs, which one made with the source's own
+  setting may never do (`HalC2.Store.reclaim/2`). Raises when it could not be written.
+  """
+  @spec snapshot(Path.t(), Path.t()) :: :ok
+  def snapshot(from, to) do
     path = URI.encode(from, &(URI.char_unreserved?(&1) or &1 == ?/))
 
     uri =

@@ -211,16 +211,20 @@ defmodule HalC2.Space do
   `author:`, who the change is, when that is not who its blocks say last wrote them).
   """
   def transact(space_id, opts, fun) when is_binary(space_id) and is_list(opts) do
-    {reply, events} =
+    {reply, {events, gone, pictures}} =
       Streams.transact(stream_id(space_id), :space, fn state ->
         # The index is asked from inside the Space's stream: a delete decides there too.
         if index_entry(space_id) do
           {changes, reply} = fun.(state) |> and_files(state) |> and_sites(state)
-          {changes, {reply, page_events(space_id, state, changes, opts)}}
+          events = page_events(space_id, state, changes, opts)
+          {changes, {reply, {events, gone(changes), dropped(state, changes)}}}
         else
-          {[], {no_space(space_id), []}}
+          {[], {no_space(space_id), {[], [], []}}}
         end
       end)
+
+    if gone != [], do: HalC2.Space.Presence.blocks_gone(space_id, gone)
+    Sites.remove_pictures(pictures)
 
     # The page triggers armed as the change commits are the ones it may start, however
     # long the flows take to hear it.
@@ -235,6 +239,23 @@ defmodule HalC2.Space do
   end
 
   def transact(_space_id, _opts, _fun), do: {:error, :invalid, "spaceId is required."}
+
+  # The blocks `changes` delete.
+  defp gone(changes) do
+    deleted = Patch.delete()
+
+    for change <- changes,
+        elem(change, 0) == "block",
+        elem(change, 2) == deleted,
+        do: elem(change, 1)
+  end
+
+  # The pictures of sites that come down or are published anew with `changes`.
+  defp dropped(state, changes) do
+    if Sites.published?(changes),
+      do: Sites.dropped(state, with_changes(state, changes), changes),
+      else: []
+  end
 
   @page_block_content ~w(kind text checked linkedPageId imageId url level table language fence info depth indent marker start alert label gap chart order)
 
@@ -669,6 +690,11 @@ defmodule HalC2.Space do
   @doc "Takes away what a page or a deck says of its agent (`HalC2.Space.PageAgent.dismiss/2`)."
   defdelegate dismiss_page_agent(space_id, id), to: PageAgent, as: :dismiss
 
+  @doc "The block `id` of the Space, or nil: only this one entity is read."
+  def block(space_id, id) do
+    if index_entry(space_id), do: Streams.get(stream_id(space_id), "block", id)
+  end
+
   # --- images --------------------------------------------------------------------------
 
   @doc """
@@ -746,22 +772,47 @@ defmodule HalC2.Space do
 
   # --- Markdown and threads -----------------------------------------------------------
 
-  def publish_page(space_id, page_id, where \\ %{}) do
+  def publish_page(space_id, page_id, where \\ %{}),
+    do: publish(space_id, {:page, page_id}, where)
+
+  def publish_deck(space_id, deck_id, where \\ %{}),
+    do: publish(space_id, {:deck, deck_id}, where)
+
+  def unpublish_page(space_id, id), do: transact(space_id, &Sites.unpublish(&1, {:page, id}))
+  def unpublish_deck(space_id, id), do: transact(space_id, &Sites.unpublish(&1, {:deck, id}))
+
+  defp publish(space_id, subject, where) do
     # Refused first: reaching for the address can publish the MC over Tailscale.
-    with {:ok, _} <- transact(space_id, &{[], Pages.fetch_live(&1, page_id)}),
-         {:ok, reached} <- reached(where) do
-      transact(space_id, &Sites.publish(&1, page_id, reached, move: where["tailscale"] == true))
-    end
+    with {:ok, _} <- transact(space_id, &{[], Sites.fetch(&1, subject)}),
+         {:ok, reached} <- reached(where),
+         do: publish(space_id, subject, reached, move: where["tailscale"] == true)
   end
 
-  def unpublish_page(space_id, page_id), do: transact(space_id, &Sites.unpublish(&1, page_id))
+  defp publish(space_id, subject, reached, move) do
+    with {:ok, state} <- state(space_id),
+         {:ok, taken} <- Sites.take(state, subject) do
+      case transact(space_id, &Sites.publish(&1, subject, reached, taken, move)) do
+        {:ok, _} = published ->
+          published
+
+        refused ->
+          Sites.drop(taken)
+          if refused == :stale, do: publish(space_id, subject, reached, move), else: refused
+      end
+    end
+  end
 
   @doc """
   The site at this link: the Space's stream is only touched for a Space that exists, as
   anyone can ask, and only this one entity is read from it.
   """
   def site(space_id, token) do
-    if index_entry(space_id), do: Streams.get(stream_id(space_id), "site", token)
+    if index_entry(space_id), do: Sites.by_token(&Streams.get(stream_id(space_id), &1, &2), token)
+  end
+
+  @doc "`{:ok, file, mime}` for a picture the site at this link shows, else `:error`."
+  def site_picture(space_id, token, id) do
+    with %{} = site <- site(space_id, token), do: Sites.picture(site, id), else: (_ -> :error)
   end
 
   defp reached(where) do

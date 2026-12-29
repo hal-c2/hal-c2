@@ -5,7 +5,7 @@ defmodule HalC2.SpacePropTest do
   ticked, edited (a heading's level, a list item's depth, a callout's alert, a footnote's
   label and a table's cells too) and deleted; comments added, answered, resolved and reopened; versions of a page
   remembered and restored; decks made blank or from a page, trashed, restored and deleted;
-  slides added, edited, moved and deleted; images added, placed, trashed, restored and
+  slides added, edited, moved and deleted; images added, placed, put on slides, trashed, restored and
   deleted for good; and the Space's streams restarting, which reads everything back from
   the event log.
 
@@ -39,9 +39,12 @@ defmodule HalC2.SpacePropTest do
   - a deck made from a page has a slide per section of the page as it was, and no later
     change of the page reaches it; a deck in the trash takes no edits, and its slides go
     with it when it is deleted for good;
-  - a published page's site comes down when the page is deleted or hidden in the trash
-    and stays down when it is restored; its snapshot changes only on publishing, and it
-    is behind exactly when publishing again would change it;
+  - a published page's or deck's site comes down when the page or deck is deleted or
+    hidden in the trash and stays down when it is restored; its snapshot changes only on
+    publishing, and it is behind exactly when publishing again would change it;
+  - a site keeps a picture of each live image it showed when published, whatever becomes of
+    the image, and no picture outlives its site or the next publish that does not show it;
+    while the site shows it, it has the same address;
   - a site's link opens while it stands and never again after, and publishing again
     keeps a standing site's link;
   - an image has its file exactly as long as its entity exists, whatever shows it: a page
@@ -80,7 +83,7 @@ defmodule HalC2.SpacePropTest do
   @decks ~w(d1 d2 d3)
   @user %{"type" => "user"}
   @slides ~w(s1 s2 s3 s4)
-  @images ~w(i1 i2 i3)
+  @images ~w(i1 i2 i3 i4 i5)
   # The kinds of block whose text an edit may write.
   @worded ~w(paragraph checklist bullet numbered heading callout code footnote image)
   # Texts with wikilinks, each to `{folded title, label}`; the one in code is no link.
@@ -155,6 +158,15 @@ defmodule HalC2.SpacePropTest do
     end
   end
 
+  # And those of sites: one published again with a picture it had is rare among them all.
+  property "a published page or deck and its pictures follow the model",
+    numtests: HalC2.Prop.numtests(100),
+    max_size: 40 do
+    forall cmds <- commands(__MODULE__, Map.put(initial_state(), :focus, :sites)) do
+      follows(cmds)
+    end
+  end
+
   # Runs `cmds` on a Space of their own, against the model.
   defp follows(cmds) do
     trap_exit do
@@ -216,12 +228,12 @@ defmodule HalC2.SpacePropTest do
   # pages: name => %{parent, trashed, update}, `update` whether it updates itself; order: page => its block names in order;
   # blocks: name => %{page, kind, checked, text, chart} and a heading's `level`, a list
   # item's `depth`, a callout's `alert` and a footnote's `label` once one is set; a table is one cell, the block's name until it is edited; comments: name => %{page, block, resolved, first}, first the comment it answers;
-  # used: every block name so far, since a restore brings a deleted block back under its
+  # used: every image and block name so far, since a restore brings a deleted block back under its
   # own; saves: name => %{page, order, blocks}, the page as it stood when remembered;
   # decks: name => %{title, trashed, by}, by who changed it last; deck_order: deck => its slide names in order;
   # slides: name => %{deck, title, body, made_by, by}, by a list as a move
   # to where it is may or may not change it (`fit/2`). A slide a deck is made with is "<deck>.<n>".
-  # sites: page => %{shown, behind}, `shown` being what `view/2` said when it published.
+  # sites: page or deck => %{shown, behind}, `shown` being what `view/2` said when it published.
   # images: name => %{trashed}. ran: the blocks a page's update has written, which a
   # delete may first stamp as its deleter's (the model does not hold who wrote last).
   # Every block also has its `rev` as `{least, most}`, since a move to where it is and a
@@ -316,6 +328,69 @@ defmodule HalC2.SpacePropTest do
             {4, {:call, __MODULE__, :resolve_comment, [elements(comments)]}},
             {3, {:call, __MODULE__, :reopen_comment, [elements(comments)]}}
           ]
+        )
+    )
+  end
+
+  def command(%{focus: :sites} = s) do
+    pages = Map.keys(s.pages)
+    decks = Map.keys(s.decks)
+    images = Map.keys(s.images)
+    slides = Map.keys(s.slides)
+
+    frequency(
+      [
+        {1, {:call, __MODULE__, :create_page, [elements(~w(p1 p2)), nil]}},
+        {1, {:call, __MODULE__, :create_deck, [elements(~w(d1 d2))]}},
+        {2, {:call, __MODULE__, :add_image, [elements(@images)]}}
+      ] ++
+        if(pages == [],
+          do: [],
+          else: [
+            {5, {:call, __MODULE__, :publish_page, [elements(pages)]}},
+            {1, {:call, __MODULE__, :unpublish_page, [elements(pages)]}},
+            {1, {:call, __MODULE__, :trash_page, [elements(pages)]}},
+            {2, {:call, __MODULE__, :restore_page, [in_trash(s, pages)]}},
+            {1,
+             {:call, __MODULE__, :insert_block,
+              [elements(@blocks), elements(pages), "paragraph", false, :last]}}
+          ]
+        ) ++
+        if(decks == [],
+          do: [],
+          else: [
+            {5, {:call, __MODULE__, :publish_deck, [elements(decks)]}},
+            {1, {:call, __MODULE__, :unpublish_deck, [elements(decks)]}},
+            {1, {:call, __MODULE__, :trash_deck, [elements(decks)]}},
+            {2, {:call, __MODULE__, :restore_deck, [elements(decks)]}},
+            {2,
+             {:call, __MODULE__, :insert_slide,
+              [elements(@slides), elements(decks), after_slide(slides), author()]}}
+          ]
+        ) ++
+        if(images == [],
+          do: [],
+          else:
+            [
+              {1, {:call, __MODULE__, :trash_image, [elements(images)]}},
+              {2, {:call, __MODULE__, :restore_image, [elements(images)]}}
+            ] ++
+              if(pages == [],
+                do: [],
+                else: [
+                  {4,
+                   {:call, __MODULE__, :place_image,
+                    [elements(@blocks), elements(pages), elements(images)]}}
+                ]
+              ) ++
+              if(slides == [],
+                do: [],
+                else: [
+                  {4,
+                   {:call, __MODULE__, :picture_slide,
+                    [elements(slides), oneof([nil, elements(images)]), author()]}}
+                ]
+              )
         )
     )
   end
@@ -432,6 +507,8 @@ defmodule HalC2.SpacePropTest do
             {2, {:call, __MODULE__, :trash_deck, [elements(decks)]}},
             {2, {:call, __MODULE__, :restore_deck, [elements(decks)]}},
             {1, {:call, __MODULE__, :delete_deck, [elements(decks)]}},
+            {3, {:call, __MODULE__, :publish_deck, [elements(decks)]}},
+            {1, {:call, __MODULE__, :unpublish_deck, [elements(decks)]}},
             {3,
              {:call, __MODULE__, :insert_slide,
               [elements(@slides), elements(decks), after_slide(slides), author()]}}
@@ -463,6 +540,14 @@ defmodule HalC2.SpacePropTest do
                   {3,
                    {:call, __MODULE__, :place_image,
                     [elements(@blocks), elements(pages), elements(images)]}}
+                ]
+              ) ++
+              if(slides == [],
+                do: [],
+                else: [
+                  {3,
+                   {:call, __MODULE__, :picture_slide,
+                    [elements(slides), oneof([nil, elements(images)]), author()]}}
                 ]
               )
         ) ++
@@ -598,7 +683,7 @@ defmodule HalC2.SpacePropTest do
     do: not Map.has_key?(s.decks, name) and Map.has_key?(s.pages, page)
 
   def precondition(s, {:call, _, cmd, [name]})
-      when cmd in [:trash_deck, :restore_deck, :delete_deck],
+      when cmd in [:trash_deck, :restore_deck, :delete_deck, :publish_deck, :unpublish_deck],
       do: Map.has_key?(s.decks, name)
 
   def precondition(s, {:call, _, :insert_slide, [name, deck, after_id, _by]}),
@@ -614,7 +699,11 @@ defmodule HalC2.SpacePropTest do
   def precondition(s, {:call, _, cmd, [name | _]}) when cmd in [:update_slide, :delete_slide],
     do: Map.has_key?(s.slides, name)
 
-  def precondition(s, {:call, _, :add_image, [name]}), do: not Map.has_key?(s.images, name)
+  def precondition(s, {:call, _, :picture_slide, [name, image, _by]}),
+    do: Map.has_key?(s.slides, name) and (image == nil or Map.has_key?(s.images, image))
+
+  # A deleted image's name is not used again: a block or slide may still show it as gone.
+  def precondition(s, {:call, _, :add_image, [name]}), do: name not in s.used
 
   def precondition(s, {:call, _, cmd, [name]})
       when cmd in [:trash_image, :restore_image, :delete_image],
@@ -665,13 +754,13 @@ defmodule HalC2.SpacePropTest do
     {reply, next, writes} = step(s, cmd, args)
 
     {next, followed} =
-      Enum.reduce(next.sites, {next, 0}, fn {page, site}, {s, n} ->
+      Enum.reduce(next.sites, {next, 0}, fn {name, site}, {s, n} ->
         cond do
-          not (Map.has_key?(s.pages, page) and live?(s, page)) ->
-            {%{s | sites: Map.delete(s.sites, page)}, n + 1}
+          not up?(s, name) ->
+            {%{s | sites: Map.delete(s.sites, name)}, n + 1}
 
-          view(s, page) != site.shown != site.behind ->
-            {put_in(s.sites[page].behind, not site.behind), n + 1}
+          view(s, name) != site.shown != site.behind ->
+            {put_in(s.sites[name].behind, not site.behind), n + 1}
 
           true ->
             {s, n}
@@ -681,7 +770,23 @@ defmodule HalC2.SpacePropTest do
     {reply, next, Enum.map(List.wrap(writes), &(&1 + followed))}
   end
 
-  # What a site of `page` shows of its blocks, a list item at the depth it is written at.
+  # Whether a page or deck is there and not in the trash.
+  defp up?(s, name) when name in @decks,
+    do: is_map_key(s.decks, name) and not s.decks[name].trashed
+
+  defp up?(s, name), do: is_map_key(s.pages, name) and live?(s, name)
+
+  # An image as a site shows it: only a live one.
+  defp showing(s, image), do: if(image && s.images[image] == %{trashed: false}, do: image)
+
+  # What a site of a deck shows of its slides, or one of a page of its blocks, a list item at
+  # the depth it is written at.
+  defp view(s, deck) when deck in @decks do
+    for name <- s.deck_order[deck], slide = s.slides[name] do
+      {slide.title, slide.body, showing(s, slide.image)}
+    end
+  end
+
   defp view(s, page) do
     blocks = Enum.map(Map.get(s.order, page, []), &s.blocks[&1])
 
@@ -690,7 +795,7 @@ defmodule HalC2.SpacePropTest do
       depth = if item && item.depth > 0, do: item.depth
 
       {kind, block.text, if(block.kind == "checklist", do: block.checked == true), depth,
-       block[:alert], block[:label]}
+       block[:alert], block[:label], showing(s, block[:image])}
     end
   end
 
@@ -1242,7 +1347,7 @@ defmodule HalC2.SpacePropTest do
 
       true ->
         order = place(s.deck_order[deck], after_id, name)
-        slide = %{deck: deck, title: name, body: "", made_by: by, by: [by]}
+        slide = %{deck: deck, title: name, body: "", image: nil, made_by: by, by: [by]}
 
         {:ok,
          %{
@@ -1306,28 +1411,39 @@ defmodule HalC2.SpacePropTest do
     end
   end
 
-  defp step(s, :publish_page, [name]) do
+  defp step(s, :picture_slide, [name, image, by]) do
+    slide = s.slides[name]
+
     cond do
-      not live?(s, name) ->
+      s.decks[slide.deck].trashed -> {:trashed, s, 0}
+      image && s.images[image].trashed -> {:trashed, s, 0}
+      image == slide.image -> {:ok, s, 0}
+      true -> {:ok, put_in(s.slides[name], %{slide | image: image, by: [by]}), 1}
+    end
+  end
+
+  defp step(s, publish, [name]) when publish in [:publish_page, :publish_deck] do
+    cond do
+      not up?(s, name) ->
         {:trashed, s, 0}
 
-      # In the same instant, with nothing changed, publishing again has nothing to write.
+      # With nothing changed, publishing again has nothing to write.
       Map.has_key?(s.sites, name) and view(s, name) == s.sites[name].shown ->
-        {:ok, put_in(s.sites[name].behind, false), [0, 1]}
+        {:ok, s, 0}
 
       true ->
         {:ok, put_in(s.sites[name], %{shown: view(s, name), behind: false}), 1}
     end
   end
 
-  defp step(s, :unpublish_page, [name]) do
+  defp step(s, unpublish, [name]) when unpublish in [:unpublish_page, :unpublish_deck] do
     if Map.has_key?(s.sites, name),
       do: {:ok, %{s | sites: Map.delete(s.sites, name)}, 1},
       else: {:ok, s, 0}
   end
 
   defp step(s, :add_image, [name]),
-    do: {:ok, put_in(s.images[name], %{trashed: false}), 1}
+    do: {:ok, put_in(%{s | used: [name | s.used]}.images[name], %{trashed: false}), 1}
 
   defp step(s, :trash_image, [name]) do
     if s.images[name].trashed,
@@ -1356,7 +1472,10 @@ defmodule HalC2.SpacePropTest do
         {:trashed, s, 0}
 
       true ->
-        block = made(%{page: page, kind: "image", checked: false, text: name, chart: nil})
+        block =
+          %{page: page, kind: "image", checked: false, text: name, chart: nil, image: image}
+          |> made()
+
         order = s.order[page] ++ [name]
 
         {:ok,
@@ -1409,7 +1528,7 @@ defmodule HalC2.SpacePropTest do
 
     slides =
       Map.new(named, fn {slide, {title, body}} ->
-        {slide, %{deck: name, title: title, body: body, made_by: @user, by: [@user]}}
+        {slide, %{deck: name, title: title, body: body, image: nil, made_by: @user, by: [@user]}}
       end)
 
     next = %{
@@ -1590,6 +1709,11 @@ defmodule HalC2.SpacePropTest do
     do: act(&Space.publish_page(&1, id(name), %{"baseUrl" => "http://mc.test:1"}))
 
   def unpublish_page(name), do: act(&Space.unpublish_page(&1, id(name)))
+
+  def publish_deck(name),
+    do: act(&Space.publish_deck(&1, id(name), %{"baseUrl" => "http://mc.test:1"}))
+
+  def unpublish_deck(name), do: act(&Space.unpublish_deck(&1, id(name)))
 
   def insert_block(name, page, kind, checked, after_id) do
     spec = %{"kind" => kind, "text" => name, "checked" => checked}
@@ -1793,6 +1917,9 @@ defmodule HalC2.SpacePropTest do
     act(&Space.update_slide(&1, id(name), fields, by))
   end
 
+  def picture_slide(name, image, by),
+    do: act(&Space.update_slide(&1, id(name), %{"imageId" => id(image)}, by))
+
   def delete_slide(name, by),
     do: act(&Space.delete_slide(&1, id(name), by))
 
@@ -1872,7 +1999,7 @@ defmodule HalC2.SpacePropTest do
     name = Map.new(Process.get(:names), fn {name, id} -> {id, name} end)
     name = &Map.get(name, &1, &1)
     pages = StreamState.list(state, "page")
-    sites = StreamState.list(state, "site")
+    sites = StreamState.list(state, "site") ++ StreamState.list(state, "deckSite")
 
     order =
       Map.new(pages, fn page ->
@@ -1910,7 +2037,10 @@ defmodule HalC2.SpacePropTest do
            |> then(&if(block["level"], do: Map.put(&1, :level, block["level"]), else: &1))
            |> then(&if(block["depth"], do: Map.put(&1, :depth, block["depth"]), else: &1))
            |> then(&if(block["alert"], do: Map.put(&1, :alert, block["alert"]), else: &1))
-           |> then(&if(block["label"], do: Map.put(&1, :label, block["label"]), else: &1))}
+           |> then(&if(block["label"], do: Map.put(&1, :label, block["label"]), else: &1))
+           |> then(
+             &if(block["imageId"], do: Map.put(&1, :image, name.(block["imageId"])), else: &1)
+           )}
         end),
       comments:
         Map.new(StreamState.list(state, "comment"), fn comment ->
@@ -1940,21 +2070,26 @@ defmodule HalC2.SpacePropTest do
              deck: name.(slide["deckId"]),
              title: slide["title"],
              body: slide["body"],
+             image: slide["imageId"] && name.(slide["imageId"]),
              made_by: slide["createdBy"],
              by: slide["updatedBy"]
            }}
         end),
       sites:
         Map.new(sites, fn site ->
-          {name.(site["pageId"]),
-           %{
-             behind: site["behind"],
-             shown:
-               Enum.map(
-                 site["snapshot"]["blocks"],
-                 &{&1["kind"], &1["text"], &1["checked"], &1["depth"], &1["alert"], &1["label"]}
-               )
-           }}
+          image = &(&1["imageId"] && name.(&1["imageId"]))
+
+          shown =
+            for(
+              slide <- site["snapshot"]["slides"] || [],
+              do: {slide["title"], slide["body"], image.(slide)}
+            ) ++
+              for b <- site["snapshot"]["blocks"] || [] do
+                {b["kind"], b["text"], b["checked"], b["depth"], b["alert"], b["label"],
+                 image.(b)}
+              end
+
+          {name.(site["pageId"] || site["deckId"]), %{behind: site["behind"], shown: shown}}
         end),
       images:
         Map.new(StreamState.list(state, "image"), fn image ->
@@ -1975,8 +2110,32 @@ defmodule HalC2.SpacePropTest do
     kept =
       StreamState.get(state, "image") |> Map.keys() |> Enum.map(&ImageFile.path/1) |> Enum.sort()
 
-    {snapshot,
-     ordered and files == kept and links_hold?(Map.new(sites, &{&1["pageId"], &1["id"]}))}
+    links = Map.new(sites, &{&1["pageId"] || &1["deckId"], &1["id"]})
+    {snapshot, ordered and files == kept and pictured?(sites) and links_hold?(links)}
+  end
+
+  # Each site has one picture of every image it shows, and those are all the pictures kept.
+  # An image a site showed before and shows now has the picture it had.
+  defp pictured?(sites) do
+    addresses =
+      for site <- sites,
+          p <- site["pictures"] || [],
+          into: %{},
+          do: {{site["id"], p["imageId"]}, p["id"]}
+
+    earlier = Process.get(:pictures, %{})
+    Process.put(:pictures, addresses)
+    kept = Path.wildcard(Path.join(HalC2.Attachments.dir(), "space_site_*"))
+    pictures = Enum.flat_map(sites, &(&1["pictures"] || []))
+
+    Enum.all?(addresses, fn {shown, id} -> Map.get(earlier, shown, id) == id end) and
+      Enum.sort(kept) == Enum.sort(Enum.map(pictures, &ImageFile.kept(&1["id"]))) and
+      Enum.all?(sites, fn %{"snapshot" => snapshot} = site ->
+        shown = for %{"imageId" => id} <- snapshot["blocks"] || snapshot["slides"], do: id
+
+        Enum.sort(Enum.uniq(shown)) ==
+          Enum.sort(for p <- site["pictures"] || [], do: p["imageId"])
+      end)
   end
 
   # Every standing site opens at the link it has had since it was published, and a link

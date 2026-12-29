@@ -494,6 +494,15 @@ defmodule HalC2.PiSessionTest do
       refute HalC2.Acp.pi_writes?("pi", "ext/only")
     end
 
+    test "are not read by the first read of a Pi switched off since, once refreshed" do
+      HalC2.Acp.forget("pi")
+      assert %{"message" => "Checking Pi CLI availability..."} = HalC2.Acp.entry("pi")
+      {:ok, _} = HalC2.Settings.update(&put_in(&1, ["providers", "pi", "enabled"], false))
+      HalC2.Acp.refresh("pi")
+      # No read may publish now: one does only under the generation it was started in.
+      assert :persistent_term.get({HalC2.Acp, "pi", :generation}, nil) == nil
+    end
+
     test "give way to Pi's own, and to the reason once it has none", %{work: work, tmp_dir: dir} do
       for command <- [:text_claude_command, :text_codex_command] do
         previous = Application.get_env(:hal_c2, command)

@@ -94,6 +94,41 @@ defmodule HalC2.Steps.Settings.ScopesAndInheritance do
     World.put_client(context, "subscriber", client)
   end
 
+  step "the desktop's MC {string} serves the environment {string}", context do
+    World.put_client(context, World.client(context))
+  end
+
+  # The MC asks when it last froze once it has read the settings for the client: the test
+  # stands in for that service, so the client's settings wait on it.
+  step "a client has asked for its settings and not yet received them", context do
+    Mc.ensure(HalC2.Settings)
+    context = context |> World.update_settings(%{"timestampFormat" => "12-hour"}) |> read("other")
+    true = Process.register(self(), HalC2.Freezes)
+    shape = %{"type" => "config", "mc" => Atom.to_string(node())}
+    context = World.put_client(context, "first", Mc.sub(World.client(context, "first"), 1, shape))
+    assert_receive {:"$gen_call", asked, :latest}, 30_000
+    Map.put(context, :settings_held, asked)
+  end
+
+  step "another client changes a setting", context do
+    context = write(context, "other", "24-hour")
+    assert {:ok, _} = context.reply
+    GenServer.reply(context.settings_held, nil)
+    Process.unregister(HalC2.Freezes)
+    context
+  end
+
+  step "the first client receives its settings followed by that change", context do
+    own = &(&1["t"] in ["config", "config.settings"])
+    {first, client} = Mc.await(World.client(context, "first"), own)
+    assert %{"t" => "config", "config" => %{"settings" => settings}} = first
+    assert settings["timestampFormat"] == "12-hour"
+    {change, client} = Mc.await(client, own)
+    assert %{"t" => "config.settings", "settings" => settings} = change
+    assert settings["timestampFormat"] == "24-hour"
+    World.put_client(context, "first", client)
+  end
+
   # --- project overrides ---------------------------------------------------------------
 
   step "the environment's default runtime mode is full access", context do
@@ -856,6 +891,36 @@ defmodule HalC2.Steps.Settings.ScopesAndInheritance do
     # Nothing but the change was written: no default is pinned into the file.
     assert saved() == Map.merge(context.saved_before, context.changed_setting)
     assert (Map.keys(saved()) -- Map.keys(context.saved_before)) -- ["timestampFormat"] == []
+    context
+  end
+
+  # "Continue threads after restarts" was off by default, and is on since.
+  step "a setting whose default differs between the older and the newer version", context do
+    Mc.ensure(HalC2.Settings)
+    context = World.create_project(context, "shop")
+    Map.put(context, :default, {"continueThreadsAfterServerUpdate", false, true})
+  end
+
+  # All the older version leaves the newer one is its file.
+  step "the user changed other settings on the older version and the MC saved them",
+       context do
+    context = context |> read("default") |> write("default", "24-hour")
+    assert {:ok, _} = context.reply
+    assert saved()["timestampFormat"] == "24-hour"
+    context
+  end
+
+  step "the MC upgrades to the newer version", context do
+    %{context | mc: Mc.restart(context.mc), clients: %{}}
+  end
+
+  step "the effective value of the setting the user never changed is the newer version's default",
+       context do
+    {"continueThreadsAfterServerUpdate", older, newer} = context.default
+    effective = HalC2.Settings.continue_threads?(World.project(context, "shop").id)
+    assert effective == newer and effective != older
+    # What they did change is kept.
+    assert HalC2.Settings.settings()["timestampFormat"] == "24-hour"
     context
   end
 

@@ -56,10 +56,8 @@ defmodule HalC2.WorktreeSetup do
   # Then whatever control characters are left.
   @terminal_control ~r/\e\[[0-?]*[ -\/]*[@-~]|\e[\]PX^_][^\a\e]*(?:\a|\e\\)|\e[ -\/]*[0-~]/
   @stray_control ~r/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/
-  @import_required "the checkout's setup script was not run; import or save the setup action under Settings › Project › Actions first"
   @lost "The worktree setup stopped before it finished. Retry the setup to try again."
   @awaited "This thread has no worktree yet, and a message waits for it. Retry the setup to make the worktree and run the message."
-  @untrusted "the project is not trusted, so its setup script was not run; trust it under Settings › Project to allow repository commands"
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -1532,49 +1530,42 @@ defmodule HalC2.WorktreeSetup do
   returns `:none`. Like the clients' import, the first marked script wins; the file has
   no per-platform field, so a Windows variant has to come after the POSIX one.
   """
-  def setup_script(project, _root, path) do
-    saved = Enum.find(saved_scripts(project), &setup?/1)
-    declared = if saved, do: nil, else: Enum.find(HalC2.ProjectFile.scripts(path), &setup?/1)
+  def setup_script(project, _root, path),
+    do: project_script(project, path, "runOnWorktreeCreate")
+
+  @doc """
+  `setup_script/3` for the first action with `flag` on: `runOnWorktreeCreate`, or
+  `runOnSettle` for the one a settled thread runs (`HalC2.Orchestration.SettleAction`).
+  """
+  def project_script(project, path, flag) do
+    wanted? = &(&1[flag] == true)
+    saved = Enum.find(saved_scripts(project), wanted?)
+    declared = if saved, do: nil, else: Enum.find(HalC2.ProjectFile.scripts(path), wanted?)
 
     cond do
       saved == nil and declared == nil -> :none
-      not HalC2.Projects.trusted?(project) -> {:skip, @untrusted}
+      not HalC2.Projects.trusted?(project) -> {:skip, untrusted(flag)}
       saved -> {:run, saved}
-      true -> {:skip, @import_required}
+      true -> {:skip, import_required(flag)}
     end
   end
 
-  defp setup?(script), do: script["runOnWorktreeCreate"] == true
+  defp untrusted(flag),
+    do:
+      "the project is not trusted, so its #{called(flag)} was not run; trust it under Settings › Project to allow repository commands"
 
-  # The project's actions as the clients resolve them (`resolveProjectScripts`): its own
-  # list in settings, else the environment's defaults once the legacy fields are folded.
-  # Before that, the legacy `projectScriptOverrides` map an older version left (null there
-  # meant the defaults; what is not null is carried over as the MC starts,
-  # `HalC2.Settings.CarryOver`), else the scripts its row carries, else the defaults. TS
-  # clients write that map back too, with `projectSettingsFolded`: it only repeats the
-  # overrides there, so a project they lack was reset.
+  defp import_required(flag) do
+    {what, action} = {called(flag), if(flag == "runOnSettle", do: "settle", else: "setup")}
+
+    "the checkout's #{what} was not run; import or save the #{action} action under Settings › Project › Actions first"
+  end
+
+  defp called("runOnSettle"), do: "settle action"
+  defp called(_setup), do: "setup script"
+
   defp saved_scripts(project) do
     {settings, _} = HalC2.Settings.get()
-    id = project["id"]
-    defaults = settings["defaultProjectScripts"] || []
-    legacy = settings["projectScriptOverrides"] || %{}
-    own = project["scripts"] || []
-
-    cond do
-      is_list(
-        scripts = get_in(settings, ["projectSettingsOverrides", id, "defaultProjectScripts"])
-      ) ->
-        scripts
-
-      settings["projectSettingsFolded"] == true ->
-        defaults
-
-      is_map_key(legacy, id) and not is_map_key(settings, "projectSettingsFolded") ->
-        legacy[id] || defaults
-
-      true ->
-        if own == [], do: defaults, else: own
-    end
+    HalC2.ProjectScripts.saved(settings, project["id"], project["scripts"] || [])
   end
 
   @doc """
@@ -1785,7 +1776,8 @@ defmodule HalC2.WorktreeSetup do
     end
   end
 
-  # Reads the terminal from the wrapper's first line to its last or the terminal's end,
+  # Reads the terminal from the wrapper's first line to its last or the end of the shell
+  # (another one started in the terminal too, told as `restarted` or a new `snapshot`),
   # which leaves no exit status, keeping the last lines as the stage's tail. Without that
   # first line by the deadline, nothing is running and nothing will end: `:not_started`.
   # Until then the tail is what the shell's startup prints, the line it is still writing
@@ -1821,7 +1813,8 @@ defmodule HalC2.WorktreeSetup do
             collect(key, script, false, rest, next, set)
         end
 
-      {:hal_c2_terminal, ^key, %{"type" => type}} when type in ~w(exited closed) ->
+      {:hal_c2_terminal, ^key, %{"type" => type}}
+      when type in ~w(exited closed restarted snapshot) ->
         {nil, tail}
 
       {:hal_c2_terminal, ^key, _event} ->
