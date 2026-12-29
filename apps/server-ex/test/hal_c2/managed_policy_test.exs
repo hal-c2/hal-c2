@@ -110,7 +110,13 @@ defmodule HalC2.ManagedPolicyTest do
             {pin.(%{"locked" => true, "homePath" => "/x"}), "homePath is not a key"},
             {pin.(%{"locked" => true, "binaryPath" => 1}), "#{at}.binaryPath must be a text"},
             {providers.(%{"instances" => %{"grok" => %{"locked" => true, "launchArgs" => "-x"}}}),
-             "limits.providers.instances.grok.launchArgs is not a setting of that provider"},
+             "limits.providers.instances.grok.launchArgs is not a setting that provider is started with"},
+            {%{
+               "providers" => %{
+                 "instances" => %{"cursor" => %{"locked" => true, "binaryPath" => "/x"}}
+               }
+             },
+             "limits.providers.instances.cursor.binaryPath is not a setting that provider is started with"},
             {pin.(%{"locked" => true, "environment" => %{"A" => "1"}}),
              "#{at}.environment must be a list of names and values"},
             {pin.(%{"locked" => true, "environment" => [%{row | "name" => "A B"}]}),

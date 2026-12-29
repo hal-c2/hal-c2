@@ -98,7 +98,7 @@ Feature: Managed policy
 
   Rule: The policy limits what the environment may do
 
-    @backlog @mc
+    @mc
     Scenario Outline: Nothing starts with more permission than the policy allows
       Given the policy allows at most asking for approval
       When <what> asks for full access
@@ -111,7 +111,7 @@ Feature: Managed policy
         | a scheduled task's run     |
         | an ACP session's mode      |
 
-    @backlog @mc
+    @mc
     Scenario: A thread above the permission the policy allows is not lowered behind the user's back
       Given a thread in full access
       And the policy now allows at most asking for approval
@@ -126,7 +126,7 @@ Feature: Managed policy
       Then the modes above the policy cannot be picked
       And one click switches the thread to the broadest mode allowed
 
-    @backlog @mc
+    @mc
     Scenario: Under a permission cap providers are launched only as the policy says
       Given the policy caps the permission mode
       Then a provider's binary, launch arguments and environment come from the policy alone
@@ -134,20 +134,20 @@ Feature: Managed policy
 
     # Upstream #29915: one built-in provider (Kiro, which HAL-C2 does not ship) was missing from the
     # policy's providers, so its launch settings escaped the cap and admins could not allow it.
-    @backlog @mc
+    @mc
     Scenario: The policy covers every provider the MC ships
       Given a policy that allows and pins every provider the MC ships
       When the MC starts
       Then the policy is accepted
       And every provider's binary and environment follow the policy's cap
 
-    @backlog @mc
+    @mc
     Scenario: Only the providers the policy allows can be used
       Given the policy allows Claude and Codex
       When the user adds a Cursor instance
       Then it is refused
 
-    @backlog @mc
+    @mc
     Scenario: A provider is routed the way the policy says
       Given the policy sets the base URL of every Claude instance to the company gateway and locks it
       When any Claude instance runs a turn

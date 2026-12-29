@@ -26,6 +26,10 @@ defmodule HalC2.ManagedPolicy.Providers do
   # it does not start, another endpoint.
   @bypasses %{"codex" => ["setupMode"], "cursor" => ["apiEndpoint"], "opencode" => ["serverUrl"]}
 
+  # Settings a provider lists and HAL-C2 starts it without: Cursor runs in HAL-C2's own host.
+  # A pin of one would be a limit nothing enforces.
+  @unread %{"cursor" => ["binaryPath"]}
+
   # The variable a provider reads its folder from, and the settings that replace it.
   @homes %{
     "claudeAgent" => {"CLAUDE_CONFIG_DIR", ["homePath"]},
@@ -88,8 +92,9 @@ defmodule HalC2.ManagedPolicy.Providers do
   defp pinned_field(field, pin, driver, where) do
     with :ok <-
            ManagedPolicy.expect(
-             Enum.any?(HalC2.Plugins.instance_settings(driver), &(&1["key"] == field)),
-             "#{where}.#{field} is not a setting of that provider"
+             field not in Map.get(@unread, driver, []) and
+               Enum.any?(HalC2.Plugins.instance_settings(driver), &(&1["key"] == field)),
+             "#{where}.#{field} is not a setting that provider is started with"
            ),
          do:
            ManagedPolicy.expect(
