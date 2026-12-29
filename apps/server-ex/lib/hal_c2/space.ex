@@ -211,16 +211,18 @@ defmodule HalC2.Space do
   `author:`, who the change is, when that is not who its blocks say last wrote them).
   """
   def transact(space_id, opts, fun) when is_binary(space_id) and is_list(opts) do
-    {reply, events} =
+    {reply, {events, gone}} =
       Streams.transact(stream_id(space_id), :space, fn state ->
         # The index is asked from inside the Space's stream: a delete decides there too.
         if index_entry(space_id) do
           {changes, reply} = fun.(state) |> and_files(state) |> and_sites(state)
-          {changes, {reply, page_events(space_id, state, changes, opts)}}
+          {changes, {reply, {page_events(space_id, state, changes, opts), gone(changes)}}}
         else
-          {[], {no_space(space_id), []}}
+          {[], {no_space(space_id), {[], []}}}
         end
       end)
+
+    if gone != [], do: HalC2.Space.Presence.blocks_gone(space_id, gone)
 
     # The page triggers armed as the change commits are the ones it may start, however
     # long the flows take to hear it.
@@ -235,6 +237,16 @@ defmodule HalC2.Space do
   end
 
   def transact(_space_id, _opts, _fun), do: {:error, :invalid, "spaceId is required."}
+
+  # The blocks `changes` delete.
+  defp gone(changes) do
+    deleted = Patch.delete()
+
+    for change <- changes,
+        elem(change, 0) == "block",
+        elem(change, 2) == deleted,
+        do: elem(change, 1)
+  end
 
   @page_block_content ~w(kind text checked linkedPageId imageId url level table language fence info depth indent marker start alert label gap chart order)
 
@@ -667,6 +679,11 @@ defmodule HalC2.Space do
 
   @doc "Takes away what a page or a deck says of its agent (`HalC2.Space.PageAgent.dismiss/2`)."
   defdelegate dismiss_page_agent(space_id, id), to: PageAgent, as: :dismiss
+
+  @doc "The block `id` of the Space, or nil: only this one entity is read."
+  def block(space_id, id) do
+    if index_entry(space_id), do: Streams.get(stream_id(space_id), "block", id)
+  end
 
   # --- images --------------------------------------------------------------------------
 

@@ -660,7 +660,7 @@ defmodule HalC2.Rpc do
     agentSessions.scan
     assets.createUrl mcpApps.toolInfo mcpApps.readResource vcs.refreshStatus vcs.listRefs preview.list device.list device.detail
     slack.status slack.manifest integrations.aws.status space.list space.files.list space.page.exportMarkdown space.page.history
-    space.page.version space.image.providers mermaid.render
+    space.page.version space.image.providers space.presence.update mermaid.render
     flow.nodeTypes flow.run.value flow.mermaid speech.backends mcpConnectors.projectConfigs
   )
   @pull_request_writes ~w(

@@ -236,6 +236,12 @@ defmodule HalC2.Space.Rpc do
   defp call("image.delete", %{"spaceId" => s, "imageId" => id}),
     do: with({:ok, id} <- Space.delete_image(s, id), do: {:ok, %{"imageId" => id}})
 
+  # A client on a page says it over the socket it is on the page with, which answers this
+  # itself (`HalC2.Web.Socket`): what gets here is from one that is not.
+  defp call("presence.update", %{"spaceId" => _, "pageId" => _} = i)
+       when is_map_key(i, "blockId"),
+       do: {:error, :invalid, "This client does not have that page open."}
+
   defp call("image.providers", _), do: {:ok, HalC2.Space.ImageGeneration.providers()}
 
   defp call(method, _input) do
@@ -254,7 +260,7 @@ defmodule HalC2.Space.Rpc do
     deck.create deck.createFromPage deck.rename deck.trash deck.restore deck.delete
     deck.askAgent deck.stopAgent deck.dismissAgent
     slide.insert slide.update slide.move slide.delete image.add image.generate image.trash
-    image.restore image.delete image.providers)
+    image.restore image.delete image.providers presence.update)
 
   defp agent({:ok, agent}), do: {:ok, %{"agent" => agent}}
   defp agent(refused), do: refused

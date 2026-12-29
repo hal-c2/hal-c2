@@ -1376,14 +1376,43 @@ export const SpacePresenceSubscribeInput = Schema.Struct({
 export type SpacePresenceSubscribeInput = typeof SpacePresenceSubscribeInput.Type;
 
 /**
+ * Says which block of a page this client has open it is at, and whether the user is typing
+ * there; `blockId` null is at none. It holds for this connection's own subscription, so say
+ * it again after following the page anew. Typing lapses 6 seconds after it was last said:
+ * while the user types, say it again every 3 seconds or so, not for every key. An MC from
+ * before this answers `not served by this MC yet`, and a client goes without.
+ */
+export const SpacePresenceUpdateInput = Schema.Struct({
+  spaceId: SpaceId,
+  pageId: SpacePageId,
+  blockId: Schema.NullOr(SpaceBlockId),
+  typing: Schema.optional(Schema.Boolean),
+});
+export type SpacePresenceUpdateInput = typeof SpacePresenceUpdateInput.Type;
+
+export const SpacePresenceUpdateResult = Schema.Struct({});
+export type SpacePresenceUpdateResult = typeof SpacePresenceUpdateResult.Type;
+
+/** A block one of the user's other devices is at, and whether they type there. */
+export const SpacePresencePlace = Schema.Struct({
+  device: TrimmedNonEmptyString,
+  blockId: SpaceBlockId,
+  typing: Schema.optional(Schema.Boolean),
+});
+export type SpacePresencePlace = typeof SpacePresencePlace.Type;
+
+/**
  * Someone else on the page. HAL-C2 has no accounts, so every paired device is the one
  * user: `devices` names the user's other devices on the page, and there is at most one
- * such viewer. An agent is on the page it last read or wrote while its turn runs.
+ * such viewer. `places` says where those of them that said so are; left out when none
+ * did, and by an MC from before it. An agent is on the page it last read or wrote while
+ * its turn runs.
  */
 export const SpacePresenceViewer = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("user"),
     devices: Schema.Array(TrimmedNonEmptyString),
+    places: Schema.optional(Schema.Array(SpacePresencePlace)),
   }),
   Schema.Struct({
     type: Schema.Literal("agent"),

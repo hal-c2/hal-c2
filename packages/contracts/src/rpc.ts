@@ -424,6 +424,8 @@ import {
   SpacePageRef,
   SpacePresenceStreamEvent,
   SpacePresenceSubscribeInput,
+  SpacePresenceUpdateInput,
+  SpacePresenceUpdateResult,
   SpacePageRenameInput,
   SpacePageResult,
   SpacePageScheduleSetEnabledInput,
@@ -738,6 +740,7 @@ export const WS_METHODS = {
   spaceImageRestore: "space.image.restore",
   spaceImageDelete: "space.image.delete",
   spaceImageProviders: "space.image.providers",
+  spacePresenceUpdate: "space.presence.update",
 
   // Flows: graphs of nodes (read through the `flows` and `flow:<id>` streams)
   flowNodeTypes: "flow.nodeTypes",
@@ -2595,6 +2598,12 @@ const WsSpaceImageProvidersRpc = Rpc.make(WS_METHODS.spaceImageProviders, {
   error: EnvironmentAuthorizationError,
 });
 
+const WsSpacePresenceUpdateRpc = Rpc.make(WS_METHODS.spacePresenceUpdate, {
+  payload: SpacePresenceUpdateInput,
+  success: SpacePresenceUpdateResult,
+  error: SpaceRpcError,
+});
+
 const FlowRpcError = Schema.Union([
   FlowNotFound,
   FlowNodeTypeUnknown,
@@ -2893,6 +2902,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSpaceImageRestoreRpc,
   WsSpaceImageDeleteRpc,
   WsSpaceImageProvidersRpc,
+  WsSpacePresenceUpdateRpc,
   WsFlowNodeTypesRpc,
   WsFlowCreateRpc,
   WsFlowRenameRpc,

@@ -14,6 +14,8 @@ import {
   SpaceFilesListResult,
   SpacePageAskAgentInput,
   SpacePageScheduleSetInput,
+  SpacePresenceStreamEvent,
+  SpacePresenceUpdateInput,
   SpaceSlide,
   SpaceSlideMoveInput,
 } from "./space.ts";
@@ -31,6 +33,8 @@ const decodeSlideMove = Schema.decodeUnknownSync(SpaceSlideMoveInput);
 const decodeAsk = Schema.decodeUnknownSync(SpacePageAskAgentInput);
 const decodeInsert = Schema.decodeUnknownSync(SpaceBlockInsertInput);
 const decodeFiles = Schema.decodeUnknownSync(SpaceFilesListResult);
+const decodePresence = Schema.decodeUnknownSync(SpacePresenceStreamEvent);
+const decodePlace = Schema.decodeUnknownSync(SpacePresenceUpdateInput);
 const decodeScheduleSet = Schema.decodeUnknownSync(SpacePageScheduleSetInput);
 
 describe("Space contracts", () => {
@@ -153,6 +157,30 @@ describe("Space contracts", () => {
     expect(chosen.interactionMode).toBe("plan");
     expect(chosen.attachments).toHaveLength(1);
     expect(() => decodeAsk({ ...ask, interactionMode: "steer" })).toThrow();
+  });
+
+  it("reads who is on a page with and without where they are", () => {
+    const older = { viewers: [{ type: "user", devices: ["Phone"] }] };
+    expect(decodePresence(older)).toEqual(older);
+    const placed = {
+      viewers: [
+        {
+          type: "user",
+          devices: ["Laptop", "Phone"],
+          places: [
+            { device: "Laptop", blockId: "b1" },
+            { device: "Phone", blockId: "b2", typing: true },
+          ],
+        },
+      ],
+    };
+    expect(decodePresence(placed)).toEqual(placed);
+  });
+
+  it("tells being at no block (null) from not saying which", () => {
+    const at = { spaceId: "s", pageId: "p", blockId: null };
+    expect(decodePlace(at)).toEqual(at);
+    expect(() => decodePlace({ spaceId: "s", pageId: "p" })).toThrow();
   });
 
   it("keeps the files that are gone apart from those to open, and does without them", () => {
