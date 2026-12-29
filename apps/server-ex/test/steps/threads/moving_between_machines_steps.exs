@@ -507,13 +507,8 @@ defmodule HalC2.Steps.Threads.MovingBetweenMachines do
        %{args: [machine]} = context do
     assert {:ok, %{thread: thread, notes: notes}} = context.imported
 
-    assert [copy] =
-             Enum.flat_map(
-               notes,
-               &(Regex.run(
-                   ~r/data from before the import is at (.+)\. Only you can read it\.$/,
-                   &1, capture: :all_but_first) || [])
-             )
+    told = ~r/data from before the import is at (.+)\. Only you can read it\.$/
+    assert [[_, copy]] = notes |> Enum.map(&Regex.run(told, &1)) |> Enum.reject(&is_nil/1)
 
     # What is there is the store without the thread; the store has it by now.
     store = Machines.on(context, machine, HalC2.Store, :path, [])
