@@ -19,14 +19,8 @@ defmodule HalC2.DevicesTest do
     tool(Path.join([sdk, "emulator", "emulator"]), "fake_emulator.sh")
     tool(Path.join([sdk, "cmdline-tools", "latest", "bin", "avdmanager"]), "fake_emulator.sh")
 
-    previous = System.get_env("ANDROID_HOME")
-    System.put_env("ANDROID_HOME", sdk)
-
-    on_exit(fn ->
-      if previous,
-        do: System.put_env("ANDROID_HOME", previous),
-        else: System.delete_env("ANDROID_HOME")
-    end)
+    HalC2.Test.Env.put_system("ANDROID_HOME", sdk)
+    HalC2.Test.Env.put_system("SERVE_EMU_FFMPEG", Path.join(@support, "fake_ffmpeg.sh"))
 
     start_supervised!(HalC2.Settings)
     start_supervised!(HalC2.Devices)
@@ -577,6 +571,47 @@ defmodule HalC2.DevicesTest do
 
     client = HalC2.Test.WsClient.send_json(client, %{"tap" => [10, 20]})
     assert {%{"echo" => %{"tap" => [10, 20]}}, _} = HalC2.Test.WsClient.recv(client, 5_000)
+  end
+
+  describe "an Android emulator on a machine whose ffmpeg" do
+    setup do
+      {:ok, _} = HalC2.Devices.configure(%{"enabled" => true})
+      :ok
+    end
+
+    for {what, body, says} <- [
+          {"is missing", nil, "needs ffmpeg, which could not be run"},
+          {"cannot run", "exit 127", "needs ffmpeg, which could not be run"},
+          {"has only the RGB x264 encoder", "echo ' V....D libx264rgb  libx264 RGB'",
+           "needs ffmpeg with libx264, "},
+          {"names libx264 for another kind of codec", "echo ' A....D libx264  no video'",
+           "needs ffmpeg with libx264, "}
+        ] do
+      @tag body: body
+      test "#{what} is not booted, until one with libx264 is there", %{tmp_dir: dir} = context do
+        ffmpeg = Path.join(dir, "ffmpeg")
+        HalC2.Test.Env.put_system("SERVE_EMU_FFMPEG", ffmpeg)
+        if context.body, do: script(ffmpeg, context.body)
+
+        input = %{"threadId" => "t1", "deviceId" => "Pixel_9", "platform" => "android"}
+
+        assert {:error, %{"_tag" => "DevicePlatformUnavailableError", "message" => message}} =
+                 HalC2.Devices.open(input)
+
+        assert message =~ unquote(says)
+        assert %{"bootingDevices" => [], "sessions" => []} = state = HalC2.Devices.state()
+        assert %{"booted" => false} = Enum.find(state["devices"], &(&1["id"] == "Pixel_9"))
+
+        # Installed while the MC runs, it is found by the next try. The hub's own way to
+        # name one is read as the hub reads it, spaces around it left out.
+        HalC2.Test.Env.put_system(
+          "SERVE_EMU_FFMPEG",
+          " #{Path.join(@support, "fake_ffmpeg.sh")} "
+        )
+
+        assert {:ok, %{"deviceId" => "emulator-5554"}} = HalC2.Devices.open(input)
+      end
+    end
   end
 
   describe "the agent's hold on a device" do
