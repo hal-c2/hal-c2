@@ -14,7 +14,10 @@ defmodule HalC2.ManagedPolicy.Limits do
               "environment": [{"name": "ANTHROPIC_BASE_URL", "value": "https://llm.acme.example"}]
             }
           }
-        }
+        },
+        "webhookTasks": false,
+        "browserCookieImport": false,
+        "telemetry": false
       }
 
   The names are upstream's, so one policy file can serve both. A limit is added here only
@@ -35,17 +38,26 @@ defmodule HalC2.ManagedPolicy.Limits do
     "full-access" => "Full access"
   }
 
+  # What a policy turns off with `false`, as a refusal names it.
+  @switches %{
+    "browserCookieImport" => "importing browser cookies",
+    "telemetry" => "exporting traces",
+    "webhookTasks" => "webhook tasks"
+  }
+
   @doc "`limits` as a policy holds them, or why this version cannot enforce them."
   @spec parse(term) :: {:ok, map} | {:error, String.t()}
   def parse(%{} = limits) do
     mode = Map.get(limits, "maxRuntimeMode", "full-access")
 
-    with :ok <- ManagedPolicy.known(limits, ~w(maxRuntimeMode providers), "limits"),
+    with :ok <-
+           ManagedPolicy.known(limits, ~w(maxRuntimeMode providers) ++ switches(), "limits"),
          :ok <-
            ManagedPolicy.expect(
              mode in @modes,
              "limits.maxRuntimeMode must be one of #{Enum.join(@modes, ", ")}"
            ),
+         :ok <- Enum.find_value(switches(), :ok, &unless_boolean(limits, &1)),
          {:ok, providers} <- Providers.parse(Map.get(limits, "providers", %{})) do
       # No limits at all are told from some: nothing is laid over the settings then.
       {:ok, if(providers == %{}, do: Map.delete(limits, "providers"), else: limits)}
@@ -53,6 +65,13 @@ defmodule HalC2.ManagedPolicy.Limits do
   end
 
   def parse(_limits), do: {:error, "limits must be an object"}
+
+  defp switches, do: Enum.sort(Map.keys(@switches))
+
+  defp unless_boolean(limits, switch) do
+    if not is_boolean(Map.get(limits, switch, true)),
+      do: {:error, "limits.#{switch} must be true or false"}
+  end
 
   @doc "The limits the MC started with; an MC updated in place under an older policy has none."
   @spec current() :: map
@@ -93,12 +112,22 @@ defmodule HalC2.ManagedPolicy.Limits do
   # A mode this version does not know may allow anything.
   defp rank(mode), do: Enum.find_index(@modes, &(&1 == mode)) || length(@modes) - 1
 
+  @doc """
+  Why what `switch` names may not be done (`"webhookTasks"`, `"browserCookieImport"` or
+  `"telemetry"`), for a client to show as it is, or nil where the policy leaves it on.
+  """
+  @spec switched_off(String.t()) :: String.t() | nil
+  def switched_off(switch) when is_map_key(@switches, switch) do
+    if current()[switch] == false,
+      do: "#{ManagedPolicy.current().organization}'s policy does not allow #{@switches[switch]}."
+  end
+
   @doc "What clients are told of the limits, or nil where the policy sets none."
   @spec summary(map) :: map | nil
   def summary(limits) do
     told =
       limits
-      |> Map.take(["maxRuntimeMode"])
+      |> Map.take(["maxRuntimeMode" | switches()])
       |> Map.merge(Providers.summary(limits))
 
     if told != %{}, do: told

@@ -80,10 +80,12 @@ defmodule HalC2.Flows do
   Turns a flow on or off. On, its `HalC2.Flows.Live` starts and arms its triggers; off,
   that cancels its run, drops what waited, disarms and stops. A flow whose Live cannot
   start stays on and says why (`triggerError`), and the GitHub poller starts it again
-  each round (`HalC2.Flows.GitHubPoll`).
+  each round (`HalC2.Flows.GitHubPoll`). One a webhook starts is not turned on where the
+  machine's policy turns webhook tasks off.
   """
   def set_enabled(id, enabled) when is_boolean(enabled) do
-    with {:ok, flow} <- update_flow(id, &switch(&1, enabled)) do
+    with :ok <- allowed(id, enabled),
+         {:ok, flow} <- update_flow(id, &switch(&1, enabled)) do
       # The task list hears the switch before arming tells it the next run,
       # so a flow turned on never shows as off with its next run.
       # In the Live either way, so a flow turned off and on at once is left as
@@ -107,6 +109,20 @@ defmodule HalC2.Flows do
   end
 
   def set_enabled(_id, _enabled), do: invalid("enabled is true or false.")
+
+  defp allowed(id, true) do
+    with message when is_binary(message) <-
+           HalC2.ManagedPolicy.Limits.switched_off("webhookTasks"),
+         %{"enabled" => false} <- get(id),
+         nodes = graph(Streams.state(stream_id(id))).nodes,
+         true <- Enum.any?(nodes, fn {_id, node} -> is_map(node["config"]["webhook"]) end) do
+      invalid(message)
+    else
+      _ -> :ok
+    end
+  end
+
+  defp allowed(_id, false), do: :ok
 
   @doc """
   Sets whether the flow `id`'s runs keep the values their triggers passed on, and what

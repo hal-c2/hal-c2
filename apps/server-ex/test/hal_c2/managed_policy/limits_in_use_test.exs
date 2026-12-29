@@ -97,6 +97,50 @@ defmodule HalC2.ManagedPolicy.LimitsInUseTest do
     assert File.exists?(ran)
   end
 
+  test "what a policy turns off names the organization, and is told to clients", %{tmp_dir: dir} do
+    switches = %{
+      "webhookTasks" => "webhook tasks",
+      "browserCookieImport" => "importing browser cookies",
+      "telemetry" => "exporting traces"
+    }
+
+    for {switch, name} <- switches do
+      assert ManagedPolicy.Limits.switched_off(switch) == nil
+      limit(dir, %{switch => true})
+      assert ManagedPolicy.Limits.switched_off(switch) == nil
+
+      limit(dir, %{switch => false})
+      said = "Acme's policy does not allow #{name}."
+      assert ManagedPolicy.Limits.switched_off(switch) == said
+      assert ManagedPolicy.summary()["limits"] == %{switch => false}
+
+      for other <- Map.keys(switches) -- [switch],
+          do: assert(ManagedPolicy.Limits.switched_off(other) == nil)
+
+      Policy.remove()
+      assert ManagedPolicy.load() == :ok
+    end
+  end
+
+  test "no plugin's flow node that exports traces runs where the policy turns telemetry off", %{
+    tmp_dir: dir
+  } do
+    defmodule Exports do
+      def run(_inputs, _config, _ctx), do: {:ok, %{"ran" => true}}
+    end
+
+    :ets.new(HalC2.Plugins.NodeTypes, [:named_table, :public])
+    entry = &%{plugin_id: "p", module: Exports, pure: nil, spec: %{"permissions" => &1}}
+    :ets.insert(HalC2.Plugins.NodeTypes, {"p.export", entry.(["observability:export"])})
+    :ets.insert(HalC2.Plugins.NodeTypes, {"p.other", entry.([])})
+    run = &HalC2.Plugins.run_node(&1, %{}, %{}, %{})
+    assert run.("p.export") == {:ok, %{"ran" => true}}
+
+    limit(dir, %{"telemetry" => false})
+    assert run.("p.export") == {:error, "Acme's policy does not allow exporting traces."}
+    assert run.("p.other") == {:ok, %{"ran" => true}}
+  end
+
   defp limit(dir, limits) do
     Policy.deploy(dir, Policy.document(%{}, %{"limits" => limits}))
     assert ManagedPolicy.load() == :ok

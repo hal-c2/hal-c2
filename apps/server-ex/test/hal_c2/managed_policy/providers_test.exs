@@ -237,6 +237,19 @@ defmodule HalC2.ManagedPolicy.ProvidersTest do
 
       assert {:error, "projectSettingsOverrides.p.providerInstances.cursor", ^message} =
                Providers.written(project, stored, limits)
+
+      # One a project had on already is not being turned on, whatever else the entry says.
+      override = ["projectSettingsOverrides", "p", "providerInstances", "cursor"]
+      had = put_in(project, override, %{"enabled" => true, "displayName" => "Mine"})
+      assert {:ok, _} = Providers.written(had, had, limits)
+
+      assert {:ok, _} =
+               Providers.written(put_in(had, override ++ ["displayName"], "Ours"), had, limits)
+
+      off = put_in(had, override ++ ["enabled"], false)
+
+      assert {:error, "projectSettingsOverrides.p.providerInstances.cursor", ^message} =
+               Providers.written(had, off, limits)
     end
   end
 

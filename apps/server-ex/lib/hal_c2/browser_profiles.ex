@@ -67,12 +67,14 @@ defmodule HalC2.BrowserProfiles do
   `{:error, message}` when the profile is not there, is incognito (which keeps
   nothing), or the write carries more than `max_cookies/0`. A cookie that cannot
   be taken — expired, or a field that does not hold — is skipped and its domain
-  named, up to a cap, rather than refusing the rest.
+  named, up to a cap, rather than refusing the rest. Nothing is written where the
+  machine's policy turns the import off (`import_refusal/0`).
   """
   def put_cookies(profile_id, cookies) when is_list(cookies) do
     settings = HalC2.Settings.settings()
 
-    with {:ok, _profile} <- writable(settings, profile_id),
+    with nil <- import_refusal(),
+         {:ok, _profile} <- writable(settings, profile_id),
          :ok <- counted(cookies) do
       {jar, imported, skipped, domains} =
         merge(jar(profile_id), cookies, DateTime.utc_now())
@@ -85,11 +87,17 @@ defmodule HalC2.BrowserProfiles do
          "skipped" => skipped,
          "skippedDomains" => domains |> Enum.uniq() |> Enum.take(@skipped_domains)
        }}
+    else
+      refusal when is_binary(refusal) -> {:error, refusal}
+      error -> error
     end
   end
 
   def put_cookies(_profile_id, _cookies),
     do: {:error, "Cookies are written as a list, each an object."}
+
+  @doc "Why the machine's policy lets no browser's cookies be imported, or nil."
+  def import_refusal, do: HalC2.ManagedPolicy.Limits.switched_off("browserCookieImport")
 
   @doc "The cookies the MC holds for `profile_id`, oldest first. Core's to read, never a plugin's."
   def cookies(profile_id), do: jar(profile_id)

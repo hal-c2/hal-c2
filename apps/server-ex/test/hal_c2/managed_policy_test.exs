@@ -92,7 +92,11 @@ defmodule HalC2.ManagedPolicyTest do
 
       for {policy, reason} <- [
             {limits.(nil), "limits must be an object"},
-            {limits.(%{"webhookTasks" => false}), "webhookTasks is not a key"},
+            {limits.(%{"connect" => false}), "connect is not a key"},
+            {limits.(%{"webhookTasks" => "off"}), "limits.webhookTasks must be true or false"},
+            {limits.(%{"browserCookieImport" => nil}),
+             "limits.browserCookieImport must be true or false"},
+            {limits.(%{"telemetry" => 0}), "limits.telemetry must be true or false"},
             {limits.(%{"maxRuntimeMode" => "Supervised"}),
              "limits.maxRuntimeMode must be one of approval-required, auto-accept-edits, auto, full-access"},
             {limits.(%{"maxRuntimeMode" => nil}), "limits.maxRuntimeMode must be one of"},

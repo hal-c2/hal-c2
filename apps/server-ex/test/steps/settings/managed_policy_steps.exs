@@ -8,6 +8,8 @@ defmodule HalC2.Steps.Settings.ManagedPolicy do
   import ExUnit.Assertions
   import HalC2.Test.Shell, only: [sh: 1]
 
+  alias HalC2.Steps.Plugins.{BrowserImport, Observability}
+  alias HalC2.Steps.Settings.ScheduledTasks, as: Tasks
   alias HalC2.Test.AcpFixtures, as: Acp
   alias HalC2.Test.{Mc, Policy}
   alias HalC2.Test.Mc.World
@@ -597,6 +599,123 @@ defmodule HalC2.Steps.Settings.ManagedPolicy do
       context
     end)
   end
+
+  # --- what the policy turns off ------------------------------------------------------------
+
+  # Two tasks from before the policy: one that already ran for a request, and a paused one.
+  step "the policy turns off webhook tasks", context do
+    context = context |> World.create_project("api") |> World.fake_providers()
+    paused = Tasks.save_hook(context, %{}, %{"title" => "Paused", "enabled" => false})
+    context = paused |> Tasks.save_hook(%{}) |> Tasks.deliver(%{"text" => "before"})
+    assert {202, _, %{"outcome" => "accepted"}} = context.response
+
+    context
+    |> Map.put(:paused_task, paused.task)
+    |> limited(%{"webhookTasks" => false})
+  end
+
+  step "no scheduled task can be started by a webhook", context do
+    said = "Acme's policy does not allow webhook tasks."
+    context = Tasks.deliver(context, %{"text" => "under the policy"})
+    assert {403, _, ^said} = context.response
+    assert %{"runCount" => 1, "enabled" => true} = Tasks.task(context)
+    assert [_before] = Tasks.deliveries(context)
+
+    hook = %{"type" => "webhook"}
+    new = Tasks.input(context, %{"title" => "New", "schedule" => hook})
+    %{"id" => paused} = context.paused_task
+
+    context =
+      for {method, input} <- [
+            {"scheduledTasks.upsert", new},
+            {"scheduledTasks.upsert", %{new | "enabled" => false}},
+            {"scheduledTasks.setEnabled", %{"id" => paused, "enabled" => true}},
+            {"flow.setEnabled", %{"flowId" => paused, "enabled" => true}}
+          ],
+          reduce: context do
+        context ->
+          {reply, context} = World.call(context, method, input)
+          assert {:error, ^said, _} = reply
+          context
+      end
+
+    context = context |> World.create_thread("agent") |> World.running_turn("agent")
+    arguments = %{"title" => "Mine", "prompt" => "hello", "schedule" => hook}
+    assert {:error, _, message} = World.mcp_tool(context, "agent", "schedule_task", arguments)
+    assert message =~ said
+
+    {%{"tasks" => tasks}, context} = World.call!(context, "scheduledTasks.list")
+    assert Enum.sort(Enum.map(tasks, & &1["enabled"])) == [false, true]
+
+    # The task is as it was once the policy is gone.
+    :ok = Policy.remove()
+
+    context =
+      Tasks.deliver(%{context | mc: Mc.restart(context.mc), clients: %{}}, %{"text" => "after"})
+
+    assert {202, _, %{"outcome" => "accepted"}} = context.response
+    assert %{"runCount" => 2} = Tasks.task(context)
+    context
+  end
+
+  # Turned on by a user who imported before the policy.
+  step "the policy turns off browser cookie import", context do
+    context = BrowserImport.ready(context)
+    {{:ok, %{"imported" => 1}}, context} = BrowserImport.ask(context, "import")
+    limited(context, %{"browserCookieImport" => false})
+  end
+
+  step "the preview cannot import cookies from a browser", context do
+    said = "Acme's policy does not allow importing browser cookies."
+    assert [_before] = BrowserImport.imported()
+    {:ok, _} = HalC2.Plugins.Host.browser_profiles("browser-import", "clearCookies", work())
+
+    context =
+      for method <- ~w(sources profiles import), reduce: context do
+        context ->
+          {reply, context} = BrowserImport.ask(context, method)
+          assert {:error, message, _} = reply
+          assert message =~ said
+          context
+      end
+
+    cookie = %{"name" => "a", "value" => "b", "domain" => "example.com"}
+    put = Map.put(work(), "cookies", [cookie])
+
+    assert HalC2.Plugins.Host.browser_profiles("browser-import", "putCookies", put) ==
+             {:error, said}
+
+    assert BrowserImport.imported() == []
+    context
+  end
+
+  # HAL-C2 has no product telemetry; what it sends is what a user's collector is sent.
+  step "the policy turns off telemetry", context do
+    context = Observability.exporting_to_collector(context)
+
+    {%{posted: {204, _, _}, shown: %{"otlpTracesEnabled" => true}}, context} =
+      Observability.send_traces(context)
+
+    for _ <- 1..3, do: assert_receive({:collected, _, _}, 5_000)
+    limited(context, %{"telemetry" => false})
+  end
+
+  step "no product events or traces are sent", context do
+    said = "Acme's policy does not allow exporting traces."
+    {answers, context} = Observability.send_traces(context)
+
+    # The spans are taken, and kept on this machine alone.
+    assert {204, _, _} = answers.posted
+    assert answers.shown["otlpTracesEnabled"] == false
+    assert %{"status" => "failed", "error" => error} = answers.flow
+    assert error =~ said
+    assert {:error, message, _} = answers.test
+    assert message =~ said
+    refute_received {:collected, _, _}
+    context
+  end
+
+  defp work, do: %{"profileId" => "profile-work"}
 
   # --- helpers ------------------------------------------------------------------------------
 
