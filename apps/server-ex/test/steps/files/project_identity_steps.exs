@@ -36,6 +36,36 @@ defmodule HalC2.Steps.Files.ProjectIdentity do
     context
   end
 
+  # Upstream #35764. The project marks its fork as gh's default; the other checkout, whose
+  # `GIT_DIR` the MC was started with, marks a repository of its own.
+  step "the MC inherited GIT_DIR for another checkout", context do
+    [exact, other] =
+      for {name, marked} <- [{"ours", "fork"}, {"theirs", "origin"}] do
+        root = World.git_repo(context, name)
+
+        for remote <- ~w(origin fork),
+            do:
+              World.git!(root, ~w(remote add #{remote} https://github.com/#{remote}/#{name}.git))
+
+        World.git!(root, ~w(config remote.#{marked}.gh-resolved base))
+        root
+      end
+
+    World.put_os_env("GIT_DIR", Path.join(other, ".git"))
+    Map.put(context, :exact, exact)
+  end
+
+  step "the MC identifies the project's default GitHub remote", context do
+    Map.put(context, :identity, HalC2.Projects.repository_identity(context.exact))
+  end
+
+  step "only the project's own remote selection applies", context do
+    assert context.identity["rootPath"] == HalC2.Workspace.real(context.exact)
+    assert context.identity["canonicalKey"] == "github.com/fork/ours"
+    assert context.identity["locator"]["remoteName"] == "fork"
+    context
+  end
+
   # --- icons -------------------------------------------------------------------------
 
   # Each file holds its own relative path, so what was served says which file it was.
