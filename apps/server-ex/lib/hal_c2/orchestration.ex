@@ -20,6 +20,7 @@ defmodule HalC2.Orchestration do
   alias HalC2.Orchestration.{Handoff, IdleSessions}
   alias HalC2.Orchestration.{LiveSession, NativeSubagent, Recovery, SecretRequests, Selection}
   alias HalC2.Orchestration.SelectionChange
+  alias HalC2.ManagedPolicy.Limits
   alias HalC2.{Patch, StreamState}
   alias HalC2.Projection.{JS, PullRequests}
 
@@ -568,12 +569,21 @@ defmodule HalC2.Orchestration do
       |> Entities.thread(Entities.now())
       |> Map.merge(Map.take(command, ~w(branch worktreePath)))
 
+    over = Limits.mode_refusal(thread["runtimeMode"])
+
     with :ok <- HalC2.ProjectClones.thread_block(command["projectId"]),
          :ok <-
            HalC2.Streams.transact(thread_id, :thread, fn state ->
-             if StreamState.get(state, "thread")[thread_id],
-               do: {[], {:error, "Thread #{thread_id} already exists."}},
-               else: {[create("thread", thread_id, thread)], :ok}
+             cond do
+               StreamState.get(state, "thread")[thread_id] ->
+                 {[], {:error, "Thread #{thread_id} already exists."}}
+
+               over ->
+                 {[], {:error, over}}
+
+               true ->
+                 {[create("thread", thread_id, thread)], :ok}
+             end
            end),
          do: {:ok, %{"sequence" => sequence(thread_id)}}
   end
@@ -1196,6 +1206,10 @@ defmodule HalC2.Orchestration do
       if type == "thread.metadata.update" and command["regenerateTitle"] == true,
         do: regenerate_title(thread_id)
 
+      if type == "thread.metadata.update" and
+           (is_map_key(command, "worktreePath") or is_map_key(command, "branch")),
+         do: HalC2.Orchestration.Delegation.checkout_changed(thread_id)
+
       if type == "thread.delete" do
         HalC2.WorktreeSetup.superseded(thread_id)
         stop_runtimes(thread_id)
@@ -1265,8 +1279,11 @@ defmodule HalC2.Orchestration do
 
       if type == "thread.settle", do: thread_settled(thread_id)
 
-      if type == "thread.runtime-mode.set",
-        do: runtime_mode_changed(thread_id, command["runtimeMode"])
+      if type == "thread.runtime-mode.set" do
+        runtime_mode_changed(thread_id, command["runtimeMode"])
+        # What waited for a mode the machine's policy allows goes on.
+        if Limits.max_mode(), do: start_next(thread_id)
+      end
 
       if type == "thread.model-selection.set",
         do: selection_changed(thread_id, command["modelSelection"])
@@ -1314,6 +1331,10 @@ defmodule HalC2.Orchestration do
       # It keeps its place, and its hold.
       Enum.any?(Map.values(runs), &stopping?(state, &1)) ->
         {:error, @stopping}
+
+      # Steered in or started next, it would run with more than the policy allows.
+      refusal = Limits.turn_refusal(thread["runtimeMode"]) ->
+        {:error, refusal}
 
       # Steered in or started next, it would run on a provider the project turned off.
       reason =
@@ -1368,7 +1389,9 @@ defmodule HalC2.Orchestration do
     with :ok <- unarchived(thread_id),
          {:ok, result} <-
            queue_change(thread_id, fn state ->
-             if refusal = continuation_refusal(state, command) || awaited(state, thread_id) do
+             if refusal =
+                  continuation_refusal(state, command) || awaited(state, thread_id) ||
+                    over_limit(state, thread_id) do
                {:error, refusal}
              else
                for {run, index} <- Enum.with_index(queued_runs(state)),
@@ -2868,7 +2891,9 @@ defmodule HalC2.Orchestration do
 
   # Every turn starts here, whatever set it going (a message, the queue, a prepared
   # workspace, a restart), so a provider turned off after its message was accepted
-  # starts no turn: the run fails and says why. So does a run the handoff refused.
+  # starts no turn: the run fails and says why. So does a run the handoff refused, and
+  # one with more permission than the machine's policy allows, which is held to it here
+  # for every caller; what is refused before this only spares a run that would fail.
   # Files a restore is putting back in this checkout (or one overlapping it) would
   # change under the provider's work, so the turn first waits for it, and what it
   # checks next holds for after the wait (a provider turned off meanwhile). An update
@@ -2890,6 +2915,14 @@ defmodule HalC2.Orchestration do
     cond do
       failure = provider_unavailable(Map.get(turn, :project_id), turn.ids.instance) ->
         not_asked(thread_id, turn, failure)
+
+      message = Limits.turn_refusal(turn.runtime_mode) ->
+        not_asked(thread_id, turn, %{
+          "class" => "provider_error",
+          "code" => "blocked_by_policy",
+          "message" => message,
+          "retryable" => false
+        })
 
       # A bare `/compact` with nothing to compact, or a goal command the provider
       # cannot run (`new_run/5`), never reaches the provider.
@@ -3940,7 +3973,8 @@ defmodule HalC2.Orchestration do
 
     # A new thread whose first message no turn could take is not made: it would sit
     # empty. A launch repeated after its thread was made is answered as it was.
-    off = command && provider_refusal(thread, command)
+    off =
+      Limits.mode_refusal(thread["runtimeMode"]) || (command && provider_refusal(thread, command))
 
     transacted =
       HalC2.Streams.transact(thread_id, :thread, fn state ->
@@ -4411,7 +4445,8 @@ defmodule HalC2.Orchestration do
         started(
           thread_id,
           run_id,
-          HalC2.Settings.provider_off(Map.get(turn, :project_id), turn.ids.instance)
+          HalC2.Settings.provider_off(Map.get(turn, :project_id), turn.ids.instance) ||
+            Limits.turn_refusal(turn.runtime_mode)
         )
 
       {:error, _} = error ->
@@ -4644,7 +4679,9 @@ defmodule HalC2.Orchestration do
 
       with %{} = run <- StreamState.get(state, "run")[run_id],
            true <- retries?(state, thread, run),
-           # A run whose provider was turned off meanwhile would only fail once ready.
+           # A run whose provider was turned off meanwhile would only fail once ready, as
+           # one above what the machine's policy allows.
+           nil <- Limits.turn_refusal(thread["runtimeMode"]),
            nil <-
              HalC2.Settings.provider_off(
                thread["projectId"],
@@ -7398,6 +7435,12 @@ defmodule HalC2.Orchestration do
   # Switching a thread with a conversation to another provider hands the
   # conversation over as context; a provider that cannot receive one refuses
   # the switch in its name, and one turned off for the project refuses any switch.
+  # A mode a thread is in already is left to the user, whatever the machine's policy allows.
+  defp refusal("thread.runtime-mode.set", %{"runtimeMode" => mode}, thread, _state) do
+    message = mode != thread["runtimeMode"] && Limits.mode_refusal(mode)
+    if message, do: {:error, message}
+  end
+
   defp refusal(type, command, thread, state)
        when type in ["provider.switch", "thread.model-selection.set"] do
     target = get_in(command, ["modelSelection", "instanceId"])
@@ -8400,6 +8443,11 @@ defmodule HalC2.Orchestration do
       do: @no_worktree
   end
 
+  # Why nothing in the thread's queue may start: its mode is above what the machine's policy
+  # allows. The queue waits for the user to lower it.
+  defp over_limit(state, thread_id),
+    do: Limits.turn_refusal(StreamState.get(state, "thread")[thread_id]["runtimeMode"])
+
   # Why `queued-run.start` did not start `run_id` (`decide_next/3` said idle). The
   # named run is checked before any active turn: it may itself be that turn (the
   # queue started it, or a double click), and then it is not queued at all.
@@ -8433,6 +8481,9 @@ defmodule HalC2.Orchestration do
 
       AwaitedWorktree.missing?(state, thread) ->
         @no_worktree
+
+      over = over_limit(state, thread_id) ->
+        over
 
       true ->
         "Queued run #{run_id} is not queued."
@@ -8552,8 +8603,10 @@ defmodule HalC2.Orchestration do
     # thread starts nothing here either: this is the transaction that starts a
     # run, so the guard cannot be raced by a move marked after an earlier
     # caller's check (a refused promote's interrupt, say). Nor does one whose worktree
-    # could not be made: the run would work in the project's own checkout.
+    # could not be made: the run would work in the project's own checkout. The queue of one
+    # in a mode the machine's policy no longer allows waits until the user lowers it.
     with true <- runnable?(thread) and not AwaitedWorktree.missing?(state, thread),
+         nil <- over_limit(state, thread_id),
          false <- Enum.any?(runs, &(&1["status"] in @active_statuses)),
          %{} = next <- Enum.find(queued_runs(state), pick),
          %{} = message <- StreamState.get(state, "message")[next["userMessageId"]] do
@@ -8650,7 +8703,7 @@ defmodule HalC2.Orchestration do
       error = instance_refusal(thread, command) ->
         {[], {:error, error}}
 
-      reason = provider_refusal(thread, command) ->
+      reason = provider_refusal(thread, command) || mode_refusal(thread, command) ->
         {[], {:error, reason}}
 
       reason = model_locked(thread, command) ->
@@ -9167,6 +9220,13 @@ defmodule HalC2.Orchestration do
   defp provider_refusal(thread, command) do
     if command["delegatedCompletion"] == nil or command["resent"] == true,
       do: HalC2.Settings.provider_off(thread["projectId"], message_instance(thread, command))
+  end
+
+  # Nor does a thread in a mode the machine's policy no longer allows, with the same
+  # exception for a delegated result.
+  defp mode_refusal(thread, command) do
+    if command["delegatedCompletion"] == nil or command["resent"] == true,
+      do: Limits.turn_refusal(thread["runtimeMode"])
   end
 
   # A message naming another provider instance hands the conversation over as

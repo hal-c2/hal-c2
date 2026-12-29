@@ -14,6 +14,9 @@ its site is behind. Choose **Publish again** to update the site; the link stays 
 In the terminal client these are keys on a page: `p` publishes or publishes again, `P` publishes over
 Tailscale, `Y` copies the link and `U` unpublishes. They are in the command palette too.
 
+The terminal client publishes a slide deck the same way, with one difference: `p` presents a deck,
+so `L` publishes it. Whoever opens the link steps through the slides.
+
 ## Stop publishing
 
 Choose **Unpublish** and the link stops working. Moving the page to the trash or deleting it does

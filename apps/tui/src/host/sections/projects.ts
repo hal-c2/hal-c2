@@ -619,6 +619,23 @@ export function projectsSection(
     };
   };
 
+  /** The model new threads here start on, as the project's MC says it; an older one does not. */
+  const modelRow = (target: ShellProject): SectionItem[] => {
+    const model = target.newThreadFallback?.defaultModelSelection ?? target.newThreadModelSelection;
+    if (!model) return [];
+    const provider = providers?.find(({ instanceId }) => instanceId === model.instanceId);
+    const name = provider?.models.find(({ slug }) => slug === model.model)?.name ?? model.model;
+    const account = provider ? providerName(provider) : model.instanceId;
+    return [
+      {
+        kind: "row",
+        id: "model",
+        label: "Default model",
+        value: printable(`${account} · ${name}`),
+      },
+    ];
+  };
+
   const organizeRows = (target: ShellProject): SectionItem[] =>
     organizeActions(checkoutsOf(projects(), target), options.keepsOrganization).map((action) => ({
       kind: "row",
@@ -662,6 +679,7 @@ export function projectsSection(
       },
       ...organizeRows(target),
       workspaceRow(target),
+      ...modelRow(target),
       ...environmentRows(target),
       ...sandboxRows(target),
       ...providerRows(target),

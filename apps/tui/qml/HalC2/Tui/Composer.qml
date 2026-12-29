@@ -85,6 +85,7 @@ Item {
                 focusedColor: Theme.colors.text
                 backgroundColor: Theme.colors.bg
                 focusedBackgroundColor: Theme.colors.bg
+                onTextEdited: Shell.dispatch("ask.edited")
                 onAccepted: Shell.dispatch("ask.submit", { text: text })
             }
             TextInput {

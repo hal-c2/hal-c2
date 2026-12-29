@@ -757,8 +757,9 @@ defmodule HalC2.ClaudeProviderTest do
     """)
 
     File.chmod!(path, 0o755)
-    Application.put_env(:hal_c2, :claude_health_timeout_ms, 500)
-    on_exit(fn -> Application.delete_env(:hal_c2, :claude_health_timeout_ms) end)
+
+    for deadline <- [:claude_health_timeout_ms, :claude_probe_timeout_ms],
+        do: HalC2.Test.Env.put_app(deadline, 500)
 
     key = {"claudeAgent", path, 11}
     on_exit(fn -> Provider.forget_auth(["claudeAgent"]) end)
@@ -775,8 +776,9 @@ defmodule HalC2.ClaudeProviderTest do
                "Claude Agent CLI is installed but failed to run. Timed out while running command."
            } = Provider.entry()
 
+    # The sign-in read, the models' and the version check.
     started = pids |> File.read!() |> String.split()
-    assert length(started) >= 2
+    assert length(started) >= 3
 
     for pid <- started,
         do: assert({_, 1} = System.cmd("kill", ["-0", pid], stderr_to_stdout: true))

@@ -43,6 +43,22 @@ describe("McSettingsDocument", () => {
     expect(reply.managedPolicy).toEqual(managedPolicy);
   });
 
+  it("reads the limits the machine's policy sets, a mode it does not know included", () => {
+    const managedPolicy = {
+      organization: "Acme",
+      lockedSettings: [],
+      limits: {
+        maxRuntimeMode: "a-later-mode",
+        providers: {
+          allowedDrivers: ["codex", "a-later-provider"],
+          lockedInstanceFields: { codex: ["config.binaryPath", "environment"] },
+        },
+      },
+    };
+    const reply = decodeMcSettingsDocument({ settings: {}, version: 3, managedPolicy });
+    expect(reply.managedPolicy).toEqual(managedPolicy);
+  });
+
   it("reads an MC from before shared settings", () => {
     const reply = decodeMcSettingsDocument({ settings: {}, version: 0 });
     expect(reply).toEqual({ settings: {}, version: 0 });

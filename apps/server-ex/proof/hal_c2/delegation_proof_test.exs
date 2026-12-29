@@ -86,6 +86,8 @@ defmodule HalC2.DelegationProofTest do
         "reads a task; the agent's read of an ended one resolves its delivery, as resolve_delivery/1 does; no part of how the task ends",
       "HalC2.Orchestration.Delegation.check_checkout/3" =>
         "reads whether a folder is a checkout of the project or one a thread of it works in, before a task or a thread is made there; changes nothing",
+      "HalC2.Orchestration.Delegation.checkout_changed/1" =>
+        "writes where the child works on its open tasks, for the clients; no part of how a task ends, and prop/hal_c2/delegation_prop_test.exs runs it among the rest",
       "HalC2.Orchestration.Delegation.task_id/2" =>
         "reads which of the caller's tasks a name the agent gave means; changes nothing",
       "HalC2.Orchestration.Delegation.running_next/0" =>

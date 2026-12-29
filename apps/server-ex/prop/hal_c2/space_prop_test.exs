@@ -44,7 +44,8 @@ defmodule HalC2.SpacePropTest do
     publishing, and it is behind exactly when publishing again would change it;
   - a site keeps a picture of each live image it showed when published, whatever becomes of
     the image, and no picture outlives its site or the next publish that does not show it;
-    while the site shows it, it has the same address;
+    while the site shows it, it has the same address; one a stop left with no site goes at
+    the next start;
   - a site's link opens while it stands and never again after, and publishing again
     keeps a standing site's link;
   - an image has its file exactly as long as its entity exists, whatever shows it: a page
@@ -263,7 +264,8 @@ defmodule HalC2.SpacePropTest do
     frequency(
       [
         {3, {:call, __MODULE__, :create_page, [elements(@pages), parent(pages)]}},
-        {1, {:call, __MODULE__, :restart, []}}
+        {1, {:call, __MODULE__, :restart, []}},
+        {1, {:call, __MODULE__, :start_after_stop, []}}
       ] ++
         if(pages == [],
           do: [],
@@ -551,7 +553,10 @@ defmodule HalC2.SpacePropTest do
                 ]
               )
         ) ++
-        [{1, {:call, __MODULE__, :restart, []}}]
+        [
+          {1, {:call, __MODULE__, :restart, []}},
+          {1, {:call, __MODULE__, :start_after_stop, []}}
+        ]
     )
   end
 
@@ -715,6 +720,7 @@ defmodule HalC2.SpacePropTest do
         Map.has_key?(s.images, image)
 
   def precondition(_s, {:call, _, :restart, []}), do: true
+  def precondition(_s, {:call, _, :start_after_stop, []}), do: true
 
   def next_state(s, _result, {:call, _, cmd, args}), do: elem(with_sites(s, cmd, args), 1)
 
@@ -1489,6 +1495,7 @@ defmodule HalC2.SpacePropTest do
   end
 
   defp step(s, :restart, []), do: {:ok, s, 0}
+  defp step(s, :start_after_stop, []), do: {:ok, s, 0}
 
   defp summary(title), do: Chart.summary(chart(title))
 
@@ -1952,6 +1959,20 @@ defmodule HalC2.SpacePropTest do
   def restart do
     act(fn _ ->
       HalC2.Prop.restart_service(HalC2.Streams)
+      {:ok, nil}
+    end)
+  end
+
+  # The MC stopped after a publish copied a picture and before the site named it; the next
+  # start removes that one, however old the others are.
+  def start_after_stop do
+    act(fn _ ->
+      File.write!(ImageFile.kept(HalC2.Environment.uuid4()), "left")
+
+      for file <- Path.wildcard(Path.join(HalC2.Attachments.dir(), "space_site_*")),
+          do: File.touch!(file, System.os_time(:second) - 7200)
+
+      HalC2.Space.Sites.remove_leftovers()
       {:ok, nil}
     end)
   end

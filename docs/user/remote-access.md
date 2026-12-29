@@ -197,6 +197,13 @@ and so do links to it in the desktop app.
 To copy a thread between machines that are not in one cluster, see
 [Copying a thread to another machine](./thread-migration.md#copying-a-thread-to-another-machine).
 
+### Let an agent read a thread on another machine
+
+An agent can read the threads of every machine in its cluster, so you can mention or link one
+in your message. The other machine has to be reachable while the agent reads it; if it isn't,
+the agent is told which machine that is. It can only read there: to have an agent message or
+change a thread, ask one on the thread's own machine.
+
 ### Dev servers on another machine
 
 A thread on another machine runs its dev servers there. When you open one of its browser

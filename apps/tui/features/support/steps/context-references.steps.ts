@@ -268,12 +268,12 @@ step(
     expect(screen).toContain(`× ${title} · ${machine}`);
     // The user knows what the agent gets of it before sending.
     expect(composer(ctx).noticeLines.join(" ")).toBe(
-      `“${title}” is on ${machine}: the agent gets its title and link, not its history.`,
+      `“${title}” is on ${machine}: the agent gets its title and link, and reads its history there.`,
     );
   },
 );
 
-/** It goes out as the link it is: a record would send the agent to a history its MC lacks. */
+/** It goes out as the link it is, which names the thread to an agent whose MC can read it there. */
 async function sendReference(ctx: World) {
   await pressKey(ctx, "Enter");
   await settle(ctx);

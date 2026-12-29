@@ -26,6 +26,10 @@ export interface AskSpec {
   readonly value?: string;
   /** Runs with the trimmed answer after the field closed. */
   readonly onSubmit: (text: string) => void;
+  /** The user changed what is in the field. */
+  readonly onEdit?: () => void;
+  /** The field closed, answered or not, or gave way to another. */
+  readonly onClose?: () => void;
   /** Hand `onSubmit` the answer as typed, its leading and trailing spaces kept. */
   readonly untrimmed?: boolean;
   /** The mode the keys go back to ("compose" unless given). */
@@ -46,12 +50,15 @@ export function createAsk(ctx: {
     open = null;
     ctx.state.set("ask", null);
     if (ctx.mode() === "ask") ctx.setMode(spec.returnMode ?? "compose");
+    spec.onClose?.();
     return spec;
   };
   return {
     isOpen: () => open !== null,
     ask: (spec: AskSpec) => {
+      const before = open;
       open = spec;
+      before?.onClose?.();
       seq += 1;
       ctx.state.set("ask", {
         label: spec.label,
@@ -65,6 +72,10 @@ export function createAsk(ctx: {
     dispatch: (action: string, payload: unknown): boolean => {
       if (action === "ask.cancel") {
         close();
+        return true;
+      }
+      if (action === "ask.edited") {
+        open?.onEdit?.();
         return true;
       }
       if (action !== "ask.submit") return false;

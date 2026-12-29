@@ -753,6 +753,14 @@ export const OrchestrationV2Subagent = Schema.Struct({
   ]),
   progress: Schema.optional(Schema.String),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
+  // Where an app-owned task's thread works; a null worktreePath is the project's own
+  // checkout. Absent while its worktree is still being made, and on older records.
+  checkout: Schema.optional(
+    Schema.Struct({
+      worktreePath: Schema.NullOr(FolderPath),
+      branch: Schema.NullOr(Schema.String),
+    }),
+  ),
   result: Schema.NullOr(Schema.String),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   // A provider subagent resumed after it stopped: when it started working again, and

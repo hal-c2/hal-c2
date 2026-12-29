@@ -73,6 +73,12 @@ them. Put a value in quotes when spaces around it count, as in
 `body.text startsWith "deploy "`. Its **Duplicate request key**, such as `{{headers.x-github-delivery}}`,
 drops a request a sender repeats within seven days.
 
+To run once for a burst of requests about the same item, such as several edits to one pull
+request, set **Group requests by** to what names the item, such as `{{body.pull_request.number}}`,
+and **Wait (seconds)** to 10 to 3600. The first request starts the wait; when it is over, one run
+starts with the newest request. The task's recent runs show which requests are waiting and which
+were grouped.
+
 You can edit, pause, resume, run immediately, or delete a task from the list.
 Leaving an edited form asks before discarding unsaved changes. Each task is
 stored once on its environment, so every surface that shows it edits the
@@ -91,6 +97,9 @@ General contains the model and workspace for new threads. Integrations controls 
 access. Source Control contains automatic pull, the default pull request merge method and text
 generation. The same rows edit environment defaults or project overrides depending on the
 project crumb.
+
+If you hide the model a project starts new threads on, the project uses the environment's default
+model until you show it again.
 
 The Project category, shown while a project is selected, holds the project's name, icon, workspace
 trust, actions, checkouts and removal. Actions belong to a project: editing them creates the

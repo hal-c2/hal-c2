@@ -10,6 +10,7 @@ import {
   clearProjectSettingsOverrides,
   hasProjectSettingsOverrides,
   resolveProjectFileBackedSetting,
+  projectDefaultModel,
   resolveProjectSettings,
   resolveWorktreeCleanup,
   withProjectSettingsOverrides,
@@ -134,6 +135,28 @@ describe("resolveProjectSettings", () => {
     const resolved = resolveProjectSettings(settings, projectId);
     expect(resolved.settings.defaultModelSelection).toBeNull();
     expect(resolved.sources.defaultModelSelection).toBe("environment");
+  });
+});
+
+describe("a project's hidden default model", () => {
+  it("falls back to the environment's until it is shown again", () => {
+    const claude = ProviderInstanceId.make("claudeAgent");
+    const sonnet = createModelSelection(claude, "sonnet");
+    const haiku = createModelSelection(claude, "haiku");
+    const settings = (hiddenModels: string[]) => ({
+      ...DEFAULT_SERVER_SETTINGS,
+      defaultModelSelection: sonnet,
+      providerModelPreferences: { [claude]: { hiddenModels, modelOrder: [] } },
+      projectSettingsOverrides: { [projectId]: { defaultModelSelection: haiku } },
+    });
+    const hiding = (models: string[]) => resolveProjectSettings(settings(models), projectId);
+    const hidden = hiding(["haiku"]);
+    expect(hidden.settings.defaultModelSelection).toEqual(sonnet);
+    expect(hidden.sources.defaultModelSelection).toBe("environment");
+    expect(hidden.overrides.defaultModelSelection).toEqual(haiku);
+    expect(hiding(["sonnet"]).settings.defaultModelSelection).toEqual(haiku);
+    expect(projectDefaultModel(settings(["haiku"]), projectId)).toEqual(sonnet);
+    expect(projectDefaultModel(settings([]), projectId)).toEqual(haiku);
   });
 });
 

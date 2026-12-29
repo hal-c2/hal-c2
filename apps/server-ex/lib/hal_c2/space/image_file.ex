@@ -16,6 +16,9 @@ defmodule HalC2.Space.ImageFile do
   # What a client can decode: Qt refuses images over 256 MB at 4 bytes a pixel.
   @max_pixels 64_000_000
 
+  # A site's picture as `kept/1` names it: a uuid the MC made.
+  @kept_name ~r/\Aspace_site_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.image\z/
+
   @not_an_image "That file is not a PNG, JPEG, GIF or WebP image."
 
   @doc "Where the image `id` is kept."
@@ -145,6 +148,18 @@ defmodule HalC2.Space.ImageFile do
 
   @doc "Where the picture `id` of a published site is kept."
   def kept(id), do: Path.join(Attachments.dir(), "space_site_#{id}.image")
+
+  @doc "The ids of the sites' pictures on disk that were written over `seconds` ago."
+  def kept_ids(seconds) do
+    before = System.os_time(:second) - seconds
+    names = with {:error, _} <- File.ls(Attachments.dir()), do: {:ok, []}
+
+    for name <- elem(names, 1),
+        [_, id] <- [Regex.run(@kept_name, name)],
+        {:ok, %File.Stat{type: :regular, mtime: written}} when written < before <-
+          [File.lstat(kept(id), time: :posix)],
+        do: id
+  end
 
   @doc "Removes the picture `id` of a published site."
   # `kept/1` is a uuid the MC made, from the site's own list.

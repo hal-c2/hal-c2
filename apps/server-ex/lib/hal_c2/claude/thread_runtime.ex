@@ -1900,10 +1900,13 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp kept_to_workers?(disallowed), do: Enum.any?(@agent_tools, &(&1 in disallowed))
 
   # Allowing for the session keeps the CLI's own suggested rules, scoped to this
-  # session, or allows the whole tool when it suggested none.
+  # session, or allows the whole tool when it suggested none. A suggested mode, which would
+  # take the session past the cap a policy sets, is left out under one.
   defp session_rules(tool, suggestions) do
-    case suggestions do
-      [_ | _] ->
+    capped? = HalC2.ManagedPolicy.Limits.max_mode() != nil
+
+    case Enum.reject(List.wrap(suggestions), &(capped? and &1["type"] == "setMode")) do
+      [_ | _] = suggestions ->
         Enum.map(suggestions, &Map.put(&1, "destination", "session"))
 
       _ ->
@@ -2184,8 +2187,11 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp with_launch_args(launch, %{review_sandbox: true}, _instance),
     do: launch |> apply_launch_args({:ok, []}, nil) |> Map.put(:review_sandbox, true)
 
-  defp with_launch_args(launch, turn, instance),
-    do: apply_launch_args(launch, Provider.launch_args(instance), Map.get(turn, :cwd))
+  defp with_launch_args(launch, turn, instance) do
+    launch
+    |> Map.update!(:settings, &Provider.with_policy/1)
+    |> apply_launch_args(Provider.launch_args(instance), Map.get(turn, :cwd))
+  end
 
   defp apply_launch_args(launch, args, cwd) do
     case args do

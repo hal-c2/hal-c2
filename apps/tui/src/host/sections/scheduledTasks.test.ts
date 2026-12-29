@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import type { ScheduledTask } from "@hal-c2/contracts";
+import type { ScheduledTask, ScheduledTaskWebhookDelivery } from "@hal-c2/contracts";
 
 import { fakeClient, project, projectTwo, shell } from "../../../features/support/fakeClient.ts";
 import { createHost } from "../host.ts";
@@ -11,6 +11,8 @@ import {
   draftToUpsert,
   localDateTime,
   parseLocalDateTime,
+  runEntry,
+  scheduleLabel,
   taskToDraft,
 } from "./scheduledTasks.ts";
 
@@ -136,6 +138,130 @@ describe("a saved task's editor", () => {
     host.destroy();
   });
 
+  /** An MC that names each schedule's revision and refuses a change made on another. */
+  async function editorOfRevisions(schedule: unknown) {
+    const first = { ...hook, schedule, scheduleRevision: "r1" } as unknown as ScheduledTask;
+    const open = await editorOf(first);
+    const upserts = () =>
+      open.fake.settings
+        .callsTo("scheduledTasks.upsert")
+        .map((call) => call.payload as Record<string, unknown>);
+    const conflict = { refuse: true };
+    open.fake.settings.on("scheduledTasks.upsert", (payload) => {
+      const current = open.mc.task.scheduleRevision;
+      if (conflict.refuse && payload.schedule && payload.baseScheduleRevision !== current) {
+        throw new Error("This task's schedule changed since it was shown.");
+      }
+      return { task: { ...open.mc.task, ...payload } };
+    });
+    const set = async (id: string, text: string) => {
+      await open.act("section.activate", { id });
+      await open.act("section.input.submit", { text });
+    };
+    /** Another client's save, which this terminal is not told of. */
+    const elsewhere = (next: unknown, scheduleRevision: string) => {
+      open.mc.task = { ...first, schedule: next, scheduleRevision } as ScheduledTask;
+    };
+    const rows = () => open.page().rows.map((row) => row.id);
+    return { ...open, conflict, upserts, set, elsewhere, rows };
+  }
+  const daily = (timeOfDay: string) => ({ type: "fixed_time", timeOfDay });
+
+  it("keeps what was typed when the schedule changed elsewhere, and saves it only when asked again", async () => {
+    const { host, act, text, upserts, set, elsewhere } = await editorOfRevisions(daily("09:00"));
+    await set("field-timeOfDay", "10:00");
+    elsewhere(daily("11:00"), "r2");
+    await act("section.activate", { id: "save" });
+    expect(upserts()).toHaveLength(1);
+    expect(text()).toContain("The task's schedule was changed elsewhere");
+    expect(text()).toContain('It is now "Daily at 11:00"');
+    expect(text()).toMatch(/Time\s+10:00/);
+    // Changed once more before the user answers: refused again, never saved over unseen.
+    elsewhere(daily("12:00"), "r3");
+    await act("section.activate", { id: "save" });
+    expect(text()).toContain('It is now "Daily at 12:00"');
+    await act("section.activate", { id: "save" });
+    expect(upserts().map((sent) => sent.baseScheduleRevision)).toEqual(["r1", "r2", "r3"]);
+    expect(upserts().at(-1)!.schedule).toEqual(daily("10:00"));
+    host.destroy();
+  });
+
+  it("opens the task as it is now in place of the changes, once the user says so", async () => {
+    const { host, act, text, upserts, set, elsewhere, rows } = await editorOfRevisions(
+      daily("09:00"),
+    );
+    await set("field-timeOfDay", "10:00");
+    expect(rows()).not.toContain("reopen");
+    elsewhere(daily("11:00"), "r2");
+    await act("section.activate", { id: "save" });
+    await act("section.activate", { id: "reopen" });
+    await act("section.confirm.no");
+    expect(text()).toMatch(/Time\s+10:00/);
+    await act("section.activate", { id: "reopen" });
+    await act("section.confirm.yes");
+    expect(text()).toMatch(/Time\s+11:00/);
+    expect(rows()).not.toContain("reopen");
+    // It is the task as it is now that the next change is made on.
+    await set("field-timeOfDay", "12:00");
+    await act("section.activate", { id: "save" });
+    expect(upserts().at(-1)!.baseScheduleRevision).toBe("r2");
+    host.destroy();
+  });
+
+  it("does not offer to put a clock over a webhook the task got elsewhere", async () => {
+    const { host, act, text, set, elsewhere, rows } = await editorOfRevisions(daily("09:00"));
+    await set("field-timeOfDay", "10:00");
+    elsewhere(hook.schedule, "r2");
+    await act("section.activate", { id: "save" });
+    expect(text()).toContain("which this editor cannot replace");
+    expect(text()).not.toContain("Save again");
+    expect(rows()).toContain("reopen");
+    host.destroy();
+  });
+
+  it("says why any other save was refused", async () => {
+    const { fake, host, act, text, set, rows } = await editorOfRevisions(daily("09:00"));
+    fake.settings.on("scheduledTasks.upsert", () => {
+      throw new Error("The disk is full.");
+    });
+    await set("field-timeOfDay", "10:00");
+    await act("section.activate", { id: "save" });
+    expect(text()).toContain("The disk is full.");
+    expect(rows()).not.toContain("reopen");
+    host.destroy();
+  });
+
+  it("refuses a key without a window before anything is sent, and clears both together", async () => {
+    const { host, act, text, upserts, set, rows } = await editorOfRevisions(hook.schedule);
+    expect(rows()).not.toContain("field-coalesceWindowSeconds");
+    await set("field-coalesceKey", "{{body.id}}");
+    expect(text()).toContain("give the window in seconds");
+    await act("section.activate", { id: "save" });
+    await set("field-coalesceWindowSeconds", "5");
+    expect(text()).toContain("10 to 3600");
+    await act("section.activate", { id: "save" });
+    expect(upserts()).toHaveLength(0);
+    await set("field-coalesceKey", "");
+    expect(text()).toContain("Each request runs the task on its own.");
+    await act("section.activate", { id: "save" });
+    expect(upserts()[0]).toMatchObject({
+      schedule: {
+        type: "webhook",
+        dedupe: { replayKey: null, coalesceKey: null, coalesceWindowSeconds: null },
+      },
+      baseScheduleRevision: "r1",
+    });
+    host.destroy();
+  });
+
+  it("offers no grouping on an MC that does not group", async () => {
+    const { host, page } = await editorOf(hook);
+    const rows = page().rows.map((row) => row.id);
+    expect(rows).toContain("field-replayKey");
+    expect(rows).not.toContain("field-coalesceKey");
+    host.destroy();
+  });
+
   const bound = { ...hook, threadId: "th", threadMode: "continue" } as unknown as ScheduledTask;
   const thread = (id: string, projectId: string) => ({
     id,
@@ -216,12 +342,37 @@ describe("saving a task's destination", () => {
     expect(input.threadId).toBeNull();
   });
 
-  it("resends a once task's saved run time to the second", () => {
+  // One the user did not change stays the MC's, with its next run, whoever changed it since.
+  it.each([
     // The field shows minutes only, so an unchanged field must not round 09:00:30 to 09:00.
-    const runAt = "2027-01-01T09:00:30.000Z";
-    const once = { ...task, schedule: { type: "once", runAt } };
-    const input = inputOf(taskToDraft(once as unknown as ScheduledTask));
-    expect(input.schedule).toEqual({ type: "once", runAt });
+    { type: "once", runAt: "2027-01-01T09:00:30.000Z" },
+    { type: "interval", everyMs: 100_000 },
+    { type: "fixed_time", timeOfDay: "9:05" },
+    { type: "fixed_time", timeOfDay: "09:05", weekdays: [5, 1] },
+  ])("leaves out a schedule the user did not change: %j", (schedule) => {
+    const saved = { ...task, schedule, scheduleRevision: "r1" } as unknown as ScheduledTask;
+    const input = inputOf({ ...taskToDraft(saved), title: "Renamed" });
+    expect(input).not.toHaveProperty("schedule");
+    expect(input).not.toHaveProperty("baseScheduleRevision");
+  });
+
+  it("names the schedule a changed one was made on, unless the MC does not say", () => {
+    const changed = { intervalMinutes: "5" };
+    const known = { ...task, scheduleRevision: "r1" } as unknown as ScheduledTask;
+    const schedule = { type: "interval", everyMs: 300_000 };
+    expect(inputOf({ ...taskToDraft(known), ...changed })).toMatchObject({
+      schedule,
+      baseScheduleRevision: "r1",
+    });
+    const older = inputOf({ ...taskToDraft(task), ...changed });
+    expect(older.schedule).toEqual(schedule);
+    expect(older).not.toHaveProperty("baseScheduleRevision");
+  });
+
+  it("sends a task that ran more often than a minute at one minute", () => {
+    const fast = { ...task, schedule: { type: "interval", everyMs: 10_000 } };
+    const input = inputOf(taskToDraft(fast as unknown as ScheduledTask));
+    expect(input.schedule).toEqual({ type: "interval", everyMs: 60_000 });
   });
 
   it("drops the bound thread when the project changes, read or picked", () => {
@@ -240,6 +391,57 @@ describe("saving a task's destination", () => {
   it("offers a webhook as a new task's trigger", () => {
     const input = inputOf({ ...taskToDraft(task), scheduleMode: "webhook" });
     expect(input.schedule).toEqual({ type: "webhook" });
+  });
+});
+
+describe("a schedule in words", () => {
+  const at = (timeOfDay: string, weekdays?: number[]) =>
+    ({ type: "fixed_time", timeOfDay, ...(weekdays ? { weekdays } : {}) }) as never;
+
+  it.each([
+    [at("16:31"), "PDT", "Daily at 16:31 PDT"],
+    [at("9:05", [0, 1, 2, 3, 4, 5, 6]), "CET", "Daily at 09:05 CET"],
+    [at("09:00", [5, 4, 3, 2, 1]), "PDT", "Weekdays at 09:00 PDT"],
+    [at("18:30", [6, 0]), undefined, "Sun, Sat at 18:30"],
+    [at("09:00"), "P\u001b]0;pwn\u0007D\nT", "Daily at 09:00 PD T"],
+    [{ type: "interval", everyMs: 900_000 }, "PDT", "Every 15 min"],
+    [{ type: "interval", everyMs: 10_000 }, undefined, "Every 10 sec"],
+    [{ type: "webhook" }, "PDT", "On a webhook"],
+  ])("%j in %j", (schedule, zone, label) => {
+    expect(scheduleLabel(schedule as never, zone)).toBe(label);
+  });
+
+  it("gives a one-time run no time zone of the MC's", () => {
+    const once = { type: "once", runAt: "2099-06-01T09:00:00.000Z" } as never;
+    expect(scheduleLabel(once, "PDT")).toBe(scheduleLabel(once));
+  });
+});
+
+describe("a run log entry of a task that groups requests", () => {
+  const entry = {
+    id: "d1",
+    receivedAt: "2026-06-01T09:00:00.000Z",
+    outcome: "accepted",
+    trigger: "webhook",
+    detail: null,
+    status: null,
+    error: null,
+  } as unknown as ScheduledTaskWebhookDelivery;
+
+  it("is waiting while its window is open, and running once it runs", () => {
+    expect(runEntry(entry)).toMatchObject({ title: "Webhook", status: "Waiting", failed: false });
+    expect(runEntry(entry).detail).toContain("once its grouping window closes");
+    const running = runEntry({ ...entry, status: "running", prompt: "Triage\u001b[2J\nit" });
+    expect(running).toMatchObject({ status: "Running", detail: "", prompt: "Triage it" });
+  });
+
+  it("is grouped when it joined one, not a dropped duplicate", () => {
+    const joined = { ...entry, outcome: "duplicate", detail: "Grouped" } as typeof entry;
+    expect(runEntry({ ...joined, coalescedInto: "d0" })).toMatchObject({
+      title: "Webhook",
+      status: "Grouped",
+    });
+    expect(runEntry(joined)).toMatchObject({ title: "Skipped", status: "Duplicate" });
   });
 });
 
