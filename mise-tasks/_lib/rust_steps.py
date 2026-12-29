@@ -17,7 +17,8 @@ from pathlib import Path
 
 TOKEN = re.compile(
     r"""
-    (?P<skip>\s+|//[^\n]*|/\*.*?\*/)
+    (?P<skip>\s+|//[^\n]*)
+  | (?P<comment>/\*)
   | (?P<raw>b?r(?P<h>\#*)".*?"(?P=h))
   | (?P<str>b?"(?:[^"\\]|\\.)*")
   | (?P<char>b?'(?:[^'\\]|\\(?:u\{[^}]*\}|x..|.))')
@@ -27,8 +28,11 @@ TOKEN = re.compile(
     """,
     re.X | re.S,
 )
+COMMENT = re.compile(r"/\*|\*/")
 ESCAPE = re.compile(r"\\(?:\n\s*|u\{([0-9a-fA-F_]+)\}|x([0-9a-fA-F]{2})|(.))", re.S)
 ESCAPED = {"n": "\n", "t": "\t", "r": "\r", "0": "\0"}
+# `(?i)` or `(?x: ..)`: the text matched need not be the text written.
+FLAGS = re.compile(r"\(\?[A-Za-z-]+[:)]")
 CLOSES = {")": "(", "]": "[", "}": "{"}
 # Calls that leave a string or a list what it was.
 SAME = {"to_owned", "to_string", "as_str", "into", "iter", "into_iter", "as_ref", "clone"}
@@ -55,6 +59,16 @@ def unescape(text: str) -> str:
     return ESCAPE.sub(one, text) if "\\" in text else text
 
 
+def comment_end(text: str, at: int) -> int:
+    """Where the block comment that opens at `at` ends; Rust's nest."""
+    depth = 0
+    for m in COMMENT.finditer(text, at):
+        depth += 1 if m[0] == "/*" else -1
+        if depth == 0:
+            return m.end()
+    return len(text)
+
+
 class Source:
     """One file's tokens, with the bracket each is in and where each bracket closes."""
 
@@ -63,9 +77,12 @@ class Source:
         self.kind, self.text, starts = [], [], []
         self.parent, self.close, self.opens = [], {}, {}
         open_, newlines = [], [m.start() for m in re.finditer("\n", text)]
-        for m in TOKEN.finditer(text):
-            kind = m.lastgroup
-            if kind == "skip":
+        pos = 0
+        while m := TOKEN.match(text, pos):
+            kind, pos = m.lastgroup, m.end()
+            if kind == "comment":
+                pos = comment_end(text, m.start())
+            if kind in ("skip", "comment"):
                 continue
             word = m[0]
             if kind == "raw":
@@ -106,7 +123,8 @@ class Source:
 
 class Reader:
     """Works out what a pattern expression can be: `values` yields each value with the
-    `for` elements it took, so two variables of one loop move together."""
+    `for` elements and calls it took, so two variables of one loop, or two parameters
+    of one function, move together."""
 
     def __init__(self, sources: list[Source]):
         self.consts: dict[str, list[tuple[Source, int, int]]] = {}
@@ -275,12 +293,14 @@ class Reader:
         return item
 
     def passed(self, src, fn, n, taken):
-        """The `n`th argument of every call of the file's own function `fn`."""
-        for at, word in enumerate(src.text):
-            if word == fn and src.kind[at] == "word" and src.is_(at + 1, "(") and not (
+        """The `n`th argument of every call of the file's own function `fn`, or of the
+        one call another of its parameters was taken from."""
+        call = (src.path, fn)
+        for at in [taken[call]] if call in taken else range(len(src.text)):
+            if src.text[at] == fn and src.kind[at] == "word" and src.is_(at + 1, "(") and not (
                 src.is_(at - 1, "fn") or src.is_(at - 1, ".") or src.is_(at - 1, "::")
             ):
-                yield from self.values(src, *src.split(at + 2, src.close[at + 1])[n], taken)
+                yield from self.values(src, *src.split(at + 2, src.close[at + 1])[n], {**taken, call: at})
 
     def items(self, src, start, end):
         """The elements of the list the tokens [start, end) are, as (source, start, end)."""
@@ -335,6 +355,8 @@ def definitions(root: Path, files: list[Path]) -> list[Definition]:
 def plain(pattern: str) -> tuple[str, str]:
     """`(start, stretch)`: the plain text a match of `pattern` begins with, and the
     longest plain text it holds anywhere. Empty where there is none to trust."""
+    if FLAGS.search(pattern):
+        return "", ""
     runs, run, opening, depth, at = [], "", True, 0, 0
     start = None
 

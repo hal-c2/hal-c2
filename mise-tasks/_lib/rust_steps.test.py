@@ -85,6 +85,35 @@ class Patterns(Scratch):
             ["it says yes", "it says no"],
         )
 
+    def test_two_parameters_are_what_one_caller_passes(self):
+        self.assertEqual(
+            self.patterns(
+                """
+                fn says(steps: &mut Steps, who: &str, what: &str) {
+                    steps.step(&format!("{who} says {what}"), f);
+                }
+                fn r(steps: &mut Steps) {
+                    says(steps, "the cat", "meow");
+                    for (who, what) in [("the dog", "woof"), ("the cow", "moo")] { says(steps, who, what); }
+                }
+                """
+            ),
+            ["the cat says meow", "the dog says woof", "the cow says moo"],
+        )
+
+    def test_a_commented_out_definition_is_none_however_comments_nest(self):
+        self.assertEqual(
+            self.patterns(
+                """
+                fn r(steps: &mut Steps) {
+                    /* steps.step("one", f); /* inner */ steps.step("two", f); */
+                    steps.step("three /* four */", f);
+                }
+                """
+            ),
+            ["three /* four */"],
+        )
+
     def test_a_pattern_it_cannot_read_is_an_error_naming_its_line(self):
         with self.assertRaisesRegex(rust_steps.Unreadable, r"^0\.rs:2: "):
             self.patterns("\nfn r() { steps.step(&pattern_of(3), f); }")
@@ -106,6 +135,8 @@ class Matching(unittest.TestCase):
             (r"it costs \$(\d+)\.", "it costs $12."),
             ("(.*)", "anything"),
             ("no[tw] here", "now here"),
+            ("(?i)the cart opens", "The CART opens"),
+            ("(?i:the cart) opens now", "THE CART opens now"),
         ]:
             with self.subTest(pattern):
                 self.assertEqual([d.line for d in self.matcher(pattern).find(text)], [1])
