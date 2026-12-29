@@ -17,6 +17,7 @@ import { createReviewsFeature } from "./reviews.ts";
 import { createKeysFeature } from "./keys.ts";
 import { createPlansFeature, type PlansOptions } from "./plans.ts";
 import { createReachFeature } from "./reach.ts";
+import { createRelativesFeature } from "./relatives.ts";
 import { createRepositoryFeature } from "./repository.ts";
 import { createScriptPreviewsFeature } from "./scriptPreviews.ts";
 import { createSecretCardFeature } from "./secretCard.ts";
@@ -66,6 +67,7 @@ export function createFeatures(
     createConversationFeature(kit),
     createThreadTitlesFeature(kit),
     createMergeBackFeature(kit),
+    createRelativesFeature(kit),
     createPlansFeature(kit, { downloadsDir }),
     createAttachmentsFeature(kit, { downloadsDir }),
     createServerFeature(kit),

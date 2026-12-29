@@ -84,6 +84,14 @@ export const isStandaloneNotice = (entry: WorkLogEntry | null): boolean =>
 export const isAnsweredQuestion = (entry: WorkLogEntry | null | undefined): boolean =>
   entry?.item?.type === "user_input_request" && Boolean(entry.item.questionAnswer);
 
+/** A mark that the thread's history was handed to the turn's agent. */
+const isHandoff = (entry: WorkLogEntry | null | undefined): boolean =>
+  entry?.item?.type === "handoff";
+
+/** What stands on its own row among the work, never in a group with it. */
+const standsAlone = (entry: WorkLogEntry | null | undefined): boolean =>
+  isAnsweredQuestion(entry) || isHandoff(entry);
+
 /** A subagent still at work, whose card stays in view until it ends. */
 const isWorkingSubagent = (entry: WorkLogEntry | null): boolean =>
   entry?.item?.type === "subagent" &&
@@ -284,6 +292,26 @@ function settledLabel(latest: LatestTurn, from: string | null, until: string | n
   return duration ? `Worked for ${duration}` : "Worked";
 }
 
+/** A handoff the MC gave its message's place (`aboveMessageId`) stands right above that message. */
+function handoffsInPlace(ordered: OrderedItem[]): OrderedItem[] {
+  const above = new Map<string, OrderedItem>();
+  for (const item of ordered) {
+    const messageId =
+      item.by === "handoff" &&
+      (item.entry?.item as { aboveMessageId?: string } | undefined)?.aboveMessageId;
+    if (messageId) above.set(messageId, item);
+  }
+  if (above.size === 0) return ordered;
+  const placed = new Set(
+    ordered.flatMap(({ id, message }) => (message && above.has(id) ? [above.get(id)!] : [])),
+  );
+  return ordered.flatMap((item) => {
+    if (placed.has(item)) return [];
+    const handoff = item.message ? above.get(item.id) : undefined;
+    return handoff ? [handoff, item] : [item];
+  });
+}
+
 /**
  * Interleave messages and work-log entries by createdAt (a queued message by when it
  * went out: what ran while it waited stands before it), group consecutive tool
@@ -296,35 +324,36 @@ export function deriveTimelineEntries(
   latestTurn: LatestTurn = null,
   partial: PartialTurn | null = null,
 ): TimelineRow[] {
-  const ordered: OrderedItem[] = [
-    ...messages.map((message): OrderedItem => ({
-      id: message.id,
-      createdAt: (message as { readonly wentOutAt?: string }).wentOutAt ?? message.createdAt,
-      turnId: message.turnId,
-      by: writtenBy(message),
-      stays: false,
-      message,
-      entry: null,
-    })),
-    ...deriveWorkLogEntries(activities).map((entry): OrderedItem => ({
-      id: entry.id,
-      createdAt: entry.createdAt,
-      turnId: entry.turnId,
-      by: "work",
-      // Why a turn failed, and what an extension told the user, stay in view after it
-      // settles; the rest of its work folds.
-      // What the user answered stays too: it was settled, not worked on.
-      stays:
-        entry.tone === "error" ||
-        isStandaloneNotice(entry) ||
-        isAnsweredQuestion(entry) ||
-        isWorkingSubagent(entry),
-      message: null,
-      entry,
-    })),
-  ];
-  // Stable sort: equal timestamps keep messages (added first) before work entries.
-  ordered.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const ordered = handoffsInPlace(
+    [
+      ...messages.map((message): OrderedItem => ({
+        id: message.id,
+        createdAt: (message as { readonly wentOutAt?: string }).wentOutAt ?? message.createdAt,
+        turnId: message.turnId,
+        by: writtenBy(message),
+        stays: false,
+        message,
+        entry: null,
+      })),
+      ...deriveWorkLogEntries(activities).map((entry): OrderedItem => ({
+        id: entry.id,
+        createdAt: entry.createdAt,
+        turnId: entry.turnId,
+        by: isHandoff(entry) ? "handoff" : "work",
+        // Why a turn failed, and what an extension told the user, stay in view after it
+        // settles; the rest of its work folds.
+        // What the user answered stays too: it was settled, not worked on.
+        stays:
+          entry.tone === "error" ||
+          isStandaloneNotice(entry) ||
+          isAnsweredQuestion(entry) ||
+          isWorkingSubagent(entry),
+        message: null,
+        entry,
+      })),
+      // Stable sort: equal timestamps keep messages (added first) before work entries.
+    ].sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+  );
 
   const folds = deriveTurnFolds(
     ordered.filter((item) => !isCutOff(item.message)),
@@ -333,7 +362,12 @@ export function deriveTimelineEntries(
   );
   const running =
     partial && ![...folds.values()].some((fold) => fold.turnId === partial.turnId)
-      ? ordered.find((item) => item.turnId === partial.turnId && item.message?.role !== "user")
+      ? ordered.find(
+          (item) =>
+            item.turnId === partial.turnId &&
+            item.by !== "handoff" &&
+            item.message?.role !== "user",
+        )
       : undefined;
   const collapsed = new Set<string>();
   for (const fold of folds.values()) {
@@ -407,7 +441,7 @@ export function deriveTimelineEntries(
       // The next fold's row stands before its item; this item's own is drawn already.
       if (cursor > index && folds.has(next.id)) break;
       if (isStandaloneNotice(next.entry)) break;
-      const alone = isAnsweredQuestion(next.entry) || isAnsweredQuestion(group[0]);
+      const alone = standsAlone(next.entry) || standsAlone(group[0]);
       if (group.length > 0 && alone) break;
       group.push(next.entry);
       cursor += 1;

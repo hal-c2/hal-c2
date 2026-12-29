@@ -17,6 +17,7 @@ export type ThreadContextMenuAction =
   | "rename"
   | "regenerate-title"
   | "merge-back"
+  | "relatives"
   | "details"
   | "copy-path"
   | "copy-branch"
@@ -32,6 +33,7 @@ export const FIND_IN_THREAD_LABEL = "Find in thread";
 export const MOVE_THREAD_LABEL = "Move to another machine…";
 export const DETAILS_MENU_LABEL = "Thread details…";
 export const MERGE_BACK_LABEL = "Merge back into its source…";
+export const RELATIVES_LABEL = "Linked threads…";
 export const AUTO_SETTLE_MENU_LABEL = "Auto-settle behavior…";
 
 export function buildThreadContextMenuItems(input: {
@@ -58,6 +60,8 @@ export function buildThreadContextMenuItems(input: {
   readonly regenerateTitle?: "offered" | "making" | null;
   /** The thread is a fork, so what it did can go to the thread it came from. */
   readonly isFork?: boolean;
+  /** Other threads are linked to it: its source, forks, side chats or subagents. */
+  readonly hasRelatives?: boolean;
   /** The menu is the open thread's title's, so it can find text in the thread. */
   readonly canFind?: boolean;
 }): ReadonlyArray<ContextMenuItem<ThreadContextMenuAction>> {
@@ -100,6 +104,7 @@ export function buildThreadContextMenuItems(input: {
         ]
       : []),
     ...(input.isFork ? [{ id: "merge-back" as const, label: MERGE_BACK_LABEL }] : []),
+    ...(input.hasRelatives ? [{ id: "relatives" as const, label: RELATIVES_LABEL }] : []),
     ...snooze,
     ...(input.woke ? [{ id: "woke-dismiss" as const, label: "Dismiss woke" }] : []),
     ...(input.canMarkUnread ? [{ id: "mark-unread" as const, label: "Mark unread" }] : []),

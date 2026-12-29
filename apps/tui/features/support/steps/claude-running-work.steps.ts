@@ -11,15 +11,17 @@ import {
   addCommand,
   addItem,
   lastOf,
+  itemsOf,
   linesOf,
   NOW_MS,
   setItem,
+  setThread,
   settleRun,
   startRun,
   time,
   type TurnWorld,
 } from "../turnWorld.ts";
-import { advance, snapshot } from "../world.ts";
+import { advance, pressKey, snapshot, typeText } from "../world.ts";
 import {
   addClaudeSubagent,
   cardOf,
@@ -38,6 +40,7 @@ import {
   lookElsewhere,
   sendRows,
   type StatusWorld,
+  syncRow,
 } from "./threads-status.steps.ts";
 import { ago as agoRow } from "./threads-lifecycle.steps.ts";
 import { expectRowReads } from "./threads.steps.ts";
@@ -127,6 +130,90 @@ step("the user sees how long it has been running", async (ctx: StatusWorld) => {
   await reads("1m");
   // Past a minute it says whole minutes, so an idle thread redraws once in each.
   expect(hostState(ctx, "timeline").backgroundRefreshInMs).toBe(60_000);
+});
+
+// --- a background command's details (timeline/tool-calls) ----------------------------------------
+
+const TESTS = { command: "bun test --watch cart", description: "bun test --watch cart" };
+const TESTER = { id: "thread-claude-1", title: "Try the coupons" };
+
+step(
+  "the agent started a background command that outlived its turn",
+  async (ctx: CommandWorld & StatusWorld) => {
+    ctx.columns = 130;
+    ctx.printed = "\u001b]0;own\u0007 3 pass\n";
+    await listChildThread(ctx, [TESTER]);
+    await startRun(ctx, 300);
+    ctx.fake!.override("getCommandOutput", async () => ({ output: ctx.printed!, running: true }));
+    await addClaudeSubagent(ctx, 1, TESTER.title);
+    // What a subagent leaves running is the parent thread's, under the subagent's card.
+    await addItem(ctx, "command_execution", {
+      id: "tests",
+      ...native("toolu_tests"),
+      parentItemId: "card-1",
+      status: "running",
+      input: TESTS.command,
+      outputSize: ctx.printed.length,
+      startedAt: time(NOW_MS - 120_000),
+    });
+    await subagentEnds(ctx, 1, "completed", "Watching the tests.");
+    await settleRun(ctx, "completed", 60);
+    await setItem(ctx, "tests", { status: "running", completedAt: null });
+    await leaveRunning(ctx, [
+      { taskId: "toolu_tests", taskType: "local_bash", description: TESTS.description },
+    ]);
+  },
+);
+
+step(
+  "the user opens the command's details from the background-work banner",
+  async (ctx: StatusWorld) => {
+    expect(recorded(ctx, "getCommandOutput")).toEqual([]);
+    await clickText(ctx, "▸ details");
+    await settle();
+  },
+);
+
+step(
+  "they show the task's description, its whole command and whether it is running or waiting",
+  async (ctx: StatusWorld) => {
+    expect(background(ctx).slice(0, 2)).toEqual([
+      `● Running: ${TESTS.description} · 2m ▾ hide details`,
+      `    ${TESTS.command}`,
+    ]);
+  },
+);
+
+step(
+  "the output captured so far, when the provider gives it",
+  async (ctx: CommandWorld & StatusWorld) => {
+    expect(background(ctx).slice(2, 4)).toEqual(["    Printed so far:", "     3 pass"]);
+    ctx.printed += " 1 fail\n";
+    // The client holds a fetch back for the throttle's window.
+    await Bun.sleep(150);
+    await setItem(ctx, "tests", { outputSize: ctx.printed!.length });
+    await settle();
+    await expectInOrder(ctx, ["▾ hide details", "Printed so far:", "3 pass", "1 fail"]);
+    // Closed, it is not asked for again, however much is printed.
+    const asked = recorded(ctx, "getCommandOutput");
+    expect(asked).toEqual([
+      ["t1", "tests"],
+      ["t1", "tests"],
+    ]);
+    await clickText(ctx, "▾ hide details");
+    await setItem(ctx, "tests", { outputSize: ctx.printed!.length + 9 });
+    await settle();
+    expect(background(ctx)).toEqual([`● Running: ${TESTS.description} · 2m ▸ details`]);
+    expect(recorded(ctx, "getCommandOutput")).toHaveLength(2);
+    await clickText(ctx, "▸ details");
+    await settle();
+  },
+);
+
+step("a way to open the subagent that started it, when one did", async (ctx: StatusWorld) => {
+  await clickText(ctx, `Started by ${TESTER.title}`);
+  await settle();
+  expect(hostState(ctx, "page").threadId).toBe(TESTER.id);
 });
 
 // --- a monitor ---------------------------------------------------------------------------------
@@ -234,6 +321,66 @@ step(
     await expectRowReads(ctx, ASKED, "Done");
   },
 );
+
+// --- a /compact the user typed ------------------------------------------------------------------
+
+step(
+  'the user sends "/compact" to the idle Claude thread {string}',
+  async (ctx: StatusWorld, id: string) => {
+    ctx.columns = 130;
+    await setThread(ctx, {
+      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-5-5" },
+    });
+    await startRun(ctx, 600);
+    await addItem(ctx, "assistant_message", { text: "Tax added." });
+    await settleRun(ctx, "completed", 60);
+    await syncRow(ctx);
+    // The MC runs it as a turn, the user's own message its first.
+    ctx.fake!.override("sendReply", async (_thread: unknown, text: unknown) => {
+      await startRun(ctx, 40);
+      Object.assign(ctx.turns!.messages.at(-1)!, { text });
+      await addItem(ctx, "compaction", { driver: "claudeAgent", status: "running" });
+      return undefined;
+    });
+    await typeText(ctx, "/compact");
+    await settle();
+    await pressKey(ctx, "Enter");
+    await settle();
+    // Not in the send above: it settles the client, which would wait for that very send.
+    await syncRow(ctx);
+    expect(
+      recorded(ctx, "sendReply").map((args) => [(args[0] as { id: string }).id, args[1]]),
+    ).toEqual([[id, "/compact"]]);
+  },
+);
+
+step(
+  "{string} shows as Working until the compaction ends",
+  async (ctx: StatusWorld, id: string) => {
+    const row = () => listedRow(ctx, ctx.thread!.title)!.thread;
+    await openWorking(ctx);
+    expect(row()).toMatchObject({ threadId: id, section: "working" });
+    expect(row().statusLabel).toStartWith("Working");
+    expect(await snapshot(ctx)).toContain("Compacting for");
+    await settleRun(ctx, "completed", 30);
+    await syncRow(ctx);
+    expect(row().statusLabel ?? "").not.toContain("Working");
+    expect(await snapshot(ctx)).not.toContain("Compacting for");
+  },
+);
+
+step("{string} is listed with its finished turn as usual", async (ctx: StatusWorld, id: string) => {
+  expect(listedRow(ctx, ctx.thread!.title)!.thread).toMatchObject({
+    threadId: id,
+    section: "active",
+  });
+  const screen = await snapshot(ctx);
+  // Both turns show their messages; this one is the user's, not one HAL-C2 sent for itself.
+  expect(itemsOf(ctx, "message").flatMap(linesOf)).toContain("/compact");
+  expect(screen).not.toContain("from HAL-C2");
+  // The earlier turn has only its answer; this one's work folds as any turn's does.
+  expect(shownLines(ctx)).toEqual(expect.arrayContaining(["Tax added.", "▸ Worked for 30s"]));
+});
 
 // --- a background subagent ---------------------------------------------------------------------
 
