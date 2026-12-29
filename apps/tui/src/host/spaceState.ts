@@ -86,8 +86,10 @@ import {
   type SpaceSaving,
 } from "./spaceEdits.ts";
 import { escapesLines, type SpaceField } from "./spaceFields.ts";
+import { createGoneFiles, type GoneFile, goneFileKey, goneFileText } from "./spaceGoneFiles.ts";
 import { createSpaceImageView, type TuiSpaceImage, webImageUrl } from "./spaceImageView.ts";
 import { indentSteps } from "./spaceListIndent.ts";
+import { createSpacePageCopy } from "./spacePageCopy.ts";
 import { pageSections, type SpaceSection } from "./spaceSections.ts";
 import type { CellPixels } from "./timelineState.ts";
 import {
@@ -305,8 +307,8 @@ const CLOSED: TuiSpaceState = {
 const HINTS: Record<TuiSpaceView, string> = {
   spaces: "  ⏎ open · n new · e rename · d delete · esc close",
   pages:
-    "  ⏎ open, expand a project · / search · b links · K dead links · n new · s new deck · S deck from page · a subpage · e rename · m move · d trash · r restore · D delete · p present a deck, publish a page · i import · t from thread · h history · v images · esc back",
-  page: "  ⏎ edit, open a section, see an image · . block menu · tab indent · w copy a block · / search · b links · K dead links · n add · g chart · c comment · x tick/resolve · m move · d delete · l link · u update · y copy · S deck · p publish · h history · v images · A ask an agent · f its file · esc back",
+    "  ⏎ open, expand a project · / search · b links · K dead links · n new · s new deck · S deck from page · a subpage · e rename · m move · d trash · r restore · D delete · p present a deck, publish a page · i import · t from thread · h history · C copy into a Space · v images · esc back",
+  page: "  ⏎ edit, open a section, see an image · . block menu · tab indent · w copy a block · / search · b links · K dead links · n add · g chart · c comment · x tick/resolve · m move · d delete · l link · u update · y copy · C copy into a Space · S deck · p publish · h history · v images · A ask an agent · f its file · esc back",
   deck: "  ⏎ edit · n add · w copy unsaved text · m move · d delete · p present · r restore · v images · esc back",
   present: "  → next · ← back · pgup/pgdn scroll · esc leave",
   images: "  ⏎ see it · n generate · i add a file · d trash · r restore · D delete · esc back",
@@ -611,6 +613,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   // Which files of each project the MC counts as Space content, as it last said; null while
   // first asked. A Space's pages end with a section for each project that has any.
   const spaceFiles = new Map<string, ReadonlySet<string> | null>();
+  const goneFiles = createGoneFiles();
   const sectionStore = options.projectSections ?? memoryMutedThreads();
   // The projects whose sections the user expanded, and their folders as `<projectId>|<path>`;
   // the rest are collapsed.
@@ -1197,7 +1200,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       ...(file.missing
         ? noteRows(
             "file:missing",
-            "The file is gone: the page keeps what it said, and follows the file when it comes back.",
+            "The file is gone: the page keeps what it said, and follows the file when it comes back. · C makes an ordinary page of it in a Space · y copies it",
             palette.warning,
           )
         : []),
@@ -1365,7 +1368,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const projectSectionRows = (): TuiSpaceRow[] =>
     (options.projects?.() ?? []).flatMap((project) => {
       const paths = spaceFiles.get(project.id);
-      if (!paths || paths.size === 0) return [];
+      const gone = goneFiles.of(project.id);
+      if (!paths || (paths.size === 0 && gone.length === 0)) return [];
       const expanded = expandedSections.has(project.id);
       const head = `${expanded ? "▾" : "▸"} ${project.title}`;
       const rows = [entryRow(`project:${project.id}`, "project", head, {}, palette.accent)];
@@ -1388,6 +1392,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           const head = `${"  ".repeat(node.depth)}${node.collapsed ? "▸" : "▾"} ${node.name}/`;
           rows.push(entryRow(`folder:${project.id}|${node.path}`, "folder", head, {}, palette.dim));
         }
+      }
+      for (const file of gone) {
+        const text = `  ${goneFileText(file)}`;
+        rows.push(entryRow(goneFileKey(project.id, file), "file", text, {}, palette.warning));
       }
       return rows;
     });
@@ -2227,7 +2235,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     } else if (view === "page" && pageById(pageId)?.file) {
       // A project file's page: back to the user's Space, on the file in its section.
       const file = pageById(pageId)!.file!;
-      goHome(`file:${file.projectId}|${file.path}`);
+      goHome(goneFiles.keyOf(file.projectId, pageId!) ?? `file:${file.projectId}|${file.path}`);
     } else if (view === "page" || view === "deck") {
       generation += 1;
       view = "pages";
@@ -2760,7 +2768,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     else if (entry.kind === "file") {
       const at = entry.id.indexOf("|");
       openProjectFile(entry.id.slice(0, at), entry.id.slice(at + 1));
-    } else if (entry.kind === "deck") openDeck(entry.id);
+    } else if (entry.kind === "gone") openGonePage(goneFiles.at(entry.id));
+    else if (entry.kind === "deck") openDeck(entry.id);
     else if (entry.kind === "draft") edit();
     else if (entry.kind === "decktrash") {
       openDeck(entry.id, `decktrash:${entry.id}`);
@@ -3707,6 +3716,52 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     });
   };
 
+  const pageCopy = createSpacePageCopy({
+    spaces: spaceList,
+    menu: options.menu,
+    status: options.status,
+    send,
+    open: (id, page) => {
+      if (!spaceList().some((entry) => entry.id === id)) {
+        options.status("The Space it was made in is gone.", "info");
+        return;
+      }
+      openSpace(id);
+      openPage(page);
+    },
+    openKey: () => options.keyName?.("space.openMadePage", "space") ?? "O",
+    changed: () => options.commandsChanged?.(),
+  });
+
+  /** Makes an ordinary page of the open or selected one, or of the selected project file. */
+  const copyPage = () => {
+    const entry = view === "pages" ? selectedEntry() : null;
+    if (entry?.kind === "gone") {
+      const gone = goneFiles.at(entry.id);
+      if (gone) pageCopy.copy(gone.page);
+      return;
+    }
+    if (entry?.kind === "file") {
+      const at = entry.id.indexOf("|");
+      const relativePath = entry.id.slice(at + 1);
+      call<SpacePageOpenFileResult>(WS_METHODS.spacePageOpenFile, {
+        projectId: entry.id.slice(0, at),
+        relativePath,
+      }).then(
+        ({ spaceId: id, page }) =>
+          pageCopy.copy({ spaceId: id, pageId: page.id, title: page.title }),
+        (error: unknown) => options.status(fileRefusalText(error, relativePath), "error"),
+      );
+      return;
+    }
+    const page = pageById(pageInView());
+    if (!page || spaceId === null) {
+      options.status("Open or select a page to make another of it.", "info");
+      return;
+    }
+    pageCopy.copy({ spaceId, pageId: page.id, title: page.title || UNTITLED });
+  };
+
   const publishSite = (tailscale: boolean) => {
     const page = pageInView();
     if (page === null) {
@@ -4076,6 +4131,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const knowSpaceFiles = (projectId: string, result: SpaceFilesListResult) => {
     const paths = result.files.map((file) => file.relativePath);
     spaceFiles.set(projectId, new Set(paths));
+    goneFiles.know(projectId, result);
     options.commandsChanged?.();
     if (forgetGoneFolders(projectId, paths)) sectionStore.save([...expandedSections]);
     if (open) publish();
@@ -4153,6 +4209,17 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     );
   };
 
+  /** Opens the page a file left behind, as it last read. */
+  const openGonePage = (gone: GoneFile | undefined) => {
+    if (!gone) return;
+    const { spaceId: id, pageId: page } = gone.page;
+    openSpace(id);
+    openPage(page);
+    // `openPage` asks only for a page it knows, and this one's Space is still loading: the
+    // MC looks at the file now, so the page says it is gone, or shows what came back.
+    call(WS_METHODS.spacePageSyncFile, { spaceId: id, pageId: page }).catch(() => {});
+  };
+
   /** Remembers the expanded sections and folders, of projects still here. */
   const rememberSections = () => {
     const known = new Set((options.projects?.() ?? []).map((project) => project.id));
@@ -4210,8 +4277,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       const files = only
         ? result.files.filter((file) => only.includes(file.relativePath))
         : result.files;
+      const gone = only ? [] : goneFiles.of(projectId);
       const name = projectTitle(projectId);
-      if (files.length === 0) {
+      if (files.length === 0 && gone.length === 0) {
         options.status(
           only
             ? `None of the files it names is Space content in ${name}.`
@@ -4226,12 +4294,26 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         options.menu({
           title: `Edit a file of ${name} as a page`,
           searchable: true,
-          options: files.map((file) => ({
-            label: file.relativePath,
-            value: file.relativePath,
-            ...(file.page ? { description: `the page “${file.page.title}”` } : {}),
-          })),
-          onChoose: (path) => openProjectFile(projectId, path),
+          options: [
+            ...files.map((file) => ({
+              label: file.relativePath,
+              value: `file:${file.relativePath}`,
+              ...(file.page ? { description: `the page “${file.page.title}”` } : {}),
+            })),
+            ...gone.map((file) => ({
+              label: file.relativePath,
+              value: goneFileKey(projectId, file),
+              description: `gone, its page “${file.page.title}” is kept`,
+            })),
+          ],
+          onChoose: (value) => {
+            if (value.startsWith("file:")) openProjectFile(projectId, value.slice(5));
+            else {
+              closeHistory();
+              show();
+              openGonePage(gone.find((file) => goneFileKey(projectId, file) === value));
+            }
+          },
         });
       }
     });
@@ -4519,6 +4601,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     "space.move": onPages(moveEntry),
     "space.link": onPages(link),
     "space.export": onPages(exportMarkdown),
+    "space.copyPage": onPages(copyPage),
+    "space.openMadePage": onPages(pageCopy.openMade),
     "space.publish": onPages(() => publishSite(false)),
     "space.publishTailscale": onPages(() => publishSite(true)),
     "space.copySiteLink": onPages(copySiteLink),
@@ -4611,6 +4695,12 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         );
       }
       if (!open) return entries;
+      if (pageCopy.made()) {
+        entries.push({
+          title: `Open the page made in “${pageCopy.made()!.spaceName}”`,
+          action: "space.openMadePage",
+        });
+      }
       if (view === "spaces") {
         entries.push(
           { title: "New Space", action: "space.new" },
@@ -4629,6 +4719,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           { title: "Import a Markdown file as a page", action: "space.import" },
           { title: "Create page from thread", keywords: "write", action: "space.fromThread" },
           { title: "Copy page as Markdown", action: "space.export" },
+          {
+            title: "Make an ordinary page of this one in a Space",
+            keywords: "copy duplicate",
+            action: "space.copyPage",
+          },
           { title: "Show page history", action: "space.history" },
           { title: "Search Space", action: "space.search" },
           { title: "Page links & backlinks", action: "space.links" },
@@ -4707,6 +4802,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           { title: "Link a subpage", action: "space.link" },
           { title: "This page's update", action: "space.update" },
           { title: "Copy page as Markdown", action: "space.export" },
+          {
+            title: "Make an ordinary page of this one in a Space",
+            keywords: "copy duplicate",
+            action: "space.copyPage",
+          },
           { title: "Make a deck from page", action: "space.deckFromPage" },
           { title: "Restore page from the trash", action: "space.restore" },
           { title: "Show page history", action: "space.history" },

@@ -700,6 +700,8 @@ export const KEYMAP_LAYERS = {
     l: "space.link",
     u: "space.update",
     y: "space.export",
+    "shift+c": "space.copyPage",
+    "shift+o": "space.openMadePage",
     w: "space.copyBlock",
     ".": "space.blockMenu",
     tab: "space.indent",

@@ -3703,6 +3703,14 @@ async function openFromSection(ctx: SpaceWorld, project: string, path: string) {
   await sidebar(ctx);
   const title = env(ctx).projects.find((candidate) => candidate.id === project)!.title;
   await toggleSection(ctx, title, true);
+  // A file that is gone is named by its whole path, for its folders may be gone too.
+  const gone = pane(ctx).rows.find((row) => row.key.startsWith(`gone:${project}|`));
+  if (gone && words(gone).startsWith(`${path} · gone`)) {
+    await selectRow(ctx, gone.key);
+    await press(ctx, "Enter");
+    expect(pane(ctx).view).toBe("page");
+    return;
+  }
   const parts = path.split("/");
   for (let at = 1; at < parts.length; at++) {
     await toggleFolder(ctx, title, parts.slice(0, at).join("/"), true);
@@ -3860,8 +3868,56 @@ step(
 
 step("the page says its file is gone", async (ctx: SpaceWorld) => {
   await settle(ctx);
-  expect(fileNotes(ctx)).toContainEqual(expect.stringContaining("The file is gone"));
+  const notes = fileNotes(ctx).join(" ");
+  expect(notes).toContain("The file is gone: the page keeps what it said");
+  // What can be done with it, and what it said is still there to read.
+  expect(notes).toContain("C makes an ordinary page of it in a Space");
+  expect(notes).toContain("y copies it");
+  const page = mc(ctx).pageNamed("Guide");
+  expect(listed(pane(ctx).rows, "block")).toEqual(["Install it."]);
+  // Back lands on the page, which its section keeps apart from the files.
+  await press(ctx, "Esc");
+  const row = pane(ctx).rows.find((candidate) => candidate.selected);
+  expect(row?.key).toBe(`gone:${page.file.projectId}|${page.id}`);
 });
+
+step(
+  "the user makes an ordinary page of {string} in {string}",
+  async (ctx: SpaceWorld, title: string, space: string) => {
+    await openPage(ctx, title);
+    await press(ctx, "C");
+    expect(select(ctx).title).toBe(`Make an ordinary page of “${title}” in`);
+    await choose(ctx, space);
+    expect(status(ctx).text).toBe(`Made the page “${title}” in “${space}” · Shift+O opens it`);
+    // It opens from where it was made.
+    await press(ctx, "O");
+    expect(pane(ctx)).toMatchObject({ view: "page", title: `page · ${title}` });
+  },
+);
+
+step(
+  "the page {string} of {string} is not backed by a file",
+  async (ctx: SpaceWorld, title: string, space: string) => {
+    await openSpace(ctx, space);
+    const [row] = pane(ctx).rows.filter((candidate) => candidate.kind === "page");
+    await selectRow(ctx, row!.key);
+    await press(ctx, "Enter");
+    expect(pane(ctx).title).toBe(`page · ${title}`);
+    expect(listed(pane(ctx).rows, "block")).toEqual(["Install it."]);
+    expect(fileNotes(ctx)).toEqual([]);
+    // f goes to a page's file: there is none.
+    await press(ctx, "f");
+    expect(status(ctx).text).toBe("This page is not a project file.");
+  },
+);
+
+step(
+  "{string} of {string} reads {string}",
+  (ctx: SpaceWorld, path: string, project: string, text: string) => {
+    const files = mc(ctx).projectFilesOf(projectId(ctx, project));
+    expect(files.get(path)).toBe(text.replaceAll("\\n", "\n"));
+  },
+);
 
 step(
   "the page says the file changed under the user's edit and the edit is in its history",

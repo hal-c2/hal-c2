@@ -970,6 +970,18 @@ export function fakeSpaceMc(options: {
               page: entry ? { spaceId: entry.spaceId, pageId: entry.id, title: entry.title } : null,
             };
           }),
+        missing: all("page")
+          .filter(
+            (entry) =>
+              entry.file?.projectId === input.projectId &&
+              entry.trashedAt === null &&
+              !files.has(entry.file.path),
+          )
+          .map((entry) => ({
+            relativePath: entry.file.path,
+            kind: "page",
+            page: { spaceId: entry.spaceId, pageId: entry.id, title: entry.title },
+          })),
         spaceId:
           [...projectSpaces.values()].find((entry) => entry.projectId === input.projectId)?.id ??
           null,
@@ -1064,6 +1076,17 @@ export function fakeSpaceMc(options: {
       space(input.spaceId);
       const { entry, change } = newPage(input.spaceId, input.title, input.parentPageId);
       commit(`space:${input.spaceId}`, [change]);
+      return { page: entry };
+    },
+    "space.page.copy": (input, by) => {
+      const found = livePage(input.spaceId, input.pageId);
+      space(input.toSpaceId);
+      const { entry, change } = newPage(input.toSpaceId, found.title, null);
+      const blocks = blocksOf(input.spaceId, found.id).map((block): Change => {
+        const copy = newBlock(input.toSpaceId, entry.id, block, block.order, by);
+        return ["block", copy.id, { s: copy }];
+      });
+      commit(`space:${input.toSpaceId}`, [change, ...blocks]);
       return { page: entry };
     },
     "space.page.rename": (input) => {
