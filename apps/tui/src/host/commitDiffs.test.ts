@@ -13,7 +13,7 @@ import {
 import { hostMode, settle, statusText } from "../../features/support/gitWorld.ts";
 import { palette } from "../../features/support/threadUi.ts";
 import { clickText, recorded } from "../../features/support/threadWorld.ts";
-import { pressKey, type World } from "../../features/support/world.ts";
+import { pressKey, snapshot, type World } from "../../features/support/world.ts";
 
 const worlds: World[] = [];
 afterEach(async () => {
@@ -80,6 +80,17 @@ describe("one commit in the diff viewer", () => {
     await press(ctx, "h");
     await pick(ctx, "Changes against a base");
     expect(select(ctx).title).toBe("compare against");
+  });
+
+  it("names its key for as long as the MC can show a commit", async () => {
+    const ctx = await open();
+    await openCommit(ctx);
+    say.get(ctx)!(false);
+    await settle(ctx);
+    expect(diffState(ctx).header).not.toContain("h commits");
+    say.get(ctx)!(true);
+    await settle(ctx);
+    expect(diffState(ctx).header).toContain("h commits");
   });
 
   it("leaves whitespace out when asked, and is read again on reload", async () => {
@@ -152,6 +163,26 @@ describe("commit links", () => {
     await pick(ctx, `Open in the browser: ${ONE}`);
     expect(ctx.clipboard).toEqual([ONE]);
     expect(diffState(ctx).open).toBe(false);
+  });
+
+  it("open from a table wider than the pane, and all of them are listed", async () => {
+    const ctx = await open();
+    const cells = (cell: string) => Array<string>(16).fill(cell).join(" | ");
+    await answer(
+      ctx,
+      `| Commit | ${cells("column")} | Next |\n| ${cells("---")} | --- | --- |\n| [first](${ONE}) | ${cells("value")} | [second](${TWO}) |`,
+    );
+    expect(await snapshot(ctx)).toContain("⇥ ");
+    ctx.host!.dispatch("reach.timeline");
+    await settle(ctx);
+    // The second is past the pane's edge, and only the mouse has to pan to it.
+    const labels = select(ctx).options.map(({ label }) => label);
+    expect(labels).toContain(`Open ${ONE}`);
+    expect(labels).toContain(`Open ${TWO}`);
+    await press(ctx, "Esc");
+    await clickText(ctx, "first");
+    await settle(ctx);
+    expect(diffState(ctx).title).toContain("a1b2c3d0");
   });
 
   it("are the terminal's alone with an MC that cannot show a commit", async () => {

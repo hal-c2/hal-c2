@@ -368,6 +368,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         description: "Diff: choose a commit of the branch, or another diff",
         chords: ["h"],
         actions: ["repo.reviewCommit"],
+        mode: "diff",
       },
       {
         keys: "y / n",

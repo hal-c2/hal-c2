@@ -2659,6 +2659,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   /** What the open viewer took from the thread for the call it shows, to know when that changed. */
   let shownCall: string | null = null;
+  /** Whether the open diff's header names the key to choose a commit. */
+  let shownCommits: boolean | undefined;
   const callFacts = () => (diff.review?.call ? `${callRoot()}\n${callNote()}` : null);
 
   /**
@@ -2692,6 +2694,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const unshown = cut ? (diff.preview?.files ?? []).filter((file) => !listed.has(file.path)) : [];
     const omitted = shown && diff.preview?.truncated === true && diff.preview.files === null;
     shownCall = callFacts();
+    shownCommits = options.commitDiffs?.();
     const notice = [
       shown ? callNote() : "",
       shown ? (diff.preview?.notice ?? "") : "",
@@ -3676,6 +3679,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     resumeDiff,
     showReview,
     modelsChanged: () => {
+      if (diff.open && options.commitDiffs?.() !== shownCommits) publishDiff();
       if (rowFacts() !== shownRow) {
         publishTimeline();
         publishQuestion();

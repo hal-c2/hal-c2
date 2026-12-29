@@ -2432,7 +2432,11 @@ function replyLines(
     lines.push(
       farthest === 0
         ? textLine(block, ctx.commitDiffs)
-        : { ...line(slideChunks(block.text, at, window, palette.dim)), pan: key, whole: true },
+        : {
+            ...textLine(block, ctx.commitDiffs),
+            text: slideChunks(block.text, at, window, palette.dim),
+            pan: key,
+          },
     );
     if (blocks[position + 1]?.table?.index === table.index) return;
     const part = (label: string, action: string, payload: unknown) => ({
