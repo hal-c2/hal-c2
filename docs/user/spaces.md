@@ -153,4 +153,5 @@ The terminal client shows an image on a page as text. Press `Enter` on it to see
 terminal can draw images; an image from the web is fetched only then. A slide can carry one of the
 Space's images: `i` on the slide picks it, shows it or takes it off. The slide names the image, and
 `v` opens it on its own while you present; `Esc` goes back to the slide. The page prompt attaches
-images but no other files, and has no stash, vim keys or rich text.
+any file of your machine with **Attach a file…** in the command palette, and `@` mentions a thread
+as well as a file. It has no vim keys or rich text.

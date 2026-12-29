@@ -189,6 +189,8 @@ describe("a thread in a page's prompt", () => {
     for (const text of ["@agent tidy this ", "@agent tidy this @"])
       t.composer.dispatch("composer.text.set", { text });
     await settle();
+    t.composer.dispatch("select.query.set", { query: "work" });
+    await settle();
     const menu = t.state.get("select") as { options: ReadonlyArray<{ label: string }> };
     // The thread behind the page can be named, one that is archived cannot.
     expect(menu.options.map(({ label }) => label)).toEqual(["Work"]);
