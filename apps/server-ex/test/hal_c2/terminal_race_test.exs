@@ -220,8 +220,8 @@ defmodule HalC2.TerminalRaceTest do
     File.write!(stubborn, "#!/bin/sh\ntrap '' TERM\necho ready\nwhile :; do sleep 0.1; done\n")
     File.chmod!(stubborn, 0o755)
     System.put_env("SHELL", stubborn)
-    {:ok, %{"pid" => old}} = Terminal.open(input)
-    {:ok, _} = Terminal.attach(input, self())
+    # The attach starts the shell, so "ready" comes as an event however soon it is said.
+    {:ok, %{"pid" => old}} = Terminal.attach(input, self())
     receive_until("ready\r\n")
 
     {:ok, %{"pid" => new}} = Terminal.restart(input)
