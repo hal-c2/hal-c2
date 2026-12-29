@@ -3169,6 +3169,7 @@ settings/updates.feature: A requested update that cannot start says why [the che
 settings/updates.feature: A requested update that cannot start says why [the download stops making progress, The desktop app's update download stalled: no progress for 2 minutes.]
 settings/updates.feature: A requested update that cannot start says why [the downloaded update is gone before it is ready, The desktop app lost the downloaded update.]
 settings/updates.feature: A server behind the app offers an update in the conversation
+settings/updates.feature: A server no command is known to work for says to update it by hand
 settings/updates.feature: A server reached over a link missing <scope> says why it cannot update [access:write]
 settings/updates.feature: A server reached over a link missing <scope> says why it cannot update [terminal:operate]
 settings/updates.feature: A server run by a desktop app this client cannot update points to that machine
@@ -3190,6 +3191,7 @@ settings/updates.feature: At launch an offered update that is refused says why
 settings/updates.feature: At launch an outdated provider is offered its update
 settings/updates.feature: At launch the offered update runs and reports it finished
 settings/updates.feature: At launch the update offer leads to the provider settings
+settings/updates.feature: Away from a checkout the command starts this app's version and says it updates nothing
 settings/updates.feature: Checking for updates from the application menu says when it did not work [the check fails with "Network unreachable", Update check failed, Network unreachable]
 settings/updates.feature: Checking for updates from the application menu says when it did not work [the check fails with no reason, Update check failed, An unknown error occurred. Please try again later.]
 settings/updates.feature: Checking for updates from the application menu says when it did not work [this build cannot update itself, Updates unavailable, the reason this build cannot update itself]

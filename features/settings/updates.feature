@@ -322,12 +322,26 @@ Feature: Updating the server, the desktop app and providers
     # Legacy: apps/web/src/components/ServerUpdateAction.tsx (Update command copied, Could not copy update command)
     @desktop
     Scenario: Copying the update command says what to run and where
+      Given "server" was started by hand from a source checkout
       When the user copies the update command for "server"
       Then the user sees a "success" toast "Update command copied" saying to run the command on "server"
 
+    # HAL-C2 publishes no npm package, so the command depends on how the server was installed.
+    @desktop
+    Scenario: Away from a checkout the command starts this app's version and says it updates nothing
+      Given "server" was started by hand and does not run from a source checkout
+      When the user copies the update command for "server"
+      Then the user sees a "success" toast "Relaunch command copied" saying it does not update the MC installed on "server"
+
+    @desktop
+    Scenario: A server no command is known to work for says to update it by hand
+      Given "server" was started by hand on a machine no release has a file for
+      Then "server" offers no command, only to update it by hand on that machine
+
     @desktop
     Scenario: A copy that fails says so
-      Given the clipboard cannot be written
+      Given "server" was started by hand from a source checkout
+      And the clipboard cannot be written
       When the user copies the update command for "server"
       Then the user sees an "error" toast "Could not copy update command" with the reason
 
