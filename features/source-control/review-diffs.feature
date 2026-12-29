@@ -637,7 +637,7 @@ Feature: Reviewing working tree and branch changes
 
   # Upstream #27899: assembly files were not highlighted; ".s" was taken for an unsupported RISC-V lexer.
   # Upstream #25865: Luau and XSL files showed as plain text next to highlighted Lua and XML.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Files in dialects without a lexer of their own are highlighted as <language>
     Given the diff changes "<file>"
     When the user reviews the working tree or opens "<file>"
