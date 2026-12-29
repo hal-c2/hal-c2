@@ -46,6 +46,34 @@ defmodule HalC2.GitTest do
     end
   end
 
+  # Upstream #35589: a run past its limit lost what the other side had said.
+  @tag :tmp_dir
+  test "a fetch past its limit says what it had printed, and any other git only that it is late",
+       %{tmp_dir: dir} do
+    git = Path.join(dir, "fake-git")
+
+    File.write!(git, """
+    #!/bin/sh
+    echo "refs so far"
+    printf '%03000d\\n' 0 >&2
+    echo "remote: down for maintenance" >&2
+    exec sleep 60
+    """)
+
+    install_fake_git(dir, git)
+    HalC2.Test.OverdueGit.after_printing(["refs so far", "maintenance"])
+
+    assert {:error, "git fetch timed out after 60000 ms. It had printed:\n" <> said} =
+             HalC2.Git.run(dir, ["fetch"], timeout: 60_000)
+
+    # The end of each output, stderr first.
+    assert said =~ ~r/\A0+\nremote: down for maintenance\nrefs so far\z/
+    assert byte_size(said) < 2_100
+
+    assert HalC2.Git.run(dir, ["status"], timeout: 50) ==
+             {:error, "git status timed out after 50 ms"}
+  end
+
   # `:git_command` is the whole VM's, so a git the MC runs in the background meanwhile
   # (a pull request sweep, a storage cleanup) would run the fake too: a `yes` one spins
   # until the VM exits. The installed command runs `fake` only for a git whose working

@@ -292,6 +292,26 @@ defmodule HalC2.WorkspaceSearchTest do
                Workspace.read_file(%{"cwd" => root, "relativePath" => ".\\src\\app.txt"})
     end
 
+    # Upstream #23398: such a folder failed to list.
+    @tag skip: not @posix
+    test "a folder whose name looks like a way out is listed, except on Windows", context do
+      %{root: root, dir: dir} = context
+      write(dir, "archive/secret.txt", "secret\n")
+      write(root, "..\\archive/q3-notes.md", "notes\n")
+      write(root, "exports/2026/q4.md", "notes\n")
+      list = &Workspace.list_entries(%{"cwd" => root, "directoryPath" => &1})
+
+      assert {:ok, %{"entries" => [%{"path" => "..\\archive/q3-notes.md", "kind" => "file"}]}} =
+               list.("..\\archive")
+
+      assert {:error, %{"failure" => "directory_list_failed"}} = list.("../archive")
+      assert {:error, %{"failure" => "directory_not_found"}} = list.("exports\\2026")
+
+      put_app(:os_type, {:win32, :nt})
+      assert {:ok, %{"entries" => [%{"path" => "exports/2026/q4.md"}]}} = list.("exports\\2026")
+      assert {:error, %{"failure" => "directory_list_failed"}} = list.("..\\archive")
+    end
+
     test "a way out spelled with backslashes is refused on every host", %{root: root, dir: dir} do
       write(dir, "secret.txt", "secret\n")
 

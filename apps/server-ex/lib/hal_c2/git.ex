@@ -22,6 +22,8 @@ defmodule HalC2.Git do
   # stops its children, under a key of its own when the caller names none. A
   # `submodule update` fetches and clones its submodules the same way.
   @network ~w(fetch pull push clone ls-remote)
+  # The most of each output a run past its limit is reported with.
+  @said_bytes 2_000
 
   # What an `:unattended` git is run with, so that nothing it starts can ask. An empty
   # `GIT_ASKPASS` stops git's terminal, `core.askPass` and `SSH_ASKPASS` prompts alike,
@@ -100,7 +102,8 @@ defmodule HalC2.Git do
   `:write` (files and folders outside the repository git needs, for a project whose agent
   runs in the sandbox: git is then contained too, see `HalC2.Git.Contained`). Fails only when
   git cannot be started, will not exit, or runs past its timeout or its write
-  bound, saying which.
+  bound, saying which. One that talks to a remote and runs past its timeout also says
+  the end of what it had printed: often why the other side did not answer.
   `Application.get_env(:hal_c2, :git_command)` stands in for `git`.
 
   Most commands wait for one of the MC's turns first (`takes_turn?/1`), a wait `:timeout`
@@ -264,7 +267,11 @@ defmodule HalC2.Git do
     # status never delivered) that link would take the caller down with it.
     run = fn argv, mark ->
       opts = Keyword.update!(opts, :env, &(&1 ++ mark))
-      within(opts[:timeout] || :infinity, fn -> stream("git", argv, cwd, opts) end)
+      limit = opts[:timeout] || :infinity
+
+      if limit != :infinity and network?(args),
+        do: within_saying(limit, &stream("git", argv, cwd, [{:said, &1} | opts])),
+        else: within(limit, fn -> stream("git", argv, cwd, opts) end)
     end
 
     key = opts[:stop_children] || network_key(args)
@@ -300,7 +307,10 @@ defmodule HalC2.Git do
             {:error, "git #{command_name(args)} exited: #{inspect(reason)}"}
 
           :timeout ->
-            {:error, {:timeout, "git #{command_name(args)} timed out after #{opts[:timeout]} ms"}}
+            {:error, {:timeout, timed_out(args, opts)}}
+
+          {:timeout, said} ->
+            {:error, {:timeout, "#{timed_out(args, opts)}. It had printed:\n#{said}"}}
         end
 
       case watching do
@@ -329,6 +339,9 @@ defmodule HalC2.Git do
       end
     end
   end
+
+  defp timed_out(args, opts),
+    do: "git #{command_name(args)} timed out after #{opts[:timeout]} ms"
 
   # `run/3`'s `:stop_children` for a network git whose caller named none.
   defp network_key(args), do: if(network?(args), do: {__MODULE__, make_ref()})
@@ -653,6 +666,43 @@ defmodule HalC2.Git do
     end
   end
 
+  # `within/2` for `fun`, which `stream/4` with the `:said` it is given: a run past `ms` is
+  # `{:timeout, text}` when it had printed something, stderr first. What it printed is kept
+  # apart from its task, which is killed.
+  defp within_saying(ms, fun) do
+    said = {:ets.new(__MODULE__, [:public]), self()}
+
+    try do
+      with :timeout <- within(ms, fn -> fun.(said) end) do
+        {table, _caller} = said
+
+        text =
+          for(kind <- [:stderr, :stdout], {_, tail} <- :ets.lookup(table, kind), do: tail)
+          |> Enum.map(&(&1 |> String.replace_invalid() |> String.trim()))
+          |> Enum.reject(&(&1 == ""))
+          |> Enum.join("\n")
+
+        if text == "", do: :timeout, else: {:timeout, text}
+      end
+    after
+      said |> elem(0) |> :ets.delete()
+    end
+  end
+
+  defp say(nil, _kind, _data), do: :ok
+
+  defp say({table, caller}, kind, data) do
+    before = for {_, tail} <- :ets.lookup(table, kind), do: tail
+    :ets.insert(table, {kind, tail_bytes([before, data], @said_bytes)})
+
+    # Tests let the limit of a run pass at what it said, by sending `caller`
+    # `{HalC2.Git, :overdue}`: `{module, function, args}`, called with `caller` and that.
+    case Application.get_env(:hal_c2, :git_said_hook) do
+      {m, f, a} -> apply(m, f, a ++ [caller, IO.iodata_to_binary(data)])
+      nil -> :ok
+    end
+  end
+
   @doc """
   Ends the calling process if it was stopped while `within/2` waited, with the reason
   it was stopped for; `:ok` otherwise. A catch-all around git that goes on with work
@@ -682,18 +732,25 @@ defmodule HalC2.Git do
       {:EXIT, from, reason} when from != pid and not trap and reason != :normal ->
         Task.shutdown(task, :brutal_kill)
         stopped(reason)
+
+      {__MODULE__, :overdue} ->
+        overdue(task)
     after
-      ms ->
-        case Task.shutdown(task, :brutal_kill) do
-          {:ok, result} -> {:ok, result}
-          {:exit, reason} -> {:exit, reason}
-          nil -> :timeout
-        end
+      ms -> overdue(task)
+    end
+  end
+
+  defp overdue(task) do
+    case Task.shutdown(task, :brutal_kill) do
+      {:ok, result} -> {:ok, result}
+      {:exit, reason} -> {:exit, reason}
+      nil -> :timeout
     end
   end
 
   defp stream(name, argv, cwd, opts) do
     max = Keyword.get(opts, :max_bytes, 50_000_000)
+    said = opts[:said]
 
     # Git that closed its output gets time to exit before it is killed: on a machine
     # deep in swap that takes longer than Exile's default.
@@ -717,6 +774,7 @@ defmodule HalC2.Git do
       |> Exile.stream(exile_opts)
       |> Enum.reduce_while({[], {[], 0}, 0, nil}, fn
         {:stdout, data}, {out, err, out_size, status} when out_size < max ->
+          say(said, :stdout, data)
           out_size = out_size + IO.iodata_length(data)
 
           # A caller taking stdout as it arrives (`:on_stdout`) does not have it
@@ -742,6 +800,7 @@ defmodule HalC2.Git do
             else: {:cont, {out, err, out_size, status}}
 
         {:stderr, data}, {out, {err, kept}, out_size, status} ->
+          say(said, :stderr, data)
           if on_stderr = opts[:on_stderr], do: on_stderr.(data)
 
           # A rolling tail, not a head that fills and then discards: the
@@ -1307,7 +1366,9 @@ defmodule HalC2.Git do
       ssh | ~w(-T -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=3 git@github.com)
     ]
 
-    case within(ms, fn -> stream("ssh", argv, Path.dirname(file), max_bytes: 65_536) end) do
+    ask = &stream("ssh", argv, Path.dirname(file), max_bytes: 65_536, said: &1)
+
+    case within_saying(ms, ask) do
       {:ok, {:ok, %{out: out, err: err}}} ->
         # ssh prints server banners and any ProxyCommand output verbatim;
         # non-UTF-8 bytes must not crash the asking before it can log why.
@@ -1347,6 +1408,12 @@ defmodule HalC2.Git do
 
       :timeout ->
         Logger.info("Git keeps its route to GitHub: SSH did not answer in #{ms} ms.")
+
+      {:timeout, said} ->
+        Logger.info(
+          "Git keeps its route to GitHub: SSH did not answer in #{ms} ms. " <>
+            "It had printed: #{HalC2.OneLine.text(said, @said_bytes)}"
+        )
     end
   end
 

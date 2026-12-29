@@ -11,7 +11,8 @@ defmodule HalC2.SideChatPropTest do
   client is sent a side chat's row; a deleted thread leaves none behind. A side chat tells
   its agent the messages its thread's agent got since it was forked, the newest that fit,
   and never one that is queued or was rewound. Its answer, and only its own, can be brought
-  back to a thread at rest. It is held to have touched the files for what its own turns
+  back to a thread at rest, and not to one that starts a turn before the answer reaches it.
+  A thread and its side chats each keep the permission mode they were last put in. It is held to have touched the files for what its own turns
   did, never for what it was forked with.
   """
 
@@ -49,7 +50,7 @@ defmodule HalC2.SideChatPropTest do
 
           try do
             for id <- @threads, do: commit(id, [thread(id)])
-            new = %{alive?: true, runs: [], waiting: nil}
+            new = %{alive?: true, runs: [], waiting: nil, mode: "full-access"}
             model = %{threads: Map.new(@threads, &{&1, new}), sides: %{}}
 
             steps
@@ -85,14 +86,18 @@ defmodule HalC2.SideChatPropTest do
       {1, {:rewind_side, nat()}},
       {2, {:request, nat(), boolean()}},
       {3, {:bring_back, nat()}},
+      {3, {:bring_back_starting, nat(), oneof(~w(running queued))}},
+      {2, {:mode, oneof([:thread, :side]), nat(), mode()}},
       {2, {:delete_side, nat()}},
       {1, {:delete_thread, nat(), boolean()}},
       {1, {:restart_shell}}
     ])
   end
 
-  # model: threads => %{alive?, runs, waiting: the side chat whose answer waits there};
-  # sides => %{parent, from: the ordinal it was forked at, at, runs: its own, request}.
+  defp mode, do: oneof(~w(approval-required auto-accept-edits full-access))
+
+  # model: threads => %{alive?, runs, waiting: the side chat whose answer waits there, mode};
+  # sides => %{parent, from: the ordinal it was forked at, at, runs: its own, request, mode}.
   # A run is %{n, ordinal, status, size, acts?}.
 
   defp take({:turn, t, status, size}, k, model) do
@@ -135,7 +140,8 @@ defmodule HalC2.SideChatPropTest do
           from: if(from, do: from.ordinal, else: 0),
           at: at(k),
           runs: [],
-          request: nil
+          request: nil,
+          mode: thread.mode
         })
 
       true ->
@@ -199,6 +205,56 @@ defmodule HalC2.SideChatPropTest do
     end)
   end
 
+  defp take({:mode, kind, n, mode}, k, model) do
+    chats = if kind == :side, do: model.sides, else: living(model.threads)
+
+    if chats == %{} do
+      model
+    else
+      {id, chat} = pick(chats, n)
+
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "thread.runtime-mode.set",
+          "commandId" => "mode#{k}",
+          "threadId" => id,
+          "runtimeMode" => mode
+        })
+
+      put = if kind == :side, do: &put_side/3, else: &put_thread/3
+      put.(model, id, %{chat | mode: mode})
+    end
+  end
+
+  # The thread starts or is sent a turn after the answer was found and before the thread
+  # takes it. A side chat with no answer gives one first.
+  defp take({:bring_back_starting, s, status} = step, k, model) do
+    with_side(model, s, fn id, side ->
+      if completed(side.runs) == [] do
+        model = take({:ask, s, "completed", false}, 1_000 + k, model)
+        take(step, k, model)
+      else
+        bring_back_starting(id, side, status, k, model)
+      end
+    end)
+  end
+
+  defp bring_back_starting(id, side, status, k, model) do
+    thread = settle(side.parent, model.threads[side.parent])
+    run = %{n: k, ordinal: next(thread.runs, 0), status: status, size: :short, acts?: true}
+    Application.put_env(:hal_c2, :fork_hook, {__MODULE__, :start_at, [run]})
+
+    result =
+      try do
+        bring_back(id, side.parent, k)
+      after
+        Application.delete_env(:hal_c2, :fork_hook)
+      end
+
+    if law({:bring_back_starting, id}, refused?(result), true),
+      do: put_thread(model, side.parent, %{thread | runs: thread.runs ++ [run]})
+  end
+
   defp take({:bring_back, s}, k, model) do
     with_side(model, s, fn id, side ->
       thread = model.threads[side.parent]
@@ -207,14 +263,7 @@ defmodule HalC2.SideChatPropTest do
       taken? =
         completed(side.runs) != [] and not busy? and thread.waiting in [nil, id]
 
-      result =
-        Fork.merge_back(%{
-          "commandId" => "back#{k}",
-          "sourceThreadId" => id,
-          "targetThreadId" => side.parent,
-          "sourcePoint" => %{"type" => "latest_stable"},
-          "createdAt" => at(k)
-        })
+      result = bring_back(id, side.parent, k)
 
       if law({:bring_back, id, result}, result == :ok, taken?) do
         if taken?, do: put_thread(model, side.parent, %{thread | waiting: id}), else: model
@@ -283,14 +332,16 @@ defmodule HalC2.SideChatPropTest do
         Enum.sort(SideChat.of(id)),
         Enum.sort(Enum.map(expected, &elem(&1, 1)))
       ) and
-      law({step, id, :own_request}, row["pendingRuntimeRequest"], nil)
+      law({step, id, :own_request}, row["pendingRuntimeRequest"], nil) and
+      law({step, id, :mode}, mode_of(id), model.threads[id].mode)
   end
 
   defp side?(step, {id, side}, model) do
     touched? = Enum.any?(side.runs, &(&1.acts? or &1.status == "running"))
     own = Streams.read(id, fn state -> Enum.map(SideChat.own_runs(state), & &1["id"]) end)
 
-    law({step, id, :touched?}, SideChat.touched?(id), touched?) and
+    law({step, id, :mode}, mode_of(id), side.mode) and
+      law({step, id, :touched?}, SideChat.touched?(id), touched?) and
       law({step, id, :own_runs}, Enum.sort(own), Enum.sort(Enum.map(side.runs, &"r#{&1.n}"))) and
       digest?({step, id}, id, side, model.threads[side.parent])
   end
@@ -318,6 +369,9 @@ defmodule HalC2.SideChatPropTest do
   # Called by the fork at each of its stages (`:fork_hook`).
   def delete_at(stage, stage, id), do: delete(id)
   def delete_at(_at, _stage, _id), do: :ok
+
+  def start_at(run, :merging, id), do: commit(id, put_run(id, run) ++ said(id, run))
+  def start_at(_run, _stage, _id), do: :ok
 
   defp delete(id) do
     {:ok, _} =
@@ -348,6 +402,19 @@ defmodule HalC2.SideChatPropTest do
         "sideChat" => true,
         "createdAt" => at(k)
       })
+
+  defp bring_back(id, parent, k),
+    do:
+      Fork.merge_back(%{
+        "commandId" => "back#{k}",
+        "sourceThreadId" => id,
+        "targetThreadId" => parent,
+        "sourcePoint" => %{"type" => "latest_stable"},
+        "createdAt" => at(k)
+      })
+
+  defp mode_of(id), do: StreamState.get(Streams.state(id), "thread")[id]["runtimeMode"]
+  defp living(threads), do: Map.filter(threads, fn {_, thread} -> thread.alive? end)
 
   defp refused?(result), do: match?({:error, message} when is_binary(message), result)
 
@@ -396,6 +463,7 @@ defmodule HalC2.SideChatPropTest do
            "id" => id,
            "projectId" => "p1",
            "title" => id,
+           "runtimeMode" => "full-access",
            "createdAt" => at(0),
            "updatedAt" => at(0)
          }
