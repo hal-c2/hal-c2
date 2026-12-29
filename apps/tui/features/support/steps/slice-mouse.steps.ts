@@ -293,7 +293,13 @@ step("every action is still reachable from the keyboard", async (ctx: MouseWorld
   ctx.fake!.emitShell({
     ...current,
     threads: current.threads.map((row) =>
-      row.id === "t2" ? { ...row, hasPendingApprovals: true } : row,
+      row.id === "t2"
+        ? {
+            ...row,
+            hasPendingApprovals: true,
+            openRequests: [{ id: "r1", kind: "approval" }],
+          }
+        : row,
     ),
   } as never);
   await settle(ctx);

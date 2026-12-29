@@ -638,8 +638,12 @@ export function makeClusterClient(
         for (const machine of machines.values()) machine.stop();
       };
     },
-    // An attachment belongs to the thread on screen.
-    getAttachmentUrl: (attachmentId) => threadClient().getAttachmentUrl(attachmentId),
+    // An attachment belongs to the thread on screen, unless it is asked for by its own.
+    getAttachmentUrl: (attachmentId, file, ofThread) =>
+      (ofThread === undefined ? threadClient() : clientForThread(ofThread)).getAttachmentUrl(
+        attachmentId,
+        file,
+      ),
     getAttachmentImage: (attachmentId, resolvedUrl) =>
       threadClient().getAttachmentImage(attachmentId, resolvedUrl),
     viewProject: (projectId) => {
