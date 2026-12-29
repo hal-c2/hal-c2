@@ -574,6 +574,32 @@ export function makeClusterClient(
     getFileChangeDiff: (threadId, itemId) =>
       clientForThread(threadId).getFileChangeDiff(threadId, itemId),
     searchThread: (input) => clientForThread(input.threadId).searchThread(input),
+    // Each machine searches its own threads; one out of reach is named, and hides no other's.
+    searchMessages: async (query) => {
+      const others = (status?.members ?? []).map(({ id, label }) => ({
+        label,
+        machine: members.get(id),
+      }));
+      const [here, ...there] = await Promise.allSettled([
+        home.searchMessages(query),
+        ...others.map(async ({ machine }) => {
+          if (!machine?.connected) throw new Error("not connected");
+          return machine.client.searchMessages(query);
+        }),
+      ]);
+      const answers = [here!, ...there].flatMap((one) =>
+        one.status === "fulfilled" ? [one.value] : [],
+      );
+      if (here!.status === "rejected" && answers.length === 0) throw here!.reason;
+      const silent = others.flatMap(({ label }, at) =>
+        there[at]!.status === "rejected" ? [label] : [],
+      );
+      return {
+        matches: answers.flatMap(({ matches }) => matches),
+        unasked:
+          here!.status === "rejected" ? [status?.label ?? "this machine", ...silent] : silent,
+      };
+    },
     listPreviews: (threadId) => clientForThread(threadId).listPreviews(threadId),
     openPreview: (threadId, url) => clientForThread(threadId).openPreview(threadId, url),
     refreshPreview: (threadId, tabId) => clientForThread(threadId).refreshPreview(threadId, tabId),

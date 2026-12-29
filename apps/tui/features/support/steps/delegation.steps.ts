@@ -7,7 +7,16 @@ import * as DateTime from "effect/DateTime";
 
 import { step } from "../../steps.ts";
 import { hostState, recorded, settle } from "../threadWorld.ts";
-import { NOW_MS, settleRun, startRun, sync, turns, type TurnWorld } from "../turnWorld.ts";
+import {
+  addCommand,
+  addItem,
+  NOW_MS,
+  settleRun,
+  startRun,
+  sync,
+  turns,
+  type TurnWorld,
+} from "../turnWorld.ts";
 import { pressKey, resize, snapshot } from "../world.ts";
 
 const time = (secondsAgo: number) => DateTime.makeUnsafe(new Date(NOW_MS - secondsAgo * 1000));
@@ -264,3 +273,38 @@ step(
   (ctx: TitleWorld, kept: number, emoji: string, suffix: string) =>
     expectTitle(ctx, "a".repeat(kept) + (emoji === "none" ? "" : emoji) + suffix),
 );
+
+// --- an agent's stop (upstream #33420) -------------------------------------------------------
+
+/** The open thread, whose turn runs since the Background, is the one stopped: its MC records the stop and ends the run, as it words it. */
+step(
+  "the agent of {string} stops the run of {string} with the reason {string}",
+  async (ctx: TurnWorld, _caller: string, stopped: string, reason: string) => {
+    const fixture = await turns(ctx);
+    fixture.thread = { title: stopped };
+    await addCommand(ctx, 1);
+    await addItem(ctx, "run_interrupt_request", { message: reason, stoppedBy: "agent" });
+    await addItem(ctx, "run_interrupt_result", {
+      title: "Interrupted",
+      message: `Stopped by an agent: ${reason}`,
+    });
+    await settleRun(ctx, "interrupted", 30);
+  },
+);
+
+step("the user looks at the run of {string}", async (ctx: TurnWorld, title: string) => {
+  expect(await snapshot(ctx)).toContain(title);
+});
+
+step(
+  "it says an agent stopped it, with the reason {string}",
+  async (ctx: TurnWorld, reason: string) => {
+    const screen = await snapshot(ctx);
+    expect(screen).toContain(`An agent stopped after 30s: ${reason}`);
+    expect(screen).not.toContain("Working");
+  },
+);
+
+step("it does not say the user stopped it", async (ctx: TurnWorld) => {
+  expect(await snapshot(ctx)).not.toMatch(/you stopped|by (the )?user/i);
+});
