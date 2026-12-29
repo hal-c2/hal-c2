@@ -35,6 +35,7 @@ import {
   ProjectWriteFileError,
   type ProjectWriteFileInput,
   ProviderAuthState,
+  ProviderInstallState,
   ProviderSetupError,
   PullRequestOperationError,
   PullRequestUnavailableError,
@@ -171,6 +172,7 @@ const decodeUsageLimitSources = Schema.decodeUnknownSync(
 );
 const decodeUsageLimitSourceError = Schema.decodeUnknownOption(UsageLimitSourceError);
 const decodeAuthState = Schema.decodeUnknownSync(Schema.toCodecJson(ProviderAuthState));
+const decodeInstallState = Schema.decodeUnknownSync(Schema.toCodecJson(ProviderInstallState));
 const decodeWorktreeSetup = Schema.decodeUnknownSync(Schema.toCodecJson(WorktreeSetupStreamEvent));
 const decodeScheduledTasks = Schema.decodeUnknownSync(Schema.toCodecJson(ScheduledTaskListResult));
 const decodeScheduledTaskError = Schema.decodeUnknownOption(ScheduledTaskError);
@@ -1294,6 +1296,14 @@ export function makeV3Session(input: {
         (frame) => setupError(request.instanceId, "subscribe", String(frame.reason), frame.detail),
       );
 
+    const providerInstallSubscribe = (request: { readonly instanceId: string }) =>
+      shapeStream(
+        socket,
+        { type: "providerInstall", mc, instanceId: request.instanceId },
+        (frame) => (frame.t === "providerInstall" ? [decodeInstallState(frame.state)] : []),
+        (frame) => setupError(request.instanceId, "subscribe", String(frame.reason), frame.detail),
+      );
+
     // ACP Registry search and installs run on the MC that will run the agent.
     const acpRegistryCommand = (tag: string) =>
       forward(tag, (_request: object, message, cause) =>
@@ -1781,6 +1791,7 @@ export function makeV3Session(input: {
       ),
       [WS_METHODS.subscribeWorktreeSetup]: worktreeSetup,
       [WS_METHODS.worktreeSetupCancel]: cancelWorktreeSetup,
+      [WS_METHODS.providerInstallSubscribe]: providerInstallSubscribe,
       [WS_METHODS.providerAuthSubscribe]: providerAuthSubscribe,
       [WS_METHODS.providerAuthStart]: providerAuthCommand(WS_METHODS.providerAuthStart, "start"),
       [WS_METHODS.providerAuthRespond]: providerAuthCommand(

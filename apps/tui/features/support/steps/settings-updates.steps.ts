@@ -7,11 +7,7 @@ import { expect } from "bun:test";
 import { step } from "../../steps.ts";
 import { createHost } from "../../../src/host/host.ts";
 import { memoryMutedThreads } from "../../../src/host/mutedThreads.ts";
-import {
-  manualUpdateCommand,
-  providerOutcome,
-  type TuiUpdateNotice,
-} from "../../../src/host/sections/updates.ts";
+import { providerOutcome, type TuiUpdateNotice } from "../../../src/host/sections/updates.ts";
 import { runPaletteCommand } from "./controls.steps.ts";
 import {
   chooseRow,
@@ -25,6 +21,7 @@ import {
   syncMembers,
   type SettingsWorld,
 } from "../settingsWorld.ts";
+import { statusText } from "../threadUi.ts";
 import { clickObject, pressKey, settle, snapshot } from "../world.ts";
 
 const APP_VERSION = "1.4.0";
@@ -181,17 +178,24 @@ step(
   async (ctx: SettingsWorld, label: string) => {
     // A server started by hand cannot update itself.
     serverBehind(ctx, label, null);
+    mc(ctx).configs.set("", {
+      environment: { installation: "unknown", platform: { os: "linux", arch: "x64" } },
+    });
     await openUpdates(ctx);
     expect(words(pageText(ctx))).toContain(
-      `${label} ${OLD_VERSION} → ${APP_VERSION} · Copy update command`,
+      `${label} ${OLD_VERSION} → ${APP_VERSION} · Copy relaunch command`,
     );
     await chooseRow(ctx, label);
   },
 );
 
 step("the command for the matching version is on the clipboard", (ctx: SettingsWorld) => {
-  expect(ctx.clipboard?.at(-1)).toBe(manualUpdateCommand(APP_VERSION));
-  expect(ctx.clipboard?.at(-1)).toBe(`npx hal-c2@${APP_VERSION}`);
+  const file = `hal-c2-mc-${APP_VERSION}-linux-x64`;
+  expect(ctx.clipboard?.at(-1)).toBe(
+    `curl -fLO https://github.com/hal-c2/hal-c2/releases/download/v${APP_VERSION}/${file} && chmod +x ${file} && ./${file}`,
+  );
+  // It is no update of what is installed there, and says so.
+  expect(statusText(ctx)).toContain("does not update the installed MC");
   // Nothing was asked of the server.
   expect(updates(ctx)).toEqual([]);
 });

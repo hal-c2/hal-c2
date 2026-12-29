@@ -870,7 +870,7 @@ Feature: Storage cleanup
       When the user turns it on in storage settings
       Then the machine deletes a thread's registered directories once its pull requests are merged or closed
 
-    @shared @backlog
+    @shared @backlog-desktop @backlog-mobile
     Scenario: Storage settings list which registered directories will go
       Given one registered directory that will go and one that stays
       When the user opens storage settings
@@ -886,7 +886,7 @@ Feature: Storage cleanup
       When they have been measured and the client asks again
       Then each has its size and whether it will go, as an agent is told
 
-    @shared @backlog
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A thread shows the total size of its directories
       Given a thread with a worktree of 2 GB and a registered directory of 5 GB
       When the user opens the thread's details
@@ -901,7 +901,7 @@ Feature: Storage cleanup
       When they have been measured and the client asks again
       Then the total is the size of both
 
-    @shared @backlog
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A drive below its limit shows on every client
       Given a drive with a limit of 50 GB
       When it falls to 40 GB free

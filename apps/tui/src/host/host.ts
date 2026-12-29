@@ -82,6 +82,7 @@ import { memoryWorkingSection, type WorkingSectionStore } from "./workingSection
 import { TIMESTAMP_FORMAT_LABELS, TIMESTAMP_FORMATS } from "../timestampFormat.ts";
 import { createFilesController, type TuiFilesState } from "./filesState.ts";
 import { createCodeColours } from "./codeColours.ts";
+import { createMachineFacts } from "./machineFacts.ts";
 import { createMermaidDiagrams } from "./mermaidDiagrams.ts";
 import { threadWait } from "./spaceAgentLine.ts";
 import { createSpaceController } from "./spaceState.ts";
@@ -554,6 +555,11 @@ export function createHost(options: HostOptions): Host {
   // This machine and the rest of its cluster, read again whenever the MC says a machine came,
   // went or changed and whenever a connection comes up (`followMachines`).
   const machines = createMachineList(client);
+  const machineFacts = createMachineFacts({
+    client,
+    machines,
+    openStorage: () => dispatch("section.open", { id: "storage" }),
+  });
   const machineReads = new Set<Promise<unknown>>();
   const followMachines = () => {
     const read = machines.read().catch(() => undefined);
@@ -647,6 +653,7 @@ export function createHost(options: HostOptions): Host {
     mcNowMs: mcClock.nowMs,
     timestampFormat: () => timestampFormat,
     environmentId: () => environmentId,
+    otherAlerts: machineFacts.alerts,
     inlineImages: (options.inlineImages ?? null) !== null,
     ...(options.cellPixels ? { cellPixels: options.cellPixels } : {}),
     // The image preview fills the conversation pane (ImageLightbox).
@@ -1496,6 +1503,7 @@ export function createHost(options: HostOptions): Host {
       : null,
     appVersion: options.appVersion ?? null,
     after,
+    facts: machineFacts,
     usageView: options.usageView ?? memoryUsageView(),
     connected: () => connectionPhase === "connected",
     diagrams,
@@ -2374,6 +2382,11 @@ export function createHost(options: HostOptions): Host {
       default:
         // The feature areas first: they take over `link.open` from the thread view.
         if (ask.dispatch(action, payload) || features.dispatch(action, payload)) return true;
+        if (
+          action.startsWith("notification.") &&
+          machineFacts.dispatch(action, (payload as { id?: unknown } | null)?.id)
+        )
+          return true;
         if (threadView.dispatch(action, payload)) return true;
         if (sourceControl.dispatch(action, payload)) return true;
         if (agents.dispatch(action, payload)) return true;
@@ -2424,6 +2437,8 @@ export function createHost(options: HostOptions): Host {
     heavyStop: heavyRuns.offered,
     canFind: () => findableThread() !== null,
     find: () => void dispatch("thread.find.open"),
+    facts: machineFacts,
+    after,
     pinning,
     dispatch: (action, payload) => void dispatch(action, payload),
   });
@@ -2480,6 +2495,12 @@ export function createHost(options: HostOptions): Host {
       ...options.features,
     },
   );
+
+  // What a machine says of itself shows in the alerts and in what a thread's menu offers.
+  machineFacts.follow(() => {
+    threadView.alertsChanged();
+    palette.sync();
+  });
 
   // The composer loads the new-thread defaults itself; this is the settlement flag.
   const configAskedAt = Date.parse(now());
@@ -2697,6 +2718,7 @@ export function createHost(options: HostOptions): Host {
       await terminal.settled();
       await threadView.settled();
       await cluster.settled();
+      await threadActions.settled();
       while (machineReads.size > 0) await Promise.allSettled(machineReads);
       await features.settled();
       await sections!.settled();
@@ -2731,6 +2753,7 @@ export function createHost(options: HostOptions): Host {
       unsubscribeConnection();
       cancelDropNotice?.();
       unsubscribeCluster();
+      machineFacts.dispose();
       unsubscribe();
       terminal.dispose();
       space.dispose();
