@@ -997,6 +997,10 @@ fn a_project_change_is_saved_as_an_override_and_a_reset_inherits_again() {
         last(&hub, "env-2", WRITE)["settings"],
         json!({"projectSettingsOverrides": {"p9": {"responseStreamingMode": "paragraph"}}})
     );
+    // The reset saves once the change before it has.
+    for environment in ["env-1", "env-2"] {
+        answer_on(&hub, environment, WRITE, Ok(json!({"version": 2})));
+    }
     settings.reset(&hub.engine, "responseStreamingMode");
     answer_on(
         &hub,
