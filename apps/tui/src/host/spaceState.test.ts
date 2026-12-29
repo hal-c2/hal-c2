@@ -1347,11 +1347,11 @@ describe("project files", () => {
     expect(t.statuses.at(-1)).toBe("docs/guide.md is the page “Guide”.");
   });
 
-  test("a project of another machine is not asked of this MC", async () => {
+  test("a project no machine lists is not asked of this MC", async () => {
     const t = setup();
     t.controller.dispatch("space.openProjectFile", { projectId: "env2:p9", paths: ["a.md"] });
     await t.controller.settled();
-    expect(t.statuses.at(-1)).toStartWith("That project is on another machine");
+    expect(t.statuses.at(-1)).toStartWith("That project is on no machine");
     expect(t.calls).toEqual([]);
   });
 

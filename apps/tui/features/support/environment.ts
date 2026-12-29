@@ -337,7 +337,7 @@ export function autoSettleSweep(ctx: World): void {
 
 const errorFor = (reason: string) => Promise.reject(new Error(reason));
 
-function installClient(ctx: World): void {
+export function installClient(ctx: World): void {
   const environment = env(ctx);
   const update = (id: unknown, patch: (thread: EnvThread) => void): Promise<void> => {
     const thread = environment.threads.find((candidate) => candidate.id === id);
