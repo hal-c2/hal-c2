@@ -61,6 +61,25 @@ defmodule HalC2.ClaudeCompactFirstTest do
     assert latest == message["id"]
   end
 
+  # Steered or not, it neither joins the compaction nor stops it, nor passes the message
+  # the compaction was made for.
+  test "what is sent while it compacts waits behind the message it was made for",
+       %{context: context, how: how} do
+    File.write!(how, "hold")
+    context = idle(context, 2 * @hour)
+    send_message(context, "Carry on")
+    send_message(context, "And lint", %{"deliveryIntent" => "steer"})
+    send_message(context, "And test", %{"deliveryIntent" => "auto"})
+
+    assert [_, compaction | _] = World.runs(context, @thread)
+    assert Compact.idle?(compaction["userMessageId"])
+    assert compaction["status"] in ~w(starting running)
+    assert compaction["steeredByRunId"] == nil
+
+    assert ["Carry on", "And lint", "And test"] =
+             for({text, _run} <- World.queued(context, @thread), do: text)
+  end
+
   test "asked again, the message is the one the MC has", %{context: context} do
     context = idle(context, 2 * @hour)
     command = send_message(context, "Carry on")
