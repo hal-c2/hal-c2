@@ -30,6 +30,40 @@ defmodule HalC2.RollbackOverlapTest do
     {:ok, context: context, root: root, worktree: worktree, app: app}
   end
 
+  describe "beside a side chat" do
+    setup %{context: context, worktree: worktree} do
+      context = context |> rewindable("t1", worktree)
+      %{context: World.fork_thread(context, "t1", "Aside", %{"sideChat" => true})}
+    end
+
+    test "that only talked, the files are restored", %{context: context, worktree: worktree} do
+      World.finish_turn(context, "Aside", "say hello", 15_000)
+      assert {:ok, _} = rewind(context, "t1")
+
+      World.await_state(context, "t1", fn state ->
+        Enum.any?(HalC2.StreamState.list(state, "run"), &(&1["status"] == "rolled_back"))
+      end)
+
+      refute File.exists?(Path.join(worktree, "run-2.txt"))
+    end
+
+    # Its rewind puts no file back, so what the turn did is still there.
+    test "that rewound the turn it acted in, they are not", %{context: context} do
+      World.finish_turn(context, "Aside", "write aside.txt", 15_000)
+
+      assert %{reply: {:ok, _}} =
+               World.rollback(context, "Aside", 2, %{"restoreFiles" => false})
+
+      World.await_state(context, "Aside", fn state ->
+        Enum.any?(HalC2.StreamState.list(state, "run"), &(&1["status"] == "rolled_back"))
+      end)
+
+      assert {:error, message} = rewind(context, "t1")
+      assert message =~ "a side chat of this thread"
+      assert {:ok, _} = rewind(context, "t1", %{"restoreFiles" => false})
+    end
+  end
+
   describe "while another thread's turn runs" do
     test "in a parent folder of the checkout", %{context: context, worktree: worktree, app: app} do
       context |> rewindable("t1", app) |> working("t2", worktree) |> assert_refused("t2")

@@ -200,6 +200,26 @@ defmodule HalC2.SideChatTest do
     end
   end
 
+  test "waits for its thread's worktree to be set up", %{context: context} do
+    context = finished(context)
+    [run] = World.runs(context, @thread)
+    id = World.thread_id(context, @thread)
+    state = HalC2.Streams.state(id)
+    thread = World.thread(context, @thread)
+    assert SideChat.refusal(state, thread) == nil
+
+    waiting = %{
+      "id" => "next",
+      "ordinal" => run["ordinal"] + 1,
+      "status" => "preparing",
+      "workspacePreparation" => HalC2.Orchestration.AwaitedWorktree.preparation(%{})
+    }
+
+    World.put_entity(context, @thread, "run", "next", %{"s" => waiting})
+    refused = SideChat.refusal(HalC2.Streams.state(id), World.thread(context, @thread))
+    assert refused =~ "The worktree of #{@thread} is still being set up."
+  end
+
   describe "brought back" do
     setup %{context: context} do
       %{context: context |> finished() |> side_chat("Aside")}

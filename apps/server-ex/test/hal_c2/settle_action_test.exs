@@ -301,6 +301,12 @@ defmodule HalC2.SettleActionTest do
     thread(worktree, "sub", %{"settledAt" => nil})
     assert {:run, _, _} = SettleAction.script(row(@id))
 
+    # So does a side chat, which goes on beside the settled thread.
+    aside = %{"lineage" => %{"parentThreadId" => @id, "sideChat" => true}}
+    assert SettleAction.script(thread(worktree, "aside", Map.merge(aside, settled))) == :none
+    thread(worktree, "aside", %{"settledAt" => nil})
+    assert {:run, _, _} = SettleAction.script(row(@id))
+
     # Another thread at work in it keeps it as it is, until that one is done too, by
     # whatever path it has the folder.
     link = Path.join(Path.dirname(worktree), "link")

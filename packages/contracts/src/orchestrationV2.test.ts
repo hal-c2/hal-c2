@@ -37,6 +37,7 @@ import {
   OrchestrationV2Subagent,
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadStreamItem,
+  OrchestrationV2SideChatSummaryJson,
   OrchestrationV2ThreadShell,
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
@@ -1011,6 +1012,20 @@ describe("orchestration V2 contracts", () => {
     expect(runtimeThread.nativeMetadata).toBeNull();
   });
 
+  it("decodes a side chat named on its thread's row, with what it waits on the user for", () => {
+    const sideChat = {
+      threadId: "side-1",
+      title: "Why clamp?",
+      createdAt: "2026-12-29T10:00:00.000Z",
+      pendingRuntimeRequests: [
+        { id: "request-1", kind: "command", createdAt: "2026-12-29T10:01:00.000Z" },
+      ],
+    };
+    const decoded = Schema.decodeUnknownSync(OrchestrationV2SideChatSummaryJson)(sideChat);
+    expect(decoded.pendingRuntimeRequests.map((request) => request.kind)).toEqual(["command"]);
+    expect(Schema.encodeSync(OrchestrationV2SideChatSummaryJson)(decoded)).toMatchObject(sideChat);
+  });
+
   it("decodes historical thread shell JSON without pendingBackgroundTasks as empty roster", () => {
     const shell = decodeOrchestrationV2ThreadShell({
       createdBy: "user",
@@ -1054,6 +1069,8 @@ describe("orchestration V2 contracts", () => {
     expect(shell.pendingBackgroundTasks).toEqual([]);
     // Nor does an older MC say what waits under its newest request.
     expect(shell.pendingRuntimeRequests).toBeUndefined();
+    // Nor one of before side chats that it has any.
+    expect(shell.sideChats).toBeUndefined();
   });
 });
 
