@@ -212,6 +212,61 @@ step(
   },
 );
 
+// --- Plans of different sizes ------------------------------------------------------------------
+
+const onPlan = (id: string, plan: string | undefined, usedPercent: number) => {
+  const account = codexAccount(id, [limitsWindow(usedPercent, 2 * 3_600_000)]);
+  return { ...account, auth: { ...account.auth, ...(plan ? { label: plan } : {}) } };
+};
+const [PRO, PLUS] = ["ChatGPT Pro 200 Subscription", "ChatGPT Plus Subscription"];
+
+step(
+  "a usage pool combines an exhausted ChatGPT Pro 200 (20x) account and an unused Plus (1x) account",
+  (ctx: SettingsWorld) => {
+    setProviders(ctx, [onPlan("main", PRO, 100), onPlan("spare", PLUS, 0)]);
+  },
+);
+
+step("the user views the pooled limits", openLimits);
+
+step(
+  /^the pool shows (\d+)% remaining rather than (\d+)%$/,
+  async (ctx: SettingsWorld, left: string, even: string) => {
+    expect(windowLines(ctx, "5-hour")[0]).toContain(`5-hour: ${left}% left`);
+    expect(await paneWords(ctx)).toContain(`5-hour: ${left}% left`);
+    expect(pageText(ctx)).not.toContain(`${even}%`);
+  },
+);
+
+step(
+  "the Pro account's reset shows it restores {int}% of the pool",
+  async (ctx: SettingsWorld, restored: number) => {
+    // The account's line, which the page wraps, with the unused one's after it.
+    const pro = windowLines(ctx, "5-hour").slice(1).join(" ").replace(/\s+/g, " ");
+    const says = `resets in 2h 0m · pool +${restored}%`;
+    expect(pro).toContain(`Codex · ${PRO} · 0% left · ${says}`);
+    expect(await paneWords(ctx)).toContain(says);
+    // The unused account's own reset hands nothing back.
+    expect(pageText(ctx).match(/pool \+/g)).toHaveLength(1);
+  },
+);
+
+step(
+  "if any member of a pool has an unknown plan all members are weighted equally",
+  async (ctx: SettingsWorld) => {
+    for (const plan of [undefined, "ChatGPT Business Subscription"]) {
+      setProviders(ctx, [
+        onPlan("main", PRO, 100),
+        onPlan("spare", PLUS, 0),
+        onPlan("other", plan, 0),
+      ]);
+      await settle(ctx);
+      expect(windowLines(ctx, "5-hour")[0]).toContain("5-hour: 67% left");
+      expect(pageText(ctx)).toContain("pool +33%");
+    }
+  },
+);
+
 // --- One account several environments report ----------------------------------------------------
 
 step(
@@ -770,7 +825,12 @@ step("Codex shows one 5-hour number made up of both accounts", async (ctx: Setti
 step("the account that resets soonest comes first", (ctx: SettingsWorld) => {
   const resets = codexLines(ctx)
     .filter((line) => line.includes("% left · resets"))
-    .map((line) => line.trim().split(" · ").at(-1));
+    .map((line) =>
+      line
+        .trim()
+        .split(" · ")
+        .find((part) => part.startsWith("resets")),
+    );
   expect(resets).toEqual(["resets in 1h 0m", "resets in 3h 0m"]);
 });
 

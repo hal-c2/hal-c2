@@ -51,6 +51,8 @@ export function createSourceControl(deps: {
   readonly composerWidth: () => number;
   /** How the commit prompt's chord for `action` reads; null when the user unbound it. */
   readonly commitKey: (action: string) => string | null;
+  /** The plugin that serves the checkout's host is off: the panel offers no pull request. */
+  readonly pullRequestsOff: () => boolean;
   /** Put text on the system clipboard; false when the terminal cannot (OSC 52). */
   readonly copyToClipboard?: ((text: string) => boolean) | undefined;
 }) {
@@ -128,6 +130,7 @@ export function createSourceControl(deps: {
 
   const gitState = () =>
     buildTuiGitState({
+      pullRequests: !deps.pullRequestsOff(),
       status: current().vcsStatus,
       busy: current().gitBusy,
       selectedIndex: gitIndex,
@@ -137,7 +140,9 @@ export function createSourceControl(deps: {
       progress: current().gitProgress,
       remedy: current().gitRemedy,
     });
+  let publishedOff = false;
   const publishGit = () => {
+    publishedOff = deps.pullRequestsOff();
     const next = gitState();
     gitIndex = next.selectedIndex;
     state.set("git", next);
@@ -331,7 +336,7 @@ export function createSourceControl(deps: {
         store.pullGit();
         return true;
       case "git.openPr": {
-        const url = current().vcsStatus?.pr?.url;
+        const url = gitState().prUrl;
         if (url) copyPrUrl(url);
         return true;
       }
@@ -405,7 +410,8 @@ export function createSourceControl(deps: {
       prev.gitBusy !== next.gitBusy ||
       prev.gitProgress !== next.gitProgress ||
       prev.gitLog !== next.gitLog ||
-      prev.gitRemedy !== next.gitRemedy
+      prev.gitRemedy !== next.gitRemedy ||
+      publishedOff !== deps.pullRequestsOff()
     ) {
       publishGit();
       if (prev && prev.vcsStatus !== next.vcsStatus) refreshFiles();

@@ -13,6 +13,8 @@ interface Provider {
   readonly sandboxable?: boolean;
   readonly agentSandboxable?: boolean;
   readonly sandboxRefusal?: string | null;
+  /** The models it lists: none while it is not installed there. */
+  readonly models?: ReadonlyArray<unknown>;
 }
 
 /** What the plugin's `settings` call answers that the schema does not carry. */
@@ -30,6 +32,9 @@ export const NO_FACTS: CodeReviewFacts = {
   sandboxMachines: {},
   trustedWarnings: [],
 };
+
+const filled = (value: unknown): value is string =>
+  typeof value === "string" && value.trim() !== "";
 
 const errors = (texts: ReadonlyArray<string>): SectionItem[] =>
   texts.map((text) => ({ kind: "note", text, tone: "error" }));
@@ -71,6 +76,16 @@ export function sandboxWarnings(
           : `Every review runs in a sandbox, where ${name} fails: ${provider.sandboxRefusal}`,
       );
     }
+  }
+  if (!provider?.models?.length && !filled(values.model) && notes.length === 0) {
+    // A sandbox brings its own agent, but only one installed here says which models it has.
+    // Without the facts (an agent named, none listed yet) nothing is claimed.
+    const named = provider ? provider.models && name : facts.providers.length > 0;
+    const agent = name || (filled(values.provider) ? values.provider : "");
+    if (named && agent)
+      notes.push(
+        `${agent} is not installed on this machine, so ${trustedHere ? "reviews that need a sandbox" : "its reviews"} fail until you type the model to review with in Model.`,
+      );
   }
   const machine = facts.sandboxMachines[tier];
   if (!openShell && machine && machine.ready === false && machine.reason)
