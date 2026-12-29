@@ -4193,20 +4193,20 @@ defmodule HalC2.Orchestration do
   defp title_effect(%{"threadId" => thread_id, "args" => args}, will_retry) do
     previous = args["previous"]
 
-    {root, project_root, pull_requests} =
+    {root, project, pull_requests} =
       case HalC2.Shell.row(node(), thread_id) do
         {"thread", row} ->
           # The worktree may have been cleaned up since: the title writer is
           # started in a folder that is still there, or the system's temp one.
-          project_root = project_root(row["projectId"])
+          project = project_row(row["projectId"])
 
           root =
             Enum.find(
-              [row["worktreePath"], project_root],
+              [row["worktreePath"], project["workspaceRoot"]],
               &(is_binary(&1) and File.dir?(&1))
             )
 
-          {root, project_root, PullRequests.visible(row["pullRequests"] || [])}
+          {root, project, PullRequests.visible(row["pullRequests"] || [])}
 
         _ ->
           {nil, nil, []}
@@ -4217,7 +4217,8 @@ defmodule HalC2.Orchestration do
       previous_title: previous,
       pull_requests: pull_requests,
       fork_source: args["forkSource"],
-      project_root: project_root
+      project_root: project["workspaceRoot"],
+      project: project["title"]
     ]
 
     case HalC2.TextGeneration.thread_title(root || System.tmp_dir!(), args["text"] || "", opts) do
@@ -6844,12 +6845,13 @@ defmodule HalC2.Orchestration do
 
   defp thread_fields("thread.unsnooze", _, thread, _), do: snooze_fields(thread, nil, nil)
 
-  # Pinning is a promotion: a settled thread is active again and a snooze is spent. A
-  # re-pin keeps its place, so a raced duplicate cannot move a thread the user placed.
+  # Pinning is a promotion: a settled thread is active again, as returned now (where an
+  # unpin leaves it, upstream #29602), and a snooze is spent. A re-pin keeps its place, so
+  # a raced duplicate cannot move a thread the user placed.
   defp thread_fields("thread.pin", command, thread, at) do
     unsettled =
       if thread["settledOverride"] == "settled",
-        do: %{"settledOverride" => "active", "settledAt" => nil},
+        do: %{"settledOverride" => "active", "settledAt" => nil, "unsettledAt" => at},
         else: %{}
 
     placed =
@@ -7321,7 +7323,7 @@ defmodule HalC2.Orchestration do
   # A snoozed thread rests until its wake time, so it must be able to: no approval may be
   # waiting on the user and no queued run may be about to start. A held run is not: nothing
   # starts it by itself. A question waits in the snoozed thread for its answer (upstream
-  # #20058, `Settlement.snoozed?/2`).
+  # #20058, `Settlement.snoozed?/2`), and a client answers a token refresh.
   defp refusal("thread.snooze", command, _thread, state) do
     id = command["threadId"]
     until = command["snoozedUntil"]
@@ -7330,7 +7332,7 @@ defmodule HalC2.Orchestration do
       not future?(until) ->
         {:error, "Thread #{id} snooze wake time #{until} is not in the future."}
 
-      blocking_request?(state, &(&1["kind"] != "user_input")) ->
+      blocking_request?(state, &(&1["kind"] not in ["user_input", "auth_refresh"])) ->
         {:error, "Thread #{id} has a pending approval and cannot be snoozed."}
 
       Enum.any?(
@@ -10274,11 +10276,13 @@ defmodule HalC2.Orchestration do
   defp recorded("turn-item", item, current), do: HalC2.SecretInput.hide(item, current)
   defp recorded(_kind, entity, _current), do: entity
 
-  defp project_root(nil), do: nil
+  defp project_root(project_id), do: project_row(project_id)["workspaceRoot"]
 
-  defp project_root(project_id) do
+  defp project_row(nil), do: nil
+
+  defp project_row(project_id) do
     case HalC2.Shell.row(node(), project_id) do
-      {"project", row} -> row["workspaceRoot"]
+      {"project", row} -> row
       _ -> nil
     end
   end
