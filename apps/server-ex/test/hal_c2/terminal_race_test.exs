@@ -100,6 +100,36 @@ defmodule HalC2.TerminalRaceTest do
     assert text == "fresh\r\n"
   end
 
+  test "a clear waits for one batch of the output ahead of it, not for each piece",
+       %{input: input} do
+    {:ok, _} = Terminal.attach(input, self())
+    pid = session(input)
+    os_pid = :sys.get_state(pid).os_pid
+    test = self()
+
+    count = fn
+      count, {:in, {:stdout, _, _}}, _ -> send(test, :handled) && count
+      count, _event, _ -> count
+    end
+
+    :sys.suspend(pid)
+    :ok = :sys.install(pid, {:count, count, count}, :infinity)
+    for n <- 1..2_000, do: send(pid, {:stdout, os_pid, "#{n}\r\n"})
+    clear = :gen_server.send_request(pid, :clear)
+    send(pid, {:stdout, os_pid, "last\r\n"})
+    :sys.resume(pid)
+
+    assert {:reply, {:ok, nil}} = :gen_server.receive_response(clear, 15_000)
+    assert_received :handled
+    refute_received :handled
+
+    # Every piece reached the client, in order, before it was told of the clear.
+    lines = Enum.map_join(1..2_000, "", &"#{&1}\r\n")
+    assert_receive {:hal_c2_terminal, _, %{"type" => "output", "data" => printed}}
+    assert printed == lines <> "last\r\n"
+    assert_receive {:hal_c2_terminal, _, %{"type" => "cleared"}}
+  end
+
   test "a restarted hub lists the terminals that are running", %{input: input} do
     {:ok, _} = Terminal.open(input)
     assert [%{"terminalId" => "term-1"}] = Hub.summaries()

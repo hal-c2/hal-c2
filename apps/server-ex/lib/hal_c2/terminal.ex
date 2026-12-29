@@ -43,6 +43,8 @@ defmodule HalC2.Terminal do
   @stop_ms 5_000
   @quiet_ms 2_000
   @call_timeout 15_000
+  # The most waiting output taken at once (`take_output/2`), so requests get a turn.
+  @taken_bytes 256 * 1024
   # What a shell started is waited for before and after the shell itself
   # (`HalC2.LocalServers.Stop`).
   @stop_all_ms 30_000
@@ -1139,9 +1141,12 @@ defmodule HalC2.Terminal do
     end
   end
 
-  # Output of the shell: into the scrollback and the batch sent after `@output_ms`.
+  # Output of the shell: into the scrollback and the batch sent after `@output_ms`. What
+  # waits behind it is taken along: a command can print small pieces faster than they are
+  # stored one by one, and a clear or a resize would wait behind all of them.
   defp take_output(state, data) do
-    {text, carry} = History.utf8(state.carry, data)
+    data = [data | waiting_output(state.os_pid, @taken_bytes - byte_size(data))]
+    {text, carry} = History.utf8(state.carry, IO.iodata_to_binary(data))
 
     state = %{
       state
@@ -1156,6 +1161,16 @@ defmodule HalC2.Terminal do
         else: %{state | output_timer: Process.send_after(self(), :output, @output_ms)}
 
     schedule_persist(state)
+  end
+
+  defp waiting_output(_os_pid, left) when left <= 0, do: []
+
+  defp waiting_output(os_pid, left) do
+    receive do
+      {:stdout, ^os_pid, data} -> [data | waiting_output(os_pid, left - byte_size(data))]
+    after
+      0 -> []
+    end
   end
 
   defp put_size(state, pid, cols, rows) when is_integer(cols) and is_integer(rows),

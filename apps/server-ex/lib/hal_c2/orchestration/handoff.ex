@@ -113,7 +113,8 @@ defmodule HalC2.Orchestration.Handoff do
   runs in the conversation: what an unconfirmed handoff may not have brought is then sent
   into it again (the runs since `unconfirmed_since`, which the caller keeps with the
   mark), and a handoff without room is refused. A message whose text is too big for even
-  a new conversation, in a window the provider reported, is refused too. A refused run
+  a new conversation, in a window the provider reported, is refused too, and so is one
+  whose text leaves a new conversation no room to be told anything of the thread. A refused run
   changes nothing, and the caller fails it with `refusal`.
   """
   def plan(state, provider_thread, ids, ordinal, at, message) do
@@ -243,6 +244,7 @@ defmodule HalC2.Orchestration.Handoff do
       end
 
     new? = conversation in [:new, :replace]
+    rest = {merged, moved, restart}
     max_chars = history_chars(room, merged, moved, restart)
 
     # A new conversation gets as much of the thread as fits beside the rest. One that
@@ -289,10 +291,20 @@ defmodule HalC2.Orchestration.Handoff do
       cond do
         # Only what surely cannot fit is refused: the text of a message, in a window
         # the provider named. What its attachments take is an estimate.
-        room.reported and room.text + room.reserve > room.window -> {too_big(room), false}
-        conversation == :full -> {busy(), false}
-        stale? and background?(state, provider_thread, run_id) -> {left_busy_refusal(), true}
-        true -> left_busy(state, ids) |> then(&{&1, &1 != nil})
+        room.reported and room.text + room.reserve > room.window ->
+          {too_big(room), false}
+
+        conversation == :full ->
+          {busy(), false}
+
+        new? and unhandable?(state, ordinal, room, {history, legacy}, rest) ->
+          {unhandable(), false}
+
+        stale? and background?(state, provider_thread, run_id) ->
+          {left_busy_refusal(), true}
+
+        true ->
+          left_busy(state, ids) |> then(&{&1, &1 != nil})
       end
 
     # The history a new conversation takes is a handoff of its own, in the timeline
@@ -882,6 +894,31 @@ defmodule HalC2.Orchestration.Handoff do
         "This message does not fit in the model's context window, even in a new conversation: " <>
           "its text takes about #{room.text} tokens, and #{room.window - room.reserve} of the " <>
           "#{room.window} are free once the agent has room to work. Shorten it."
+    }
+  end
+
+  # Whether a new conversation can be told nothing of the thread it goes on from: beside
+  # the message, not even the note that names what is left out fits a window the provider
+  # named. As in `too_big/1`, what the attachments take is an estimate and refuses nothing.
+  defp unhandable?(state, ordinal, %{reported: true} = room, handed, {merged, moved, restart}) do
+    none? = fn {history, imported} -> history in [nil, ""] and imported == nil end
+    text_only = history_chars(%{room | message: room.text}, merged, moved, restart)
+
+    none?.(handed) and none?.(whole_thread(state, ordinal, text_only)) and
+      not none?.(whole_thread(state, ordinal, max_chars()))
+  end
+
+  defp unhandable?(_state, _ordinal, _room, _handed, _rest), do: false
+
+  defp unhandable do
+    %{
+      "class" => "validation_error",
+      "code" => "conversation_too_large",
+      "retryable" => false,
+      "message" =>
+        "This conversation is too large to hand over to this model: beside your message, its " <>
+          "context window has no room even for a note of what came before. Shorten the message, " <>
+          "or choose a model with a larger context window."
     }
   end
 
