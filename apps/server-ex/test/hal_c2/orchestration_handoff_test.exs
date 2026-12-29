@@ -3551,6 +3551,30 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert big_plan([window(1_000_000)], long).refusal == nil
     end
 
+    test "is refused when nothing of the thread fits beside it, in a window the provider named" do
+      plan = fn window, chars, files ->
+        text = String.duplicate("x", chars)
+        state = state([{"provider-thread", %{"id" => "pt"}}, window | turn(1, "one", "1")])
+        ids = %{driver: "codex", run: "run-2", thread: "t", provider_thread: "pt"}
+        message = %{text: text, attachments: files}
+        thread = HalC2.StreamState.get(state, "provider-thread")["pt"]
+        Handoff.plan(state, thread, ids, 2, "2026-10-01T10:09:00Z", message)
+      end
+
+      # Half of 1,000 tokens stay free for the agent's work.
+      assert %{"code" => "conversation_too_large"} = plan.(window(1_000), 1_800, []).refusal
+      assert %{refusal: nil, handed_history: true} = plan.(window(1_000), 400, [])
+      assert %{"code" => "context_window_exceeded"} = plan.(window(1_000), 2_004, []).refusal
+
+      # A window nobody named is a guess, as is what an image takes of one.
+      assert plan.(window(nil), 500_000, []).refusal == nil
+      assert plan.(window(1_000), 400, [%{"type" => "image"}]).refusal == nil
+
+      # A thread with nothing before the message has nothing to hand over.
+      assert big_plan([window(1_000)], %{text: String.duplicate("x", 1_800), attachments: []}).refusal ==
+               nil
+    end
+
     test "is sized by the window the session gave its model until a turn reports one" do
       thread = %{"id" => "pt", "modelWindows" => %{"big" => 500_000, "small" => 32_000}}
 

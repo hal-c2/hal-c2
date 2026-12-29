@@ -337,6 +337,22 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn do
     context |> Review.running(number) |> working()
   end
 
+  # Its agent's programs outlive the MC, as outside the tests.
+  step "\#{int} is being reviewed in the built-in sandbox", %{args: [number]} = context do
+    World.put_app_env(:durable_programs, true)
+    World.put_app_env(:durable_look_seconds, 1)
+    context |> Review.running(number) |> working()
+  end
+
+  step(
+    "the review of \#{int} is stopped saying its sandbox closed when its lease was lost",
+    %{args: [number]} = context
+  ) do
+    context = failed(context, number, "The review's sandbox closed when its lease was lost.")
+    assert ReviewSandbox.binding(context.thread) == nil
+    context
+  end
+
   @doc false
   # The review of `context.thread`, once its agent is at work in the built-in sandbox and
   # said what it found there. A review anywhere else is as it was.

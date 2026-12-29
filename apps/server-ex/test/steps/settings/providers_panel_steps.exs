@@ -120,7 +120,7 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
       exit 3
       """)
 
-    context = save_codex(context, &Map.put(&1, "codex_added", codex_instance(old)))
+    context = save_codex(context, &Map.put(&1, "codex_added", codex_instance(context, old)))
 
     # Applied settings are checked, as on an MC that has been up a while.
     test = self()
@@ -146,7 +146,7 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
 
   step "the user changes its binary path before the check finishes", context do
     new = codex(context, "new", "8.8.8", "exec #{sh(context.fakes.codex)} \"$@\"")
-    context = save_codex(context, &Map.put(&1, "codex_added", codex_instance(new)))
+    context = save_codex(context, &Map.put(&1, "codex_added", codex_instance(context, new)))
     settings_checked()
     assert %{"status" => "ready", "version" => "8.8.8"} = added(HalC2.Environment.providers())
     refreshed(context, context.old_check)
@@ -177,8 +177,11 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
     context
   end
 
-  defp codex_instance(binary),
-    do: %{"driver" => "codex", "displayName" => "codex", "config" => %{"binaryPath" => binary}}
+  # On a Codex home of the scenario's own.
+  defp codex_instance(context, binary) do
+    config = %{"binaryPath" => binary, "homePath" => Path.join(context.mc.home, "codex-home")}
+    %{"driver" => "codex", "displayName" => "codex", "config" => config}
+  end
 
   defp added(providers), do: Enum.find(providers, &(&1["instanceId"] == "codex_added"))
 

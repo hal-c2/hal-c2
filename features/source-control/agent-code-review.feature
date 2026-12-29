@@ -1519,7 +1519,7 @@ Feature: Agent code review
       When its agent starts another program
       Then the program is refused saying the review reached its sandbox time limit
 
-    @mc @backlog-mc
+    @mc
     Scenario: A built-in sandboxed review the MC lost track of is stopped
       Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
       And #12 is being reviewed in the built-in sandbox

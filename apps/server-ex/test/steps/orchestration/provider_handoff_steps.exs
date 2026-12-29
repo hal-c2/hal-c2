@@ -1669,6 +1669,48 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     context
   end
 
+  # Codex, which began the thread, last reported a window of 1,000 tokens. Half of it stays
+  # free for its work, and the message takes 450 of the rest.
+  step "even the references to earlier history do not fit the agent's context", context do
+    context =
+      context
+      |> World.providers()
+      |> World.log_claude_prompts()
+      |> trace_fakes()
+      |> World.named_thread("Alpha", nil, %{
+        "modelSelection" => %{"instanceId" => "codex", "model" => @models["codex"]}
+      })
+
+    context = Enum.reduce(["repeat one", "repeat two"], context, &run(&2, "Alpha", &1))
+    context = switch(context, "Alpha", "claudeAgent", @models["claudeAgent"])
+    context = run(context, "Alpha", "Carry on")
+    context = report(context, "Alpha", "codex", 100, 1_000)
+
+    Map.merge(context, %{
+      big: String.duplicate("word ", 360),
+      codex_starts: codex_starts(context),
+      codex_turns: length(World.codex_requests(context, "turn/start"))
+    })
+  end
+
+  step "the user sends a message after switching agents", context do
+    context = switch(context, "Alpha", "codex", @models["codex"])
+    assert {:ok, _} = context.reply
+    run(context, "Alpha", context.big)
+  end
+
+  step "the user is told the conversation is too large to hand over", context do
+    assert %{"status" => "failed"} = World.latest_run(context, "Alpha")
+    failure = failure(Map.put(context, :thread, "Alpha"))
+    assert %{"code" => "conversation_too_large", "retryable" => false} = failure
+    assert failure["message"] =~ "This conversation is too large to hand over"
+
+    # Rather than Codex answering as if nothing came before.
+    assert codex_starts(context) == context.codex_starts
+    assert length(World.codex_requests(context, "turn/start")) == context.codex_turns
+    context
+  end
+
   step "the run fails saying the message does not fit", context do
     assert %{"status" => "failed"} = World.latest_run(context, context.thread)
     failure = failure(context)
