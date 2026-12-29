@@ -147,8 +147,9 @@ defmodule HalC2.Plugins.ProviderAdapter do
   `await_background/3` (optional) marks or clears the mark on background work the
   agent waits on (`hal_c2_background_wait`), named by the task ids the agent saw, and
   answers `{:ok, matched}`, the ids that named running background work. An adapter
-  without it refuses the mark as unsupported; its commands and monitors never hold
-  the thread Working (`HalC2.Projection.BackgroundWork`).
+  without it, or one that answers `:unsupported` for this thread's agent, refuses the
+  mark; its commands and monitors never hold the thread Working
+  (`HalC2.Projection.BackgroundWork`).
 
   An adapter that declares `active_steering` implements `steer/3`: it hands
   `%{text, attachments}` (attachments shaped like a turn's) to the turn running as
@@ -183,7 +184,7 @@ defmodule HalC2.Plugins.ProviderAdapter do
               task_ids :: [String.t()],
               awaited :: boolean
             ) ::
-              {:ok, [String.t()]}
+              {:ok, [String.t()]} | :unsupported
   @callback providers(settings :: map) :: [map]
   @callback session_files(native_id :: String.t(), cwd :: String.t()) :: [{String.t(), Path.t()}]
   @callback place_session(

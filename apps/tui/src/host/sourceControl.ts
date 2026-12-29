@@ -51,6 +51,8 @@ export function createSourceControl(deps: {
   readonly composerWidth: () => number;
   /** How the commit prompt's chord for `action` reads; null when the user unbound it. */
   readonly commitKey: (action: string) => string | null;
+  /** The plugin that serves the checkout's host is off: the panel offers no pull request. */
+  readonly pullRequestsOff: () => boolean;
   /** Put text on the system clipboard; false when the terminal cannot (OSC 52). */
   readonly copyToClipboard?: ((text: string) => boolean) | undefined;
 }) {
@@ -58,8 +60,14 @@ export function createSourceControl(deps: {
   let gitIndex = 0;
   let commitPrompt: Pick<NonNullable<TuiGitState["commitPrompt"]>, "action" | "label"> | null =
     null;
-  /** Counts the prompts, so each one starts with an empty message. */
+  /** Counts the prompts, so each one starts with its own message. */
   let promptSeq = 0;
+  /** What was written for a commit that did not happen, by thread or project: its next prompt starts with it. */
+  const notCommitted = new Map<string, string>();
+  const where = () => {
+    const { selection } = store.getState();
+    return `${selection?.kind}:${selection?.id}`;
+  };
   /**
    * Paths the user left out of the commit being asked about. What is left out stays out
    * while the list of changes moves; a new file is in.
@@ -117,11 +125,12 @@ export function createSourceControl(deps: {
       ],
       deps.composerWidth(),
     );
-    return { ...commitPrompt, seq: promptSeq, hint };
+    return { ...commitPrompt, seq: promptSeq, message: notCommitted.get(where()) ?? "", hint };
   };
 
   const gitState = () =>
     buildTuiGitState({
+      pullRequests: !deps.pullRequestsOff(),
       status: current().vcsStatus,
       busy: current().gitBusy,
       selectedIndex: gitIndex,
@@ -131,7 +140,9 @@ export function createSourceControl(deps: {
       progress: current().gitProgress,
       remedy: current().gitRemedy,
     });
+  let publishedOff = false;
   const publishGit = () => {
+    publishedOff = deps.pullRequestsOff();
     const next = gitState();
     gitIndex = next.selectedIndex;
     state.set("git", next);
@@ -325,7 +336,7 @@ export function createSourceControl(deps: {
         store.pullGit();
         return true;
       case "git.openPr": {
-        const url = current().vcsStatus?.pr?.url;
+        const url = gitState().prUrl;
         if (url) copyPrUrl(url);
         return true;
       }
@@ -345,11 +356,15 @@ export function createSourceControl(deps: {
         // then. What was left out may be off the list now and change again before that.
         const filePaths =
           excluded.size > 0 && chosen.length > 0 ? chosen.map((file) => file.path) : undefined;
+        const asked = where();
+        const onNotCommitted = () => void notCommitted.set(asked, text);
+        notCommitted.delete(asked);
         // An empty message keeps the prompt open; the store says why.
         store.runGitAction(commitPrompt.action, generate ? undefined : text, {
           ...(generate ? { generateMessage: true } : {}),
           featureBranch,
           ...(filePaths ? { filePaths } : {}),
+          ...(text ? { onNotCommitted } : {}),
         });
         if (generate || text.length > 0) endCommitPrompt();
         return true;
@@ -395,7 +410,8 @@ export function createSourceControl(deps: {
       prev.gitBusy !== next.gitBusy ||
       prev.gitProgress !== next.gitProgress ||
       prev.gitLog !== next.gitLog ||
-      prev.gitRemedy !== next.gitRemedy
+      prev.gitRemedy !== next.gitRemedy ||
+      publishedOff !== deps.pullRequestsOff()
     ) {
       publishGit();
       if (prev && prev.vcsStatus !== next.vcsStatus) refreshFiles();

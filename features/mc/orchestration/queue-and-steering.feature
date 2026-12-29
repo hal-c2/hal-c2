@@ -682,7 +682,7 @@ Feature: Queueing, steering and restarting
     Then "Also check the docs" is queued to run after the active turn
     And "A" is still held
 
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario: The composer offers to queue while the thread compacts
     Given the user's follow-up behaviour is to steer
     And "t1" is running "/compact"
@@ -729,6 +729,46 @@ Feature: Queueing, steering and restarting
     And the user queued a message on "claude-opus" and then one without a model
     When the second message runs
     Then it runs on "claude-opus"
+
+  # hal-c2#4315: a waiting message ran in whatever mode the thread had been switched to since.
+  @mc
+  Scenario Outline: A queued message runs in the mode it was sent in
+    Given "t1" has a running turn on "codex" and a message "Next" queued in "<sent in>" mode
+    When the user switches "t1" to "<other>" mode
+    And <it comes up>
+    Then "Next" is sent to Codex in "<sent in>" mode
+    And "t1" stays in "<other>" mode
+
+    Examples:
+      | sent in | other   | it comes up                                                     |
+      | plan    | default | the running turn ends                                           |
+      | default | plan    | the running turn ends                                           |
+      | plan    | default | the user edits "Next" and the running turn ends                 |
+      | plan    | default | the user sends "Next" now and the running turn does not take it |
+      | plan    | default | the MC restarts and the user resumes the queue                  |
+
+  @mc
+  Scenario: A queued message sent into the running turn joins it in that turn's mode
+    Given "t1" has a running turn on "codex" and a message "Hurry" queued in "plan" mode
+    When the user promotes "Hurry" to a steer
+    Then "Hurry" joins the running turn as a promoted steer
+    And Codex was asked for one turn, in "default" mode
+
+  # An older client's message, and what the MC itself sends.
+  @mc
+  Scenario: A queued message that names no mode runs in the thread's
+    Given "t1" has a running turn on "codex" and a queued message "Next"
+    When the user switches "t1" to "plan" mode
+    And the running turn ends
+    Then "Next" is sent to Codex in "plan" mode
+
+  # Such a turn changed with the thread: an agent that was planning could suddenly build.
+  @mc
+  Scenario: A running turn keeps the mode it began in though its message named none
+    Given "t1" is in "plan" mode with a running turn on "codex" whose message named no mode
+    When the user switches "t1" to "default" mode
+    Then the running turn still works in "plan" mode
+    And "t1" stays in "default" mode
 
   # Upstream #32899: a restarted message whose turn had already ended was lost.
   @mc

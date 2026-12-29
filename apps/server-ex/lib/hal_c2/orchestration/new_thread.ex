@@ -3,9 +3,10 @@ defmodule HalC2.Orchestration.NewThread do
   What a new thread in a project runs on when nothing picked it: this MC's defaults.
 
   The model is the project's override in settings, else the project's own
-  `defaultModelSelection`, else the settings default, each only while its provider is
-  on for the project; else the first model of the first provider that can start a
-  turn. While that model's provider is out of usage, the settings' fallback model
+  `defaultModelSelection`, each only while the user has not hidden that model, else the
+  settings default, each only while its provider is on for the project; else the default
+  model of the first provider that can start a turn (its first where it names none).
+  While that model's provider is out of usage, the settings' fallback model
   (`fallbackModelSelection`) takes its place if it can run. The runtime mode is the
   project's override, else the settings default, else full access. `complete/1` records
   them on a thread being created, so no thread runs on a model it does not name;
@@ -15,6 +16,7 @@ defmodule HalC2.Orchestration.NewThread do
   """
 
   alias HalC2.ProviderUsageLimits.Spent
+  alias HalC2.Settings.ModelPreferences
 
   @doc """
   The defaults of a new thread in `project` (a project row, or nil for none):
@@ -74,12 +76,20 @@ defmodule HalC2.Orchestration.NewThread do
     settings = HalC2.Settings.settings()
     project_id = project && project["id"]
 
-    [
-      get_in(settings, ["projectSettingsOverrides", project_id || "", "defaultModelSelection"]),
-      project && project["defaultModelSelection"],
-      settings["defaultModelSelection"]
-    ]
+    own_models(settings, project)
+    |> Enum.reject(&ModelPreferences.hidden?(settings, &1))
+    |> Enum.concat([settings["defaultModelSelection"]])
     |> Enum.find(&on?(&1, settings, project_id))
+  end
+
+  # The models stored for the project itself, hidden ones too.
+  defp own_models(settings, project) do
+    id = (project && project["id"]) || ""
+
+    [
+      get_in(settings, ["projectSettingsOverrides", id, "defaultModelSelection"]),
+      project && project["defaultModelSelection"]
+    ]
   end
 
   defp runtime_mode(project_id) do
@@ -91,7 +101,7 @@ defmodule HalC2.Orchestration.NewThread do
   A thread's creation `input` with what it runs on filled in where it names nothing,
   each field alone. What it does name is kept as it is. Both come from the settings as
   they are now, so a create right after a settings change gets the new default
-  (`defaults/2`). A model that settings do not name is the first one that can run,
+  (`defaults/2`). A model that settings do not name is the first provider's that can run,
   which the project's row in the shell already has (`HalC2.Shell`) while its provider
   is on: the provider list probes provider CLIs and is read only when the row has none,
   or to see whether the fallback can run. Whether the default is out of usage is asked
@@ -119,14 +129,17 @@ defmodule HalC2.Orchestration.NewThread do
   end
 
   # A null selection on the row is known: no provider can run. One whose provider has
-  # been turned off since the row was made is not used.
+  # been turned off since the row was made is not used, nor the project's own model, which
+  # the user has hidden since.
   defp first_ready_from_row(row) do
     case row_default(row) do
       {:ok, nil} ->
         nil
 
       {:ok, selection} ->
-        if on?(selection, HalC2.Settings.settings(), row["id"]),
+        settings = HalC2.Settings.settings()
+
+        if on?(selection, settings, row["id"]) and selection not in own_models(settings, row),
           do: selection,
           else: first_ready(row["id"], :read)
 
@@ -155,8 +168,10 @@ defmodule HalC2.Orchestration.NewThread do
 
   defp first_ready(project_id, providers) do
     Enum.find_value(ready(project_id, providers), fn provider ->
-      if slug = get_in(provider, ["models", Access.at(0), "slug"]),
-        do: %{"instanceId" => provider["instanceId"], "model" => slug}
+      models = provider["models"] || []
+
+      if model = Enum.find(models, List.first(models), &(&1["isDefault"] == true)),
+        do: %{"instanceId" => provider["instanceId"], "model" => model["slug"]}
     end)
   end
 

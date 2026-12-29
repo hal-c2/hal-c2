@@ -188,7 +188,7 @@ defmodule HalC2.LoginShell do
   end
 
   defp read_posix(shell, env, timeout, opts \\ []) do
-    case System.find_executable("sh") do
+    case HalC2.Executable.find("sh") do
       nil -> {:error, "no sh to start it with"}
       sh -> run(sh, shell, env, timeout, Keyword.get(opts, :group_taken))
     end
@@ -428,7 +428,7 @@ defmodule HalC2.LoginShell do
     |> Enum.map(&(&1 |> String.replace("\"", "") |> String.trim()))
     |> Enum.reject(&(&1 == ""))
     |> Enum.map(&Path.join(&1, program))
-    |> Enum.find(&File.regular?/1)
+    |> Enum.find(&HalC2.Executable.regular?/1)
   end
 
   defp system_program(env, name) do
@@ -492,7 +492,7 @@ defmodule HalC2.LoginShell do
   # `env` goes by its full path: the profile may leave its folder out of the PATH
   # (upstream #35617).
   defp args(shell, sh) do
-    env = System.find_executable("env") || "env"
+    env = HalC2.Executable.find("env") || "env"
 
     if Path.basename(shell) in ["nu", "nushell"] do
       ["-l", "-c", ~s(print "#{@start}"; ^"#{env}" -0; print -n "#{@end_marker}")]
@@ -620,7 +620,7 @@ defmodule HalC2.LoginShell do
   defp bus(_env, _platform), do: []
 
   defp account_runtime_dir do
-    case System.cmd("id", ["-u"], stderr_to_stdout: true) do
+    case HalC2.Executable.cmd("id", ["-u"], stderr_to_stdout: true) do
       {uid, 0} -> "/run/user/" <> String.trim(uid)
       _ -> nil
     end

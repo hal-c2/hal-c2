@@ -136,6 +136,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Server evaluates merge and inactivity settlement without a client. */
   threadAutoSettlement: Schema.optionalKey(Schema.Boolean),
   storageCleanup: Schema.optionalKey(Schema.Boolean),
+  /** Server answers `hal-c2.threadDirectories` with what threads keep on disk. */
+  threadDirectories: Schema.optionalKey(Schema.Boolean),
   projectWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
   /** Server persists the opt-in for continuing interrupted threads after restarts. */
   threadRestartContinuation: Schema.optionalKey(Schema.Boolean),
@@ -182,6 +184,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadPullRequests: Schema.optionalKey(Schema.Boolean),
   /** Messages can be sent as a fresh session (`freshSession` on `message.dispatch`). */
   threadFreshSessions: Schema.optionalKey(Schema.Boolean),
+  /** Threads take side chats (`sideChat` on `thread.fork`), named by `sideChats` on their row. */
+  sideChats: Schema.optionalKey(Schema.Boolean),
   pullRequestStackActions: Schema.optionalKey(Schema.Boolean),
   /** The update path clients should offer for this server. Absent on
       servers that must be relaunched manually (dev checkouts, Windows
@@ -200,6 +204,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   projectCloneTracking: Schema.optionalKey(Schema.Boolean),
   /** Server keeps `pinned` and `archived` from project.update. Older servers drop them. */
   projectOrganization: Schema.optionalKey(Schema.Boolean),
+  /** Server reads out the settled threads a shell `settledLimit` left out
+      (`hal-c2.settledThreads`). Without it a client asks for every row. */
+  settledThreads: Schema.optionalKey(Schema.Boolean),
   /** Server lists a checkout's gitignored files (`projects.listIgnoredFiles`), and
       `ignoredFileSearch` that it takes a `query`, which finds the files past the
       list's limit. Absent on older servers, where clients offer no files to copy. */
@@ -218,14 +225,21 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Server honors `modelCatalogOnly` of `server.refreshProviders`. Older servers drop the
       field and probe every provider. */
   modelCatalogRefresh: Schema.optionalKey(Schema.Boolean),
+  /** Server honors `latestVersionsOnly` of `server.refreshProviders`. Older servers drop the
+      field and probe every provider. */
+  providerVersionCheck: Schema.optionalKey(Schema.Boolean),
+  /** Server lists a branch's commits, answers one commit's diff and reads commit links
+      (`review.getBranchCommits`, `review.getCommitDiff`, `review.getCommitLink`). */
+  commitDiffs: Schema.optionalKey(Schema.Boolean),
   /** Server detects `platform.machine` and persists the `environmentIcon`
       setting. Older servers drop the key on write, so clients show the
       picker inert rather than offering a choice that would never stick. */
   environmentIcon: Schema.optionalKey(Schema.Boolean),
   /** The desktop app supervising this server can be driven over RPC:
       server.updateServer runs its check -> download -> relaunch. Absent on
-      desktop servers whose app predates the remote trigger, where clients
-      must keep telling the user to update the app on that machine. */
+      desktop servers whose app predates the remote trigger, cannot install
+      an update or has not reported yet, where clients must keep telling the
+      user to update the app on that machine. */
   desktopAppUpdate: Schema.optionalKey(Schema.Boolean),
 });
 export type ExecutionEnvironmentCapabilities = typeof ExecutionEnvironmentCapabilities.Type;
@@ -235,6 +249,11 @@ export const ExecutionEnvironmentDescriptor = Schema.Struct({
   label: TrimmedNonEmptyString,
   platform: ExecutionEnvironmentPlatform,
   serverVersion: TrimmedNonEmptyString,
+  /** How the server was installed, which decides the command that updates it: `release`
+      by the published installer, `checkout` run from source, or `unknown`. Text, as later
+      servers may name more: treat one you do not know as `unknown`. Absent on servers
+      that do not say. */
+  installation: Schema.optionalKey(TrimmedNonEmptyString),
   /** Absent on hosts from before explicit orchestration protocol negotiation. */
   orchestrationProtocolVersion: Schema.optionalKey(Schema.Int),
   capabilities: ExecutionEnvironmentCapabilities,

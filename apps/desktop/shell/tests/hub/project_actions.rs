@@ -8,6 +8,7 @@ use hal_c2_shell::mc::McError;
 use serde_json::json;
 
 use crate::Hub;
+use crate::page::toasts;
 use crate::workspace::thread;
 
 const AT: &str = "2026-03-01T00:00:00Z";
@@ -228,7 +229,10 @@ fn a_save_the_mc_refuses_keeps_the_editor_with_the_reason() {
 
 #[test]
 fn one_action_is_the_setup_script_and_waiting_for_it_needs_setup() {
-    let hub = hub(vec![setup_script(), test_script()], None, json!({}));
+    let mut settles = test_script();
+    settles["runOnSettle"] = true.into();
+    settles["stopOnSettle"] = true.into();
+    let hub = hub(vec![setup_script(), settles], None, json!({}));
     hub.dispatch("projectActions.edit", json!({"scriptId": "test"}));
     set(&hub, json!({"waitForSetup": true}));
     // Waiting is for setup scripts.
@@ -257,6 +261,9 @@ fn one_action_is_the_setup_script_and_waiting_for_it_needs_setup() {
     assert_eq!(sent["scripts"][1]["async"], false);
     assert_eq!(sent["scripts"][1]["previewUrl"], "http://localhost:3000");
     assert_eq!(sent["scripts"][1]["autoOpenPreview"], true);
+    // What the editor does not show stays.
+    assert_eq!(sent["scripts"][1]["runOnSettle"], true);
+    assert_eq!(sent["scripts"][1]["stopOnSettle"], true);
 }
 
 #[test]
@@ -310,6 +317,22 @@ fn deleting_asks_first_and_takes_the_shortcut_unless_another_project_uses_the_id
         hub.mc.calls.borrow()[index].2,
         json!({"key": "mod+j", "command": "script.test.run"})
     );
+}
+
+#[test]
+fn importing_keeps_what_an_action_does_as_its_thread_settles() {
+    let file = r#"{"scripts": [
+        {"name": "Dev", "command": "bun dev", "stopOnSettle": true},
+        {"name": "Tidy", "command": "bun tidy", "runOnSettle": true},
+        {"name": "Sweep", "command": "bun sweep", "runOnSettle": true}]}"#;
+    let hub = hub(vec![], Some(file), json!({}));
+    hub.dispatch("projectActions.import", json!({}));
+    let sent = mutation(&hub);
+    assert_eq!(ids(&sent["scripts"]), ["dev", "tidy", "sweep"]);
+    assert_eq!(sent["scripts"][0]["stopOnSettle"], true);
+    assert_eq!(sent["scripts"][1]["runOnSettle"], true);
+    // One action runs then, as one is the setup script.
+    assert!(sent["scripts"][2].get("runOnSettle").is_none());
 }
 
 #[test]
@@ -522,6 +545,82 @@ fn settings_for_one_project_show_its_own_list_else_the_defaults_and_reset_inheri
         hub.mc.calls.borrow()[index].2["settings"],
         json!({"defaultProjectScripts": [setup_script()], "projectSettingsOverrides": {}})
     );
+}
+
+/// A checkout of one project on the laptop, whose settings have arrived, and
+/// on the build box, whose have not.
+#[test]
+fn an_action_added_before_a_machines_settings_arrive_joins_the_list_it_has_there() {
+    let saved_there = |settings: Json| {
+        let hub = Hub::clustered();
+        hub.mc.set_ready(&hub.engine, true);
+        let environment = |mc: &str, id: &str| {
+            json!({"mc": mc, "online": true, "epoch": "e", "rev": 1, "environment":
+                {"environmentId": id, "label": id,
+                    "capabilities": {"projectSettingsOverrides": true}}})
+        };
+        let checkout = |mc: &str, id: &str, scripts: Json| {
+            json!([mc, id, "project", {"id": id, "title": "Shop", "workspaceRoot": "/w/shop",
+                "repositoryIdentity": {"canonicalKey": "github.com/o/shop", "rootPath": "/w/shop",
+                    "displayName": "o/shop", "name": "shop"},
+                "scripts": scripts, "createdAt": AT, "updatedAt": AT}])
+        };
+        hub.mc.frame(
+            &hub.engine,
+            "shell",
+            "",
+            json!({"t": "shell", "mcs": [environment("a", "env-1"), environment("b", "env-2")],
+                "rows": [checkout("a", "p1", json!([])),
+                    checkout("b", "p9", json!([test_script()]))]}),
+        );
+        open_settings(&hub);
+        config(&hub, json!({}));
+        let key = sidebar::groups(&hub.engine)
+            .into_iter()
+            .find(|g| g.members.iter().any(|m| m.id == "p9"))
+            .expect("shop's group")
+            .key;
+        hub.dispatch("settingsScope.project", json!({"key": key}));
+
+        hub.dispatch(
+            "projectActions.add",
+            json!({"name": "Test", "command": "make test"}),
+        );
+        let written = |environment: &str, project: &str, settings: Json| {
+            hub.mc.answer_on(
+                &hub.engine,
+                environment,
+                READ,
+                Ok(json!({"settings": settings, "version": 1})),
+            );
+            let index = hub
+                .mc
+                .pending_on(environment, WRITE)
+                .expect("the action is written");
+            let overrides = hub.mc.calls.borrow()[index].2["settings"]["projectSettingsOverrides"]
+                [project]["defaultProjectScripts"]
+                .clone();
+            hub.mc.reply(&hub.engine, index, Ok(json!({"version": 2})));
+            overrides
+        };
+        assert_eq!(ids(&written("env-1", "p1", json!({}))), ["test"]);
+        let there = written("env-2", "p9", settings);
+        assert_eq!(toasts(&hub), []);
+        there
+    };
+
+    // The project's own list there, which its row carries; the id the laptop
+    // had free is taken in it.
+    let scripts = saved_there(json!({}));
+    assert_eq!(ids(&scripts), ["test", "test-2"]);
+    assert_eq!(scripts[0], test_script());
+    assert_eq!(scripts[1]["command"], "make test");
+
+    // The list its settings hold wins over the row's.
+    let scripts = saved_there(
+        json!({"projectSettingsOverrides": {"p9": {"defaultProjectScripts": [setup_script()]}}}),
+    );
+    assert_eq!(ids(&scripts), ["setup", "test"]);
 }
 
 #[test]

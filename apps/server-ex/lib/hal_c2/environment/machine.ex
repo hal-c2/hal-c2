@@ -195,7 +195,7 @@ defmodule HalC2.Environment.Machine do
   end
 
   defp probe(command, args) do
-    with path when is_binary(path) <- System.find_executable(command),
+    with path when is_binary(path) <- HalC2.Executable.find(command),
          {text, 0} <- System.cmd(path, args) do
       present(text)
     else

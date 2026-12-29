@@ -9,11 +9,22 @@ describe("filetypeForPath", () => {
     expect(filetypeForPath("lib/util.js")).toBe("javascript");
     expect(filetypeForPath("README.md")).toBe("markdown");
     expect(filetypeForPath("build.zig")).toBe("zig");
+    expect(filetypeForPath("lib/cart.exs")).toBe("elixir");
+  });
+
+  it("reads a dialect with its language's grammar", () => {
+    for (const name of ["start.asm", "start.s", "start.S", "start.nasm"]) {
+      expect(filetypeForPath(`boot/${name}`)).toBe("asm");
+    }
+    expect(filetypeForPath("game/player.luau")).toBe("lua");
+    expect(filetypeForPath("site/page.xsl")).toBe("xml");
+    expect(filetypeForPath("site/page.XSLT")).toBe("xml");
   });
 
   it("returns undefined for unknown or extensionless paths", () => {
     expect(filetypeForPath("data.toml")).toBeUndefined();
     expect(filetypeForPath("Makefile")).toBeUndefined();
+    expect(filetypeForPath("odd.constructor")).toBeUndefined();
     expect(filetypeForPath(".gitignore")).toBeUndefined();
   });
 });
@@ -177,6 +188,19 @@ describe("what the headers say of a file", () => {
       ["moved.ts", "renamed"],
       ["edited.ts", null],
     ]);
+  });
+
+  it("tells an added and a deleted file by the missing side when no mode line says it", () => {
+    expect(
+      section("diff --git a/n b/n", "--- /dev/null", "+++ b/n", "@@ -0,0 +1 @@", "+n").change,
+    ).toBe("added");
+    expect(
+      section("diff --git a/g b/g", "--- a/g", "+++ /dev/null", "@@ -1 +0,0 @@", "-g").change,
+    ).toBe("deleted");
+    // Inside a hunk the same text is a changed line.
+    expect(
+      section("diff --git a/e b/e", "--- a/e", "+++ b/e", "@@ -1 +0,0 @@", "--- /dev/null").change,
+    ).toBeNull();
   });
 
   it("keeps the spaces of a file's own name", () => {

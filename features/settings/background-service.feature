@@ -73,7 +73,7 @@ Feature: Background activity and the background service
       Then the computer can sleep again
 
     # Upstream #34128: keep the computer awake while agents work.
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario: The user can allow idle sleep during agent work
       When the user disables keeping the computer awake during agent work
       Then the MC lets the computer sleep even during a turn
@@ -87,7 +87,7 @@ Feature: Background activity and the background service
       Then the MC releases its hold on idle sleep
 
     # Upstream #34128: keep the computer awake while agents work.
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario: Agent work prevents idle sleep by default
       When an agent begins preparing a turn with the default settings
       Then the MC keeps the computer awake through startup and execution
@@ -206,7 +206,7 @@ Feature: Background activity and the background service
       And the user sets git fetch to every 2 minutes and turns off pausing when locked
       Then the MC fetches git every 2 minutes, even when locked
 
-    @backlog @desktop @mobile @tui @priority-low
+    @backlog-desktop @backlog-mobile @desktop @mobile @tui @priority-low
     Scenario: Changing the profile keeps the custom intervals
       Given the user set git fetch to every 2 minutes
       When the user changes the background profile to performance
@@ -227,7 +227,7 @@ Feature: Background activity and the background service
 
     # Upstream #24673: retyping 300 as 120 saved 30, 3, 0, 1 and 12 on the way, and 0 turns
     # health checks off.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: An interval is saved when the user finishes editing it
       Given the provider health check interval is 300 seconds
       When the user deletes it and types 120
@@ -236,7 +236,7 @@ Feature: Background activity and the background service
       Then the interval is saved as 120 seconds, once
 
     # Upstream #24673
-    @backlog @shared @priority-low
+    @backlog-desktop @backlog-mobile @shared @priority-low
     Scenario: An interval cleared and left keeps its saved value
       Given the provider health check interval is 300 seconds
       When the user clears it and leaves the field

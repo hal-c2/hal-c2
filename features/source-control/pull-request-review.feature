@@ -2793,7 +2793,8 @@ Feature: Reviewing a pull request
     When the author pushes a change to "src/cart.ts"
     Then the file is reported as changed since it was viewed
 
-  # Left for the MC: it has no Bitbucket pull request provider to read a patch from yet.
+  # Left for the MC: it does not read a Bitbucket pull request's patch yet, nor keep viewed
+  # marks for one.
   @backlog @mc
   Scenario: A run of viewed marks reads the host's file versions once
     Given a Bitbucket pull request that changes 40 files
@@ -2897,6 +2898,8 @@ Feature: Reviewing a pull request
     When the user opens the code of the pull request
     Then that file is listed in its place without its changes
 
+  # Left for the MC: it reads the checks with a GraphQL query, and GitHub has conditional
+  # reads for its REST API alone.
   @backlog @mc
   Scenario: Re-reading the checks of an unchanged pull request spends no rate limit
     Given the checks of pull request 42 on GitHub were read a moment ago
@@ -3467,9 +3470,7 @@ Feature: Reviewing a pull request
     When the user marks "src/cart.ts" viewed
     Then the next read of the diff comes without asking the host
 
-  # Left for the MC: it holds no file versions between reads yet; each read of the marks asks
-  # GitLab for the versions of the marked files, so there is nothing to bound.
-  @backlog @mc
+  @mc
   Scenario: The environment remembers a bounded number of file versions per pull request
     Given pull request 42 has more than 1000 files the user marked viewed on a host that keeps none
     When the user marks another file viewed
@@ -3762,7 +3763,7 @@ Feature: Reviewing a pull request
     And a merge request too large to list in full is shown as partial
 
   # Legacy: apps/server/src/pullRequest/GitLabPullRequestCli.ts (getCommitDiffRefs: GitLabDiffCommitParentUnavailableError)
-  @backlog @mc
+  @mc
   Scenario: A file a first commit changed but did not add cannot be expanded
     Given a GitLab commit with no parent that changes "src/cart.ts" and does not add it
     When the user expands the unchanged lines of "src/cart.ts" in that commit
@@ -4027,6 +4028,8 @@ Feature: Reviewing a pull request
     Then the thread is open again
   # Upstream #27595: opening a pull request on a host paused by a rate limit failed without sending
   # a request; the reads behind an opened pull request now skip the pause.
+  # Left for the MC: it does not read a Bitbucket pull request's activity yet. Its detail and
+  # checks already go out during the pause.
   @backlog @mc
   Scenario: A pull request opened while its host is rate-limited still loads
     Given the MC paused its reads of Bitbucket after a rate limit
@@ -4036,7 +4039,7 @@ Feature: Reviewing a pull request
 
   # Upstream #34607: links to a file of a GitLab merge request's changes opened only the merge
   # request, since only GitHub's form of those links was read.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A link to a file and line of a GitLab merge request opens that file
     Given a project on GitLab with merge request 4330
     When the user opens a link to line 253 of a file in the changes of merge request 4330
@@ -4344,26 +4347,26 @@ Feature: Reviewing a pull request
   Rule: A link into a pull request opens at what it names
 
     # Upstream #34662: GitLab file anchors, Rapid Diffs links and commit links now open their targets.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A GitLab link to a removed line uses the old line number
       Given line 107 was removed in a GitLab merge request
       When the user follows its diff link ending in "_107_106"
       Then the review selects removed line 107
 
     # Upstream #34662: GitLab file anchors, Rapid Diffs links and commit links now open their targets.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A GitLab commit link opens that commit's changes
       When the user opens a merge request link with a commit_id parameter
       Then the review shows the changes of the named commit
 
     # Upstream #34662: GitLab file anchors, Rapid Diffs links and commit links now open their targets.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A GitLab Rapid Diffs link opens the named line
       When the user follows a Rapid Diffs line link ending in "_A253"
       Then the review opens the matching file at line 253
 
     # Upstream #34662: GitLab file anchors, Rapid Diffs links and commit links now open their targets.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario Outline: GitLab file links open the named change
       When the user opens a merge request link naming a file by <reference>
       Then the review opens at that file's changes

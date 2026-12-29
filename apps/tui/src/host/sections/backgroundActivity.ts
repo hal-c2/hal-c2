@@ -74,13 +74,16 @@ export const effectivePolicy = (activity: Activity): BackgroundPolicy => ({
   ...activity.overrides,
 });
 
-/** "30s", "2m", "1h" or a bare number of seconds, in milliseconds; null when it is none of them. */
+/**
+ * "30s", "2m", "1h" or a bare number of seconds, as milliseconds of whole seconds and never
+ * below 0; null when it is none of them.
+ */
 export function parseInterval(text: string): number | null {
-  const match = /^(\d+(?:\.\d+)?)\s*(s|sec|m|min|h)?$/i.exec(text.trim());
+  const match = /^(-?\d+(?:\.\d+)?)\s*(s|sec|m|min|h)?$/i.exec(text.trim());
   if (!match) return null;
   const unit = (match[2] ?? "s").toLowerCase();
-  const scale = unit.startsWith("h") ? 3_600_000 : unit.startsWith("m") ? 60_000 : 1000;
-  return Math.round(Number(match[1]) * scale);
+  const scale = unit.startsWith("h") ? 3600 : unit.startsWith("m") ? 60 : 1;
+  return Math.max(0, Math.round(Number(match[1]) * scale)) * 1000;
 }
 
 export function intervalLabel(ms: number): string {
@@ -102,6 +105,13 @@ const INTERVALS = [
   { key: "automaticGitFetchInterval", label: "Fetch git" },
   { key: "providerHealthRefreshInterval", label: "Check providers" },
 ] as const;
+
+/** The intervals the user set themselves, over the profile's. */
+const ownIntervals = ({ overrides }: Activity): Partial<BackgroundPolicy> =>
+  Object.fromEntries(
+    INTERVALS.flatMap(({ key }) => (overrides[key] === undefined ? [] : [[key, overrides[key]]])),
+  );
+
 const PAUSES = [
   { key: "pauseWhenHostLocked", label: "Pause when the host is locked" },
   { key: "pauseWhenHostLowPower", label: "Pause when the host is on low power" },
@@ -119,10 +129,15 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
   let machines: Machine[] = [];
   let machineId: string | null = null;
   let activity: Activity | null = null;
+  /** `keepAwakeWhileAgentsWork`: on unless turned off, as the MC reads it. */
+  let keepAwake = true;
   let error: string | null = null;
   /** The profile list is open (its own page). */
   let choosing = false;
   let generation = 0;
+  let opened = false;
+  /** Each machine's last save, by its id: the next one waits for it. */
+  const saves = new Map<string, Promise<void>>();
 
   const machine = () =>
     machines.find((candidate) => candidate.id === machineId) ??
@@ -143,7 +158,10 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
         .then(
           (document) => {
             if (asked !== generation || document === null) return;
+            // Read before a save that is still out: the page reads again once it is over.
+            if (activity !== null && saves.has(machine()?.id ?? "")) return;
             activity = readActivity(document.settings);
+            keepAwake = document.settings.keepAwakeWhileAgentsWork !== false;
             error = null;
             host.refresh();
           },
@@ -156,14 +174,46 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
     );
   };
 
-  const write = (next: Activity) => {
-    const target = machine();
-    if (!target) return;
-    activity = next;
+  const save = (
+    target: Machine,
+    change: (settings: Readonly<Record<string, unknown>>) => Record<string, unknown>,
+  ) => {
+    // A read still out may predate this change, so it does not land over it; the page
+    // reads again once the machine's last save is over, if it still shows that machine.
+    generation += 1;
+    const reread = () => {
+      if (saves.get(target.id) !== saved) return;
+      saves.delete(target.id);
+      if (opened && machine()?.id === target.id) load();
+    };
     host.refresh();
-    void host.track(
-      changeSettings(client, target, (settings) => ({
-        ...settings,
+    // One behind the other, so the machine ends up on what the user chose last.
+    const saved: Promise<void> = (saves.get(target.id) ?? Promise.resolve())
+      .then(() =>
+        changeSettings(client, target, (settings) => ({ ...settings, ...change(settings) })),
+      )
+      .then(
+        () => {
+          host.status("Background activity saved.", "success");
+          reread();
+        },
+        (cause: unknown) => {
+          host.status(`Could not save background activity: ${errorText(cause)}`, "error");
+          reread();
+        },
+      );
+    saves.set(target.id, saved);
+    void host.track(saved);
+  };
+
+  /** `change` is applied to the activity as the machine holds it when the save lands. */
+  const write = (change: (stored: Activity) => Activity) => {
+    const target = machine();
+    if (!target || !activity) return;
+    activity = change(activity);
+    save(target, (settings) => {
+      const next = change(readActivity(settings));
+      return {
         backgroundActivity:
           next.profile === "custom"
             ? {
@@ -173,18 +223,23 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
                 overrides: next.overrides,
               }
             : { schemaVersion: 1, profile: next.profile, overrides: {} },
-      })).then(
-        () => host.status("Background activity saved.", "success"),
-        (cause: unknown) => {
-          host.status(`Could not save background activity: ${errorText(cause)}`, "error");
-          load();
-        },
-      ),
-    );
+      };
+    });
   };
 
-  const override = (current: Activity, patch: Partial<BackgroundPolicy>) =>
-    write({ ...current, overrides: { ...current.overrides, ...patch } });
+  const override = (patch: Partial<BackgroundPolicy>) =>
+    write((stored) => ({
+      ...stored,
+      profile: "custom",
+      overrides: { ...stored.overrides, ...patch },
+    }));
+
+  const setKeepAwake = (on: boolean) => {
+    const target = machine();
+    if (!target) return;
+    keepAwake = on;
+    save(target, () => ({ keepAwakeWhileAgentsWork: on }));
+  };
 
   return {
     id: "backgroundActivity",
@@ -193,7 +248,8 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
       {
         id: "section.backgroundActivity",
         title: "Background activity",
-        keywords: "git fetch interval provider check battery power profile advanced settings",
+        keywords:
+          "git fetch interval provider check battery power sleep awake profile advanced settings",
         action: "section.open",
         payload: { id: "backgroundActivity" },
       },
@@ -204,6 +260,7 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
       return true;
     },
     open: () => {
+      opened = true;
       choosing = false;
       activity = null;
       error = null;
@@ -211,6 +268,7 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
       load();
     },
     close: () => {
+      opened = false;
       generation += 1;
     },
     page: () => {
@@ -237,6 +295,9 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
         return { title: "background activity", items };
       }
       if (choosing) {
+        const own = Object.keys(ownIntervals(current)).length > 0;
+        /** Another profile leaves the user's own intervals; the one they are based on resets them. */
+        const resets = (profile: Selection) => profile === current.baseProfile;
         return {
           title: "background activity · Profile",
           items: PROFILE_ORDER.map((profile) => ({
@@ -246,15 +307,17 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
             value:
               profile === "custom"
                 ? "set each value yourself (advanced)"
-                : `git ${intervalLabel(BACKGROUND_PRESETS[profile].automaticGitFetchInterval)} · providers ${intervalLabel(BACKGROUND_PRESETS[profile].providerHealthRefreshInterval)}`,
+                : `git ${intervalLabel(BACKGROUND_PRESETS[profile].automaticGitFetchInterval)} · providers ${intervalLabel(BACKGROUND_PRESETS[profile].providerHealthRefreshInterval)}${own ? (resets(profile) ? " · resets your intervals" : " · keeps your intervals") : ""}`,
             run: () => {
               choosing = false;
               if (profile !== current.profile) {
-                write(
-                  profile === "custom"
-                    ? { profile: "custom", baseProfile: current.baseProfile, overrides: {} }
-                    : { profile, baseProfile: profile, overrides: {} },
-                );
+                const reset = resets(profile);
+                write((stored) => {
+                  if (profile === "custom") return { ...stored, profile: "custom" };
+                  const overrides = reset ? {} : ownIntervals(stored);
+                  const plain = Object.keys(overrides).length === 0;
+                  return { profile: plain ? profile : "custom", baseProfile: profile, overrides };
+                });
               }
               host.refresh();
               host.select("profile");
@@ -303,7 +366,7 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
                       const ms = parseInterval(text);
                       if (ms === null)
                         host.status("Enter an interval such as 90, 2m or 1h", "warning");
-                      else override(current, { [key]: ms });
+                      else override({ [key]: ms });
                     },
                   ),
               }
@@ -317,9 +380,17 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
           label,
           value: policy[key] ? "on" : "off",
           tone: policy[key] ? "success" : "dim",
-          ...(custom ? { run: () => override(current, { [key]: !policy[key] }) } : {}),
+          ...(custom ? { run: () => override({ [key]: !policy[key] }) } : {}),
         });
       }
+      items.push({
+        kind: "row",
+        id: "keep-awake",
+        label: "Keep the computer awake while agents work",
+        value: keepAwake ? "on" : "off",
+        tone: keepAwake ? "success" : "dim",
+        run: () => setKeepAwake(!keepAwake),
+      });
       return { title: "background activity", items };
     },
   };

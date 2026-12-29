@@ -149,6 +149,37 @@ defmodule HalC2.Rpc do
     {:ok, %{"rows" => rows}}
   end
 
+  # The settled threads a client with a `settledLimit` was not sent (`HalC2.Shell.settled/1`),
+  # as shell rows: the next of the shelf, those a search finds, or named ones. A shelf is
+  # `[projectId, started by a plugin?, settledAt, threadId]`, past that thread or, with
+  # nulls, from its start.
+  def handle("hal-c2.settledThreads", input) do
+    ask =
+      case input do
+        %{"shelves" => shelves, "limit" => limit} when is_integer(limit) and limit > 0 ->
+          {:page,
+           Map.new(shelves, fn [project, plugin?, at, id] ->
+             {if(plugin?, do: {:plugin, project}, else: project), id && {at, id}}
+           end), limit}
+
+        %{"query" => query} when is_binary(query) ->
+          {:search, query}
+
+        %{"threadIds" => ids} when is_list(ids) ->
+          {:threads, ids}
+      end
+
+    {rows, left_out} = HalC2.Shell.settled(ask)
+    {threads, plugins} = HalC2.Shell.Settled.by_starter(left_out)
+
+    {:ok,
+     %{
+       "rows" => for({mc, id, kind, row} <- rows, do: [Atom.to_string(mc), id, kind, row]),
+       "settledLeftOut" => threads,
+       "settledPluginLeftOut" => plugins
+     }}
+  end
+
   # Moving a thread to another machine of the cluster (`HalC2.ThreadMove`), and finding
   # one that moved.
   def handle("hal-c2.moveThread", %{"threadId" => id, "machine" => machine} = input),
@@ -344,6 +375,9 @@ defmodule HalC2.Rpc do
   def handle("agentSessions.import", input), do: HalC2.AgentSessions.import_project(input)
   def handle("review.getDiffPreview", input), do: HalC2.Review.diff_preview(input)
   def handle("review.getDiffFileContents", input), do: HalC2.Review.file_contents(input)
+  def handle("review.getBranchCommits", input), do: HalC2.Review.branch_commits(input)
+  def handle("review.getCommitDiff", input), do: HalC2.Review.commit_diff(input)
+  def handle("review.getCommitLink", input), do: HalC2.Review.commit_link(input)
   def handle("pullRequests." <> method, input), do: HalC2.PullRequests.handle(method, input)
   def handle("plugins." <> method, input), do: HalC2.Plugins.handle(method, input)
 
@@ -435,6 +469,12 @@ defmodule HalC2.Rpc do
     if Process.whereis(HalC2.StorageCleanup),
       do: {:ok, HalC2.StorageCleanup.delete_now()},
       else: {:error, "storage cleanup is not running on this MC"}
+  end
+
+  def handle("hal-c2.threadDirectories", input) do
+    if Process.whereis(HalC2.DirectorySizes),
+      do: HalC2.DirectorySizes.read(input),
+      else: {:error, "directories are not measured on this MC"}
   end
 
   # Restarts the MC, as an update does; its service starts it again.
@@ -556,7 +596,7 @@ defmodule HalC2.Rpc do
     else
       {:error, :invalid_scope} -> {:error, "invalid pairing link scopes"}
       {:error, :busy} -> {:error, HalC2.Auth.describe(:busy)}
-      {:error, {:tailscale, message}} -> {:error, message}
+      {:error, {why, message}} when why in [:tailscale, :policy] -> {:error, message}
     end
   end
 
@@ -606,10 +646,11 @@ defmodule HalC2.Rpc do
   # changes something.
   @reads ~w(
     orchestration.getWorkflowScript orchestration.getTurnDiff orchestration.getFullThreadDiff
-    orchestration.getCommandOutput
+    orchestration.getCommandOutput orchestration.getFileChangeDiff
     orchestration.searchThreads orchestration.searchThread orchestration.getArchivedShellSnapshot
     orchestration.getThreadProjection server.getSettings hal-c2.readSettings hal-c2.threadRows
-    hal-c2.threadHistory hal-c2.threadFamily
+    hal-c2.threadHistory hal-c2.threadFamily hal-c2.settledThreads
+    hal-c2.threadDirectories
     hal-c2.placeThread hal-c2.registerPush hal-c2.unregisterPush
     server.getConfig server.probe server.discoverSourceControl server.getTraceDiagnostics
     server.getProcessDiagnostics server.getOpenShellStatus server.getHostResources server.getProcessResourceHistory
@@ -622,7 +663,7 @@ defmodule HalC2.Rpc do
     agentSessions.scan
     assets.createUrl mcpApps.toolInfo mcpApps.readResource vcs.refreshStatus vcs.listRefs preview.list device.list device.detail
     slack.status slack.manifest integrations.aws.status space.list space.files.list space.page.exportMarkdown space.page.history
-    space.page.version space.image.providers mermaid.render
+    space.page.version space.image.providers space.presence.update mermaid.render
     flow.nodeTypes flow.run.value flow.mermaid speech.backends mcpConnectors.projectConfigs
   )
   @pull_request_writes ~w(
@@ -866,7 +907,9 @@ defmodule HalC2.Rpc do
   end
 
   # Publishing over Tailscale opens the whole MC to the tailnet, as a pairing link there does.
-  def required_scope("space.page.publish", %{"tailscale" => true}), do: "access:write"
+  def required_scope(method, %{"tailscale" => true})
+      when method in ~w(space.page.publish space.deck.publish),
+      do: "access:write"
 
   def required_scope(method, _payload), do: required_scope(method)
 

@@ -43,6 +43,27 @@ describe("McSettingsDocument", () => {
     expect(reply.managedPolicy).toEqual(managedPolicy);
   });
 
+  it("reads the limits the machine's policy sets, a mode it does not know included", () => {
+    const managedPolicy = {
+      organization: "Acme",
+      lockedSettings: [],
+      limits: {
+        maxRuntimeMode: "a-later-mode",
+        providers: {
+          allowedDrivers: ["codex", "a-later-provider"],
+          lockedInstanceFields: { codex: ["config.binaryPath", "environment"] },
+        },
+        webhookTasks: false,
+        browserCookieImport: false,
+        telemetry: false,
+        clients: ["desktop", "a-later-client"],
+        updates: { mode: "a-later-mode", allowNightly: false },
+      },
+    };
+    const reply = decodeMcSettingsDocument({ settings: {}, version: 3, managedPolicy });
+    expect(reply.managedPolicy).toEqual(managedPolicy);
+  });
+
   it("reads an MC from before shared settings", () => {
     const reply = decodeMcSettingsDocument({ settings: {}, version: 0 });
     expect(reply).toEqual({ settings: {}, version: 0 });
@@ -121,6 +142,21 @@ describe("ServerSettings source control hosts", () => {
       },
     };
     expect(decodeServerSettingsPatch(patch)).toEqual(patch);
+  });
+});
+
+describe("ServerSettings offered source control hosts", () => {
+  it("reads and writes a switch per host, none where the user set none", () => {
+    const offeredSourceControlProviders = { gitlab: true, github: false };
+    expect(
+      decodeServerSettings({ offeredSourceControlProviders }).offeredSourceControlProviders,
+    ).toEqual(offeredSourceControlProviders);
+    expect(decodeServerSettings({}).offeredSourceControlProviders).toEqual({});
+    const patch = { offeredSourceControlProviders: { gitlab: false } };
+    expect(decodeServerSettingsPatch(patch)).toEqual(patch);
+    expect(() =>
+      decodeServerSettingsPatch({ offeredSourceControlProviders: { gitlab: null } }),
+    ).toThrow();
   });
 });
 

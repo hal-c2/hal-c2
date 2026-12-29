@@ -6,6 +6,7 @@ import {
   UsageLimitSourceId,
 } from "@hal-c2/contracts";
 import { describe, expect, it } from "bun:test";
+import * as DateTime from "effect/DateTime";
 
 import {
   type LimitAccount,
@@ -25,6 +26,7 @@ import {
 } from "./usageLimits.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
+const iso = (at: number) => DateTime.formatIso(DateTime.makeUnsafe(at));
 
 const window = {
   id: "five_hour",
@@ -631,6 +633,33 @@ describe("pools", () => {
     expect(accounts[0]?.displayName).toBe("claude-team-seat");
   });
 
+  it.each([
+    { on: ["http://hub.test:8317", "http://hub.test:8317"], accounts: 1 },
+    { on: ["http://hub.test:8317", "http://other.test:8317"], accounts: 2 },
+    // A loopback address is each machine's own.
+    { on: ["http://127.0.0.1:8317", "http://127.0.0.1:8317"], accounts: 2 },
+    { on: ["http://localhost:8317", "http://localhost:8317"], accounts: 2 },
+    { on: ["http://[::1]:8317", "http://[::1]:8317"], accounts: 2 },
+  ])("tells the hubs at $on apart by where they are", ({ on, accounts }) => {
+    const seat = {
+      id: "claude-team-seat.json",
+      driver: claude,
+      usageLimits: { checkedAt, windows: [window] },
+    };
+    const input = new Map(
+      on.map((endpoint, index) => [
+        EnvironmentId.make(`env-${index}`),
+        {
+          ...laptop,
+          serverConfig: { usageLimitSources: [{ ...source, endpoint, accounts: [seat] }] },
+        },
+      ]),
+    );
+    const collected = collectLimitAccounts(input);
+    expect(collected).toHaveLength(accounts);
+    expect(new Set(collected.map((account) => account.key)).size).toBe(accounts);
+  });
+
   it("pools windows by id across accounts and orders resets by when they land", () => {
     const input = new Map([
       [
@@ -852,6 +881,238 @@ describe("pooled account columns", () => {
     ];
     expect(keys(collectLimitPools(accounts, now)[0]!)).toEqual([["a", "b", "y", "z"]]);
     expect(keys(collectLimitPools(accounts.toReversed(), now)[0]!)).toEqual([["a", "b", "y", "z"]]);
+  });
+});
+
+describe("an account whose weekly allowance is spent", () => {
+  const session = {
+    id: "primary",
+    kind: "session",
+    label: "5-hour",
+    usedPercent: 0 as number,
+    windowDurationMins: 300,
+    resetsAt: "2026-09-03T14:00:00.000Z" as string | undefined,
+  } as const;
+  const week = {
+    id: "secondary",
+    kind: "weekly",
+    label: "Weekly",
+    usedPercent: 100,
+    windowDurationMins: 7 * 24 * 60,
+    resetsAt: "2026-09-06T12:00:00.000Z",
+  } as const;
+  const account = (key: string, windows: LimitAccount["limits"]["windows"]): LimitAccount => ({
+    resets: [],
+    key,
+    driver: ProviderDriverKind.make("codex"),
+    displayName: key,
+    email: undefined,
+    plan: undefined,
+    accentColor: undefined,
+    environments: [],
+    sourceLabel: null,
+    redeem: null,
+    limits: { checkedAt: "2026-09-03T11:00:00.000Z", windows },
+  });
+  const free = account("free", [session, { ...week, usedPercent: 20 }]);
+  const pool = (...accounts: LimitAccount[]) => collectLimitPools(accounts, now)[0]!.windows[0]!;
+  const back = (own: Partial<typeof session>, weekly = {}) => {
+    const row = pool(
+      free,
+      account("spent", [
+        { ...session, ...own },
+        { ...week, ...weekly },
+      ]),
+    );
+    return row.resets
+      .filter((reset) => reset.member.account.key === "spent")
+      .map((reset) => [iso(reset.at), reset.restoresPercent]);
+  };
+
+  it("adds no session quota to the pool, and says when it is back", () => {
+    const row = pool(free, account("spent", [session, week]));
+    // One account has all of its session left and the other none: half the pool.
+    expect(row.remainingPercent).toBe(50);
+    const spent = row.members.find((member) => member.account.key === "spent");
+    expect(spent).toMatchObject({ weeklySpent: true, window: { usedPercent: 100 } });
+    expect(formatResetsIn(spent!.window, now)).toBe("resets in 3d 0h");
+    // Its session clock runs on, but it says nothing about a session that cannot be used.
+    expect(elapsedShare(spent!.window, now)).toBeNull();
+    // The other account is three fifths through its window having used none of it.
+    expect(row.pace).toBe("under");
+  });
+
+  it("gives back what the weekly reset frees, and no sooner than the session allows", () => {
+    // The session resets before the week does: all of it, half the pool, is back with the week.
+    expect(back({ usedPercent: 30 })).toEqual([["2026-09-06T12:00:00.000Z", 50]]);
+    // Spent past the weekly reset, the session is back at its own.
+    const later = "2026-09-06T14:00:00.000Z";
+    expect(back({ usedPercent: 100, resetsAt: later })).toEqual([[later, 50]]);
+    // Partly spent past it, the week gives back the 70% it still has: 35 points of the pool.
+    expect(back({ usedPercent: 30, resetsAt: later })).toEqual([["2026-09-06T12:00:00.000Z", 35]]);
+  });
+
+  it("estimates nothing without a weekly reset to come", () => {
+    expect(back({}, { resetsAt: undefined })).toEqual([]);
+    expect(back({}, { resetsAt: "2026-09-03T11:00:00.000Z" })).toEqual([]);
+    expect(back({ usedPercent: 100, resetsAt: undefined })).toEqual([]);
+  });
+
+  it("keeps the session of a Claude account that spent one model's week", () => {
+    const row = pool(free, account("opus", [session, { ...week, id: "seven_day_opus" }]));
+    expect(row.remainingPercent).toBe(100);
+    expect(row.members.some((member) => member.weeklySpent)).toBe(false);
+  });
+});
+
+describe("pooled limits of plans of different sizes", () => {
+  type Kind = "session" | "weekly" | "monthly";
+  const account = (
+    key: string,
+    driver: string,
+    plan: string | undefined,
+    usedPercent: number,
+    hoursLeft: number | null,
+    kind: Kind,
+  ): LimitAccount => ({
+    key,
+    driver: ProviderDriverKind.make(driver),
+    displayName: key,
+    email: undefined,
+    plan,
+    accentColor: undefined,
+    environments: [],
+    sourceLabel: null,
+    redeem: null,
+    resets: [],
+    limits: {
+      checkedAt: iso(now),
+      windows: [
+        {
+          id: kind,
+          kind,
+          label: kind,
+          usedPercent,
+          windowDurationMins: 600,
+          ...(hoursLeft === null ? {} : { resetsAt: iso(now + hoursLeft * 3_600_000) }),
+        },
+      ],
+    },
+  });
+  const pooled = (accounts: LimitAccount[]) => {
+    const [found] = collectLimitPools(accounts, now)[0]!.windows;
+    return {
+      left: found!.remainingPercent,
+      pace: found!.pace,
+      restores: Object.fromEntries(
+        found!.resets.map((reset) => [reset.member.account.key, reset.restoresPercent]),
+      ),
+    };
+  };
+  const pair = (driver: string, big: string | undefined, small: string, kind: Kind = "session") =>
+    pooled([
+      account("big", driver, big, 100, 9, kind),
+      account("small", driver, small, 0, 1, kind),
+    ]);
+  const PLUS = "ChatGPT Plus Subscription";
+
+  it("counts each Codex account by its plan's capacity, session and week", () => {
+    for (const kind of ["session", "weekly"] as const)
+      expect(pair("codex", "ChatGPT Pro 200 Subscription", PLUS, kind)).toEqual({
+        left: 5,
+        // The big plan's clock counts as its quota does: 95% spent, a seventh elapsed.
+        pace: "ahead",
+        restores: { big: 95, small: 0 },
+      });
+    expect(pair("codex", "ChatGPT Pro 100 Subscription", PLUS).left).toBe(17);
+  });
+
+  it("weighs the clock by the same shares as the spend", () => {
+    // Evenly, 50% used and 50% elapsed would read as on pace.
+    expect(
+      pooled([
+        account("big", "codex", "ChatGPT Pro 200 Subscription", 50, 1, "session"),
+        account("small", "codex", PLUS, 50, 9, "session"),
+      ]).pace,
+    ).toBe("under");
+    // An account with no clock has no say in the pace, whatever its size.
+    expect(
+      pooled([
+        account("big", "codex", "ChatGPT Pro 200 Subscription", 100, null, "session"),
+        account("small", "codex", PLUS, 50, 5, "session"),
+      ]).pace,
+    ).toBe("on");
+  });
+
+  it("counts Claude accounts by their plan in the session alone", () => {
+    const [ultra, max, pro] = ["Ultra", "Max", "Pro"].map((plan) => `Claude ${plan} Subscription`);
+    expect(pair("claudeAgent", ultra, pro!).left).toBe(5);
+    expect(pair("claudeAgent", ultra, max!).left).toBe(20);
+    expect(pair("claudeAgent", ultra, pro!, "weekly").left).toBe(50);
+  });
+
+  it("counts every account the same once one plan's capacity is unknown", () => {
+    const even = { left: 50, restores: { big: 50, small: 0 } };
+    expect(pair("codex", undefined, PLUS)).toMatchObject(even);
+    expect(pair("codex", "ChatGPT Business Subscription", PLUS)).toMatchObject(even);
+    expect(pair("codex", "ChatGPT Pro 200 Subscription", PLUS, "monthly")).toMatchObject(even);
+    expect(
+      pair("claudeAgent", "Claude Team Subscription", "Claude Pro Subscription"),
+    ).toMatchObject(even);
+    expect(pair("grok", "ChatGPT Pro 200 Subscription", PLUS)).toMatchObject(even);
+    const three = pooled([
+      account("big", "codex", "ChatGPT Pro 200 Subscription", 100, 9, "session"),
+      account("small", "codex", PLUS, 0, 1, "session"),
+      account("unknown", "codex", undefined, 0, 1, "session"),
+    ]);
+    expect(three).toMatchObject({ left: 67, restores: { big: 33 } });
+  });
+});
+
+describe("the plan of an account several environments report", () => {
+  const read = (label: string, minutesAgo: number, plan: string | undefined) => ({
+    entry: { target: { label } },
+    serverConfig: {
+      providers: [
+        provider({
+          auth: {
+            status: "authenticated",
+            email: "me@example.com",
+            ...(plan === undefined ? {} : { label: plan }),
+          },
+          usageLimits: {
+            checkedAt: iso(now - minutesAgo * 60_000),
+            windows: [window],
+          },
+        }),
+      ],
+    },
+  });
+  const planOf = (...reads: ReturnType<typeof read>[]) =>
+    collectLimitAccounts(
+      new Map(reads.map((each, at) => [EnvironmentId.make(`env-${at}`), each])),
+    ).map((account) => account.plan);
+
+  it("is the one the freshest read names, whichever comes first", () => {
+    const old = read("laptop", 60, "Team");
+    const fresh = read("server", 1, "Max");
+    expect(planOf(old, fresh)).toEqual(["Max"]);
+    expect(planOf(fresh, old)).toEqual(["Max"]);
+  });
+
+  it("is kept when a fresher read names none", () => {
+    const old = read("laptop", 60, "Team");
+    const middle = read("server", 30, "Max");
+    const silent = read("phone", 1, undefined);
+    for (const order of [
+      [old, middle, silent],
+      [old, silent, middle],
+      [middle, old, silent],
+      [middle, silent, old],
+      [silent, old, middle],
+      [silent, middle, old],
+    ])
+      expect(planOf(...order)).toEqual(["Max"]);
   });
 });
 

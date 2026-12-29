@@ -34,7 +34,7 @@ import { chooseInPicker, select } from "./controls.steps.ts";
 
 const settled = { settledOverride: "settled", settledAt: "2026-07-15T11:00:00.000Z" } as const;
 
-async function openFilter(ctx: World): Promise<void> {
+export async function openFilter(ctx: World): Promise<void> {
   await ui(ctx);
   const { renderable } = findObject(ctx, "sidebarProjectScope") as unknown as {
     renderable: { x: number; y: number };
@@ -44,7 +44,7 @@ async function openFilter(ctx: World): Promise<void> {
 }
 
 /** Space on each project, as the picker's hint says. */
-async function add(ctx: World, ...projects: string[]): Promise<void> {
+export async function addToFilter(ctx: World, ...projects: string[]): Promise<void> {
   expect(select(ctx).hint).toContain("Space add/remove");
   for (const project of projects) {
     const target = select(ctx).options.findIndex((option) => option.label === project);
@@ -81,7 +81,7 @@ step("the environment also has the project {string}", (ctx: World, title: string
 step("the user opens the project filter", openFilter);
 
 step("the user adds {string} and {string} to the filter", (ctx: World, a: string, b: string) =>
-  add(ctx, a, b),
+  addToFilter(ctx, a, b),
 );
 
 step("the filter is still open", async (ctx: World) => {
@@ -149,7 +149,7 @@ step("the thread list groups both under one {string}", async (ctx: World, title:
   // One machine's checkout can still be listed alone, and taken out of the two.
   await openFilter(ctx);
   expect(select(ctx).options.filter(({ checked }) => checked)).toHaveLength(3);
-  await add(ctx, `${title} · server`);
+  await addToFilter(ctx, `${title} · server`);
   expect(listedTitles(ctx)).toEqual(["Fix on laptop"]);
   await pressKey(ctx, "Esc");
   expect(await snapshot(ctx)).toContain(`Project ${title} · laptop`);
@@ -172,11 +172,51 @@ step("the user scoped the list to {string} and {string}", async (ctx: World, a, 
     projectFilter: fileProjectFilter(NodePath.join(dir, "filter.json"), "env-local"),
   };
   await openFilter(ctx);
-  await add(ctx, a, b);
+  await addToFilter(ctx, a, b);
   await pressKey(ctx, "Esc");
 });
 
 step("the user searches threads for {string}", (ctx: World, query: string) => filterBy(ctx, query));
+
+// --- Searching by branch ----------------------------------------------------------------
+
+interface BranchWorld extends World {
+  /** What each search of the last step listed, by what was typed. */
+  foundBy?: Record<string, string[]>;
+}
+
+step(
+  "a thread {string} in project {string} runs on the flat temporary branch {string}",
+  async (ctx: World, title: string, project: string, branch: string) => {
+    const { threads } = env(ctx);
+    addProject(ctx, project);
+    addThread(ctx, title, { project, branch });
+    // One that names what is typed, so a search is seen to work.
+    addThread(ctx, "Leave t3", { project, branch: "main" });
+    expect(threads.length).toBeGreaterThan(1);
+    await ui(ctx);
+  },
+);
+
+for (const words of ["searches threads for", "searches for"])
+  step(`the user ${words} {string} or {string}`, async (ctx: BranchWorld, ...queries: string[]) => {
+    ctx.foundBy = {};
+    for (const query of queries) {
+      if (sidebar(ctx).filter !== "") await pressKey(ctx, "Esc");
+      await filterBy(ctx, query);
+      expect(sidebar(ctx).filter).toBe(query);
+      ctx.foundBy[query] = listedTitles(ctx);
+    }
+  });
+
+step("{string} is not matched by its temporary branch prefix", (ctx: BranchWorld) => {
+  expect(Object.values(ctx.foundBy!)).toEqual([["Leave t3"], ["Leave t3"]]);
+});
+
+step("{string} is found by the hex part of its branch", async (ctx: BranchWorld, title: string) => {
+  expect(Object.values(ctx.foundBy!)).toEqual([[title], [title]]);
+  expect(await snapshot(ctx)).toContain(title);
+});
 
 step("only matching threads from {string} and {string} are found", (ctx: World, a, b) =>
   expectFrom(ctx, [a, b], (thread) => thread.title.includes("cart")),
@@ -193,33 +233,34 @@ step(
     );
     expect(sidebar(ctx).settledTotal).toBe(2);
 
-    // A draft starts in the filter's first project, and one of another project is not counted.
-    for (const [project, drafts] of [
-      [a, 1],
-      ["shop", 0],
-    ] as const) {
+    // A draft in one of the filter's projects is counted, and still is once it is left; one of
+    // another project is not.
+    const counted = `local:${projectNamed(ctx, a).id}`;
+    for (const project of [a, "shop"]) {
       const { id } = projectNamed(ctx, project);
       ctx.host!.dispatch("thread.new", { projectKey: `local:${id}` });
       await settle(ctx);
       await typeText(ctx, "Half written");
       await settle(ctx);
       expect(ctx.host!.state.get("newThread")).toMatchObject({ projectName: project });
-      expect(sidebar(ctx).drafts).toHaveLength(drafts);
-      expect((await snapshot(ctx)).includes(`New thread · ${project}`)).toBe(drafts === 1);
+      expect(sidebar(ctx).drafts.map((draft) => draft.projectKey)).toEqual([counted]);
+      expect((await snapshot(ctx)).includes(`New thread · ${project}`)).toBe(project === a);
       ctx.host!.dispatch("newThread.cancel");
       await settle(ctx);
     }
   },
 );
 
-step("the user restarts the app", async (ctx: World) => {
+export async function restart(ctx: World): Promise<void> {
   for (const cleanup of ctx.cleanups.splice(0).toReversed()) await cleanup();
   delete ctx.app;
   delete ctx.host;
   delete ctx.fake;
   env(ctx).connected = false;
   await ui(ctx);
-});
+}
+
+step("the user restarts the app", restart);
 
 step("the list is scoped to {string} and {string}", (ctx: World, a: string, b: string) =>
   expectFrom(ctx, [a, b]),

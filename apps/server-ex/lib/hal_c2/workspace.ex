@@ -1066,7 +1066,7 @@ defmodule HalC2.Workspace do
     # `:ripgrep` names the executable; nil searches with git grep (tests).
     rg = Application.get_env(:hal_c2, :ripgrep, "rg")
 
-    if rg = rg && System.find_executable(rg),
+    if rg = rg && HalC2.Executable.find(rg),
       do: ripgrep(rg, root, query, regex, input),
       else: git_grep(root, query, regex, input)
   end

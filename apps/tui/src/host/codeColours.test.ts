@@ -43,6 +43,9 @@ describe("fenceFiletype", () => {
     expect(fenceFiletype("qml")).toBe("qml");
     expect(fenceFiletype("sh")).toBe("bash");
     expect(fenceFiletype("rs")).toBe("rust");
+    expect(fenceFiletype("luau")).toBe("lua");
+    expect(fenceFiletype("nasm")).toBe("asm");
+    expect(fenceFiletype("xslt")).toBe("xml");
     expect(fenceFiletype("")).toBeNull();
     expect(fenceFiletype("mermaid")).toBeNull();
   });
@@ -63,6 +66,17 @@ describe("the grammars the terminal client carries", () => {
     expect(words.get("true")).toEqual(THEME.number);
     expect(words.get("nil")).toEqual(THEME.number);
     expect(words.get("?a")).toEqual(THEME.string);
+  });
+
+  it("colours an assembly instruction, a Luau keyword and an XSL tag with its attribute", async () => {
+    const assembly = await wordColours("nasm", "mov eax, 60");
+    expect(assembly.get("mov")).toEqual(THEME.function);
+    expect(assembly.get("60")).toEqual(THEME.number);
+    expect((await wordColours("luau", "local a = nil")).get("local")).toEqual(THEME.keyword);
+    const tag = await wordColours("xsl", '<xsl:template match="cart"/>');
+    expect(tag.get("xsl:template")).toEqual(THEME.keyword);
+    expect(tag.get("match")).toEqual(THEME.type);
+    expect(tag.get('"cart"')).toEqual(THEME.string);
   });
 
   it("colours a lowercase Python annotation as a type", async () => {
@@ -153,6 +167,27 @@ describe("createCodeColours", () => {
     expect(code.reads).toHaveLength(33);
     colours.lines("ts", block(0), true, THEME);
     expect(code.reads).toHaveLength(34);
+  });
+
+  it("draws once for blocks read together, and reads only the new one past the most kept", async () => {
+    const code = reader();
+    const colours = createCodeColours(code.read);
+    let count = 300;
+    let draws = 0;
+    const draw = () => {
+      draws += 1;
+      for (let n = 0; n < count; n++) colours.lines("ts", `const x${n}_ = 1;`, true, THEME);
+    };
+    colours.listen(draw);
+    draw();
+    code.release();
+    await colours.settled();
+    expect([draws, code.reads.length]).toEqual([2, 300]);
+    count += 1;
+    draw();
+    code.release();
+    await colours.settled();
+    expect([draws, code.reads.length]).toEqual([4, 301]);
   });
 
   it("keeps a language without a grammar plain without asking again as it grows", async () => {

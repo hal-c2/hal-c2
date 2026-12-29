@@ -6,22 +6,21 @@
 // relative to features/, default "tui/**"). Steps live in support/steps/ and steps/
 // (`*.steps.ts`); see steps.ts for how they are written.
 import { describe, test } from "bun:test";
-import { Glob } from "bun";
 import * as NodeFS from "node:fs";
-import * as NodePath from "node:path";
-import { generateMessages } from "@cucumber/gherkin";
-import {
-  IdGenerator,
-  SourceMediaType,
-  type GherkinDocument,
-  type Pickle,
-} from "@cucumber/messages";
+import type { GherkinDocument, Pickle } from "@cucumber/messages";
 
 // Before anything builds a renderable.
 import "./support/compactInspect.ts";
-import { matchStep, type StepContext } from "./steps.ts";
+import {
+  featureFiles,
+  isBacklog,
+  isSelected,
+  loadSteps,
+  readFeature,
+  tagsOf,
+} from "./scenarios.ts";
+import { matchStep, type StepContext, withCleanups } from "./steps.ts";
 
-const FEATURES_ROOT = NodePath.resolve(import.meta.dir, "../../../features");
 // A hang guard above the longest chain of process waits in tui/launch.feature
 // (launchWorld.ts): a scenario fails by not finishing, never by being slow.
 const SCENARIO_TIMEOUT_MS = 90_000;
@@ -33,27 +32,6 @@ function selectedPatterns(): string[] {
   const dashDash = process.argv.indexOf("--");
   const fromArgs = dashDash >= 0 ? process.argv.slice(dashDash + 1) : [];
   return fromArgs.length > 0 ? fromArgs : ["tui/**"];
-}
-
-function featureFiles(patterns: ReadonlyArray<string>): string[] {
-  const files = new Set<string>();
-  for (const raw of patterns) {
-    const pattern = raw.replace(/^(\.\/)?features\//, "");
-    const glob = pattern.endsWith(".feature")
-      ? pattern
-      : `${pattern.replace(/\/?\*\*$/, "").replace(/\/$/, "")}/**/*.feature`;
-    for (const file of new Glob(glob).scanSync({ cwd: FEATURES_ROOT })) files.add(file);
-  }
-  return [...files].toSorted();
-}
-
-async function loadSteps(): Promise<void> {
-  for (const dir of ["support/steps", "steps"]) {
-    const cwd = NodePath.join(import.meta.dir, dir);
-    if (!NodeFS.existsSync(cwd)) continue;
-    const files = [...new Glob("**/*.steps.ts").scanSync({ cwd })].toSorted();
-    for (const file of files) await import(NodePath.join(cwd, file));
-  }
 }
 
 /** Step id → keyword and line, for Cucumber-style failure messages. */
@@ -77,19 +55,13 @@ function snippet(text: string): string {
   return `step(${JSON.stringify(pattern)}, async (ctx) => {\n    // ...\n  });`;
 }
 
-const isSelected = (tags: ReadonlyArray<string>) =>
-  (tags.includes("@tui") || tags.includes("@shared")) && !tags.includes("@dropped");
-
-const isBacklog = (tags: ReadonlyArray<string>) =>
-  tags.includes("@backlog") || tags.includes("@backlog-tui");
-
 async function runPickle(
   uri: string,
   pickle: Pickle,
   locations: ReturnType<typeof stepLocations>,
 ): Promise<void> {
-  let ctx: StepContext = { tags: pickle.tags.map((tag) => tag.name), cleanups: [] };
-  try {
+  let ctx: StepContext = { tags: tagsOf(pickle), cleanups: [] };
+  const runSteps = async () => {
     for (const pickleStep of pickle.steps) {
       const where = locations.get(pickleStep.astNodeIds[0] ?? "");
       const label = `${where?.keyword ?? "*"} ${pickleStep.text}`;
@@ -114,41 +86,34 @@ async function runPickle(
         if (next && typeof next === "object") ctx = next;
       } catch (error) {
         if (error instanceof Error) {
-          error.message = `${label}\n  (features/${uri}:${where?.line ?? "?"})\n${error.message}`;
+          // A schema's error reads its message through a getter: assigning to it throws.
+          Object.defineProperty(error, "message", {
+            value: `${label}\n  (features/${uri}:${where?.line ?? "?"})\n${error.message}`,
+          });
         }
         throw error;
       }
     }
-  } finally {
-    const cleanups = (ctx.cleanups ?? []) as Array<() => unknown>;
-    for (const cleanup of cleanups.toReversed()) await cleanup();
-  }
+  };
+  await withCleanups(runSteps, () => (ctx.cleanups ?? []) as Array<() => unknown>);
 }
 
 await loadSteps();
 
 for (const uri of featureFiles(selectedPatterns())) {
-  const source = NodeFS.readFileSync(NodePath.join(FEATURES_ROOT, uri), "utf8");
-  const envelopes = generateMessages(source, uri, SourceMediaType.TEXT_X_CUCUMBER_GHERKIN_PLAIN, {
-    includeGherkinDocument: true,
-    includePickles: true,
-    newId: IdGenerator.incrementing(),
-  });
-  const parseError = envelopes.find((envelope) => envelope.parseError)?.parseError;
-  const document = envelopes.find((envelope) => envelope.gherkinDocument)?.gherkinDocument;
-  const pickles = envelopes.flatMap((envelope) => (envelope.pickle ? [envelope.pickle] : []));
+  const { document, pickles, parseError } = readFeature(uri);
   const locations = stepLocations(document);
 
   describe(uri, () => {
     if (parseError) {
       test("parses", () => {
-        throw new Error(`features/${uri}: ${parseError.message}`);
+        throw new Error(`features/${uri}: ${parseError}`);
       });
       return;
     }
     const seen = new Map<string, number>();
     for (const pickle of pickles) {
-      const tags = pickle.tags.map((tag) => tag.name);
+      const tags = tagsOf(pickle);
       if (!isSelected(tags)) continue;
       // Outline examples share a name; number the repeats.
       const count = (seen.get(pickle.name) ?? 0) + 1;

@@ -1,17 +1,20 @@
 defmodule HalC2.Mcp.Tools.Pages do
   @moduledoc """
-  MCP tools that read and write the pages of a Space (`HalC2.Space`), for
+  MCP tools that read and write the pages and slide decks of a Space (`HalC2.Space`), for
   `HalC2.Mcp.Tools`. Spaces belong to the environment, so any thread's agent may
   use them; what it writes names the thread as its author, and what it reads or writes
   puts it on that page (`HalC2.Space.Presence`).
   """
 
   alias HalC2.{Space, StreamState}
-  alias HalC2.Space.{Files, Pages, Presence}
+  alias HalC2.Space.{Decks, Files, Images, Pages, Presence}
 
   @tools ~w(hal_c2_page_list hal_c2_page_read hal_c2_page_search hal_c2_page_links
             hal_c2_space_dead_links hal_c2_page_block_insert hal_c2_page_block_update
-            hal_c2_page_block_delete hal_c2_page_open_file hal_c2_space_files_scan)
+            hal_c2_page_block_delete hal_c2_page_comment_reply hal_c2_page_open_file
+            hal_c2_space_files_scan hal_c2_deck_read hal_c2_deck_create
+            hal_c2_deck_slide_insert hal_c2_deck_slide_update hal_c2_deck_slide_move
+            hal_c2_deck_slide_delete)
 
   def tools, do: @tools
 
@@ -82,10 +85,22 @@ defmodule HalC2.Mcp.Tools.Pages do
     )
   end
 
+  def run(
+        "hal_c2_page_comment_reply",
+        %{"spaceId" => s, "commentId" => c, "body" => body},
+        caller
+      ) do
+    with {:ok, comment} <- Space.reply_to_comment(s, c, body, author(caller)) do
+      touched(caller, s, comment["pageId"])
+      {:ok, %{"comment" => comment}}
+    end
+    |> reply()
+  end
+
   def run("hal_c2_page_open_file", %{"relativePath" => path} = args, caller) do
-    with {:ok, %{"spaceId" => s, "page" => page} = opened} <-
-           Space.open_file(project(args, caller), path, author(caller)) do
-      touched(caller, s, page["id"])
+    with {:ok, opened} <- Space.open_file(project(args, caller), path, author(caller)) do
+      # Only a page shows who is on it.
+      with %{"spaceId" => s, "page" => page} <- opened, do: touched(caller, s, page["id"])
       {:ok, opened}
     end
     |> reply()
@@ -111,6 +126,46 @@ defmodule HalC2.Mcp.Tools.Pages do
     end
     |> reply()
   end
+
+  # --- slide decks ---------------------------------------------------------------------
+
+  def run("hal_c2_deck_read", %{"spaceId" => s, "deckId" => d}, _caller) do
+    with {:ok, %{deck: deck, slides: slides}} <- Space.deck(s, d),
+         {:ok, state} <- Space.state(s) do
+      images = for image <- Images.live(state), do: Map.take(image, ~w(id name))
+      {:ok, %{"deck" => deck, "slides" => slides, "images" => images}}
+    end
+    |> reply()
+  end
+
+  def run("hal_c2_deck_create", %{"spaceId" => s, "fromPageId" => page}, caller),
+    do: s |> Space.create_deck_from_page(page, author(caller)) |> made(s)
+
+  def run("hal_c2_deck_create", %{"spaceId" => s, "title" => title}, caller),
+    do: s |> Space.create_deck(title, author(caller)) |> made(s)
+
+  def run("hal_c2_deck_slide_insert", %{"spaceId" => s, "deckId" => d} = args, caller) do
+    spec = Map.take(args, ~w(title body imageId))
+
+    s
+    |> Space.insert_slide(d, spec, Map.get(args, "afterSlideId", :last), author(caller))
+    |> edited("slide")
+  end
+
+  def run("hal_c2_deck_slide_update", %{"spaceId" => s, "slideId" => id} = args, caller) do
+    fields = Map.take(args, ~w(title body imageId))
+    s |> Space.update_slide(id, fields, author(caller)) |> edited("slide")
+  end
+
+  def run(
+        "hal_c2_deck_slide_move",
+        %{"spaceId" => s, "slideId" => id, "afterSlideId" => after_id},
+        caller
+      ),
+      do: s |> Space.move_slide(id, after_id, author(caller)) |> edited("slide")
+
+  def run("hal_c2_deck_slide_delete", %{"spaceId" => s, "slideId" => id}, caller),
+    do: s |> Space.delete_slide(id, author(caller)) |> edited("slideId")
 
   def run(name, _args, _caller),
     do: {:error, "invalid_request", "#{name} is missing a required argument."}
@@ -266,8 +321,27 @@ defmodule HalC2.Mcp.Tools.Pages do
   defp with_pages(space) do
     {:ok, state} = Space.state(space["id"])
     pages = for page <- Pages.live(state), do: Map.take(page, ~w(id title parentPageId))
-    space |> Map.take(~w(id name)) |> Map.put("pages", pages)
+    decks = for deck <- Decks.live(state), do: Map.take(deck, ~w(id title))
+    space |> Map.take(~w(id name)) |> Map.merge(%{"pages" => pages, "decks" => decks})
   end
+
+  # A new deck with the slides it starts with, for the agent to write in.
+  defp made({:ok, deck}, space), do: run("hal_c2_deck_read", ref(space, deck), nil)
+  defp made(refused, _space), do: reply(refused)
+
+  defp ref(space, deck), do: %{"spaceId" => space, "deckId" => deck["id"]}
+
+  # An edit of a deck. One the deck's file won over is nowhere: a deck keeps no versions.
+  defp edited({:ok, result, :file_won}, key) do
+    note =
+      "The deck is a project file that had changed, and the file won: this edit was not made. " <>
+        "Read the deck again before you edit it."
+
+    {:ok, %{key => result, "fileWon" => true, "note" => note}}
+  end
+
+  defp edited({:ok, result}, key), do: {:ok, %{key => result}}
+  defp edited(refused, _key), do: reply(refused)
 
   defp block(result, caller, space) do
     with {:ok, block} <- result do

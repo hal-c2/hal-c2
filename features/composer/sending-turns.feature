@@ -129,7 +129,7 @@ Feature: Sending a thread's turns to its MC
 
     # Upstream #35076: a send the host never answered spun forever, and pressing Enter a second
     # time while a send was in flight was silently ignored.
-    @backlog @shared @desktop @priority-high
+    @shared @backlog-desktop @backlog-mobile @desktop @priority-high
     Scenario: A send the host never answers times out after 60 seconds and refuses duplicate sends visibly
       Given the host stops answering a message dispatch
       When the user presses Send again while the first send is still in flight

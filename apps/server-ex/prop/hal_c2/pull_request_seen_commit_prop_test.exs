@@ -42,6 +42,7 @@ defmodule HalC2.PullRequestSeenCommitPropTest do
               HalC2.Streams,
               HalC2.Shell,
               HalC2.PullRequests.Refreshes,
+              HalC2.PullRequests.Reads,
               {Pull, files: Map.new(@paths, &{&1, "x"})}
             ])
 
@@ -90,7 +91,9 @@ defmodule HalC2.PullRequestSeenCommitPropTest do
             {oneof(["github", "azure-devops"]), "enable-auto-merge"}
           ]) do
       fault = frequency([{4, nil}, {1, :refused}, {1, :lost}])
-      {:call, __MODULE__, :run, [host, action, seen(state), fault]}
+      # GitHub takes auto-merge only while something is waited for.
+      waits? = if action == "merge", do: boolean(), else: true
+      {:call, __MODULE__, :run, [host, action, seen(state), fault, waits?]}
     end
   end
 
@@ -126,7 +129,7 @@ defmodule HalC2.PullRequestSeenCommitPropTest do
   defp named_too(:any, _seen), do: :any
   defp named_too(commits, seen), do: [seen | commits]
 
-  def postcondition(_state, {:call, _, :run, [_, action, seen, _]}, {reply, before, now}) do
+  def postcondition(_state, {:call, _, :run, [_, action, seen, _, _]}, {reply, before, now}) do
     mine? = now.merged != before.merged
     arranged? = now.auto != before.auto
 
@@ -204,7 +207,8 @@ defmodule HalC2.PullRequestSeenCommitPropTest do
   def read_again, do: Pull.state().head
   def merge_elsewhere, do: Pull.merge_elsewhere()
 
-  def run(host, action, seen, fault) do
+  def run(host, action, seen, fault, waits?) do
+    Pull.waits(waits?)
     if host == "azure-devops", do: Pull.push_waiting()
     before = Pull.state()
     input = %{"action" => action, "mergeMethod" => "squash"}
@@ -219,7 +223,8 @@ defmodule HalC2.PullRequestSeenCommitPropTest do
     reply = asking(fault, fn -> PullRequests.set_files_viewed(input) end)
     # The marks are read with nothing moving.
     Pull.push_waiting()
-    {:ok, nil} = PullRequests.invalidate(%{})
+    # Only the marks are read again: what is remembered of the files' versions stays.
+    {:ok, nil} = PullRequests.invalidate(%{"filesViewedOnly" => true})
     {:ok, %{"files" => marks}} = PullRequests.files_viewed(Pull.ref(host))
     {reply, Map.new(marks, &{&1["path"], &1["state"]}), Pull.state()}
   end

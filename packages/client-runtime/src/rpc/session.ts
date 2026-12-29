@@ -1,4 +1,5 @@
 import {
+  type OrchestrationV2ShellSnapshot,
   type ServerConfig,
   type PluginEntry,
   type ServerConfigStreamEvent,
@@ -46,7 +47,7 @@ import { environmentMismatchError } from "../connection/errors.ts";
 import { SHAPE_PROTOCOL_VERSION } from "../connection/compatibility.ts";
 import type { EntityStreamFrame } from "../state/streamEntities.ts";
 import { connectV3Session, ThreadResumes } from "../v3/session.ts";
-import { ShellRows } from "../v3/shellShape.ts";
+import { type SettledAsk, ShellRows } from "../v3/shellShape.ts";
 
 const SOCKET_OPEN_TIMEOUT = "15 seconds";
 
@@ -65,10 +66,22 @@ export interface RpcSession {
   readonly probe: Effect.Effect<void, ConnectionAttemptError>;
   readonly closed: Effect.Effect<never, ConnectionAttemptError>;
   /**
+   * Whether a command sent over this session's connection, to any environment on it, is still
+   * running: its result is lost if the connection closes now. Only protocol-3 sessions say.
+   */
+  readonly busy?: () => boolean;
+  /**
    * Calls a method only an MC serves (`hal-c2.*`, outside the RPC contract); it
    * fails with the MC's message. Absent on a TypeScript server's session.
    */
   readonly mcCall?: (method: string, payload: unknown) => Effect.Effect<unknown, Error>;
+  /**
+   * Reads settled threads the shell left out (`OrchestrationV2ShellSnapshot.settledLeftOut`)
+   * into it: the next of some projects', those a search finds, or named threads. Nothing
+   * happens when none were left out. Gives the ids of those it read. Only protocol-3
+   * sessions have it.
+   */
+  readonly readSettled?: (ask: SettledAsk) => Effect.Effect<ReadonlyArray<string>, Error>;
   /**
    * Asks for the turns before the window of an open thread subscription. They arrive
    * on that subscription as a snapshot of the longer thread. Only protocol-3
@@ -96,6 +109,12 @@ export interface RpcSession {
    * is subscribed to (the MC says so there). Absent on a TypeScript server's session.
    */
   readonly mcMembers?: Stream.Stream<void>;
+  /**
+   * The shell of another machine of the cluster as the MC last heard it, also while that
+   * machine is away: at once and on every change, while the shell is subscribed to. Its
+   * settled threads left out are not counted. Only protocol-3 sessions have it.
+   */
+  readonly peerShell?: (environmentId: string) => Stream.Stream<OrchestrationV2ShellSnapshot>;
   /**
    * The frames of one of the MC's entity streams (`spaces`, `space:<id>`): a
    * snapshot, then its events, for as long as it is consumed. Fails with the MC's

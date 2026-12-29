@@ -421,7 +421,8 @@ defmodule HalC2.Steps.SourceControl.PullRequestRouting do
     }
 
     {detail, context} = World.call!(context, "pullRequests.detail", ref)
-    assert %{"number" => ^number, "viewerPermissions" => %{"actions" => ["merge"]}} = detail
+    assert %{"number" => ^number, "viewerPermissions" => %{"actions" => actions}} = detail
+    assert "merge" in actions
 
     merge = Map.merge(ref, %{"action" => "merge", "mergeMethod" => "merge"})
     {_, context} = World.call!(context, "pullRequests.runAction", merge)

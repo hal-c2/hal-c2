@@ -1,8 +1,12 @@
 // The workspace file browser (palette → Browse files), host side. It takes the conversation pane's place with the workspace as a
 // tree, folders collapsed, and opens a file in the same pane. The listing and the open file live here; the
 // FilesPanel and FileViewer bricks only paint `files` and dispatch `files.*`.
+import * as NodePath from "node:path";
+
+import type { ImagePreview } from "@hal-c2/opentui-image";
 import type { ProjectEntry } from "@hal-c2/contracts";
 
+import type { ImageDecoder } from "../composerAttachments.ts";
 import type { TuiClient } from "../connection.ts";
 import { EDITORS } from "@hal-c2/contracts";
 
@@ -15,8 +19,26 @@ import { ansi, type Palette, THEME } from "../theme.ts";
 import type { StatusKind } from "../store.ts";
 import { FILES_ELSEWHERE, type LocalPath } from "../thisMachine.ts";
 import { createCodeColours, type CodeColours } from "./codeColours.ts";
+import type { PickRequest } from "./composerState.ts";
+import { IMAGE_READ_ONLY, isImageFile, readFileImage } from "./fileImage.ts";
+import { fitImageToCells } from "./imageViewer.ts";
+import { findLinkedFile } from "./linkedFile.ts";
 import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.ts";
-import { chunk, markdownLines, plainText, styled, type StyledText } from "./styledText.ts";
+import { linkFromDocument, missingFile, outsideWorkspace, unreadableFile } from "./openedFile.ts";
+import { pathLine } from "../controlCharacters.ts";
+import { memoryPreferredEditor, type PreferredEditorStore } from "./preferredEditorSetting.ts";
+import {
+  chipFile,
+  chunk,
+  markdownBlockLines,
+  plainText,
+  styled,
+  type FileLink,
+  type StyledText,
+} from "./styledText.ts";
+import { reorderedRows, visualRows } from "./textDirection.ts";
+import { fileAt } from "./timelineRuns.ts";
+import { type CellPixels, FALLBACK_CELL_PIXELS } from "./timelineState.ts";
 
 /** Rows the panel's border and header take. */
 export const FILES_CHROME_ROWS = 3;
@@ -52,6 +74,14 @@ export interface TuiFileViewerState {
   readonly editSeq: number;
   /** Whether the edit is on disk: "error" keeps the edit and says so. */
   readonly save: "saved" | "pending" | "error";
+  /** Why the file cannot be edited here, or null. */
+  readonly readOnly: string | null;
+  /** The file as the image it is, fitted to the pane in cells; null for any other file. */
+  readonly image: {
+    readonly source: ImagePreview["source"];
+    readonly columns: number;
+    readonly rows: number;
+  } | null;
 }
 
 /** Published under `files`. */
@@ -61,8 +91,13 @@ export interface TuiFilesState {
   readonly attach: boolean;
   /** The workspace the browser lists. */
   readonly cwd: string;
-  /** The header: `files · <cwd>` (or `file · <path>`) in accent, then the keys, dimmed. */
+  /**
+   * The header: `files · <cwd>` in accent, then the keys, dimmed. An open file's is
+   * `<project> · <path>`, or `file · <path>` for one outside the project.
+   */
   readonly title: string;
+  /** The project `title` starts with, which leads to its files; "" when it starts with none. */
+  readonly project: string;
   readonly hint: string;
   readonly status: "loading" | "ready" | "empty" | "error";
   /** The body line when there are no rows to show (loading, empty, error). */
@@ -74,13 +109,35 @@ export interface TuiFilesState {
 
 export interface FilesControllerOptions {
   readonly client: Pick<TuiClient, "listEntries" | "readFile"> &
-    Partial<Pick<TuiClient, "mcCall" | "getServerConfig" | "writeFile" | "localPathFor">>;
+    Partial<
+      Pick<
+        TuiClient,
+        | "mcCall"
+        | "getServerConfig"
+        | "writeFile"
+        | "localPathFor"
+        | "searchFiles"
+        | "readFileBase64"
+      >
+    >;
   /** The status row's message (saves, the editor that was opened). */
   readonly status?: (text: string, kind?: StatusKind) => void;
   /** The editor opened or closed: it has the keys while open. */
   readonly setEditing?: (editing: boolean) => void;
   /** The selected thread's workspace, or null without one. */
   readonly cwd: () => string | null;
+  /** What that workspace's project is called (default: the folder's own name). */
+  readonly project?: () => string | null;
+  /** Whether the terminal draws images, how large its cells are, and how images are decoded. */
+  readonly drawsImages?: boolean;
+  readonly cellPixels?: () => CellPixels | null;
+  readonly decodeImage?: ImageDecoder;
+  /** Opens a picker over the browser. */
+  readonly menu?: (request: PickRequest) => void;
+  /** Where this device keeps the editor files open in (default: this run only). */
+  readonly preferredEditor?: PreferredEditorStore;
+  /** The name of the machine that workspace is on, when there is one to tell it by. */
+  readonly machine?: () => string | null;
   /** Size of the pane the browser replaces. */
   readonly height: () => number;
   readonly width: () => number;
@@ -128,6 +185,7 @@ const CLOSED: TuiFilesState = {
   attach: false,
   cwd: "",
   title: "",
+  project: "",
   hint: "",
   status: "loading",
   message: "",
@@ -135,13 +193,14 @@ const CLOSED: TuiFilesState = {
   viewer: null,
 };
 
-function treeRows(entries: ReadonlyArray<ProjectEntry>) {
+function treeRows(cwd: string, entries: ReadonlyArray<ProjectEntry>) {
   // Folders come from the file paths; ignored entries (node_modules, build
   // output) are left out as the web's Files surface does.
   return buildFileTree(
     entries
       .filter((entry) => entry.kind === "file" && entry.ignored !== true)
       .map((entry) => ({ path: entry.path, additions: 0, deletions: 0 })),
+    { posix: cwd.startsWith("/") },
   );
 }
 
@@ -157,7 +216,7 @@ function rowLine(row: FlatTreeRow, active: boolean, nameRoom: number, palette: P
         fg: active ? palette.accent : palette.dim,
         ...bg,
       }),
-      chunk(clip(`${row.name}/`, nameRoom), name),
+      chunk(clip(pathLine(`${row.name}/`), nameRoom), name),
     );
   }
   const typeColor = fileTypeColor(row.path);
@@ -166,8 +225,20 @@ function rowLine(row: FlatTreeRow, active: boolean, nameRoom: number, palette: P
       fg: typeColor ? ansi(typeColor) : active ? palette.bg : palette.faint,
       ...bg,
     }),
-    chunk(clip(row.name, nameRoom), name),
+    chunk(clip(pathLine(row.name), nameRoom), name),
   );
+}
+
+/**
+ * `path` as an agent names it, the way the MC takes it: from the workspace when the file is in
+ * there, so that it is the project's own, and whole when it is not, since the MC reads no `../`.
+ * One under `~/` or on a Windows machine stays as it is.
+ */
+export function workspacePath(cwd: string, path: string): string {
+  if (!cwd.startsWith("/") || /^(?:~\/|[A-Za-z]:)/.test(path)) return path;
+  const whole = NodePath.posix.resolve(cwd, path);
+  const inside = NodePath.posix.relative(cwd, whole);
+  return inside === "" || /^\.\.(?:\/|$)/.test(inside) ? whole : inside;
 }
 
 /** Why a file the MC read only the start of cannot be edited (the desktop says the same). */
@@ -210,6 +281,8 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
   let viewer: {
     path: string;
     status: TuiFileViewerState["status"];
+    /** Why it could not be read. */
+    problem?: string;
     lines: string[];
     top: number;
     /** Larger than the MC reads whole: `lines` are its first 1 MB. */
@@ -230,6 +303,11 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
       | undefined;
     /** An edit a refused write left on screen: not on disk, it goes only when the user lets it. */
     kept?: boolean;
+    /** A file sent in the thread, no file of the workspace: only read, by its name alone. */
+    sent?: boolean;
+    /** The file as an image, or why it is not drawn as one. */
+    image?: ImagePreview;
+    note?: string;
   } | null = null;
   let editSeq = 0;
   /**
@@ -247,32 +325,63 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
    */
   const hostWritesRefused = new Set<string>();
   /** Why the viewer's file cannot be edited here, or null. */
-  const readOnly = (file: { path: string; truncated?: boolean }) =>
-    file.truncated
-      ? TRUNCATED_READ_ONLY
-      : file.path.startsWith("/") && hostWritesRefused.has(cwd)
-        ? HOST_WRITE_REFUSED
-        : null;
+  const readOnly = (file: NonNullable<typeof viewer>) => {
+    if (file.sent) return "A file sent in a message can't be edited here.";
+    if (file.image || file.note !== undefined) return IMAGE_READ_ONLY;
+    if (file.truncated) return TRUNCATED_READ_ONLY;
+    return file.path.startsWith("/") && hostWritesRefused.has(cwd) ? HOST_WRITE_REFUSED : null;
+  };
+  /** The project's name in the open file's header. */
+  const projectName = () => {
+    if (!viewer || viewer.sent || outsideWorkspace(cwd, viewer.path)) return "";
+    return clip(options.project?.() || NodePath.win32.basename(cwd), 24);
+  };
+  /** The open image, fitted to the pane. */
+  const drawnImage = (rows: number) => {
+    if (!viewer?.image) return null;
+    const { source, imageWidth, imageHeight } = viewer.image;
+    const cell = options.cellPixels?.() ?? FALLBACK_CELL_PIXELS;
+    return {
+      source,
+      ...fitImageToCells({
+        imageWidth,
+        imageHeight,
+        maxColumns: viewerWidth(),
+        maxRows: rows,
+        cellWidth: cell.width,
+        cellHeight: cell.height,
+      }),
+    };
+  };
   /** The inside of the viewer's frame. */
   const viewerWidth = () => Math.max(8, options.width() - 4);
   /** The lines the viewer shows: the rendering, or null for the file's text. */
   const renderedLines = (): StyledText[] | null => {
     if (!viewer || viewer.status !== "ready" || viewer.source || viewer.edit) return null;
+    if (viewer.image || viewer.note !== undefined) return null;
     const kind = renderedFileKind(viewer.path);
     if (kind === null) return null;
     const width = viewerWidth();
     if (!viewer.rendered || viewer.renderedWidth !== width) {
-      viewer.rendered = markdownLines(
+      viewer.rendered = markdownBlockLines(
         renderedFileMarkdown(viewer.path, kind, viewer.lines.join("\n")),
         palette,
         width,
+        undefined,
         diagrams ? { get: diagrams.get } : undefined,
         codeColours.lines,
+      ).flatMap(({ text, code, rtl, table, diagram }) =>
+        (code
+          ? (reorderedRows(text, Infinity, false, diagram !== undefined) ?? [text.chunks])
+          : visualRows(text, width, rtl ?? false, table !== undefined)
+        ).map((chunks) => ({ chunks })),
       );
       viewer.renderedWidth = width;
     }
     return viewer.rendered;
   };
+  /** Whether only one file was asked for (from a diff): leaving it closes the browser too. */
+  let alone = false;
   // Answers to an earlier open (or file) are dropped.
   let generation = 0;
   // The same for the open file, so opening one never drops the listing under it.
@@ -324,11 +433,15 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
             : "";
     const rendering = renderedLines();
     const renderable = viewer !== null && renderedFileKind(viewer.path) !== null;
+    const project = projectName();
     options.publish({
       open,
       attach,
       cwd,
-      title: viewer ? `file · ${clip(viewer.path, 40)}` : `files · ${clip(cwd, 40)}`,
+      title: viewer
+        ? `${project || (viewer.sent ? "attachment" : "file")} · ${clip(pathLine(viewer.path), 40)}`
+        : `files · ${clip(cwd, 40)}`,
+      project,
       hint: viewer?.edit
         ? `  ·  ${viewer.edit.save === "error" ? "not saved" : viewer.edit.save === "pending" ? "saving…" : "saved"} · Esc done`
         : viewer
@@ -347,10 +460,12 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
           viewer.status === "loading"
             ? "loading…"
             : viewer.status === "error"
-              ? "failed to read file"
-              : viewer.lines.length === 1 && viewer.lines[0] === ""
-                ? "(empty file)"
-                : "",
+              ? `failed to read file: ${viewer.problem}`
+              : viewer.note !== undefined
+                ? viewer.note
+                : viewer.lines.length === 1 && viewer.lines[0] === ""
+                  ? "(empty file)"
+                  : "",
         filetype: filetypeForPath(viewer.path) ?? "",
         text: viewer.lines.slice(viewer.top, viewer.top + height).join("\n"),
         top: viewer.top,
@@ -361,18 +476,24 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
         editText: viewer.edit?.text ?? "",
         editSeq: viewer.edit?.seq ?? 0,
         save: viewer.edit?.save ?? "saved",
+        readOnly: readOnly(viewer),
+        image: drawnImage(height),
       },
     });
   };
 
-  const openBrowser = (forAttach = false) => {
-    const workspace = options.cwd();
-    if (workspace === null) return;
+  /**
+   * Open the browser, or with `onlyFile` just its viewer: the workspace is not listed then.
+   * Not over an edit, which would be gone.
+   */
+  const openBrowser = (forAttach = false, onlyFile = false, workspace = options.cwd()) => {
+    if (workspace === null || holdsEdit()) return;
     const token = ++generation;
     open = true;
+    alone = onlyFile;
     attach = forAttach;
     cwd = workspace;
-    status = "loading";
+    status = onlyFile ? "ready" : "loading";
     tree = [];
     collapsed = new Set();
     selectedPath = null;
@@ -380,11 +501,12 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
     options.setOpen(true);
     publish();
     loadEditors(token, workspace);
+    if (onlyFile) return;
     track(
       client.listEntries(workspace).then(
         (entries) => {
           if (token !== generation) return;
-          tree = treeRows(entries);
+          tree = treeRows(workspace, entries);
           // Folders start collapsed: the workspace root first.
           collapsed = new Set(collectDirPaths(tree));
           status = tree.length === 0 ? "empty" : "ready";
@@ -412,30 +534,159 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
     publish();
   };
 
-  /** Open `path` in the viewer, on `line` (1-based) when given: as its text, that line on top. */
-  const openFile = (path: string, line?: number) => {
+  /** Why a file that is not there cannot be read: where it was looked for. */
+  const missing = (path: string) => missingFile(cwd, path, options.machine?.() ?? null);
+
+  /**
+   * Open `path` in the viewer, on `line` (1-based) when given: as its text, that line on top.
+   * With `linked`, the path is as an agent's link has it: when no file is there, the one
+   * whose path ends in it opens (`linkedFile.ts`).
+   */
+  const openFile = (path: string, line?: number, linked = false) => {
     const token = ++viewGeneration;
-    viewer = { path, status: "loading", lines: [], top: 0, ...(line ? { source: true } : {}) };
+    viewer = {
+      path,
+      status: "loading",
+      lines: [],
+      top: 0,
+      ...(line ? { source: true } : {}),
+    };
     publish();
+    const { readFileBase64 } = client;
+    if (!readFileBase64 || !isImageFile(path)) return readText(token, path, line, linked);
+    track(
+      readFileImage({
+        client: { readFileBase64 },
+        draws: options.drawsImages === true,
+        decode: options.decodeImage,
+        cwd,
+        path,
+      })
+        .catch(() => null)
+        .then((image) => {
+          if (token !== viewGeneration || !viewer) return;
+          if (image === null) return readText(token, path, line, linked);
+          viewer = {
+            ...viewer,
+            status: "ready",
+            ...("note" in image ? { note: image.note } : { image: image.preview }),
+          };
+          publish();
+        }),
+    );
+  };
+
+  const readText = (token: number, path: string, line: number | undefined, linked: boolean) => {
     track(
       client.readFile(cwd, path).then(
         (file) => {
           if (token !== viewGeneration || !viewer) return;
-          if (file === null) viewer = { ...viewer, status: "error" };
-          else {
+          if (file === null) {
+            if (linked) return openLinked(path, line);
+            viewer = { ...viewer, status: "error", problem: missing(path) };
+          } else {
             const lines = file.contents.split("\n");
             const top = line ? Math.min(Math.max(0, line - 1), Math.max(0, lines.length - 1)) : 0;
-            viewer = { ...viewer, status: "ready", lines, top, truncated: file.truncated };
+            // The MC knows where `~/` is, which may be in the workspace.
+            const at = workspacePath(cwd, file.path ?? path);
+            if (selectedPath === path) selectedPath = at;
+            viewer = {
+              ...viewer,
+              path: at,
+              status: "ready",
+              lines,
+              top,
+              truncated: file.truncated,
+            };
           }
           publish();
         },
-        () => {
+        (error: unknown) => {
           if (token !== viewGeneration || !viewer) return;
-          viewer = { ...viewer, status: "error" };
+          viewer = { ...viewer, status: "error", problem: unreadableFile(cwd, path, error) };
           publish();
         },
       ),
     );
+  };
+
+  /** The link to `path` misses: open the one file it can mean, else say where it was looked for. */
+  const openLinked = (path: string, line?: number) => {
+    const token = viewGeneration;
+    track(
+      findLinkedFile(client, cwd, path).then(
+        (found) => {
+          if (token !== viewGeneration || !viewer) return;
+          if (found.kind === "one") {
+            if (selectedPath === path) selectedPath = found.path;
+            return openFile(found.path, line);
+          }
+          const several = found.kind === "many" ? ` Several files here end in ${path}.` : "";
+          viewer = { ...viewer, status: "error", problem: missing(path) + several };
+          publish();
+        },
+        () => {
+          if (token !== viewGeneration || !viewer) return;
+          viewer = { ...viewer, status: "error", problem: missing(path) };
+          publish();
+        },
+      ),
+    );
+  };
+
+  /** Whether the open file holds an edit that leaving it would drop, which the user is told. */
+  const holdsEdit = () => {
+    if (!viewer?.edit && !viewer?.kept) return false;
+    options.status?.(`Close ${viewer.path} first: it has your edit.`, "warning");
+    return true;
+  };
+
+  /** Where a link in the document at `path` leads. */
+  const linkTarget = (path: string, link: FileLink) =>
+    workspacePath(cwd, linkFromDocument(cwd, path, link.path));
+
+  const openLink = (path: string, line: number | null) => {
+    if (holdsEdit()) return;
+    selectedPath = path;
+    openFile(path, line ?? undefined, true);
+  };
+
+  /** Open the file linked at `column` of the open document's drawn row `row`. */
+  const followLink = (row: number, column: number) => {
+    if (!viewer || viewer.sent) return;
+    const chunks = renderedLines()?.[viewer.top + row]?.chunks;
+    const link = chunks ? fileAt(chunks, 0, column) : null;
+    if (link) openLink(linkTarget(viewer.path, link), link.line);
+  };
+
+  /** Pick one of the files the open document links to, in its order, and open that. */
+  const chooseLink = () => {
+    const lines = renderedLines();
+    if (!viewer || viewer.sent || !lines) return;
+    const links = new Map<string, { path: string; line: number | null }>();
+    for (const part of lines.flatMap((line) => line.chunks)) {
+      const link = chipFile(part);
+      if (!link) continue;
+      const path = linkTarget(viewer.path, link);
+      links.set(link.line === null ? path : `${path}:${link.line}`, { path, line: link.line });
+    }
+    if (links.size === 0) {
+      options.status?.("This file links to no other file.", "warning");
+      return;
+    }
+    const token = viewGeneration;
+    options.menu?.({
+      title: "open a linked file",
+      options: [...links.keys()].map((value) => ({ value, label: pathLine(value) })),
+      searchable: true,
+      verbs: { enter: "open", escape: "cancel" },
+      returnMode: "files",
+      onChoose: (value) => {
+        const link = links.get(value);
+        // The links are those of the document they were listed from.
+        if (link && token === viewGeneration) openLink(link.path, link.line);
+      },
+    });
   };
 
   const scrollViewer = (delta: number) => {
@@ -475,11 +726,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
 
   /** Left / Backspace: leave the folder the selection is in (the tree's ".."). */
   const up = () => {
-    if (viewer) {
-      viewer = null;
-      publish();
-      return;
-    }
+    if (viewer) return back();
     const rows = flat();
     const index = selectedIndex(rows);
     const row = rows[index];
@@ -631,9 +878,33 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
     );
   };
 
+  const preferredEditor = options.preferredEditor ?? memoryPreferredEditor();
+  /** The environment's editor `id`, else the one the user prefers, else its first. */
+  const editorFor = (id?: string) =>
+    editors.find((candidate) => candidate.id === id) ??
+    editors.find((candidate) => candidate.id === preferredEditor.load()) ??
+    editors[0];
+
+  /** Pick the editor files open in from now on; nothing opens. */
+  const chooseEditor = () => {
+    if (editors.length === 0) return;
+    options.menu?.({
+      title: "preferred editor",
+      options: editors.map(({ id, label }) => ({ value: id, label })),
+      index: Math.max(0, editors.indexOf(editorFor()!)),
+      returnMode: "files",
+      onChoose: (id) => {
+        preferredEditor.save(id);
+        const label = EDITORS.find((editor) => editor.id === id)?.label ?? id;
+        options.status?.(`Files open in ${label} from now on.`, "success");
+      },
+    });
+  };
+
   const openInEditor = (editorId: string | undefined) => {
     if (!viewer) return;
-    const editor = editors.find((candidate) => candidate.id === editorId) ?? editors[0];
+    if (viewer.sent) return options.status?.(readOnly(viewer)!, "warning");
+    const editor = editorFor(editorId);
     if (!editor || !client.mcCall) {
       options.status?.("The environment has no editor to open files in.", "error");
       return;
@@ -674,7 +945,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
 
   /** The viewer's file, as it was read, on the clipboard: only its start when it is over 1 MB. */
   const copyContents = () => {
-    if (!viewer || viewer.status !== "ready") return;
+    if (!viewer || viewer.status !== "ready" || viewer.image || viewer.note !== undefined) return;
     const text = viewer.edit ? viewer.edit.text : viewer.lines.join("\n");
     if (options.copy?.(text)) {
       if (viewer.truncated) {
@@ -684,7 +955,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
   };
 
   const back = () => {
-    if (viewer) {
+    if (viewer && !alone) {
       viewGeneration += 1;
       viewer = null;
       publish();
@@ -743,16 +1014,59 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
           if (open) back();
           return true;
         case "files.view": {
-          // A file named from elsewhere (a search match): the browser opens on it.
+          // A file named from elsewhere (a search match): the browser opens on it, unless the
+          // file is asked for `alone`.
           const path = field(payload, "path");
           const line = field(payload, "line");
-          if (typeof path !== "string") return true;
-          if (!open) openBrowser();
+          if (typeof path !== "string" || holdsEdit()) return true;
+          const only = field(payload, "alone") === true && (alone || !open);
+          if (!open || (alone && !only)) openBrowser(false, only);
           if (!open) return false;
-          selectedPath = path;
-          openFile(path, typeof line === "number" ? line : undefined);
+          selectedPath = workspacePath(cwd, path);
+          openFile(
+            selectedPath,
+            typeof line === "number" ? line : undefined,
+            field(payload, "linked") === true,
+          );
           return true;
         }
+        case "files.document": {
+          // A file sent in the thread, fetched already: its text, or why there is none to show.
+          const [name, text, note] = ["name", "text", "note"].map((key) => field(payload, key));
+          if (typeof name !== "string" || holdsEdit()) return true;
+          openBrowser(false, true, options.cwd() ?? "");
+          viewGeneration += 1;
+          viewer = {
+            path: name,
+            sent: true,
+            status: "ready",
+            lines: typeof text === "string" ? text.split("\n") : [""],
+            top: 0,
+            truncated: field(payload, "truncated") === true,
+            ...(typeof note === "string" && { note }),
+          };
+          publish();
+          return true;
+        }
+        case "files.project":
+          // The project in the open file's path leads to its files.
+          if (!open || !viewer || holdsEdit()) return true;
+          if (alone) openBrowser();
+          else back();
+          return true;
+        case "files.follow": {
+          const row = field(payload, "row");
+          const column = field(payload, "column");
+          if (open && typeof row === "number" && typeof column === "number")
+            followLink(row, column);
+          return true;
+        }
+        case "files.links":
+          if (open) chooseLink();
+          return true;
+        case "files.editor.choose":
+          if (open) chooseEditor();
+          return true;
         case "files.viewer.toggleSource":
           if (!viewer || viewer.edit || renderedFileKind(viewer.path) === null) return true;
           viewer = { ...viewer, source: !viewer.source, top: 0 };
@@ -814,7 +1128,7 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
     },
     target: () => {
       if (!open) return null;
-      if (viewer) return viewer.path;
+      if (viewer) return viewer.sent ? null : viewer.path;
       return flat().find((row) => row.path === selectedPath)?.kind === "file" ? selectedPath : null;
     },
     commands: () =>
@@ -823,8 +1137,16 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
         : [
             { title: "Browse files", action: "files.open" },
             ...(options.canAttach?.() ? [{ title: "Attach image", action: "files.attach" }] : []),
+            ...(open && editors.length > 1 && options.menu
+              ? [{ title: "Choose preferred editor", action: "files.editor.choose" }]
+              : []),
             ...(viewer && !viewer.edit
               ? [
+                  // Also from a file outside the project, whose header names none.
+                  { title: "Show the project's files", action: "files.project" },
+                  ...(options.menu && !viewer.sent && renderedLines() !== null
+                    ? [{ title: "Open a link in this file…", action: "files.links" }]
+                    : []),
                   ...(renderedFileKind(viewer.path) === null
                     ? []
                     : [
@@ -836,10 +1158,10 @@ export function createFilesController(options: FilesControllerOptions): FilesCon
                   ...(readOnly(viewer) !== null
                     ? []
                     : [{ title: "Edit file here", action: "files.editor.open" }]),
-                  ...(viewer.status === "ready"
+                  ...(viewer.status === "ready" && !viewer.image && viewer.note === undefined
                     ? [{ title: "Copy file contents", action: "files.viewer.copy" }]
                     : []),
-                  ...editors.map((editor) => ({
+                  ...(viewer.sent ? [] : editors).map((editor) => ({
                     title: `Open file in ${editor.label}`,
                     action: "files.openInEditor",
                     payload: { editor: editor.id },

@@ -34,7 +34,7 @@ Feature: Project and environment identity
     Given a connected environment "laptop" with the project "shop"
 
   # Upstream #25244: preserve grouped renames to repository names.
-  @backlog @mc @shared
+  @mc @shared @backlog-mc @backlog-desktop @backlog-mobile
   Scenario: An explicit repository name survives grouping
     Given all checkouts of "org/shop" are named "shop"
     When the user renames the group to "shop" and reopens it
@@ -47,7 +47,7 @@ Feature: Project and environment identity
     Then the identity belongs to that exact directory
 
   # Upstream #35764: gh default remote lookup ignores an inherited GIT_DIR.
-  @backlog @mc
+  @mc
   Scenario: GitHub default remote lookup uses the project checkout
     Given the MC inherited GIT_DIR for another checkout
     When the MC identifies the project's default GitHub remote

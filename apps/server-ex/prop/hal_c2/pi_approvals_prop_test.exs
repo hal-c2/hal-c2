@@ -1,8 +1,9 @@
 defmodule HalC2.PiApprovalsPropTest do
   @moduledoc """
-  A state machine over the approvals of one Pi thread (`HalC2.Pi.ThreadRuntime`), whose
-  turn waits on the fake Pi in `test/support/fake_pi_rpc.py` while the dialogs reach the
-  runtime as Pi would send them.
+  A state machine over the approvals and file changes of one Pi thread
+  (`HalC2.Pi.ThreadRuntime`), whose turn waits on the fake Pi in
+  `test/support/fake_pi_rpc.py` while the dialogs and tool calls reach the runtime as Pi
+  would send them.
 
   - A remembered answer covers only the call the user saw. A tool call is asked with
     the words of HAL-C2's real Pi extension (`HalC2.Test.PiExtension`), so two calls that
@@ -14,6 +15,11 @@ defmodule HalC2.PiApprovalsPropTest do
     (`{:dialog_expired, _, _}`), and nothing after it changes the status, or is
     remembered. Migrating the state, as this MC wrote it or as one before time limits
     did, keeps what was allowed and what is open.
+  - A file change, however many run at once and whether or not Pi told of its start, shows
+    a diff and its counts only when it was made and Pi gave a whole patch of it, beside
+    what it says or as that. Without one it shows what Pi said, and a refused one why. One
+    still running when the user stops the turn ends interrupted with no diff, and those
+    that ended keep what they show. Migrating the state changes none of that.
   """
 
   use ExUnit.Case, async: false
@@ -40,21 +46,34 @@ defmodule HalC2.PiApprovalsPropTest do
     numtests: HalC2.Prop.numtests(100),
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
-      trap_exit do
-        HalC2.Prop.explain(
-          fn ->
-            start()
-            {history, state, result} = run_commands(__MODULE__, cmds)
-            HalC2.Prop.stop_services()
-            HalC2.Acp.forget("pi")
+      run(cmds)
+    end
+  end
 
-            (result == :ok)
-            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-            |> aggregate(command_names(cmds))
-          end,
-          fn -> %{cmds: cmds} end
-        )
-      end
+  # The same model, playing only file changes, migrations and the user's stop.
+  property "a Pi file change shows a diff only when it was made and Pi gave a whole patch",
+    numtests: HalC2.Prop.numtests(50),
+    max_size: 16 do
+    forall cmds <- commands(__MODULE__, Map.put(initial_state(), :focus, :files)) do
+      run(cmds)
+    end
+  end
+
+  defp run(cmds) do
+    trap_exit do
+      HalC2.Prop.explain(
+        fn ->
+          start()
+          {history, state, result} = run_commands(__MODULE__, cmds)
+          HalC2.Prop.stop_services()
+          HalC2.Acp.forget("pi")
+
+          (result == :ok)
+          |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+          |> aggregate(command_names(cmds))
+        end,
+        fn -> %{cmds: cmds} end
+      )
     end
   end
 
@@ -143,8 +162,18 @@ defmodule HalC2.PiApprovalsPropTest do
   # granted: what the user allowed for the session (`identity/1`). dialogs: each asked
   #   dialog's status, by number. open: those still pending, with what they ask and
   #   whether their time limit is known. n: the next dialog's number. last: the latest
-  #   call asked, which the next is often close to.
-  def initial_state, do: %{granted: [], dialogs: %{}, open: %{}, n: 1, last: nil}
+  #   call asked, which the next is often close to. files: what each file change shows
+  #   (`shown/2`), by number. stopped: whether the user stopped the turn.
+  def initial_state,
+    do: %{
+      granted: [],
+      dialogs: %{},
+      open: %{},
+      n: 1,
+      last: nil,
+      files: %{},
+      stopped: false
+    }
 
   # A call's text is `length` characters, all "a" but the one at `position`. With the 19
   # characters of JSON around it, 3,980 and 3,981 are either side of what is shown whole.
@@ -181,7 +210,26 @@ defmodule HalC2.PiApprovalsPropTest do
   defp identity({:earlier, _tool, {_position, length}}) when length + 19 >= 4_000, do: nil
   defp identity({_from, tool, {position, length}}), do: {tool, text(position, length)}
 
+  # How Pi ends a file change: with a patch beside what it says, with none, with one whose
+  # hunk is short of a line or that has a changed line in no hunk, with a patch as all it
+  # says, or refused, the patch it proposed beside the reason.
+  @ends [:patched, :plain, :short, :stray, :said, :refused]
+
   @decisions ["accept", "acceptForSession", "acceptForSession", "acceptAlways", "decline"]
+
+  def command(%{focus: :files, stopped: true}), do: {:call, __MODULE__, :upgrade, [:current]}
+
+  def command(%{focus: :files, files: files}) do
+    next = map_size(files) + 1
+    running = for {n, %{status: "running"}} <- files, do: n
+
+    frequency([
+      {4, {:call, __MODULE__, :start_change, [next]}},
+      {6, {:call, __MODULE__, :end_change, [oneof([next | running]), oneof(@ends)]}},
+      {1, {:call, __MODULE__, :upgrade, [oneof([:current, :earlier])]}},
+      {1, {:call, __MODULE__, :stop, []}}
+    ])
+  end
 
   def command(%{n: n} = state) do
     frequency([
@@ -196,6 +244,14 @@ defmodule HalC2.PiApprovalsPropTest do
   defp dialog_number(n), do: frequency([{3, max(n - 1, 1)}, {1, range(1, max(n - 1, 1))}])
 
   def precondition(%{n: n}, {:call, _, :ask, [number, _, _]}), do: number == n
+
+  def precondition(state, {:call, _, :start_change, [n]}),
+    do: not state.stopped and not Map.has_key?(state.files, n)
+
+  def precondition(state, {:call, _, :end_change, [n, _how]}),
+    do: not state.stopped and match?(%{status: "running"}, state.files[n] || shown(n, :running))
+
+  def precondition(state, {:call, _, :stop, []}), do: not state.stopped
   def precondition(%{n: n}, {:call, _, fun, [number | _]}) when fun != :upgrade, do: number < n
   def precondition(_state, _call), do: true
 
@@ -239,11 +295,61 @@ defmodule HalC2.PiApprovalsPropTest do
 
   def next_state(state, _result, {:call, _, :upgrade, [:current]}), do: state
 
+  def next_state(state, _result, {:call, _, :start_change, [n]}),
+    do: put_in(state.files[n], shown(n, :running))
+
+  def next_state(state, _result, {:call, _, :end_change, [n, how]}),
+    do: put_in(state.files[n], shown(n, how))
+
+  def next_state(state, _result, {:call, _, :stop, []}) do
+    files =
+      Map.new(state.files, fn
+        {n, %{status: "running"} = file} -> {n, %{file | status: "interrupted"}}
+        ended -> ended
+      end)
+
+    %{state | files: files, stopped: true}
+  end
+
+  # What file change `n` shows once it ended `how`. The counts are of the hunk `patch/2`
+  # writes, one line for another.
+  defp shown(n, how) do
+    {status, diff, output, failure} =
+      case how do
+        :running -> {"running", nil, nil, nil}
+        :patched -> {"completed", patch(n, how), said(n), nil}
+        :said -> {"completed", patch(n, how), nil, nil}
+        :refused -> {"failed", nil, nil, said(n)}
+        _ -> {"completed", nil, said(n), nil}
+      end
+
+    counts = if diff, do: {1, 1}, else: {nil, nil}
+    header = "diff --git a/#{path(n)} b/#{path(n)}\n--- a/#{path(n)}\n+++ b/#{path(n)}\n"
+
+    %{
+      status: status,
+      path: path(n),
+      diff: diff && header <> diff,
+      counts: counts,
+      output: output,
+      failure: failure
+    }
+  end
+
+  defp path(n), do: "src/f#{n}.txt"
+  defp said(n), do: "About change #{n}."
+
+  defp patch(n, :short), do: "@@ -#{n},2 +#{n},2 @@\n-old #{n}\n+new #{n}\n"
+  defp patch(n, :stray), do: patch(n, :patched) <> "+stray #{n}\n"
+  defp patch(n, _how), do: "@@ -#{n} +#{n} @@\n-old #{n}\n+new #{n}\n"
+
   defp close(state, n, status),
     do: %{state | open: Map.delete(state.open, n), dialogs: Map.put(state.dialogs, n, status)}
 
   def postcondition(state, {:call, _, fun, args} = call, seen) do
-    seen.dialogs == next_state(state, seen, call).dialogs and
+    expected = next_state(state, seen, call)
+
+    seen.dialogs == expected.dialogs and seen.files == expected.files and
       (fun != :answer or seen.answered == Map.has_key?(state.open, hd(args)))
   end
 
@@ -253,8 +359,7 @@ defmodule HalC2.PiApprovalsPropTest do
     {title, message} = dialog(call)
     request = %{"id" => "ui-#{n}", "method" => "confirm", "title" => title, "message" => message}
     request = if limit, do: Map.put(request, "timeout", limit), else: request
-    %{conn: conn} = :sys.get_state(runtime())
-    send(runtime(), {:json_rpc, conn, {:notification, "extension_ui_request", request}})
+    notify("extension_ui_request", request)
     snapshot()
   end
 
@@ -281,6 +386,48 @@ defmodule HalC2.PiApprovalsPropTest do
     snapshot()
   end
 
+  # Pi starts file change `n`.
+  def start_change(n) do
+    notify("tool_execution_start", change(n))
+    snapshot()
+  end
+
+  # Pi ends file change `n`, whose start it may not have told.
+  def end_change(n, how) do
+    text = if how == :said, do: patch(n, how), else: said(n)
+    result = %{"content" => [%{"type" => "text", "text" => text}]}
+
+    result =
+      if how in [:plain, :said],
+        do: result,
+        else: Map.put(result, "details", %{"patch" => patch(n, how)})
+
+    ended = Map.merge(change(n), %{"isError" => how == :refused, "result" => result})
+    notify("tool_execution_end", ended)
+    snapshot()
+  end
+
+  # The user stops the turn, which Pi then ends.
+  def stop do
+    {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
+    await(fn -> match?([%{"status" => "interrupted"}], StreamState.list(current(), "run")) end)
+    snapshot()
+  end
+
+  # Pi's edit and its write, by turns.
+  defp change(n) do
+    %{
+      "toolCallId" => "change-#{n}",
+      "toolName" => if(rem(n, 2) == 0, do: "write", else: "edit"),
+      "args" => %{"path" => path(n)}
+    }
+  end
+
+  defp notify(type, event) do
+    %{conn: conn} = :sys.get_state(runtime())
+    send(runtime(), {:json_rpc, conn, {:notification, type, event}})
+  end
+
   defp dialog({:dialog, dialog}), do: dialog
 
   defp dialog({:tool, tool, {position, length}}) do
@@ -297,7 +444,7 @@ defmodule HalC2.PiApprovalsPropTest do
 
   # --- the runtime ------------------------------------------------------------------
 
-  # Each dialog's status by number, once the runtime handled all it was sent.
+  # Each dialog's status and what each file change shows, by number, once the runtime handled all it was sent.
   defp snapshot do
     :sys.get_state(runtime())
 
@@ -307,7 +454,23 @@ defmodule HalC2.PiApprovalsPropTest do
         {String.to_integer(n), request["status"]}
       end
 
-    %{dialogs: dialogs}
+    files =
+      for %{"type" => "file_change"} = item <- StreamState.list(current(), "turn-item"),
+          into: %{} do
+        [_, n] = String.split(item["nativeItemRef"]["nativeId"], ":tool:change-")
+
+        {String.to_integer(n),
+         %{
+           status: item["status"],
+           path: item["fileName"],
+           diff: item["diffStr"],
+           counts: {item["additions"], item["deletions"]},
+           output: item["output"],
+           failure: item["failure"]
+         }}
+      end
+
+    %{dialogs: dialogs, files: files}
   end
 
   defp request_id(n) do

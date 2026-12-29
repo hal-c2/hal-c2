@@ -813,7 +813,7 @@ Feature: Repository status and working tree changes
     Then the user's git command is not refused for a lock the MC holds
 
   # Upstream #33263: opening the branch menu wiped the thread's pull request status.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Opening the branch menu keeps the pull request status
     Given the thread's branch has an open pull request with passing checks
     When the user opens the branch menu
@@ -845,9 +845,9 @@ Feature: Repository status and working tree changes
     Then "old-tree" is treated as a folder that is not a repository
   # Upstream #34916: counting lines across huge untracked trees timed out branch status, and
   # unstaged copies of staged-deleted (git rm --cached) files were miscounted against the budget.
-  # The MC no longer times out, but the wire has no way to say totals are unavailable yet
-  # (hal-c2/hal-c2#3193).
-  @backlog @mc
+  # The MC says so with `branchChangesUnavailable` in place of `branchChanges`; no client shows
+  # it yet (hal-c2/hal-c2#3193).
+  @mc
   Scenario: Huge untracked files report branch totals unavailable instead of timing out status
     Given a repository has untracked files whose total size exceeds 256 MiB
     When the MC computes branch change totals

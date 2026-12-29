@@ -41,6 +41,7 @@ defmodule HalC2.ThreadMove do
   require Logger
 
   alias HalC2.{Orchestration, Patch, Shell, StreamState, Streams, ThreadArchive}
+  alias HalC2.Orchestration.SideChat
 
   @offers __MODULE__.Offers
   @active ~w(preparing starting running waiting)
@@ -176,22 +177,29 @@ defmodule HalC2.ThreadMove do
     {_, row} = Enum.max_by(rows, fn {_, row} -> row["movedTo"]["at"] || "" end)
     mc = String.to_atom(row["movedTo"]["mc"])
 
-    case remote(mc, :holds?, [id]) do
-      true ->
-        {:ok, where(mc)}
-
-      :deleted ->
+    case row_on(mc, id) do
+      {:ok, {"thread", %{"deletedAt" => deleted}}} when deleted != nil ->
         {:error, "#{row["title"]} was deleted on #{row["movedTo"]["label"]}."}
 
-      false ->
+      {:ok, {"thread", held}}
+      when not is_map_key(held, "movedTo") or :erlang.map_get("movedTo", held) == nil ->
+        {:ok, where(mc)}
+
+      {:ok, _} ->
         {:error, "#{row["title"]} is not on #{row["movedTo"]["label"]} any more."}
 
-      {:error, _} ->
+      :unreachable ->
         {:ok, where(mc) |> Map.put("online", false)}
     end
   end
 
   defp follow(id, []), do: {:error, "There is no thread #{id} in the cluster."}
+
+  defp row_on(mc, id) do
+    {:ok, :erpc.call(mc, Shell, :row, [mc, id], 30_000)}
+  catch
+    _, _ -> :unreachable
+  end
 
   defp where(mc) do
     descriptor = Enum.find_value(Shell.environments(), %{}, fn {n, d} -> if n == mc, do: d end)
@@ -274,6 +282,20 @@ defmodule HalC2.ThreadMove do
         error(
           :thread_not_movable,
           "#{title} was started by #{owner} and stays on this machine while #{owner} runs."
+        )
+
+      # A side chat works in its parent's checkout and is listed only there: neither can
+      # go without the other, and a move takes one thread.
+      SideChat.side_chat?(thread) ->
+        error(
+          :thread_not_movable,
+          "#{title} is a side chat and stays with its thread. Bring its answer back before moving that thread."
+        )
+
+      SideChat.of(thread["id"]) != [] ->
+        error(
+          :thread_not_movable,
+          "#{title} has side chats, which would stay on this machine. Bring back what you need from them and delete them before moving it."
         )
 
       after_turn ->
@@ -710,6 +732,7 @@ defmodule HalC2.ThreadMove do
       Orchestration.upsert(state, "thread", id, fn thread ->
         thread
         |> Map.drop(["moving", "arrived"])
+        |> HalC2.RunUse.dropped()
         |> Map.merge(%{"movedTo" => moved, "worktreePath" => nil, "updatedAt" => at})
       end)
 
@@ -1111,7 +1134,7 @@ defmodule HalC2.ThreadMove do
   defp free_bytes(dir) do
     File.mkdir_p(dir)
 
-    with {out, 0} <- System.cmd("df", ["-Pk", dir], stderr_to_stdout: true),
+    with {out, 0} <- HalC2.Executable.cmd("df", ["-Pk", dir], stderr_to_stdout: true),
          [_, line | _] <- String.split(out, "\n", trim: true),
          [_, _, _, avail | _] <- String.split(line),
          {kb, ""} <- Integer.parse(avail) do

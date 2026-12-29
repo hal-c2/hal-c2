@@ -29,6 +29,33 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     "known to be broken" => {"broken", "Known broken version"}
   }
 
+  step ~r/^the MC was started from (?<place>where the release installer puts it|a release that was put anywhere else|a source checkout)$/,
+       %{args: [place]} = context do
+    case place do
+      "where the release installer puts it" ->
+        release_at(Path.join(HalC2.Paths.data_dir(), "release"))
+
+      "a release that was put anywhere else" ->
+        release_at(Path.join(HalC2.Paths.data_dir(), "elsewhere/release"))
+
+      # As these scenarios run.
+      "a source checkout" ->
+        :ok
+    end
+
+    context
+  end
+
+  step "the MC says its installation is {string}", %{args: [kind]} = context do
+    assert context.server_config["environment"]["installation"] == kind
+    context
+  end
+
+  defp release_at(root) do
+    File.mkdir_p!(root)
+    World.put_app_env(:release_root, root)
+  end
+
   # Grok, enabled and signed out, offering a browser sign-in.
   defp signed_out_grok(ctx, control \\ %{}) do
     ctx = Acp.ready(ctx)
@@ -3357,6 +3384,43 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   end
 
   # --- a sign-in the MC did not see -------------------------------------------------------
+
+  # --- how long a check may take -----------------------------------------------------
+
+  @probe_timeout "HAL_C2_PI_PROBE_TIMEOUT_MS"
+
+  # Pi's check asks its version, then discovers its models over its RPC mode. The default
+  # deadline is scaled down, so a discovery of a second is a slow machine's.
+  step "a valid per-provider readiness timeout override is configured", context do
+    World.put_app_env(:pi_discover_ms, 200)
+    World.put_os_env(@probe_timeout, "60000")
+
+    models = [%{"provider" => "fake", "id" => "slow", "name" => "Slow", "reasoning" => false}]
+    slow = %{"models" => models, "commandDelays" => %{"get_available_models" => 1.0}}
+    FakeAcp.install_pi(context, slow, enabled: true)
+  end
+
+  step "the MC runs that provider's readiness probe and nested discovery checks", context do
+    Map.put(context, :checked, FakeAcp.probe("pi"))
+  end
+
+  step "the probe uses the configured override instead of the default deadline", context do
+    assert %{"status" => "ready", "models" => models} = context.checked
+    assert Enum.any?(models, &(&1["slug"] == "fake/slow")), inspect(models)
+    context
+  end
+
+  step "unset, non-positive, fractional or overflowing override values fall back to the default timeout",
+       context do
+    for value <- [nil, "0", "-60000", "1500.5", "2147483648"] do
+      World.put_os_env(@probe_timeout, value)
+      # With no list from an earlier check to keep, one cut off offers Pi's default alone.
+      :persistent_term.erase({HalC2.Acp, "pi", :pi_last_models})
+      assert %{"models" => [%{"slug" => "default"}]} = FakeAcp.probe("pi"), inspect(value)
+    end
+
+    context
+  end
 
   step "a provider's last probe reported a sign-in failure", context do
     ctx = Acp.publish(context) |> Acp.run_as(@checked, "acme")

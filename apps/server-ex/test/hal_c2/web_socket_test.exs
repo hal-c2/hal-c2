@@ -254,10 +254,16 @@ defmodule HalC2.Web.SocketTest do
   # A client with a settled limit is told, with the rows sent whole, how many it was
   # not sent; rows merged on top of the reset keep the counts, and other frames have none.
   test "a reset carries the settled threads left out", %{port: port} do
-    left_out = %{epoch: "e2", rev: 0, reset: true, settled_left_out: %{"shop" => 3}}
+    counts = %{"shop" => 3, {:plugin, "docs"} => 2}
+    left_out = %{epoch: "e2", rev: 0, reset: true, settled_left_out: counts}
 
     assert [
-             %{"reset" => true, "rev" => 1, "settledLeftOut" => %{"shop" => 3}},
+             %{
+               "reset" => true,
+               "rev" => 1,
+               "settledLeftOut" => %{"shop" => 3},
+               "settledPluginLeftOut" => %{"docs" => 2}
+             },
              %{"rev" => 2} = later
            ] =
              shell_frames(port, [
@@ -598,6 +604,67 @@ defmodule HalC2.Web.SocketTest do
 
     assert state.by_stream == %{{other, "flows"} => {3, there}}
     assert {%{"t" => "live", "id" => 3}, _} = live.(there, state)
+  end
+
+  # Protocol 3, "cut": a client says it understands a run held in part, is told where its
+  # window cuts one, and names that cut as it was sent when it comes back.
+  test "a window that cuts a run is told and named again, to a client that asks", %{port: port} do
+    changes =
+      [{"thread", "th-cut", %{"s" => %{"id" => "th-cut", "title" => "t"}}}] ++
+        [{"run", "run-1", %{"s" => %{"id" => "run-1", "ordinal" => 1, "status" => "completed"}}}] ++
+        for n <- 1..6 do
+          item = %{"id" => "i-#{n}", "runId" => "run-1", "type" => "command_execution"}
+          {"turn-item", "i-#{n}", %{"s" => item}}
+        end
+
+    {:ok, _} = HalC2.Streams.commit("th-cut", :thread, changes)
+    shape = %{"type" => "stream", "mc" => to_string(node()), "stream" => "th-cut"}
+    sub = fn id, fields -> Map.merge(%{"t" => "sub", "id" => id, "shape" => shape}, fields) end
+    items = fn rows -> for ["turn-item", id, _] <- rows, do: id end
+
+    client =
+      WsClient.send_json(
+        connect(port),
+        sub.(1, %{"window" => %{"items" => 2, "partial" => true}})
+      )
+
+    {%{"t" => "live", "handle" => handle}, [snapshot], client} =
+      WsClient.recv_until(client, &(&1["t"] == "live"))
+
+    assert %{"floor" => 1, "cut" => %{"run" => "run-1", "items" => 4} = cut} = snapshot
+    assert items.(snapshot["rows"]) == ~w(i-5 i-6)
+
+    client = WsClient.send_json(client, %{"t" => "unsub", "id" => 1})
+    patch = %{"s" => %{"status" => "failed"}}
+
+    {:ok, _} =
+      HalC2.Streams.commit(
+        "th-cut",
+        :thread,
+        for(n <- [1, 6], do: {"turn-item", "i-#{n}", patch})
+      )
+
+    window = %{"floor" => 1, "cut" => cut, "partial" => true}
+    resume = %{"offset" => snapshot["offset"], "handle" => handle, "window" => window}
+    client = WsClient.send_json(client, sub.(2, resume))
+    {%{"t" => "live"}, [events], client} = WsClient.recv_until(client, &(&1["t"] == "live"))
+    assert %{"t" => "events", "events" => [[_, "turn-item", "i-6", _, _]]} = events
+
+    client = WsClient.send_json(client, %{"t" => "more", "id" => 2, "items" => 3})
+    {page, _, client} = WsClient.recv_until(client, &(&1["t"] == "page"))
+    assert %{"floor" => 1, "cut" => %{"items" => 1}} = page
+    assert items.(page["rows"]) == ~w(i-2 i-3 i-4)
+
+    client = WsClient.send_json(client, %{"t" => "more", "id" => 2, "items" => 3})
+    {page, _, client} = WsClient.recv_until(client, &(&1["t"] == "page"))
+    assert page["floor"] == nil and not is_map_key(page, "cut")
+
+    # One that does not say so is answered as it always was.
+    client = WsClient.send_json(client, %{"t" => "unsub", "id" => 2})
+    client = WsClient.send_json(client, sub.(3, %{"window" => %{"items" => 2}}))
+    {%{"t" => "live"}, [snapshot], _client} = WsClient.recv_until(client, &(&1["t"] == "live"))
+    assert length(items.(snapshot["rows"])) == 6
+    assert snapshot["floor"] == nil and not is_map_key(snapshot, "cut")
   end
 
   # A page can only answer a `more` sent once live: while a subscription is still

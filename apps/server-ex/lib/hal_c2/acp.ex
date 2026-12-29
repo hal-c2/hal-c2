@@ -60,7 +60,8 @@ defmodule HalC2.Acp do
   @doc "Instance ids of the ACP agents: the built-in agents and configured instances."
   def instances do
     configured =
-      for {id, %{"driver" => driver}} <- HalC2.Settings.settings()["providerInstances"] || %{},
+      for {id, %{"driver" => driver}} <-
+            Enum.sort(HalC2.Settings.settings()["providerInstances"] || %{}),
           driver == @registry or Map.has_key?(@agents, driver),
           do: id
 
@@ -293,8 +294,11 @@ defmodule HalC2.Acp do
   end
 
   defp node_command do
-    case System.get_env("HAL_C2_NODE_COMMAND") do
-      command when command in [nil, ""] -> "node"
+    # It runs Cursor, so a policy that says how Cursor starts leaves no other.
+    policy? = HalC2.ManagedPolicy.Providers.held?("cursor")
+
+    case not policy? && System.get_env("HAL_C2_NODE_COMMAND") do
+      command when command in [false, nil, ""] -> "node"
       command -> command
     end
   end
@@ -322,7 +326,7 @@ defmodule HalC2.Acp do
         do: [command | for(ext <- ~w(.exe .cmd .bat), do: command <> ext)],
         else: [command]
 
-    Enum.find_value(candidates, &System.find_executable/1)
+    Enum.find_value(candidates, &HalC2.Executable.find/1)
   end
 
   @doc "`command` as the MC starts it: its path when found, as given otherwise."
@@ -396,7 +400,7 @@ defmodule HalC2.Acp do
         registry_readiness(id, entry) == :ok
 
       {"pi", entry} ->
-        System.find_executable(binary(id, "pi", entry, "pi")) != nil
+        HalC2.Executable.find(binary(id, "pi", entry, "pi")) != nil
 
       {"muse", entry} ->
         executable?(binary(id, "muse", entry, "muse"))
@@ -767,7 +771,7 @@ defmodule HalC2.Acp do
   # client never waits on an entry that will not come.
   defp base_entry(id, "pi", instance) do
     cond do
-      System.find_executable(binary(id, "pi", instance, "pi")) ->
+      HalC2.Executable.find(binary(id, "pi", instance, "pi")) ->
         {:ok, %{}}
 
       enabled?(id, "pi", instance) ->
@@ -868,7 +872,7 @@ defmodule HalC2.Acp do
   # test's `:acp_commands` override counts the same as the configured binary.
   defp found?(id) do
     case command(id) do
-      {:ok, [executable | _], _env} -> System.find_executable(executable) != nil
+      {:ok, [executable | _], _env} -> HalC2.Executable.find(executable) != nil
       _ -> false
     end
   end
@@ -1072,6 +1076,9 @@ defmodule HalC2.Acp do
 
   defp enabled?(id, driver, instance) do
     cond do
+      HalC2.ManagedPolicy.Providers.refusal(driver) ->
+        false
+
       instance["enabled"] == false or get_in(instance, ["config", "enabled"]) == false ->
         false
 
@@ -1179,8 +1186,10 @@ defmodule HalC2.Acp do
     Logger.warning("reading #{label(id)} (#{id}) failed: #{said}")
   end
 
-  defp error_message(_id, {:error, :antigravity_health_timeout}),
-    do: "Antigravity did not respond to its local health check within 90 seconds."
+  defp error_message(id, {:error, :antigravity_health_timeout}) do
+    waited = HalC2.ProbeTimeout.ms("antigravity", id, 90_000)
+    "Antigravity did not respond to its local health check within #{div(waited, 1000)} seconds."
+  end
 
   defp error_message(_id, {:error, :antigravity_health_failed}),
     do: "Antigravity could not complete its local health check."
@@ -1202,11 +1211,13 @@ defmodule HalC2.Acp do
   defp error_message(id, {:error, :probe_timeout}),
     do: "#{label(id)} CLI version probe timed out."
 
-  defp error_message(_id, {:error, :check_timeout}),
-    do:
-      "The ACP agent did not resolve and create a test session within 60 seconds. " <>
-        "Package installation or agent startup may be slow; this check retries on the " <>
-        "next provider refresh."
+  defp error_message(id, {:error, :check_timeout}) do
+    waited = HalC2.ProbeTimeout.ms(@registry, id, 60_000)
+
+    "The ACP agent did not resolve and create a test session within #{div(waited, 1000)} seconds. " <>
+      "Package installation or agent startup may be slow; this check retries on the " <>
+      "next provider refresh."
+  end
 
   defp error_message(id, {:error, :read_timeout}),
     do: "#{label(id)} did not answer in time."
@@ -1345,6 +1356,8 @@ defmodule HalC2.Acp do
     serve(conn, id, task, until)
   end
 
+  defp initialize_ms, do: Application.get_env(:hal_c2, :acp_initialize_timeout, 30_000)
+
   defp left(:infinity), do: :infinity
   defp left(until), do: max(until - check_clock(), 0)
 
@@ -1444,7 +1457,7 @@ defmodule HalC2.Acp do
   defp local_version(id, entry, mode) do
     program = HalC2.ProviderCli.target(id, binary(id, "opencode", entry, "opencode"))
 
-    with path when is_binary(path) <- System.find_executable(program),
+    with path when is_binary(path) <- HalC2.Executable.find(program),
          version when is_binary(version) <- cli_version(path, instance_env(id), mode),
          do: stage(id, :version, version)
   end
@@ -1673,7 +1686,7 @@ defmodule HalC2.Acp do
   # then goes on, and the next check finds what it installed.
   defp read_agent(id, dir, @registry, entry) do
     stage(id, :read, {check_clock(), registry_version(entry)})
-    until = check_clock() + check_limits().session_ms
+    until = check_clock() + HalC2.ProbeTimeout.ms(@registry, id, check_limits().session_ms)
 
     install =
       Task.async(fn ->
@@ -1701,7 +1714,10 @@ defmodule HalC2.Acp do
   end
 
   defp probe_session(id, dir, driver, until \\ :infinity) do
-    limit = if(until == :infinity, do: [], else: [initialize_timeout: left(until)])
+    limit =
+      if until == :infinity,
+        do: HalC2.ProbeTimeout.ms(driver, id, initialize_ms()),
+        else: left(until)
 
     with_agent(
       id,
@@ -1762,7 +1778,8 @@ defmodule HalC2.Acp do
         end
       end,
       nil,
-      [last_words: true] ++ limit
+      last_words: true,
+      initialize_timeout: limit
     )
     |> case do
       {:error, reason} -> {:error, start_failure(id, reason)}
@@ -1813,10 +1830,10 @@ defmodule HalC2.Acp do
   defp new_probe_session(conn, id, dir, driver, until) do
     # A Cursor probe says so in `_meta`: its sidecar then also reads who the key
     # belongs to (and may fail saying it cannot), which a real thread's session
-    # must never wait on or fail for.
+    # must never wait on or fail for. The sidecar times its own model list.
     params =
       if driver == "cursor",
-        do: %{"cwd" => dir, "mcpServers" => [], "_meta" => %{"probe" => true}},
+        do: %{"cwd" => dir, "mcpServers" => [], "_meta" => cursor_probe(id)},
         else: %{"cwd" => dir, "mcpServers" => []}
 
     asked = System.monotonic_time(:millisecond)
@@ -1835,6 +1852,14 @@ defmodule HalC2.Acp do
 
       result ->
         result
+    end
+  end
+
+  # The sidecar's own 10 seconds stand unless the provider's checks are given longer.
+  defp cursor_probe(id) do
+    case HalC2.ProbeTimeout.ms("cursor", id, 10_000) do
+      10_000 -> %{"probe" => true}
+      longer -> %{"probe" => true, "catalogTimeoutMs" => longer}
     end
   end
 
@@ -1956,7 +1981,7 @@ defmodule HalC2.Acp do
   defp check_installed(id) do
     case command(id) do
       {:ok, [executable | _], _env} ->
-        if driver(id) == @registry or System.find_executable(executable) do
+        if driver(id) == @registry or HalC2.Executable.find(executable) do
           :ok
         else
           {:error,
@@ -1994,7 +2019,7 @@ defmodule HalC2.Acp do
   # a successful read ends the streak (`publish/4`).
   defp diagnose_start(id, reason) do
     with {:ok, [executable | _], _env} <- command(id),
-         path when is_binary(path) <- System.find_executable(executable) do
+         path when is_binary(path) <- HalC2.Executable.find(executable) do
       diagnosis(id, path) || reason
     else
       _ -> reason
@@ -2067,7 +2092,7 @@ defmodule HalC2.Acp do
       end,
       nil,
       last_words: true,
-      initialize_timeout: HalC2.Acp.Antigravity.health_timeout()
+      initialize_timeout: HalC2.Acp.Antigravity.health_timeout(id)
     )
     |> case do
       :ok -> :ok
@@ -2194,7 +2219,7 @@ defmodule HalC2.Acp do
             end
           end)
 
-        case Task.yield(task, 10_000) || Task.shutdown(task) do
+        case Task.yield(task, HalC2.ProbeTimeout.ms("pi", id, 10_000)) || Task.shutdown(task) do
           {:ok, {:ok, {output, 0}}} ->
             pi_version(id, output, checked)
 
@@ -2230,7 +2255,8 @@ defmodule HalC2.Acp do
                    ])
                )
              end),
-           {:ok, {out, 0}} <- Task.yield(task, 10_000) || Task.shutdown(task) do
+           {:ok, {out, 0}} <-
+             Task.yield(task, HalC2.ProbeTimeout.ms("muse", id, 10_000)) || Task.shutdown(task) do
         {:ok, out}
       end
 
@@ -2263,11 +2289,12 @@ defmodule HalC2.Acp do
   # Grok's health starts with `grok --version`, its own updater off. Ten
   # seconds: a healthy CLI behind a shim or a virus scan can take eight.
   defp check_version(id, "grok", entry) do
-    timeout = Application.get_env(:hal_c2, :grok_version_timeout_ms, 10_000)
+    default = Application.get_env(:hal_c2, :grok_version_timeout_ms, 10_000)
+    timeout = HalC2.ProbeTimeout.ms("grok", id, default)
     {program, env} = grok_program(id, entry)
 
     result =
-      with path when is_binary(path) <- System.find_executable(program) do
+      with path when is_binary(path) <- HalC2.Executable.find(program) do
         ask_version(path, env, timeout)
       else
         _ -> :failed
@@ -2591,6 +2618,7 @@ defmodule HalC2.Acp do
     entry =
       entry
       |> Map.put("showInteractionModeToggle", true)
+      |> Map.put("slashCommands", if(entry["enabled"], do: [@compact], else: []))
       |> Map.put("workspaceSnapshots", workspaces(id))
 
     account = :persistent_term.get({__MODULE__, id, :account}, nil)
@@ -3014,9 +3042,7 @@ defmodule HalC2.Acp do
       with {:ok, conn} <- Connection.start_link(conn_opts) do
         try do
           timeout =
-            Keyword.get_lazy(opts, :initialize_timeout, fn ->
-              Application.get_env(:hal_c2, :acp_initialize_timeout, 30_000)
-            end)
+            Keyword.get_lazy(opts, :initialize_timeout, &initialize_ms/0)
 
           with {:ok, init} <- initialize(conn, id, last_words, timeout) do
             HalC2.ProviderCli.worked(started)
@@ -3154,6 +3180,21 @@ defmodule HalC2.Acp do
   end
 
   @doc """
+  Reads one instance's agent again for a client's refresh, as `reload/1`, except that a
+  Pi being read for the first time is left to finish: this returns at once, its entry
+  says it is still being checked, and the read's end tells the clients. One switched off
+  since is not: its read is forgotten, as `reload/1` does.
+  """
+  def refresh(id) do
+    first_read? =
+      driver(id) == "pi" and checked?(id) and loading?(id) and
+        :persistent_term.get({__MODULE__, id, :models}, nil) == nil and
+        :persistent_term.get({__MODULE__, id, :error}, nil) == nil
+
+    if first_read?, do: :ok, else: reload(id)
+  end
+
+  @doc """
   Reads one instance's agent again, now: what it reads is the instance's state when
   this returns, unless a `forget/1` (a settings change) overtook it.
   """
@@ -3162,21 +3203,8 @@ defmodule HalC2.Acp do
     # its own that would supersede this one (#459). A settings change that disables
     # the instance meanwhile forgets it after, which drops this read's generation.
     # A registry agent that cannot run yet is not started (`entry/1` says why).
-    enabled = (enabled?(id) or HalC2.Settings.provider_on_in_a_project?(id)) and ready?(id)
+    enabled = checked?(id)
 
-    # Pi being read for the first time already is left to finish: its entry
-    # says it is still being checked meanwhile, and a settings change forgets
-    # the read first.
-    if enabled and driver(id) == "pi" and loading?(id) and
-         :persistent_term.get({__MODULE__, id, :models}, nil) == nil and
-         :persistent_term.get({__MODULE__, id, :error}, nil) == nil do
-      :ok
-    else
-      reload_now(id, enabled)
-    end
-  end
-
-  defp reload_now(id, enabled) do
     # A Grok refresh that finds no models keeps these (see the Grok read).
     if driver(id) == "grok" do
       Process.put(
@@ -3201,6 +3229,10 @@ defmodule HalC2.Acp do
 
     :ok
   end
+
+  # Whether the instance is read at all: on, here or for some project, and able to run.
+  defp checked?(id),
+    do: (enabled?(id) or HalC2.Settings.provider_on_in_a_project?(id)) and ready?(id)
 
   defp ready?(id) do
     case instance(id) do
@@ -3910,6 +3942,45 @@ defmodule HalC2.Acp do
       if id == option, do: parameter
     end)
   end
+
+  @doc """
+  The context window, in tokens, a Cursor model runs with under `selection`: the one the
+  user chose, else the catalog's default for the model. Nil when neither says (Cursor's
+  "auto" lists no window), and for every other driver.
+  """
+  @spec context_window(map | nil) :: pos_integer | nil
+  def context_window(%{"instanceId" => id, "model" => model} = selection) do
+    if driver(id) == "cursor" do
+      chosen =
+        for %{"id" => "contextWindow", "value" => value} <- List.wrap(selection["options"]),
+            do: value
+
+      listed =
+        for %{"slug" => ^model, "capabilities" => %{"optionDescriptors" => options}} <-
+              :persistent_term.get({__MODULE__, id, :models}, nil) || [],
+            %{"id" => "contextWindow"} = option <- options,
+            do: option["currentValue"]
+
+      Enum.find_value(chosen ++ listed, &window_tokens/1)
+    end
+  end
+
+  def context_window(_selection), do: nil
+
+  # Cursor names a window as "200k", "1m" or a plain count.
+  defp window_tokens(value) when is_binary(value) do
+    case Regex.run(~r/^(\d{1,9})([km]?)$/i, String.trim(value)) do
+      [_, count, unit] ->
+        scale = %{"" => 1, "k" => 1_000, "m" => 1_000_000}[String.downcase(unit)]
+        tokens = String.to_integer(count) * scale
+        if tokens > 0, do: tokens
+
+      nil ->
+        nil
+    end
+  end
+
+  defp window_tokens(_value), do: nil
 
   # The options a model offers, from the parameters the Cursor agent lists for it:
   # reasoning first, then

@@ -132,6 +132,13 @@ import {
   VcsStatusStreamEvent,
 } from "./git.ts";
 import {
+  ReviewBranchCommitsInput,
+  ReviewBranchCommitsResult,
+  ReviewCommitDiffInput,
+  ReviewCommitDiffResult,
+  ReviewCommitError,
+  ReviewCommitLinkInput,
+  ReviewCommitLinkResult,
   ReviewDiffFileContentsInput,
   ReviewDiffFileContentsResult,
   ReviewDiffPreviewError,
@@ -387,12 +394,18 @@ import {
   SpaceImageResult,
   SpaceCommentResult,
   SpaceCreateInput,
+  SpaceDeckAgentResult,
+  SpaceDeckAskAgentInput,
   SpaceDeckCreateFromPageInput,
   SpaceDeckCreateInput,
+  SpaceDeckAgentRef,
   SpaceDeckDeleteResult,
+  SpaceDeckPublishInput,
+  SpaceDeckPublishResult,
   SpaceDeckRef,
   SpaceDeckRenameInput,
   SpaceDeckResult,
+  SpaceDeckUnpublishResult,
   SpaceDeleteInput,
   SpaceDeleteResult,
   SpaceDeadLinksInput,
@@ -411,16 +424,21 @@ import {
   SpacePagePublishResult,
   SpacePageUnpublishResult,
   SpacePageImportMarkdownInput,
+  SpacePageCopyInput,
   SpacePageOpenFileInput,
   SpacePageOpenFileResult,
   SpaceFilesListResult,
   SpaceFilesProjectInput,
+  SpaceFileOpenInput,
+  SpaceFileOpenResult,
   SpaceFilesScanInput,
   SpaceFilesScanResult,
   SpacePageMoveInput,
   SpacePageRef,
   SpacePresenceStreamEvent,
   SpacePresenceSubscribeInput,
+  SpacePresenceUpdateInput,
+  SpacePresenceUpdateResult,
   SpacePageRenameInput,
   SpacePageResult,
   SpacePageScheduleSetEnabledInput,
@@ -577,6 +595,9 @@ export const WS_METHODS = {
   // Review methods
   reviewGetDiffPreview: "review.getDiffPreview",
   reviewGetDiffFileContents: "review.getDiffFileContents",
+  reviewGetBranchCommits: "review.getBranchCommits",
+  reviewGetCommitDiff: "review.getCommitDiff",
+  reviewGetCommitLink: "review.getCommitLink",
 
   // Terminal methods
   terminalOpen: "terminal.open",
@@ -685,9 +706,11 @@ export const WS_METHODS = {
   spacePageUnpublish: "space.page.unpublish",
   spacePageExportMarkdown: "space.page.exportMarkdown",
   spacePageImportMarkdown: "space.page.importMarkdown",
+  spacePageCopy: "space.page.copy",
   spacePageOpenFile: "space.page.openFile",
   spacePageSyncFile: "space.page.syncFile",
   spaceFilesList: "space.files.list",
+  spaceFilesOpen: "space.files.open",
   spaceFilesScan: "space.files.scan",
   spacePageCreateFromThread: "space.page.createFromThread",
   spacePageHistory: "space.page.history",
@@ -721,6 +744,11 @@ export const WS_METHODS = {
   spaceDeckTrash: "space.deck.trash",
   spaceDeckRestore: "space.deck.restore",
   spaceDeckDelete: "space.deck.delete",
+  spaceDeckPublish: "space.deck.publish",
+  spaceDeckUnpublish: "space.deck.unpublish",
+  spaceDeckAskAgent: "space.deck.askAgent",
+  spaceDeckStopAgent: "space.deck.stopAgent",
+  spaceDeckDismissAgent: "space.deck.dismissAgent",
   spaceSlideInsert: "space.slide.insert",
   spaceSlideUpdate: "space.slide.update",
   spaceSlideMove: "space.slide.move",
@@ -731,6 +759,7 @@ export const WS_METHODS = {
   spaceImageRestore: "space.image.restore",
   spaceImageDelete: "space.image.delete",
   spaceImageProviders: "space.image.providers",
+  spacePresenceUpdate: "space.presence.update",
 
   // Flows: graphs of nodes (read through the `flows` and `flow:<id>` streams)
   flowNodeTypes: "flow.nodeTypes",
@@ -876,6 +905,10 @@ const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProviders, 
      * providers again only when it changed. Answers no providers (a changed list arrives
      * as any other change does), so send it only to servers with `modelCatalogRefresh`. */
     modelCatalogOnly: Schema.optional(Schema.Boolean),
+    /** The user checked for updates: read every provider's newest release again, past the
+     * MC's hour of cache, without probing the providers. Answers once they are read, so
+     * send it only to servers with `providerVersionCheck`. */
+    latestVersionsOnly: Schema.optional(Schema.Boolean),
     /** Read secret references again; unlocking a vault can prompt on the host, so only
      * explicit user refreshes ask. */
     reloadSecrets: Schema.optional(Schema.Boolean),
@@ -1790,6 +1823,25 @@ const WsReviewGetDiffPreviewRpc = Rpc.make(WS_METHODS.reviewGetDiffPreview, {
 const WsReviewGetDiffFileContentsRpc = Rpc.make(WS_METHODS.reviewGetDiffFileContents, {
   payload: ReviewDiffFileContentsInput,
   success: ReviewDiffFileContentsResult,
+  // A `commit` file is refused as `review.getCommitDiff` is.
+  error: Schema.Union([ReviewCommitError, EnvironmentAuthorizationError]),
+});
+
+const WsReviewGetBranchCommitsRpc = Rpc.make(WS_METHODS.reviewGetBranchCommits, {
+  payload: ReviewBranchCommitsInput,
+  success: ReviewBranchCommitsResult,
+  error: Schema.Union([ReviewDiffPreviewError, EnvironmentAuthorizationError]),
+});
+
+const WsReviewGetCommitDiffRpc = Rpc.make(WS_METHODS.reviewGetCommitDiff, {
+  payload: ReviewCommitDiffInput,
+  success: ReviewCommitDiffResult,
+  error: Schema.Union([ReviewCommitError, EnvironmentAuthorizationError]),
+});
+
+const WsReviewGetCommitLinkRpc = Rpc.make(WS_METHODS.reviewGetCommitLink, {
+  payload: ReviewCommitLinkInput,
+  success: ReviewCommitLinkResult,
   error: Schema.Union([ReviewDiffPreviewError, EnvironmentAuthorizationError]),
 });
 
@@ -2012,6 +2064,15 @@ const WsOrchestrationV2GetCommandOutputRpc = Rpc.make(
   {
     payload: OrchestrationV2RpcSchemas.getCommandOutput.input,
     success: OrchestrationV2RpcSchemas.getCommandOutput.output,
+    error: Schema.Union([OrchestrationGetTurnDiffError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsOrchestrationV2GetFileChangeDiffRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.getFileChangeDiff,
+  {
+    payload: OrchestrationV2RpcSchemas.getFileChangeDiff.input,
+    success: OrchestrationV2RpcSchemas.getFileChangeDiff.output,
     error: Schema.Union([OrchestrationGetTurnDiffError, EnvironmentAuthorizationError]),
   },
 );
@@ -2278,6 +2339,12 @@ const WsSpacePageImportMarkdownRpc = Rpc.make(WS_METHODS.spacePageImportMarkdown
   error: SpaceRpcError,
 });
 
+const WsSpacePageCopyRpc = Rpc.make(WS_METHODS.spacePageCopy, {
+  payload: SpacePageCopyInput,
+  success: SpacePageResult,
+  error: SpaceRpcError,
+});
+
 const WsSpacePageOpenFileRpc = Rpc.make(WS_METHODS.spacePageOpenFile, {
   payload: SpacePageOpenFileInput,
   success: SpacePageOpenFileResult,
@@ -2294,6 +2361,12 @@ const WsSpacePageSyncFileRpc = Rpc.make(WS_METHODS.spacePageSyncFile, {
 const WsSpaceFilesListRpc = Rpc.make(WS_METHODS.spaceFilesList, {
   payload: SpaceFilesProjectInput,
   success: SpaceFilesListResult,
+  error: SpaceRpcError,
+});
+
+const WsSpaceFilesOpenRpc = Rpc.make(WS_METHODS.spaceFilesOpen, {
+  payload: SpaceFileOpenInput,
+  success: SpaceFileOpenResult,
   error: SpaceRpcError,
 });
 
@@ -2477,6 +2550,18 @@ const WsSpaceDeckRenameRpc = Rpc.make(WS_METHODS.spaceDeckRename, {
   error: SpaceRpcError,
 });
 
+const WsSpaceDeckPublishRpc = Rpc.make(WS_METHODS.spaceDeckPublish, {
+  payload: SpaceDeckPublishInput,
+  success: SpaceDeckPublishResult,
+  error: SpaceRpcError,
+});
+
+const WsSpaceDeckUnpublishRpc = Rpc.make(WS_METHODS.spaceDeckUnpublish, {
+  payload: SpaceDeckRef,
+  success: SpaceDeckUnpublishResult,
+  error: SpaceRpcError,
+});
+
 const WsSpaceDeckTrashRpc = Rpc.make(WS_METHODS.spaceDeckTrash, {
   payload: SpaceDeckRef,
   success: SpaceDeckResult,
@@ -2486,6 +2571,24 @@ const WsSpaceDeckTrashRpc = Rpc.make(WS_METHODS.spaceDeckTrash, {
 const WsSpaceDeckRestoreRpc = Rpc.make(WS_METHODS.spaceDeckRestore, {
   payload: SpaceDeckRef,
   success: SpaceDeckResult,
+  error: SpaceRpcError,
+});
+
+const WsSpaceDeckAskAgentRpc = Rpc.make(WS_METHODS.spaceDeckAskAgent, {
+  payload: SpaceDeckAskAgentInput,
+  success: SpaceDeckAgentResult,
+  error: SpaceRpcError,
+});
+
+const WsSpaceDeckStopAgentRpc = Rpc.make(WS_METHODS.spaceDeckStopAgent, {
+  payload: SpaceDeckAgentRef,
+  success: SpaceDeckAgentResult,
+  error: SpaceRpcError,
+});
+
+const WsSpaceDeckDismissAgentRpc = Rpc.make(WS_METHODS.spaceDeckDismissAgent, {
+  payload: SpaceDeckAgentRef,
+  success: SpaceDeckDeleteResult,
   error: SpaceRpcError,
 });
 
@@ -2553,6 +2656,12 @@ const WsSpaceImageProvidersRpc = Rpc.make(WS_METHODS.spaceImageProviders, {
   payload: Schema.Struct({}),
   success: SpaceImageProvidersResult,
   error: EnvironmentAuthorizationError,
+});
+
+const WsSpacePresenceUpdateRpc = Rpc.make(WS_METHODS.spacePresenceUpdate, {
+  payload: SpacePresenceUpdateInput,
+  success: SpacePresenceUpdateResult,
+  error: SpaceRpcError,
 });
 
 const FlowRpcError = Schema.Union([
@@ -2803,9 +2912,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsSpacePageUnpublishRpc,
   WsSpacePageExportMarkdownRpc,
   WsSpacePageImportMarkdownRpc,
+  WsSpacePageCopyRpc,
   WsSpacePageOpenFileRpc,
   WsSpacePageSyncFileRpc,
   WsSpaceFilesListRpc,
+  WsSpaceFilesOpenRpc,
   WsSpaceFilesScanRpc,
   WsSpacePageCreateFromThreadRpc,
   WsSpacePageHistoryRpc,
@@ -2836,9 +2947,14 @@ export const WsRpcGroup = RpcGroup.make(
   WsSpaceDeckCreateRpc,
   WsSpaceDeckCreateFromPageRpc,
   WsSpaceDeckRenameRpc,
+  WsSpaceDeckPublishRpc,
+  WsSpaceDeckUnpublishRpc,
   WsSpaceDeckTrashRpc,
   WsSpaceDeckRestoreRpc,
   WsSpaceDeckDeleteRpc,
+  WsSpaceDeckAskAgentRpc,
+  WsSpaceDeckStopAgentRpc,
+  WsSpaceDeckDismissAgentRpc,
   WsSpaceSlideInsertRpc,
   WsSpaceSlideUpdateRpc,
   WsSpaceSlideMoveRpc,
@@ -2849,6 +2965,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSpaceImageRestoreRpc,
   WsSpaceImageDeleteRpc,
   WsSpaceImageProvidersRpc,
+  WsSpacePresenceUpdateRpc,
   WsFlowNodeTypesRpc,
   WsFlowCreateRpc,
   WsFlowRenameRpc,
@@ -2966,6 +3083,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsVcsInitRpc,
   WsReviewGetDiffPreviewRpc,
   WsReviewGetDiffFileContentsRpc,
+  WsReviewGetBranchCommitsRpc,
+  WsReviewGetCommitDiffRpc,
+  WsReviewGetCommitLinkRpc,
   WsTerminalOpenRpc,
   WsTerminalAttachRpc,
   WsTerminalWriteRpc,
@@ -3012,6 +3132,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetTurnDiffRpc,
   WsOrchestrationV2GetFullThreadDiffRpc,
   WsOrchestrationV2GetCommandOutputRpc,
+  WsOrchestrationV2GetFileChangeDiffRpc,
   WsOrchestrationV2SearchThreadRpc,
   WsOrchestrationV2SearchThreadsRpc,
   WsOrchestrationV2GetArchivedShellSnapshotRpc,

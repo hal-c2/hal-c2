@@ -10,6 +10,11 @@ environment, do this on the remote machine. After signing in, open **Settings �
 and choose **Rescan**. A rescan also finds tools installed since the server started. A tool that
 is installed but fails or takes too long to answer shows what was run and what it said.
 
+For GitHub, GitHub Enterprise and Bitbucket, the terminal client can also save a token for a host,
+or read it from a [secret provider](./secret-providers.md) such as 1Password: choose the host under
+**Settings › Source Control › Tokens for hosts**. A token set there is used instead of the sign-ins
+below, also when it cannot be read. Removing the host's settings goes back to them.
+
 ### GitHub
 
 Install [GitHub CLI](https://cli.github.com/) 2.81.0 or newer, then sign in:
@@ -147,12 +152,23 @@ whole turn. Comment on a line to add a note to your prompt: the composer carries
 and the lines, and removing its chip takes it back out. A changed file opens in your preferred
 editor from the diff or from the commit review.
 
+In the terminal client, run **Review one commit…** from the command palette, or press `h` in an open
+diff, to see what a single commit of the branch changed. The same list leads back to the uncommitted
+changes and to the branch against a base. Clicking a link to a commit of the thread's repository opens
+that commit there too; hold Ctrl or Alt while clicking to copy the link for your browser instead. A
+commit the checkout does not have is copied as well, and one of a pull request opens in that pull
+request's changes. This needs an up-to-date HAL-C2 server on the thread's machine.
+
 On the phone, the **Diff** button in a thread's bar opens the same review on its own screen; tap a
 line to comment on it, and go back to the thread to send the comment with your message.
 
 To work on an existing pull request, run **Start a thread on a pull request…** from the command
 palette, paste its link or number, and choose the local checkout or a new worktree once its title
 and branches are shown.
+
+In the terminal client, **Pull request actions…** lists the project's open pull requests; type to
+search them, here and on the host. Choose one and then **Continue in a thread…** to open a thread
+already on it or start a new one, or **Watch for changes** to have its news wake the thread you are in.
 
 ## Review and merge
 
@@ -188,8 +204,10 @@ for ten minutes during a GitHub outage; new credentials must be verified first. 
 an uncertain result is never automatically retried elsewhere. Listings, diffs, and checkout or
 PR creation from Git actions continue to use the project's environment.
 
-For Azure DevOps, use the host website to change comments. Bitbucket does not support reopening a
-declined pull request.
+For Azure DevOps, use the host website to change comments.
+
+On Bitbucket you can merge, decline, comment, approve, and request changes. Use the Bitbucket website
+to read the diff and the conversation. Bitbucket does not support reopening a declined pull request.
 
 ### Mark files as viewed
 
@@ -232,7 +250,8 @@ also lists the threads that link to it, including archived threads, so you can r
 
 Thread badges show a stack's layer count or the current review number with a count of additional
 links. On mobile, the Git overview lists linked reviews and their stacks; tap a review to open it.
-Linking and unlinking are available in the desktop client.
+Linking and unlinking are available in the desktop client, and in the terminal client with
+**This thread's pull requests…** in the command palette.
 
 The **Linked pull requests** panel lists every review and groups stacks. Unlink a review from its
 row menu. An unlinked stack layer, or a pull request the thread opened, is not linked again
@@ -243,18 +262,20 @@ review is terminal. An open or unsynced link keeps it active.
 Cross-repository links use a project on the same host. Azure DevOps reviews require a project checked
 out from the matching organization and repository.
 
-Pull requests on a Forgejo or Gitea server refresh and wake their thread as GitHub ones do, read as
-the account `fj` or `tea` is signed in with. Reviews count from the repository's owner, its
-collaborators and the reviewers asked for; checks are the commit statuses of the pull request's head,
-which Forgejo Actions writes. Forgejo has no stacks and no merge queue, so it never tells of leaving one.
+Pull requests on a Forgejo or Gitea server show on the thread of their branch, refresh and wake it as
+GitHub ones do, read as the account `fj` or `tea` is signed in with. Reviews count from the
+repository's owner, its collaborators and the reviewers asked for; checks are the commit statuses of
+the pull request's head, which Forgejo Actions writes. Forgejo has no stacks and no merge queue, so it never tells of leaving one.
 
 A linked pull request wakes its thread for every kind of news: reviews, comments, checks failing,
-passing again or waiting for a maintainer's approval (on GitHub), merge conflicts, a rebase it needs
-(on GitLab), leaving the merge queue (on GitHub), and merges or closes. An agent can choose
-which of them wake it with the `subscribe_pull_request` and `unsubscribe_pull_request` tools, and see
-its choices with `list_pull_request_subscriptions`. Checks that pass without having failed wake nothing
-unless the agent asks for that, for example because you told it to wait for green. Unsubscribing keeps the pull request linked, so it
-still shows and still settles the thread; what the thread was not subscribed to is not told later.
+passing again or waiting for a maintainer's approval (on GitHub), merge conflicts, a rebase it
+needs (on GitLab), leaving the merge queue (on GitHub), and merges or closes. An agent can choose
+which of them wake it with the `subscribe_pull_request` and `unsubscribe_pull_request` tools, and
+see its choices with `list_pull_request_subscriptions`. You can choose them yourself in the
+terminal client, with **What wakes this thread…** in the pull request's menu. Checks that pass
+without having failed wake nothing unless the agent asks for that, for example because you told it
+to wait for green. Unsubscribing keeps the pull request linked, so it still shows and still
+settles the thread; what the thread was not subscribed to is not told later.
 
 A merge or a close ends these messages for a pull request, until it is reopened. So do ten in a row that
 bring nothing but comments, and a host that keeps refusing access. The last message says why, and the

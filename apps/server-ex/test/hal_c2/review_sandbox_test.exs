@@ -5,23 +5,7 @@ defmodule HalC2.ReviewSandboxTest do
   alias HalC2.AgentSandbox.{Bubblewrap, MicroVM, Paths, Proxy, Seatbelt}
   alias HalC2.ReviewSandbox
 
-  # A stand-in CLIProxyAPI: answers an Anthropic message whose input is the request's `input`.
-  defmodule Usage do
-    @behaviour Plug
-    import Plug.Conn
-
-    def init(opts), do: opts
-
-    def call(conn, _opts) do
-      {:ok, body, conn} = read_body(conn)
-      %{"input" => input} = JSON.decode!(body)
-      usage = %{"input_tokens" => input, "output_tokens" => 0}
-
-      conn
-      |> put_resp_content_type("application/json")
-      |> send_resp(200, JSON.encode!(%{"type" => "message", "usage" => usage}))
-    end
-  end
+  import HalC2.Test.BuiltInReview, only: [fill: 1, fill: 2, stopped_receipts: 1, upstream: 0]
 
   # An agent that hangs up: before its answer begins, or once it has.
   defmodule HangUp do
@@ -587,27 +571,6 @@ defmodule HalC2.ReviewSandboxTest do
       })
     end
 
-    # Sends `{:review_stopped, thread_id, metadata}` here for each review stop's receipt.
-    defp stopped_receipts(thread_id) do
-      test = self()
-      id = {__MODULE__, thread_id}
-
-      :telemetry.attach(
-        id,
-        [:hal_c2, :review_sandbox, :stopped],
-        fn
-          _, _, %{thread_id: ^thread_id} = meta, _ ->
-            send(test, {:review_stopped, thread_id, meta})
-
-          _, _, _, _ ->
-            :ok
-        end,
-        nil
-      )
-
-      on_exit(fn -> :telemetry.detach(id) end)
-    end
-
     defp lease_file(thread_id) do
       Path.join([
         HalC2.Paths.cache_dir(),
@@ -731,8 +694,7 @@ defmodule HalC2.ReviewSandboxTest do
     test "each model call through the gateway counts in full, a context read again included",
          %{checkout: checkout, clone: clone} do
       # A CLIProxyAPI that answers each call with the usage the request asks for.
-      server = start_supervised!({Bandit, plug: __MODULE__.Usage, port: 0, ip: :loopback})
-      {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
+      port = upstream()
       HalC2.Test.Env.put_app(:review_sandbox_proxy, %{base: "http://127.0.0.1:#{port}", key: "k"})
 
       thread_id = "review-calls-#{System.unique_integer([:positive])}"
@@ -1130,12 +1092,6 @@ defmodule HalC2.ReviewSandboxTest do
       assert ReviewSandbox.binding(thread_id).gateway_token == token
     end
 
-    defp fill(dir, bytes \\ 1_000_000) do
-      File.mkdir_p!(dir)
-      name = "filled-#{System.unique_integer([:positive])}"
-      File.write!(Path.join(dir, name), :crypto.strong_rand_bytes(bytes))
-    end
-
     for place <- ~w(checkout home scratch output) do
       test "a review that fills its #{place} is stopped, and what it wrote goes",
            %{checkout: checkout, clone: clone} do
@@ -1167,6 +1123,7 @@ defmodule HalC2.ReviewSandboxTest do
 
         assert ReviewSandbox.ended(thread_id) == "storage"
         assert ReviewSandbox.ended_text("storage") =~ "filled the storage"
+        refute ReviewSandbox.ended_text("storage") =~ "measure"
         refute ReviewSandbox.gateway_active?(token)
         refute File.exists?(home)
         refute File.exists?(scratch)
@@ -1216,8 +1173,8 @@ defmodule HalC2.ReviewSandboxTest do
 
       send(ReviewSandbox, {:measure, thread_id, token})
       assert_receive {:review_stopped, ^thread_id, _}, 5_000
-      assert ReviewSandbox.ended(thread_id) == "storage"
-      assert ReviewSandbox.ended_text("storage") =~ "could not measure"
+      assert ReviewSandbox.ended(thread_id) == "unmeasured"
+      assert ReviewSandbox.ended_text("unmeasured") =~ "could not measure"
     end
 
     @tag capture_log: true
@@ -1240,7 +1197,7 @@ defmodule HalC2.ReviewSandboxTest do
 
       send(ReviewSandbox, {:measure, thread_id, token})
       assert_receive {:review_stopped, ^thread_id, _}, 15_000
-      assert ReviewSandbox.ended(thread_id) == "storage"
+      assert ReviewSandbox.ended(thread_id) == "unmeasured"
     end
 
     @tag capture_log: true
@@ -1261,7 +1218,7 @@ defmodule HalC2.ReviewSandboxTest do
 
       send(ReviewSandbox, {:measure, thread_id, token})
       assert_receive {:review_stopped, ^thread_id, _}, 15_000
-      assert ReviewSandbox.ended(thread_id) == "storage"
+      assert ReviewSandbox.ended(thread_id) == "unmeasured"
     end
 
     test "a folder that is not there is measured as empty", %{checkout: checkout, tmp: tmp} do
@@ -1359,6 +1316,38 @@ defmodule HalC2.ReviewSandboxTest do
       HalC2.Test.Env.put_app(:review_sandbox_proxy, %{base: "http://127.0.0.1:8317", key: "k"})
       assert ReviewSandbox.ready?("os")
       assert %{"ready" => true, "driver" => "bubblewrap"} = ReviewSandbox.machine_status("os")
+    end
+
+    test "a review with Cursor is refused, as an instance of the user's own is", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      HalC2.Test.Env.put_app(:review_sandbox_proxy, %{base: "http://127.0.0.1:8317", key: "k"})
+
+      HalC2.Settings.update(
+        &Map.put(&1, "providerInstances", %{"work-cursor" => %{"driver" => "cursor"}})
+      )
+
+      for instance <- ["cursor", "work-cursor"] do
+        thread_id = "review-cursor-#{System.unique_integer([:positive])}"
+        on_exit(fn -> ReviewSandbox.close(thread_id, nil, "code-review") end)
+
+        assert {:error, message} =
+                 ReviewSandbox.open(%{
+                   thread_id: thread_id,
+                   owner: "code-review",
+                   tier: "os",
+                   instance: instance,
+                   checkout: checkout,
+                   clone: clone
+                 })
+
+        assert message =~ "which Cursor cannot run in yet"
+        assert ReviewSandbox.binding(thread_id) == nil
+
+        assert {:error, ^message} =
+                 ReviewSandbox.for_turn(%{ids: %{thread: thread_id, instance: instance}})
+      end
     end
 
     # #3919: it would review on CLIProxyAPI's models instead of the one asked for.

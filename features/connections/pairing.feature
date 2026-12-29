@@ -374,7 +374,7 @@ Feature: Pairing a client with an environment
   # but the client kept connecting with its older, narrower session.
   # Upstream #26178: only a route the user adds from that environment's settings may bring a new
   # address, so the link here is used from there.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Pairing a known environment at another address connects with the new session
     Given a device paired with an environment at "127.0.0.1:3773"
     When the user adds a route to it from its settings with a fresh link at "localhost:3773"
@@ -383,7 +383,7 @@ Feature: Pairing a client with an environment
 
   # Upstream #26178: an environment names its own id, so a link to a server claiming a saved
   # environment's id could add itself as that environment's fallback and serve it fake threads.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario Outline: A pairing link not started from an environment cannot add an address to it
     Given a device paired with the environment "work" at "work.lan:3773"
     When the user pairs with a link to <address> whose server says it is "work"

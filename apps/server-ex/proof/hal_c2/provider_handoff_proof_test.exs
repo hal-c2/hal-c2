@@ -116,6 +116,8 @@ defmodule HalC2.ProviderHandoffProofTest do
         "a fork starts its conversation from its source's, which no run here does",
       "HalC2.Orchestration.Handoff.next_turn/2" =>
         "a fork starts its conversation from its source's, which no run here does",
+      "HalC2.Orchestration.Handoff.marked?/2" =>
+        "whether the timeline already marks a handoff plan/6 decided on",
       "HalC2.Orchestration.Handoff.latest_run?/2" =>
         "a fork starts its conversation from its source's, which no run here does",
       "HalC2.Orchestration.TurnWriter.started/1" =>
@@ -140,6 +142,7 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.TurnWriter.new_conversation?/1" => @observe,
       "HalC2.Orchestration.TurnWriter.observe_started/1" => @observe,
       "HalC2.Orchestration.TurnWriter.finish_plan/3" => @items,
+      "HalC2.Orchestration.TurnWriter.say_thought/2" => @items,
       "HalC2.Orchestration.TurnWriter.write_todo/4" => @items,
       "HalC2.Orchestration.TurnWriter.plans_ended/4" => @items,
       "HalC2.Orchestration.TurnWriter.open_request/6" => @items,

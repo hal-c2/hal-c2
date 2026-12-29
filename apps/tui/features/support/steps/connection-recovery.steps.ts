@@ -10,23 +10,31 @@ import * as NodePath from "node:path";
 
 import { expect } from "bun:test";
 import { EnvironmentHttpUnauthorizedError } from "@hal-c2/contracts";
-import * as Effect from "effect/Effect";
 
+import {
+  PING_INTERVAL_MS,
+  SILENT_PINGS,
+} from "../../../../../packages/client-runtime/src/v3/clusterSocket.ts";
 import { connectTui, makeClusterClient } from "../../../src/clusterClient.ts";
 import {
   buildTuiRuntime,
   makeTuiClient,
   type TuiConnectionPhase,
   type TuiOptions,
-  type TuiRuntime,
 } from "../../../src/connection.ts";
 import { describeMc, pairWithEnvironment } from "../../../src/mcDiscovery.ts";
 import { makeHttpSocketTicketMinter } from "../../../src/socketTicket.ts";
 import { step } from "../../steps.ts";
 import { startFakeMc } from "../fakeMc.ts";
-import { manualClock, type ManualClock } from "../manualClock.ts";
+import { manualClock, onClock, type ManualClock } from "../manualClock.ts";
+import { manualInterval, type ManualInterval } from "../manualInterval.ts";
 import { presenceOverSession, type PresenceOverSession } from "../presenceOverSession.ts";
-import { startConnection, type ConnectionHarness, type ReconnectWorld } from "../reconnectWorld.ts";
+import {
+  RECONNECT_ENVIRONMENT,
+  startConnection,
+  type ConnectionHarness,
+  type ReconnectWorld,
+} from "../reconnectWorld.ts";
 import { pageText } from "../settingsWorld.ts";
 import { chooseCommand, listedTitles, palette, selectThread, statusText } from "../threadUi.ts";
 import { pressKey, settle, typeText, type World } from "../world.ts";
@@ -49,7 +57,8 @@ interface RecoveryWorld extends HealthWorld, Omit<ReconnectWorld, "connection"> 
   told?: Array<{ phase: TuiConnectionPhase; refusal: string | null }>;
   /** The file the client logs to. */
   trace?: string;
-  pingsBefore?: number;
+  /** When the client of `connectedClient` pings. */
+  keepalive?: ManualInterval;
   /** The MC the client is paired with, and what it kept of that. */
   server?: { protocol: number; saved: string; savedText: string };
   /** What the screen showed at every look since the scenario began to watch it. */
@@ -143,7 +152,10 @@ async function retrying(
     reconnectDelay: SECOND,
     describe: async () => {
       asked.descriptors++;
-      return { orchestrationProtocolVersion: then.protocol ?? 3 } as never;
+      return {
+        environmentId: RECONNECT_ENVIRONMENT,
+        orchestrationProtocolVersion: then.protocol ?? 3,
+      } as never;
     },
     mintSocketUrl: async () => {
       asked.tickets++;
@@ -172,15 +184,16 @@ step("the client retries", async (ctx: RecoveryWorld) => {
   for (const { clock, asked } of ctx.clients!) {
     for (let retry = 1; retry <= RETRIES; retry++) {
       await clock.waited(retry);
-      const { tickets } = asked;
-      expect(tickets).toBe(retry);
+      const before = { ...asked };
+      expect(before.tickets).toBe(retry);
       // Not a moment before the wait is over, and then at once.
       clock.advance(clock.waits.at(-1)! - 1);
       await turn();
-      expect(asked.tickets).toBe(tickets);
+      expect(asked).toEqual(before);
       clock.advance(1);
       await clock.waited(retry + 1);
-      expect(asked.tickets).toBe(tickets + 1);
+      // The address says who it is before it is asked for a ticket.
+      expect(asked).toEqual({ tickets: before.tickets + 1, descriptors: before.descriptors + 1 });
     }
   }
 });
@@ -208,16 +221,15 @@ step(
     });
     await revoked.clock.waited(1);
     revoked.clock.advance(MOST);
-    await turn();
-    expect(revoked.connection.state().phase).toBe("blocked");
-    const { tickets } = revoked.asked;
+    await revoked.connection.reached("blocked");
+    const asked = { ...revoked.asked };
     expect(revoked.connection.state().retryAt).toBeNull();
     expect(revoked.clock.sleeping()).toBe(0);
     for (let hour = 0; hour < 24; hour++) {
       revoked.clock.advance(3_600 * SECOND);
       await turn();
     }
-    expect(revoked.asked.tickets).toBe(tickets);
+    expect(revoked.asked).toEqual(asked);
     expect(revoked.connection.connects).toHaveLength(1);
 
     // ...and an MC that came back on another protocol is looked at, never signed in to.
@@ -238,29 +250,48 @@ step(
 
 // --- What does not end a connection ----------------------------------------------------
 
+/** The client's answer to one ping: it asks the MC something, which is answered after it. */
+async function roundTrip({ mc, client }: Following): Promise<string[]> {
+  mc.answer("vcs.listRefs", () => refs(["main"]));
+  return (await client.listRefs("/workspace/project")).refs.map((ref) => ref.name);
+}
+
+/** The next ping goes out and the MC has it. False when the client gave the socket up instead. */
+async function ping(ctx: RecoveryWorld): Promise<boolean> {
+  const { mc, until: when } = ctx.following!;
+  const before = mc.pings();
+  if (!ctx.keepalive!.tick()) return false;
+  await when(() => mc.pings() > before, "a ping");
+  return true;
+}
+
 const PINGS = 5;
-const pinged = async (state: Following, from = state.mc.pings()) =>
-  state.until(() => state.mc.pings() >= from + PINGS, "the client to keep pinging");
+/** The client pings on, and has heard the MC's answer to each. */
+async function pinged(ctx: RecoveryWorld): Promise<void> {
+  for (let sent = 0; sent < PINGS; sent++) {
+    expect(await ping(ctx)).toBe(true);
+    await roundTrip(ctx.following!);
+  }
+}
 
 /** One socket all along, still open, still answering. */
 async function sameConnection(ctx: RecoveryWorld): Promise<void> {
-  const { mc, client } = ctx.following!;
+  const { mc } = ctx.following!;
   expect([mc.minted(), mc.sockets(), mc.open()]).toEqual([1, 1, 1]);
   expect(phases(ctx).at(-1)).toBe("connected");
   expect(phases(ctx)).not.toContain("reconnecting");
-  mc.answer("vcs.listRefs", () => refs(["main"]));
-  expect((await client.listRefs("/workspace/project")).refs.map((ref) => ref.name)).toEqual([
-    "main",
-  ]);
+  expect(await roundTrip(ctx.following!)).toEqual(["main"]);
   expect(mc.sockets()).toBe(1);
 }
 
-/** A client on one MC whose keepalive gives up after two pings, as the terminal's does. */
+/** A client on one MC with the terminal's own keepalive, pinging when the scenario says. */
 async function connectedClient(ctx: RecoveryWorld, threads = HOME): Promise<Following> {
   ctx.trace = scratch(ctx, "trace.log");
+  ctx.keepalive = manualInterval(PING_INTERVAL_MS);
+  ctx.cleanups.push(ctx.keepalive.restore);
   const state = follow(ctx, threads, undefined, {
     logPath: ctx.trace,
-    pingIntervalMs: 25,
+    pingIntervalMs: undefined,
     silentPings: undefined,
   });
   listen(ctx, state.client, state.wake);
@@ -269,14 +300,15 @@ async function connectedClient(ctx: RecoveryWorld, threads = HOME): Promise<Foll
 }
 
 step("the connection is working", async (ctx: RecoveryWorld) => {
-  await pinged(await connectedClient(ctx));
+  await connectedClient(ctx);
+  await pinged(ctx);
 });
 
 step("the device reports being offline then online", async (ctx: RecoveryWorld) => {
   globalThis.dispatchEvent(new Event("offline"));
   await turn();
   globalThis.dispatchEvent(new Event("online"));
-  await pinged(ctx.following!);
+  await pinged(ctx);
 });
 
 step("the existing connection is kept", sameConnection);
@@ -290,10 +322,10 @@ step("the client is connected to a busy MC", async (ctx: RecoveryWorld) => {
 step(
   "the user returns to the app and one foreground health probe takes longer than expected",
   async (ctx: RecoveryWorld) => {
-    const state = ctx.following!;
-    const from = state.mc.pings();
-    state.mc.ignorePings(1);
-    await pinged(state, from);
+    // Its answer is still out when the next one is due.
+    ctx.following!.mc.ignorePings(1);
+    expect(await ping(ctx)).toBe(true);
+    await pinged(ctx);
   },
 );
 
@@ -323,7 +355,7 @@ step(
   "the connection keeps reading replies and heartbeats and does not reconnect",
   async (ctx: RecoveryWorld) => {
     const state = ctx.following!;
-    await pinged(state);
+    await pinged(ctx);
     await sameConnection(ctx);
     await state.until(
       () => OTHERS.every(({ id }) => state.threads.has(id)),
@@ -382,28 +414,13 @@ step("the first value after a retry resets the delay", async (ctx: RecoveryWorld
 const LUCK = 0.2;
 const CACHE_WAITS = [500, 10 * SECOND];
 
-/** Runs what the client starts on `clock`; its connection keeps the real one. */
-const onClock = (runtime: TuiRuntime, clock: ManualClock): TuiRuntime =>
-  new Proxy(runtime, {
-    get: (target, key) => {
-      const value = Reflect.get(target, key) as unknown;
-      if (key !== "runFork" && key !== "runPromise") return value;
-      return (effect: Effect.Effect<unknown>, ...rest: unknown[]) =>
-        (value as (...args: unknown[]) => unknown).call(
-          target,
-          Effect.provideContext(effect, clock.services),
-          ...rest,
-        );
-    },
-  });
-
 step("the user is reading thread {string}", async (ctx: RecoveryWorld, id: string) => {
   expect(id).toBe("t1");
   // A luck that keeps the retries' waits apart from the cache's own, which it saves after.
   const clock = (ctx.clock = manualClock(() => LUCK, CACHE_WAITS));
   const connect = (options: TuiOptions) =>
     makeClusterClient(
-      makeTuiClient(onClock(buildTuiRuntime(options), clock), options.origin),
+      makeTuiClient(onClock(buildTuiRuntime(options), clock), () => options.origin),
       () => {
         throw new Error("the MC has no cluster");
       },
@@ -477,12 +494,14 @@ step("leaving {string} stops those retries", async (ctx: RecoveryWorld, id: stri
 
 step("the client's ping to an MC went unanswered", async (ctx: RecoveryWorld) => {
   const state = await connectedClient(ctx);
-  ctx.pingsBefore = state.mc.pings();
+  await roundTrip(state);
   state.mc.ignorePings(Infinity);
-  await state.until(() => state.mc.pings() > ctx.pingsBefore!, "a ping");
+  expect(await ping(ctx)).toBe(true);
 });
 
 step("the connection is dropped", async (ctx: RecoveryWorld) => {
+  let more = 0;
+  while (await ping(ctx)) expect(++more).toBeLessThan(SILENT_PINGS);
   await ctx.following!.until(() => phases(ctx).includes("reconnecting"), "the drop");
   ctx.following!.mc.ignorePings(0);
 });
@@ -627,9 +646,9 @@ step(
     const state = follow(ctx, HOME, undefined, LONG_WAIT, (options) =>
       connectTui({
         ...options,
-        mintSocketUrl: async () => {
+        mintSocketUrl: async (at) => {
           await new Promise<void>((resolve) => mints.push(resolve));
-          return options.mintSocketUrl();
+          return options.mintSocketUrl(at);
         },
       }),
     );

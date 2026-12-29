@@ -1,5 +1,7 @@
 import { clip } from "../../format.ts";
 import { plainText, type StyledText } from "../styledText.ts";
+import type { PaletteCommand } from "../paletteState.ts";
+import type { QuestionLines } from "../questionLines.ts";
 import type { Feature, FeatureKit } from "./kit.ts";
 
 interface Actionable {
@@ -8,6 +10,7 @@ interface Actionable {
   readonly payload?: unknown;
 }
 interface TimelineLine extends Actionable {
+  readonly commits?: ReadonlyArray<string>;
   readonly right?: Actionable | null;
   readonly parts?: ReadonlyArray<Actionable>;
 }
@@ -34,10 +37,17 @@ export function createReachFeature(kit: FeatureKit): Feature {
       const label = textOf(entry.text).trim() || fallback;
       found.push({ label: clip(label, 120), action: entry.action, payload: entry.payload });
     };
-    for (const item of timeline?.items ?? []) {
-      for (const line of item.lines ?? []) {
+    const asked = kit.state.get("userInput") as { drawnQuestion?: QuestionLines } | undefined;
+    for (const item of [...(timeline?.items ?? []), asked?.drawnQuestion]) {
+      for (const line of (item?.lines ?? []) as ReadonlyArray<TimelineLine>) {
         const text = textOf(line.text).trim();
         add(line, text);
+        // A commit opens in the diff, or with a modifier held in the browser.
+        for (const url of line.commits ?? []) {
+          add({ text: `Open ${url}`, action: "link.open", payload: { url } }, text);
+          const browser = { url, browser: true };
+          add({ text: `Open in the browser: ${url}`, action: "link.open", payload: browser }, text);
+        }
         for (const part of line.parts ?? []) add(part, text);
         add(line.right, text);
       }
@@ -59,13 +69,15 @@ export function createReachFeature(kit: FeatureKit): Feature {
         | undefined
     )?.items ?? [];
 
-  const shelves = () =>
+  /** The rows of the list that a click opens or folds, other than threads. */
+  const listRows = () =>
     (
       (
         kit.state.get("sidebar") as
           | {
               rows?: ReadonlyArray<{
                 kind: string;
+                key?: string;
                 section?: string;
                 title?: string;
                 expanded?: boolean;
@@ -73,7 +85,7 @@ export function createReachFeature(kit: FeatureKit): Feature {
             }
           | undefined
       )?.rows ?? []
-    ).filter((row) => row.kind === "section" || row.kind === "more");
+    ).filter(({ kind }) => kind !== "thread" && kind !== "draft");
 
   const pickTimelineAction = () => {
     const actions = timelineActions();
@@ -137,11 +149,11 @@ export function createReachFeature(kit: FeatureKit): Feature {
     else kit.status("Select a thread first.", "info");
   };
 
-  const answerComments = () => {
+  const answerHolds = (chips: "comments" | "skills") => {
     const input = kit.state.get("userInput") as
-      | { active?: boolean; comments?: ReadonlyArray<unknown> }
+      | { active?: boolean; comments?: ReadonlyArray<unknown>; skills?: ReadonlyArray<unknown> }
       | undefined;
-    return input?.active ? (input.comments?.length ?? 0) : 0;
+    return input?.active === true && (input[chips]?.length ?? 0) > 0;
   };
 
   return {
@@ -166,22 +178,52 @@ export function createReachFeature(kit: FeatureKit): Feature {
             },
           ]
         : []),
-      ...shelves().map((row) =>
-        row.kind === "more"
-          ? {
+      {
+        id: "reach.list",
+        title: "Go to the thread list",
+        keywords: "focus sidebar keyboard move folders",
+        action: "sidebar.list.focus",
+      },
+      ...listRows().flatMap((row): ReadonlyArray<PaletteCommand> => {
+        if (row.kind === "folder") {
+          return [
+            {
+              id: `reach.folder.${row.key}`,
+              title: `${row.expanded ? "Close" : "Open"} the folder of ${row.title}`,
+              keywords: "project threads list collapse expand",
+              action: "sidebar.folder.toggle",
+              payload: { key: row.key },
+            },
+            {
+              id: `reach.folderMenu.${row.key}`,
+              title: `Folder menu of ${row.title}…`,
+              keywords: "project context new thread copy path pin settings",
+              action: "project.folder.menu",
+              payload: { key: row.key, x: 2, y: 4 },
+            },
+          ];
+        }
+        if (row.kind === "more") {
+          return [
+            {
               id: "reach.more",
               title: "Show more settled threads",
               keywords: "shelf list",
               action: "sidebar.more",
-            }
-          : {
-              id: `reach.shelf.${row.section}`,
-              title: `${row.expanded ? "Collapse" : "Expand"} the ${String(row.title).toLowerCase()} shelf`,
-              keywords: "threads list section",
-              action: "sidebar.section.toggle",
-              payload: { section: row.section },
             },
-      ),
+          ];
+        }
+        if (row.section === "messages") return [];
+        return [
+          {
+            id: `reach.shelf.${row.section}`,
+            title: `${row.expanded ? "Collapse" : "Expand"} the ${String(row.title).toLowerCase()} shelf`,
+            keywords: "threads list section",
+            action: "sidebar.section.toggle",
+            payload: { section: row.section },
+          },
+        ];
+      }),
       {
         id: "reach.scope",
         title: "Choose which project's threads to list…",
@@ -196,13 +238,23 @@ export function createReachFeature(kit: FeatureKit): Feature {
       },
       // The rule removal goes by: a set-aside question keeps its comments to itself.
       ...(((kit.state.get("composer") as { contexts?: ReadonlyArray<unknown> } | undefined)
-        ?.contexts?.length ?? 0) > 0 || answerComments() > 0
+        ?.contexts?.length ?? 0) > 0 || answerHolds("comments")
         ? [
             {
               id: "reach.context.remove",
               title: "Remove last context chip",
               keywords: "terminal diff note",
               action: "composer.context.remove",
+            },
+          ]
+        : []),
+      ...(answerHolds("skills")
+        ? [
+            {
+              id: "reach.answerSkill.remove",
+              title: "Remove last skill from the answer",
+              keywords: "chip question",
+              action: "userInput.skill.remove",
             },
           ]
         : []),

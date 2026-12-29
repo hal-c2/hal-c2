@@ -9,8 +9,12 @@ import {
   type PullRequestActionInput,
   type PullRequestActivity,
   type PullRequestDetail,
+  type PullRequestAction,
   type PullRequestListEntry,
   type ProviderInstanceMutation,
+  type ReviewCommit,
+  type ReviewCommitLinkResult,
+  ReviewCommitUnavailableError,
   type ServerProvider,
   type ServerSettings,
   type VcsStatusResult,
@@ -18,6 +22,15 @@ import {
 
 import type { OrchestrationShellSnapshot } from "../../src/connection.ts";
 import type { ReviewDiff, TuiFeatureClient } from "../../src/featureClient.ts";
+
+/** The MC's refusal of a commit the checkout does not have (`HalC2.Review.Commits`). */
+const commitNotFound = (cwd: string, hash: string) =>
+  new ReviewCommitUnavailableError({
+    operation: "review.getCommitDiff",
+    cwd,
+    reason: "commit-not-found",
+    detail: `This checkout does not have the commit ${hash}.`,
+  });
 
 /** What the fake MC holds for the feature areas. */
 export interface FakeServer {
@@ -38,6 +51,10 @@ export interface FakeServer {
   worktrees: Array<{ path: string; refName: string }>;
   /** The diff against a base, by `<baseRef>:all` or `<baseRef>:no-whitespace`; a text is whole. */
   readonly reviewDiffs: Map<string, string | ReviewDiff>;
+  /** The branch's commits, newest first, with each one's diff; an Error is what the MC refuses with. */
+  branchCommits: Array<ReviewCommit & { readonly diff: string | Error }>;
+  /** What the MC says each link is of; one not here is no commit's. */
+  readonly commitLinks: Map<string, NonNullable<ReviewCommitLinkResult["link"]>>;
   readonly pullRequestActions: FakePullRequestActions;
   /** Pull requests on the provider, found by number from any reference. */
   pullRequests: Array<{
@@ -116,6 +133,19 @@ const HOOKS = {
 } as const;
 
 /** What the MC streams while a stacked action runs: each phase, and the hooks git fires in it. */
+/** What the host's reply to an action says of the pull request. */
+export const REPLIES: Partial<
+  Record<
+    PullRequestAction,
+    Partial<Pick<PullRequestListEntry, "state" | "isDraft" | "autoMergeEnabled">>
+  >
+> = {
+  merge: { state: "merged" },
+  close: { state: "closed" },
+  ready: { isDraft: false },
+  "enable-auto-merge": { autoMergeEnabled: true },
+};
+
 export function fakeGitProgress(input: {
   readonly cwd: string;
   readonly action: GitStackedAction;
@@ -177,6 +207,8 @@ export function fakeFeatureClient(shell: FakeShellPort): {
       labels: [],
     },
     reviewDiffs: new Map(),
+    branchCommits: [],
+    commitLinks: new Map(),
   };
   let previewCount = 0;
   const status = () => {
@@ -200,6 +232,19 @@ export function fakeFeatureClient(shell: FakeShellPort): {
       const diff = server.reviewDiffs.get(scope) ?? "";
       return typeof diff === "string" ? { diff, truncated: false, files: [] } : diff;
     },
+    branchCommits: async () => ({
+      commits: server.branchCommits.map(({ diff: _diff, ...commit }) => commit),
+      truncated: false,
+      baseRef: "main" as never,
+    }),
+    commitDiff: async (cwd, sha) => {
+      const found = server.branchCommits.find((commit) => commit.sha.startsWith(sha));
+      if (!found) throw commitNotFound(cwd, sha);
+      if (found.diff instanceof Error) throw found.diff;
+      const { diff, ...commit } = found;
+      return { commit, diff: { diff, truncated: false, files: [] } };
+    },
+    commitLink: async (_cwd, url) => server.commitLinks.get(url) ?? null,
     createRef: async (_cwd, refName) => {
       shell.setVcs({ ...status(), refName, isDefaultRef: false, hasUpstream: false } as never);
       return refName;
@@ -237,15 +282,20 @@ export function fakeFeatureClient(shell: FakeShellPort): {
         isOnPullRequestHead: true,
       } as never;
     },
-    listPullRequests: async () => {
+    listPullRequests: async (_projectId, { state = "open" } = {}) => {
       const { entry, listErrors, repositories, remoteRepository } = server.pullRequestActions;
+      const entries =
+        remoteRepository !== null ? (repositories[remoteRepository] ?? []) : entry ? [entry] : [];
       return {
-        entries:
-          remoteRepository !== null ? (repositories[remoteRepository] ?? []) : entry ? [entry] : [],
+        entries: entries.filter((each) => state === "all" || each.state === state),
         errors: listErrors.map((error) => ({ projectId: "p1", ...error })) as never,
         providers: [],
       };
     },
+    linkedThreads: async () => ({ threads: [] }) as never,
+    linkPullRequest: async () => {},
+    unlinkPullRequest: async () => {},
+    watchPullRequest: async () => {},
     pullRequestDiff: async () => {
       const { diff } = server.pullRequestActions;
       if (!diff) throw hostRefusal("The changes could not be read.");
@@ -320,6 +370,10 @@ export function fakeFeatureClient(shell: FakeShellPort): {
         }
         world.maintainerEdits = allow;
       }
+      // The MC puts the host's reply in what it holds: the list and the pull request itself.
+      const change = REPLIES[input.action as PullRequestAction];
+      if (change && world.entry) world.entry = { ...world.entry, ...change };
+      if (change && world.detail) world.detail = { ...world.detail, ...change };
     },
     reviewerCandidates: async ({ query }) => {
       // Whoever is asked already leads, as github.ex lists them; a query reaches everyone.

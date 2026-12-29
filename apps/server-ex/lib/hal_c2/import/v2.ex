@@ -23,6 +23,12 @@ defmodule HalC2.Import.V2 do
   its v2 thread lacks from its version 1 events (`@v1_details`), as that install's
   later repair did; a detail its v2 thread holds, even as null, is kept.
 
+  Two choices the earlier install made by itself, and later took back in its projection
+  but not in its log, are not imported as the user's. A thread its sweep settled is
+  settled at its last activity, not at the sweep (`HalC2.Import.V1Thread.active_at/1`;
+  a v2 thread was migrated from the corrected projection). A project's default model
+  counts only once an update names it, not from the project's creation.
+
   An event whose payload cannot be read (not JSON, or JSON that is not an object) is
   left out, and the rest of its stream and the streams after it go on. That goes for
   the version 1 events a migrated thread's details come from too. An event whose time
@@ -239,7 +245,8 @@ defmodule HalC2.Import.V2 do
   defp import_stream(db, store, aggregate, stream_id, legacy?, {skip, last}, rewrite, progress) do
     {:ok, stmt} =
       Sqlite3.prepare(db, """
-      SELECT sequence, event_type, payload_json, occurred_at FROM orchestration_events
+      SELECT sequence, event_type, payload_json, occurred_at, #{swept(db)}
+      FROM orchestration_events
       WHERE aggregate_kind = ?1 AND stream_id = ?2
         AND (?3 OR aggregate_kind = 'project' OR application_event_version = 2)
       ORDER BY sequence
@@ -297,6 +304,23 @@ defmodule HalC2.Import.V2 do
     |> Map.take([:source_events, :events, :source_bytes, :bytes, :unreadable, :retimed])
   end
 
+  # Whether an event is the earlier install's own sweep settling a thread, as SQL. A log
+  # that does not say who wrote its events has none.
+  defp swept(db) do
+    {:ok, stmt} =
+      Sqlite3.prepare(db, "SELECT name FROM pragma_table_info('orchestration_events')")
+
+    {:ok, rows} = Sqlite3.fetch_all(db, stmt)
+    :ok = Sqlite3.release(db, stmt)
+
+    if ["actor_kind"] in rows and ["command_id"] in rows,
+      do: """
+      event_type = 'thread.settled' AND actor_kind IS 'server'
+        AND IFNULL(command_id, '') LIKE 'server:auto-settle:%'
+      """,
+      else: "0"
+  end
+
   # The `@v1_details` a migrated thread's version 1 events give it, or nil for none, and
   # the events that could not be read. Nothing here uses an event's own time.
   defp v1_details(db, stream_id, rewrite) do
@@ -351,7 +375,7 @@ defmodule HalC2.Import.V2 do
       end
 
     acc =
-      Enum.reduce(rows, acc, fn [sequence, type, json, occurred_at], acc ->
+      Enum.reduce(rows, acc, fn [sequence, type, json, occurred_at, swept], acc ->
         acc = %{
           acc
           | source_events: acc.source_events + 1,
@@ -365,6 +389,7 @@ defmodule HalC2.Import.V2 do
                 {acc, occurred_at} = timed(acc, sequence, type, payload, occurred_at)
                 {payload, reason} = thread_times(type, payload, occurred_at)
                 acc = if reason, do: own_retimed(acc, sequence, type, reason), else: acc
+                payload = if swept == 1, do: settled(acc.v1, payload, occurred_at), else: payload
                 diff_event(acc, type, acc.rewrite.(payload), occurred_at)
               end)
 
@@ -477,6 +502,13 @@ defmodule HalC2.Import.V2 do
 
   defp iso(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
 
+  # A sweep's settling of a version 1 thread, at the thread's last activity. One that
+  # already names another time than its own was logged after that install did the same.
+  defp settled(%{} = v1, %{"settledAt" => at} = payload, at),
+    do: %{payload | "settledAt" => HalC2.Import.V1Thread.active_at(v1) || at}
+
+  defp settled(_v1, payload, _at), do: payload
+
   defp diff_event(%{v1: %{} = v1} = acc, type, payload, occurred_at) do
     {v1, changes} = HalC2.Import.V1Thread.apply(v1, type, payload, occurred_at)
 
@@ -532,6 +564,9 @@ defmodule HalC2.Import.V2 do
     project = Map.get(acc.latest, {"project", id}, %{})
     upsert(acc, "project", id, Map.merge(project, payload), at)
   end
+
+  defp diff_v2(acc, "project.created", %{"defaultModelSelection" => %{}} = payload, at),
+    do: diff_v2(acc, "project.created", %{payload | "defaultModelSelection" => nil}, at)
 
   defp diff_v2(acc, type, payload, at) do
     case entity(type, payload) do

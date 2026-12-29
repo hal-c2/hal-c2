@@ -13,10 +13,16 @@ defmodule HalC2.WorktreeSetup do
   cancelled, which removes the worktree and cancels the run. One that failed before the
   agent can be retried: the same run goes on from the worktree, if it got that far.
 
-  Snapshots live in memory: after a restart a thread shows no setup. A finished one stays
-  readable for half a minute, so a late subscriber sees how it ended, then goes. One that
-  can be retried stays until the retry, or until the thread goes on without it. A crash of
-  this server fails the runs it was preparing, as nothing would be left to release them.
+  Snapshots live in memory: after a restart a thread that got its worktree shows no setup.
+  A finished one stays readable for half a minute, so a late subscriber sees how it ended,
+  then goes. One that can be retried stays until the retry, or until the thread goes on
+  without it. A crash of this server fails the runs it was preparing, as nothing would be
+  left to release them. A message that waits for a worktree nobody makes any more is read
+  from the thread's stream and shown as a failed setup to retry (`awaited/1`).
+
+  What a setup makes before its thread has the worktree is noted in the store first
+  (`note_claim/2`), so a setup cut short by the MC's end is cleared when the server starts
+  again, and by the thread's next setup (`clear_left/2`).
   """
 
   use GenServer
@@ -24,6 +30,8 @@ defmodule HalC2.WorktreeSetup do
   require Logger
 
   alias HalC2.Orchestration
+  alias HalC2.Orchestration.AwaitedWorktree
+  alias HalC2.Store
 
   # A `submodules` stage joins after `checkout` when the worktree has submodules.
   @stages ~w(fetch checkout setup-script agent)
@@ -35,17 +43,21 @@ defmodule HalC2.WorktreeSetup do
   @error_max 1_000
   @partial_max 4_096
   @retention 30_000
+  # The claims of setups whose thread does not have its worktree yet, in the store's own
+  # table: they name folders of this machine, so they do not move with the thread.
+  @claims "worktree_setup:"
   # How long a shell's startup may take before the script has begun. A script that has
   # begun may take as long as it likes.
   @start_timeout 60_000
+  # A killed process is gone at once, unless it is in native code.
+  @killed_within 5_000
   # The escape sequences of ECMA-48: colours and cursor movement (CSI, whose parameters may
   # hold colons), titles and other strings, and the short ones (DEC's save and restore).
   # Then whatever control characters are left.
   @terminal_control ~r/\e\[[0-?]*[ -\/]*[@-~]|\e[\]PX^_][^\a\e]*(?:\a|\e\\)|\e[ -\/]*[0-~]/
   @stray_control ~r/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/
-  @import_required "the checkout's setup script was not run; import or save the setup action under Settings › Project › Actions first"
-  @lost "The worktree setup stopped before it finished. Send the message in a new thread to try again."
-  @untrusted "the project is not trusted, so its setup script was not run; trust it under Settings › Project to allow repository commands"
+  @lost "The worktree setup stopped before it finished. Retry the setup to try again."
+  @awaited "This thread has no worktree yet, and a message waits for it. Retry the setup to make the worktree and run the message."
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -76,10 +88,44 @@ defmodule HalC2.WorktreeSetup do
 
   @doc """
   Adds `pid` as a subscriber under `ref` (`HalC2.Watchers`); returns the snapshot, or nil
-  when none is tracked.
+  when none is tracked and no message waits for the thread's worktree (`awaited/1`).
   """
-  def subscribe(thread_id, pid, ref \\ nil),
-    do: GenServer.call(__MODULE__, {:subscribe, thread_id, pid, ref})
+  def subscribe(thread_id, pid, ref \\ nil) do
+    with nil <- GenServer.call(__MODULE__, {:subscribe, thread_id, pid, ref}),
+         %{} = launch <- awaiting_known(thread_id),
+         do: GenServer.call(__MODULE__, {:awaited, thread_id, launch})
+  end
+
+  @doc """
+  A message waits for the worktree the thread could not get
+  (`HalC2.Orchestration.AwaitedWorktree`). Unless its failed setup is still here to
+  retry, one takes its place, made from what the thread's stream has: the setup was
+  stopped, or went with the MC that ran it.
+  """
+  def awaited(thread_id),
+    do: GenServer.cast(__MODULE__, {:awaited, thread_id, awaiting(thread_id)})
+
+  # A client may ask about a thread that is not here, whose stream must not start.
+  defp awaiting_known(thread_id) do
+    with {"thread", _} <- HalC2.Shell.row(node(), thread_id),
+         do: awaiting(thread_id),
+         else: (_ -> nil)
+  end
+
+  # What a retry would set up, read in the caller: a busy thread does not keep the server.
+  defp awaiting(thread_id) do
+    state = HalC2.Streams.state(thread_id)
+
+    with %{} = thread <- HalC2.StreamState.get(state, "thread")[thread_id],
+         %{"id" => run_id} = run <- AwaitedWorktree.run(state, thread),
+         {"project", project} <- HalC2.Shell.row(node(), thread["projectId"]) do
+      message = HalC2.StreamState.fetch(state, "message", run["userMessageId"]) || %{}
+      strategy = AwaitedWorktree.strategy(state, thread)
+      %{run_id: run_id, launch: {project, strategy, message["text"] || ""}}
+    else
+      _ -> nil
+    end
+  end
 
   def unsubscribe(thread_id, pid, ref \\ nil),
     do: GenServer.cast(__MODULE__, {:unsubscribe, thread_id, pid, ref})
@@ -95,10 +141,24 @@ defmodule HalC2.WorktreeSetup do
 
   @doc """
   `worktreeSetup.retry`: runs again a setup that failed before the agent started, in the
-  worktree it made. A thread that has gone on without it cannot.
+  worktree it made, or one that a message still waits for (`awaited/1`). A thread that
+  has gone on without it cannot.
   """
-  def retry(%{"threadId" => thread_id}),
-    do: {:ok, %{"retried" => GenServer.call(__MODULE__, {:retry, thread_id})}}
+  def retry(%{"threadId" => thread_id}) do
+    retried =
+      GenServer.call(__MODULE__, {:retry, thread_id}) or
+        case awaiting_known(thread_id) do
+          nil ->
+            GenServer.cast(__MODULE__, {:awaited, thread_id, nil})
+            false
+
+          launch ->
+            GenServer.call(__MODULE__, {:awaited, thread_id, launch})
+            GenServer.call(__MODULE__, {:retry, thread_id})
+        end
+
+    {:ok, %{"retried" => retried}}
+  end
 
   @doc """
   The thread went on without its setup: a new turn, or it was deleted or moved. A failed
@@ -153,52 +213,35 @@ defmodule HalC2.WorktreeSetup do
   @impl true
   def init(nil) do
     Process.flag(:trap_exit, true)
-    {:ok, %{setups: %{}, watchers: %{}}}
+    {:ok, %{setups: %{}, watchers: %{}, sweeper: nil}, {:continue, :sweep}}
+  end
+
+  # Apart from the server, whose setups wait for it (`await_exit/1`): a branch a new setup
+  # makes is not one an earlier attempt left.
+  @impl true
+  def handle_continue(:sweep, state) do
+    sweeper =
+      if Process.whereis(Store) do
+        spawn_link(fn ->
+          for {@claims <> thread_id, _} <- Store.metas(Store.path(), @claims),
+              do: attempt(thread_id, fn -> clear_left(thread_id) end)
+        end)
+      end
+
+    {:noreply, %{state | sweeper: sweeper}}
   end
 
   @impl true
   def handle_call({:start, thread_id, run_id, project, strategy, text}, _from, state) do
-    at = now()
-    previous = state.setups[thread_id]
-    with %{expiry: {timer, _}} <- previous, do: Process.cancel_timer(timer)
-
-    snapshot = %{
-      "threadId" => thread_id,
-      "phase" => "running",
-      "startedAt" => at,
-      "endedAt" => nil,
-      "branch" => strategy["branch"],
-      "baseRef" => strategy["baseRef"],
-      "worktreePath" => nil,
-      "setupScript" => nil,
-      "stages" => Enum.map(@stages, &stage/1),
-      "error" => nil,
-      # Clients keep the highest they saw, so a replacing setup counts on.
-      "sequence" => if(previous, do: previous.snapshot["sequence"] + 1, else: 0)
-    }
-
     server = self()
     worker = spawn_link(fn -> run(server, thread_id, run_id, project, strategy, text) end)
 
-    setup = %{
-      snapshot: snapshot,
-      worker: worker,
-      run_id: run_id,
-      launch: {project, strategy, text},
-      root: project["workspaceRoot"],
-      claimed: nil,
-      fresh: false,
-      new_branch: nil,
-      lock: nil,
-      naming: nil,
-      renaming: nil,
-      cancelling: false,
-      cancellable: true,
-      superseded: false
-    }
+    state =
+      track(state, thread_id, %{
+        setup(state, thread_id, run_id, {project, strategy, text})
+        | worker: worker
+      })
 
-    state = put_in(state.setups[thread_id], setup)
-    broadcast(state, thread_id)
     {:reply, :ok, state}
   end
 
@@ -206,6 +249,11 @@ defmodule HalC2.WorktreeSetup do
     thread_watchers = HalC2.Watchers.add(Map.get(state.watchers, thread_id, %{}), pid, ref)
     watchers = Map.put(state.watchers, thread_id, thread_watchers)
     {:reply, get_in(state.setups, [thread_id, :snapshot]), %{state | watchers: watchers}}
+  end
+
+  def handle_call({:awaited, thread_id, launch}, _from, state) do
+    state = await(state, thread_id, launch)
+    {:reply, get_in(state.setups, [thread_id, :snapshot]), state}
   end
 
   # The removal can take minutes, and every other thread's setup talks to this server, so
@@ -232,7 +280,7 @@ defmodule HalC2.WorktreeSetup do
       server = self()
       path = snapshot["worktreePath"]
       worker = spawn_link(fn -> rerun(server, thread_id, run_id, launch, path) end)
-      state = put_in(state.setups[thread_id], retried(setup, worker))
+      state = put_in(state.setups[thread_id], retried(%{setup | awaited: false}, worker))
       broadcast(state, thread_id)
       {:reply, true, state}
     else
@@ -306,6 +354,11 @@ defmodule HalC2.WorktreeSetup do
     end
   end
 
+  def handle_call(:sweeper, _from, state), do: {:reply, state.sweeper, state}
+
+  def handle_call({:naming, thread_id}, _from, state),
+    do: {:reply, get_in(state.setups, [thread_id, :naming]), state}
+
   def handle_call({:uncancellable, thread_id}, _from, state) do
     state =
       if state.setups[thread_id],
@@ -325,6 +378,9 @@ defmodule HalC2.WorktreeSetup do
 
     {:noreply, %{state | watchers: watchers}}
   end
+
+  def handle_cast({:awaited, thread_id, launch}, state),
+    do: {:noreply, await(state, thread_id, launch)}
 
   def handle_cast({:interrupted, thread_id, run_id}, state) do
     case state.setups[thread_id] do
@@ -350,6 +406,9 @@ defmodule HalC2.WorktreeSetup do
   end
 
   @impl true
+  def handle_info({:EXIT, sweeper, _reason}, %{sweeper: sweeper} = state),
+    do: {:noreply, %{state | sweeper: nil}}
+
   def handle_info({:EXIT, worker, reason}, state) do
     case Enum.find(state.setups, fn {_, setup} -> setup.worker == worker end) do
       {thread_id, setup} ->
@@ -365,11 +424,15 @@ defmodule HalC2.WorktreeSetup do
               stop(state, thread_id, %{setup | worker: nil}, nil)
 
             {:shutdown, {:failed, message}} ->
+              clear_failed(state, thread_id, setup, message)
+
+            {:shutdown, {:cleared, message}} ->
+              state = update_in(state.setups[thread_id], &unclaimed/1)
               failed(state, thread_id, setup, message)
 
             other ->
               Logger.warning("worktree setup for #{thread_id} crashed: #{inspect(other)}")
-              failed(state, thread_id, setup, "Worktree setup failed.")
+              clear_failed(state, thread_id, setup, "Worktree setup failed.")
           end
 
         {:noreply, state}
@@ -394,6 +457,11 @@ defmodule HalC2.WorktreeSetup do
   def handle_info({:expire, thread_id, ref}, state) do
     case state.setups[thread_id] do
       %{expiry: {_, ^ref}} ->
+        # What was sent meanwhile, or was queued behind it, may wait for the worktree.
+        Task.start(fn ->
+          GenServer.cast(__MODULE__, {:awaited, thread_id, awaiting_known(thread_id)})
+        end)
+
         {:noreply, forget(state, thread_id)}
 
       _ ->
@@ -446,10 +514,89 @@ defmodule HalC2.WorktreeSetup do
       Map.new(state.setups, fn {id, setup} ->
         setup = Map.put_new(setup, :superseded, not is_map_key(setup, :launch))
         setup = Map.put_new(setup, :fresh, Map.get(setup, :claimed) != nil)
-        {id, Map.put_new(setup, :lock, nil)}
+        # Without its start, a branch made before the upgrade stays.
+        setup = setup |> Map.put_new(:lock, nil) |> Map.put_new(:start, nil)
+        {id, Map.put_new(setup, :awaited, false)}
       end)
 
+    state = Map.put_new(state, :sweeper, nil)
     {:ok, %{state | watchers: watchers, setups: setups}}
+  end
+
+  # Puts a failed setup a retry can run in the thread's place for one, unless one is
+  # running, just made the worktree, or is there to retry already. Without a `launch`
+  # nothing waits any more, and the one put there goes.
+  defp await(state, thread_id, nil) do
+    case state.setups[thread_id] do
+      %{awaited: true} -> forget(state, thread_id)
+      _ -> state
+    end
+  end
+
+  defp await(state, thread_id, %{run_id: run_id, launch: launch}) do
+    case state.setups[thread_id] do
+      %{snapshot: %{"phase" => phase}} when phase in ["running", "done"] ->
+        state
+
+      %{run_id: ^run_id, snapshot: %{"phase" => "failed"}} = setup ->
+        if can_retry?(setup), do: state, else: put_awaited(state, thread_id, run_id, launch)
+
+      _ ->
+        put_awaited(state, thread_id, run_id, launch)
+    end
+  end
+
+  defp put_awaited(state, thread_id, run_id, launch) do
+    setup = setup(state, thread_id, run_id, launch)
+    snapshot = finish(setup.snapshot, "failed", @awaited)
+    track(state, thread_id, %{setup | snapshot: snapshot, awaited: true})
+  end
+
+  # A setup of `launch` as it starts, with no worker yet.
+  defp setup(state, thread_id, run_id, {project, strategy, _text} = launch) do
+    previous = state.setups[thread_id]
+
+    snapshot = %{
+      "threadId" => thread_id,
+      "phase" => "running",
+      "startedAt" => now(),
+      "endedAt" => nil,
+      "branch" => strategy["branch"],
+      "baseRef" => strategy["baseRef"],
+      "worktreePath" => nil,
+      "setupScript" => nil,
+      "stages" => Enum.map(@stages, &stage/1),
+      "error" => nil,
+      # Clients keep the highest they saw, so a replacing setup counts on.
+      "sequence" => if(previous, do: previous.snapshot["sequence"] + 1, else: 0)
+    }
+
+    %{
+      snapshot: snapshot,
+      worker: nil,
+      run_id: run_id,
+      launch: launch,
+      root: project["workspaceRoot"],
+      claimed: nil,
+      fresh: false,
+      new_branch: nil,
+      start: nil,
+      lock: nil,
+      naming: nil,
+      renaming: nil,
+      cancelling: false,
+      cancellable: true,
+      superseded: false,
+      awaited: false
+    }
+  end
+
+  # Takes the place of the thread's setup before it, whose way out is called off.
+  defp track(state, thread_id, setup) do
+    with %{expiry: {timer, _}} <- state.setups[thread_id], do: Process.cancel_timer(timer)
+    state = put_in(state.setups[thread_id], setup)
+    broadcast(state, thread_id)
+    state
   end
 
   defp forget(state, thread_id) do
@@ -462,6 +609,29 @@ defmodule HalC2.WorktreeSetup do
 
     state
   end
+
+  # A setup that failed after it claimed its folder and before its worktree was recorded
+  # may have left either: a checkout hook that fails leaves both the worktree and the
+  # branch git made, and a retry would trip on them (upstream #29781). They go first, apart
+  # from this server, in the worker's place. A recorded worktree stays, for the retry.
+  defp clear_failed(state, thread_id, setup, message) do
+    if setup.cancellable and is_binary(setup.claimed) and is_binary(setup.lock) and
+         setup.snapshot["worktreePath"] == nil do
+      worker =
+        spawn_link(fn ->
+          attempt(thread_id, fn -> HalC2.Git.stop_children(setup.claimed) end)
+          attempt(thread_id, fn -> remove_workspace(thread_id, setup) end)
+          exit({:shutdown, {:cleared, message}})
+        end)
+
+      put_in(state.setups[thread_id], %{setup | worker: worker, cancellable: false})
+    else
+      failed(state, thread_id, setup, message)
+    end
+  end
+
+  defp unclaimed(setup),
+    do: %{setup | claimed: nil, fresh: false, new_branch: nil, start: nil, lock: nil}
 
   # A delegated child's caller hears of this failure at once and may hand the task to
   # another agent, so its first message is not run later: the agent's stage ends here.
@@ -566,10 +736,10 @@ defmodule HalC2.WorktreeSetup do
   defp stop(state, thread_id, setup, from) do
     if worker = setup.worker do
       Process.unlink(worker)
-      Process.exit(worker, :kill)
+      stop_process(worker)
     end
 
-    stop_naming(setup.naming)
+    stop_process(setup.naming)
     server = self()
 
     spawn_link(fn ->
@@ -629,18 +799,72 @@ defmodule HalC2.WorktreeSetup do
         "branch" => nil
       })
     end
+
+    forget_claim(thread_id)
+  end
+
+  @doc """
+  Stores a setup's `claim` (`claim/5`) in the repository `root` until its thread has the
+  worktree (`forget_claim/1`), for `clear_left/2` to find when this MC ends before.
+  """
+  def note_claim(thread_id, root, claim),
+    do: Store.put_meta(@claims <> thread_id, JSON.encode!(Map.put(claim, :root, root)))
+
+  @doc "The thread has the setup's worktree, or nothing of the setup is left."
+  def forget_claim(thread_id), do: Store.delete_meta(@claims <> thread_id)
+
+  @doc """
+  Takes away what a setup of `thread_id` that never ended left (`discard/1`), found by
+  the claim it stored. `recorded` is the thread's worktree: when it is the setup's, the
+  setup got that far and the worktree is only unlocked. A repository that is not there
+  now, on a drive not mounted, keeps the claim for the next time.
+  """
+  def clear_left(thread_id, recorded) do
+    with json when is_binary(json) <- Store.meta(Store.path(), @claims <> thread_id) do
+      %{"root" => root, "claimed" => path, "lock" => lock} = left = JSON.decode!(json)
+
+      if match?({:ok, _}, HalC2.Git.ok(root, ~w(rev-parse --git-dir))) do
+        HalC2.Git.stop_children(path)
+
+        if is_binary(recorded) and recorded in [path | HalC2.Vcs.locked_worktrees(root, lock)] do
+          HalC2.Vcs.release_worktree(root, lock)
+        else
+          discard(%{
+            snapshot: %{},
+            root: root,
+            claimed: path,
+            fresh: left["fresh"],
+            new_branch: left["new_branch"],
+            start: left["start"],
+            lock: lock,
+            renaming: nil
+          })
+        end
+
+        forget_claim(thread_id)
+      end
+    end
+
+    :ok
+  end
+
+  defp clear_left(thread_id) do
+    thread = HalC2.Streams.get(thread_id, "thread", thread_id)
+    clear_left(thread_id, thread["worktreePath"])
   end
 
   @doc """
   What a setup claims before its `git worktree add` of `branch` at `path`, locked with
-  `lock`: the folder (`claimed`), whether it was free (`fresh`), and the branch when the
-  add will make it (`new_branch`, nil when it was there before). Merged into the setup.
+  `lock`: the folder (`claimed`), whether it was free (`fresh`), the branch when the add
+  will make it (`new_branch`, nil when it was there before), and the commit `start` it
+  will make it at, or nil when that is unknown. Merged into the setup.
   """
-  def claim(root, path, branch, lock) do
+  def claim(root, path, branch, start, lock) do
     %{
       claimed: path,
       fresh: not File.exists?(path),
       new_branch: if(not HalC2.Vcs.branch?(root, branch), do: branch),
+      start: start,
       lock: lock
     }
   end
@@ -651,25 +875,37 @@ defmodule HalC2.WorktreeSetup do
   was there loses only the worktree. Until the setup has recorded its worktree, the one
   git registered with the setup's lock is the setup's; a worktree another process
   registered in the claimed folder meanwhile stays, and its branch with it. A branch
-  that was there before the setup stays.
+  that was there before the setup stays, and so does one that has commits by now.
+
+  Git makes the branch before it registers the worktree, so the branch goes without one
+  too. One somebody else made since the claim, at the same commit and on no checkout, reads
+  the same and goes with it.
   """
   def discard(setup) do
     paths = own_worktrees(setup)
-    branches = Enum.reject([setup.new_branch, setup.renaming], &is_nil/1)
 
     for path <- paths do
       if setup.fresh do
-        HalC2.Vcs.clear_worktree(setup.root, path, branches)
+        HalC2.Vcs.clear_worktree(setup.root, path)
       else
         HalC2.Git.run(setup.root, ["worktree", "unlock", path])
         HalC2.Vcs.remove_worktree(%{"cwd" => setup.root, "path" => path, "force" => true})
-        for name <- branches, do: HalC2.Git.run(setup.root, ["branch", "-D", "--", name])
-        if branches != [], do: HalC2.Vcs.Watch.refresh(setup.root)
       end
     end
 
+    if branch = made_branch(setup),
+      do: HalC2.Vcs.delete_new_branch(setup.root, branch, setup.start)
+
     paths
   end
+
+  # A rename cut short leaves the branch under one name or the other. While it has the old
+  # one, a branch with the new one is somebody else's.
+  defp made_branch(%{new_branch: nil}), do: nil
+  defp made_branch(%{new_branch: branch, renaming: nil}), do: branch
+
+  defp made_branch(%{new_branch: branch, renaming: name, root: root}),
+    do: if(HalC2.Vcs.branch?(root, branch), do: branch, else: name)
 
   defp own_worktrees(%{snapshot: %{"worktreePath" => path}}) when is_binary(path), do: [path]
   # Claimed by a worker from before the lock: what is in the folder is taken to be its.
@@ -677,14 +913,23 @@ defmodule HalC2.WorktreeSetup do
   defp own_worktrees(%{root: root, lock: lock}), do: HalC2.Vcs.locked_worktrees(root, lock)
 
   # Gone when this returns, so nothing it would write lands after the cancel's own.
-  defp stop_naming(nil), do: :ok
+  defp stop_process(nil), do: :ok
 
-  defp stop_naming(naming) do
-    ref = Process.monitor(naming)
-    Process.exit(naming, :kill)
+  defp stop_process(pid) do
+    Process.exit(pid, :kill)
+    await_exit(pid, @killed_within)
+  end
+
+  defp await_exit(pid, timeout \\ :infinity)
+  defp await_exit(nil, _timeout), do: :ok
+
+  defp await_exit(pid, timeout) do
+    ref = Process.monitor(pid)
 
     receive do
       {:DOWN, ^ref, _, _, _} -> :ok
+    after
+      timeout -> Process.demonitor(ref, [:flush])
     end
   end
 
@@ -695,6 +940,11 @@ defmodule HalC2.WorktreeSetup do
     set = fn fun -> GenServer.call(server, {:update, thread_id, fun}) end
     status = fn id, status, extra -> set.(&set_stage(&1, id, status, extra)) end
     Orchestration.progress_prepared(thread_id, run_id, "worktree")
+
+    # What an earlier attempt, of any thread, left when the MC ended: its branch may be the
+    # one asked for here.
+    await_exit(GenServer.call(server, :sweeper))
+    clear_left(thread_id)
 
     # A base or branch that git would read as an option never reaches git.
     for ref <- [strategy["baseRef"], strategy["branch"]],
@@ -736,6 +986,19 @@ defmodule HalC2.WorktreeSetup do
 
     status.("checkout", "running", %{})
 
+    # Named here: git's own words for it are "invalid reference" (upstream #34452).
+    start =
+      case commit(root, start_ref) do
+        {:ok, sha} ->
+          sha
+
+        :none ->
+          fail("Could not create the worktree: the base branch \"#{start_ref}\" was not found.")
+
+        :unknown ->
+          nil
+      end
+
     # A client may name the worktree's temporary branch itself (the terminal client
     # does); it is renamed like the MC's own.
     temporary =
@@ -753,7 +1016,9 @@ defmodule HalC2.WorktreeSetup do
       end
 
     lock = HalC2.Vcs.worktree_lock()
-    GenServer.call(server, {:claim, thread_id, claim(root, path, branch, lock)})
+    claim = claim(root, path, branch, start, lock)
+    note_claim(thread_id, root, claim)
+    GenServer.call(server, {:claim, thread_id, claim})
 
     {path, branch} =
       case HalC2.Vcs.create_worktree(
@@ -771,14 +1036,19 @@ defmodule HalC2.WorktreeSetup do
              timeout: :infinity,
              lock: lock
            ) do
-        {:ok, %{"worktree" => %{"path" => path, "refName" => branch}}} -> {path, branch}
-        {:error, error} -> fail("Could not create the worktree: #{message(error)}")
+        {:ok, %{"worktree" => %{"path" => path, "refName" => branch}}} ->
+          {path, branch}
+
+        {:error, error} ->
+          # Somebody else made it after the claim looked, so it is not this setup's.
+          if HalC2.Vcs.branch_taken?(error, branch),
+            do: GenServer.call(server, {:claim, thread_id, %{claim | new_branch: nil}})
+
+          fail("Could not create the worktree: #{message(error)}")
       end
 
-    set.(&Map.merge(&1, %{"worktreePath" => path, "branch" => branch}))
-    # The setup has it now, so a cancel finds it without the lock.
-    HalC2.Vcs.release_worktree(root, lock)
-
+    # The thread has it before the setup does: a retry goes on from the setup's worktree,
+    # and the agent must not start on a thread that lacks it. Until then the lock finds it.
     {:ok, _} =
       Orchestration.dispatch(%{
         "type" => "thread.metadata.update",
@@ -786,6 +1056,10 @@ defmodule HalC2.WorktreeSetup do
         "worktreePath" => path,
         "branch" => branch
       })
+
+    set.(&Map.merge(&1, %{"worktreePath" => path, "branch" => branch}))
+    HalC2.Vcs.release_worktree(root, lock)
+    forget_claim(thread_id)
 
     status.("checkout", "done", %{"percent" => 100})
     submodules(root, path, set, status)
@@ -834,6 +1108,16 @@ defmodule HalC2.WorktreeSetup do
     # A blocking script finishes before the agent starts.
     if wait && setup["async"] == false, do: await_script(wait, status, set, fatal: true)
 
+    # So does the branch's rename: an agent reads its branch as it starts, and would go on
+    # with the temporary name (upstream #34781). Text generation's own deadline ends one
+    # that hangs, and a cancel still stops the setup meanwhile.
+    # Past the text writer's own deadline and a minute for git the agent starts anyway, and
+    # the name changes under it.
+    await_exit(
+      GenServer.call(server, {:naming, thread_id}),
+      HalC2.TextGeneration.timeout() + 60_000
+    )
+
     GenServer.call(server, {:uncancellable, thread_id})
     status.("agent", "running", %{})
 
@@ -877,26 +1161,29 @@ defmodule HalC2.WorktreeSetup do
   never replaced: the launch refuses it or git fails on it.
   """
   def usable_base(root, ref, strategy) do
-    commit = fn ref ->
-      case HalC2.Git.ok(root, [
-             "rev-parse",
-             "--verify",
-             "--quiet",
-             "--end-of-options",
-             ref <> "^{commit}"
-           ]) do
-        {:ok, sha} -> String.trim(sha)
-        _ -> nil
-      end
-    end
-
-    cond do
-      is_binary(ref) and commit.(ref) -> ref
-      default = remote_default(root, strategy) -> default
-      sha = commit.("HEAD") -> sha
-      true -> ref
+    with false <- is_binary(ref) and match?({:ok, _}, commit(root, ref)),
+         nil <- remote_default(root, strategy),
+         {:ok, sha} <- commit(root, "HEAD") do
+      sha
+    else
+      default when is_binary(default) -> default
+      _ -> ref
     end
   end
+
+  # The commit `ref` names: `:none` when git says there is none, `:unknown` when it could
+  # not look.
+  defp commit(root, ref) when is_binary(ref) do
+    args = ~w(rev-parse --verify --quiet --end-of-options)
+
+    case HalC2.Git.run(root, args ++ [ref <> "^{commit}"]) do
+      {:ok, %{status: 0, out: sha}} -> {:ok, String.trim(sha)}
+      {:ok, %{status: 1}} -> :none
+      _ -> :unknown
+    end
+  end
+
+  defp commit(_root, _ref), do: :unknown
 
   defp remote_default(root, strategy) do
     remote =
@@ -1179,6 +1466,8 @@ defmodule HalC2.WorktreeSetup do
   # setup, as starting from the old ref would quietly start from the wrong commit. A
   # git whose exit never reached the MC (`HalC2.Git.run/3`'s error) is tried once more
   # too, and fails the setup the second time: what it did to the ref is unknown.
+  # `:gone` when the remote no longer has the branch: the rest of it is fetched instead,
+  # and the tracking ref left of the branch is not what the remote has.
   defp fetch(root, remote, branch, tries \\ 2) do
     case HalC2.Git.ok(root, ["fetch", "--", remote, branch]) do
       {:ok, _} ->
@@ -1193,6 +1482,9 @@ defmodule HalC2.WorktreeSetup do
 
       {:error, {_, err}} when is_binary(err) ->
         cond do
+          err =~ "couldn't find remote ref" ->
+            with :ok <- HalC2.Vcs.Fetches.fetch(root, remote, :infinity), do: :gone
+
           not (err =~ "cannot lock ref") ->
             :error
 
@@ -1238,49 +1530,42 @@ defmodule HalC2.WorktreeSetup do
   returns `:none`. Like the clients' import, the first marked script wins; the file has
   no per-platform field, so a Windows variant has to come after the POSIX one.
   """
-  def setup_script(project, _root, path) do
-    saved = Enum.find(saved_scripts(project), &setup?/1)
-    declared = if saved, do: nil, else: Enum.find(HalC2.ProjectFile.scripts(path), &setup?/1)
+  def setup_script(project, _root, path),
+    do: project_script(project, path, "runOnWorktreeCreate")
+
+  @doc """
+  `setup_script/3` for the first action with `flag` on: `runOnWorktreeCreate`, or
+  `runOnSettle` for the one a settled thread runs (`HalC2.Orchestration.SettleAction`).
+  """
+  def project_script(project, path, flag) do
+    wanted? = &(&1[flag] == true)
+    saved = Enum.find(saved_scripts(project), wanted?)
+    declared = if saved, do: nil, else: Enum.find(HalC2.ProjectFile.scripts(path), wanted?)
 
     cond do
       saved == nil and declared == nil -> :none
-      not HalC2.Projects.trusted?(project) -> {:skip, @untrusted}
+      not HalC2.Projects.trusted?(project) -> {:skip, untrusted(flag)}
       saved -> {:run, saved}
-      true -> {:skip, @import_required}
+      true -> {:skip, import_required(flag)}
     end
   end
 
-  defp setup?(script), do: script["runOnWorktreeCreate"] == true
+  defp untrusted(flag),
+    do:
+      "the project is not trusted, so its #{called(flag)} was not run; trust it under Settings › Project to allow repository commands"
 
-  # The project's actions as the clients resolve them (`resolveProjectScripts`): its own
-  # list in settings, else the environment's defaults once the legacy fields are folded.
-  # Before that, the legacy `projectScriptOverrides` map an older version left (null there
-  # meant the defaults; what is not null is carried over as the MC starts,
-  # `HalC2.Settings.CarryOver`), else the scripts its row carries, else the defaults. TS
-  # clients write that map back too, with `projectSettingsFolded`: it only repeats the
-  # overrides there, so a project they lack was reset.
+  defp import_required(flag) do
+    {what, action} = {called(flag), if(flag == "runOnSettle", do: "settle", else: "setup")}
+
+    "the checkout's #{what} was not run; import or save the #{action} action under Settings › Project › Actions first"
+  end
+
+  defp called("runOnSettle"), do: "settle action"
+  defp called(_setup), do: "setup script"
+
   defp saved_scripts(project) do
     {settings, _} = HalC2.Settings.get()
-    id = project["id"]
-    defaults = settings["defaultProjectScripts"] || []
-    legacy = settings["projectScriptOverrides"] || %{}
-    own = project["scripts"] || []
-
-    cond do
-      is_list(
-        scripts = get_in(settings, ["projectSettingsOverrides", id, "defaultProjectScripts"])
-      ) ->
-        scripts
-
-      settings["projectSettingsFolded"] == true ->
-        defaults
-
-      is_map_key(legacy, id) and not is_map_key(settings, "projectSettingsFolded") ->
-        legacy[id] || defaults
-
-      true ->
-        if own == [], do: defaults, else: own
-    end
+    HalC2.ProjectScripts.saved(settings, project["id"], project["scripts"] || [])
   end
 
   @doc """
@@ -1305,19 +1590,38 @@ defmodule HalC2.WorktreeSetup do
   output, and `sentinel` with its exit status as it ends. The script is one quoted word,
   so a syntax error in it is its exit status and not the wrapper's, and it may end in a
   comment or hold a here-document. It runs in a child, so it may `exit`: a subshell that
-  keeps the functions the user's shell startup defined, or for fish, which has none, a
-  new fish.
+  keeps the functions the user's shell startup defined, or for fish and Nushell, which
+  have none, a new one of them.
   """
   def wrap_script(command, shell, sentinel) do
     body = command |> String.trim_trailing() |> String.replace(~r/\r\n?/, "\n")
     start = "printf '\\n#{sentinel}start\\n'"
 
-    case Path.basename(shell || "") do
+    case HalC2.Terminal.shell_name(shell || "") do
       "fish" ->
         # In fish's single quotes a backslash escapes a quote or a backslash.
         quoted = body |> String.replace("\\", "\\\\") |> String.replace("'", "\\'")
 
         "#{start}; #{shell} -c '#{quoted}'; printf '\\n#{sentinel}%s\\n' $status"
+
+      # No `$?` and no `printf` (upstream #29461): a command that fails is an error to
+      # catch, and its status is in the environment, below zero for a signal.
+      "nu" ->
+        run = "^$nu.current-exe --login --commands #{nu_string(body)}"
+        shown = "if $e != null and $e.exit_code? == null { print -e $e.msg }"
+        failed = "if $env.LAST_EXIT_CODE == 0 { $env.LAST_EXIT_CODE = 1 }"
+        code = "$env.LAST_EXIT_CODE"
+
+        Enum.join(
+          [
+            ~s(print "\\n#{sentinel}start"),
+            "#{code} = 0",
+            "try { #{run} } catch {|e| #{shown}; #{failed} }",
+            "let hal_c2_status = if #{code} < 0 { 128 - #{code} } else { #{code} }",
+            ~s[print $"\\n#{sentinel}($hal_c2_status)"]
+          ],
+          "; "
+        )
 
       # An interactive zsh takes `#` for a command unless told, before it reads the line.
       "zsh" ->
@@ -1333,12 +1637,24 @@ defmodule HalC2.WorktreeSetup do
     "( #{start}; eval '#{quoted}' ); printf '\\n#{sentinel}%s\\n' \"$?\""
   end
 
+  # `text` in Nushell's double quotes, which take backslash escapes and no variables.
+  defp nu_string(text) do
+    escaped =
+      Regex.replace(~r/["\\\x00-\x1f]/, text, fn
+        char when char in [~S("), "\\"] -> "\\" <> char
+        <<code>> -> "\\u{#{Integer.to_string(code, 16)}}"
+      end)
+
+    ~s("#{escaped}")
+  end
+
   # What follows the script in its terminal: the shell again, for whoever opens it.
   defp then_shell(shell) do
     program = "'" <> String.replace(shell || "/bin/sh", "'", "'\\''") <> "'"
 
-    case Path.basename(shell || "") do
+    case HalC2.Terminal.shell_name(shell || "") do
       "zsh" -> "exec #{program} -o nopromptsp"
+      "nu" -> "exec #{nu_string(shell)}"
       _ -> "exec #{program}"
     end
   end
@@ -1370,11 +1686,24 @@ defmodule HalC2.WorktreeSetup do
   # line the wrapper prints after it, under a token nothing the script prints can know.
   # The script is the shell's argument, as anything typed into a starting shell can be
   # read by whatever its startup runs. A retry's script gets a shell of its own too.
+  # Nil when cmd.exe is all there is: it cannot say when a script ends (upstream #23576).
   defp start_script(thread_id, root, path, script, set) do
-    sentinel = "__hal_c2_setup_#{Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)}_"
     # Written for the shell that starts, which is not `SHELL` when that is not there or
     # names its options too ("/usr/bin/fish --login").
     shell = with [program | _] <- HalC2.Terminal.shell(), do: program
+
+    if shell && HalC2.Terminal.shell_name(shell) == "cmd" do
+      terminal(:close, [%{"threadId" => thread_id, "terminalId" => "setup"}])
+      detail = "cmd.exe is not supported for setup scripts. Install PowerShell and try again."
+      set.(&set_stage(&1, "setup-script", "failed", %{"detail" => detail}))
+      if script["async"] == false, do: fail(detail)
+    else
+      start_script(thread_id, root, path, script, set, shell)
+    end
+  end
+
+  defp start_script(thread_id, root, path, script, set, shell) do
+    sentinel = "__hal_c2_setup_#{Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)}_"
     command = wrap_script(script["command"], shell, sentinel) <> "\n" <> then_shell(shell)
     terminal = %{"threadId" => thread_id, "terminalId" => "setup"}
 
@@ -1447,7 +1776,8 @@ defmodule HalC2.WorktreeSetup do
     end
   end
 
-  # Reads the terminal from the wrapper's first line to its last or the terminal's end,
+  # Reads the terminal from the wrapper's first line to its last or the end of the shell
+  # (another one started in the terminal too, told as `restarted` or a new `snapshot`),
   # which leaves no exit status, keeping the last lines as the stage's tail. Without that
   # first line by the deadline, nothing is running and nothing will end: `:not_started`.
   # Until then the tail is what the shell's startup prints, the line it is still writing
@@ -1483,7 +1813,8 @@ defmodule HalC2.WorktreeSetup do
             collect(key, script, false, rest, next, set)
         end
 
-      {:hal_c2_terminal, ^key, %{"type" => type}} when type in ~w(exited closed) ->
+      {:hal_c2_terminal, ^key, %{"type" => type}}
+      when type in ~w(exited closed restarted snapshot) ->
         {nil, tail}
 
       {:hal_c2_terminal, ^key, _event} ->
@@ -1531,8 +1862,8 @@ defmodule HalC2.WorktreeSetup do
     Enum.take(tail ++ shown, -@tail_lines)
   end
 
-  # The temporary branch gets a name from the first message, in the background. The
-  # worktree works on its temporary branch if that fails. A cancel stops it.
+  # The temporary branch gets a name from the first message, while the setup script runs.
+  # The worktree works on its temporary branch if that fails. A cancel stops it.
   defp rename_later(thread_id, run_id, path, old, text) do
     {:ok, naming} =
       Task.start(fn ->

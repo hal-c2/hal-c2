@@ -352,6 +352,131 @@ defmodule HalC2.Steps.Orchestration.Commands do
     context
   end
 
+  # --- a message the MC's storage fails -------------------------------------------------
+
+  step ~r/^the MC's database (?<problem>cannot be opened|has run out of space|is read-only)$/,
+       %{args: [problem]} = context do
+    context = World.providers(context)
+
+    problem =
+      Map.fetch!(
+        %{
+          "cannot be opened" => :cannot_open,
+          "has run out of space" => :full,
+          "is read-only" => :read_only
+        },
+        problem
+      )
+
+    dir = Mc.tmp_dir(context.mc, "broken-disk")
+
+    said =
+      case HalC2.Test.BrokenDisk.error(problem, dir) do
+        {:error, :database_open_failed} -> "unable to open database file"
+        {:error, said} -> said
+      end
+
+    args = [World.thread_id(context, "t1"), problem, dir]
+    Application.put_env(:hal_c2, :store_hook, {HalC2.Test.BrokenDisk, :fail_append, args})
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :store_hook) end)
+    Map.merge(context, %{refused_message_to: "t1", database_said: said})
+  end
+
+  step ~r/^the user is told (?<guidance>to .+) on the machine running the MC$/,
+       %{args: ["to " <> guidance]} = context do
+    assert {:error, message, _detail} = context.reply
+    assert message =~ guidance
+    assert message =~ "On the machine running the MC"
+    context
+  end
+
+  step "the database's own error text is not shown", context do
+    {:error, message, _detail} = context.reply
+    refute message =~ context.database_said
+    refute message =~ "right hand side"
+    refute message =~ "database_open_failed"
+    context
+  end
+
+  step "the full explanation can be opened from the thread's error", context do
+    {:error, message, %{"explanation" => explanation, "_tag" => tag}} = context.reply
+    assert tag == "OrchestrationV2DispatchCommandError"
+    assert explanation =~ message
+    assert explanation =~ context.database_said
+    assert explanation =~ HalC2.Store.home_path()
+    context
+  end
+
+  # What each command acts on is made while the disk still has room.
+  step ~r/^the user (?<action>snoozes the thread|stops the turn|answers an approval|reorders the queued messages|steers with a queued message) in "(?<thread>[^"]+)"$/,
+       %{args: [action, thread]} = context do
+    full = Application.fetch_env!(:hal_c2, :store_hook)
+    Application.delete_env(:hal_c2, :store_hook)
+    {context, command} = disk_command(action, context, thread)
+    Application.put_env(:hal_c2, :store_hook, full)
+
+    before = World.entities(context, thread, "run")
+    context = answer(context, Map.put(command, "threadId", World.thread_id(context, thread)))
+    assert World.entities(context, thread, "run") == before
+    context
+  end
+
+  step "the user is told to free disk space and try again", context do
+    assert {:error, message, detail} = context.reply
+    assert message =~ "On the machine running the MC, free disk space and try again."
+    refute message =~ context.database_said
+    # The contract's error, which is how a client finds the explanation in it.
+    assert %{"_tag" => "OrchestrationV2DispatchCommandError", "commandId" => id} = detail
+    assert is_binary(id) and is_binary(detail["commandType"])
+    assert detail["explanation"] =~ context.database_said
+    context
+  end
+
+  defp disk_command("snoozes the thread", context, _thread),
+    do: {context, %{"type" => "thread.snooze", "snoozedUntil" => World.iso_from_now(3_600_000)}}
+
+  defp disk_command("stops the turn", context, thread) do
+    context = World.running_turn(context, thread)
+
+    {context, %{"type" => "run.interrupt", "runId" => context.running, "stopDelegated" => true}}
+  end
+
+  defp disk_command("answers an approval", context, thread) do
+    context =
+      World.request_from_agent(Map.put(context, :thread, thread), "approve run: npm test")
+
+    {context,
+     %{
+       "type" => "runtime-request.respond",
+       "requestId" => context.request_id,
+       "decision" => "accept"
+     }}
+  end
+
+  defp disk_command("reorders the queued messages", context, thread) do
+    context = two_queued(context, thread)
+    [first, second] = context.queued
+    {context, %{"type" => "queued-run.reorder", "runId" => second, "beforeRunId" => first}}
+  end
+
+  defp disk_command("steers with a queued message", context, thread) do
+    context = two_queued(context, thread)
+
+    {context,
+     %{
+       "type" => "queued-message.promote-to-steer",
+       "queuedRunId" => hd(context.queued),
+       "targetRunId" => context.running
+     }}
+  end
+
+  defp two_queued(context, thread) do
+    context
+    |> World.running_turn(thread)
+    |> World.queue_message(thread, "First")
+    |> World.queue_message(thread, "Second")
+  end
+
   # --- a side effect that keeps failing -----------------------------------------------
 
   step "a command was accepted and its side effect keeps failing", context do
@@ -1021,6 +1146,72 @@ defmodule HalC2.Steps.Orchestration.Commands do
     end
   end
 
+  # --- what a provider lacks is made up for, or refused ------------------------------
+
+  step ~r/^the provider of "(?<thread>[^"]+)" cannot (?<capability>nest checkpoints|rewind natively)$/,
+       %{args: [thread, capability]} = context do
+    case capability do
+      "rewind natively" ->
+        rewind_setup(context, thread)
+
+      # Codex in a git checkout of its own, so that its runs take checkpoints.
+      "nest checkpoints" ->
+        context = context |> World.providers() |> World.worktree_thread("Nested work", "demo")
+        instance = World.thread(context, "Nested work")["modelSelection"]["instanceId"]
+        checkpointing = HalC2.Orchestration.Entities.capabilities(instance)["checkpointing"]
+        assert checkpointing["supportsNestedCheckpointScopes"] == false
+
+        context
+        |> put_in([:threads, thread], World.thread_id(context, "Nested work"))
+        |> Map.put(:ability, "nest checkpoints")
+    end
+  end
+
+  step "a command needs it", context do
+    id = World.thread_id(context, "t1")
+
+    case context.ability do
+      "rewind its conversation" ->
+        context
+        |> Map.put(:runs_before, World.entities(context, "t1", "run"))
+        |> answer(%{
+          "type" => "checkpoint.rollback",
+          "threadId" => id,
+          "scopeId" => context.scope,
+          "checkpointId" => context.checkpoint,
+          "restoreFiles" => false
+        })
+
+      # The run writes the file as its subagent works, in the one worktree they share.
+      "nest checkpoints" ->
+        context = answer(context, policy_message(id, "m1", "write sub.txt and spawn a subagent"))
+        assert {:ok, _} = context.reply
+        World.await_runs(context, "t1", ["completed"])
+        context
+    end
+  end
+
+  step "the engine captures subagent work in the parent's root scope", context do
+    assert [%{"status" => "completed"}] = World.entities(context, "t1", "subagent")
+
+    assert [%{"kind" => "root_run", "parentScopeId" => nil, "id" => scope}] =
+             World.entities(context, "t1", "checkpoint-scope")
+
+    [run] = World.entities(context, "t1", "run")
+    checkpoints = World.entities(context, "t1", "checkpoint")
+    assert Enum.all?(checkpoints, &(&1["scopeId"] == scope))
+    assert taken = Enum.find(checkpoints, &(&1["runId"] == run["id"]))
+    assert ["sub.txt"] = Enum.map(taken["files"], & &1["path"])
+    context
+  end
+
+  step "the engine refuses the rewind and explains the provider cannot roll back", context do
+    assert {:error, message, _detail} = context.reply
+    assert message =~ "Codex cannot rewind its conversation"
+    assert World.entities(context, "t1", "run") == context.runs_before
+    context
+  end
+
   # A provider plugin named as the scenario names it, declaring everything
   # except what this scenario takes away; the thread runs on it.
   defp policy_plugin(context, id, name, missing, source \\ nil) do
@@ -1076,8 +1267,8 @@ defmodule HalC2.Steps.Orchestration.Commands do
     Map.merge(HalC2.Steps.Plugins.Turns.message(thread_id, message_id, text), fields)
   end
 
-  # An Antigravity instance the user knows as Codex, with a checkpoint its
-  # thread could be rewound to.
+  # An Antigravity instance the user knows as Codex, with the checkpoint
+  # of its thread's start, which any other thread could be rewound to.
   defp rewind_setup(context, thread) do
     context = World.providers(context)
 
@@ -1123,7 +1314,7 @@ defmodule HalC2.Steps.Orchestration.Commands do
           )
       })
 
-    checkpoint_id = HalC2.Checkpoint.checkpoint_id(scope, 1)
+    checkpoint_id = HalC2.Checkpoint.checkpoint_id(scope, 0)
 
     context =
       World.put_entity(context, thread, "checkpoint", checkpoint_id, %{
@@ -1131,12 +1322,12 @@ defmodule HalC2.Steps.Orchestration.Commands do
           "id" => checkpoint_id,
           "threadId" => thread_id,
           "scopeId" => scope,
-          "runId" => "run-1",
+          "runId" => nil,
           "nodeId" => "node-1",
-          "parentCheckpointId" => HalC2.Checkpoint.checkpoint_id(scope, 0),
-          "ordinalWithinScope" => 1,
-          "appRunOrdinal" => 1,
-          "ref" => HalC2.Checkpoint.ref(scope, 1),
+          "parentCheckpointId" => nil,
+          "ordinalWithinScope" => 0,
+          "appRunOrdinal" => nil,
+          "ref" => HalC2.Checkpoint.ref(scope, 0),
           "status" => "ready",
           "files" => [],
           "capturedAt" => at

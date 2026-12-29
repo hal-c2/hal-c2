@@ -75,9 +75,13 @@ defmodule HalC2Plugins.Observability do
   def trace_export_status(%{settings: settings}), do: Exporter.status(exporting(settings))
   def trace_export_status(_context), do: nil
 
-  # The settings exports go by: none while the standard switch is off.
-  defp exporting(settings),
-    do: if(:persistent_term.get(@switched_off, false), do: %{}, else: settings)
+  # The settings exports go by: none while the standard switch, or the machine's policy,
+  # turns them off.
+  defp exporting(settings) do
+    if :persistent_term.get(@switched_off, false) or refusal() != nil, do: %{}, else: settings
+  end
+
+  defp refusal, do: HalC2.ManagedPolicy.Limits.switched_off("telemetry")
 
   # --- the page ---------------------------------------------------------------------
 
@@ -92,8 +96,12 @@ defmodule HalC2Plugins.Observability do
   def call("status", _input, context), do: {:ok, status(context.settings)}
 
   # The user asked, so the standard switch does not stop it: nothing of theirs is in it.
-  def call("test", %{"signal" => signal} = input, context),
-    do: Exporter.test(context.settings, signal, input["url"])
+  # A machine's policy does.
+  def call("test", %{"signal" => signal} = input, context) do
+    if message = refusal(),
+      do: {:error, message},
+      else: Exporter.test(context.settings, signal, input["url"])
+  end
 
   def call(method, _input, _context), do: {:error, "observability has no method #{method}."}
 

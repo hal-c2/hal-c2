@@ -156,7 +156,7 @@ Feature: Updating the server, the desktop app and providers
 
     # Upstream #23532: a client that lost its progress connection said the update failed and
     # offered to retry while the server was still installing.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: A client that loses the update's progress does not call it failed
       Given the user started updating "server" and it has begun downloading
       When the client's connection to "server" drops
@@ -949,7 +949,7 @@ Feature: Updating the server, the desktop app and providers
       Then the MC's descriptor says the desktop app updates it
 
     # Upstream #30804: an MC started by a desktop build without self-update support advertised desktop updates anyway.
-    @backlog @mc
+    @mc
     Scenario Outline: An MC started by the desktop app advertises desktop updates only when the desktop can install them
       Given the desktop app started its local MC where <capability>
       Then the MC's descriptor <advertises> desktop-app-managed updates
@@ -1587,7 +1587,8 @@ Feature: Updating the server, the desktop app and providers
 
     # Upstream #33538: each MC cached the newest provider version for an hour, so a new release
     # showed on some machines only, and "Check for updates" checked the app alone.
-    @backlog @mc @shared
+    # The MC's half: it looks again when a client asks. Each client asks every machine.
+    @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
     Scenario: Checking for updates also checks providers on every connected machine
       Given "laptop" and "desk" last looked up Claude's newest version before its new release
       When the user checks for updates

@@ -22,11 +22,6 @@ defmodule HalC2.Steps.Providers.ProviderInstances do
   defp executable(ctx, "~" <> _ = path), do: Mc.Host.path(ctx, path)
   defp executable(ctx, path), do: local(ctx, path)
 
-  defp thread_launches(ctx, name) do
-    root = Enum.at(ctx.projects, 0) |> elem(1) |> Map.fetch!(:root)
-    Enum.filter(Acp.launches(ctx, name), &(&1["cwd"] == root))
-  end
-
   defp run_thread(ctx, instance) do
     ctx = Acp.launch(ctx, "on #{instance}", instance, "hello")
     Acp.await_runs(ctx.threads["on #{instance}"], 1)
@@ -54,7 +49,7 @@ defmodule HalC2.Steps.Providers.ProviderInstances do
 
   step "Grok runs with that variable set", context do
     name = context.variable
-    assert [launch | _] = thread_launches(context, context.instance)
+    assert [launch | _] = Acp.session_launches(context, context.instance)
     assert launch["env"][name] == "secret-#{name}"
     context
   end
@@ -81,7 +76,7 @@ defmodule HalC2.Steps.Providers.ProviderInstances do
 
   step "Grok no longer runs with it", context do
     ctx = run_thread(context, context.instance)
-    assert [launch | _] = thread_launches(ctx, ctx.instance)
+    assert [launch | _] = Acp.session_launches(ctx, ctx.instance)
     refute Map.has_key?(launch["env"], ctx.variable)
     ctx
   end
@@ -480,7 +475,19 @@ defmodule HalC2.Steps.Providers.ProviderInstances do
     binary = local(ctx, path)
     File.mkdir_p!(Path.dirname(binary))
 
-    File.write!(binary, """
+    # Claude's own installer leaves a link to the version it runs; only a Claude it put
+    # there is offered `claude update`.
+    program =
+      if provider == "Claude",
+        do: local(ctx, "/opt/share/claude/versions/#{@binary_version}"),
+        else: binary
+
+    if program != binary do
+      File.mkdir_p!(Path.dirname(program))
+      File.ln_s!(program, binary)
+    end
+
+    File.write!(program, """
     #!/bin/sh
     if [ "$1" = "--version" ]; then echo #{sh(version)}; exit 0; fi
     printf '{"event":"launch","argv0":"%s","cwd":"%s"}\\n' "$0" "$(pwd -P)" >> #{sh(log)}
@@ -512,13 +519,13 @@ defmodule HalC2.Steps.Providers.ProviderInstances do
   end
 
   step "{string} is started for the thread", %{args: [path]} = context do
-    assert [launch | _] = thread_launches(context, context.instance)
+    assert [launch | _] = Acp.session_launches(context, context.instance)
     assert launch["argv0"] == local(context, path)
     context
   end
 
   step "the executable in the user's home directory is started", context do
-    assert [launch | _] = thread_launches(context, context.instance)
+    assert [launch | _] = Acp.session_launches(context, context.instance)
     assert launch["argv0"] == Mc.Host.path(context, context.binary_path)
     context
   end
@@ -558,7 +565,7 @@ defmodule HalC2.Steps.Providers.ProviderInstances do
   end
 
   step "the {string} executable found on the path is started", %{args: [name]} = context do
-    assert [launch | _] = thread_launches(context, context.instance)
+    assert [launch | _] = Acp.session_launches(context, context.instance)
     assert launch["argv0"] == System.find_executable(name)
     assert launch["argv0"] == local(context, "bin/#{name}")
     context

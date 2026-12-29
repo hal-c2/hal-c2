@@ -10,6 +10,7 @@ defmodule HalC2.Steps.Orchestration.Projects do
 
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
+  alias HalC2.Test.HeldCommand
 
   @old "2020-01-01T00:00:00.000Z"
 
@@ -442,21 +443,29 @@ defmodule HalC2.Steps.Orchestration.Projects do
   step "a project was imported from a Node server's history", context do
     root = World.git_repo(context, "imported")
 
-    # The `project.created` payload an earlier install wrote: the id is `projectId`.
+    # The `project.created` payload an earlier install wrote: the id is `projectId`. The
+    # model it names there is the install's own pick; the user's comes in an update.
     payload = %{
       "projectId" => "imported",
       "title" => "Imported",
       "workspaceRoot" => root,
-      "defaultModelSelection" => model(),
+      "defaultModelSelection" => %{"instanceId" => "codex", "model" => "gpt-6-astra"},
       "scripts" => [script()],
       "createdAt" => @old,
+      "updatedAt" => @old
+    }
+
+    chosen = %{
+      "projectId" => "imported",
+      "defaultModelSelection" => model(),
       "updatedAt" => @old
     }
 
     source = Path.join(Mc.tmp_dir(context.mc, "mc-log"), "state.sqlite")
 
     World.node_log(source, [
-      {"project", "imported", "project.created", payload, 1_577_836_800_000}
+      {"project", "imported", "project.created", payload, 1_577_836_800_000},
+      {"project", "imported", "project.meta-updated", chosen, 1_577_836_800_000}
     ])
 
     {:ok, _} = HalC2.Import.V2.run(source)
@@ -894,6 +903,185 @@ defmodule HalC2.Steps.Orchestration.Projects do
     System.cmd("git", ~w(init -q), cd: root)
     {_, 0} = System.cmd("git", ["remote", "add", "origin", url], cd: root)
     root
+  end
+
+  # --- slow lookups, gh's default repository, addresses with spaces ---------------------
+
+  step "many projects were added whose checkouts are slow to inspect", context do
+    ids = for n <- 1..6, do: "slow-#{n}"
+
+    roots =
+      for id <- ids do
+        root = context |> World.git_repo(id) |> checkout(hosted("acme/#{id}"))
+        File.write!(Path.join(root, "favicon.svg"), "<svg id='#{id}'/>")
+        root
+      end
+
+    World.put_app_env(:repository_lookup_ms, 50)
+
+    context =
+      Map.put(
+        context,
+        :git_gate,
+        HeldCommand.hold(Mc.tmp_dir(context.mc, "slow-git"), :git_command, "git", "--get-regexp")
+      )
+
+    Enum.zip_reduce(ids, roots, context, fn id, root, context ->
+      World.create_project(context, id, %{"projectId" => id, "workspaceRoot" => root})
+    end)
+  end
+
+  step "a client reads the project list", context do
+    client = Mc.sub(World.client(context), 900, %{"type" => "shell"})
+    {frame, client} = Mc.await(client, &(&1["t"] == "shell"))
+    Mc.unsub(client, 900)
+    Map.put(context, :listed, for([_mc, id, "project", row] <- frame["rows"], do: {id, row}))
+  end
+
+  step "every project is listed at once with whatever is known so far", context do
+    listed = Map.new(context.listed)
+
+    for {id, %{root: root}} <- context.projects do
+      assert %{"title" => ^id, "workspaceRoot" => ^root} = listed[id]
+      refute Map.has_key?(listed[id], "repositoryIdentity")
+    end
+
+    context
+  end
+
+  # The icon has a request of its own, which the git still held does not keep waiting.
+  step "the repository and icon of each follow as the lookups finish", context do
+    context =
+      for {id, %{root: root}} <- context.projects, reduce: context do
+        context ->
+          resource = %{"_tag" => "project-favicon", "cwd" => root}
+          {reply, context} = World.call(context, "assets.createUrl", %{"resource" => resource})
+          assert {:ok, %{"relativeUrl" => url}} = reply
+          assert {200, "<svg id='" <> rest} = http_get(context, url)
+          assert String.starts_with?(rest, id)
+          refute Map.has_key?(shell_row(context, id), "repositoryIdentity")
+          context
+      end
+
+    HeldCommand.release(context.git_gate)
+
+    for id <- Map.keys(context.projects) do
+      key = "github.com/acme/#{id}"
+      World.await_row(id, &(&1["repositoryIdentity"]["canonicalKey"] == key))
+      assert shell_row(context, id)["repositoryIdentity"]["canonicalKey"] == key
+    end
+
+    context
+  end
+
+  # What the MC does as it starts and as it loads new code.
+  step "the MC is checking the repository again", context do
+    gate =
+      HeldCommand.hold(Mc.tmp_dir(context.mc, "slow-git"), :git_command, "git", "--get-regexp")
+
+    checking = Task.async(&HalC2.Projects.identify_repositories/0)
+    Map.merge(context, %{git_held: HeldCommand.await_held(gate), checking: checking})
+  end
+
+  step "project {string} is still a checkout of {string}", %{args: [id, key]} = context do
+    known = fn -> shell_row(context, id)["repositoryIdentity"]["canonicalKey"] end
+    assert Task.yield(context.checking, 0) == nil
+    assert known.() == key
+
+    # Nor does a check that finds no answer take it away.
+    File.rename!(
+      Path.join(World.project(context, id).root, ".git"),
+      Mc.tmp_dir(context.mc, "git")
+    )
+
+    HeldCommand.let_go(context.git_held)
+    Task.await(context.checking, HalC2.Test.Wait.ms())
+    assert known.() == key
+    context
+  end
+
+  step "a project repository has both an \"origin\" fork remote and a single remote configured as the gh default base",
+       context do
+    remotes = [{"origin", "me/shop"}, {"upstream", "acme/shop"}, {"theirs", "octocat/shop"}]
+    root = with_remotes(context, "shop", remotes)
+    World.git!(root, ~w(config remote.theirs.gh-resolved base))
+    Map.put(context, :checkout, root)
+  end
+
+  step "a project repository has a Git remote URL whose path contains a space", context do
+    root = World.git_repo(context, "spaces")
+    World.git!(root, ["remote", "add", "origin", "https://dev.azure.com/acme/My Web/_git/Shop"])
+    Map.put(context, :checkout, root)
+  end
+
+  step "a fork checkout with remotes {string} and {string} has remote.origin.gh-resolved set to {string}",
+       %{args: [fork, source, chosen]} = context do
+    remotes = [{fork, "me/shop"}, {source, "acme/shop"}, {"theirs", String.capitalize(chosen)}]
+    root = with_remotes(context, "fork", remotes)
+    World.git!(root, ["config", "remote.origin.gh-resolved", chosen])
+    Map.put(context, :checkout, root)
+  end
+
+  step("the MC resolves the project's repository identity", context, do: resolve(context))
+  step("the MC resolves the project repository identity", context, do: resolve(context))
+
+  step "it uses the gh default remote ahead of {string} and {string}", context do
+    assert %{"canonicalKey" => "github.com/octocat/shop"} = context.identity
+    assert context.identity["locator"]["remoteName"] == "theirs"
+    context
+  end
+
+  step "it parses the remote URL and resolves the project's repository identity instead of leaving it blank",
+       context do
+    assert %{"canonicalKey" => "dev.azure.com/acme/my%20web/_git/shop"} = context.identity
+    context
+  end
+
+  step "the project identity uses the fetch remote matching {string} with its real remote name and URL",
+       %{args: [chosen]} = context do
+    assert context.identity["canonicalKey"] == "github.com/#{chosen}"
+    url = hosted(String.capitalize(chosen))
+    assert %{"remoteName" => "theirs", "remoteUrl" => ^url} = context.identity["locator"]
+    context
+  end
+
+  step "when gh-resolved marks are ambiguous or match no fetch remote the MC falls back to upstream, then origin, then alphabetical order",
+       context do
+    chosen = fn name, remotes, marks ->
+      root = with_remotes(context, name, for(remote <- remotes, do: {remote, "#{remote}/shop"}))
+
+      for {remote, mark} <- marks,
+          do: World.git!(root, ["config", "remote.#{remote}.gh-resolved", mark])
+
+      resolve(%{context | checkout: root}).identity["locator"]["remoteName"]
+    end
+
+    ambiguous = [{"origin", "base"}, {"theirs", "base"}]
+    assert chosen.("ambiguous", ~w(theirs origin upstream), ambiguous) == "upstream"
+    assert chosen.("unmatched", ~w(theirs origin), [{"theirs", "octocat/other"}]) == "origin"
+    assert chosen.("neither", ~w(theirs mine), [{"theirs", "octocat/other"}]) == "mine"
+    context
+  end
+
+  defp with_remotes(context, name, remotes) do
+    root = World.git_repo(context, name)
+    for {remote, repo} <- remotes, do: World.git!(root, ["remote", "add", remote, hosted(repo)])
+    root
+  end
+
+  # The identity of the project added for `context.checkout`, as clients read it.
+  defp resolve(context) do
+    id = Path.basename(context.checkout)
+    fields = %{"projectId" => id, "workspaceRoot" => context.checkout}
+    context = World.create_project(context, id, fields)
+    Map.put(context, :identity, shell_row(context, id)["repositoryIdentity"])
+  end
+
+  defp http_get(context, url) do
+    :inets.start()
+    request = {~c"http://127.0.0.1:#{context.mc.port}#{url}", []}
+    {:ok, {{_, status, _}, _, body}} = :httpc.request(:get, request, [], body_format: :binary)
+    {status, body}
   end
 
   # --- helpers ----------------------------------------------------------------------

@@ -46,7 +46,11 @@ Rectangle {
             focusedColor: Theme.colors.text
             backgroundColor: Theme.colors.bg
             focusedBackgroundColor: Theme.colors.bg
-            onTextEdited: Shell.dispatch("project.add.input", { text: text })
+            onTextEdited: {
+                Shell.dispatch("project.add.input", { text: text })
+                // The host unquotes a pasted path, which may leave its query as it was.
+                if (input.text !== panel.query) input.text = panel.query
+            }
             // A focused field keeps Enter from the shell's keys, so it acts itself.
             onAccepted: Shell.dispatch("project.add.activate")
         }

@@ -34,11 +34,25 @@ function finishedTurn(thread: ShellThread): string | null {
   return `${thread.id}:${thread.latestTurn.turnId}`;
 }
 
+/** In `announced` while the thread is done, and through the wakes that find it so. */
+const atRest = (thread: ShellThread) => `at-rest:${thread.id}`;
+
+/** What the thread waits on the user for that they were not told of yet; they are now. */
+function newRequests(thread: ShellThread, announced: Set<string>) {
+  return (thread.openRequests ?? []).filter(({ id }) => {
+    const known = announced.has(`request:${id}`);
+    announced.add(`request:${id}`);
+    return !known;
+  });
+}
+
 /**
  * The transitions between two shell snapshots worth an alert, oldest first.
- * `announced` holds the finished turns already seen, so a turn that is held again
- * and released does not alert twice. A subagent's own thread raises none, as the MC's do not:
- * what it asks shows, and alerts, on the thread that delegated to it.
+ * `announced` holds what was already seen: the finished turns, so a turn that is held again
+ * and released does not alert twice, and the requests, so each is told once however the row
+ * changes while it waits. A subagent's own thread raises none, as the MC's do not:
+ * what it asks shows, and alerts, on the thread that delegated to it. A thread that was done
+ * and is woken by its monitor's lines is still done: that is no news until the monitor ends.
  */
 export function threadTransitions(
   before: ReadonlyArray<ShellThread> | null,
@@ -48,24 +62,29 @@ export function threadTransitions(
   const previous = new Map((before ?? []).map((thread) => [thread.id, thread]));
   for (const thread of previous.values()) {
     const finished = finishedTurn(thread);
-    if (finished) announced.add(finished);
+    if (finished) announced.add(finished).add(atRest(thread));
+    if (!isSubagentThread(thread)) newRequests(thread, announced);
   }
   const events: Array<{ thread: ShellThread; kind: AlertKind }> = [];
   for (const thread of after) {
     const was = previous.get(thread.id);
     const finished = finishedTurn(thread);
-    const news = finished !== null && !announced.has(finished);
-    if (finished) announced.add(finished);
-    if (!was || thread.archivedAt || isSubagentThread(thread)) continue;
     const turn = thread.latestTurn;
+    const woken = thread.latestRunAutomatic === true && announced.has(atRest(thread));
+    const news =
+      finished !== null && !announced.has(finished) && !(woken && thread.monitored === true);
+    if (finished) announced.add(finished);
+    if (finished || (woken && turn?.state === "running")) announced.add(atRest(thread));
+    else announced.delete(atRest(thread));
+    if (isSubagentThread(thread)) continue;
+    const [asks] = newRequests(thread, announced);
+    if (!was || thread.archivedAt) continue;
     const turnChanged =
       turn !== null &&
       (was.latestTurn?.turnId !== turn.turnId || was.latestTurn?.state !== turn.state);
     if (news) events.push({ thread, kind: "completed" });
-    if (thread.hasPendingApprovals && !was.hasPendingApprovals)
-      events.push({ thread, kind: "approval" });
-    if (thread.hasPendingUserInput && !was.hasPendingUserInput)
-      events.push({ thread, kind: "input" });
+    // A secret is asked for as a question is.
+    if (asks) events.push({ thread, kind: asks.kind === "approval" ? "approval" : "input" });
     if (turnChanged && turn.state === "error") events.push({ thread, kind: "error" });
   }
   return events;

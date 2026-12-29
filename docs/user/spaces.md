@@ -14,7 +14,8 @@ lands. An open page shows who else is on it: your other devices, and any agent w
 A page is a list of blocks: paragraphs, headings, checklists, callouts and links to its subpages.
 A page can sit inside another page, and you can move it to the top of the Space or into another
 page at any time. Comment on a block to leave a note on it, and resolve the comment when it is
-dealt with; a resolved comment can be reopened.
+dealt with; a resolved comment can be reopened. Start a comment with `@agent` to
+[ask an agent](#agents-working-in-a-space) about that block.
 
 A page you move to the trash takes the pages inside it along. It can't be edited there, and
 restoring it brings them all back. Deleting it from the trash removes it for good, with its
@@ -71,8 +72,9 @@ Whatever the agent wrote before it stopped or failed stays on the page.
 
 A page has one agent at a time, and a second ask is refused until the first is done. There is no
 queue or steering on a page: to tell a working agent more, write in its thread. Its approvals,
-questions and plans are asked in its thread too. The agent works in the project's own folder,
-never a worktree, and the thread can go elsewhere afterwards.
+questions and plans are asked in its thread too; in the terminal client the page says when its agent
+waits for you, and `o` opens the question. The agent works in the project's own folder, never a
+worktree, and the thread can go elsewhere afterwards.
 
 An agent's edits land live and are versions in the page's history under its thread's name, so
 anything it did can be undone by restoring an earlier version. Asking needs no approval of its
@@ -80,8 +82,14 @@ own beyond what the agent's mode asks for. An ask is refused on a page in the tr
 project is left on the MC, and in a project whose HAL-C2 tools are turned off. Deleting the
 agent's thread ends the ask, and the page says so.
 
+Start a comment with `@agent`, such as `@agent is this still true?`, to ask about the block it is on.
+The agent answers under your comment, and can change the page as any ask can. An agent's own comment
+never asks another agent. If the ask is refused, for one because an agent is already working on the
+page, the comment is not written.
+
 An agent in any other thread can work on a page too. While it does, the page shows it by its
-thread, and its edits are versions in the history under that thread's name.
+thread, and its edits are versions in the history under that thread's name. Agents can also make and
+edit slide decks when you ask them to in a thread.
 
 You and an agent can write in the same block at the same time. Each edit says which words it
 was made from, so changes to different words are merged and both survive. If you both changed
@@ -108,9 +116,10 @@ the page and the file both change.
 An ask about the open page can start from the page's menu, the command palette, or a key. It
 keeps whatever you had written in the prompt, with `@agent` in front of it.
 
-On the desktop the command is `space.agent.focus`, listed as **Space: Ask an Agent About the
-Page**. It has no default key; bind one in **Settings › Keybindings**. In the terminal client,
-`A` on a page does the same.
+On the desktop the command is `space.agent.focus`, listed as **Space: Ask an Agent About the Page**.
+It has no default key; bind one in **Settings › Keybindings**. In the terminal client, `A` on a page
+does the same, and `A` on a slide deck asks about the deck. There `s` stops the agent, `o` opens its
+thread and `z` clears what the deck says about it.
 
 Search the Space, a page's links and a page's history have a palette entry and a key each on
 the desktop, listed in **Settings › Keybindings** and changeable there:
@@ -129,5 +138,20 @@ say so when none is.
 On the phone, a page made from a thread opens once it has been written, even if you went to
 look at other Spaces meanwhile.
 
-The terminal client can't draw images, so a page shows each image as text. Its page prompt
-attaches images but no other files, and has no stash, vim keys or rich text.
+In the terminal client, `.` on a block opens its menu: a heading's level, an alert's kind, code's
+language, and a table's cells, rows and columns. `Tab` and `Shift+Tab` indent and outdent a list
+item with what is nested under it, `w` copies a block or a comment, and `Enter` opens or closes a
+collapsed section. If a change to a block or a slide, or a comment, can't be saved, what you typed
+stays on the page or the deck, on this device, even after you close the terminal client: `e` tries
+again, `w` copies it and `d` drops it. The last 20 are kept. When the page itself is gone, its text
+waits in the Space's list of pages, to copy or drop.
+
+The terminal client marks the block another of your devices is at, and says when someone is typing
+in it. Your other devices see the same of you.
+
+The terminal client shows an image on a page as text. Press `Enter` on it to see the image, if your
+terminal can draw images; an image from the web is fetched only then. A slide can carry one of the
+Space's images: `i` on the slide picks it, shows it or takes it off. The slide names the image, and
+`v` opens it on its own while you present; `Esc` goes back to the slide. The page prompt attaches
+any file of your machine with **Attach a file…** in the command palette, and `@` mentions a thread
+as well as a file. It has no vim keys or rich text.

@@ -6,10 +6,13 @@ import {
   buildRows,
   isWorking,
   nextSidebarRefreshAt,
+  onBranch,
+  orderProjects,
   type Row,
   rowHeight,
   SIDEBAR_SETTLED_INITIAL_COUNT,
   SIDEBAR_SETTLED_PAGE,
+  SIDEBAR_MESSAGES_SECTION_ID,
   SIDEBAR_SETTLED_SECTION_ID,
   SIDEBAR_SNOOZED_SECTION_ID,
   SIDEBAR_WORKING_SECTION_ID,
@@ -63,6 +66,9 @@ const build = (
     projects?: ReadonlyArray<string>;
     showPlugins?: boolean;
     working?: boolean;
+    /** The closed folders, with the list grouped by project. */
+    closed?: ReadonlyArray<string>;
+    said?: ReadonlyMap<string, string>;
   } = {},
 ) =>
   buildRows(
@@ -76,6 +82,9 @@ const build = (
     input.showPlugins ?? false,
     undefined,
     input.working ?? false,
+    input.closed ? new Set(input.closed) : null,
+    undefined,
+    input.said,
   );
 
 describe("Sidebar V2 row model", () => {
@@ -167,6 +176,23 @@ describe("Sidebar V2 row model", () => {
     });
   });
 
+  it("Given threads the user placed by hand, then they follow the new ones in that order", () => {
+    const rows = build(
+      shell([
+        thread("placed-second", "p1", {
+          createdAt: "2026-07-28T11:00:00.000Z",
+          activeOrderKey: "b",
+        }),
+        thread("placed-first", "p2", {
+          createdAt: "2026-07-28T09:00:00.000Z",
+          activeOrderKey: "a",
+        }),
+        thread("new", "p1", { createdAt: "2026-07-28T08:00:00.000Z" }),
+      ]),
+    );
+    expect(rows.map((row) => row.id)).toEqual(["new", "placed-first", "placed-second"]);
+  });
+
   it("Given a project scope and search, then both filter the same flat list", () => {
     const snapshot = shell([
       thread("alpha-login", "p1", { title: "Fix login" }),
@@ -179,6 +205,10 @@ describe("Sidebar V2 row model", () => {
       "alpha-theme",
     ]);
     expect(build(snapshot, { filter: "beta" }).map((row) => row.id)).toEqual(["beta-login"]);
+    // Each word may name the thread or its project.
+    expect(build(snapshot, { filter: "alpha login" }).map((row) => row.id)).toEqual([
+      "alpha-login",
+    ]);
   });
 
   it("Given active, snoozed, and settled threads, then it builds the web shelf order", () => {
@@ -289,8 +319,74 @@ describe("Sidebar V2 row model", () => {
   });
 });
 
+describe("settled threads the shell left out", () => {
+  const leftOut = [
+    { projectId: "p1", plugin: false, count: 30 },
+    { projectId: "p1", plugin: true, count: 400 },
+    { projectId: "p2", plugin: false, count: 5 },
+  ];
+  const snapshot = {
+    ...shell([thread("s1", "p1", { settledOverride: "settled", settledAt: NOW })]),
+    settledLeftOut: leftOut,
+  } as unknown as OrchestrationShellSnapshot;
+  const shelf = (input: Parameters<typeof build>[1], from = snapshot) => {
+    const rows = build(from, input);
+    const header = rows.find((row) => row.kind === "section" && row.section === "settled");
+    const more = rows.at(-1);
+    return [
+      header?.kind === "section" ? header.count : 0,
+      more?.kind === "more" ? more.hiddenCount : 0,
+    ];
+  };
+
+  it("are counted, and offered, with those listed", () => {
+    expect(shelf({})).toEqual([36, 35]);
+    expect(shelf({ projects: ["p2"] })).toEqual([5, 5]);
+    expect(shelf({ showPlugins: true })).toEqual([436, 435]);
+    expect(shelf({}, { ...snapshot, threads: [] })).toEqual([35, 35]);
+  });
+
+  it("count under a filter only when it names their project", () => {
+    expect(shelf({ filter: "alpha" })).toEqual([431, 430]);
+    expect(shelf({ filter: "nothing like it" })).toEqual([0, 0]);
+  });
+});
+
+describe("threads found by what was said in them", () => {
+  const rowsFor = (filter: string, said: ReadonlyMap<string, string>) => {
+    const threads = [
+      thread("named", "p1", { title: "Rate limits" }),
+      thread("older", "p1", { title: "Cart" }),
+      thread("newer", "p1", { title: "Tax" }),
+      thread("gone", "p1", { title: "Old", archivedAt: NOW }),
+    ];
+    return build(shell(threads), { filter, said });
+  };
+
+  it("are listed once, below the ones the filter names, as the MC orders them", () => {
+    const said = new Map(
+      ["gone", "newer", "named", "older", "unknown"].map((id) => [id, `in ${id}`]),
+    );
+    const rows = rowsFor("rate", said);
+    expect(rows.map(({ kind, id }) => `${kind} ${id}`)).toEqual([
+      "thread named",
+      `section ${SIDEBAR_MESSAGES_SECTION_ID}`,
+      "thread newer",
+      "thread older",
+    ]);
+    expect(rows[1]).toMatchObject({ title: "In messages", count: 2, expanded: true });
+    expect(rows[2]).toMatchObject({ section: "messages", said: "in newer" });
+  });
+
+  it("have no heading when the filter names them all", () => {
+    expect(rowsFor("rate", new Map([["named", "in named"]])).map(({ id }) => id)).toEqual([
+      "named",
+    ]);
+  });
+});
+
 describe("selection and row heights", () => {
-  const activeRow = (id: string): Row => ({
+  const activeRow = (id: string): Extract<Row, { kind: "thread" }> => ({
     kind: "thread",
     id,
     thread: thread(id, "p1"),
@@ -337,6 +433,25 @@ describe("selection and row heights", () => {
         "working:busy",
         "active:idle",
       ]);
+    });
+
+    it("counts the threads that use a lot only while they are out of sight in it", () => {
+      const heavyUse = { memory: { usedBytes: 9, limitBytes: 10 } } as never;
+      const threads = shell([
+        thread("calm", "p1", running),
+        thread("heavy", "p1", { ...running, heavyUse }),
+        thread("open", "p1", { ...running, heavyUse }),
+      ]);
+      const heavy = (input: Parameters<typeof build>[1]) =>
+        (build(threads, { working: true, ...input })[0] as { heavy?: number }).heavy;
+      expect(heavy({})).toBe(2);
+      // The open thread stays listed under the closed group, and says so itself.
+      expect(heavy({ selected: "open" })).toBe(1);
+      expect(heavy({ expanded: opened })).toBeUndefined();
+      const folder = (closed: string[]) =>
+        build(threads, { closed }).find((row) => row.kind === "folder") as { heavy?: number };
+      expect(folder(["p1"]).heavy).toBe(2);
+      expect(folder([]).heavy).toBeUndefined();
     });
 
     it("keeps every thread in the inbox while the section is off", () => {
@@ -410,6 +525,28 @@ describe("selection and row heights", () => {
   });
 });
 
+describe("onBranch", () => {
+  it("finds a temporary branch by its hex, not by the beginning all of them share", () => {
+    const uuid = "hal-c2/0a1b2c3d-0000-4000-8000-000000000001";
+    for (const branch of ["t3-abcd1234", "hal-c2/abcd1234", "hal-c2-abcd1234"]) {
+      const start = branch.slice(0, -8);
+      for (const word of [start.slice(0, -1), start, "t", "cd12", `${start}ff`])
+        expect([branch, word, onBranch(branch, word)]).toEqual([branch, word, false]);
+      for (const word of ["abcd", `${start}ab`, branch])
+        expect([branch, word, onBranch(branch, word)]).toEqual([branch, word, true]);
+    }
+    expect(onBranch(uuid, "0a1b2c3d-0000")).toBe(true);
+    expect(onBranch(uuid, "hal-c2")).toBe(false);
+  });
+
+  it("finds any other branch by a part of its name", () => {
+    expect(onBranch("feat/T3-import", "t3")).toBe(true);
+    expect(onBranch("t3-abcd1234-more", "t3")).toBe(true);
+    expect(onBranch("main", "t3")).toBe(false);
+    expect(onBranch(null, "main")).toBe(false);
+  });
+});
+
 describe("isWorking", () => {
   it("keeps a thread its agent waits on in the Working section while its dot reads Waiting", () => {
     // What the adapter makes of a finished turn held by a task it delegated (desktop: sidebar_model.rs).
@@ -419,5 +556,180 @@ describe("isWorking", () => {
       backgroundLiveness: "working",
     });
     expect(isWorking(held)).toBe(true);
+  });
+});
+
+describe("Sidebar grouped by project", () => {
+  const project = (id: string, input: object = {}) => ({ id, title: id, ...input });
+  const grouped = (projects: object[], threads: OrchestrationThreadShell[]) =>
+    ({ projects, threads }) as unknown as OrchestrationShellSnapshot;
+  /** The list as text: "shop(2)" an open folder, "shop[2]" a closed one, "  t" a thread in one. */
+  const outline = (rows: Row[]) =>
+    rows.map((row) => {
+      if (row.kind === "folder")
+        return row.expanded ? `${row.title}(${row.count})` : `${row.title}[${row.count}]`;
+      if (row.kind === "thread") return `${row.folder ? "  " : ""}${row.id}`;
+      return row.id;
+    });
+  const running = { session: { status: "running" } } as Partial<OrchestrationThreadShell>;
+
+  it("lists pinned threads, a folder per project in the user's order, then the shelves", () => {
+    const list = grouped(
+      [project("shop"), project("docs"), project("idle")],
+      [
+        thread("docs-1", "docs"),
+        thread("shop-1", "shop"),
+        thread("pin-b", "docs", { pinnedAt: NOW, pinOrderKey: "b" } as never),
+        thread("pin-a", "shop", { pinnedAt: NOW, pinOrderKey: "a" } as never),
+        thread("busy", "docs", {
+          ...running,
+          latestUserMessageAt: "2026-07-28T11:00:00.000Z",
+        }),
+        thread("done", "idle", { settledOverride: "settled" }),
+        thread("asleep", "shop", { snoozedAt: NOW, snoozedUntil: "2026-07-29T12:00:00.000Z" }),
+      ],
+    );
+    expect(outline(build(list, { closed: [], working: true }))).toEqual([
+      "pin-a",
+      "pin-b",
+      "shop(1)",
+      "  shop-1",
+      "docs(2)",
+      "  busy",
+      "  docs-1",
+      SIDEBAR_SNOOZED_SECTION_ID,
+      SIDEBAR_SETTLED_SECTION_ID,
+      "done",
+    ]);
+  });
+
+  it("orders the projects by the last message or the newest thread, on whichever machine", () => {
+    const at = (hour: number) => `2026-07-28T${String(hour).padStart(2, "0")}:00:00.000Z`;
+    const dates = { createdAt: at(1), updatedAt: at(1) };
+    const shop = { ...dates, repositoryIdentity: { canonicalKey: "git/shop" } };
+    const list = grouped(
+      [
+        project("empty", { ...dates, createdAt: at(6), updatedAt: at(4) }),
+        project("shop", shop),
+        project("docs", dates),
+        project("shop-far", shop),
+      ],
+      [
+        thread("docs-1", "docs", { createdAt: at(5), latestUserMessageAt: at(5) }),
+        thread("shop-1", "shop", { createdAt: at(2), latestUserMessageAt: at(2) }),
+        thread("shop-2", "shop-far", { createdAt: at(3), latestUserMessageAt: at(8) }),
+        // Neither a subagent's thread nor an archived one moves its project.
+        thread("sub", "docs", {
+          createdAt: at(9),
+          lineage: { relationshipToParent: "subagent" } as never,
+        }),
+        thread("gone", "docs", { createdAt: at(9), archivedAt: at(10) }),
+      ],
+    );
+    const ids = (order: Parameters<typeof orderProjects>[1]) =>
+      orderProjects(list, order).map(({ id }) => id as string);
+    expect(ids("updated_at")).toEqual(["shop", "shop-far", "docs", "empty"]);
+    expect(ids("created_at")).toEqual(["empty", "docs", "shop", "shop-far"]);
+    expect(ids("manual")).toEqual(["empty", "shop", "docs", "shop-far"]);
+  });
+
+  it("keeps the folder of a pinned project with nothing in it, and puts archived ones last", () => {
+    const list = grouped(
+      [
+        project("old", { archivedAt: NOW }),
+        project("gone", { archivedAt: NOW, pinnedAt: NOW }),
+        project("shop"),
+        project("web", { pinnedAt: NOW }),
+      ],
+      [thread("old-1", "old"), thread("shop-1", "shop")],
+    );
+    expect(outline(build(list, { closed: [] }))).toEqual([
+      "web(0)",
+      "shop(1)",
+      "  shop-1",
+      "old(1)",
+      "  old-1",
+    ]);
+  });
+
+  it("has a folder for each project of the filter, empty ones too", () => {
+    const list = grouped(
+      [project("shop"), project("docs"), project("web", { pinnedAt: NOW })],
+      [thread("shop-1", "shop")],
+    );
+    expect(outline(build(list, { closed: [], projects: ["docs", "shop"] }))).toEqual([
+      "shop(1)",
+      "  shop-1",
+      "docs(0)",
+    ]);
+  });
+
+  it("puts a project's checkouts in one folder, closed when any of them was", () => {
+    const repositoryIdentity = { canonicalKey: "shop" };
+    const list = grouped(
+      [
+        project("a", { title: "shop", machine: "laptop", machineId: "1", repositoryIdentity }),
+        project("b", { title: "shop", machine: "server", machineId: "2", repositoryIdentity }),
+      ],
+      [thread("here", "a"), thread("there", "b")],
+    );
+    expect(outline(build(list, { closed: [] }))).toEqual(["shop(2)", "  here", "  there"]);
+    expect(outline(build(list, { closed: ["b"] }))).toEqual(["shop[2]"]);
+  });
+
+  it("closes a folder but for the open thread, and says what needs the user in it", () => {
+    const list = grouped(
+      [project("shop")],
+      [thread("one", "shop"), thread("two", "shop", { hasPendingApprovals: true })],
+    );
+    expect(outline(build(list, { closed: ["shop"], selected: "one" }))).toEqual([
+      "shop[2]",
+      "  one",
+    ]);
+    const [folder] = build(list, { closed: ["shop"] });
+    expect(folder).toMatchObject({ kind: "folder", status: { key: "pending-approval" } });
+  });
+
+  it("opens every folder with a match while searching, and shows no empty one", () => {
+    const list = grouped(
+      [project("shop"), project("docs"), project("web", { pinnedAt: NOW })],
+      [thread("fix cart", "shop"), thread("tidy", "shop"), thread("write", "docs")],
+    );
+    expect(outline(build(list, { closed: ["shop"], filter: "cart" }))).toEqual([
+      "shop(1)",
+      "  fix cart",
+    ]);
+  });
+
+  it("still lists a thread whose project is not known", () => {
+    const list = grouped([project("shop")], [thread("lost", "elsewhere")]);
+    expect(outline(build(list, { closed: [] }))).toEqual(["elsewhere(1)", "  lost"]);
+  });
+
+  it("orders a folder by the user's last message, whatever the agents do", () => {
+    const at = (hour: number) => `2026-07-28T${hour}:00:00.000Z`;
+    const list = grouped(
+      [project("shop")],
+      [
+        thread("alpha", "shop", { latestUserAuthoredMessageAt: at(11) } as never),
+        thread("bravo", "shop", {
+          latestUserAuthoredMessageAt: at(10),
+          latestUserMessageAt: at(12),
+        } as never),
+      ],
+    );
+    expect(outline(build(list, { closed: [] }))).toEqual(["shop(2)", "  alpha", "  bravo"]);
+  });
+
+  it("draws a folder and its threads on one line each", () => {
+    const list = grouped(
+      [project("shop")],
+      [thread("one", "shop"), thread("pin", "shop", { pinnedAt: NOW })],
+    );
+    expect(build(list, { closed: [] }).map((row) => [row.id, rowHeight(row)])).toEqual([
+      ["pin", 3],
+      ["shop", 1],
+      ["one", 1],
+    ]);
   });
 });

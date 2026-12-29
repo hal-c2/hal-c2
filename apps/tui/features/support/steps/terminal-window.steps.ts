@@ -172,7 +172,7 @@ step("a running terminal whose shell prints continuously", async (ctx: WindowWor
   const thread = { threadId: THREAD_ID, title: "Window", cwd: mc.home, worktreePath: null };
   ctx.controller = createTerminalController({
     client: gatedClient(ctx, real),
-    store: { setStatus: () => {} } as unknown as Store,
+    store: { getState: () => ({ shell: null }), setStatus: () => {} } as unknown as Store,
     thread: () => thread,
     width: () => 100,
     rows: () => 24,

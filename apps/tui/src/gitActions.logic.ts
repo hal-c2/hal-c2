@@ -174,10 +174,14 @@ export function unchangedTreeText(status: VcsStatusResult, clean: string): strin
   return status.mergeInProgress ? "merge in progress, ready to commit" : clean;
 }
 
-/** The single most-relevant action for the current branch state. */
+/**
+ * The single most-relevant action for the current branch state. Without `pullRequests` (the
+ * plugin that serves the checkout's host is off) none has a pull request in it.
+ */
 export function resolveGitQuickAction(
   status: VcsStatusResult | null,
   isBusy: boolean,
+  pullRequests = true,
 ): GitQuickAction {
   if (isBusy) {
     return { kind: "show_hint", label: "Commit", disabled: true, hint: "Git action in progress." };
@@ -202,12 +206,13 @@ export function resolveGitQuickAction(
   const pr = changeRequestName(status);
   const hasBranch = status.refName !== null;
   const hasChanges = hasSomethingToCommit(status);
-  const hasOpenPr = status.pr?.state === "open";
+  const hasOpenPr = pullRequests && status.pr?.state === "open";
   const isAhead = status.aheadCount > 0;
   const hasDefaultBranchDelta = (status.aheadOfDefaultCount ?? status.aheadCount) > 0;
   const isBehind = status.behindCount > 0;
   const isDiverged = isAhead && isBehind;
-  const isDefaultRef = status.isDefaultRef;
+  /** Pushing is all there is to do: no pull request is to be made of the branch. */
+  const onlyPushes = hasOpenPr || status.isDefaultRef || !pullRequests;
   const hasPrimaryRemote = status.hasPrimaryRemote;
 
   if (!hasBranch) {
@@ -215,7 +220,7 @@ export function resolveGitQuickAction(
       kind: "show_hint",
       label: "Commit",
       disabled: true,
-      hint: `Create and checkout a ref before pushing or opening a ${pr}.`,
+      hint: `Create and checkout a ref before pushing${pullRequests ? ` or opening a ${pr}` : ""}.`,
     };
   }
 
@@ -227,7 +232,7 @@ export function resolveGitQuickAction(
     if (isBehind) {
       return { kind: "run_action", label: "Commit", action: "commit", disabled: false };
     }
-    if (hasOpenPr || isDefaultRef) {
+    if (onlyPushes) {
       return { kind: "run_action", label: "Commit & push", action: "commit_push", disabled: false };
     }
     return {
@@ -252,7 +257,7 @@ export function resolveGitQuickAction(
         hint: "No local commits to push.",
       };
     }
-    if (hasOpenPr || isDefaultRef) {
+    if (onlyPushes) {
       return {
         kind: "run_action",
         label: "Push",
@@ -282,7 +287,7 @@ export function resolveGitQuickAction(
   }
 
   if (isAhead) {
-    if (hasOpenPr || isDefaultRef) {
+    if (onlyPushes) {
       return {
         kind: "run_action",
         label: "Push",
@@ -302,7 +307,7 @@ export function resolveGitQuickAction(
     return { kind: "open_pr", label: `View ${pr}`, disabled: false };
   }
 
-  if (hasDefaultBranchDelta && !isDefaultRef) {
+  if (hasDefaultBranchDelta && !onlyPushes) {
     return { kind: "run_action", label: `Create ${pr}`, action: "create_pr", disabled: false };
   }
 
@@ -315,7 +320,11 @@ export function resolveGitQuickAction(
 }
 
 /** The contextual Commit / Push / Create-or-View-PR menu for the actions list. */
-export function buildGitMenuItems(status: VcsStatusResult | null, isBusy: boolean): GitMenuItem[] {
+export function buildGitMenuItems(
+  status: VcsStatusResult | null,
+  isBusy: boolean,
+  pullRequests = true,
+): GitMenuItem[] {
   if (!status) return [];
 
   const pr = changeRequestName(status);
@@ -347,11 +356,14 @@ export function buildGitMenuItems(status: VcsStatusResult | null, isBusy: boolea
   };
   if (!status.hasPrimaryRemote) return [commitItem];
 
+  const pushItem: GitMenuItem = { id: "push", label: "Push", disabled: !canPush, action: "push" };
+  if (!pullRequests) return [commitItem, pushItem];
+
   const prItem: GitMenuItem = hasOpenPr
     ? { id: "pr", label: `View ${pr}`, disabled: !canOpenPr, action: null, openUrl: status.pr?.url }
     : { id: "pr", label: `Create ${pr}`, disabled: !canCreatePr, action: "create_pr" };
 
-  return [commitItem, { id: "push", label: "Push", disabled: !canPush, action: "push" }, prItem];
+  return [commitItem, pushItem, prItem];
 }
 
 function menuItemDisabledHint(
@@ -381,8 +393,9 @@ function menuItemDisabledHint(
 export function buildGitPanelActions(
   status: VcsStatusResult | null,
   isBusy: boolean,
+  pullRequests = true,
 ): GitPanelAction[] {
-  const quick = resolveGitQuickAction(status, isBusy);
+  const quick = resolveGitQuickAction(status, isBusy, pullRequests);
   const actions: GitPanelAction[] = [];
 
   if (quick.kind === "run_action") {
@@ -442,7 +455,7 @@ export function buildGitPanelActions(
   }
 
   if (!status || !status.isRepo) return actions;
-  for (const item of buildGitMenuItems(status, isBusy)) {
+  for (const item of buildGitMenuItems(status, isBusy, pullRequests)) {
     if (item.openUrl) {
       const hint = item.disabled
         ? menuItemDisabledHint(item, status, isBusy)

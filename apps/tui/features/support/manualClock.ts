@@ -7,6 +7,8 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Random from "effect/Random";
 
+import type { TuiRuntime } from "../../src/connection.ts";
+
 /** How long, in real time, what the clock drives may take to ask for its next sleep. */
 const WAITED_TIMEOUT_MS = 10_000;
 
@@ -93,3 +95,22 @@ export function manualClock(
     ) as Context.Context<never>,
   };
 }
+
+/** Runs `effect` with `clock` as its time. */
+export const runOnClock = <A, E>(effect: Effect.Effect<A, E>, clock: ManualClock): Promise<A> =>
+  Effect.runPromise(Effect.provideContext(effect, clock.services));
+
+/** Runs what the client starts on `clock`; its connection keeps the real one. */
+export const onClock = (runtime: TuiRuntime, clock: ManualClock): TuiRuntime =>
+  new Proxy(runtime, {
+    get: (target, key) => {
+      const value = Reflect.get(target, key) as unknown;
+      if (key !== "runFork" && key !== "runPromise") return value;
+      return (effect: Effect.Effect<unknown>, ...rest: unknown[]) =>
+        (value as (...args: unknown[]) => unknown).call(
+          target,
+          Effect.provideContext(effect, clock.services),
+          ...rest,
+        );
+    },
+  });

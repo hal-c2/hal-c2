@@ -94,7 +94,8 @@ Feature: How the engine accepts commands
     And the same command can be dispatched again
 
   # Upstream #20748: a storage failure says what to check on the MC's machine.
-  @backlog @mc @shared
+  # The MC's half: a client opens the "explanation" its refusal carries.
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
   Scenario Outline: A message that fails on the MC's storage says what to do
     Given the MC's database <problem>
     When the user sends a message
@@ -110,7 +111,8 @@ Feature: How the engine accepts commands
 
   # Upstream #28389: seven commands dropped the storage failure behind a bare "Failed to load
   # orchestration projection for thread X.", so they gave no hint what to do.
-  @backlog @mc @shared @priority-low
+  # The MC's half, as above.
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @priority-low
   Scenario Outline: Any command that fails reading its thread on the MC's storage says what to do
     Given the MC's database has run out of space
     When the user <action> in "t1"

@@ -3,7 +3,8 @@ defmodule HalC2.AntigravitySessionFilesPropTest do
   The folders Antigravity's runtimes unpack into (`HalC2.Acp.Antigravity.SessionFiles`).
   Whatever starts, ends and sweeps come in between, and starts beside a sweep, a folder a
   runtime holds, started here or taken over from an earlier MC (`keep/1`), stays until it is
-  released, and a sweep leaves none that nobody holds.
+  released, and a sweep leaves none that nobody holds. Every process has a folder of its own,
+  so a folder has one holder: an MC takes a program an earlier one left over once.
   """
 
   use ExUnit.Case, async: false
@@ -40,9 +41,10 @@ defmodule HalC2.AntigravitySessionFilesPropTest do
     end
   end
 
-  # `held` is each start's folders, with their profile; `left` the profiles with folders of
-  # a killed MC, by the name each has there.
-  def initial_state, do: %{held: [], left: []}
+  # `held` is each start's folders; `taken` the folders taken over and not released yet, by
+  # profile and name, with the start that holds each; `left` the profiles with folders of a
+  # killed MC, by the name each has there.
+  def initial_state, do: %{held: [], taken: %{}, left: []}
 
   def command(state) do
     profile = elements(@profiles)
@@ -62,6 +64,10 @@ defmodule HalC2.AntigravitySessionFilesPropTest do
   end
 
   def precondition(state, {:call, _, :release, [held]}), do: held in state.held
+
+  def precondition(state, {:call, _, :take_over, [profile, n]}),
+    do: not is_map_key(state.taken, {profile, n})
+
   def precondition(_state, _call), do: true
 
   # A start sweeps its own profile first; the MC's start every profile.
@@ -71,14 +77,22 @@ defmodule HalC2.AntigravitySessionFilesPropTest do
   def next_state(state, _result, {:call, _, :leave, [profile, n]}),
     do: %{state | left: Enum.uniq([{profile, n} | state.left])}
 
-  def next_state(state, result, {:call, _, :take_over, [_profile, _n]}),
-    do: %{state | held: Enum.uniq([result | state.held])}
+  def next_state(state, result, {:call, _, :take_over, [profile, n]}),
+    do: %{
+      state
+      | held: [result | state.held],
+        taken: Map.put(state.taken, {profile, n}, result)
+    }
 
   def next_state(state, result, {:call, _, :sweep, [_profile, _starts]}),
     do: %{state | held: [result | state.held], left: []}
 
   def next_state(state, _result, {:call, _, :release, [held]}),
-    do: %{state | held: List.delete(state.held, held)}
+    do: %{
+      state
+      | held: List.delete(state.held, held),
+        taken: Map.reject(state.taken, fn {_folder, holder} -> holder == held end)
+    }
 
   defp gone(state, profile), do: Enum.reject(state.left, &match?({^profile, _}, &1))
 

@@ -132,17 +132,12 @@ Feature: A page's prompt is the timeline's prompt
         | approval for each action      |
         | the project "docs"            |
         | the image "sketch.png"        |
+        | the file "notes.pdf"          |
         | a mention of "README.md"      |
         | the skill "review"            |
 
-      # The TUI's prompt attaches images only (#887).
-      @backlog-tui
-      Examples:
-        | choice               |
-        | the file "notes.pdf" |
-
-      # No prompt mentions a thread yet (#895), and the TUI's mentions only files (#887).
-      @backlog-desktop @backlog-mobile @backlog-tui
+      # The desktop's and the phone's prompts mention no thread yet (#895).
+      @backlog-desktop @backlog-mobile
       Examples:
         | choice                         |
         | a mention of the thread "Work" |
@@ -185,8 +180,7 @@ Feature: A page's prompt is the timeline's prompt
       When the user opens the thread "Work"
       Then the prompt of "Work" does not read "half a thought"
 
-    # The TUI's prompt has no stash (#886).
-    @backlog-tui @priority-low
+    @priority-low
     Scenario: A page's draft can be stashed and brought back
       Given the user typed "half a thought" in the prompt of "Roadmap"
       When the user stashes the prompt of "Roadmap"

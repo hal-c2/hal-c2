@@ -302,7 +302,7 @@ Feature: Referencing files, skills, commands and context
 
   # Upstream #26201: a thread on a machine the composer's environment can reach (upstream's linked
   # machines; for HAL-C2, another machine of the MC's cluster) is offered and attached like a local one.
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: The thread picker offers threads on the other machines of the cluster
     Given the machine "beast" is in the MC's cluster and has a thread "Deploy the API"
     When the user types "@Deploy" in a draft on this machine
@@ -312,7 +312,7 @@ Feature: Referencing files, skills, commands and context
     And the message can be sent
 
   # Upstream #26201: a pasted or dropped reference to a cluster machine's thread stays a live reference.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A reference to a thread on another machine of the cluster pastes as a live reference
     Given the user copied a reference to "Deploy the API" on the cluster machine "beast"
     When the user pastes it into a draft on this machine
@@ -427,7 +427,7 @@ Feature: Referencing files, skills, commands and context
 
   # Upstream #29013: the place to return to kept the quote's source, so closing Settings or Usage
   # scrolled the thread back up to it.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Leaving Settings after going to a quote's source keeps the thread where the user left it
     Given the user went to the source of a quote in a sent message
     And then scrolled to the end of the thread
@@ -662,7 +662,7 @@ Feature: Referencing files, skills, commands and context
       | a Codex draft that carries an image        |
 
   # Upstream #36435: a bare @ lists workspace files before a search term.
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: A bare @ lists workspace files before a search term
     Given the open project's workspace contains files
     When the user types "@" in the composer
@@ -761,7 +761,7 @@ Feature: Referencing files, skills, commands and context
 
   # Upstream #18845: a suggestion from an older search replaced the newer text; it is now refused
   # until results for the current text arrive.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: A suggestion left from an earlier search does not replace what the user typed since
     Given the user typed "@bin" and "bin.ts" is suggested
     And the user typed on to "@Migrations" before new results arrived
@@ -928,7 +928,7 @@ Feature: Referencing files, skills, commands and context
     And "$HOME" stays plain text the user can edit
 
   # Upstream #22922: route files such as TanStack's and Next.js's lost their chip.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: A file mention whose name has a dollar sign or brackets stays a file reference
     Given the project has the file "<file>"
     When the user mentions "<file>" in the composer
@@ -1161,7 +1161,7 @@ Feature: Referencing files, skills, commands and context
     Then that thread's draft ends with the new reference after "Check this"
 
   # Upstream #31207: naming a model for an agent meant typing its exact id from memory.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Typing @ and part of a model's name offers that model
     Given Claude is ready and offers "Opus 5.5"
     When the user types "@opus" in the composer
@@ -1170,13 +1170,13 @@ Feature: Referencing files, skills, commands and context
     Then the draft holds "model:claude/claude-opus-5-5" shown as a chip with Claude's icon
 
   # Upstream #31207: a word of at least two letters must start a word of the model or provider name.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A one-letter mention offers no models
     When the user types "@a" in the composer
     Then the mention menu offers only files
 
   # Upstream #31207: the mention names a model in the text; it does not switch the thread.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Mentioning a model does not change the model the thread runs on
     Given the thread runs on "gpt-5.5"
     When the user sends "review this with model:claude/claude-opus-5-5"
@@ -1184,7 +1184,7 @@ Feature: Referencing files, skills, commands and context
     And the thread still runs on "gpt-5.5"
 
   # Upstream #31207: only a reference whose provider and model both resolve is drawn as a chip.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: A model reference that does not resolve stays plain text
     When a message holds "<reference>"
     Then it is shown as plain text, not as a model chip
@@ -1209,14 +1209,14 @@ Feature: Referencing files, skills, commands and context
     And the end of the comment is in view
 
   # Upstream #30714: a path longer than the search limit sent a search the MC refused.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A file path longer than 256 characters still gets suggestions
     Given the project has a file whose path is 270 characters long
     When the user types "@" and that whole path in the composer
     Then the file is offered as a suggestion
     And picking it inserts the whole path
   # Upstream #32471: once a worktree was removed its project's skills left the picker.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A thread whose worktree was removed still offers its project's skills
     Given the thread's worktree was removed
     When the user types "$" in the composer
@@ -1238,7 +1238,7 @@ Feature: Referencing files, skills, commands and context
     Then the message is sent and the composer is empty
   # Upstream #28084: quoting a reply whose ids were longer than 512 characters put the raw citation
   # link in the composer, with no comment field, and sent it as text.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A reply with very long ids can still be quoted
     Given the agent's reply has an id over 512 characters long
     When the user quotes part of the reply
@@ -1252,7 +1252,7 @@ Feature: Referencing files, skills, commands and context
     When the window is narrowed and the composer loses the focus
     Then the draft still shows each of them as a chip
   # Upstream #34181: a quote in a sent message showed only its comment, behind a popover.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A quote in a sent message shows what it quotes
     Given the user sent a message quoting a passage of the agent's reply with the comment "why?"
     When the user looks at the sent message
@@ -1272,7 +1272,7 @@ Feature: Referencing files, skills, commands and context
       | a new turn |
       | a steer    |
   # Upstream #34479: "@" file search returned no results for paths containing square brackets.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: File search after @ matches paths containing square brackets
     Given the project contains "src/app/games/[id]/index.tsx"
     When the user types "@[id]" or "@games/[id]/index" in the composer
@@ -1298,7 +1298,7 @@ Feature: Referencing files, skills, commands and context
     And a stashed prompt ending in unfinished "@query" or "$skill" text restores as plain text
   # Upstream #35137: pull request suggestions sorted update timestamps as strings, so entries
   # with different UTC offsets (such as GitLab "+02:00" vs "Z") appeared out of order.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Pull request suggestions sort by update instant across time-zone offsets
     Given the project's repository has pull request 10 updated at "2026-04-01T11:30:00+02:00"
     And pull request 11 updated at "2026-04-01T10:00:00Z"
@@ -1306,7 +1306,7 @@ Feature: Referencing files, skills, commands and context
     Then pull request 11 is offered before pull request 10
 
   # Upstream #25445: manual compaction counts history beyond the loaded page.
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: Manual compaction counts earlier pages
     Given a thread has user messages only before the loaded page of history
     When the user asks which commands are available
@@ -1320,7 +1320,7 @@ Feature: Referencing files, skills, commands and context
     Then no link drag starts and the thread title is not inserted as extra text
 
   # Upstream #31593: file mentions of __init__.py keep their name as the label.
-  @shared @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-mobile @priority-high
   Scenario: Markdown punctuation stays literal in a file mention
     Given the draft mentions "pkg/__init__.py"
     When the user sends it
@@ -1328,10 +1328,10 @@ Feature: Referencing files, skills, commands and context
 
   # Upstream #36104: composer review suggestions keyed pull requests only by repo path and
   # number, so a pull request on a second Git host with the same path and number was dropped.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: Review suggestions keep pull requests from different Git hosts distinct
     Given two repositories on different Git hosts share the same owner, repository name, and pull request number
-    When the user types "@" to search review suggestions in the composer
+    When the user types "#" to search review suggestions in the composer
     Then both pull requests are offered as separate suggestions
 
   # Upstream #27851: typing a Windows-style path like /foo\bar opened the slash-command menu.
@@ -1387,7 +1387,7 @@ Feature: Referencing files, skills, commands and context
   # Upstream #33341: Claude skill discovery ignored CLAUDE_CODE_PLUGIN_DIRS (from the process
   # environment or Claude's settings.json env block), so inline plugin skills were missing from
   # mid-prompt slash menus and $skill mentions.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Skills from CLAUDE_CODE_PLUGIN_DIRS plugins appear in the composer
     Given Claude's environment or settings.json sets CLAUDE_CODE_PLUGIN_DIRS to a plugin folder with skills
     When the user opens the slash menu mid-prompt or types a "$" skill mention in a Claude thread

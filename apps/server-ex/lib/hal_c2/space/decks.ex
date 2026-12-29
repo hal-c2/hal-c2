@@ -5,14 +5,26 @@ defmodule HalC2.Space.Decks do
   A deck in the trash takes no edits; only a deck in the trash is deleted, with its
   slides. A slide's place is its `order` key (`HalC2.Space.Order`), so adding or moving
   one writes that slide alone. A deck made from a page is a copy, with no link back.
+
+  A deck has no history, so it and each slide say who made it and who changed it last
+  (`createdBy`, `updatedBy`; neither on one from before they were kept).
   """
 
   alias HalC2.Orchestration.Entities
   alias HalC2.{Patch, Space, StreamState}
-  alias HalC2.Space.{Blocks, Markdown, Order, Pages}
+  alias HalC2.Space.{Blocks, Images, Markdown, Order, Pages}
 
   @doc "The deck `id`, or nil."
   def get(state, id), do: StreamState.get(state, "deck")[id]
+
+  @doc "The deck `id`, unless it is in the trash or not in the Space."
+  def fetch_live(state, id) do
+    case get(state, id) do
+      nil -> no_deck(id)
+      %{"trashedAt" => nil} = deck -> {:ok, deck}
+      deck -> {:error, :trashed, "The deck \"#{deck["title"]}\" is in the trash."}
+    end
+  end
 
   @doc "The decks out of the trash, in the order they were made."
   def live(state), do: state |> StreamState.list("deck") |> Enum.reject(& &1["trashedAt"])
@@ -27,34 +39,38 @@ defmodule HalC2.Space.Decks do
   end
 
   @doc "A new deck with one blank slide."
-  def create(_state, space_id, title) do
+  def create(_state, space_id, title, author) do
     with {:ok, title} <- title(title) do
-      made(space_id, title, [%{"title" => "", "body" => ""}])
+      make(space_id, title, [%{"title" => "", "body" => ""}], author)
     end
     |> Pages.refused()
   end
 
   @doc "A new deck copied from the live page `page_id`, one slide per section."
-  def create_from_page(state, space_id, page_id) do
+  def create_from_page(state, space_id, page_id, author) do
     with {:ok, page} <- Pages.fetch_live(state, page_id) do
-      made(space_id, page["title"], sections(state, page))
+      make(space_id, page["title"], sections(state, page), author)
     end
     |> Pages.refused()
   end
 
-  defp made(space_id, title, specs) do
+  @doc "A new deck of the slides `specs`, with `extra` fields."
+  def make(space_id, title, specs, author, extra \\ %{}) do
     at = Entities.now()
 
-    deck = %{
-      "id" => HalC2.Environment.uuid4(),
-      "spaceId" => space_id,
-      "title" => title,
-      "trashedAt" => nil,
-      "createdAt" => at,
-      "updatedAt" => at
-    }
+    deck =
+      Map.merge(extra, %{
+        "id" => HalC2.Environment.uuid4(),
+        "spaceId" => space_id,
+        "title" => title,
+        "trashedAt" => nil,
+        "createdBy" => author,
+        "updatedBy" => author,
+        "createdAt" => at,
+        "updatedAt" => at
+      })
 
-    {slides, _} = new_slides(deck["id"], specs, nil, nil)
+    {slides, _} = new_slides(deck["id"], specs, nil, nil, author)
     changes = for slide <- slides, do: {"slide", slide["id"], Patch.diff(nil, slide)}
     {[{"deck", deck["id"], Patch.diff(nil, deck)} | changes], {:ok, deck}}
   end
@@ -111,10 +127,10 @@ defmodule HalC2.Space.Decks do
 
   defp line(_state, block), do: block["text"]
 
-  def rename(state, id, title) do
+  def rename(state, id, title, author) do
     with {:ok, deck} <- fetch_live(state, id),
          {:ok, title} <- title(title) do
-      update(deck, %{"title" => title})
+      update(deck, %{"title" => title}, %{"updatedBy" => author})
     end
     |> Pages.refused()
   end
@@ -139,12 +155,16 @@ defmodule HalC2.Space.Decks do
     end
   end
 
-  @doc "Deletes a deck in the trash for good, with its slides. Replies with its id."
+  @doc """
+  Deletes a deck in the trash for good, with its slides and what it says of its agent.
+  Replies with its id.
+  """
   def delete(state, id) do
     case get(state, id) do
       %{"trashedAt" => at} when at != nil ->
         slides = for slide <- slides(state, id), do: {"slide", slide["id"], Patch.delete()}
-        {[{"deck", id, Patch.delete()} | slides], {:ok, id}}
+        agent = if agent(state, id), do: [{"deckAgent", id, Patch.delete()}], else: []
+        {[{"deck", id, Patch.delete()} | slides] ++ agent, {:ok, id}}
 
       nil ->
         Pages.refused(no_deck(id))
@@ -159,41 +179,78 @@ defmodule HalC2.Space.Decks do
 
   # --- slides -------------------------------------------------------------------------
 
-  @doc "A new slide in a live deck from `spec` (`title`, `body`), after `after_id`."
-  def insert_slide(state, deck_id, spec, after_id) do
+  @doc "A new slide in a live deck from `spec` (`title`, `body`, `imageId`), after `after_id`."
+  def insert_slide(state, deck_id, spec, after_id, author) do
     with {:ok, _deck} <- fetch_live(state, deck_id),
-         {:ok, fields} <- text_fields(spec),
+         {:ok, fields} <- fields(state, spec),
          {:ok, low, high} <- place(state, deck_id, after_id, nil) do
-      {[slide], _} = new_slides(deck_id, [fields], low, high)
-      {[{"slide", slide["id"], Patch.diff(nil, slide)}], {:ok, slide}}
+      {[slide], _} = new_slides(deck_id, [fields], low, high, author)
+      change = {"slide", slide["id"], Patch.diff(nil, slide)}
+      {[change | noted(state, deck_id, author)], {:ok, slide}}
     end
     |> Pages.refused()
   end
 
-  @doc "Changes what `fields` gives of a slide's title and body."
-  def update_slide(state, id, fields) do
-    change_slide(state, id, fn _slide -> text_fields(fields) end)
+  @doc "The changes that put new slides of `specs` after `after_id`, a slide of the deck or nil."
+  def insert_all(state, deck_id, specs, after_id, author) do
+    {:ok, low, high} = place(state, deck_id, after_id, nil)
+    {slides, _} = new_slides(deck_id, specs, low, high, author)
+    for slide <- slides, do: {"slide", slide["id"], Patch.diff(nil, slide)}
   end
 
-  def move_slide(state, id, after_id) do
-    change_slide(state, id, fn slide ->
+  @doc """
+  Changes what `fields` gives of a slide's title, body and `imageId`: the live image of the
+  Space it shows, nil to show none.
+  """
+  def update_slide(state, id, fields, author) do
+    change_slide(state, id, author, fn slide ->
+      # Taking off an image it has not got is no change.
+      fields =
+        if slide["imageId"], do: fields, else: Map.reject(fields, &(&1 == {"imageId", nil}))
+
+      fields(state, fields)
+    end)
+  end
+
+  def move_slide(state, id, after_id, author) do
+    change_slide(state, id, author, fn slide ->
       with {:ok, low, high} <- place(state, slide["deckId"], after_id, id),
            do: {:ok, %{"order" => Order.between(low, high)}}
     end)
   end
 
-  @doc "Deletes a slide of a live deck. Replies with its id."
-  def delete_slide(state, id) do
+  @doc """
+  Deletes a slide of a live deck. Replies with its id. The deck names who did, as the
+  slide no longer can.
+  """
+  def delete_slide(state, id, author) do
     with {:ok, slide} <- fetch_slide(state, id),
-         {:ok, _} <- fetch_live(state, slide["deckId"]) do
-      {[{"slide", id, Patch.delete()}], {:ok, id}}
+         {:ok, deck} <- fetch_live(state, slide["deckId"]) do
+      {stamp, _} = update(deck, %{"updatedBy" => author})
+      {[{"slide", id, Patch.delete()} | stamp ++ noted(state, deck["id"], author)], {:ok, id}}
     end
     |> Pages.refused()
   end
 
   # --- helpers ------------------------------------------------------------------------
 
-  defp new_slides(deck_id, specs, low, high) do
+  defp agent(state, deck_id), do: StreamState.get(state, "deckAgent")[deck_id]
+
+  # A later edit takes the agent's name off a slide, so that the agent asked on the deck
+  # (`HalC2.Space.PageAgent`) changed it is noted as it does.
+  defp noted(state, deck_id, %{"type" => "agent", "threadId" => thread_id}) do
+    case agent(state, deck_id) do
+      %{"threadId" => ^thread_id, "edited" => false} ->
+        [{"deckAgent", deck_id, %{"s" => %{"edited" => true}}}]
+
+      _ ->
+        []
+    end
+  end
+
+  defp noted(_state, _deck_id, _author), do: []
+
+  defp new_slides(deck_id, specs, low, high, author) do
     at = Entities.now()
 
     Enum.map_reduce(specs, low, fn spec, low ->
@@ -205,20 +262,15 @@ defmodule HalC2.Space.Decks do
         "title" => spec["title"] || "",
         "body" => spec["body"] || "",
         "order" => order,
+        "createdBy" => author,
+        "updatedBy" => author,
         "createdAt" => at,
         "updatedAt" => at
       }
 
-      {slide, order}
+      optional = spec |> Map.take(~w(imageId form)) |> Map.reject(&(elem(&1, 1) == nil))
+      {Map.merge(slide, optional), order}
     end)
-  end
-
-  defp fetch_live(state, id) do
-    case get(state, id) do
-      nil -> no_deck(id)
-      %{"trashedAt" => nil} = deck -> {:ok, deck}
-      deck -> {:error, :trashed, "The deck \"#{deck["title"]}\" is in the trash."}
-    end
   end
 
   defp no_deck(id), do: {:error, :not_found, "There is no deck #{id} in this Space."}
@@ -230,7 +282,7 @@ defmodule HalC2.Space.Decks do
     end
   end
 
-  defp change_slide(state, id, fun) do
+  defp change_slide(state, id, author, fun) do
     with {:ok, slide} <- fetch_slide(state, id),
          {:ok, _} <- fetch_live(state, slide["deckId"]),
          {:ok, fields} <- fun.(slide) do
@@ -241,20 +293,26 @@ defmodule HalC2.Space.Decks do
           {[], {:ok, slide}}
 
         _ ->
-          next = Map.put(next, "updatedAt", Entities.now())
-          {[{"slide", id, Patch.diff(slide, next)}], {:ok, next}}
+          next = Map.merge(next, %{"updatedBy" => author, "updatedAt" => Entities.now()})
+          change = {"slide", id, Patch.diff(slide, next)}
+          {[change | noted(state, slide["deckId"], author)], {:ok, next}}
       end
     end
     |> Pages.refused()
   end
 
-  defp text_fields(fields) do
-    fields = Map.take(fields, ~w(title body))
+  defp fields(state, fields) do
+    texts = Map.take(fields, ~w(title body))
 
-    if Enum.all?(fields, fn {_, text} -> is_binary(text) end),
-      do: {:ok, fields},
+    if Enum.all?(texts, fn {_, text} -> is_binary(text) end),
+      do: with({:ok, image} <- image(state, fields), do: {:ok, Map.merge(texts, image)}),
       else: {:error, :invalid, "A slide's title and body are strings."}
   end
+
+  defp image(state, %{"imageId" => id}) when id != nil,
+    do: with({:ok, _} <- Images.fetch_live(state, id), do: {:ok, %{"imageId" => id}})
+
+  defp image(_state, fields), do: {:ok, Map.take(fields, ["imageId"])}
 
   # The order keys a slide placed `after_id` sits between, leaving out `moving`.
   defp place(state, deck_id, after_id, moving) do
@@ -276,7 +334,8 @@ defmodule HalC2.Space.Decks do
     end
   end
 
-  defp update(deck, fields) do
+  # Changes a deck, with `stamp` only if `fields` do.
+  defp update(deck, fields, stamp \\ %{}) do
     next = Map.merge(deck, fields)
 
     case Patch.diff(deck, next) do
@@ -284,7 +343,7 @@ defmodule HalC2.Space.Decks do
         {[], {:ok, deck}}
 
       _ ->
-        next = Map.put(next, "updatedAt", Entities.now())
+        next = next |> Map.merge(stamp) |> Map.put("updatedAt", Entities.now())
         {[{"deck", deck["id"], Patch.diff(deck, next)}], {:ok, next}}
     end
   end

@@ -81,7 +81,7 @@ Feature: Thread titles
 
   # Upstream #23171: an untouched rename in the header wrote back the title it started from over
   # a newer one set elsewhere.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Leaving an untouched rename keeps a title that changed meanwhile
     Given the user started renaming "New thread" in the header
     And the thread was renamed to "Fix login redirect" on another device
@@ -257,7 +257,7 @@ Feature: Thread titles
     Then the thread is first listed with the cited words and the start of the comment, cut short and ending in "..."
 
   # Upstream #33418: generated titles repeated the project's name, which the sidebar already shows.
-  @backlog @mc
+  @mc
   Scenario: A generated thread title leaves out the project's name
     Given the project "FireForge" has a thread about source mode and patches
     When the thread's title is generated
@@ -301,7 +301,7 @@ Feature: Thread titles
     Then a single summary toast reports "Failed to regenerate 2 of 2 thread titles"
 
   # Upstream #36637: regenerate titles on fresh run forks.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A new fork can regenerate its title from inherited conversation
     Given a fork has inherited messages and no follow-up yet
     When the user regenerates its title

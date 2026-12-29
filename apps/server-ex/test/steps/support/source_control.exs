@@ -283,7 +283,7 @@ defmodule HalC2.Steps.SourceControl.Shared do
         context.permission,
         fields
         |> Map.take(
-          ~w(viewerDidAuthor mergeStateStatus isCrossRepository state maintainerCanModify)
+          ~w(id isDraft headRefOid viewerDidAuthor mergeStateStatus isCrossRepository state maintainerCanModify headRefName headRef headRepository)
         )
         |> Map.put("viewerCanUpdate", can_update),
         context[:pr_repository_fields] || %{}
@@ -464,7 +464,7 @@ defmodule HalC2.Steps.SourceControl.Shared do
 
           %{
             "cmd" => "az",
-            "args" => ["repos show", "--repository #{repository} "],
+            "args" => ["repos show", "--repository #{name} --project #{owner} "],
             "stdout" => %{
               "name" => name,
               "project" => %{"name" => owner},

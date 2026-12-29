@@ -4,12 +4,14 @@ import {
   type GitRunStackedActionResult,
   type GitStackedAction,
   type OrchestrationThread,
+  type SidebarProjectSortOrder,
   type SnoozeOption,
   type VcsStatusResult,
 } from "@hal-c2/contracts";
 
+import { machineOfProject } from "./clusterClient.ts";
 import type { OrchestrationShellSnapshot, TuiClient, TuiThreadPage } from "./connection.ts";
-import { plainLines } from "./format.ts";
+import { oneLine, plainLines } from "./format.ts";
 import { organizeProjects } from "./host/projectCheckouts.ts";
 import { GitActionFailure, gitActionNeedsCommitMessage } from "./gitActions.logic.ts";
 import {
@@ -24,10 +26,19 @@ import {
   type SidebarSection,
   type Selection,
   selectionEquals,
+  settledLeftOut,
+  settledToRead,
 } from "./sidebar.logic.ts";
+import { memoryProjectFolders, type ProjectFoldersStore } from "./host/projectFoldersSetting.ts";
 import { memoryProjectFilter, type ProjectFilterStore } from "./host/projectFilterSetting.ts";
 import { sigil } from "./linkNames.ts";
-import { continueWorkingSince, isOwnThread } from "./orchestrationV2Adapter.ts";
+import {
+  asRead,
+  continueWorkingSince,
+  isOwnThread,
+  isSideChat,
+  listedAs,
+} from "./orchestrationV2Adapter.ts";
 
 // The TUI's source of truth lives in this external store, read by the QML shell
 // host, at a scale that fits a single-environment terminal client.
@@ -42,6 +53,13 @@ import { continueWorkingSince, isOwnThread } from "./orchestrationV2Adapter.ts";
  */
 export type StatusKind = "info" | "success" | "warning" | "error" | "busy";
 
+/** Where a git action runs. `key` tells one path on two machines apart. */
+interface Checkout {
+  readonly key: string;
+  readonly cwd: string;
+  readonly projectId: OrchestrationThread["projectId"];
+}
+
 export interface StoreState {
   readonly shell: OrchestrationShellSnapshot | null;
   readonly expanded: ReadonlySet<string>;
@@ -53,6 +71,14 @@ export interface StoreState {
   readonly snoozeOptions: ReadonlyArray<SnoozeOption>;
   /** Whether busy threads fold into the Working section (a per-device setting, not synced to the MC; on by default). */
   readonly workingShelf: boolean;
+  /** Whether active threads list in a folder per project (per device, off by default). */
+  readonly projectFolders: boolean;
+  /** How those folders are ordered. */
+  readonly projectOrder: SidebarProjectSortOrder;
+  /** The projects whose folders are closed, kept while `projectFolders` is off. */
+  readonly closedFolders: ReadonlySet<string>;
+  /** The folder the list's keys rest on, by its row's id; the open thread stays open. */
+  readonly focusedFolder: string | null;
   readonly selection: Selection | null;
   /** A list update made this selection, the row before having left the list; not the user. */
   readonly movedByList: boolean;
@@ -63,11 +89,13 @@ export interface StoreState {
   readonly statusKind: StatusKind;
   /** Sidebar filter text; empty = unfiltered. */
   readonly filter: string;
+  /** The threads with the words of the filter `query` in a message, each with what it says there. */
+  readonly messageMatches: { readonly query: string; readonly said: ReadonlyMap<string, string> };
   /** The projects the thread list is filtered to; none shows every project. */
   readonly projectScopeIds: ReadonlyArray<string>;
   /** Live git status for the selected thread's worktree, or null. */
   readonly vcsStatus: VcsStatusResult | null;
-  /** True while a git stacked action is running. */
+  /** True while a git stacked action is running in the open checkout. */
   readonly gitBusy: boolean;
   /**
    * What the last git action reported as it ran: its phases, hooks and their
@@ -83,6 +111,10 @@ export interface StoreState {
   /** What the MC offers to fix the last action's failure; kept with `gitLog`. */
   readonly gitRemedy: GitActionFailureCta | null;
 }
+
+type GitRun = Pick<StoreState, "gitBusy" | "gitLog" | "gitProgress" | "gitRemedy">;
+type Said = Pick<StoreState, "status" | "statusKind">;
+const NO_GIT_RUN: GitRun = { gitBusy: false, gitLog: [], gitProgress: null, gitRemedy: null };
 
 /** How long a git action has run, in whole seconds ("7s", "1m 05s"). */
 export function gitElapsed(elapsedMs: number): string {
@@ -141,10 +173,26 @@ export interface Store {
   readonly select: (selection: Selection) => void;
   /** Open a thread the MC just made, which the list may not hold yet. */
   readonly openMade: (threadId: string) => void;
+  /** Leave the open thread, which its MC does not have: for `back`, or the list's first without it. */
+  readonly leaveMissing: (back: Selection | null) => void;
   readonly loadMore: (id: string) => void;
-  readonly toggleSection: (section: Exclude<SidebarSection, "active">) => void;
+  readonly toggleSection: (section: Exclude<SidebarSection, "active" | "messages">) => void;
   /** Set whether busy threads fold into the Working section (per device, not synced to the MC). */
   readonly setWorkingShelf: (on: boolean) => void;
+  /** Set whether active threads list in a folder per project, and keep that on this device. */
+  readonly setProjectFolders: (on: boolean) => void;
+  readonly setProjectOrder: (order: SidebarProjectSortOrder) => void;
+  /** Close an open project folder or open a closed one, by its row's id, and keep that. */
+  readonly toggleFolder: (id: string) => void;
+  /** Move the list's keys a row on or back, over the threads and the project folders. */
+  readonly moveListFocus: (delta: 1 | -1) => void;
+  /**
+   * Go out of a folder's threads to the folder, and close an open one ("out"); open a closed
+   * folder, and go to its first thread ("in"). False where the list has no folder to do it with.
+   */
+  readonly foldList: (way: "in" | "out") => boolean;
+  /** The list lost the keys: no folder has them. */
+  readonly leaveList: () => void;
   /** Filter the list to these projects (none: every project), and keep that on this device. */
   readonly setProjectScope: (projectIds: ReadonlyArray<string>) => void;
   /** The user follows a thread or project that a filter without its project would hide. */
@@ -166,6 +214,8 @@ export interface Store {
       readonly featureBranch?: boolean;
       /** Commit only these paths, as the status lists them; absent commits every change. */
       readonly filePaths?: ReadonlyArray<string>;
+      /** The action failed with nothing committed (a hook said no, say). */
+      readonly onNotCommitted?: () => void;
     },
   ) => void;
   /** Pull the selected thread's worktree from upstream. */
@@ -179,7 +229,20 @@ export interface StoreOptions {
   readonly now?: () => string;
   /** Where this device keeps the project filter (default: this run only). */
   readonly projectFilter?: ProjectFilterStore;
+  /** Where this device keeps the project folders (default: off, and this run only). */
+  readonly projectFolders?: ProjectFoldersStore;
 }
+
+/** The lengths of a query the MC takes (`OrchestrationSearchThreadsInput`). */
+const MESSAGE_QUERY = { min: 2, max: 200 };
+const NO_MATCHES: StoreState["messageMatches"] = { query: "", said: new Map() };
+
+/** What the messages the filter finds say, by thread: none while they are another filter's. */
+export const saidFor = ({
+  filter,
+  messageMatches: { query, said },
+}: Pick<StoreState, "filter" | "messageMatches">): ReadonlyMap<string, string> =>
+  query === filter.trim() ? said : NO_MATCHES.said;
 
 /** The project the list is filtered to, when it is exactly one. */
 export const soleProjectScope = (state: Pick<StoreState, "projectScopeIds">): string | null =>
@@ -197,7 +260,8 @@ export const shellSummary = (
   const threads = shell.threads.filter(
     (thread) => isOwnThread(thread) && inScope(projectScopeIds, thread.projectId),
   );
-  return `${projects.length} project(s) · ${threads.length} thread(s)`;
+  const count = threads.length + settledLeftOut(shell, (id) => inScope(projectScopeIds, id));
+  return `${projects.length} project(s) · ${count} thread(s)`;
 };
 
 export function createStore(client: TuiClient, options: StoreOptions = {}): Store {
@@ -205,6 +269,8 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
   const projectFilter = options.projectFilter ?? memoryProjectFilter();
   // As the user chose it: a project the MC does not list (yet) filters nothing.
   let chosenScope = projectFilter.load();
+  const foldersKept = options.projectFolders ?? memoryProjectFolders();
+  const folders = foldersKept.load();
   let state: StoreState = {
     shell: null,
     expanded: new Set<string>([SIDEBAR_SETTLED_SECTION_ID]),
@@ -212,6 +278,10 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     showSettledPluginThreads: false,
     snoozeOptions: DEFAULT_SNOOZE_OPTIONS,
     workingShelf: true,
+    projectFolders: folders.on,
+    projectOrder: folders.order,
+    closedFolders: new Set(folders.closed),
+    focusedFolder: null,
     selection: null,
     movedByList: false,
     detail: null,
@@ -219,22 +289,29 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     status: "Connecting…",
     statusKind: "busy",
     filter: "",
+    messageMatches: NO_MATCHES,
     projectScopeIds: [],
     vcsStatus: null,
-    gitBusy: false,
-    gitLog: [],
-    gitProgress: null,
-    gitRemedy: null,
+    ...NO_GIT_RUN,
   };
   const listeners = new Set<() => void>();
   let unsubShell: (() => void) | null = null;
   let unsubThread: (() => void) | null = null;
   let unsubVcs: (() => void) | null = null;
-  // The worktree currently subscribed for git status, so we only resubscribe on change.
-  let vcsCwd: string | null = null;
+  // The checkout (by key) currently subscribed for git status, so we only resubscribe on change.
+  let vcsKey: string | null = null;
 
   const selectedThreadId = () => (state.selection?.kind === "thread" ? state.selection.id : null);
-  const rowsNow = (filter = state.filter, selectedId = selectedThreadId()) =>
+  /** The selection as the list has it: a side chat is its thread's row. */
+  const listedSelection = (): Selection | null =>
+    state.selection?.kind === "thread"
+      ? { kind: "thread", id: listedAs(state.shell?.threads, state.selection.id) }
+      : state.selection;
+  const listedThreadId = () => {
+    const listed = listedSelection();
+    return listed?.kind === "thread" ? listed.id : null;
+  };
+  const rowsNow = (filter = state.filter, selectedId = listedThreadId()) =>
     buildRows(
       state.shell,
       state.expanded,
@@ -246,6 +323,9 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       state.showSettledPluginThreads,
       undefined,
       state.workingShelf,
+      state.projectFolders ? state.closedFolders : null,
+      state.projectOrder,
+      saidFor({ ...state, filter }),
     );
 
   const emit = () => {
@@ -268,25 +348,68 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     return listed.join("\n") === state.projectScopeIds.join("\n") ? state.projectScopeIds : listed;
   };
 
-  /** The cwd to query git status for: the thread's worktree, else its project root. */
-  const currentCwd = (): string | null => {
+  /** The checkout git works on: the open thread's worktree, else its project's root. */
+  const currentCheckout = (): Checkout | null => {
     const detail = state.detail;
     if (!detail) return null;
-    if (detail.worktreePath) return detail.worktreePath;
     const project = state.shell?.projects.find((p) => p.id === detail.projectId);
-    return project?.workspaceRoot ?? null;
+    const cwd = detail.worktreePath || project?.workspaceRoot;
+    if (!cwd) return null;
+    const { projectId } = detail;
+    return { key: `${machineOfProject(projectId)}\n${cwd}`, cwd, projectId };
   };
 
-  /** (Re)subscribe the git-status stream when the selected worktree changes. */
+  /**
+   * What each checkout's last git action reported, by the checkout's key: an action belongs
+   * to the checkout it was started in, and runs on there when the user opens another thread.
+   */
+  const gitRuns = new Map<string, GitRun>();
+  /** What an action said while another checkout was open, for the status line on return. */
+  const gitUnheard = new Map<string, Said>();
+  /** Note what a checkout's action reports; it is shown only while that checkout is open. */
+  const setGit = ({ key }: Checkout, patch: Partial<GitRun>, said?: Said) => {
+    const run = { ...(gitRuns.get(key) ?? NO_GIT_RUN), ...patch };
+    gitRuns.set(key, run);
+    if (currentCheckout()?.key === key) set({ ...run, ...said });
+    else if (said) gitUnheard.set(key, said);
+  };
+
+  /** (Re)subscribe the git-status stream when the selected checkout changes. */
   const syncVcs = () => {
-    const cwd = currentCwd();
-    if (cwd === vcsCwd) return;
-    vcsCwd = cwd;
+    const checkout = currentCheckout();
+    const key = checkout?.key ?? null;
+    if (key === vcsKey) return;
+    // A running action's words are the checkout's that is left, not the next one's.
+    const left = state.gitBusy && state.statusKind === "busy";
+    if (left && vcsKey) gitUnheard.set(vcsKey, { status: state.status, statusKind: "busy" });
+    vcsKey = key;
     unsubVcs?.();
     unsubVcs = null;
-    set({ vcsStatus: null });
-    if (!cwd) return;
-    unsubVcs = client.subscribeVcsStatus(cwd, (status) => set({ vcsStatus: status }));
+    const said = key ? gitUnheard.get(key) : undefined;
+    if (key) gitUnheard.delete(key);
+    set({
+      vcsStatus: null,
+      ...((key && gitRuns.get(key)) || NO_GIT_RUN),
+      ...(said ?? (left ? { status: "", statusKind: "info" } : {})),
+    });
+    if (!checkout) return;
+    unsubVcs = client.subscribeVcsStatus(
+      checkout.cwd,
+      (status) => set({ vcsStatus: status }),
+      checkout.projectId,
+    );
+  };
+
+  /** `shell` with the open side chat's row as its thread reads: its MC sends no row for one. */
+  const withRead = (
+    shell: OrchestrationShellSnapshot | null,
+    thread: OrchestrationThread | null,
+  ) => {
+    const at = shell?.threads.findIndex(({ id }) => id === thread?.id) ?? -1;
+    const row = shell?.threads[at];
+    if (!shell || !thread || !row || !isSideChat(row)) return shell;
+    const read = asRead(row, thread);
+    return read === row ? shell : { ...shell, threads: shell.threads.with(at, read) };
   };
 
   const subscribeDetail = (threadId: string | null) => {
@@ -295,13 +418,19 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     if (!threadId) return;
     unsubThread = client.subscribeThread(threadId as never, (thread, page) => {
       if (state.selection?.kind === "thread" && state.selection.id === thread.id) {
-        set({ detail: thread, threadPage: page });
+        const shell = withRead(state.shell, thread);
+        set({ ...(shell === state.shell ? {} : { shell }), detail: thread, threadPage: page });
         syncVcs();
       }
     });
   };
 
-  const selectionFromRow = (row: Row): Selection => ({ kind: row.kind, id: row.id });
+  /** The rows the selection can rest on; a folder only ever has the list's keys. */
+  const selectable = (rows: Row[]) => rows.filter((row) => row.kind !== "folder");
+  const selectionFromRow = (row: ReturnType<typeof selectable>[number]): Selection => ({
+    kind: row.kind,
+    id: row.id,
+  });
 
   const applySelection = (selection: Selection | null, movedByList = false) => {
     const threadId = selection?.kind === "thread" ? selection.id : null;
@@ -309,7 +438,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     // Seed from the warm cache so re-selecting a thread paints instantly; the
     // live value streams in immediately after (no refetch, no blank).
     const cached = threadId ? client.peekThread(threadId as never) : null;
-    set({ selection, movedByList, detail: cached, threadPage: null });
+    set({ selection, movedByList, focusedFolder: null, detail: cached, threadPage: null });
     syncVcs();
   };
 
@@ -317,7 +446,13 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
   // absence says nothing, least of all that it was deleted.
   let unlisted: string | null = null;
 
-  const ensureValidSelection = (rows: Row[], movedByList = false) => {
+  /** `leftFrom` is the project of an open thread the list just lost, whose others come first. */
+  const ensureValidSelection = (
+    listed: Row[],
+    movedByList = false,
+    leftFrom: string | null = null,
+  ) => {
+    const rows = selectable(listed);
     if (unlisted !== null) {
       if (state.shell?.threads.some((thread) => thread.id === unlisted)) unlisted = null;
       else if (state.selection?.kind === "thread" && state.selection.id === unlisted) return;
@@ -327,7 +462,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     if (
       state.selection?.kind === "thread" &&
       state.shell?.threads.some(
-        (thread) => thread.id === selectedThreadId() && thread.archivedAt != null,
+        (thread) => thread.id === listedThreadId() && thread.archivedAt != null,
       )
     ) {
       return;
@@ -347,10 +482,13 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       );
       return;
     }
-    if (state.selection && rows.some((row) => selectionEquals(state.selection, row))) {
+    const listing = listedSelection();
+    if (listing && rows.some((row) => selectionEquals(listing, row))) {
       return;
     }
-    const fallback = rows.find((row) => row.kind === "thread") ?? rows[0];
+    const threads = rows.filter((row) => row.kind === "thread");
+    const fallback =
+      threads.find((row) => row.thread.projectId === leftFrom) ?? threads[0] ?? rows[0];
     applySelection(fallback ? selectionFromRow(fallback) : null, movedByList);
   };
 
@@ -369,6 +507,94 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     emit();
   };
 
+  const saveFolders = () =>
+    foldersKept.save({
+      on: state.projectFolders,
+      order: state.projectOrder,
+      closed: [...state.closedFolders],
+    });
+  const folderRow = (id: string | null) =>
+    rowsNow().find(
+      (row): row is Extract<Row, { kind: "folder" }> => row.kind === "folder" && row.id === id,
+    );
+  const toggleFolder = (id: string) => {
+    const row = folderRow(id);
+    // A search opens every folder; what the user closed holds again after it.
+    if (!row || state.filter.trim() !== "") return;
+    const closedFolders = new Set(state.closedFolders);
+    for (const project of row.projectIds) {
+      if (row.expanded) closedFolders.add(project);
+      else closedFolders.delete(project);
+    }
+    state = { ...state, closedFolders };
+    saveFolders();
+    ensureValidSelection(rowsNow());
+    emit();
+  };
+  const moveThreadSelection = (delta: 1 | -1) => {
+    const threads = rowsNow().filter((row) => row.kind === "thread");
+    if (threads.length === 0) return;
+    const currentId = listedThreadId();
+    let index = threads.findIndex((row) => row.id === currentId);
+    // Not on a thread yet: step into the first (next) or last (prev) one.
+    if (index < 0) index = delta > 0 ? -1 : threads.length;
+    const nextIndex = Math.min(threads.length - 1, Math.max(0, index + delta));
+    const next = threads[nextIndex];
+    if (next) applySelection(selectionFromRow(next));
+  };
+
+  /** Reads settled threads the shell left out into it; the list has them once this ends. */
+  const readSettled = (ask: Parameters<TuiClient["readSettledThreads"]>[0]) =>
+    client.readSettledThreads(ask).catch((error: unknown) => {
+      const why = error instanceof Error ? error.message : String(error);
+      set({ status: `Older settled threads could not be read: ${why}`, statusKind: "error" });
+    });
+  let searching = false;
+  /** Finds what the filter names among them: one search at a time, the last word typed wins. */
+  const searchSettled = async () => {
+    const query = state.filter.trim();
+    if (searching || query === "" || !state.shell?.settledLeftOut?.length) return;
+    searching = true;
+    await readSettled({ query });
+    searching = false;
+    if (state.filter.trim() !== query) await searchSettled();
+  };
+
+  let searchingMessages = false;
+  /** Finds the threads with the filter's words in a message: like `searchSettled`, one at a time. */
+  const searchMessages = async () => {
+    const query = state.filter.trim();
+    if (searchingMessages || state.messageMatches.query === query) return;
+    if (query.length < MESSAGE_QUERY.min || query.length > MESSAGE_QUERY.max) {
+      if (state.messageMatches !== NO_MATCHES) set({ messageMatches: NO_MATCHES });
+      return;
+    }
+    searchingMessages = true;
+    const answer = await client
+      .searchMessages(query)
+      .catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+    searchingMessages = false;
+    if (state.filter.trim() !== query) return searchMessages();
+    if (typeof answer === "string") {
+      set({ status: `Messages could not be searched: ${answer}`, statusKind: "warning" });
+      return;
+    }
+    const { matches, unasked } = answer;
+    const said = new Map(
+      matches.map(({ threadId, snippet }) => [threadId, oneLine(plainLines(snippet))]),
+    );
+    state = { ...state, messageMatches: { query, said } };
+    ensureValidSelection(rowsNow(), true);
+    if (unasked.length > 0) {
+      const status = `The messages on ${unasked.join(", ")} could not be searched.`;
+      set({ status, statusKind: "warning" });
+    } else emit();
+    const listed = new Set<string>(state.shell?.threads.map(({ id }) => id));
+    const threadIds = [...said.keys()].filter((id) => !listed.has(id));
+    if (threadIds.length > 0 && state.shell?.settledLeftOut?.length)
+      await readSettled({ threadIds });
+  };
+
   return {
     getState: () => state,
     subscribe: (listener) => {
@@ -377,7 +603,11 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     },
     start: () => {
       unsubShell = client.subscribeShell((shell) => {
-        const nextShell = continueWorkingSince(state.shell, shell);
+        const open = state.shell?.threads.find((thread) => thread.id === selectedThreadId());
+        // A side chat that is gone leaves the user in its thread.
+        if (open && isSideChat(open) && !shell.threads.some(({ id }) => id === open.id))
+          applySelection({ kind: "thread", id: open.lineage.parentThreadId! });
+        const nextShell = withRead(continueWorkingSince(state.shell, shell), state.detail)!;
         const projectScopeIds = listedScope(nextShell);
         state = {
           ...state,
@@ -386,7 +616,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
           status: shellSummary(nextShell, projectScopeIds),
           statusKind: "info",
         };
-        ensureValidSelection(rowsNow(), true);
+        ensureValidSelection(rowsNow(), true, open?.projectId ?? null);
         emit();
       });
     },
@@ -396,24 +626,50 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       unsubVcs?.();
     },
     moveSelection: (delta) => {
-      const rows = rowsNow();
+      const rows = selectable(rowsNow());
       if (rows.length === 0) return;
-      let index = rows.findIndex((row) => selectionEquals(state.selection, row));
+      const listing = listedSelection();
+      let index = rows.findIndex((row) => selectionEquals(listing, row));
       if (index < 0) index = 0;
       const nextIndex = Math.min(rows.length - 1, Math.max(0, index + delta));
       const next = rows[nextIndex];
       if (next) applySelection(selectionFromRow(next));
     },
-    moveThreadSelection: (delta) => {
-      const threads = rowsNow().filter((row) => row.kind === "thread");
-      if (threads.length === 0) return;
-      const currentId = selectedThreadId();
-      let index = threads.findIndex((row) => row.id === currentId);
-      // Not on a thread yet: step into the first (next) or last (prev) one.
-      if (index < 0) index = delta > 0 ? -1 : threads.length;
-      const nextIndex = Math.min(threads.length - 1, Math.max(0, index + delta));
-      const next = threads[nextIndex];
-      if (next) applySelection(selectionFromRow(next));
+    moveThreadSelection,
+    moveListFocus: (delta) => {
+      if (!state.projectFolders) return moveThreadSelection(delta);
+      const rows = rowsNow().filter((row) => row.kind === "thread" || row.kind === "folder");
+      const focused = rows.findIndex(
+        (row) => row.kind === "folder" && row.id === state.focusedFolder,
+      );
+      const at =
+        focused >= 0 ? focused : rows.findIndex((row) => selectionEquals(listedSelection(), row));
+      const next = rows[at < 0 ? (delta > 0 ? 0 : rows.length - 1) : at + delta];
+      if (next?.kind === "folder") set({ focusedFolder: next.id });
+      else if (next?.kind === "thread") applySelection(selectionFromRow(next));
+    },
+    foldList: (way) => {
+      if (!state.projectFolders) return false;
+      const folder = folderRow(state.focusedFolder);
+      const rows = rowsNow();
+      if (!folder) {
+        const open = rows.find((row) => selectionEquals(listedSelection(), row));
+        const inside = open?.kind === "thread" ? open.folder : undefined;
+        if (way === "in" || inside === undefined) return false;
+        set({ focusedFolder: inside });
+        return true;
+      }
+      if (folder.expanded !== (way === "in")) {
+        toggleFolder(folder.id);
+        return true;
+      }
+      const first = rows.find((row) => row.kind === "thread" && row.folder === folder.id);
+      if (way === "out" || first?.kind !== "thread") return false;
+      applySelection(selectionFromRow(first));
+      return true;
+    },
+    leaveList: () => {
+      if (state.focusedFolder !== null) set({ focusedFolder: null });
     },
     selectThreadByIndex: (index) => {
       const target = rowsNow().filter((row) => row.kind === "thread")[index - 1];
@@ -428,15 +684,35 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
           rowsNow(filter, selection.id).some((row) => selectionEquals(selection, row));
         if (!listed(state.filter) && listed("")) state = { ...state, filter: "" };
       }
+      if (
+        selection?.kind === "thread" &&
+        state.shell?.settledLeftOut?.length &&
+        !state.shell.threads.some((thread) => thread.id === selection.id)
+      ) {
+        unlisted = selection.id;
+        void readSettled({ threadIds: [selection.id] });
+      }
       applySelection(selection);
     },
     openMade: (threadId) => {
       unlisted = threadId;
       applySelection({ kind: "thread", id: threadId });
     },
+    leaveMissing: (back) => {
+      unlisted = null;
+      applySelection(back);
+      ensureValidSelection(rowsNow());
+    },
     loadMore: (id) => {
       if (id !== SIDEBAR_SETTLED_SECTION_ID) return;
       set({ settledShown: state.settledShown + SIDEBAR_SETTLED_PAGE });
+      if (!state.shell) return;
+      const { projectScopeIds, showSettledPluginThreads, filter } = state;
+      const toRead = settledToRead(state.shell, projectScopeIds, showSettledPluginThreads, filter);
+      for (const [plugin, left] of Map.groupBy(toRead, (entry) => entry.plugin)) {
+        const projectIds = left.map(({ projectId }) => projectId);
+        void readSettled({ projectIds, plugin, limit: SIDEBAR_SETTLED_PAGE });
+      }
     },
     toggleSection: (section) => {
       const id =
@@ -463,6 +739,8 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       state = { ...state, filter };
       ensureValidSelection(rowsNow());
       emit();
+      void searchSettled();
+      void searchMessages();
     },
     setWorkingShelf: (workingShelf) => {
       if (workingShelf === state.workingShelf) return;
@@ -470,6 +748,19 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       ensureValidSelection(rowsNow());
       emit();
     },
+    setProjectFolders: (projectFolders) => {
+      if (projectFolders === state.projectFolders) return;
+      state = { ...state, projectFolders, focusedFolder: null };
+      saveFolders();
+      ensureValidSelection(rowsNow());
+      emit();
+    },
+    setProjectOrder: (projectOrder) => {
+      state = { ...state, projectOrder };
+      saveFolders();
+      emit();
+    },
+    toggleFolder,
     setShowSettledPluginThreads: (showSettledPluginThreads) => {
       if (showSettledPluginThreads === state.showSettledPluginThreads) return;
       state = { ...state, showSettledPluginThreads };
@@ -481,37 +772,44 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       state = { ...state, snoozeOptions };
     },
     runGitAction: (action, commitMessage, runOptions = {}) => {
-      if (state.gitBusy) return;
+      if (state.gitBusy) {
+        runOptions.onNotCommitted?.();
+        return;
+      }
       const message = commitMessage?.trim();
       if (gitActionNeedsCommitMessage(action) && !message && !runOptions.generateMessage) {
         set({ status: "Commit needs a message.", statusKind: "warning" });
         return;
       }
-      const cwd = currentCwd();
-      if (!cwd) {
+      const checkout = currentCheckout();
+      if (!checkout) {
+        runOptions.onNotCommitted?.();
         set({ status: "No worktree for git actions.", statusKind: "warning" });
         return;
       }
+      const { key, cwd, projectId } = checkout;
       const startedAtMs = Date.parse(now());
-      set({
-        gitBusy: true,
-        gitLog: [],
-        gitRemedy: null,
-        gitProgress: { stage: `Running ${action}…`, phase: null, startedAtMs, elapsedMs: 0 },
-        status: `Running ${action}…`,
-        statusKind: "busy",
-      });
-      const log = (line: GitLogLine) => set({ gitLog: [...state.gitLog, line] });
+      const run = (patch: Partial<GitRun>, said?: Said) => setGit(checkout, patch, said);
+      const logged = (...lines: GitLogLine[]) => [...gitRuns.get(key)!.gitLog, ...lines].slice(-50);
+      run(
+        {
+          gitBusy: true,
+          gitLog: [],
+          gitRemedy: null,
+          gitProgress: { stage: `Running ${action}…`, phase: null, startedAtMs, elapsedMs: 0 },
+        },
+        { status: `Running ${action}…`, statusKind: "busy" },
+      );
+      const log = (line: GitLogLine) => run({ gitLog: logged(line) });
       /** Each report from the server moves the stage's clock on. */
       const progress = (patch: Partial<GitProgress> = {}) => {
-        const current = state.gitProgress;
+        const current = gitRuns.get(key)?.gitProgress;
         if (!current) return;
         const next = { ...current, ...patch, elapsedMs: Date.parse(now()) - startedAtMs };
-        set({
-          gitProgress: next,
-          status: `${next.stage} ${gitElapsed(next.elapsedMs)}`,
-          statusKind: "busy",
-        });
+        run(
+          { gitProgress: next },
+          { status: `${next.stage} ${gitElapsed(next.elapsedMs)}`, statusKind: "busy" },
+        );
       };
       void client
         .runGitStackedAction(
@@ -531,64 +829,74 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
               log({ kind: "hook", text: `hook ${event.hookName}` });
             } else if (event.kind === "hook_output") log({ kind: "output", text: event.text });
           },
+          projectId,
         )
         .then((result) =>
-          set({
-            gitBusy: false,
-            gitProgress: null,
-            gitLog: [
-              ...state.gitLog,
-              ...outcomeLines(result, runOptions.generateMessage === true).map((text) => ({
-                kind: "output" as const,
-                text,
-              })),
-            ],
+          run(
+            {
+              gitBusy: false,
+              gitProgress: null,
+              gitLog: logged(
+                ...outcomeLines(result, runOptions.generateMessage === true).map((text) => ({
+                  kind: "output" as const,
+                  text,
+                })),
+              ),
+            },
             // The server's own summary ("Committed 1a2b3c4", "Pushed to origin/x").
-            status: result?.toast.title ?? "Git action complete.",
-            statusKind: "success",
-          }),
+            { status: result?.toast.title ?? "Git action complete.", statusKind: "success" },
+          ),
         )
         .catch((error: unknown) => {
           // The phase it stopped in stays with the error.
-          const phase = state.gitProgress?.phase;
+          const phase = gitRuns.get(key)?.gitProgress?.phase;
+          if (phase !== "push" && phase !== "pr") runOptions.onNotCommitted?.();
           const reason = error instanceof Error ? error.message : String(error);
-          set({
-            gitBusy: false,
-            gitProgress: null,
-            gitLog: [
-              ...state.gitLog,
-              { kind: "error", text: phase ? `${phase} failed: ${reason}` : reason },
-            ],
-            status: `Git failed: ${String(error)}`,
-            statusKind: "error",
-            gitRemedy: error instanceof GitActionFailure ? error.remedy : null,
-          });
+          run(
+            {
+              gitBusy: false,
+              gitProgress: null,
+              gitLog: logged({
+                kind: "error",
+                text: phase ? `${phase} failed: ${reason}` : reason,
+              }),
+              gitRemedy: error instanceof GitActionFailure ? error.remedy : null,
+            },
+            { status: `Git failed: ${String(error)}`, statusKind: "error" },
+          );
           // A failed action may have got part of the way (a commit made before the
           // push was refused): read the checkout again rather than wait for the stream.
-          void client.refreshVcsStatus(cwd).then(
+          void client.refreshVcsStatus(cwd, projectId).then(
             (status) => {
-              if (currentCwd() === cwd) set({ vcsStatus: status });
+              if (currentCheckout()?.key === key) set({ vcsStatus: status });
             },
             () => {},
           );
         });
     },
     dismissGitLog: () => {
-      if (state.gitLog.length > 0) set({ gitLog: [], gitRemedy: null });
+      const checkout = currentCheckout();
+      if (checkout && state.gitLog.length > 0) setGit(checkout, { gitLog: [], gitRemedy: null });
     },
     pullGit: () => {
       if (state.gitBusy) return;
-      const cwd = currentCwd();
-      if (!cwd) {
+      const checkout = currentCheckout();
+      if (!checkout) {
         set({ status: "No worktree for git actions.", statusKind: "warning" });
         return;
       }
-      set({ gitBusy: true, status: "Pulling…", statusKind: "busy" });
+      setGit(checkout, { gitBusy: true }, { status: "Pulling…", statusKind: "busy" });
       void client
-        .runGitPull(cwd)
-        .then(() => set({ gitBusy: false, status: "Pulled.", statusKind: "success" }))
+        .runGitPull(checkout.cwd, checkout.projectId)
+        .then(() =>
+          setGit(checkout, { gitBusy: false }, { status: "Pulled.", statusKind: "success" }),
+        )
         .catch((error: unknown) =>
-          set({ gitBusy: false, status: `Pull failed: ${String(error)}`, statusKind: "error" }),
+          setGit(
+            checkout,
+            { gitBusy: false },
+            { status: `Pull failed: ${String(error)}`, statusKind: "error" },
+          ),
         );
     },
   };

@@ -300,7 +300,7 @@ Feature: Connections settings
 
     # Upstream #27008: a permissions check that failed during a reconnect stayed failed while the
     # environment showed as connected.
-    @backlog @shared @priority-high
+    @shared @backlog-desktop @backlog-mobile @priority-high
     Scenario: A permissions check that fails while connected is tried again
       Given the user's environment reconnects
       And checking the session's permissions fails once the connection is up
@@ -309,7 +309,7 @@ Feature: Connections settings
       And while it was failing the user was told the check will be tried again
 
     # Upstream #27008
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario Outline: The permissions panel says why it shows no permissions
       Given the environment <state>
       Then the permissions panel says "<message>"

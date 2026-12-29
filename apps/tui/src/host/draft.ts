@@ -14,7 +14,9 @@ import {
 
 import { formatAssistantCitationLink, onlyCitations } from "../citation.ts";
 import type { ComposerImageAttachment } from "../composerAttachments.ts";
+import { withFileLinks, withoutFileLinks } from "../fileMentions.ts";
 import { promptAfter } from "../rewind.ts";
+import { threadReference } from "../threadLinks.ts";
 
 // What a prompt holds before it is sent, and how drafts join, load from a queued message
 // and go out again. Pure: `composerState.ts` keeps them per thread.
@@ -32,9 +34,19 @@ export interface StoredAttachment {
   readonly heldBy: string | null;
 }
 
+/** A file of this machine on its way to the MC; `uploads.ts` knows how far it is. */
+export interface DraftFile {
+  readonly id: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly path: string;
+}
+
 export interface DraftContent {
   readonly text: string;
   readonly images: ReadonlyArray<ComposerImageAttachment>;
+  /** Files that are no images: uploaded while the draft holds them, sent by the upload's id. */
+  readonly files?: ReadonlyArray<DraftFile>;
   /** Files an earlier message already uploaded: sent by their id, ahead of `images`. */
   readonly stored?: ReadonlyArray<StoredAttachment>;
   /** Files picked with "@": each shows as a chip while its `@path` is still in the text. */
@@ -64,7 +76,7 @@ export interface Draft extends DraftContent {
 export const EMPTY_DRAFT: Draft = { text: "", images: [] };
 
 export const attachmentCount = (draft: DraftContent) =>
-  draft.images.length + (draft.stored?.length ?? 0);
+  draft.images.length + (draft.stored?.length ?? 0) + (draft.files?.length ?? 0);
 
 /** Whether there is anything to send. */
 export const holdsAnything = (draft: DraftContent) =>
@@ -84,6 +96,7 @@ export function mergeDrafts(first: DraftContent, second: DraftContent): DraftCon
   return {
     text: promptAfter(first.text, second.text),
     images: both((draft) => draft.images),
+    files: both((draft) => draft.files),
     stored: both((draft) => draft.stored),
     references: both((draft) => draft.references),
     contexts: both((draft) => draft.contexts),
@@ -121,6 +134,7 @@ export function withoutSent(draft: Draft, sent: DraftContent): Draft {
       ? draft.text.slice(sent.text.length).replace(/^\s+/, "")
       : draft.text,
     images: rest(draft.images, sent.images),
+    files: rest(draft.files, sent.files),
     stored: rest(draft.stored, sent.stored),
     contexts: rest(draft.contexts, sent.contexts),
     citations: rest(draft.citations, sent.citations),
@@ -130,7 +144,10 @@ export function withoutSent(draft: Draft, sent: DraftContent): Draft {
 /** Without one attachment (the last when none is named), nor the text's links to it. */
 export function withoutAttachment(draft: Draft, id?: string): Draft {
   const gone =
-    id ?? draft.images.at(-1)?.relativePath ?? (draft.stored?.at(-1)?.attachment.id as string);
+    id ??
+    draft.files?.at(-1)?.id ??
+    draft.images.at(-1)?.relativePath ??
+    (draft.stored?.at(-1)?.attachment.id as string);
   const links = new Set<string>(
     (draft.linked ?? []).flatMap((record) =>
       "attachmentId" in record && record.attachmentId === gone ? [record.contextId as string] : [],
@@ -145,11 +162,18 @@ export function withoutAttachment(draft: Draft, id?: string): Draft {
             links.has(link.contextId) ? "" : link.source,
           ),
     images: draft.images.filter((image) => image.relativePath !== gone),
+    ...(draft.files ? { files: draft.files.filter((file) => file.id !== gone) } : {}),
     ...(draft.stored
       ? { stored: draft.stored.filter(({ attachment }) => attachment.id !== gone) }
       : {}),
   };
 }
+
+/** The threads a draft references that are not on `machine`, whose agent reads only its own. */
+export const threadsElsewhere = (draft: DraftContent, machine: string | null) =>
+  (draft.contexts ?? []).flatMap((record) =>
+    record.kind === "thread" && record.environmentId !== machine ? [record] : [],
+  );
 
 export interface DraftMessage {
   readonly text: string;
@@ -161,11 +185,20 @@ export interface DraftMessage {
  * The draft as the message the MC takes. Each context record is named in the text by its
  * reference link, after what was typed; the record itself (the terminal output, the diff
  * lines and the note) rides on the message. A quoted reply is only a link, which holds all
- * of it (the desktop's way).
+ * of it (the desktop's way), and so is a picked file. `uploaded` are the draft's files as the MC has them.
+ * A thread that is not on `machine`, where the message goes, is only its link too: an MC
+ * from before it could read other machines' threads would send the agent on a search.
  */
-export function messageOf(draft: DraftContent): DraftMessage {
-  const typed = draft.text.trim();
-  const contexts = draft.contexts ?? [];
+export function messageOf(
+  draft: DraftContent,
+  uploaded: ReadonlyArray<ChatAttachment> = [],
+  machine?: string | null,
+): DraftMessage {
+  const typed = withFileLinks(draft.text.trim(), draft.references);
+  const elsewhere = machine === undefined ? [] : threadsElsewhere(draft, machine);
+  const contexts = (draft.contexts ?? []).filter(
+    (record) => !elsewhere.some((away) => away === record),
+  );
   const inText = new Set(
     draft.linked?.length ? collectComposerContextReferences(typed).map((l) => l.contextId) : [],
   );
@@ -180,6 +213,11 @@ export function messageOf(draft: DraftContent): DraftMessage {
   return {
     text: [
       typed,
+      elsewhere
+        .map(({ title, environmentId, threadId }) =>
+          threadReference(title, environmentId, threadId),
+        )
+        .join(" "),
       contexts.map((record) => formatComposerContextReference(record)).join(" "),
       (draft.citations ?? []).map((c) => formatAssistantCitationLink(c.citation)).join(" "),
     ]
@@ -188,6 +226,7 @@ export function messageOf(draft: DraftContent): DraftMessage {
     attachments: [
       ...(draft.stored ?? []).map(({ attachment }) => attachment),
       ...draft.images.map((image) => image.upload),
+      ...uploaded,
     ],
     context: records.length > 0 ? { version: 1, records } : undefined,
   };
@@ -235,11 +274,12 @@ export function draftOfMessage(
     text = linked.before;
     for (const record of contexts) records.delete(record.contextId);
   }
+  const typed = withoutFileLinks(text);
   return {
-    text,
+    text: typed.text,
     images: [],
     stored: (message.attachments ?? []).map((attachment) => ({ attachment, heldBy })),
-    references: [...text.matchAll(/(?<=^|\s)@(\S*[/.]\S*\w)/g)].map((match) => match[1]!),
+    references: typed.references,
     contexts: onlyLinks ? contexts : [],
     linked: [...records.values()],
     citations: (citations ?? []).map((citation) => ({ id: citationId(), citation })),
@@ -258,5 +298,8 @@ export function editChanges(
       message.attachments.map((file) => ("id" in file ? file.id : file.dataUrl)),
       (message.context?.records ?? []).map((record) => record.contextId),
     ]);
-  return { text: now.text !== then.text, parts: ids(now) !== ids(then) };
+  return {
+    text: now.text !== then.text,
+    parts: ids(now) !== ids(then) || !!edit.files?.length,
+  };
 }

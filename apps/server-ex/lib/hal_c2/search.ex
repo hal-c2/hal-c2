@@ -15,6 +15,7 @@ defmodule HalC2.Search do
   """
 
   alias HalC2.{Store, StreamState}
+  alias HalC2.Orchestration.SideChat
   alias HalC2.Projection.Timeline
 
   @roles ["user", "assistant"]
@@ -231,8 +232,11 @@ defmodule HalC2.Search do
 
   defp entry(_id, _message, _thread), do: nil
 
-  defp text(%{"text" => text}) when is_binary(text),
-    do: HalC2.ComposerContext.plain_citations(text)
+  defp text(%{"text" => text} = message) when is_binary(text) do
+    text
+    |> HalC2.ComposerContext.as_sent(message["attachments"])
+    |> HalC2.ComposerContext.plain_citations()
+  end
 
   defp text(_message), do: ""
 
@@ -280,6 +284,7 @@ defmodule HalC2.Search do
     active =
       for {{_mc, id}, {"thread", row}} <- HalC2.Shell.query(mc: :local, kind: "thread"),
           row["archivedAt"] == nil and row["deletedAt"] == nil,
+          not SideChat.side_chat?(row),
           into: %{},
           do: {id, row}
 

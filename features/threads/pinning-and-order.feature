@@ -54,7 +54,7 @@ Feature: Pinning and arranging threads
 
   # Upstream #29602: pinning a settled thread never recorded its return, so unpinning it dropped it to
   # where it was created.
-  @backlog @mc @desktop @mobile
+  @mc @desktop @backlog-desktop @mobile @backlog-mobile
   Scenario: A settled thread that is pinned and unpinned is listed where it came back
     Given "Delta" was created before "Alpha" and is settled
     When the user pins "Delta" and later unpins it
@@ -455,7 +455,7 @@ Feature: Pinning and arranging threads
     Then the screen reader announces what was restored once the undo finishes
 
   # Upstream #33248: undoing a settle puts the thread back where you placed it.
-  @backlog @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Undoing a settle restores the manual Active order
     Given the user placed "Alpha" between "Beta" and "Gamma" in Active
     When the user settles "Alpha" and undoes the settle

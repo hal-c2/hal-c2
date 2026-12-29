@@ -136,9 +136,12 @@ defmodule HalC2.Wsl do
     end
   end
 
-  # A port this distro can bind on every address, which is how the MC may be asked to listen.
+  # A port this distro can bind on every address, which is how the MC may be asked to listen
+  # where the machine's policy lets other devices connect.
   defp free?(port) do
-    case :gen_tcp.listen(port, ip: {0, 0, 0, 0}) do
+    ip = if HalC2.ManagedPolicy.Limits.remote_refusal(), do: {127, 0, 0, 1}, else: {0, 0, 0, 0}
+
+    case :gen_tcp.listen(port, ip: ip) do
       {:ok, socket} ->
         :gen_tcp.close(socket)
         true
@@ -151,7 +154,7 @@ defmodule HalC2.Wsl do
   # sobelow_skip ["CI.System"]
   # The commands are fixed names looked up on the PATH, with fixed arguments.
   defp run(command, args) do
-    with path when is_binary(path) <- System.find_executable(command) do
+    with path when is_binary(path) <- HalC2.Executable.find(command) do
       task = Task.async(fn -> System.cmd(path, args, stderr_to_stdout: true) end)
 
       case Task.yield(task, @command_ms) || Task.shutdown(task, :brutal_kill) do

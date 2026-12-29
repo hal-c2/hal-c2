@@ -250,6 +250,7 @@ defmodule HalC2.TextGeneration.Prompts do
   the message point to, when they could be looked up. A fork's `fork_source`,
   `%{"title", "history"}`, is the thread it branched from and that thread's
   context up to the fork point; `message` is then what came after the fork.
+  `project` is the project's name, which the title leaves out.
   """
   def thread_title(
         message,
@@ -257,7 +258,8 @@ defmodule HalC2.TextGeneration.Prompts do
         linked,
         attachments,
         instructions \\ "",
-        fork_source \\ nil
+        fork_source \\ nil,
+        project \\ nil
       ) do
     fork = fork_section(fork_source)
     after_fork = if fork == "", do: "", else: " after the fork"
@@ -287,7 +289,7 @@ defmodule HalC2.TextGeneration.Prompts do
         lines -> "\n\nAttachment metadata:\n" <> limit_section(lines, 4_000)
       end
 
-    head <> title_instructions(instructions) <> linked <> attachments
+    head <> project_name(project) <> title_instructions(instructions) <> linked <> attachments
   end
 
   # A fork's subject lives in the history it inherited; it is titled by that subject
@@ -300,6 +302,12 @@ defmodule HalC2.TextGeneration.Prompts do
   end
 
   defp fork_section(_none), do: ""
+
+  defp project_name(name) when name in [nil, ""], do: ""
+
+  defp project_name(name) do
+    "\n\nThe project is called #{JSON.encode!(name)}, which the user sees beside the title. Leave that name out of the title, unless the title makes no sense without it."
+  end
 
   # The user's own rules for titles; with none the prompt is the one it always was.
   defp title_instructions(text) do
@@ -412,6 +420,7 @@ defmodule HalC2.TextGeneration.Prompts do
         text =
           message["text"]
           |> Kernel.||("")
+          |> HalC2.ComposerContext.as_sent(message["attachments"])
           |> HalC2.ComposerContext.plain_citations()
           |> String.trim()
 

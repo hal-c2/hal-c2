@@ -78,6 +78,23 @@ defmodule HalC2.VcsTest do
     assert message =~ "(not_a_repository)"
   end
 
+  test "switching to a ref that is gone says so, one that is no commit does not", %{repo: repo} do
+    assert {:error, %{"reason" => "ref_not_found", "message" => said, "detail" => said}} =
+             Vcs.switch_ref(%{"cwd" => repo, "refName" => "feature/old"})
+
+    assert said == "The ref could not be found. It may have been deleted or renamed."
+
+    # A tag of a file's contents is there, and is nothing to check out.
+    blob = repo |> git!(~w(hash-object -w a.txt)) |> String.trim()
+    git!(repo, ["tag", "file", blob])
+
+    assert {:error, %{"message" => said} = error} =
+             Vcs.switch_ref(%{"cwd" => repo, "refName" => "file"})
+
+    refute Map.has_key?(error, "reason")
+    refute said =~ "could not be found"
+  end
+
   # `tmp` sits inside the checkout: without `GIT_CEILING_DIRECTORIES` (test_helper.exs) git
   # would find the checkout from a scratch folder, and a git action there would commit
   # and push the developer's work.
@@ -237,6 +254,43 @@ defmodule HalC2.VcsTest do
     File.write!(Path.join(repo, "z-text.txt"), "x\n")
 
     assert %{"workingTree" => %{"insertions" => 0}} = Vcs.local_status(repo)
+  end
+
+  # Upstream #34916, hal-c2#3193.
+  test "untracked files over 256 MiB together leave the branch totals unavailable", %{repo: repo} do
+    File.write!(Path.join(repo, "a.txt"), "one\ntwo\n")
+    File.write!(Path.join(repo, "notes.txt"), "n\n")
+    sparse!(Path.join(repo, "one.img"), 128 * 1024 * 1024)
+    sparse!(Path.join(repo, "two.img"), 128 * 1024 * 1024 - 2)
+
+    # 256 MiB to the byte.
+    assert %{"branchChanges" => %{"insertions" => 2}} = status = Vcs.local_status(repo)
+    refute Map.has_key?(status, "branchChangesUnavailable")
+
+    File.write!(Path.join(repo, "notes.txt"), "n\nm\n")
+
+    assert %{"branchChangesUnavailable" => true, "workingTree" => tree} =
+             status = Vcs.local_status(repo)
+
+    refute Map.has_key?(status, "branchChanges")
+    # The tracked change still counts, and no untracked file was read.
+    assert for(f <- tree["files"], do: {f["path"], f["insertions"]}) ==
+             [{"a.txt", 1}, {"notes.txt", 0}, {"one.img", 0}, {"two.img", 0}]
+  end
+
+  test "the copies of staged deletions are no part of what untracked files may come to",
+       %{repo: repo} do
+    kept = for n <- 1..501, do: "kept/#{n}.txt"
+    File.mkdir_p!(Path.join(repo, "kept"))
+    for file <- kept, do: File.write!(Path.join(repo, file), "x\n")
+    git!(repo, ~w(add kept))
+    commit!(repo, "kept")
+    git!(repo, ~w(rm -q -r --cached kept))
+    sparse!(Path.join(repo, "kept/1.txt"), 256 * 1024 * 1024 + 1)
+    File.write!(Path.join(repo, "notes.txt"), "n\nm\n")
+
+    assert %{"branchChanges" => _, "workingTree" => %{"insertions" => 2, "deletions" => 501}} =
+             Vcs.local_status(repo)
   end
 
   test "a pull request found late does not roll back newer counts", %{repo: repo} do
@@ -1192,6 +1246,56 @@ defmodule HalC2.VcsTest do
       refute Vcs.leftover?(inside, "left")
       refute Vcs.leftover?(repo, "left")
       refute Vcs.leftover?(Path.join(repo, "gone"), "left")
+    end
+
+    # Upstream #34894.
+    test "gets the branch's files it lacks for a turn, and keeps the ones it has",
+         %{repo: repo, path: path} do
+      add_files(repo)
+      assert {:ok, _} = Vcs.reattach_worktree(repo, "left", path, fill: true)
+      assert File.read!(Path.join(path, "lib/é b.txt")) == "branch\n"
+      assert git!(path, ~w(status --porcelain)) == " M a.txt\n M new.txt\n"
+      assert File.read!(Path.join(path, "new.txt")) == "new\n"
+      assert_alone(repo, path)
+    end
+
+    test "is as it was when its files cannot be checked out",
+         %{repo: repo, path: path, tmp_dir: dir} do
+      add_files(repo)
+      stand_in(Path.join(dir, "git-refusing"), ~s|*"checkout-index"*) exit 1;;|)
+      on_exit(fn -> Application.delete_env(:hal_c2, :git_command) end)
+      assert {:error, _} = Vcs.reattach_worktree(repo, "left", path, fill: true)
+      assert_as_it_was(path)
+      refute git!(repo, ~w(worktree list --porcelain)) =~ "refs/heads/left"
+    end
+
+    test "is told from a plain folder a thread works in", %{repo: repo, path: path, tmp_dir: dir} do
+      assert Vcs.lost_checkout?(repo, path, "left")
+      git!(repo, ~w(worktree prune))
+      assert Vcs.lost_checkout?(repo, path, "left")
+      # The folder the MC keeps its worktrees in is none itself.
+      refute Vcs.lost_checkout?(repo, HalC2.WorktreeLocation.default(), "left")
+
+      # Elsewhere, only what git still has as a worktree of the checkout.
+      own = Path.join(dir, "own")
+      git!(repo, ["worktree", "add", "-q", "-b", "own", own])
+      File.rm!(Path.join(own, ".git"))
+      assert Vcs.lost_checkout?(repo, own, "own")
+      git!(repo, ~w(worktree prune))
+      assert Vcs.leftover?(own, "own")
+      refute Vcs.lost_checkout?(repo, own, "own")
+    end
+
+    # The branch gains a file the folder lacks, and one it has its own of.
+    defp add_files(repo) do
+      git!(repo, ~w(worktree prune))
+      git!(repo, ~w(checkout -q left))
+      File.mkdir_p!(Path.join(repo, "lib"))
+      File.write!(Path.join(repo, "lib/é b.txt"), "branch\n")
+      File.write!(Path.join(repo, "new.txt"), "branch\n")
+      git!(repo, ~w(add -A))
+      commit!(repo, "files")
+      git!(repo, ~w(checkout -q main))
     end
 
     defp assert_as_it_was(path) do
@@ -2167,6 +2271,14 @@ defmodule HalC2.VcsTest do
     after
       0 -> :ok
     end
+  end
+
+  # A file of `size` bytes that takes no room on the disk.
+  defp sparse!(path, size) do
+    File.open!(path, [:write, :raw], fn file ->
+      {:ok, _} = :file.position(file, size)
+      :ok = :file.truncate(file)
+    end)
   end
 
   # Without this machine's global git settings, which CI does not have.

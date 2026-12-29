@@ -485,7 +485,7 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #27992: an older provider list could be published after the update's final state,
   # and open clients stayed on "Updating Claude" until reloaded.
-  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: Open clients see an update's final state
     Given a client is open on Settings while Claude updates
     When the update finishes without changing Claude's version
@@ -606,7 +606,9 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #24655: a second Install pressed before the first had started got the first one's
   # answer, so it looked started while nothing installed, and showed the first one's error.
-  @backlog @shared @plugin-antigravity
+  # Client-only: it is about whose answer a client shows. An MC has one Antigravity runtime for
+  # all its instances and installs it once, so the feature's @mc keeps @backlog-mc.
+  @backlog-mc @backlog-desktop @backlog-mobile @shared @plugin-antigravity
   Scenario: Installing two provider instances at once starts both
     Given the Antigravity instances "work" and "personal" are not installed
     When the user installs "work" and then "personal" before "work" has started
@@ -662,6 +664,19 @@ Feature: Provider setup, updates and sign-in
     When the user copies the update command
     Then the command updates that installation rather than starting a cached copy
     And an install it cannot identify copies a relaunch command saying that it does not update the installed MC
+
+  # What a client chooses that command by.
+  @mc
+  Scenario Outline: The MC says how it was installed
+    Given the MC was started from <place>
+    When a client asks the MC for its configuration
+    Then the MC says its installation is "<kind>"
+
+    Examples:
+      | place                                | kind     |
+      | where the release installer puts it  | release  |
+      | a release that was put anywhere else | unknown  |
+      | a source checkout                    | checkout |
 
   # Upstream #15501: both update icons open the version details
   @backlog @shared @priority-low
@@ -787,7 +802,7 @@ Feature: Provider setup, updates and sign-in
     Then the stale update error or unchanged notice clears from the provider row
 
   # Upstream #33275: provider readiness probes had hardcoded timeouts that could not be overridden per provider on slow machines.
-  @backlog @mc
+  @mc
   Scenario: Provider readiness probes honor valid per-provider timeout overrides
     Given a valid per-provider readiness timeout override is configured
     When the MC runs that provider's readiness probe and nested discovery checks

@@ -4,11 +4,13 @@
 import { expect } from "bun:test";
 import type { ProjectScript, ProjectScriptIcon } from "@hal-c2/contracts";
 
+import type { TuiClient } from "../../../src/connection.ts";
 import type { TuiNewThreadState, TuiSelectState } from "../../../src/host/composerState.ts";
 import { step } from "../../steps.ts";
 import {
   addProject,
   addThread,
+  autoSettleSweep,
   change,
   env,
   flush,
@@ -22,19 +24,28 @@ import { projectsMc, scriptsOf, writeProjectFile, type ScriptedProject } from ".
 import { chooseRow, fillField, pageText, sectionState, selectRow } from "../settingsWorld.ts";
 import {
   chooseCommand,
+  fromMenu,
   listedRow,
   palette,
   rowLineYs,
   selectThread,
   sidebar,
 } from "../threadUi.ts";
-import { pressKey, settle, snapshot, typeText, type World } from "../world.ts";
+import { deferred } from "../threadWorld.ts";
+import { findObject, pressKey, settle, snapshot, typeText, type World } from "../world.ts";
 
 interface FilesWorld extends World {
   /** The thread a scenario's actions run in. */
   actionThread?: string;
   /** The project's actions before the step under test. */
   scriptsBefore?: ProjectScript[];
+  /** The MC's running terminals by id, and whether each is stopped when its thread settles. */
+  running?: Map<string, boolean>;
+}
+
+interface RemovalWorld extends World {
+  /** The MC's answer to where a new thread goes, while it is out. */
+  placing?: ReturnType<typeof deferred>;
 }
 
 const WORKTREE = "/work/shop/.worktrees/current";
@@ -170,6 +181,25 @@ step(
   },
 );
 
+step(
+  "{string} has threads whose provider kept its own session files",
+  (ctx: World, project: string) => {
+    for (const title of ["Cart totals", "Fix login"]) addThread(ctx, title, { project });
+  },
+);
+
+step("the user is told the threads are deleted from HAL-C2", async (ctx: World) => {
+  expect(removal(ctx)).toBe("Clears its 2 threads and their conversation history.");
+  expect(await screenWords(ctx)).toContain(
+    "Those threads and any archived threads are deleted from HAL-C2.",
+  );
+  expect(projectsMc(ctx).mutations).toEqual([]);
+});
+
+step("the user is told the provider's sessions are kept", async (ctx: World) => {
+  expect(await screenWords(ctx)).toContain("The provider's own sessions are kept.");
+});
+
 step("the user is told the files on disk are kept", async (ctx: World) => {
   expect(select(ctx).title).toContain("its files on disk are kept");
   expect(await screenWords(ctx)).toContain("remove shop? its files on disk are kept");
@@ -198,6 +228,86 @@ step("the user confirms removing {string}", async (ctx: World, project: string) 
   await pressKey(ctx, "Enter");
   await settle(ctx);
 });
+
+step(
+  "{string} is the project the user worked in most recently",
+  async (ctx: RemovalWorld, project: string) => {
+    const mc = projectsMc(ctx);
+    env(ctx).machines.push(
+      { id: "env-laptop", label: "laptop", online: true },
+      { id: "env-desk", label: "desk", online: true },
+    );
+    addThread(ctx, "Old page", { project: "site" });
+    addThread(ctx, "Cart totals", { project });
+    for (const entry of env(ctx).projects) entry.machine = "laptop";
+    await start(ctx);
+    // The MC says yes before its list has dropped the project.
+    ctx.fake!.override("deleteProject", async (projectId) => {
+      mc.mutations.push({ type: "project.delete", projectId });
+    });
+    const id = projectNamed(ctx, project).id;
+    ctx.placing = deferred();
+    ctx.fake!.override("placeThread", async () => {
+      await ctx.placing!.promise;
+      return { environmentId: "env-laptop", projectId: id } as never;
+    });
+    await selectThread(ctx, "Cart totals");
+    // A new thread there is on its way: which machine gets it is still being asked.
+    await pressKey(ctx, "Ctrl+N");
+    await typeText(ctx, "Fix the checkout");
+    ctx.held = 1;
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(callsTo(ctx, "placeThread")).toHaveLength(1);
+    expect(newThread(ctx)?.projectName).toBe(project);
+  },
+);
+
+step(
+  "the app does not land on a new thread for {string}, even before the list has caught up",
+  async (ctx: RemovalWorld, project: string) => {
+    const { id } = projectNamed(ctx, project);
+    const elsewhere = async () => {
+      expect(newThread(ctx)).toBeNull();
+      expect(sidebar(ctx).projects.map((entry) => entry.displayName)).toEqual(["site"]);
+      expect(ctx.host!.state.get("page")).toMatchObject({ kind: "thread", title: "Old page" });
+      // One the user starts now is in the project that is left.
+      await pressKey(ctx, "Ctrl+N");
+      await settle(ctx);
+      expect(newThread(ctx)?.projectName).toBe("site");
+      await pressKey(ctx, "Escape");
+      await settle(ctx);
+    };
+    expect(projectsMc(ctx).mutations).toEqual([{ type: "project.delete", projectId: id }]);
+    expect(ctx.fake!.latestShell().projects.map((entry) => entry.id as string)).toContain(id);
+    await elsewhere();
+    change(ctx, (next) => {
+      next.projects.splice(
+        next.projects.findIndex((entry) => entry.id === id),
+        1,
+      );
+      next.threads = next.threads.filter((thread) => thread.projectId !== id);
+    });
+    await settle(ctx);
+    await elsewhere();
+  },
+);
+
+step(
+  "a new thread that was already being started for {string} is not created",
+  async (ctx: RemovalWorld, _project: string) => {
+    ctx.placing!.resolve(undefined);
+    ctx.held = 0;
+    await settle(ctx);
+    expect(callsTo(ctx, "createThread")).toEqual([]);
+    expect(status(ctx)).toMatchObject({ kind: "error" });
+    expect(status(ctx).text).toContain("its project was removed");
+    // What it said is not lost: the next new thread has it.
+    await pressKey(ctx, "Ctrl+N");
+    await settle(ctx);
+    expect(findObject(ctx, "composerInput").get("text")).toBe("Fix the checkout");
+  },
+);
 
 step("{string} is no longer listed for {string}", async (ctx: World, project: string) => {
   const screen = await settle(ctx);
@@ -526,6 +636,194 @@ step("{string} no longer has the action {string}", async (ctx: World, project, n
   await pressKey(ctx, "Ctrl+K");
   await flush(ctx);
   expect(palette(ctx).commands.map((entry) => entry.title)).not.toContain(`Run ${name}`);
+});
+
+// --- As a thread settles ---------------------------------------------------------
+
+/** The page as one line: a value that wraps reads on. */
+const pageLine = (ctx: World) => pageText(ctx).replace(/\s+/g, " ");
+
+step(
+  "{string} of {string} runs in the thread's worktree when the thread settles",
+  (ctx: World, name: string, project: string) => {
+    projectsMc(ctx);
+    scriptsOf(ctx, project).push(
+      script(name, "bin/teardown", { runOnSettle: true, stopOnSettle: true, icon: "configure" }),
+      script("Stop db", "docker compose stop db", { runOnWorktreeCreate: true, icon: "debug" }),
+    );
+  },
+);
+
+step("the user makes {string} run when a thread settles", async (ctx: FilesWorld, name: string) => {
+  await openProjectPage(ctx, "shop");
+  ctx.scriptsBefore = scriptsOf(ctx, "shop").map((entry) => ({ ...entry }));
+  expect(pageLine(ctx)).toMatch(/Teardown bin\/teardown · runs when a thread settles · stops when/);
+  await chooseRow(ctx, name);
+  // Whose place it takes is said before it is taken.
+  expect(pageLine(ctx)).toMatch(/Run when a thread settles Off · Teardown runs then/);
+  await chooseRow(ctx, "Run when a thread settles");
+  await settle(ctx);
+});
+
+step("{string} runs when a thread settles", async (ctx: FilesWorld, name: string) => {
+  // One save gives it to one and takes it from the other, and leaves the rest of both alone.
+  expect(projectsMc(ctx).mutations).toHaveLength(1);
+  expect(scriptsOf(ctx, "shop")).toEqual(
+    ctx.scriptsBefore!.map((entry) =>
+      entry.name === "Dev" ? entry : { ...entry, runOnSettle: entry.name === name },
+    ),
+  );
+  expect(pageLine(ctx)).toMatch(/Run when a thread settles On · in the thread's worktree/);
+  expect(status(ctx).text).toBe(`${name} runs when a thread settles; Teardown no longer does.`);
+});
+
+step(/^"([^"+]*)" no longer does$/, async (ctx: FilesWorld, name: string) => {
+  await openProjectPage(ctx, "shop");
+  expect(pageLine(ctx)).toContain(`${name} bin/teardown · stops when its thread settles Stop db`);
+  expect(pageLine(ctx)).toContain("stop db · setup script · runs when a thread settles +");
+  // The way back: none runs then.
+  await chooseRow(ctx, "Stop db");
+  await chooseRow(ctx, "Run when a thread settles");
+  await settle(ctx);
+  expect(scriptsOf(ctx, "shop").filter((entry) => entry.runOnSettle)).toEqual([]);
+  expect(pageLine(ctx)).toMatch(/Run when a thread settles Off Stop/);
+});
+
+/** The MC's rule: a shell takes the mark of what starts it, and an open without it drops it. */
+function runTerminals(ctx: FilesWorld): Map<string, boolean> {
+  if (ctx.running) return ctx.running;
+  const running = (ctx.running = new Map<string, boolean>());
+  const attach: TuiClient["subscribeTerminal"] = ctx.fake!.override(
+    "subscribeTerminal",
+    (input, onEvent, onRefused) => {
+      if (!running.has(input.terminalId)) {
+        running.set(input.terminalId, input.stopsOnSettle?.() ?? false);
+      }
+      return attach(input, onEvent, onRefused);
+    },
+  );
+  const open: TuiClient["terminalOpen"] = ctx.fake!.override("terminalOpen", (input) => {
+    if (!running.has(input.terminalId)) running.set(input.terminalId, input.stopOnSettle ?? false);
+    else if (input.stopOnSettle === false) running.set(input.terminalId, false);
+    return open(input);
+  });
+  return running;
+}
+
+const DEV_OUTPUT = "ready on port 5173";
+const terminalOf = (ctx: FilesWorld, id: string) =>
+  ctx.fake!.terminals.get(`${threadNamed(ctx, ctx.actionThread!).id}:${id}`)!;
+const terminalView = (ctx: World) =>
+  ctx.host!.state.get("terminal") as { activeId: string | null; tabs: Array<{ id: string }> };
+
+step(
+  "{string} of {string} is set to stop when its thread settles",
+  async (ctx: World, name: string, project: string) => {
+    await openProjectPage(ctx, project);
+    await chooseRow(ctx, name);
+    expect(pageLine(ctx)).toMatch(/Stop when its thread settles Off/);
+    await chooseRow(ctx, "Stop when its thread settles");
+    await settle(ctx);
+    expect(pageLine(ctx)).toMatch(/Stop when its thread settles On · in a terminal of its own/);
+    expect(scriptsOf(ctx, project)).toMatchObject([{ name, stopOnSettle: true }]);
+    await openProjectPage(ctx, project);
+    expect(pageLine(ctx)).toContain("bun dev · stops when its thread settles");
+    ctx.host!.dispatch("section.close");
+  },
+);
+
+step(
+  "the user ran {string} in a thread of {string}, and its dev server is running",
+  async (ctx: FilesWorld, name: string, project: string) => {
+    const running = runTerminals(ctx);
+    await inThread(ctx, project);
+    // The user's own terminal comes first, idle at its prompt: the action must not take it.
+    await chooseCommand(ctx, "Show terminal");
+    await settle(ctx);
+    ctx.host!.dispatch("terminal.toggle");
+    await runAction(ctx, name);
+    expect(writesTo(ctx, ctx.actionThread!, "term-1")).toEqual([]);
+    expect(writesTo(ctx, ctx.actionThread!, "term-2")).toEqual(["bun dev\r"]);
+    expect([...running]).toEqual([
+      ["term-1", false],
+      ["term-2", true],
+    ]);
+    ctx.fake!.emitTerminalMetadata({
+      type: "snapshot",
+      terminals: ["term-1", "term-2"].map((terminalId) => ({
+        threadId: threadNamed(ctx, ctx.actionThread!).id,
+        terminalId,
+        cwd: projectNamed(ctx, project).workspaceRoot,
+        worktreePath: null,
+        status: "running",
+        pid: 41,
+        exitCode: null,
+        exitSignal: null,
+        hasRunningSubprocess: terminalId === "term-2",
+        label: "bun dev",
+        updatedAt: "2026-07-15T12:00:00.000Z",
+      })),
+    } as never);
+    await settle(ctx);
+  },
+);
+
+step(
+  /^the thread settles (by the user's hand|automatically after a day)$/,
+  async (ctx: FilesWorld, how: string) => {
+    const { id: threadId } = threadNamed(ctx, ctx.actionThread!);
+    if (how.startsWith("by")) await fromMenu(ctx, ctx.actionThread!, "Settle thread");
+    else autoSettleSweep(ctx);
+    expect(threadNamed(ctx, ctx.actionThread!).settledOverride).toBe("settled");
+    // The MC closes the marked ones and keeps their output (terminal.ex, `settled`).
+    for (const [terminalId, stops] of ctx.running!) {
+      if (!stops) continue;
+      ctx.running!.delete(terminalId);
+      terminalOf(ctx, terminalId).emit({ type: "closed", threadId, terminalId } as never);
+      ctx.fake!.emitTerminalMetadata({ type: "remove", threadId, terminalId } as never);
+    }
+    await settle(ctx);
+  },
+);
+
+step("{string}'s terminal and the processes it started are stopped", async (ctx: FilesWorld) => {
+  expect([...ctx.running!.keys()]).toEqual(["term-1"]);
+  // The client let go of it, and asked nothing of its own: a close would drop the output.
+  expect(terminalOf(ctx, "term-2").listener).toBeNull();
+  expect(callsTo(ctx, "terminalClose")).toEqual([]);
+  expect(terminalView(ctx).tabs.map((tab) => tab.id)).not.toContain("term-2");
+});
+
+step("its output can still be read", async (ctx: FilesWorld) => {
+  // What the MC answers an attach to a stopped terminal with.
+  const attach: TuiClient["subscribeTerminal"] = ctx.fake!.override(
+    "subscribeTerminal",
+    (input, onEvent, onRefused) => {
+      const stop = attach(input, onEvent, onRefused);
+      if (input.terminalId === "term-2") {
+        onEvent({
+          type: "snapshot",
+          snapshot: { status: "running", pid: 2, history: `${DEV_OUTPUT}\r\n`, sequence: 0 },
+        } as never);
+      }
+      return stop;
+    },
+  );
+  await selectThread(ctx, ctx.actionThread!);
+  ctx.host!.dispatch("terminal.toggle");
+  if (!(ctx.host!.state.get("terminal") as { open: boolean }).open) {
+    ctx.host!.dispatch("terminal.toggle");
+  }
+  await settle(ctx);
+  expect(terminalView(ctx).tabs.map((tab) => tab.id)).toEqual(["term-1", "term-2"]);
+  while (terminalView(ctx).activeId !== "term-2") ctx.host!.dispatch("terminal.next");
+  expect(await settle(ctx)).toContain(DEV_OUTPUT);
+});
+
+step("a terminal the user opened in that thread keeps running", (ctx: FilesWorld) => {
+  expect(ctx.running!.get("term-1")).toBe(false);
+  expect(terminalOf(ctx, "term-1").listener).not.toBeNull();
+  expect(callsTo(ctx, "terminalRestart")).toEqual([]);
 });
 
 // --- hal-c2.json ---------------------------------------------------------------------

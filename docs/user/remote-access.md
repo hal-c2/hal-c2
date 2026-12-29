@@ -84,6 +84,20 @@ environment at a time, and stays on the current one when the other cannot be rea
 Text you had not sent waits in the environment you wrote it in until you close the client.
 **Remove** forgets a machine's saved session; to use it again, pair with a new link.
 
+To reach a machine you already paired at a new address, choose **Add an address for** that
+machine in the list and paste a link from it. A link pasted anywhere else is refused when it
+names a machine you already have at another address.
+
+Once connected, the terminal client also learns the machine's other addresses. When you leave
+the network you paired on, it connects again if one of the addresses it may use answers, and it
+moves back to a nearer one when that answers. It uses a plain HTTP address on the local network
+only if you paired over plain HTTP there; a machine paired over HTTPS, loopback or your tailnet
+is not signed in to that way.
+
+Plain HTTP on a local network cannot prove which machine answered. The terminal client asks for
+the machine's id first, but someone on that network who takes over the address can copy the id
+and receive your sign-in. On a network you do not trust, pair over HTTPS or your tailnet.
+
 When the connection drops, the terminal client tries again by itself, waiting longer each
 time, up to 30 seconds. Press `Ctrl+X` and then `c`, or pick **Retry now** from the command
 palette, to try at once.
@@ -182,6 +196,13 @@ and so do links to it in the desktop app.
 
 To copy a thread between machines that are not in one cluster, see
 [Copying a thread to another machine](./thread-migration.md#copying-a-thread-to-another-machine).
+
+### Let an agent read a thread on another machine
+
+An agent can read the threads of every machine in its cluster, so you can mention or link one
+in your message. The other machine has to be reachable while the agent reads it; if it isn't,
+the agent is told which machine that is. It can only read there: to have an agent message or
+change a thread, ask one on the thread's own machine.
 
 ### Dev servers on another machine
 

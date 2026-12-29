@@ -3,11 +3,16 @@
 import { expect } from "bun:test";
 import { TextAttributes } from "@opentui/core";
 
-import type { TuiNewThreadState, TuiSelectState } from "../../../src/host/composerState.ts";
+import type { TuiAddProjectState } from "../../../src/host/addProjectState.ts";
+import type {
+  TuiComposerState,
+  TuiNewThreadState,
+  TuiSelectState,
+} from "../../../src/host/composerState.ts";
 import type { TuiOverlayState } from "../../../src/host/threadActions.ts";
 import { ansi, THEME } from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
-import { sectionState } from "../settingsWorld.ts";
+import { listedProjects, sectionState } from "../settingsWorld.ts";
 import {
   block,
   cellAt,
@@ -20,6 +25,7 @@ import {
   type Rect,
 } from "../design.ts";
 import { focusPanel } from "../gitWorld.ts";
+import { thread } from "../fakeClient.ts";
 import { deferred } from "../threadWorld.ts";
 import { hasMcPlugins, republish, turnedOff } from "../mcPluginWorld.ts";
 import { listProjects, mark } from "../projectsWorld.ts";
@@ -57,6 +63,7 @@ import {
   rowPosition,
   runCommand,
   selectThread,
+  scrollListToEnd,
   sidebar,
   statusText,
   threadRows,
@@ -65,6 +72,7 @@ import {
   advance,
   findObject,
   geometry,
+  paste,
   pressKey,
   resize,
   settle,
@@ -75,11 +83,15 @@ import {
 import type { TuiPluginTabsState } from "../../../src/host/pluginParts.ts";
 import { select } from "./controls.steps.ts";
 
-interface ThreadsWorld extends World {
+export interface ThreadsWorld extends World {
   /** The thread a scenario is about when a step does not name it. */
   subject?: string;
   /** The list order a scenario captured to compare against. */
   order?: string[];
+  /** A scenario about a call that read the thread (timeline-tool-calls.steps.ts) archives or deletes it. */
+  threadBecomes?: (state: string) => Promise<void>;
+  /** A scenario about what a deletion does, not about its question: the user says yes to it. */
+  saysYes?: boolean;
 }
 
 const HOUR_MS = 60 * 60_000;
@@ -309,8 +321,10 @@ step("the section shows how many threads it holds", async (ctx: World) => {
   expect(await snapshot(ctx)).toContain(`Settled (${count})`);
 });
 
-step("its threads are shown again", async (ctx: World) => {
-  expect(await snapshot(ctx)).toContain("Settled away");
+step("its threads are shown again", async (ctx: World & { hidden?: string[] }) => {
+  // The settled shelf's thread, or those a step says a closed folder hid.
+  const screen = await snapshot(ctx);
+  for (const title of ctx.hidden ?? ["Settled away"]) expect(screen).toContain(title);
 });
 
 step("the user has selected a settled thread", async (ctx: ThreadsWorld) => {
@@ -530,17 +544,32 @@ step("the filter is cleared and every thread is listed again", async (ctx: World
   );
 });
 
+/** The threads in the sidebar, or the projects of the Projects settings page open over it. */
 step("only {string} is listed", async (ctx: World, title: string) => {
+  if (sectionState(ctx).open) {
+    expect(listedProjects(ctx).map((name) => name.split(" · ")[0]!)).toEqual([title]);
+    return;
+  }
   expect(listedTitles(ctx)).toEqual([title]);
 });
 
-/** A thread in the sidebar, or a row of the palette or the picker open over it (a branch). */
+/**
+ * A thread in the sidebar, or a row of the palette, folder browser, picker (a branch) or settings
+ * page open over it.
+ */
 step("{string} is listed", async (ctx: World, name: string) => {
   const picker = select(ctx);
-  if (palette(ctx).open) {
+  const folders = ctx.host!.state.get("addProject") as TuiAddProjectState;
+  if (folders.open) {
+    expect(folders.rows.map((row) => row.title)).toContain(name);
+  } else if (palette(ctx).open) {
     expect(palette(ctx).commands.map((command) => command.title)).toContain(name);
   } else if (picker.open) {
     expect(picker.options.map((option) => option.label)).toContain(name);
+  } else if (sectionState(ctx).open) {
+    expect(sectionState(ctx).rows.some((row) => row.selectable && row.text.includes(name))).toBe(
+      true,
+    );
   } else return expectListed(ctx, name);
   expect(await snapshot(ctx)).toContain(name);
 });
@@ -838,10 +867,11 @@ const COPY_ITEMS: Record<string, string> = {
   path: "Copy path",
   branch: "Copy branch",
   "thread id": "Copy thread ID",
+  "thread ID": "Copy thread ID",
 };
 
 step(
-  /^the user copies the (path|branch|thread id) of "([^"]*)"$/,
+  /^the user copies the (path|branch|thread id|thread ID) of "([^"]*)"$/,
   async (ctx: ThreadsWorld, detail, title) => {
     ctx.subject = title;
     await fromMenu(ctx, title, COPY_ITEMS[detail]!);
@@ -891,6 +921,92 @@ step("the clipboard holds the id of {string}", (ctx: World, title: string) =>
 
 step("the clipboard holds {string}", (ctx: World, value: string) => expectClipboard(ctx, value));
 
+// --- Copying a thread as a reference ------------------------------------------
+
+const PR_URL = "https://github.com/acme/shop/pull/42";
+const referenceTo = (ctx: World, title: string) =>
+  `[${title}](hal-c2://thread/${ENVIRONMENT_ID}/${threadNamed(ctx, title).id})`;
+
+step("the user copies the thread {string} from its menu", async (ctx: World, title: string) => {
+  await fromMenu(ctx, title, "Copy thread");
+  await expectClipboard(ctx, referenceTo(ctx, title));
+});
+
+step("the user pastes into a draft", async (ctx: World) => {
+  await pressKey(ctx, "Ctrl+N");
+  await settle(ctx);
+  await typeText(ctx, "Do the same here");
+  await paste(ctx, ctx.clipboard!.at(-1)!);
+  await settle(ctx);
+});
+
+step("the draft references {string}", async (ctx: World, title: string) => {
+  const { id } = threadNamed(ctx, title);
+  const record = { kind: "thread", environmentId: ENVIRONMENT_ID, threadId: id, title };
+  const chips = () =>
+    (ctx.host!.state.get("composer") as TuiComposerState).contexts.map(({ label }) => label);
+  // It is the message's context, not text, and the agent gets it with the message.
+  expect(chips()).toEqual([title]);
+  expect(await snapshot(ctx)).toContain(title);
+  expect(findObject(ctx, "composerInput").get("text")).toBe("Do the same here");
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+  expect(callsTo(ctx, "createThread").at(-1)?.args[0]).toMatchObject({
+    title: "Do the same here",
+    firstMessage: expect.stringMatching(/^Do the same here\n\n\[.*Tidy logs.*\]\(/),
+    context: { version: 1, records: [record] },
+  });
+
+  // A reply takes one the same way, once however often it is pasted.
+  addThread(ctx, "Fix checkout");
+  change(ctx, () => {});
+  await flush(ctx);
+  await selectThread(ctx, "Fix checkout");
+  const { id: open, projectId } = threadNamed(ctx, "Fix checkout");
+  ctx.fake!.emitThread({ ...thread(), id: open, projectId, title: "Fix checkout" } as never);
+  await settle(ctx);
+  for (let i = 0; i < 2; i += 1) await paste(ctx, referenceTo(ctx, title));
+  await settle(ctx);
+  expect(chips()).toEqual([title]);
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+  expect(JSON.stringify(callsTo(ctx, "sendReply").at(-1)?.args)).toContain(`"threadId":"${id}"`);
+});
+
+step("the user is looking at {string}, which has no pull request", async (ctx: World, title) => {
+  await selectThread(ctx, title);
+  await settle(ctx);
+});
+
+step("the user is looking at {string}, which links a pull request", async (ctx: World, title) => {
+  const link = (url: string, source: string) => ({
+    ...{ host: "github.com", repository: "acme/shop", number: 42, url, source },
+    ...{ linkedAt: "2026-01-01T00:00:00.000Z", stack: null, snapshot: null, notify: [] },
+  });
+  // One the user dismissed is not the thread's any more.
+  Object.assign(threadNamed(ctx, title), {
+    pullRequests: [link(PR_URL, "agent"), link(`${PR_URL}3`, "stack-dismissed")],
+  });
+  change(ctx, () => {});
+  await selectThread(ctx, title);
+  await settle(ctx);
+});
+
+step("the user presses the copy-thread key", async (ctx: World) => {
+  await pressKey(ctx, "Alt+c");
+  await settle(ctx);
+});
+
+step('the user runs "Copy thread" from the palette', (ctx: World) =>
+  chooseCommand(ctx, "Copy thread"),
+);
+
+step("the clipboard holds a reference to {string}", (ctx: World, title: string) =>
+  expectClipboard(ctx, referenceTo(ctx, title)),
+);
+
+step("the clipboard holds the pull request's link", (ctx: World) => expectClipboard(ctx, PR_URL));
+
 // --- Rename -----------------------------------------------------------------
 
 step(/^the user renames (?:the thread )?"([^"]*)" to "([^"]*)"$/, (ctx: World, title, next) =>
@@ -921,6 +1037,40 @@ step("the user is renaming the thread {string}", async (ctx: World, title: strin
 
 step(/^the (?:thread is still called|title stays) "([^"]*)"$/, async (ctx: World, title) => {
   expect(overlay(ctx)).toBeNull();
+  expect(callsTo(ctx, "renameThread")).toEqual([]);
+  await expectListed(ctx, title);
+});
+
+step("the user started renaming {string} in the header", async (ctx: World, title: string) => {
+  addThread(ctx, title);
+  addThread(ctx, "Other work");
+  await ui(ctx);
+  await selectThread(ctx, title);
+  // The header stands once the thread's own snapshot is in.
+  const { id, projectId } = threadNamed(ctx, title);
+  ctx.fake!.emitThread({ ...thread(), id, projectId, title } as never);
+  await flush(ctx);
+  const header = rectOf(ctx, "conversationTitle");
+  await click(ctx, { x: header.x + 1, y: header.y });
+  await chooseMenuItem(ctx, "Rename thread");
+  expect(findObject(ctx, "renameInput").get("text")).toBe(title);
+});
+
+step("the thread was renamed to {string} on another device", async (ctx: World, title: string) => {
+  const open = (overlay(ctx) as { title: string }).title;
+  change(ctx, () => Object.assign(threadNamed(ctx, open), { title }));
+  await flush(ctx);
+});
+
+step(/^the user (clicks away|presses Enter) without typing$/, async (ctx: World, leaves) => {
+  if (leaves === "clicks away") await selectThread(ctx, "Other work");
+  else await pressKey(ctx, "Enter");
+  await flush(ctx);
+});
+
+step("the thread keeps the title {string}", async (ctx: World, title: string) => {
+  // The prompt is gone, and it wrote nothing on its way out.
+  expect(findObject(ctx, "renameInput").get("visible")).toBe(false);
   expect(callsTo(ctx, "renameThread")).toEqual([]);
   await expectListed(ctx, title);
 });
@@ -1076,8 +1226,9 @@ step(/^the user archives (?:the open thread )?"([^"]*)"$/, async (ctx: World, ti
 
 step(
   /^(?:the user archived the open thread "([^"]*)" and it is still open|"([^"]*)" is archived)$/,
-  async (ctx: World, a?: string, b?: string) => {
+  async (ctx: ThreadsWorld, a?: string, b?: string) => {
     const title = (a ?? b)!;
+    if (ctx.threadBecomes) return ctx.threadBecomes("archived");
     // Of a project (settings/projects.feature): no thread has the name.
     if (!env(ctx).threads.some((thread) => thread.title === title)) {
       listProjects(ctx, "shop", title);
@@ -1109,9 +1260,13 @@ step(/^"([^"]*)" (?:returns to the thread list|is back in the thread list)$/, (c
 
 // --- Delete -----------------------------------------------------------------
 
-step(/^the user deletes (?:the thread )?"([^"]*)"$/, (ctx: World, title) =>
-  fromMenu(ctx, title, "Delete"),
-);
+step(/^the user deletes (?:the thread )?"([^"]*)"$/, async (ctx: ThreadsWorld, title) => {
+  await fromMenu(ctx, title, "Delete");
+  if (!ctx.saysYes) return;
+  expect(overlay(ctx)).toMatchObject({ kind: "confirmDelete", title });
+  await pressKey(ctx, "y");
+  await settle(ctx);
+});
 
 step(
   /^the (?:client is asking|user was asked) to confirm deleting "([^"]*)"$/,
@@ -1151,7 +1306,8 @@ step("the user cancels", async (ctx: World) => {
   await flush(ctx);
 });
 
-step(/^"([^"]*)" is deleted(?: and leaves the list)?$/, async (ctx: World, title) => {
+step(/^"([^"]*)" is deleted(?: and leaves the list)?$/, async (ctx: ThreadsWorld, title) => {
+  if (ctx.threadBecomes) return ctx.threadBecomes("deleted");
   expect(callsTo(ctx, "deleteThread")).toHaveLength(1);
   expect(env(ctx).threads.some((thread) => thread.title === title)).toBe(false);
   await expectListed(ctx, title, false);
@@ -1966,13 +2122,8 @@ step(
 step("the list ends with {string} in the dim colour", async (ctx: World, text: string) => {
   await ui(ctx);
   expect(sidebar(ctx).rows.at(-1)?.kind).toBe("more");
-  // Scroll the list to its end, as the user does with the wheel.
+  await scrollListToEnd(ctx);
   const list = rectOf(ctx, "sidebarList");
-  for (let i = 0; i < sidebar(ctx).rows.length * 4; i += 1) {
-    await ctx.app!.mockMouse.scroll(list.x + 2, list.y + 1, "down");
-    await flush(ctx);
-  }
-  await flush(ctx);
   const rows = await regionRows(ctx, list);
   const last = rows.map((row) => row.trim()).findLast((row) => row !== "");
   expect(last).toBe(text);

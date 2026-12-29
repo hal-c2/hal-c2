@@ -16,6 +16,7 @@ defmodule HalC2.Import.V1Thread do
   context records it cannot read (the message keeps its text and the rest).
 
   `apply/4` returns the entities an event changed, `nil` for one it removed.
+  `active_at/1` is when the thread was last worked on so far.
   """
 
   alias HalC2.Projection.PullRequests
@@ -30,7 +31,24 @@ defmodule HalC2.Import.V1Thread do
 
   @spec new(String.t()) :: map
   def new(thread_id),
-    do: %{id: thread_id, thread: nil, messages: %{}, turns: %{}, ordinal: 0}
+    do: %{
+      id: thread_id,
+      thread: nil,
+      messages: %{},
+      turns: %{},
+      ordinal: 0,
+      # The turn its session runs, and its last activity as `{ms, iso}`.
+      running: nil,
+      active: nil
+    }
+
+  @doc """
+  The time of the thread's last user message or turn activity, or when it was created if
+  it has none. Its other events (a rename, a session closed while idle) are not activity.
+  """
+  @spec active_at(map) :: String.t() | nil
+  def active_at(%{active: {_ms, at}}), do: at
+  def active_at(%{thread: thread}), do: thread["createdAt"]
 
   # A payload that is not an object (a damaged or hand-edited log) is skipped like any
   # other unreadable event.
@@ -40,7 +58,9 @@ defmodule HalC2.Import.V1Thread do
   def apply(state, "thread.created", payload, _at) do
     removed = for id <- Map.keys(state.messages), change <- message_changes(id, nil), do: change
     thread = payload |> created() |> clean()
-    {%{state | thread: thread, messages: %{}, turns: %{}}, removed ++ [thread_change(thread)]}
+
+    {%{state | thread: thread, messages: %{}, turns: %{}, running: nil, active: nil},
+     removed ++ [thread_change(thread)]}
   end
 
   def apply(%{thread: nil} = state, _type, _payload, _at), do: {state, []}
@@ -49,11 +69,29 @@ defmodule HalC2.Import.V1Thread do
       when role in ["user", "assistant"] do
     id = payload["messageId"]
     {message, state} = sent(state, Map.get(state.messages, id), payload)
+
+    # A reply's last words are its turn's; an edit of the user's message is not activity.
+    state = active(state, payload[if(role == "user", do: "createdAt", else: "updatedAt")])
     {put_in(state.messages[id], message), message_changes(id, message, state.id)}
   end
 
   def apply(state, "thread.turn-diff-completed", payload, at) do
     state = put_in(state.turns[payload["turnId"]], payload["checkpointTurnCount"])
+    state |> active(payload["completedAt"]) |> touch(at)
+  end
+
+  def apply(state, "thread.turn-start-requested", payload, _at),
+    do: {active(state, payload["createdAt"]), []}
+
+  # A session is set when a turn starts and when it ends, and also with no turn at all.
+  def apply(state, "thread.session-set", %{"session" => %{} = session}, at) do
+    running = if session["status"] == "running", do: session["activeTurnId"]
+
+    state =
+      if running == state.running,
+        do: state,
+        else: active(%{state | running: running}, session["updatedAt"])
+
     touch(state, at)
   end
 
@@ -84,6 +122,17 @@ defmodule HalC2.Import.V1Thread do
   defp touch(state, at) do
     thread = Map.put(state.thread, "updatedAt", at)
     {%{state | thread: thread}, [thread_change(thread)]}
+  end
+
+  defp active(state, at) do
+    with true <- is_binary(at),
+         {:ok, time, _} <- DateTime.from_iso8601(at),
+         ms = DateTime.to_unix(time, :millisecond),
+         true <- state.active == nil or ms > elem(state.active, 0) do
+      %{state | active: {ms, at}}
+    else
+      _ -> state
+    end
   end
 
   defp thread_change(thread), do: {"thread", thread["id"], thread}

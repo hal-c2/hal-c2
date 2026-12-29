@@ -476,6 +476,11 @@ step("{string} is shown", async (ctx: PluginWorld, id: string) => {
     expect(await snapshot(ctx)).toContain(id.slice(0, 24));
     return;
   }
+  // A thread the user went to (timeline/plans-and-subagents.feature).
+  if ((ctx.host?.state.get("page") as { title?: string } | undefined)?.title === id) {
+    expect(await snapshot(ctx)).toContain(`${id} `);
+    return;
+  }
   expect(await snapshot(ctx)).toContain(label(id));
 });
 

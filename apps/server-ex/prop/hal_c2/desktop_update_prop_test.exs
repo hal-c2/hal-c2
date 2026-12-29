@@ -19,9 +19,12 @@ defmodule HalC2.DesktopUpdatePropTest do
       update is committed), already current, failed, cancelled when its requester goes
       away or abandons it, timed out, unanswered (no acknowledgement in time), or failed
       when the desktop app stops listening, saying whether it had acknowledged the run;
+    * a nightly build the app has ready is cancelled, not committed: the machine's policy
+      here keeps to stable releases;
     * after the commit, a failed install or none within the deadline is recorded as the
       update's outcome; reports of other runs change nothing;
-    * the latest report is kept.
+    * the latest report is kept, and clients are offered the update (`installs?/0`) only
+      while it says the app's updater is on, never before the first report of a run.
   """
 
   use ExUnit.Case, async: false
@@ -29,6 +32,7 @@ defmodule HalC2.DesktopUpdatePropTest do
   use PropCheck.StateM
 
   alias HalC2.DesktopUpdate
+  alias HalC2.Test.Policy
 
   @moduletag timeout: :infinity
 
@@ -40,6 +44,8 @@ defmodule HalC2.DesktopUpdatePropTest do
   @cancelled "The desktop app update was cancelled."
   @late "The desktop app did not finish the update in time."
   @install_late "The desktop app did not report an install result in time."
+  @stable_only "Acme manages HAL-C2 updates. Only stable releases can be installed."
+  @nightly "1.1.0-nightly.20261229.1"
   @message "The updater stopped."
   @reason "The download failed."
 
@@ -62,6 +68,10 @@ defmodule HalC2.DesktopUpdatePropTest do
             Process.put(:refs, %{})
             drain()
 
+            updates = %{"mode" => "auto", "allowNightly" => false}
+            Policy.write(home, Policy.document(%{}, %{"limits" => %{"updates" => updates}}))
+            :ok = HalC2.ManagedPolicy.load()
+
             HalC2.Prop.start_services([DesktopUpdate])
             :ok = DesktopUpdate.attach(self())
 
@@ -80,6 +90,8 @@ defmodule HalC2.DesktopUpdatePropTest do
                 Application.delete_env(:hal_c2, :desktop_install_timeout)
                 Application.delete_env(:hal_c2, :desktop_ack_timeout)
                 :persistent_term.erase({HalC2.Upgrade, :outcome})
+                Policy.remove()
+                :ok = HalC2.ManagedPolicy.load()
                 File.rm_rf!(home)
                 drain()
               end
@@ -99,9 +111,19 @@ defmodule HalC2.DesktopUpdatePropTest do
   # next: the number of the next request; started: the runs the desktop app was asked
   # for; host: whether its socket is attached; run: the run in flight `%{n, stage, acked}`;
   # install: the committed run awaiting its result; outcome: the last recorded
-  # `{run, reason}`; restored: the install came back from disk after a restart.
+  # `{run, reason}`; restored: the install came back from disk after a restart; installs:
+  # whether the last report since the start said the app's updater is on.
   def initial_state,
-    do: %{next: 1, started: [], host: true, run: nil, install: nil, restored: false, outcome: nil}
+    do: %{
+      next: 1,
+      started: [],
+      host: true,
+      run: nil,
+      install: nil,
+      restored: false,
+      outcome: nil,
+      installs: false
+    }
 
   def command(state) do
     frequency(
@@ -139,8 +161,10 @@ defmodule HalC2.DesktopUpdatePropTest do
       oneof([
         {oneof(~w(idle checking available downloading downloaded)), nil, false},
         {"downloaded", "ready-to-install", false},
+        {"nightly downloaded", "ready-to-install", false},
         {"idle", "up-to-date", false},
-        {"error", "failed", boolean()}
+        {"error", "failed", boolean()},
+        {"disabled", nil, false}
       ])
 
   def precondition(state, {:call, _, :request, [n]}), do: n == state.next
@@ -154,10 +178,10 @@ defmodule HalC2.DesktopUpdatePropTest do
   def precondition(state, {:call, _, :deadline, [n, _]}), do: n in state.started
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, call), do: elem(step(state, call), 0)
+  def next_state(state, _result, call), do: elem(outcome_of(state, call), 0)
 
   def postcondition(state, call, seen) do
-    {_, expected} = step(state, call)
+    {_, expected} = outcome_of(state, call)
 
     if seen == expected do
       true
@@ -165,6 +189,18 @@ defmodule HalC2.DesktopUpdatePropTest do
       IO.puts("expected #{inspect(expected)}, got #{inspect(seen)}")
       false
     end
+  end
+
+  defp outcome_of(state, call) do
+    installs =
+      case call do
+        {:call, _, :report, [_, {status, _, _}]} -> status != "disabled"
+        {:call, _, :restart, []} -> false
+        _ -> state.installs
+      end
+
+    {state, seen} = step(state, call)
+    {%{state | installs: installs}, Map.put(seen, :installs, installs)}
   end
 
   # The model's next state and what the test sees for one command: the control
@@ -255,6 +291,14 @@ defmodule HalC2.DesktopUpdatePropTest do
     end
   end
 
+  defp run_report(%{run: run} = state, {"nightly downloaded", _, _}) do
+    seen(finish(state, nil),
+      stages: if(run.stage == "installing", do: [], else: ["installing"]),
+      replies: [{run.n, {:error, @stable_only}}],
+      controls: control(state, "cancelDesktopUpdate", run.n)
+    )
+  end
+
   defp run_report(%{run: run} = state, {_, "ready-to-install", _}) do
     stages = if run.stage == "installing", do: [], else: ["installing"]
 
@@ -320,10 +364,12 @@ defmodule HalC2.DesktopUpdatePropTest do
       "outcome" => outcome,
       "reason" => if(reason?, do: @reason),
       "state" => %{
-        "status" => status,
+        "enabled" => status != "disabled",
+        "status" => String.replace_prefix(status, "nightly ", ""),
         "currentVersion" => "1.0.0",
         "availableVersion" => "1.1.0",
-        "downloadedVersion" => if(status == "downloaded", do: "1.1.0"),
+        "downloadedVersion" =>
+          %{"downloaded" => "1.1.0", "nightly downloaded" => @nightly}[status],
         "message" => @message
       }
     }
@@ -409,7 +455,7 @@ defmodule HalC2.DesktopUpdatePropTest do
         n = refs[ref]
         gather(pending, %{seen | replies: seen.replies ++ [{n, summary(reply)}]})
     after
-      0 -> Map.put(seen, :outcome, outcome())
+      0 -> Map.merge(seen, %{outcome: outcome(), installs: DesktopUpdate.installs?()})
     end
   end
 

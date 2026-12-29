@@ -4,6 +4,10 @@ defmodule HalC2.Review do
   against HEAD, untracked files included, and the branch against its base branch;
   plus whole-file contents for expanding a diff (`review.getDiffFileContents`).
 
+  One commit is reviewed by calls of its own, which clients older than them never make: the
+  branch's commits to pick from (`review.getBranchCommits`), one commit's diff
+  (`review.getCommitDiff`), and which commit a web address is of (`review.getCommitLink`).
+
   Untracked files are shown by adding them intent-to-add to a copy of the index, so the
   user's own index is never touched. Listing them can be slow in a large checkout, so a
   client may first ask with `trackedOnly` for the tracked changes alone, then again for
@@ -11,12 +15,15 @@ defmodule HalC2.Review do
   them for another MC's directory. A listing that fails or passes its cap leaves them
   out, and files that come to too much to read are left out one by one, the largest
   first; either marks the working tree incomplete, without file statistics, as those
-  would not cover every change. Only directories inside this MC's projects may be
+  would not cover every change. One past its cap also says so (`tooManyUntracked`), for
+  the client to show in place of the totals. Only directories inside this MC's projects may be
   reviewed, links resolved. A folder under no version control has nothing to review; one
   under Jujutsu without Git is refused, as it cannot be read.
   """
 
   alias HalC2.{Git, HomeMarker, Workspace}
+  alias HalC2.Review.Commits
+  alias HalC2.SourceControl.CommitLink
 
   @patch_max 120_000
   @file_max 1024 * 1024
@@ -33,6 +40,125 @@ defmodule HalC2.Review do
     with :ok <- within_projects(cwd, "getDiffPreview"),
          do: bounded(input, "getDiffPreview", fn -> do_diff_preview(cwd, input) end)
   end
+
+  @doc """
+  `review.getBranchCommits` (`ReviewBranchCommitsInput` to `ReviewBranchCommitsResult`): the
+  commits the branch has over its base, the one the branch's diff compares with. Without a
+  base there are none, as there is no such diff.
+  """
+  def branch_commits(input) do
+    none = %{"commits" => [], "truncated" => false, "baseRef" => nil}
+
+    in_repository(input, "getBranchCommits", none, fn root ->
+      case base(root, input) do
+        nil ->
+          {:ok, none}
+
+        base ->
+          with {:ok, commits, more?} <- Commits.since(root, base),
+               do: {:ok, %{"commits" => commits, "truncated" => more?, "baseRef" => base}}
+      end
+    end)
+  end
+
+  @doc """
+  `review.getCommitDiff` (`ReviewCommitDiffInput` to `ReviewCommitDiffResult`): what one
+  commit changed, against its first parent, or against nothing for a first commit, within
+  the limits of the branch's diff. One that cannot be shown is refused with a
+  `ReviewCommitUnavailableError`.
+  """
+  def commit_diff(%{"cwd" => cwd, "sha" => sha} = input) do
+    in_repository(input, "getCommitDiff", fn root ->
+      with {:ok, %{commit: commit, parent: parent}} <- Commits.find(root, sha),
+           {:ok, tree} <- if(parent, do: {:ok, parent}, else: empty_tree(root)),
+           paths = pathspec(input["file"], Workspace.own_scope(cwd)),
+           {:ok, shown} <-
+             diff_of(
+               root,
+               [tree, commit["sha"]],
+               paths,
+               limit(input),
+               whitespace(input),
+               Commits.env()
+             ) do
+        title = "Commit #{String.slice(commit["sha"], 0, 7)}"
+
+        {:ok,
+         %{
+           "cwd" => cwd,
+           "generatedAt" => now(),
+           "commit" => commit,
+           "source" => source("commit", title, parent, commit["sha"], shown)
+         }}
+      end
+    end)
+  end
+
+  @doc """
+  `review.getCommitLink` (`ReviewCommitLinkInput` to `ReviewCommitLinkResult`): the commit
+  `url` is the address of, when it is one of a repository the checkout has a remote for
+  (`HalC2.SourceControl.CommitLink`). Whether the checkout has the commit is
+  `commit_diff/1`'s to say.
+  """
+  def commit_link(%{"url" => url} = input) do
+    in_repository(input, "getCommitLink", %{"link" => nil}, fn root ->
+      link =
+        with %{} = found <- CommitLink.of_checkout(root, url) do
+          link = %{
+            "sha" => found.sha,
+            "remote" => found.remote,
+            "repository" => found.repository
+          }
+
+          if found.pull_request,
+            do: Map.put(link, "pullRequestNumber", found.pull_request),
+            else: link
+        end
+
+      {:ok, %{"link" => link}}
+    end)
+  end
+
+  # Runs `fun` with the root of the Git repository the input's folder is in, `none` being
+  # the answer for a folder under no version control. What it fails with is told apart from
+  # a commit that cannot be shown.
+  defp in_repository(%{"cwd" => cwd} = input, operation, none \\ nil, fun) do
+    run = fn ->
+      case vcs(cwd) do
+        {:git, root} ->
+          fun.(root)
+
+        nil when none != nil ->
+          {:ok, none}
+
+        kind ->
+          {:error,
+           unsupported(
+             operation,
+             kind || "unknown",
+             "Commits are shown only of a Git repository."
+           )}
+      end
+    end
+
+    with :ok <- within_projects(cwd, operation),
+         {:error, reason} when not is_map(reason) <- bounded(input, operation, run) do
+      case reason do
+        {reason, detail} -> {:error, unavailable(input, operation, reason, detail)}
+        detail -> {:error, git_error(input, Commits.said(detail), operation)}
+      end
+    end
+  end
+
+  defp unavailable(input, operation, reason, detail),
+    do: %{
+      "_tag" => "ReviewCommitUnavailableError",
+      "operation" => "review.#{operation}",
+      "cwd" => input["cwd"],
+      "reason" => reason,
+      "detail" => detail,
+      "message" => detail
+    }
 
   # Runs `fun` with every git in it that names no limit of its own given a checkout's
   # (`HalC2.Vcs.worktree_timeout/0`: a review diffs the whole work tree); one that
@@ -88,19 +214,12 @@ defmodule HalC2.Review do
   defp preview(root, input) do
     file = input["file"]
     branch = Git.current_branch(root)
-    base = input["baseRef"] || (branch && Git.base_branch(root, branch))
+    base = base(root, input, branch)
+    paths = &pathspec(file, &1)
 
-    paths = fn scope ->
-      if file,
-        do:
-          for(p <- [file["path"], file["previousPath"]], p, do: ":(top,literal)#{p}") ++
-            scope.exclude,
-        else: scope.all
+    diff = fn ref, paths, env ->
+      tracked_diff(root, ref, paths, limit(input), whitespace(input), env)
     end
-
-    limit = if file, do: @file_max, else: @patch_max
-    ignore_ws = if input["ignoreWhitespace"], do: ["--ignore-all-space"], else: []
-    diff = fn ref, paths, env -> tracked_diff(root, ref, paths, limit, ignore_ws, env) end
 
     # Git tracks nothing in another MC's directory, so only the untracked files can be in
     # one: `untracked/3` leaves those out of what it lists.
@@ -140,6 +259,25 @@ defmodule HalC2.Review do
     }
   end
 
+  # What the branch is compared with: the base asked for, else the branch's own.
+  defp base(root, input), do: base(root, input, Git.current_branch(root))
+
+  defp base(root, input, branch),
+    do: input["baseRef"] || (branch && Git.compared_base(root, branch))
+
+  # The paths of one file, by both its names, or of everything in `scope`.
+  defp pathspec(nil, scope), do: scope.all
+
+  defp pathspec(file, scope),
+    do:
+      for(p <- [file["path"], file["previousPath"]], p, do: ":(top,literal)#{p}") ++
+        scope.exclude
+
+  defp limit(input), do: if(input["file"], do: @file_max, else: @patch_max)
+
+  defp whitespace(input),
+    do: if(input["ignoreWhitespace"], do: ["--ignore-all-space"], else: [])
+
   # The `diff` of `paths` without the submodules that are changed for an MC's own files
   # alone, taken again only when it has one. A diff too large for its files to be listed
   # keeps them. `counts` as `HalC2.Vcs.Submodules.among/4` takes it.
@@ -154,7 +292,7 @@ defmodule HalC2.Review do
   end
 
   # `files` is nil when the statistics would not cover every change.
-  defp source(kind, title, base, head, %{diff: diff, files: files, truncated: truncated}) do
+  defp source(kind, title, base, head, %{diff: diff, files: files, truncated: truncated} = shown) do
     %{
       "id" => kind,
       "kind" => kind,
@@ -168,6 +306,7 @@ defmodule HalC2.Review do
       "truncated" => truncated
     }
     |> then(&if(files, do: Map.put(&1, "files", files), else: &1))
+    |> then(&if(shown[:too_many], do: Map.put(&1, "tooManyUntracked", true), else: &1))
   end
 
   defp empty_diff, do: %{diff: "", files: [], truncated: false}
@@ -178,6 +317,7 @@ defmodule HalC2.Review do
     case untracked(root, paths, input) do
       [] -> diff.("HEAD", [])
       :unlisted -> incomplete(diff.("HEAD", []))
+      :too_many -> diff.("HEAD", []) |> incomplete() |> Map.put(:too_many, true)
       untracked -> with_intent_index(root, untracked, &diff.("HEAD", &1))
     end
   end
@@ -204,6 +344,9 @@ defmodule HalC2.Review do
             file == nil or path in [file["path"], "#{file["path"]}/"],
             not Enum.any?(homes, &Workspace.within?(&1, path)),
             do: path
+
+      {:ok, %{truncated: true}} ->
+        :too_many
 
       _ ->
         :unlisted
@@ -321,63 +464,61 @@ defmodule HalC2.Review do
   # index keeps those entries racy, so Git compares their contents.
   defp backdate(scratch, mtime), do: File.touch!(scratch, max(mtime - 1, 0))
 
-  # Numstat first, for complete file statistics, with each file's change type; then the
-  # patch, capped at `limit`.
+  # The diff of `ref`, or an empty one when git cannot make it. A repository without
+  # commits diffs against the empty tree.
   defp tracked_diff(root, ref, paths, limit, ignore_ws, env) do
-    args = @diff_args ++ ignore_ws
+    diff = &diff_of(root, [&1], paths, limit, ignore_ws, env)
 
-    stat =
-      case Git.run(
-             root,
-             args ++ ["--raw", "--numstat", "-z", "--end-of-options", ref, "--"] ++ paths,
-             env: env,
-             max_bytes: @stats_max
-           ) do
-        {:ok, %{status: 0, out: out}} ->
-          {:ok, ref, typed_stats(out)}
-
-        {:ok, %{err: err}} when ref == "HEAD" ->
-          if unborn?(err), do: unborn_stat(root, args, paths, env), else: :error
-
-        _ ->
-          :error
-      end
-
-    case stat do
-      {:ok, _, []} ->
-        empty_diff()
-
-      {:ok, ref, files} ->
-        {:ok, %{out: out, truncated: truncated}} =
-          Git.run(root, args ++ ["--patch", "--end-of-options", ref, "--"] ++ paths,
-            env: env,
-            max_bytes: limit
-          )
-
-        %{
-          diff: if(truncated, do: out <> @truncated_marker, else: out),
-          files: files,
-          truncated: truncated
-        }
-
-      :error ->
-        empty_diff()
+    with {:error, err} <- diff.(ref),
+         true <- ref == "HEAD" and unborn?(err),
+         {:ok, tree} <- empty_tree(root),
+         {:ok, shown} <- diff.(tree) do
+      shown
+    else
+      {:ok, shown} -> shown
+      _ -> empty_diff()
     end
   end
 
-  # A repository without commits diffs against the empty tree.
-  defp unborn_stat(root, args, paths, env) do
-    with {:ok, tree} <- Git.ok(root, ~w(hash-object -t tree /dev/null)),
-         tree = String.trim(tree),
-         {:ok, out} <-
-           Git.ok(root, args ++ ["--raw", "--numstat", "-z", tree, "--"] ++ paths,
-             env: env,
-             max_bytes: @stats_max
-           ) do
-      {:ok, tree, typed_stats(out)}
-    else
-      _ -> :error
+  # Numstat first, for complete file statistics, with each file's change type; then the
+  # patch, capped at `limit`. `revisions` is a commit or tree to compare the checkout with,
+  # a range, or two to compare. What git says of a failure is `{:error, text}`.
+  defp diff_of(root, revisions, paths, limit, ignore_ws, env) do
+    args = @diff_args ++ ignore_ws
+    compared = ["--end-of-options" | revisions] ++ ["--" | paths]
+
+    case Git.run(root, args ++ ["--raw", "--numstat", "-z" | compared],
+           env: env,
+           max_bytes: @stats_max
+         ) do
+      {:ok, %{status: 0, out: out}} ->
+        case typed_stats(out) do
+          [] ->
+            {:ok, empty_diff()}
+
+          files ->
+            {:ok, %{out: out, truncated: truncated}} =
+              Git.run(root, args ++ ["--patch" | compared], env: env, max_bytes: limit)
+
+            {:ok,
+             %{
+               diff: if(truncated, do: out <> @truncated_marker, else: out),
+               files: files,
+               truncated: truncated
+             }}
+        end
+
+      {:ok, %{err: err}} ->
+        {:error, err}
+
+      {:error, reason} ->
+        {:error, reason}
     end
+  end
+
+  defp empty_tree(root) do
+    with {:ok, tree} <- Git.ok(root, ~w(hash-object -t tree /dev/null)),
+         do: {:ok, String.trim(tree)}
   end
 
   defp unborn?(err) do
@@ -469,6 +610,9 @@ defmodule HalC2.Review do
       {:git, _root} when kind == "working-tree" ->
         working_tree_contents(input)
 
+      {:git, root} when kind == "commit" ->
+        commit_contents(input, root)
+
       {:git, root} ->
         branch_contents(input, root)
 
@@ -518,18 +662,46 @@ defmodule HalC2.Review do
   defp branch_contents(input, _root),
     do: {:error, git_error(input, "Branch diff file expansion requires both base and head refs.")}
 
+  # `headRef` is the commit; what it is compared with is read from it.
+  defp commit_contents(%{"headRef" => sha} = input, root) do
+    with {:ok, %{commit: %{"sha" => sha}, parent: parent}} <- Commits.find(root, sha),
+         {:ok, old} <-
+           side(input, parent == nil or input["changeType"] == "new", fn ->
+             at_revision(input, root, parent, input["oldPath"], Commits.env())
+           end),
+         {:ok, new} <-
+           side(input, input["changeType"] == "deleted", fn ->
+             at_revision(input, root, sha, input["newPath"], Commits.env())
+           end) do
+      {:ok, %{"oldContents" => old, "newContents" => new}}
+    else
+      {:error, {reason, detail}} ->
+        {:error, unavailable(input, "getDiffFileContents", reason, detail)}
+
+      {:error, detail} when is_binary(detail) ->
+        {:error, git_error(input, detail)}
+
+      error ->
+        error
+    end
+  end
+
   defp side(_input, true, _read), do: {:ok, ""}
   defp side(_input, false, read), do: read.()
 
   # Git takes `path` from the repository's top, and one starting with `./` or `../`
   # from the folder it runs in.
-  defp at_revision(input, root, revision, path) do
+  defp at_revision(input, root, revision, path, env \\ []) do
     if Enum.any?([root, input["cwd"]], &Workspace.mc_protected?(Path.join(&1, path || ""))) do
       {:error, outside(input, path)}
     else
       case Git.run(input["cwd"], ["show", "--end-of-options", "#{revision}:#{path}"],
+             env: env,
              max_bytes: @file_max
            ) do
+        {:ok, %{truncated: true}} ->
+          {:error, git_error(input, "Diff file '#{path}' exceeds the 1 MB expansion limit.")}
+
         {:ok, %{status: 0, out: out}} ->
           if String.contains?(out, <<0>>),
             do: {:error, git_error(input, "Cannot expand binary file '#{path}'.")},

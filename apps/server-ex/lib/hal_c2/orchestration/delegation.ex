@@ -27,7 +27,8 @@ defmodule HalC2.Orchestration.Delegation do
   require Logger
 
   alias HalC2.{Orchestration, StreamState}
-  alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, LimitRecovery}
+  alias HalC2.Orchestration.{AppliedModel, AwaitedWorktree, ContinuationRetry}
+  alias HalC2.Orchestration.{Entities, LimitRecovery}
   alias HalC2.Orchestration.SecretRequests
   alias HalC2.Projection.PullRequests, as: Links
 
@@ -59,6 +60,8 @@ defmodule HalC2.Orchestration.Delegation do
       |> Enum.filter(&(&1["status"] in @active))
       |> Enum.max_by(&(&1["ordinal"] || 0), fn -> nil end)
 
+    caller = thread && Entities.in_run(thread, run)
+
     with :ok <- task_given(input["task"]),
          :ok <- if(run && run["providerInstanceId"] == instance, do: :ok, else: not_active()),
          :new <- repeated(parent, thread, instance, input),
@@ -66,8 +69,8 @@ defmodule HalC2.Orchestration.Delegation do
          {:ok, runtime} <- mode(thread["runtimeMode"], input["runtimeMode"], :runtime),
          {:ok, runtime} <- HalC2.Mcp.Tools.offered(runtime, input["runtimeMode"], selection),
          {:ok, interaction} <-
-           mode(thread["interactionMode"], input["interactionMode"], :interaction),
-         {:ok, workspace} <- resolve_workspace(thread, input["workspace"]) do
+           mode(caller["interactionMode"], input["interactionMode"], :interaction),
+         {:ok, workspace} <- resolve_workspace(caller, input["workspace"]) do
       task_id =
         request_task_id(thread["id"], input["clientRequestId"]) ||
           "node:subagent:" <> HalC2.Environment.uuid4()
@@ -146,12 +149,13 @@ defmodule HalC2.Orchestration.Delegation do
              else: {:error, "parent_not_active", "Parent run #{run_id} is not active."}
            ),
          :ok <- parent_node(parent, run, command["parentNodeId"]),
+         caller = Entities.in_run(thread, run),
          {:ok, runtime} <- mode(thread["runtimeMode"], command["runtimeMode"], :runtime),
          {:ok, interaction} <-
-           mode(thread["interactionMode"], command["interactionMode"], :interaction),
+           mode(caller["interactionMode"], command["interactionMode"], :interaction),
          selection = command["modelSelection"] || thread["modelSelection"],
          {:ok, runtime} <- HalC2.Mcp.Tools.offered(runtime, command["runtimeMode"], selection),
-         {:ok, workspace} <- resolve_workspace(thread, command["workspace"]) do
+         {:ok, workspace} <- resolve_workspace(caller, command["workspace"]) do
       with {:ok, _task_id} <-
              start(thread, run, %{
                "task" => command["task"],
@@ -252,7 +256,7 @@ defmodule HalC2.Orchestration.Delegation do
           text,
           "always",
           first["workspace"],
-          %{"followUpMessageId" => message_id}
+          Map.merge(%{"followUpMessageId" => message_id}, checkout(thread, first["workspace"]))
         )
 
       # A caller on its way to another machine hears of no task started here.
@@ -1123,6 +1127,14 @@ defmodule HalC2.Orchestration.Delegation do
     # Starting the caller's turn is an automatic action.
     wake? = not boot? and Application.get_env(:hal_c2, :auto_actions, true)
 
+    # A stop between a worktree and its caller hearing of it.
+    if boot? do
+      for %{"workspace" => "worktree", "childThreadId" => child_id} = task <-
+            StreamState.list(stream(parent_id), "subagent"),
+          task["checkout"] == nil and task["status"] not in @terminal and is_binary(child_id),
+          do: checkout_changed(child_id)
+    end
+
     for %{"origin" => "app_owned", "childThreadId" => child_id, "status" => status} = task <-
           StreamState.list(stream(parent_id), "subagent"),
         status not in @terminal and is_binary(child_id),
@@ -1551,7 +1563,8 @@ defmodule HalC2.Orchestration.Delegation do
   # provider's own wake) that a stop, a failure or a restart held waits for the user
   # to resume or discard it, so it is not work the task owes (upstream #17028). It
   # stays queued; the task ends from the run before it. A held message someone wrote
-  # still is: the caller hears of it (`held_queue/1`).
+  # still is: the caller hears of it (`held_queue/1`). So is a restart's continuation,
+  # which goes on with the task itself.
   defp owed_runs(child) do
     messages = StreamState.get(child, "message")
     child |> StreamState.list("run") |> Enum.reject(&held_wake?(messages, &1))
@@ -1559,6 +1572,9 @@ defmodule HalC2.Orchestration.Delegation do
 
   defp held_wake?(messages, %{"status" => "queued", "queueHeld" => true} = run) do
     case messages[run["userMessageId"]] do
+      %{"id" => "message:restart-continuation:" <> _} ->
+        false
+
       %{} = message ->
         message["notification"] != nil or message["delegatedCompletion"] != nil or
           message["providerWake"] == true
@@ -1625,7 +1641,7 @@ defmodule HalC2.Orchestration.Delegation do
         spec["task"],
         spec["completionWake"],
         elem(workspace, 0),
-        %{}
+        checkout(elem(workspace, 1), elem(workspace, 0))
       )
 
     case claimed do
@@ -1703,6 +1719,57 @@ defmodule HalC2.Orchestration.Delegation do
     Task:
     """
   end
+
+  @doc """
+  Has the caller's open tasks of the thread `child_id` say where it works now
+  (`checkout`), after its worktree was made, or it or its branch changed. Does nothing
+  for a thread that is no delegated task's. An ended task keeps what it ended with: its
+  worktree may be cleaned up since.
+  """
+  def checkout_changed(child_id) do
+    child = StreamState.get(stream(child_id), "thread")[child_id]
+
+    with %{"lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => parent_id}}
+         when is_binary(parent_id) <- child,
+         [_ | _] <- open_tasks_of(stream(parent_id), child_id) do
+      HalC2.Streams.transact(parent_id, :thread, fn state ->
+        changes =
+          for task <- open_tasks_of(state, child_id) do
+            Orchestration.upsert(state, "subagent", task["id"], fn task ->
+              task |> Map.delete("checkout") |> Map.merge(checkout(child, task["workspace"]))
+            end)
+          end
+
+        {Enum.reject(changes, &is_nil/1), :ok}
+      end)
+
+      # Another change of the child, between the read and the write above, may have been
+      # told already and undone by it.
+      now = StreamState.get(stream(child_id), "thread")[child_id]
+      place = &Map.take(&1 || %{}, ~w(worktreePath branch))
+      if place.(now) != place.(child), do: checkout_changed(child_id)
+    end
+
+    :ok
+  end
+
+  defp open_tasks_of(state, child_id) do
+    for %{"origin" => "app_owned", "childThreadId" => ^child_id} = task <-
+          StreamState.list(state, "subagent"),
+        task["status"] not in @terminal,
+        do: task
+  end
+
+  # Where a task's child works, from its thread or its launch strategy: a nil
+  # `worktreePath` is the project's own checkout. Nothing for a worktree of its own that
+  # is not there (yet).
+  defp checkout(%{"worktreePath" => path} = place, _kind) when is_binary(path),
+    do: %{"checkout" => %{"worktreePath" => path, "branch" => place["branch"]}}
+
+  defp checkout(_place, kind) when kind in ["worktree", "existing_worktree"], do: %{}
+
+  defp checkout(place, _kind),
+    do: %{"checkout" => %{"worktreePath" => nil, "branch" => place["branch"]}}
 
   defp update(parent_id, task_id, fields) do
     HalC2.Streams.transact(parent_id, :thread, fn state ->
@@ -2967,6 +3034,7 @@ defmodule HalC2.Orchestration.Delegation do
       |> put_resumes_at(resumes_at)
       |> put_blocked(blocked, thread_id)
       |> put_next(task, blocked)
+      |> put_stuck(task, AwaitedWorktree.stuck?(child, thread))
       |> put_latest(answer(child, task))
       |> then(&{&1, blocked})
     else
@@ -3019,6 +3087,11 @@ defmodule HalC2.Orchestration.Delegation do
 
   @running_next "Completion wakes this thread, so end your turn once your other work is done. Meanwhile, carry on with work that does not need its result. Do not wait on it or poll it."
   @by_message_next "The result reaches this thread as a message once this turn ends, so end your turn."
+
+  @worktree_missing_next "The thread's worktree could not be set up, so nothing in its queue starts. Retry the setup with hal_c2_queue_resume for that thread, or cancel the message with hal_c2_queue_cancel and give the work to a new task with delegate_task."
+
+  @doc "The hint for a message to a thread whose worktree could not be set up."
+  def worktree_missing_next, do: @worktree_missing_next
 
   @doc "The hint a result of a task still working carries: its completion wakes the caller."
   def running_next, do: @running_next
@@ -3348,6 +3421,19 @@ defmodule HalC2.Orchestration.Delegation do
          get_in(task, ["completionDelivery", "state"]) != "disposed",
        do: Map.put(status, "next", @running_next),
        else: status
+  end
+
+  # A follow-up nothing starts, as its child never got the worktree it works in.
+  defp put_stuck(status, task, stuck) do
+    if stuck and task["status"] not in @terminal do
+      Map.merge(status, %{
+        "workState" => "idle",
+        "worktreeMissing" => true,
+        "next" => @worktree_missing_next
+      })
+    else
+      status
+    end
   end
 
   defp subagent(thread_id, task_id), do: StreamState.get(stream(thread_id), "subagent")[task_id]

@@ -32,6 +32,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     AppliedModel,
     ContinuationRetry,
     Entities,
+    FileDiff,
     TurnWatch,
     UnreadSteers,
     Unrecorded,
@@ -40,6 +41,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   alias HalC2.JsonRpc.Connection
   alias HalC2.ProviderEnding
+  alias HalC2.PullRequests.GitHub
   alias HalC2.Subprocess.Durable
 
   @state_version 4
@@ -677,10 +679,10 @@ defmodule HalC2.Codex.ThreadRuntime do
     {:reply, :ok, %{state | turn: nil, leftover: Map.delete(leftover, :hold)}}
   end
 
-  def handle_call(:interrupt, _from, %{turn: %{native_turn_id: turn_id}} = state)
+  def handle_call(:interrupt, from, %{turn: %{native_turn_id: turn_id}} = state)
       when is_binary(turn_id) do
     # Stopping a goal's turn pauses the goal first: Codex would start the next one.
-    state = pause_goal(state)
+    {state, goal} = ask_goal_paused(state)
 
     # Asked, not awaited: an app-server that does not answer (frozen, throttled by the
     # kernel) must not hold this runtime or the thread's later actions behind the stop
@@ -704,9 +706,17 @@ defmodule HalC2.Codex.ThreadRuntime do
       )
     end
 
+    # Answered before anything is written: a write the store holds must not have a stop
+    # Codex was asked for read as one that could not be delivered (hal-c2#4348). The
+    # runtime's own stops (`nil`) wait for no answer.
+    if from, do: GenServer.reply(from, :ok)
+
     # Codex may never end the turn, and a stopped one's questions are not the user's to
     # answer (upstream #30695).
-    {:reply, :ok, cancel_requests(%{state | interrupting: turn_id, stopped: true})}
+    state =
+      %{state | interrupting: turn_id, stopped: true} |> put_goal(goal) |> cancel_requests()
+
+    if from, do: {:noreply, state}, else: {:reply, :ok, state}
   end
 
   # Between turns, stopping the thread stops the commands it left running.
@@ -2747,18 +2757,24 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   # A session Codex archived outside HAL-C2 (its own app, say) is unarchived
-  # and the fork tried once more; any other failure is the fork's own.
+  # and the fork tried once more, as is one Codex was too busy for or failed at;
+  # any other failure is the fork's own.
   defp fork_call(state, params, source) do
     case open_native(state, "thread/fork", params) do
       {:error, reason} = error ->
-        if archived_error?(reason) and unarchive(state, source) == :ok,
-          do: open_native(state, "thread/fork", params),
-          else: error
+        if passing_error?(reason) or
+             (archived_error?(reason) and unarchive(state, source) == :ok),
+           do: open_native(state, "thread/fork", params),
+           else: error
 
       result ->
         result
     end
   end
+
+  # Codex's app-server says it is overloaded, or that something went wrong inside it.
+  defp passing_error?(%{"code" => code}), do: code in [-32001, -32603]
+  defp passing_error?(_reason), do: false
 
   defp archived_error?(reason) do
     not ended?(reason) and
@@ -2799,7 +2815,8 @@ defmodule HalC2.Codex.ThreadRuntime do
   # A fork at a turn with no native reference (`trim`) is taken whole and then
   # trimmed (`trim_fork/4`); where neither way of cutting works the turn
   # fails saying so. Only the copy is ever cut; the source conversation
-  # keeps every turn.
+  # keeps every turn. A source Codex no longer has leaves the fork a new
+  # conversation, handed the thread.
   defp ensure_native_thread(state, %{fork: %{thread: source, turn: last} = fork} = turn) do
     state = state |> workers_only(turn) |> trusted(turn)
 
@@ -2814,10 +2831,14 @@ defmodule HalC2.Codex.ThreadRuntime do
       |> then(&if(copy?(fork[:path]), do: Map.put(&1, "path", fork.path), else: &1))
 
     case fork_call(state, params, source) do
-      {:ok, %{"thread" => %{"id" => id}}} -> trim_fork(state, fork, source, id)
-      {:error, reason} -> {:error, reason, state}
+      {:ok, %{"thread" => %{"id" => id}}} ->
+        state |> trim_fork(fork, source, id) |> forked(turn)
+
+      {:error, reason} ->
+        if not is_map_key(fork, :carried) and source_gone?(reason),
+          do: start_over(state, opened),
+          else: {:error, reason, state}
     end
-    |> forked(turn)
     |> opened_with(opened)
   end
 
@@ -2949,16 +2970,21 @@ defmodule HalC2.Codex.ThreadRuntime do
         {:error, @thread_in_use, state}
 
       recoverable_resume?(reason) ->
-        case start_native(state, params) do
-          {:ok, %{"thread" => %{"id" => id}} = reply} ->
-            {:ok, state |> opened(id, reply) |> started_thread(id) |> Map.put(:fresh_start, true)}
-
-          {:error, reason} ->
-            {:error, step_failure(:open_session, reason), state}
-        end
+        start_over(state, params)
 
       true ->
         {:error, step_failure(:resume_thread, reason), state}
+    end
+  end
+
+  # A new conversation in place of one Codex no longer has, which is handed the thread.
+  defp start_over(state, params) do
+    case start_native(state, params) do
+      {:ok, %{"thread" => %{"id" => id}} = reply} ->
+        {:ok, state |> opened(id, reply) |> started_thread(id) |> Map.put(:fresh_start, true)}
+
+      {:error, reason} ->
+        {:error, step_failure(:open_session, reason), state}
     end
   end
 
@@ -3083,6 +3109,13 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp recoverable_resume?(reason) do
     message = reason |> rpc_message() |> String.downcase()
     Enum.any?(@recoverable_resume, &String.contains?(message, &1))
+  end
+
+  # Whether `reason`, a refused fork's, says the source is gone, and not only the turn it
+  # was to be cut at.
+  defp source_gone?(reason) do
+    not ended?(reason) and recoverable_resume?(reason) and
+      not (reason |> rpc_message() |> String.downcase() |> String.contains?("turn"))
   end
 
   # The thread's settings, with HAL-C2's own MCP server for the agent when allowed.
@@ -3759,7 +3792,10 @@ defmodule HalC2.Codex.ThreadRuntime do
           }
 
         {"item/completed",
-         %{"item" => %{"type" => "fileChange", "id" => native, "changes" => [change | _]}}} ->
+         %{
+           "item" =>
+             %{"type" => "fileChange", "id" => native, "changes" => [_ | _] = changes} = item
+         }} ->
           %{
             entry
             | sub:
@@ -3767,8 +3803,8 @@ defmodule HalC2.Codex.ThreadRuntime do
                   entry.sub,
                   native,
                   "file_change",
-                  "completed",
-                  %{"fileName" => change["path"] || "file", "diffStr" => change["diff"] || ""}
+                  command_status(item),
+                  file_fields(changes)
                 )
           }
 
@@ -3881,8 +3917,10 @@ defmodule HalC2.Codex.ThreadRuntime do
           "toolName" => item["tool"]
         })
 
-    # Between turns only their states still land (a subagent finishing after
+    # Between turns only their models and states still land (a subagent finishing after
     # its parent's turn): nothing new is spawned for a turn that has ended.
+    state = named_models(state, item)
+
     if state.turn && not held?(state),
       do: state |> flush() |> spawned(item) |> subagent_states(item),
       else: subagent_states(state, item)
@@ -5690,21 +5728,27 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # Pauses an active goal, so Codex starts no more turns for it; one it starts
   # before it hears of the pause is stopped (`goal_stop`).
-  defp pause_goal(%{goal: %{"status" => "active"}, conn: conn} = state) when conn != nil do
+  defp pause_goal(state) do
+    {state, goal} = ask_goal_paused(state)
+    put_goal(state, goal)
+  end
+
+  # Has Codex pause an active goal, and returns the goal as it then is, for `put_goal/2`.
+  defp ask_goal_paused(%{goal: %{"status" => "active"}, conn: conn} = state) when conn != nil do
     state = %{state | goal_stop: true}
     params = %{"threadId" => state.native_thread_id, "status" => "paused"}
 
     case safe_call(conn, "thread/goal/set", params) do
       {:ok, %{"goal" => goal}} ->
-        put_goal(state, Goals.from_codex(goal))
+        {state, Goals.from_codex(goal)}
 
       other ->
         Logger.warning("codex goal not paused: #{inspect(other)}")
-        state
+        {state, state.goal}
     end
   end
 
-  defp pause_goal(state), do: state
+  defp ask_goal_paused(state), do: {state, state.goal}
 
   defp safe_call(conn, method, params) do
     Connection.call(conn, method, params, 10_000)
@@ -6232,7 +6276,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         else:
           state
           |> ensure_item(native, :file, fields)
-          |> finish_item(native, command_status(item), &Map.merge(&1, fields))
+          |> finish_item(native, command_status(item), &FileDiff.put(&1, fields))
 
     Map.put(
       state,
@@ -6376,7 +6420,8 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # A change's fields: every file it touches is listed on the item (a rename under its
   # new path, with where it came from), not only the first, and `diffStr` carries every
-  # file's diff, as the clients render that one string. None for a change with no files.
+  # file's diff, as the clients render that one string, counted when it reads as a patch.
+  # None for a change with no files.
   defp file_fields([]), do: %{}
 
   defp file_fields(changes) do
@@ -6395,7 +6440,15 @@ defmodule HalC2.Codex.ThreadRuntime do
       |> Enum.map(fn {change, detail} -> file_diff(change, detail) end)
       |> Enum.join()
 
-    %{"fileName" => hd(details)["path"], "diffStr" => diff, "changes" => details}
+    fields = %{"fileName" => hd(details)["path"], "diffStr" => diff, "changes" => details}
+
+    case FileDiff.patch(diff, nil) do
+      {_diff, added, removed} ->
+        Map.merge(fields, %{"additions" => added, "deletions" => removed})
+
+      nil ->
+        fields
+    end
   end
 
   # Codex sends each change's `diff` without file headers: bare `@@` hunks for
@@ -6405,8 +6458,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   # an add or delete has none of) and its content becomes a `+`/`-` hunk.
   defp file_diff(change, detail) do
     raw = if is_binary(change["diff"]), do: change["diff"], else: ""
-    path = detail["path"]
-    old = detail["oldPath"] || path
+    # Quoted as git quotes one, so that no path can start a header of its own.
+    new_path = GitHub.quote_path("b/" <> detail["path"])
+    old_path = GitHub.quote_path("a/" <> (detail["oldPath"] || detail["path"]))
 
     body =
       case detail["operation"] do
@@ -6419,9 +6473,9 @@ defmodule HalC2.Codex.ThreadRuntime do
       ""
     else
       """
-      diff --git a/#{old} b/#{path}
-      --- #{if detail["operation"] == "add", do: "/dev/null", else: "a/" <> old}
-      +++ #{if detail["operation"] == "delete", do: "/dev/null", else: "b/" <> path}
+      diff --git #{old_path} #{new_path}
+      --- #{if detail["operation"] == "add", do: "/dev/null", else: old_path}
+      +++ #{if detail["operation"] == "delete", do: "/dev/null", else: new_path}
       """ <> if(String.ends_with?(body, "\n"), do: body, else: body <> "\n")
     end
   end
@@ -6468,30 +6522,62 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp spawned(state, %{"tool" => "spawnAgent", "id" => id} = item) do
+    model = spawn_model(item)
     known = Map.get(state, :subagents, %{})
 
     subagents =
-      for thread <- item["receiverThreadIds"] || [],
-          is_binary(thread) and not is_map_key(known, thread),
-          into: known do
+      for thread <- spawn_receivers(item), not is_map_key(known, thread), into: known do
         sub =
           HalC2.Orchestration.NativeSubagent.start(state.turn.ids, "#{id}:#{thread}", %{
             "id" => thread,
             "prompt" => item["prompt"] || "",
             "title" => nil,
-            "model" => if(item["model"] in [nil, ""], do: nil, else: item["model"]),
+            "model" => model,
             # Codex names each subagent's own effort; none named is none, not the parent's.
             "reasoningEffort" =>
               if(item["reasoningEffort"] in [nil, ""], do: nil, else: item["reasoningEffort"])
           })
 
-        {thread, %{sub: sub, done: false, origin_run_id: state.turn.ids.run, mcp_calls: %{}}}
+        {thread,
+         %{
+           sub: sub,
+           done: false,
+           origin_run_id: state.turn.ids.run,
+           mcp_calls: %{},
+           model_unknown: model == nil
+         }}
       end
 
     Map.put(state, :subagents, subagents)
   end
 
   defp spawned(state, _item), do: Map.put_new(state, :subagents, %{})
+
+  defp spawn_model(item), do: if(item["model"] in [nil, ""], do: nil, else: item["model"])
+  defp spawn_receivers(item), do: Enum.filter(item["receiverThreadIds"] || [], &is_binary/1)
+
+  # Codex can start a subagent before it says which model runs it: the spawn's later
+  # report names it, also once the turn that spawned it ended. A report without one leaves
+  # what is known. An entry of an MC from before `model_unknown` does not say, and its
+  # record is asked (`name_model/2`).
+  defp named_models(state, %{"tool" => "spawnAgent"} = item) do
+    model = spawn_model(item)
+    known = Map.get(state, :subagents, %{})
+
+    named =
+      for thread <- spawn_receivers(item),
+          model != nil,
+          %{} = entry <- [known[thread]],
+          Map.get(entry, :model_unknown, true),
+          into: known do
+        HalC2.Orchestration.NativeSubagent.name_model(entry.sub, model)
+        {thread, Map.put(entry, :model_unknown, false)}
+      end
+
+    Map.put(state, :subagents, named)
+  end
+
+  defp named_models(state, _item), do: state
 
   @agent_status %{
     "pendingInit" => "pending",

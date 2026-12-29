@@ -80,10 +80,12 @@ defmodule HalC2.Flows do
   Turns a flow on or off. On, its `HalC2.Flows.Live` starts and arms its triggers; off,
   that cancels its run, drops what waited, disarms and stops. A flow whose Live cannot
   start stays on and says why (`triggerError`), and the GitHub poller starts it again
-  each round (`HalC2.Flows.GitHubPoll`).
+  each round (`HalC2.Flows.GitHubPoll`). One a webhook starts is not turned on where the
+  machine's policy turns webhook tasks off.
   """
   def set_enabled(id, enabled) when is_boolean(enabled) do
-    with {:ok, flow} <- update_flow(id, &switch(&1, enabled)) do
+    with :ok <- allowed(id, enabled),
+         {:ok, flow} <- update_flow(id, &switch(&1, enabled)) do
       # The task list hears the switch before arming tells it the next run,
       # so a flow turned on never shows as off with its next run.
       # In the Live either way, so a flow turned off and on at once is left as
@@ -107,6 +109,20 @@ defmodule HalC2.Flows do
   end
 
   def set_enabled(_id, _enabled), do: invalid("enabled is true or false.")
+
+  defp allowed(id, true) do
+    with message when is_binary(message) <-
+           HalC2.ManagedPolicy.Limits.switched_off("webhookTasks"),
+         %{"enabled" => false} <- get(id),
+         nodes = graph(Streams.state(stream_id(id))).nodes,
+         true <- Enum.any?(nodes, fn {_id, node} -> is_map(node["config"]["webhook"]) end) do
+      invalid(message)
+    else
+      _ -> :ok
+    end
+  end
+
+  defp allowed(_id, false), do: :ok
 
   @doc """
   Sets whether the flow `id`'s runs keep the values their triggers passed on, and what
@@ -1712,8 +1728,13 @@ defmodule HalC2.Flows do
   taking it: the run never began, and the timer holds the record until it can fire
   it again rather than count a failed run. A `Live` that stops after taking the run
   still fails it, so no run goes twice.
+
+  `tell`, `{pid, message}`, is sent the message once the run is taken: from then on
+  `fire_key` starts no other run, whatever stops.
   """
-  def scheduled(%{"flow" => %{"flowId" => flow_id, "nodeId" => node_id}} = task, fire_key) do
+  def scheduled(task, fire_key, tell \\ nil)
+
+  def scheduled(%{"flow" => %{"flowId" => flow_id, "nodeId" => node_id}} = task, fire_key, tell) do
     # A webhook delivery's prompt, filled in from its request, rides in the event.
     {payload, summary} =
       case task["webhookPrompt"] do
@@ -1738,7 +1759,8 @@ defmodule HalC2.Flows do
       summary: summary,
       own_summary: true,
       coalesce: true,
-      by_hand: by_hand
+      by_hand: by_hand,
+      tell: tell
     }
 
     with :ok <- started(),
@@ -1773,7 +1795,7 @@ defmodule HalC2.Flows do
     :exit, {_reason, {GenServer, :call, [HalC2.Flows.Lives | _]}} -> {:error, :not_started}
   end
 
-  def scheduled(_task, _fire_key), do: {:error, "The task names no flow."}
+  def scheduled(_task, _fire_key, _tell), do: {:error, "The task names no flow."}
 
   @doc false
   def schedule_claim_key(_flow_id, _node_id, _task, _fire_key, true), do: nil

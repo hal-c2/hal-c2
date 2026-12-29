@@ -37,6 +37,10 @@ import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import { v2Now, v2Projection, v2ThreadId } from "../state/orchestrationV2TestFixtures.ts";
 import {
+  ThreadHistoryController,
+  threadHistoryControllerLayer,
+} from "../state/threadHistoryController.ts";
+import {
   archiveThread,
   cancelQueuedRun,
   createProject,
@@ -50,7 +54,9 @@ import {
   reorderQueuedRun,
   revertThreadCheckpoint,
   settleThread,
+  startSideChat,
   startThreadTurn,
+  stopSubagent,
   stopThreadWithoutRun,
   unsettleThread,
   updateProject,
@@ -318,6 +324,37 @@ describe("V2 environment commands", () => {
     }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
   );
 
+  it.effect("asks for a fresh session only when the message is to start one", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [] });
+      const send = (id: string, freshSession?: boolean) =>
+        startThreadTurn({
+          commandId: CommandId.make(id),
+          threadId: v2ThreadId,
+          message: {
+            messageId: MessageId.make(`message-${id}`),
+            role: "user",
+            text: "Start over",
+            attachments: [],
+          },
+          ...(freshSession === undefined ? {} : { freshSession }),
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+      yield* send("fresh", true);
+      yield* send("plain");
+
+      expect(commands[0]).toMatchObject({
+        type: "message.dispatch",
+        freshSession: true,
+        deliveryIntent: "auto",
+      });
+      expect(commands[1]).not.toHaveProperty("freshSession");
+    }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
+  );
+
   it.effect("sends a selection base only with the model it was picked against", () =>
     Effect.gen(function* () {
       const commands: OrchestrationV2Command[] = [];
@@ -444,6 +481,7 @@ describe("V2 environment commands", () => {
         ["auto", "start_immediately"],
         ["steer", "start_immediately"],
         ["restart", "start_immediately"],
+        ["start", "start_immediately"],
       ] as const) {
         yield* startThreadTurn({
           commandId: CommandId.make(`command-${mode}`),
@@ -455,14 +493,16 @@ describe("V2 environment commands", () => {
             attachments: [],
           },
           runtimeMode: "full-access",
-          interactionMode: "default",
+          interactionMode: "plan",
           dispatchMode: mode,
         }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
 
         expect(commands.at(-1)).toMatchObject({
           type: "message.dispatch",
           dispatchMode: { type: expectedType },
-          ...(mode === "queue" ? {} : { deliveryIntent: mode }),
+          // The run keeps the mode the message was sent in, however long it waits.
+          interactionMode: "plan",
+          ...(mode === "queue" || mode === "start" ? {} : { deliveryIntent: mode }),
         });
       }
       expect(projectionRequests).toEqual([]);
@@ -702,6 +742,12 @@ describe("V2 environment commands", () => {
           targetThreadId: ThreadId.make("thread-fork"),
           runId: RunId.make("run-1"),
         }).pipe(provide);
+        yield* startSideChat({
+          commandId: CommandId.make("side-chat"),
+          sourceThreadId: v2ThreadId,
+          targetThreadId: ThreadId.make("thread-side"),
+          interactionMode: "plan",
+        }).pipe(provide);
         yield* mergeThreadBack({
           commandId: CommandId.make("merge"),
           sourceThreadId: ThreadId.make("thread-fork"),
@@ -752,6 +798,13 @@ describe("V2 environment commands", () => {
 
         expect(commands).toMatchObject([
           { type: "thread.fork", sourcePoint: { type: "run", runId: "run-1" } },
+          {
+            type: "thread.fork",
+            targetThreadId: "thread-side",
+            sourcePoint: { type: "latest_stable" },
+            sideChat: true,
+            interactionMode: "plan",
+          },
           { type: "thread.merge_back", sourcePoint: { type: "run", runId: "run-2" } },
           { type: "queued-run.reorder", runId: "run-3", beforeRunId: "run-4" },
           {
@@ -1103,6 +1156,31 @@ describe("V2 environment commands", () => {
     }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
   );
 
+  it.effect("a Stop that finds nothing left to stop hands the open thread what ended", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({
+        commands,
+        projects: [],
+        projection: v2Projection,
+      });
+      const controller = yield* ThreadHistoryController;
+      const adopted: OrchestrationV2ThreadProjection[] = [];
+      yield* controller.register(TARGET.environmentId, v2ThreadId, {
+        loadEarlier: () => Effect.succeed({ _tag: "noop" }),
+        adoptEnded: (mc) => Effect.sync(() => void adopted.push(mc)),
+      });
+
+      const result = yield* interruptThreadTurn({ threadId: v2ThreadId }).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      );
+
+      expect(result).toEqual({ sequence: 0 });
+      expect(commands).toEqual([]);
+      expect(adopted).toEqual([v2Projection]);
+    }).pipe(Effect.provide([TEST_CRYPTO_LAYER, threadHistoryControllerLayer])),
+  );
+
   it.effect("stops a thread with no run by sending the user's Stop without a run", () =>
     Effect.gen(function* () {
       const commands: OrchestrationV2Command[] = [];
@@ -1125,6 +1203,30 @@ describe("V2 environment commands", () => {
           commandId: "stop-without-run",
           threadId: v2ThreadId,
           stopDelegated: true,
+        },
+      ]);
+    }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),
+  );
+
+  it.effect("stops one subagent without naming a run to interrupt", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [], projectionRequests: [] });
+
+      yield* stopSubagent({
+        commandId: CommandId.make("stop-subagent"),
+        threadId: v2ThreadId,
+        runId: RunId.make("active-run"),
+        subagentId: NodeId.make("subagent-2"),
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+      expect(commands).toEqual([
+        {
+          type: "subagent.stop",
+          commandId: "stop-subagent",
+          threadId: v2ThreadId,
+          runId: "active-run",
+          subagentId: "subagent-2",
         },
       ]);
     }).pipe(Effect.provide(TEST_CRYPTO_LAYER)),

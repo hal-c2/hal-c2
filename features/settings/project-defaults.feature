@@ -123,7 +123,7 @@ Feature: Project defaults settings
     And no effort is offered for it until Claude can run
     And "Opus" stays the saved default model
   # Upstream #23615: a hidden project default model fell back to the catalog's first visible model instead of the global default.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: A hidden project default model falls back to the environment default
     Given "laptop" uses the default model "Sonnet"
     And "shop" overrides its default model with "Haiku"

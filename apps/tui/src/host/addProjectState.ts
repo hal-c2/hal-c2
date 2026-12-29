@@ -33,6 +33,7 @@ import {
   hasTrailingPathSeparator,
   inferProjectTitleFromPath,
 } from "@hal-c2/client-runtime/state/projects";
+import { resolvePastedPath } from "@hal-c2/shared/path";
 
 import type { ProjectAdder, TuiClient } from "../connection.ts";
 import { clip, wrapCells } from "../format.ts";
@@ -130,8 +131,6 @@ export interface AddProjectControllerOptions {
     readonly workspaceRoot: string;
     readonly machineId?: string;
   } | null;
-  /** Folder new paths start in (the add-project base directory setting). */
-  readonly baseDirectory: () => string | null;
   /** The environment's file system takes "Shop" and "shop" for one folder. */
   readonly foldsCase: () => boolean;
   /** The popover's inner width and the rows its content may take. */
@@ -155,6 +154,8 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   let index = 0;
   let listFocused = true;
   let discovery: SourceControlDiscoveryResult | null = null;
+  /** The folder new paths start in on the target machine (its `addProjectBaseDirectory`). */
+  let baseDirectory: string | null = null;
   let browse: {
     readonly directoryPath: string;
     readonly status: TuiAddProjectState["status"];
@@ -207,7 +208,9 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   };
   /** The typed path with the rest of the folder's name, as far as the listed folders agree on it. */
   const completedPath = () => {
-    const names = filtered().visibleEntries.map((entry) => entry.name);
+    const { visibleEntries, leading } = filtered();
+    if (leading.length === 0 && visibleEntries.length > 1) return query;
+    const names = (leading.length > 0 ? leading : visibleEntries).map((entry) => entry.name);
     const [first] = names;
     if (first === undefined) return query;
     if (names.length === 1) return appendBrowsePathSegment(query, first);
@@ -579,8 +582,25 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   const aim = (machine: AddProjectMachine) => {
     target = { ...machine };
     discovery = null;
+    baseDirectory = null;
     publishTo = null;
     const asked = target;
+    track(
+      adder()
+        .getServerConfig()
+        .then(
+          ({ settings }) => {
+            if (!flow || target !== asked) return;
+            const offered = getAddProjectInitialQuery(baseDirectory);
+            baseDirectory = settings.addProjectBaseDirectory;
+            // The folder list is open already, on the home folder nobody chose.
+            if (flow.step === "local" && query === offered)
+              setQuery(getAddProjectInitialQuery(baseDirectory), index);
+          },
+          // Paths start in the home folder.
+          () => {},
+        ),
+    );
     track(
       adder()
         .discoverSourceControl()
@@ -738,7 +758,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
 
   const destinationFor = (repository: string) =>
     getCloneDestinationPath(
-      getAddProjectInitialQuery(options.baseDirectory()),
+      getAddProjectInitialQuery(baseDirectory),
       getCloneDirectoryName(repository),
     );
 
@@ -834,7 +854,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
         return;
       }
       if (row.source === "local") {
-        go({ step: "local" }, getAddProjectInitialQuery(options.baseDirectory()));
+        go({ step: "local" }, getAddProjectInitialQuery(baseDirectory));
       } else if (row.source === "new") {
         go({ step: "name" }, "");
       } else {
@@ -897,7 +917,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
         case "project.add.input": {
           const text = field("text");
           if (flow && typeof text === "string" && text !== query) {
-            setQuery(text, isListStep() ? 0 : -1);
+            setQuery(isBrowseStep() ? resolvePastedPath(query, text) : text, isListStep() ? 0 : -1);
           }
           return true;
         }

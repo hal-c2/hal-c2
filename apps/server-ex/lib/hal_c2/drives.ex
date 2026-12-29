@@ -22,6 +22,8 @@ defmodule HalC2.Drives do
   alias HalC2.Orchestration.{Entities, Wake}
 
   @prefix "drive_watch:"
+  # The table of what `low/0` answers: building a client's config never waits for this server.
+  @low __MODULE__
   @check_ms :timer.minutes(1)
   @df_ms 10_000
   # The most minutes a mount that does not answer is left alone.
@@ -129,6 +131,23 @@ defmodule HalC2.Drives do
     GenServer.call(__MODULE__, {:seen, drives})
   end
 
+  @doc """
+  The drives below a limit a thread on this machine set, by mount, for every client of it,
+  each with the highest limit it is below and when it was read. One counts until it is a
+  tenth above the limit, as for the thread. A drive the last look could not read is not in
+  it: what it has free is not known.
+  """
+  @spec low() :: [map]
+  def low do
+    case :ets.lookup(@low, :low) do
+      [low: low] -> low
+      [] -> []
+    end
+  rescue
+    # The server is not running.
+    ArgumentError -> []
+  end
+
   # A drive counts as recovered a tenth above the limit, which it must be able to hold.
   defp reachable(%{total: total}, limit) when limit * 11 <= total * 10, do: :ok
   defp reachable(%{total: total}, _limit), do: {:error, "it holds only #{gb(total)}"}
@@ -145,12 +164,26 @@ defmodule HalC2.Drives do
 
   # `look` is the timer's look under way, `fresh` the watches made since the last look began,
   # `telling` the wakes on their way, each with its task, `silent` how many times in a row a
-  # mount did not answer and when it may be asked again.
+  # mount did not answer and when it may be asked again, `read` the drives of the last look
+  # and of the watches made since, by mount, each with the time, `heard` the low drives and
+  # their limits clients last heard of, nil when that was from another run.
   @impl true
   def init(nil) do
     {:ok, tasks} = Task.Supervisor.start_link()
 
-    {:ok, schedule(%{tasks: tasks, timer: nil, look: nil, fresh: [], telling: %{}, silent: %{}})}
+    :ets.new(@low, [:named_table, :protected])
+
+    {:ok,
+     schedule(%{
+       tasks: tasks,
+       timer: nil,
+       look: nil,
+       fresh: [],
+       telling: %{},
+       silent: %{},
+       read: %{},
+       heard: nil
+     })}
   end
 
   @impl true
@@ -164,14 +197,19 @@ defmodule HalC2.Drives do
     }
 
     case save(watch) do
-      :ok -> {:reply, :ok, schedule(%{state | fresh: [{thread_id, drive.mount} | state.fresh]})}
-      _ -> {:reply, {:error, "it could not be saved"}, state}
+      :ok ->
+        read = Map.merge(state.read, readings([drive]))
+        fresh = [{thread_id, drive.mount} | state.fresh]
+        {:reply, :ok, schedule(tell_clients(%{state | fresh: fresh, read: read}))}
+
+      _ ->
+        {:reply, {:error, "it could not be saved"}, state}
     end
   end
 
   def handle_call({:unwatch, thread_id, mount}, _from, state) do
     case Store.delete_meta(key(thread_id, mount)) do
-      :ok -> {:reply, :ok, state}
+      :ok -> {:reply, :ok, tell_clients(state)}
       _ -> {:reply, {:error, "it could not be saved"}, state}
     end
   end
@@ -214,7 +252,8 @@ defmodule HalC2.Drives do
         end
       end)
 
-    {:reply, :ok, state}
+    newer = Map.take(state.read, for({_thread, mount} <- state.fresh, do: mount))
+    {:reply, :ok, tell_clients(%{state | read: Map.merge(readings(drives), newer)})}
   end
 
   @impl true
@@ -239,6 +278,45 @@ defmodule HalC2.Drives do
     do: {:noreply, schedule(%{state | look: nil})}
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  # From a version whose clients did not hear of drives.
+  @impl true
+  def code_change(_old, state, _extra) do
+    if :ets.whereis(@low) == :undefined, do: :ets.new(@low, [:named_table, :protected])
+    {:ok, Map.merge(%{read: %{}, heard: nil}, state)}
+  end
+
+  defp readings(drives) do
+    at = DateTime.to_iso8601(DateTime.utc_now(:millisecond))
+    Map.new(drives, &{&1.mount, {&1, at}})
+  end
+
+  # Clients hear when a drive goes below a limit or recovers, not of each byte between.
+  defp tell_clients(state) do
+    below =
+      for watch <- watches(),
+          watch.told or watch.wake != nil,
+          is_map_key(state.read, watch.mount) and standing(watch) == :here,
+          do: watch
+
+    low =
+      for {mount, limits} <- Enum.sort(Enum.group_by(below, & &1.mount, & &1.limit)) do
+        {drive, at} = state.read[mount]
+
+        %{
+          "mount" => mount,
+          "freeBytes" => drive.free,
+          "totalBytes" => drive.total,
+          "limitBytes" => Enum.max(limits),
+          "readAt" => at
+        }
+      end
+
+    :ets.insert(@low, {:low, low})
+    heard = for drive <- low, do: {drive["mount"], drive["limitBytes"]}
+    if heard != state.heard, do: HalC2.Settings.notify_discovered()
+    %{state | heard: heard}
+  end
 
   defp schedule(%{timer: nil, look: nil} = state) do
     every = Application.get_env(:hal_c2, :drives_check_ms, @check_ms)

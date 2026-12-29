@@ -130,11 +130,12 @@ defmodule HalC2.Orchestration.CodexHistoryTest do
       hold = Path.join(dir, "hold-history")
       {_, 0} = System.cmd("mkfifo", [hold])
       id = handed(context, ["FAKE_CODEX_SILENT_INJECT_FILE=" <> hold])
-      first = dispatch(id, "and now?")
+      sent = Task.async(fn -> dispatch(id, "and now?") end)
       assert {"held\n", 0} = System.cmd("head", ["-n1", hold])
 
       # The runtime goes with the MC, and what starts next ends the run it left.
       stop_supervised!(HalC2.Codex.Supervisor)
+      first = Task.await(sent, HalC2.Test.Wait.ms())
       File.rm!(hold)
       start_supervised!({DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one})
       HalC2.Orchestration.Recovery.run()

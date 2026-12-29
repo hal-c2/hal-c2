@@ -324,12 +324,9 @@ defmodule HalC2.Steps.Space.Images do
 
   # --- the bytes -----------------------------------------------------------------------
 
-  step "the bytes of {string} can be fetched", %{args: [name]} = context do
-    {url, context} = sign(context, name)
-    assert {200, body} = fetch(context, url)
-    assert body == context.image_bytes[name]
-    context
-  end
+  step("the bytes of {string} can be fetched", %{args: [name]} = context,
+    do: assert_fetched(context, name)
+  )
 
   step "a signed address for {string}", %{args: [name]} = context do
     {url, context} = sign(context, name)
@@ -373,7 +370,19 @@ defmodule HalC2.Steps.Space.Images do
 
   # --- helpers -------------------------------------------------------------------------
 
-  defp add(context, space, name, bytes) do
+  @doc "Fetches the image `name` as a client does, and expects the bytes it was added with."
+  def assert_fetched(context, name) do
+    {url, context} = sign(context, name)
+    assert {200, body} = fetch(context, url)
+    assert body == context.image_bytes[name]
+    context
+  end
+
+  @doc """
+  Adds the image `name` to `space` as a client does. Its id is then in `context.image_ids`
+  and its bytes are in `context.image_bytes`.
+  """
+  def add(context, space, name, bytes \\ png()) do
     payload = %{"name" => name, "mimeType" => "image/png", "sizeBytes" => byte_size(bytes)}
 
     {%{"attachmentId" => upload, "relativeUrl" => url}, context} =

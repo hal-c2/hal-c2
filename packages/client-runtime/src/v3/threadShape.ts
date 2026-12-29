@@ -2,12 +2,14 @@ import {
   OrchestrationV2DomainEvent,
   OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadStreamItem,
+  RunId,
   type ThreadId,
 } from "@hal-c2/contracts";
 import { isOrchestrationV2TurnItemVisible } from "@hal-c2/shared/orchestrationV2Timeline";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
+import type { WindowCut } from "./clusterSocket.ts";
 import { applyPatch, type Patch } from "./patch.ts";
 
 /** One protocol-3 stream event: `[seq, kind, entityId, patch, atMillis]`. */
@@ -67,6 +69,8 @@ export class ThreadShapeFold {
   private updatedAt = 0;
   // The first run the MC sent (null: the thread's start); undefined without a window.
   private floor: number | null | undefined;
+  // The run at the floor, when the MC sent only the end of it.
+  private cut: WindowCut | undefined;
   // The newest offset the fold has seen (snapshot, page or event). Snapshots carry it,
   // so a page that finishes after later events does not move the sequence backwards.
   private offset = 0;
@@ -92,6 +96,8 @@ export class ThreadShapeFold {
     readonly at: number | null;
     /** Where the snapshot's window starts, as the MC says it; absent without a window. */
     readonly floor?: number | null;
+    /** The run at the floor, when the window starts inside it. */
+    readonly cut?: WindowCut | undefined;
   }): ReadonlyArray<OrchestrationV2ThreadStreamItem> {
     if (input.part === 0) {
       this.entities.clear();
@@ -105,35 +111,41 @@ export class ThreadShapeFold {
     // The MC repeats the floor on every part; the last one is the one that counts, as
     // for the socket's resume and the desktop, with part 0's as the fallback.
     if (input.floor !== undefined) this.floor = input.floor;
+    this.cut = input.cut;
     // A new snapshot replaces everything held, so its offset replaces the one seen.
     this.offset = input.offset;
     return this.snapshotItem(this.offset);
   }
 
   /**
-   * The runs before the window, as `page` frames bring them: once the last part is
-   * in, a snapshot of the thread with them, and where its window starts now.
+   * What comes before the window, as `page` frames bring it: once the last part is in,
+   * a snapshot of the thread with it, and where its window starts now. A page of a run
+   * held in part is all of the run before what is held, the few rows held of that
+   * already among them.
    */
   page(input: {
     readonly rows: ReadonlyArray<ShapeRow>;
     readonly done: boolean;
     readonly offset: number;
     readonly floor: number | null;
+    readonly cut?: WindowCut | undefined;
   }): ReadonlyArray<OrchestrationV2ThreadStreamItem> {
     this.pageRows.push(...input.rows);
     if (!input.done) return [];
     const older = new Map<string, Map<string, EntityJson>>();
     for (const [kind, id, entity] of this.pageRows.splice(0)) {
-      if (this.byKind(kind).has(id)) continue;
       let ofKind = older.get(kind);
       if (ofKind === undefined) older.set(kind, (ofKind = new Map()));
-      ofKind.set(id, entity);
+      // A row held already keeps what later events made of it, in the page's place.
+      ofKind.set(id, this.byKind(kind).get(id) ?? entity);
     }
-    // Entities keep creation order, and these were created before the ones held.
+    // Entities keep creation order, and these were created before the other ones held.
     for (const [kind, ofKind] of older) {
-      this.entities.set(kind, new Map([...ofKind, ...this.byKind(kind)]));
+      for (const [id, entity] of this.byKind(kind)) if (!ofKind.has(id)) ofKind.set(id, entity);
+      this.entities.set(kind, ofKind);
     }
     this.floor = input.floor;
+    this.cut = input.cut;
     this.offset = Math.max(this.offset, input.offset);
     return this.snapshotItem(this.offset);
   }
@@ -163,6 +175,14 @@ export class ThreadShapeFold {
           : {
               historyCursor: this.floor === null ? null : String(this.floor),
               hasMoreHistory: this.floor !== null,
+              ...(this.cut === undefined
+                ? {}
+                : {
+                    partialRun: {
+                      runId: RunId.make(this.cut.run),
+                      missingItems: this.cut.items,
+                    },
+                  }),
             }),
       },
     ];

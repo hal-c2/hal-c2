@@ -35,7 +35,7 @@
 # yourself" are fake_servers.py's. "mod pane run: CMD" is a mod that holds the Bash call
 # behind its terminal pane, which nobody answers; "mod pane shown" is one whose pane asks
 # for no input, and the turn goes on.
-import json, os, re, subprocess, sys, threading, time, uuid
+import base64, hashlib, json, os, re, subprocess, sys, threading, time, uuid
 
 import fake_codex_images  # the image its tools return
 
@@ -115,6 +115,15 @@ def markers_before(uid):
             found += 1
         uid = by_uuid[uid].get("parentUuid")
     return found
+
+# FAKE_CLAUDE_RESUME_FAILS_FILE: the next --resume ends at startup with the text of this file on
+# stderr, whatever became of the session, and takes the file away, so only one start does.
+resume_fails = os.environ.get("FAKE_CLAUDE_RESUME_FAILS_FILE")
+if resume_fails and "--resume" in sys.argv and os.path.exists(resume_fails):
+    with open(resume_fails) as f:
+        sys.stderr.write(f.read() + "\n")
+    os.remove(resume_fails)
+    sys.exit(1)
 
 if SESSIONS:
     folder = os.path.join(SESSIONS, "projects", re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()))
@@ -427,6 +436,11 @@ def ask_once():
     send({"type": "control_request", "request_id": "perm-once", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm -rf build"},
           "decision_reason": "rm -rf on a path Claude could not verify always asks", "decision_reason_type": "safetyCheck", "suppress_always_allow_rule": True,
           "permission_suggestions": [{"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "allow", "destination": "session"}]}})
+# Claude's check on a delete whose variable may be empty, which names the safe spelling.
+def ask_rm(perm):
+    send({"type": "control_request", "request_id": perm, "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "L=$TMPDIR/out; mkdir -p $L; rm -f $L/*"},
+          "decision_reason": "Dangerous rm operation on possibly-empty variable path: $L/* in `rm -f $L/*` (rewrite it as \"${L:?}\"/* or use a literal path)",
+          "decision_reason_type": "safetyCheck", "suppress_always_allow_rule": True}})
 
 
 for line in sys.stdin:
@@ -436,6 +450,12 @@ for line in sys.stdin:
         reply = msg["response"]["response"]
         if stopping and msg["response"].get("request_id") == stopping[0]:
             stop_hook_answered(reply)
+            continue
+        # "approve stubborn": told to rewrite the delete, it sends the same one again.
+        if msg["response"].get("request_id") == "perm-rm-first":
+            ask_rm("perm-rm")
+            continue
+        if msg["response"].get("request_id") == "perm-steered":
             continue
         # A cancelled approval interrupts the turn (the reply's interrupt flag).
         if reply.get("interrupt"):
@@ -715,6 +735,17 @@ for line in sys.stdin:
         with open(os.environ["FAKE_CLAUDE_PROMPT_LOG"], "a") as prompt_log:
             content = msg["message"]["content"]
             prompt_log.write(json.dumps(content if isinstance(content, str) else "".join(b.get("text", "") for b in content if isinstance(b, dict))) + "\n")
+    # $FAKE_CLAUDE_BLOCK_LOG records every user message as a JSON line: the session it came
+    # in and its blocks, a file by its kind, type and digest instead of its bytes.
+    if os.environ.get("FAKE_CLAUDE_BLOCK_LOG"):
+        content = msg["message"]["content"]
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else [
+            {"type": b["type"], "text": b["text"]} if b["type"] == "text" else
+            {"type": b["type"], "media_type": b["source"]["media_type"],
+             "sha256": hashlib.sha256(base64.b64decode(b["source"]["data"], validate=True)).hexdigest()}
+            for b in content]
+        with open(os.environ["FAKE_CLAUDE_BLOCK_LOG"], "a") as block_log:
+            block_log.write(json.dumps({"session": session, "blocks": blocks}) + "\n")
     # A steer while a foreground command runs waits for the command to end: Claude queues
     # it, and a stop before then drops it unread (Upstream #23807).
     if msg.get("priority") in ("now", "next") and foreground:
@@ -738,6 +769,11 @@ for line in sys.stdin:
         # check, which asks and forbids remembering the answer (Upstream #22546).
         if steer_text.startswith("ask once"):
             ask_once()
+            continue
+        # A steer "ask rewrite": the running turn's next tool call is a delete Claude's
+        # check names a safer spelling of. The turn runs on once it is answered.
+        if steer_text.startswith("ask rewrite"):
+            ask_rm("perm-steered")
             continue
         # Claude says it took the steer in.
         msg.get("uuid") and send({"type": "command_lifecycle", "session_id": session, "command_uuid": msg["uuid"], "state": "started"})
@@ -888,6 +924,19 @@ for line in sys.stdin:
             {"question": "Should I post the draft above?", "header": "Draft", "multiSelect": False,
              "options": [{"label": "Post it", "description": ""}, {"label": "Revise it", "description": ""}]}]}}})
         continue
+    # "think, then ask: TEXT": Claude thinks, writes TEXT for the user and asks a question.
+    # 5.1 and later send TEXT as a thinking block, earlier models as text (Upstream #18364).
+    if text.startswith("think, then ask: "):
+        said = text.removeprefix("think, then ask: ")
+        late = re.match(r"claude-[a-z]+-5-[1-9](?!\d)", running)
+        ask = {"questions": [{"question": "Which file?", "header": "File", "multiSelect": False,
+                              "options": [{"label": "a.txt", "description": ""}, {"label": "b.txt", "description": ""}]}]}
+        for block in [{"type": "thinking", "thinking": "Two files match."},
+                      {"type": "thinking", "thinking": said} if late else {"type": "text", "text": said},
+                      {"type": "tool_use", "id": f"ask-{turn}", "name": "AskUserQuestion", "input": ask}]:
+            send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}t", "model": running.split("[")[0], "role": "assistant", "content": [block]}})
+        send({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": ask}})
+        continue
     # A mod's terminal pane (Upstream #24320): the call it gates waits on input only Claude
     # Code's own terminal takes, so nothing more comes.
     if text.startswith("mod pane"):
@@ -958,7 +1007,8 @@ for line in sys.stdin:
         lifecycle("completed")
         continue
     # "compact, then wait": Claude starts compacting the conversation and stays at it.
-    if text.endswith("compact, then wait"):
+    # Files may come with it, which the message says after the user's text.
+    if re.sub(r"\s*\[Attached [^\]]*\]", "", text).endswith("compact, then wait"):
         lifecycle("started")
         compacting = True
         send({"type": "system", "subtype": "status", "status": "compacting", "session_id": session, "uuid": f"compacting-{turn}"})
@@ -1005,12 +1055,18 @@ for line in sys.stdin:
         send({"type": "assistant", "session_id": session, "parent_tool_use_id": None, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}b", "role": "assistant", "content": [{"type": "text", "text": "Fixing the last test"}]}})
         continue
     # "usage limit until EPOCH": the plan's five-hour window rejects the turn until then,
-    # a delegated task's included (read after its worker preamble).
+    # a delegated task's included (read after its worker preamble). "until unknown" names
+    # no reset time.
     if text.split("\nTask:\n")[-1].startswith("usage limit until "):
-        resets = int(text.rsplit(" ", 1)[1])
-        send({"type": "rate_limit_event", "session_id": session, "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": resets}})
-        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}l", "role": "assistant", "content": [{"type": "text", "text": "You've hit your limit"}]}})
-        send({"type": "result", "subtype": "success", "is_error": True, "result": "You've hit your limit", "session_id": session})
+        resets = text.rsplit(" ", 1)[1]
+        limit = {"status": "rejected", "rateLimitType": "five_hour"}
+        if resets != "unknown":
+            limit["resetsAt"] = int(resets)
+        send({"type": "rate_limit_event", "session_id": session, "rate_limit_info": limit})
+        # Claude Code writes this answer itself, so the turn used nothing.
+        zero = {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}l", "role": "assistant", "usage": zero, "content": [{"type": "text", "text": "You've hit your limit"}]}})
+        send({"type": "result", "subtype": "success", "is_error": True, "result": "You've hit your limit", "session_id": session, "usage": zero})
         continue
     if "long session" in text and "--resume" in sys.argv and "resume_return" in dialogs:
         send({"type": "control_request", "request_id": f"dialog-{turn}", "request": {"subtype": "request_user_dialog", "dialog_kind": "resume_return",
@@ -1552,6 +1608,14 @@ for line in sys.stdin:
     if text.startswith("approve once"):
         ask_once()
         continue
+    # "approve rewrite": a delete whose check names a safer spelling, asked about once;
+    # "approve stubborn" asks about the very same command a second time.
+    if text.startswith("approve rewrite"):
+        ask_rm("perm-rewrite")
+        continue
+    if text.startswith("approve stubborn"):
+        ask_rm("perm-rm-first")
+        continue
     # "approve future": an ask of a kind a newer Claude Code added, which HAL-C2 does
     # not know whether bypassing permissions would skip (#1536).
     if text.startswith("approve future"):
@@ -1566,8 +1630,13 @@ for line in sys.stdin:
             continue
         # Claude Code's request ids are unique; a resumed process must not reuse the first's.
         perm = f"perm-{uuid.uuid4().hex[:8]}" if "--resume" in sys.argv else "perm-1"
+        suggestions = [{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": cmd}], "behavior": "allow", "destination": "localSettings"}]
+        # "approve a mode too": it also suggests a broader mode for the session; "approve a
+        # mode only", nothing else.
+        if text.startswith("approve a mode"):
+            suggestions = (suggestions if "too" in text else []) + [{"type": "setMode", "mode": "bypassPermissions", "destination": "session"}]
         send({"type": "control_request", "request_id": perm, "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": cmd},
-              "permission_suggestions": [{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": cmd}], "behavior": "allow", "destination": "localSettings"}]}})
+              "permission_suggestions": suggestions}})
         continue
     # "question first" asks before it plans; the answer brings the plan.
     if "question first" in text:

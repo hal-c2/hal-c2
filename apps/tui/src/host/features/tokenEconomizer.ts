@@ -1,5 +1,5 @@
 import { wrapWords } from "../settingsSections.ts";
-import { environmentOf, type Machine } from "../sections/shared.ts";
+import { environmentOf, LOCAL, type Machine } from "../sections/shared.ts";
 import { threadKey } from "../sidebarState.ts";
 import { errorText, type Feature, type FeatureKit } from "./kit.ts";
 
@@ -75,16 +75,6 @@ interface Guard {
   readonly aborts?: number;
   readonly recent?: ReadonlyArray<Recent>;
 }
-
-const LOCAL: Machine = {
-  id: "local",
-  label: "This machine",
-  local: true,
-  online: true,
-  version: null,
-  capabilities: null,
-  host: null,
-};
 
 /** A redirect as the page lists it: when, what the guard did, and why. */
 export function recentLine(recent: Recent): string {
@@ -452,10 +442,12 @@ export function createTokenEconomizerFeature(kit: FeatureKit): Feature {
   };
 
   // The terminal's list holds the threads of every member it reaches, so a redirect's thread
-  // opens wherever it lives; one missing from the list is gone, or its machine is out of reach.
+  // opens wherever it lives; one missing from the list is gone, or its machine is out of reach,
+  // unless the list left settled threads out.
   const openThread = (threadId: string) => {
-    const known = kit.store.getState().shell?.threads.some((thread) => thread.id === threadId);
-    if (!known) {
+    const shell = kit.store.getState().shell;
+    const known = shell?.threads.some((thread) => thread.id === threadId);
+    if (!known && !shell?.settledLeftOut?.length) {
       kit.status(
         machine.local
           ? "That thread is no longer here."

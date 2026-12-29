@@ -10,6 +10,7 @@ defmodule HalC2.Plugins.Host do
   MC's own VM, which is why the consent says so (`runsCode`).
   """
 
+  alias HalC2.Orchestration.SideChat
   alias HalC2.Plugins
   alias HalC2.Plugins.Host.ThreadRelay
 
@@ -933,7 +934,8 @@ defmodule HalC2.Plugins.Host do
   (`HalC2.BrowserProfiles`). Needs `browserProfiles:writeCookies`, the listing
   included: a plugin lists the profiles to offer them as destinations, and no
   other read is offered — a profile's cookies are its signed-in sessions, and
-  writing is the whole of what a plugin may do with them.
+  writing is the whole of what a plugin may do with them. Where the machine's policy
+  turns the import off, both are refused, naming the organization; clearing is not.
 
     * `"list"` → `%{"profiles" => [%{"id", "name", "kind"}], "defaultProfileId"}`,
       the resolved profiles, built-ins first; the incognito one's `kind` says
@@ -955,11 +957,14 @@ defmodule HalC2.Plugins.Host do
     with :ok <- permit(id, "browserProfiles:writeCookies") do
       settings = HalC2.Settings.settings()
 
-      {:ok,
-       %{
-         "profiles" => HalC2.BrowserProfiles.resolved(settings),
-         "defaultProfileId" => HalC2.BrowserProfiles.default_profile_id(settings)
-       }}
+      if refusal = HalC2.BrowserProfiles.import_refusal(),
+        do: {:error, refusal},
+        else:
+          {:ok,
+           %{
+             "profiles" => HalC2.BrowserProfiles.resolved(settings),
+             "defaultProfileId" => HalC2.BrowserProfiles.default_profile_id(settings)
+           }}
     end
   end
 
@@ -1077,7 +1082,8 @@ defmodule HalC2.Plugins.Host do
   end
 
   @doc """
-  This MC's thread sidebar rows (`OrchestrationV2ThreadShell`), deleted ones left out,
+  This MC's thread sidebar rows (`OrchestrationV2ThreadShell`), deleted ones and side
+  chats left out,
   each with its project's title as `"projectTitle"` (nil when the project is unknown).
   Threads on other machines of the cluster are theirs to show.
   """
@@ -1086,7 +1092,7 @@ defmodule HalC2.Plugins.Host do
       {:ok,
        for(
          {{_mc, _}, {"thread", row}} <- HalC2.Shell.query(mc: :local, kind: "thread"),
-         row["deletedAt"] == nil,
+         row["deletedAt"] == nil and not SideChat.side_chat?(row),
          do: row
        )
        |> ThreadRelay.with_project_titles()}
@@ -1288,15 +1294,16 @@ defmodule HalC2.Plugins.Host do
 
   @doc """
   Why the sandbox of thread `thread_id` went before its agent was done, as a
-  sentence (a time, output, token or storage limit, a disk almost full, or that the
-  sandbox server could not tell), or nil.
+  sentence (a time, output, token or storage limit, storage that could not be measured, a
+  disk almost full, a lease that was lost, or that the sandbox server could not tell), or
+  nil.
   """
   def sandbox_ended(id, thread_id) do
     with :ok <- permit(id, "threads:create") do
       cond do
         HalC2.ReviewSandbox.opener(thread_id) == id ->
           case HalC2.ReviewSandbox.ended_settled(thread_id) do
-            reason when reason in ~w(time tokens storage disk) ->
+            reason when reason in ~w(time tokens storage unmeasured disk restart) ->
               HalC2.ReviewSandbox.ended_text(reason)
 
             :unsettled ->
@@ -1791,7 +1798,7 @@ defmodule HalC2.Plugins.Host do
        for(
          {{_mc, _}, {"thread", row}} <-
            HalC2.Shell.query(mc: :local, kind: "thread", where: %{"projectId" => project_id}),
-         row["deletedAt"] == nil,
+         row["deletedAt"] == nil and not SideChat.side_chat?(row),
          do:
            Map.take(
              row,

@@ -23,21 +23,34 @@ import {
   type PullRequestReviewerCandidatesInput,
   type PullRequestReviewerRequestInput,
   type PullRequestDetail,
+  type PullRequestDiffInput,
+  type PullRequestLinkedThreadsResult,
+  type PullRequestListState,
   type PullRequestListEntry,
   type PullRequestListProjectError,
   type PullRequestProviderSummary,
   type PullRequestRef,
   type PullRequestThreadReplyInput,
   type PullRequestThreadResolutionInput,
+  type ReviewBranchCommitsResult,
+  type ReviewCommit,
+  type ReviewCommitLinkResult,
   type ReviewDiffFileStat,
   type ReviewDiffPreviewSource,
   type SourceControlPublishRepositoryInput,
   type SourceControlPublishRepositoryResult,
   type ThreadId,
+  type ThreadPullRequestLink,
   type VcsCreateWorktreeResult,
   type VcsStatusResult,
 } from "@hal-c2/contracts";
-import { deleteProject, updateProject } from "@hal-c2/client-runtime/operations";
+import {
+  deleteProject,
+  linkThreadPullRequest,
+  unlinkThreadPullRequest,
+  updateProject,
+  watchThreadPullRequest,
+} from "@hal-c2/client-runtime/operations";
 import { EnvironmentSupervisor } from "@hal-c2/client-runtime/connection";
 import { request } from "@hal-c2/client-runtime/rpc";
 import * as Effect from "effect/Effect";
@@ -47,6 +60,17 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import type { TuiRuntime } from "./connection.ts";
 import { fetchPullRequestDiff, readPullRequestDiff } from "./pullRequestCode.ts";
 
+export type PullRequestLinkTarget = Pick<
+  ThreadPullRequestLink,
+  "host" | "repository" | "number" | "url"
+>;
+
+/** The kinds of news that wake a thread; `notifyPassing` adds checks that pass, not only fail. */
+export interface PullRequestNews {
+  readonly notify: NonNullable<ThreadPullRequestLink["notify"]>;
+  readonly notifyPassing: boolean;
+}
+
 /** A listing as the terminal needs it: rows, projects the MC could not read, and hosts it cannot reach. */
 export interface PullRequestListing {
   readonly entries: ReadonlyArray<PullRequestListEntry>;
@@ -54,6 +78,9 @@ export interface PullRequestListing {
   /** Only the providers that are not configured; `detail` says which credential is missing. */
   readonly providers: ReadonlyArray<PullRequestProviderSummary>;
 }
+
+/** A pull request's changes, or one commit of them. */
+export type PullRequestDiffRef = Omit<PullRequestDiffInput, "cursor">;
 
 export interface TuiFeatureClient {
   /** Write a workspace file (`projects.writeFile`). */
@@ -89,18 +116,22 @@ export interface TuiFeatureClient {
   readonly openPreview: (threadId: ThreadId, url: string) => Promise<PreviewSessionSnapshot>;
   readonly refreshPreview: (threadId: ThreadId, tabId: string) => Promise<void>;
   readonly closePreview: (threadId: ThreadId, tabId: string) => Promise<void>;
-  /** Read a checkout's status again now (`vcs.refreshStatus`). */
-  readonly refreshVcsStatus: (cwd: string) => Promise<VcsStatusResult>;
+  /** Read the status of a checkout of that project again now (`vcs.refreshStatus`). */
+  readonly refreshVcsStatus: (cwd: string, projectId?: ProjectId) => Promise<VcsStatusResult>;
   /** Create a branch and, by default, switch the checkout to it (`vcs.createRef`). */
   readonly createRef: (cwd: string, refName: string) => Promise<string>;
-  /** A new worktree on a new branch off `baseRef`; the server picks its path (`vcs.createWorktree`). */
+  /**
+   * A new worktree on a new branch off `baseRef`; the server picks its path (`vcs.createWorktree`).
+   * In a cluster `projectId` says whose checkout `cwd` is, here and in `removeWorktree`.
+   */
   readonly createWorktree: (
     cwd: string,
     baseRef: string,
     newRef: string,
+    projectId?: string,
   ) => Promise<VcsCreateWorktreeResult["worktree"]>;
   /** Remove a worktree's folder; its branch stays (`vcs.removeWorktree`). */
-  readonly removeWorktree: (cwd: string, path: string) => Promise<void>;
+  readonly removeWorktree: (cwd: string, path: string, projectId?: string) => Promise<void>;
   readonly initRepository: (cwd: string) => Promise<void>;
   /**
    * A pull request from a URL, a `gh pr checkout` line or `#number` (`git.resolvePullRequest`).
@@ -121,12 +152,31 @@ export interface TuiFeatureClient {
     },
     projectId: string | null,
   ) => Promise<GitPreparePullRequestThreadResult>;
-  /** The project's open pull requests (`pullRequests.list`), with what the MC could not read. */
-  readonly listPullRequests: (projectId: ProjectId) => Promise<PullRequestListing>;
+  /**
+   * The project's pull requests (`pullRequests.list`), the open ones unless told otherwise, with
+   * what the MC could not read. `query` has the hosts that can search text find more; one that
+   * can't answers unnarrowed, so its rows are left out.
+   */
+  readonly listPullRequests: (
+    projectId: ProjectId,
+    options?: { readonly state?: PullRequestListState; readonly query?: string },
+  ) => Promise<PullRequestListing>;
+  /** The threads working on a pull request (`pullRequests.linkedThreads`). */
+  readonly linkedThreads: (ref: PullRequestRef) => Promise<PullRequestLinkedThreadsResult>;
+  /** Links the pull request to the thread, whose news then wakes it (`thread.pull-request.link`). */
+  readonly linkPullRequest: (threadId: ThreadId, link: PullRequestLinkTarget) => Promise<void>;
+  readonly unlinkPullRequest: (threadId: ThreadId, link: PullRequestLinkTarget) => Promise<void>;
+  /** Chooses the news of a linked one that wakes the thread (`thread.pull-request-link.notify`). */
+  readonly watchPullRequest: (
+    threadId: ThreadId,
+    link: PullRequestLinkTarget,
+    /** All of it, none of it, or what the user chose. */
+    news: boolean | PullRequestNews,
+  ) => Promise<void>;
   /** One pull request with what its host and this viewer allow (`pullRequests.detail`). */
   readonly pullRequestDetail: (ref: PullRequestRef) => Promise<PullRequestDetail>;
   /** Its changes, every file with its line counts (`POST /api/pull-requests/diff`). */
-  readonly pullRequestDiff: (ref: PullRequestRef) => Promise<ReviewDiff>;
+  readonly pullRequestDiff: (ref: PullRequestDiffRef) => Promise<ReviewDiff>;
   /** Its conversation, the review threads in it (`pullRequests.activity`). */
   readonly pullRequestActivity: (ref: PullRequestRef) => Promise<PullRequestActivity>;
   /** Answer a review thread (`pullRequests.replyToThread`). */
@@ -167,6 +217,28 @@ export interface TuiFeatureClient {
     baseRef: string | null,
     ignoreWhitespace: boolean,
   ) => Promise<ReviewDiff>;
+  /*
+   * One commit at a time, only from an MC with the capability `commitDiffs`. `projectId` says
+   * whose machine `cwd` is on: two can have the same path.
+   */
+  /** The commits the checkout's branch has over its base (`review.getBranchCommits`). */
+  readonly branchCommits: (
+    cwd: string,
+    projectId: string | null,
+  ) => Promise<ReviewBranchCommitsResult>;
+  /** What one commit changed (`review.getCommitDiff`); rejects with what the MC says is amiss. */
+  readonly commitDiff: (
+    cwd: string,
+    sha: string,
+    ignoreWhitespace: boolean,
+    projectId: string | null,
+  ) => Promise<{ readonly commit: ReviewCommit; readonly diff: ReviewDiff }>;
+  /** The commit of the checkout's repository `url` is the address of (`review.getCommitLink`). */
+  readonly commitLink: (
+    cwd: string,
+    url: string,
+    projectId: string | null,
+  ) => Promise<ReviewCommitLinkResult["link"]>;
 }
 
 const text = (value: string) => TrimmedNonEmptyString.make(value);
@@ -290,15 +362,50 @@ export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
           ...(input.threadId ? { threadId: input.threadId } : {}),
         }),
       ),
-    listPullRequests: (projectId) =>
+    listPullRequests: (projectId, { state = "open", query } = {}) =>
       runtime.runPromise(
-        request(WS_METHODS.pullRequestsList, { state: "open", projectId }).pipe(
-          Effect.map(({ entries, errors, providers }) => ({
-            entries,
-            errors,
-            providers: providers.filter((provider) => !provider.configured),
-          })),
+        request(WS_METHODS.pullRequestsList, {
+          state,
+          projectId,
+          ...(query ? { query: text(query.slice(0, 200).trim()) } : {}),
+        }).pipe(
+          Effect.map(({ entries, errors, providers }) => {
+            const unsearched = new Set(
+              providers.filter((each) => !each.searchesOnHost).map((each) => each.host),
+            );
+            return {
+              entries: query ? entries.filter((entry) => !unsearched.has(entry.host)) : entries,
+              errors,
+              providers: providers.filter((provider) => !provider.configured),
+            };
+          }),
         ),
+      ),
+    linkedThreads: (ref) => runtime.runPromise(request(WS_METHODS.pullRequestsLinkedThreads, ref)),
+    linkPullRequest: (threadId, { host, repository, number, url }) =>
+      runtime.runPromise(
+        linkThreadPullRequest({
+          threadId,
+          host,
+          repository,
+          number,
+          url,
+          source: "manual",
+        }).pipe(Effect.asVoid),
+      ),
+    unlinkPullRequest: (threadId, { host, repository, number }) =>
+      runtime.runPromise(
+        unlinkThreadPullRequest({ threadId, host, repository, number }).pipe(Effect.asVoid),
+      ),
+    watchPullRequest: (threadId, { host, repository, number }, news) =>
+      runtime.runPromise(
+        watchThreadPullRequest({
+          threadId,
+          host,
+          repository,
+          number,
+          ...(typeof news === "boolean" ? { notify: news ? null : [] } : news),
+        }).pipe(Effect.asVoid),
       ),
     pullRequestDetail: (ref) => runtime.runPromise(request(WS_METHODS.pullRequestsDetail, ref)),
     pullRequestDiff: async (ref) => {
@@ -345,6 +452,28 @@ export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
           ...(baseRef === null ? {} : { baseRef: text(baseRef) }),
           ignoreWhitespace,
         }).pipe(Effect.map(({ sources }) => reviewSourceDiff(sources, baseRef))),
+      ),
+    branchCommits: (cwd) =>
+      runtime.runPromise(request(WS_METHODS.reviewGetBranchCommits, { cwd: FolderPath.make(cwd) })),
+    commitDiff: (cwd, sha, ignoreWhitespace) =>
+      runtime.runPromise(
+        request(WS_METHODS.reviewGetCommitDiff, {
+          cwd: FolderPath.make(cwd),
+          sha: text(sha),
+          ignoreWhitespace,
+        }).pipe(
+          Effect.map(({ commit, source }) => ({
+            commit,
+            // No file of a commit is untracked, so none is left out unsaid.
+            diff: { diff: source.diff, truncated: source.truncated, files: source.files ?? [] },
+          })),
+        ),
+      ),
+    commitLink: (cwd, url) =>
+      runtime.runPromise(
+        request(WS_METHODS.reviewGetCommitLink, { cwd: FolderPath.make(cwd), url }).pipe(
+          Effect.map(({ link }) => link),
+        ),
       ),
   };
 }

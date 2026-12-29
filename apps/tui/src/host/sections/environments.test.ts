@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 
 import { fakeClient, project, shell, thread } from "../../../features/support/fakeClient.ts";
-import { questionRequest } from "../../../features/support/threadWorld.ts";
+import { message, questionRequest } from "../../../features/support/threadWorld.ts";
 import type { Environments, KnownEnvironment } from "../../environments.ts";
 import { EnvironmentError, type McTarget, type PairingInput } from "../../mcDiscovery.ts";
 import { createHost, type HostOptions } from "../host.ts";
@@ -17,6 +17,9 @@ const environment = (key: string, more: Partial<KnownEnvironment> = {}): KnownEn
   machine: undefined,
   current: false,
   removable: true,
+  extendable: false,
+  learned: [],
+  origins: [`https://${key}`],
   ...more,
 });
 const target = (key: string) => ({ environmentId: key, label: key }) as McTarget;
@@ -244,6 +247,41 @@ describe("the environments page", () => {
     t.host.destroy();
   });
 
+  it("copies the MCP address once it is known how the environment is reached", async () => {
+    const copied: string[] = [];
+    const t = boot(["beast"], { copyToClipboard: (text) => copied.push(text) > 0 });
+    t.host.dispatch("settings.environments");
+    await t.settle();
+    await t.choose("environment-mcp-beast");
+    expect(copied).toEqual([]);
+    expect(t.get("status").text).toBe("Finding how beast is reached…");
+    t.asked[0]!.answer({ ...target("beast"), origin: "http://10.0.0.5:3773" });
+    await t.settle();
+    expect(copied).toEqual(["http://10.0.0.5:3773/mcp"]);
+    // The one in use is on the address of its connection.
+    await t.choose("environment-mcp-desk");
+    expect(copied[1]).toBe("https://desk/mcp");
+    expect(t.page().match(/Copy this command/g)).toHaveLength(1);
+    t.host.destroy();
+  });
+
+  it("copies nothing for a page that closed, and says when the terminal cannot copy", async () => {
+    const copied: string[] = [];
+    const t = boot(["beast"], { copyToClipboard: (text) => copied.push(text) < 0 });
+    t.host.dispatch("settings.environments");
+    await t.settle();
+    await t.choose("environment-mcp-beast");
+    t.host.dispatch("settings.environments");
+    await t.settle();
+    for (const { answer } of t.asked) answer(target("beast"));
+    await t.settle();
+    expect(copied).toEqual([]);
+    await t.choose("environment-mcp-beast");
+    expect(t.get("status").text).toContain("cannot copy");
+    expect(t.page()).toContain("claude mcp add");
+    t.host.destroy();
+  });
+
   it("is not offered without environments to choose from", () => {
     const t = boot([], { environments: undefined as never });
     expect(t.host.dispatch("settings.environments")).toBe(false);
@@ -369,6 +407,47 @@ describe("what the user has not sent", () => {
     expect(t.get("status").text).toContain("still being sent");
     t.host.destroy();
   });
+
+  it("holds it here offline too, as the MC could not be asked about it again", async () => {
+    const t = await sending();
+    t.emitConnection("reconnecting");
+    await t.open();
+    await t.choose("environment-beast");
+    expect(t.opened).toEqual([]);
+    expect(t.get("status").text).toContain("still being sent");
+    t.host.destroy();
+  });
+
+  for (const connection of ["connected", "reconnecting"] as const) {
+    it(`holds the client here while an edited queued message is saved, ${connection}`, async () => {
+      const queued = {
+        ...message("queued-a", "user", "fix typo", 5),
+        queued: { runId: "run-a", position: 1, held: false },
+      };
+      const t = boot(undefined, {}, { detail: { ...thread(), messages: [queued] } as never });
+      let refuse = (_error: Error) => {};
+      t.override("editQueued", () => new Promise((_, no) => (refuse = no)));
+      t.host.dispatch("composer.queue.edit", { runId: "run-a" });
+      t.host.dispatch("composer.text.set", { text: "fix all typos" });
+      t.host.dispatch("composer.submit");
+      await t.settle();
+      if (connection !== "connected") t.emitConnection(connection);
+      await t.open();
+      await t.choose("environment-beast");
+      expect(t.opened).toEqual([]);
+      expect(t.get("status").text).toContain("still being sent");
+
+      // Turned down, the edit is back in the prompt, and goes along with the drafts.
+      refuse(new Error("no room"));
+      await t.settle();
+      expect(t.get("composer").text).toBe("fix all typos");
+      await t.choose("environment-beast");
+      t.asked[0]!.answer(target("beast"));
+      await t.settle();
+      expect(t.opened).toEqual(["beast"]);
+      t.host.destroy();
+    });
+  }
 
   it("includes a first message that was turned down after its draft closed", async () => {
     const first = await sending();

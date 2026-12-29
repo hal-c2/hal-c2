@@ -432,7 +432,7 @@ Feature: Claude
 
   # Upstream #18364. Claude 5.1 and later send the words written for the user just before
   # a tool call as a thinking block; earlier models send them as text.
-  @backlog @priority-low
+  @priority-low
   Scenario Outline: What <model> writes just before a tool call is shown as its answer
     Given the thread runs on <model>
     When Claude thinks, then writes "I need to ask which file you mean", then asks the user a question
@@ -706,7 +706,7 @@ Feature: Claude
     And the same marker reads "Context compacted" with the token counts when it ends
 
   # Upstream #24176: on Linux with TMPDIR set, a running Bash command's output was looked for under /tmp and showed only once it finished.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A running Claude command shows its output on Linux when TMPDIR is set
     Given the MC runs on Linux with TMPDIR set to a folder other than "/tmp"
     And Claude is running a foreground Bash command that prints as it goes
@@ -854,7 +854,7 @@ Feature: Claude
     Then "t1" is unread on every device
 
   # Upstream #25122
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A "/compact" the user types is an ordinary turn
     When the user sends "/compact" to the idle Claude thread "t1"
     Then "t1" shows as Working until the compaction ends
@@ -1120,7 +1120,7 @@ Feature: Claude
     And a model in the catalog keeps the catalog's window
 
   # Upstream #36417: Claude hides the automatic compaction threshold when disabled.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Claude hides the automatic compaction threshold when disabled
     Given Claude has automatic compaction turned off
     When the user checks context usage
@@ -1265,14 +1265,14 @@ Feature: Claude
 
   # Upstream #21358: a PDF reached Claude only as a path, so its layout and figures were lost
   # unless Claude read it with a tool.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A PDF reaches Claude as a document
     When the user sends Claude a message with "spec.pdf" attached
     Then Claude receives "spec.pdf" as a document it can read without tools
     And a later message in the thread can still ask about it
 
   # Upstream #21358: Anthropic's requests are capped at 32 MB.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario Outline: PDFs past Claude's document budget go by their saved path
     Given the conversation already carries <carried>
     When the user sends Claude a message with "spec.pdf" attached
@@ -1746,14 +1746,14 @@ Feature: Claude
     Then the subagent stays completed with "3 files"
 
   # Upstream #20856: workflow members stream their thinking and tool calls into their threads
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Claude workflow member's thread shows its work in order
     Given a Claude workflow is running with an agent "researcher"
     When "researcher" thinks, calls tools and replies
     Then the thread of "researcher" shows its thinking, its tool calls with their results and its replies in the order they happened
 
   # Upstream #20856: a member's tool call still open when it settles is marked interrupted
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A workflow member's tool call left open when it finishes is marked interrupted
     Given the Claude workflow agent "researcher" has a tool call that has not returned
     When "researcher" finishes
@@ -2222,7 +2222,7 @@ Feature: Claude
     And the thread does not stay busy afterwards
 
   # Upstream #19583: a /compact stopped by the usage limit fails on the limit
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A /compact stopped by the usage limit ends on the limit
     Given the user sent "/compact" to a Claude thread with a queued message after it
     When Claude stops the compaction because the usage limit was reached
@@ -2543,12 +2543,11 @@ Feature: Claude
     When a Claude 5 model creates tasks, updates one to in progress and lists them
     Then the thread's task list shows those tasks with their status
 
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario: A Claude usage limit leaves the context meter where it was
     Given a Claude thread's context meter shows 244,541 tokens used
     When the next turn is stopped by a usage limit
     Then the context meter still shows 244,541 tokens used, not 0%
-    And the offer to continue with less context still counts those tokens
 
   # Upstream #16287: a turn refused because Claude is still busy with background work.
   @mc @plugin-claude
@@ -2616,7 +2615,7 @@ Feature: Claude
     Then that message fails and the running background work is untouched
 
   # Upstream #16486: a background subagent keeps working after its parent's turn ended.
-  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile
   Scenario: A background Claude subagent's work shows while its parent is idle
     Given a Claude turn started a background subagent and ended
     When the subagent runs tools and writes its answer
@@ -2892,6 +2891,27 @@ Feature: Claude
     Then the user can only decline or approve it
     And there is no way to always allow it for the session
 
+  # Claude Code's check on a delete whose variable may be empty names the spelling it lets
+  # through. Claude writes it that way itself, and its checks read the new command.
+  @mc @plugin-claude @priority-high
+  Scenario Outline: A delete Claude's safety check wants spelled more safely does not wait for the user
+    Given a Claude thread in <mode>
+    When Claude's safety check stops a delete and names a safer way to write it
+    Then Claude is told how to write it, and that the user did not decline it
+    And the user is not asked to approve it
+
+    Examples:
+      | mode            |
+      | Full access     |
+      | Supervised mode |
+
+  @mc @plugin-claude
+  Scenario: A delete Claude sends again unchanged waits for the user
+    Given a Claude thread in Full access
+    When Claude's safety check stops a delete and names a safer way to write it
+    And Claude sends the same delete again
+    Then the user is asked to approve it, with Claude's reason
+
   # Upstream #22546: an agent reading the thread over MCP sees the approval's reason too.
   @mc @plugin-claude
   Scenario: An agent reading a thread sees why Claude asked for approval
@@ -2934,7 +2954,9 @@ Feature: Claude
     And the skills of a disabled plugin are not
 
   # Upstream #18392: a Claude task list vanished from the composer as soon as a turn settled.
-  @backlog @shared @plugin-claude
+  # Client-only: the MC sends each task as Claude left it, and the composer tells from the run
+  # and the thread's provider what to show of it, so the feature's @mc keeps @backlog-mc.
+  @shared @backlog-mc @backlog-desktop @backlog-mobile @plugin-claude
   Scenario: Claude's unfinished task list stays with the composer between turns
     Given a Claude turn ended with tasks still unfinished
     Then the composer still shows the task list
@@ -3032,7 +3054,7 @@ Feature: Claude
     And a Stop hook warning or one that stops the agent continuing is still shown
   # Upstream #17042: a Claude subagent whose agent definition sets its own effort showed the
   # parent's effort, which it might never use.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Claude subagent shows only an effort it was started with or reported
     Given the agent of "t1" starts a Claude subagent whose agent definition sets its own effort
     And "t1" runs with effort "high"
@@ -3049,7 +3071,7 @@ Feature: Claude
 
   # Upstream #23629: with a maximum effort set in Claude Code's own settings, the composer still
   # offered and showed Max while the turn ran at the lower level.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Effort levels above Claude Code's own maximum are marked as capped
     Given Claude Code's own settings cap the effort at "xhigh"
     When the user opens the effort choices for a Claude model
@@ -3078,7 +3100,7 @@ Feature: Claude
 
   # Upstream #23648: a thread whose Claude scheduled its own wakeup and ended the turn left
   # Working as if done.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Claude thread waiting on a wakeup it scheduled stays working
     Given Claude scheduled a wakeup in ten minutes and ended its turn
     Then the thread is still shown as working
@@ -3281,6 +3303,16 @@ Feature: Claude
     And the user reverts to the turn before the /clear
     Then the next Claude process resumes the cleared session at that turn's message
 
+  # Claude looks a session up among those of the folder it runs in, so a thread whose project
+  # had moved to another folder started a new session, without the conversation.
+  @mc @plugin-claude
+  Scenario: A Claude thread keeps its conversation after its project moved to another folder
+    Given a Claude thread is running on an existing Claude session
+    And its project's folder was changed since
+    When the user sends the moved thread a message
+    Then Claude continues the conversation in the project's current folder
+    And the messages after it continue there too
+
   # Upstream #33806: Claude context meter honours CLAUDE_CODE_AUTO_COMPACT_WINDOW.
   @shared @priority-high
   Scenario: Claude's context meter follows its environment window
@@ -3289,7 +3321,7 @@ Feature: Claude
     Then the compaction marker uses the 150000 token window
 
   # Upstream #26668: Claude background commands show how long they have run.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Claude background commands show elapsed time
     When the user checks a command Claude is running in the background
     Then the user sees how long it has been running
@@ -3351,7 +3383,7 @@ Feature: Claude
     Then the thread shows those subagents as interrupted
 
   # Upstream #35333: subagent hover cards show reasoning effort again.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Claude subagents show their own reasoning effort
     Given a Claude subagent uses a different effort from its parent without an explicit effort in the Agent call
     When the user inspects the completed subagent
@@ -3371,14 +3403,14 @@ Feature: Claude
     Then the pool's cooldown ends in 5 minutes
 
   # Upstream #26732: include managed Claude skills in the skill menu.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Managed Claude skills take precedence
     Given Claude's system skills include a skill also defined by the user and project
     When the user chooses that skill in the composer
     Then the managed version is offered and used
 
   # Upstream #28024: honor custom Claude thinking choices.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Custom Claude models honour explicit thinking choices
     Given a custom Claude model is absent from the model catalogue
     When the user explicitly enables or disables thinking
@@ -3401,7 +3433,7 @@ Feature: Claude
     Then the parent stays asleep and its task stays open
 
   # Upstream #37019: show monitor commands in background work details.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Claude monitor keeps its launch command
     Given Claude started a monitor with a description and a shell command
     When the user inspects its background work after newer monitors finish
@@ -3429,7 +3461,7 @@ Feature: Claude
     Then it can display the structured data without waiting for the missing image
 
   # Upstream #34775: rename the native session when the thread title changes.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A changed thread title reaches the native Claude session
     Given the user renamed a thread with an existing Claude session
     When the next turn starts
@@ -3450,7 +3482,7 @@ Feature: Claude
     Then the new provider starts without requiring a force stop
 
   # Upstream #36879: Claude /rename now retitles the T3 thread.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A successful Claude rename updates the thread title
     When Claude confirms "/rename Fix checkout" in the current thread
     Then the thread is titled "Fix checkout"

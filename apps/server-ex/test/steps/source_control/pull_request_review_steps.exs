@@ -836,6 +836,49 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     context
   end
 
+  step "pull request {int} has more than 1000 files the user marked viewed on a host that keeps none",
+       %{args: [number]} = context do
+    paths = for n <- 1..1001, do: "src/f#{n}.ts"
+
+    context =
+      context
+      |> gitlab_merge_request(number)
+      |> put_in([:gitlab, :blobs], Map.new(["src/last.ts" | paths], &{&1, "blob-#{&1}"}))
+      |> answer_gitlab()
+      |> gl_mark_all(Enum.map(paths, &{&1, true}))
+
+    assert {:ok, nil} = context.reply
+    assert map_size(kept_marks()) == 1001
+    Map.put(context, :marked_paths, paths)
+  end
+
+  step "the user marks another file viewed", context do
+    gl_mark!(context, "src/last.ts")
+  end
+
+  # GitLab is asked only for a version the MC does not keep: of the 1002 files, the first two.
+  step "the MC keeps the versions of at most 1000 files, the ones asked about most recently",
+       context do
+    [first, second | recent] = context.marked_paths
+    before = versions_asked(context)
+    context = gl_mark_all(context, Enum.map(recent ++ ["src/last.ts"], &{&1, true}))
+    assert {:ok, nil} = context.reply
+    assert versions_asked(context) == before
+
+    context = gl_mark_all(context, Enum.map([first, second], &{&1, true}))
+    assert {:ok, nil} = context.reply
+    assert [asked] = versions_asked(context) -- before
+    assert asked =~ ~s("#{first}") and asked =~ ~s("#{second}")
+    context
+  end
+
+  defp versions_asked(context) do
+    for call <- World.cli_calls(context, "api graphql"),
+        line = Enum.join(call["args"], " "),
+        line =~ "blobs(",
+        do: line
+  end
+
   # `:store_hook`: the environment fails to store the mark of a path ending in `path`.
   def refuse_mark(path, :change_meta, key) do
     if String.ends_with?(key, path), do: raise("the record of viewed files is unreachable")
@@ -1989,6 +2032,56 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
       ]
     })
     |> Map.put(:commit, sha)
+  end
+
+  @first_commit String.duplicate("f1", 20)
+
+  # A commit, and its changes: https://docs.gitlab.com/api/commits/
+  step "a GitLab commit with no parent that changes {string} and does not add it",
+       %{args: [path]} = context do
+    commit = "/repository/commits/#{@first_commit}"
+
+    context
+    |> gitlab_conversation()
+    |> gl_listing("commits", [[gl_commit(@first_commit, "First", 5)]])
+    |> World.cli_rules([
+      %{
+        "cmd" => "glab",
+        "args" => ["#{commit}/diff?per_page=100&page=1"],
+        "stdout" => [gl_file(path, "@@ -1 +1 @@\n-old\n+new\n")]
+      },
+      %{
+        "cmd" => "glab",
+        "args" => ["#{commit} "],
+        "stdout" => %{"id" => @first_commit, "parent_ids" => []}
+      }
+    ])
+    |> Map.put(:commit, @first_commit)
+  end
+
+  step "the user expands the unchanged lines of {string} in that commit",
+       %{args: [path]} = context do
+    {reply, context} =
+      World.call(
+        context,
+        "pullRequests.diffFileContents",
+        Map.merge(context.gitlab.ref, %{
+          "commit" => context.commit,
+          "changeType" => "change",
+          "oldPath" => path,
+          "newPath" => path
+        })
+      )
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the user is told the commit reported no parent revision", context do
+    assert {:error, _, %{"detail" => detail}} = context.reply
+    assert detail == "Commit #{context.commit} reported no parent revision."
+    # Neither side was asked for: there is nothing to compare the file with.
+    assert World.cli_calls(context, "/repository/files/") == []
+    context
   end
 
   step "the user opens the code of that commit", context do
@@ -3615,6 +3708,9 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
       |> String.replace_suffix(".git", "")
 
     Map.merge(context, %{
+      pr_project: title,
+      pr_repository: repository,
+      pr_number: 7,
       host_ref: %{"projectId" => project.id, "repository" => repository, "number" => 7},
       host_root: project.root,
       host_calls: Enum.count(World.cli_calls(context), &(&1["cwd"] == project.root))

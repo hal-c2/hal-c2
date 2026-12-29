@@ -3,8 +3,8 @@
 # `mc-test-chunk.sh <k> <n>`, from apps/server-ex, k counting from 1.
 #
 # The MC tests job lost its runner mid-suite with no log at all (#2675). A step's log
-# reaches GitHub when the step ends, so the job runs the suite as n steps: the chunks that
-# finished keep their logs, and the one the runner died in names a few dozen files.
+# reaches GitHub when the step ends, so each chunk is a step of its own, a few to a job: the
+# chunks that finished keep their logs, and the one the runner died in names a few dozen files.
 # The slices are contiguous runs of the sorted file list, so a file stays in its chunk
 # until files are added or removed before it.
 set -euo pipefail

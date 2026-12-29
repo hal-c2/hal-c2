@@ -648,7 +648,7 @@ export function flowsSection(
     const long = field.type === "longText";
     const label = long ? `${field.label} (\\n starts a line)` : field.label;
     // A long text keeps the spaces it starts or ends with; other fields are trimmed.
-    host.ask({ label, value: shown, trim: !long }, (text) => {
+    host.ask({ label, value: shown, trim: !long, secret: field.type === "secret" }, (text) => {
       // An untouched field is not sent: it may hold a default, or a secret not shown.
       if (text === (long ? shown : shown.trim())) return;
       const parsed = parseFieldText(field, text);

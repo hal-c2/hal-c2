@@ -501,7 +501,7 @@ Feature: Usage
 
   # Upstream #28952: totals always counted every model. There is no control; the filter is set in
   # the environment's settings file or sent with the request.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Usage totals can be limited to some models
     Given turns on "orbit-1", "orbit-2" and "drift-9" in one environment
     And that environment's settings <filter>
@@ -753,7 +753,7 @@ Feature: Usage
     Then the MC prices that usage using the "opencode_go" rates rather than the bare model's rates
   # Upstream #35179: usage buckets estimated unpriced tokens from the share of unpriced records,
   # skewing unpriced token totals and cost per million tokens when record sizes differed.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Usage model details count the actual tokens of unpriced records
     Given a model has a small priced turn of 100 tokens and a large unpriced turn of 9,900 tokens
     When the user opens Usage and inspects that model's details
@@ -762,7 +762,7 @@ Feature: Usage
 
   # Upstream #35423: Claude 1-hour ephemeral cache writes were priced at the 5-minute cache write
   # rate instead of the 1-hour rate when the model's pricing table includes a 1-hour rate.
-  @mc @plugin-claude @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @plugin-claude @shared @backlog-desktop @backlog-mobile
   Scenario: Claude 1-hour cache writes are priced at the 1-hour rate
     Given a Claude transcript records 400,000 five-minute cache-write tokens and 600,000 one-hour cache-write tokens
     And the model has a distinct 1-hour cache-write rate
@@ -780,7 +780,7 @@ Feature: Usage
     And once the archived transcript is read, its stale uncompressed cache entry is replaced with no stale warning
 
   # Upstream #25711: show saved totals before scanning history.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Saved usage totals appear while history refreshes
     Given the MC has saved usage records and prices
     When the user opens Usage during a history scan
@@ -788,14 +788,14 @@ Feature: Usage
     And current totals replace them when the scan finishes
 
   # Upstream #36367: a repeated Codex usage snapshot adds no second charge.
-  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile
   Scenario: A repeated Codex usage snapshot adds no second charge
     Given Codex repeats an earlier cumulative total after newer usage records
     When the user checks the usage report
     Then the repeated snapshot adds no tokens and later increases count only once
 
   # Upstream #36727: keep default-home history after the default account moves.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Moving the default account keeps earlier usage
     Given the provider's default home contains usage history
     When the user changes the default account to use another home

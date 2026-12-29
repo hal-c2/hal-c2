@@ -36,9 +36,10 @@ defmodule HalC2.Test.Mc do
     # (`config :hal_c2, wsl:` stands in for its kernel), so it starts with neither.
     :persistent_term.erase({HalC2.Wsl, :host})
     :persistent_term.erase({HalC2.Wsl, :failed_at})
+    # Nor the identity of the scenario before it: it makes its own, or reads its home's.
+    :persistent_term.erase({HalC2.Environment, :id})
 
     unless is_binary(spec) do
-      :persistent_term.erase({HalC2.Environment, :id})
       :ok = HalC2.Application.prepare_files(Keyword.get(opts, :migration, []))
     end
 
@@ -359,6 +360,26 @@ defmodule HalC2.Test.Mc do
   # --- added by W4 (terminal) ---
 
   @doc """
+  Makes this VM distributed on first use, under the scenario's running MC. An MC has its
+  name before its shell starts, so the shell starts again under the new one: the rows it
+  wrote so far are under the old, where nothing looks for them.
+  """
+  def distribute do
+    unless :erlang.is_alive() do
+      {_, 0} = System.cmd("epmd", ["-daemon"])
+      name = :"hal_c2_features#{System.unique_integer([:positive])}@127.0.0.1"
+      {:ok, _} = :net_kernel.start(name, %{name_domain: :longnames})
+
+      if Process.whereis(HalC2.Shell) do
+        :ok = Supervisor.terminate_child(HalC2.Shell.Supervisor, HalC2.Shell)
+        {:ok, _} = Supervisor.restart_child(HalC2.Shell.Supervisor, HalC2.Shell)
+      end
+    end
+
+    :ok
+  end
+
+  @doc """
   Starts a second MC joined to this one: a `:peer` VM running the whole app in
   its own home under the scenario's `mc.home`. This VM becomes distributed on
   first use. Returns the peer's MC name; the peer stops when the scenario ends.
@@ -367,11 +388,22 @@ defmodule HalC2.Test.Mc do
   the scenario stop the MC itself (`:init.stop/0`) and still clean up after it.
   """
   def start_peer(mc, opts \\ []) do
-    unless :erlang.is_alive() do
-      {_, 0} = System.cmd("epmd", ["-daemon"])
-      name = :"hal_c2_features#{System.unique_integer([:positive])}@127.0.0.1"
-      {:ok, _} = :net_kernel.start(name, %{name_domain: :longnames})
-    end
+    name = peer_vm(opts)
+
+    HalC2.Test.PeerEnv.start_mc(
+      &:erpc.call(name, &1, &2, &3),
+      [start_mc: true, home: Path.join(mc.home, "peer"), port: 0] ++ Keyword.get(opts, :env, [])
+    )
+
+    name
+  end
+
+  @doc """
+  The VM of a second MC with none started yet, for a step that watches one start
+  (`HalC2.Test.PeerEnv.start_mc/2`). Takes `:stoppable` as `start_peer/2` does.
+  """
+  def peer_vm(opts \\ []) do
+    distribute()
 
     {:ok, peer, name} =
       :peer.start(%{
@@ -383,12 +415,6 @@ defmodule HalC2.Test.Mc do
       })
 
     ExUnit.Callbacks.on_exit(fn -> :peer.stop(peer) end)
-
-    HalC2.Test.PeerEnv.start_mc(
-      &:erpc.call(name, &1, &2, &3),
-      [start_mc: true, home: Path.join(mc.home, "peer"), port: 0] ++ Keyword.get(opts, :env, [])
-    )
-
     name
   end
 
@@ -1039,6 +1065,26 @@ defmodule HalC2.Test.Mc.World do
     end
   end
 
+  @doc """
+  Moves a project (`project/2`) to a copy of its folder, as a user who changes the folder
+  does, and returns the new one.
+  """
+  def move_project(context, title \\ nil) do
+    project = project(context, title)
+    moved = HalC2.Test.Mc.tmp_dir(context.mc, "moved")
+    File.cp_r!(project.root, moved)
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => project.id,
+        "workspaceRoot" => moved
+      })
+
+    await_row(project.id, &(&1["workspaceRoot"] == moved))
+    moved
+  end
+
   @doc "Creates an idle thread in `project` (a title, or nil for the only project)."
   def create_thread(context, title, project \\ nil, fields \\ %{}) do
     id = fields["threadId"] || "th-#{slug(title)}-#{System.unique_integer([:positive])}"
@@ -1185,6 +1231,18 @@ defmodule HalC2.Test.Mc.World do
     case HalC2.Shell.row(node(), id) do
       {_kind, row} -> if fun.(row), do: row, else: await_next_row(id, fun, timeout, row)
       nil -> await_next_row(id, fun, timeout, nil)
+    end
+  end
+
+  @doc """
+  Forgets the rows told so far. `await_row/3` also takes a row told before it was called,
+  so call this before a change whose outcome an older row looks like.
+  """
+  def forget_rows do
+    receive do
+      {:hal_c2_shell, {:rows, _, _}} -> forget_rows()
+    after
+      0 -> :ok
     end
   end
 
@@ -1341,6 +1399,7 @@ defmodule HalC2.Test.Mc.World do
     )
 
     put_env("ANDROID_HOME", sdk)
+    put_env("SERVE_EMU_FFMPEG", Path.join(support, "fake_ffmpeg.sh"))
     Mc.ensure(HalC2.Settings)
     context
   end
@@ -3860,6 +3919,25 @@ defmodule HalC2.Test.Mc.World do
   end
 
   @doc """
+  Has the agent of `title`'s running Codex turn ask with `method`, as the (fake) app-server
+  sends it, and waits until the thread's sidebar row holds the request; returns its id.
+  """
+  def codex_ask(context, title, method, params) do
+    {pid, runtime} = codex_runtime(context, title)
+    rpc = System.unique_integer([:positive])
+    params = Map.put(params, "itemId", "item-#{rpc}")
+    send(pid, {:json_rpc, runtime.conn, {:request, rpc, method, params}})
+    id = "runtime-request:codex:item-#{rpc}"
+
+    await_state(context, title, fn state ->
+      get_in(HalC2.StreamState.get(state, "runtime-request"), [id, "status"]) == "pending"
+    end)
+
+    :ok = HalC2.Streams.flush_shell(thread_id(context, title))
+    id
+  end
+
+  @doc """
   Ends the thread's running Codex turn as completed, as the (fake) app-server does
   when the agent finishes on its own; returns the context. A Stop would hold the queue.
   """
@@ -3910,6 +3988,48 @@ defmodule HalC2.Test.Mc.World do
     System.put_env("FAKE_CLAUDE_PROMPT_LOG", log)
     ExUnit.Callbacks.on_exit(fn -> System.delete_env("FAKE_CLAUDE_PROMPT_LOG") end)
     Map.put(context, :claude_log, log)
+  end
+
+  @doc """
+  Makes the fake Claude log the blocks of every user message it receives from now on, and
+  the session it came in, for `claude_messages/1`; returns the context. The fake keeps
+  transcripts in a Claude home of the scenario's own, so a process is in an earlier one's
+  session only when it was started to resume it.
+  """
+  def log_claude_blocks(context) do
+    put_os_env("CLAUDE_CONFIG_DIR", Mc.tmp_dir(context.mc, "claude-home"))
+    put_os_env("FAKE_SESSIONS", "1")
+    log = Path.join(Mc.tmp_dir(context.mc, "claude-blocks"), "blocks.jsonl")
+    System.put_env("FAKE_CLAUDE_BLOCK_LOG", log)
+    ExUnit.Callbacks.on_exit(fn -> System.delete_env("FAKE_CLAUDE_BLOCK_LOG") end)
+    Map.put(context, :claude_blocks, log)
+  end
+
+  @doc """
+  The user messages Claude received since `log_claude_blocks/1`, oldest first: each its
+  `"session"` and `"blocks"`, in which a file is its type and the `"sha256"` of its bytes.
+  """
+  def claude_messages(context) do
+    case File.read(context.claude_blocks) do
+      {:ok, text} -> json_lines(text)
+      {:error, :enoent} -> []
+    end
+  end
+
+  @doc "Uploads a file to the MC, as a client does before it sends the message naming it."
+  def upload(name, mime, bytes) do
+    image? = String.starts_with?(mime, "image/")
+    id = "pending-#{HalC2.Environment.uuid4()}"
+    File.mkdir_p!(HalC2.Attachments.dir())
+    File.write!(Path.join(HalC2.Attachments.dir(), id <> Path.extname(name)), bytes)
+
+    %{
+      "type" => if(image?, do: "image", else: "file"),
+      "id" => id,
+      "name" => name,
+      "mimeType" => mime,
+      "sizeBytes" => byte_size(bytes)
+    }
   end
 
   @doc """

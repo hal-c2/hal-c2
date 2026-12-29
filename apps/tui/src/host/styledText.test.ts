@@ -6,7 +6,9 @@ import { linkifyTimelineUrls } from "../timelineLinks.ts";
 import type { MermaidRenderResult } from "@hal-c2/contracts";
 
 import {
+  chipFile,
   chunk,
+  fileLink,
   inlineMarkdown,
   markdownBlockLines,
   markdownLines,
@@ -14,6 +16,7 @@ import {
   plainText,
   sliceChunks,
   styled,
+  withLinkLabels,
   wrapChunks,
 } from "./styledText.ts";
 
@@ -137,6 +140,110 @@ describe("markdownLines", () => {
 
   it("never links inside inline code", () => {
     expect(links("Run `curl https://example.com/api` now")).toEqual([]);
+  });
+});
+
+describe("blocks inside other blocks", () => {
+  const drawn = (markdown: string, width = 40) => markdownBlockLines(markdown, THEME, width);
+  const texts = (markdown: string, width?: number) =>
+    drawn(markdown, width).map((line) => plainText(line.text));
+
+  it("takes the quote's bar and the list's indent out of the code", () => {
+    const quoted = drawn("> See:\n> ```ts\n> a  \n>\n> b\n> ```\n> done");
+    expect(quoted.map((line) => [plainText(line.text), line.code?.source])).toEqual([
+      ["│ See:", undefined],
+      ["│ a  ", "a  \n\nb"],
+      ["│ ", "a  \n\nb"],
+      ["│ b", "a  \n\nb"],
+      ["│ done", undefined],
+    ]);
+    const nested = drawn("- one\n  - two\n    ```sh\n    ls\n      -a\n    ```\n- three");
+    expect(nested.flatMap((line) => line.code?.source ?? [])).toEqual(["ls\n  -a", "ls\n  -a"]);
+    expect(plainText(nested.at(-1)!.text)).toBe("- three");
+  });
+
+  it("ends a quoted code block with its quote", () => {
+    expect(texts("> ```\n> a\nafter")).toEqual(["│ a", "", "after"]);
+  });
+
+  it.each([
+    ["a reply", "", ""],
+    ["a quote", "> ", "> "],
+    ["a list item", "1. Run:\n   ", "   "],
+    ["a nested list item", "- one\n  - two\n    ", "    "],
+    ["a list item in a quote", "> - one\n>   ", ">   "],
+  ])("keeps a deeper fence inside the code of %s", (_place, first, rest) => {
+    const code = [
+      "def f():",
+      '    """',
+      "    ```",
+      "    f()",
+      "    ```",
+      '    """',
+      "    return 1",
+    ];
+    const markdown = `${first}\`\`\`python\n${code.map((line) => rest + line).join("\n")}\n${rest}\`\`\`\n\nAfter it.`;
+    const lines = drawn(markdown, 60);
+    const blocks = lines.filter((line) => line.code);
+    expect(blocks.map((line) => line.code!.source)).toEqual(code.map(() => code.join("\n")));
+    expect(blocks[0]!.code).toMatchObject({ index: 0, closed: true });
+    expect(plainText(lines.at(-1)!.text)).toBe("After it.");
+    expect(lines.at(-1)!.code).toBeUndefined();
+  });
+
+  it("starts a code block on its list item's own line", () => {
+    const address = "https://example.com";
+    const lines = drawn(
+      linkifyTimelineUrls(`1. \`\`\`sh\n   curl ${address}\n   \`\`\`\n2. See ${address}`),
+    );
+    expect(lines.map((line) => [plainText(line.text), line.code?.source])).toEqual([
+      ["1.", undefined],
+      [`   curl ${address}`, `curl ${address}`],
+      ["", undefined],
+      [`2. See ${address}`, undefined],
+    ]);
+  });
+
+  it("closes a fence that is as deep as the one that opened it", () => {
+    for (const markdown of [
+      "- one\n      ```\n      a\n      ```\nafter",
+      "- one\n\t```\n\ta\n\t```\nafter",
+      "```\na\n   ```\nafter",
+    ]) {
+      const lines = drawn(markdown);
+      expect(lines.flatMap((line) => line.code?.source ?? [])).toEqual(["a"]);
+      expect(plainText(lines.at(-1)!.text)).toBe("after");
+    }
+  });
+
+  it.each([
+    ["a quote", "> See:\n> ", "> "],
+    ["a list item two levels down", "- one\n  - two\n    ", "    "],
+    ["a list item in a quote", "> - one\n>   - two\n>     ", ">     "],
+  ])("leaves addresses and brackets in the code of %s as they are", (_place, first, rest) => {
+    const code = ["curl https://example.com", "open www.example.com", "echo [x] *a*"];
+    const markdown = `${first}\`\`\`sh\n${code.map((line) => rest + line).join("\n")}\n${rest}\`\`\`\n\nSee [x] at https://example.com\n\n[x]: https://x.example`;
+    const lines = drawn(linkifyTimelineUrls(markdown), 60);
+    const blocks = lines.filter((line) => line.code);
+    expect(blocks[0]!.code!.source).toBe(code.join("\n"));
+    expect(
+      blocks.map((line) =>
+        plainText(line.text)
+          .trimStart()
+          .replace(/^│ +/, ""),
+      ),
+    ).toEqual(code);
+    expect(lines.at(-1)!.text.chunks.flatMap((part) => part.link?.url ?? [])).toEqual([
+      "https://x.example",
+      "https://example.com",
+    ]);
+  });
+
+  it("breaks a table cell between the characters of a script without spaces", () => {
+    const rows = texts("| 名前 | b |\n|---|---|\n| 線性代數考試線性代數考試 | word |", 24);
+    expect(rows.every((row) => Bun.stringWidth(row) <= 24)).toBe(true);
+    expect(rows.join("").match(/[線性代數考試]/gu)).toHaveLength(12);
+    expect(rows.some((row) => row.includes("word"))).toBe(true);
   });
 });
 
@@ -352,7 +459,8 @@ describe("inlineMarkdown", () => {
   });
 
   it("links the web, mail and paths, but no other scheme and no network path", () => {
-    const linked = (url: string) => inlineMarkdown(`[x](${url})`, THEME).some((part) => part.link);
+    const linked = (url: string) =>
+      inlineMarkdown(`[x](${url})`, THEME).some((part) => part.link || chipFile(part));
     for (const url of ["https://a.dev", "mailto:dev@a.dev", "src/cart.ts", "/etc/hosts"])
       expect(linked(url)).toBe(true);
     for (const url of [
@@ -376,11 +484,103 @@ describe("inlineMarkdown", () => {
       expect(linked(url)).toBe(false);
   });
 
+  const chipsOf = (markdown: string) =>
+    Object.fromEntries(
+      inlineMarkdown(markdown, THEME).flatMap((part) => {
+        const file = chipFile(part);
+        return file ? [[part.text, file.path]] : [];
+      }),
+    );
+
+  it("makes a chip of a link to a file, and of nothing else", () => {
+    const file = (destination: string) => {
+      const named = fileLink(destination);
+      return named && `${named.path}:${named.line}`;
+    };
+    expect(file("./notes/plan.md")).toBe("notes/plan.md:null");
+    expect(file("src/cart.ts#L42-L50")).toBe("src/cart.ts:42");
+    expect(file("cart.ts:12:3")).toBe("cart.ts:12");
+    expect(file("notes/README.md#install")).toBe("notes/README.md:null");
+    expect(file("app/(shop)/a%23b.ts")).toBe("app/(shop)/a#b.ts:null");
+    expect(file("node_modules/@scope/pkg/index.ts")).toBe("node_modules/@scope/pkg/index.ts:null");
+    expect(file("http.ts:42-64")).toBe("http.ts:42");
+    // Windows' separators, but not Markdown's escapes nor a full path's.
+    expect(file(String.raw`src\app\main.ts:3`)).toBe("src/app/main.ts:3");
+    expect(file(String.raw`my\_file.ts`)).toBe("my_file.ts:null");
+    expect(file(String.raw`C:\work\a.ts`)).toBe(String.raw`C:\work\a.ts:null`);
+    for (const other of [
+      "https://a.dev/x.md",
+      "https://a.dev:80",
+      "mailto:me@a.dev",
+      "me@example.com",
+      "www.example.com",
+      "hal-c2://thread/local/t1.a",
+      "javascript:a.ts",
+      "//host/a.md",
+      "%2F/host/a.md",
+      "#install",
+      "docs/",
+      "docs",
+    ])
+      expect(file(other)).toBeNull();
+    expect(chipsOf("[[id].tsx](a/[id].tsx) [y](b.dev/)")).toEqual({ "[id].tsx": "a/[id].tsx" });
+  });
+
+  it("makes a chip of an image that is a file of the MC's machine", () => {
+    expect(chipsOf("![x](a.png) ![](<C:/Users/ana/a b%231.png>)")).toEqual({
+      x: "a.png",
+      "a b#1.png": "C:/Users/ana/a b#1.png",
+    });
+    // The one address on a share is an image's; a link to one is no link, nor is a bare path there.
+    expect(chipsOf("![](<file://host/share/fox.png>)")).toEqual({
+      "fox.png": String.raw`\\host\share\fox.png`,
+    });
+    // A name's line break draws no second line.
+    expect(Object.keys(chipsOf("![](a%0Ab.png)"))).toEqual(["a b.png"]);
+    for (const other of [
+      "[a](file://host/share/fox.png)",
+      "![a](//host/share/fox.png)",
+      "![a](file://host/share/%1b%5D8.png)",
+      "![a](file:///share/fox.png)",
+      "![a](https://example.com/fox.png)",
+      "![a](data:image/png;base64,AAAA.png)",
+    ])
+      expect(chipsOf(other)).toEqual({});
+  });
+
+  it("makes a chip of inline code that cites a file's line, and of no other code", () => {
+    const chip = (code: string) => {
+      const [part] = inlineMarkdown(`\`${code}\``, THEME);
+      const file = chipFile(part!);
+      return file && `${part!.text} ${file.path}:${file.line}`;
+    };
+    expect(chip("src/app.ts:12")).toBe("src/app.ts:12 src/app.ts:12");
+    expect(chip("src/http.ts:42-64")).toBe("http.ts L42–64 src/http.ts:42");
+    expect(chip("http.ts#L42-L64")).toBe("http.ts L42–64 http.ts:42");
+    expect(chip("./bin/run:12")).toBe("./bin/run:12 bin/run:12");
+    expect(chip("docs/README:12")).toBe("docs/README:12 docs/README:12");
+    for (const other of [
+      "src/app.ts",
+      "I/W217:220",
+      "bin/run:12",
+      "localhost:3000",
+      "example.com:443",
+      "www.example.org:80",
+      "me@example.co:22",
+      "http://a.dev:80",
+      "a.ts:1 b.ts:2",
+      "1.5:2",
+      "//host/a.ts:3",
+    ])
+      expect(chip(other)).toBeNull();
+    // A link's label opens what the link names, whatever it cites.
+    const [label] = inlineMarkdown("[`src/app.ts:12`](https://a.dev)", THEME);
+    expect(chipFile(label!)).toBeNull();
+  });
+
   it("keeps a Windows destination's backslashes and decodes its character references once", () => {
     const linkOf = (text: string) =>
-      inlineMarkdown(text, THEME)
-        .filter((part) => part.link)
-        .map((part) => part.link!.url);
+      inlineMarkdown(text, THEME).flatMap((part) => part.link?.url ?? chipFile(part)?.path ?? []);
     expect(linkOf(String.raw`![shot](C:\Users\me\.t3\shot.png)`)).toEqual([
       String.raw`C:\Users\me\.t3\shot.png`,
     ]);
@@ -480,5 +680,110 @@ describe("sliceChunks", () => {
     expect(plainText(sliceChunks(text, 2, 4))).toBe("cdef");
     expect(plainText(sliceChunks(text, 6, 10))).toBe("gh");
     expect(plainText(sliceChunks(text, 20, 4))).toBe("");
+  });
+});
+
+describe("what a reply's blocks say", () => {
+  const blocks = (markdown: string, typed = false) =>
+    markdownBlockLines(
+      linkifyTimelineUrls(markdown),
+      THEME,
+      20,
+      false,
+      undefined,
+      undefined,
+      typed,
+    ).map((line) => plainText(line.text));
+
+  it("numbers an agent's list as Markdown does, and leaves a person's as they typed it", () => {
+    expect(blocks("1. a\n1. b\n1. c")).toEqual(["1. a", "2. b", "3. c"]);
+    expect(blocks("3. a\n5. b", true)).toEqual(["3. a", "5. b"]);
+  });
+
+  it("draws a fold open under its summary, and leaves the tags in code and in what is typed", () => {
+    const fold = "<details>\n<summary>More</summary>\n\nInside\n\n</details>\nAfter";
+    expect(blocks(fold)).toEqual(["▾ More", "", "Inside", "", "After"]);
+    expect(blocks("<details><summary>More</summary>\nInside\n</details>")).toContain("▾ More");
+    expect(blocks(`\`\`\`\n${fold}\n\`\`\``)).toEqual(fold.split("\n"));
+    expect(blocks(fold, true)[0]).toBe("<details>");
+  });
+
+  it("quotes Claude's insight up to its lower bar, and one still being written to its end", () => {
+    const bar = "─".repeat(12);
+    const open = `Before\n\`★ Insight ${bar}\`\nOne\n\nTwo`;
+    const shown = ["Before", "", "│ Insight", "│ One", "│", "│ Two"];
+    expect(blocks(open).map((row) => row.trimEnd())).toEqual(shown);
+    expect(blocks(`${open}\n\`${bar}\`\nAfter`).map((row) => row.trimEnd())).toEqual([
+      ...shown,
+      "",
+      "After",
+    ]);
+  });
+
+  it("draws code without a language in the text's own colour, and other code in code's", () => {
+    const colour = (fence: string) =>
+      markdownBlockLines(`\`\`\`${fence}\nx\n\`\`\``, THEME, 20)[0]!.text.chunks[0]!.fg;
+    for (const fence of ["", "text", "txt", "plain", "plaintext"])
+      expect(colour(fence)).toBe(THEME.text);
+    expect(colour("ts")).toBe(THEME.warning);
+  });
+
+  it("takes one space from each end of inline code, unless it is all spaces", () => {
+    const code = (markdown: string) => plainText(markdownLines(markdown, THEME)[0]!);
+    expect(code("a `` `b` `` c")).toBe("a `b` c");
+    expect(code("a `  b  ` c")).toBe("a  b  c");
+    expect(code("a ` b` c")).toBe("a  b c");
+    expect(code("a `  ` c")).toBe("a    c");
+  });
+
+  it("keeps the paragraphs it has drawn, until a colour changes", () => {
+    const palette = { ...THEME };
+    const first = () => markdownBlockLines("One **bold** line.\n\nMore", palette, 20)[0]!.text;
+    const drawn = first();
+    expect(first()).toBe(drawn);
+    palette.accent = THEME.error;
+    expect(first()).not.toBe(drawn);
+  });
+
+  it("draws a paragraph that names a model by the name the model has now", () => {
+    const shown = (name: string) =>
+      withLinkLabels(
+        () => name,
+        () => plainText(markdownBlockLines("Ask model:codex/gpt-5.5 again", THEME, 60)[0]!.text),
+      );
+    expect(shown("GPT-5.5")).toBe("Ask GPT-5.5 again");
+    expect(shown("GPT-5.5 Pro")).toBe("Ask GPT-5.5 Pro again");
+  });
+});
+
+describe("links to files of one name", () => {
+  const labels = (markdown: string) => plainText(render(markdown)[0]!);
+
+  it("shows as much of each folder path as tells them apart", () => {
+    expect(labels("[a.ts](x/lib/a.ts) [a.ts](y/lib/a.ts) [b.ts](y/lib/b.ts)")).toMatch(
+      /x\/lib\/a\.ts .*y\/lib\/a\.ts \S*\s?b\.ts$/,
+    );
+    expect(labels("[[id].ts](x/[id].ts) [\\[id\\].ts](y/[id].ts)")).toMatch(
+      /x\/\[id\]\.ts .*y\/\[id\]\.ts$/,
+    );
+  });
+
+  it("leaves one file linked twice, and a label of the agent's own, as they are", () => {
+    expect(labels("[a.ts](x/a.ts) [a.ts](x/a.ts)")).not.toContain("x/");
+    expect(labels("[first](x/a.ts) [second](y/a.ts)")).toMatch(/first .*second$/);
+  });
+});
+
+describe("an address before Arabic punctuation", () => {
+  it("ends before the mark, in bold text too", () => {
+    for (const mark of ["،", "؛", "؟", "۔"]) {
+      expect(links(`See https://example.com/a${mark} then`)).toEqual([
+        ["https://example.com/a", "https://example.com/a"],
+      ]);
+      expect(links(`**See https://example.com/a${mark}**`)).toEqual([
+        ["https://example.com/a", "https://example.com/a"],
+      ]);
+      expect(links(`See www.example.com/a${mark}`)[0]![0]).toBe("www.example.com/a");
+    }
   });
 });

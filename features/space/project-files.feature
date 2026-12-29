@@ -633,8 +633,8 @@ Feature: Project files edited as pages
       Then the pages of the Space of "shop" are "Guide"
       And the page "Guide" is backed by "docs/guide.md" of "shop"
 
-    # The MC has no page copy between Spaces yet (#899).
-    @shared @backlog
+    # The desktop and the phone do not offer the MC's `space.page.copy` yet (#899).
+    @shared @backlog-desktop @backlog-mobile
     Scenario: The user makes an ordinary page of a file in a Space
       When the user makes an ordinary page of "Guide" in "Research"
       Then the pages of "Research" are "Guide"
@@ -719,6 +719,14 @@ Feature: Project files edited as pages
       Then "docs/guide.md" is listed as the page "Guide" in the Space of "shop"
       And "docs/api.md" is listed as not open
       And the list names the Space of "shop"
+
+    Scenario: A page whose file is gone is listed apart from the files
+      Given "shop" has the files "docs/guide.md, docs/api.md"
+      And the user has opened "docs/guide.md" of "shop"
+      And an agent in "shop" deleted "docs/guide.md"
+      When the user lists the Space files of "shop"
+      Then "docs/guide.md" is listed as gone, with the page "Guide" in the Space of "shop"
+      And "docs/api.md" is listed as not open
 
     Scenario: Before a file is opened the list names no Space
       Given "shop" has the files "docs/guide.md"
@@ -886,7 +894,8 @@ Feature: Project files edited as pages
   # The Space sidebar has the Space's own pages, then a section for each project on the
   # Space's MC whose Space files list is not empty: every such project, with nothing to
   # pin or set up, since a project with Markdown is what the user would look for, and one
-  # without has nothing to show. A project on another MC is not shown yet (#860). Sections
+  # without has nothing to show. A project on another MC of the cluster has a section too,
+  # named with its machine, in the TUI; not yet on the desktop and the phone (#860). Sections
   # start collapsed, so a Space with many projects still opens on its own pages, and each
   # client remembers which the user expanded. Folders in a section do the same, so a
   # project with many folders shows its top level first, except that a file opened as a
@@ -1029,8 +1038,6 @@ Feature: Project files edited as pages
       When the user shows the file of the page "Guide"
       Then the file viewer shows the project's own "docs/guide.md" of "shop"
 
-    # space.files.list lists only files that exist, so the section has no row for it (#929).
-    @backlog-tui
     Scenario: A page whose file is gone says so
       Given the user has opened "docs/guide.md" of "shop"
       And an agent in "shop" deleted "docs/guide.md"
@@ -1049,34 +1056,36 @@ Feature: Project files edited as pages
       When the user shows the page "Guide"
       Then the page "Guide" shows "From an editor."
 
-    # Each client follows only its own MC's projects and Spaces (#860).
     # The desktop's Space view shows only its own MC's Spaces (#865).
     # The phone's Space screen shows only its own MC's Spaces too (#860).
-    # The TUI's Space pane lists only its own MC's projects as sections (#860).
-    @backlog-desktop @backlog-mobile @backlog-tui
+    @backlog-desktop @backlog-mobile
     Scenario: A project on another machine shows as a section from that machine
       Given the project "shop" is on another connected environment
       When the user is in the Space "Research"
       Then the sidebar's project sections are "shop"
       And picking "docs/guide.md" in the section of "shop" edits it on that environment
 
-  # A deck from a file of slides, and an image that follows its file, are kinds the spaces
-  # section will take once these pass (#853).
-  @mc @shared @backlog
+  # The spaces section says a file is a deck or an image; a scan proposes pages alone. The
+  # desktop and the phone do not open them yet (#853).
+  @mc @shared
   Rule: Other kinds of Space file
 
+    # The slides are the parts of the file between its --- lines.
+    @backlog-desktop @backlog-mobile
     Scenario: A Markdown file of slides opens as a deck
       Given the spaces section of "shop" is set to "slides/*.md deck"
       And "shop" has the file "slides/launch.md" reading "# Launch\n\n---\n\n# Why"
       When the user opens "slides/launch.md" of "shop"
       Then the deck "Launch" has the slides "Launch, Why"
 
+    @backlog-desktop @backlog-mobile
     Scenario: An image file opens as an image that follows the file
       Given the spaces section of "shop" is set to "assets/*.png image"
       And "shop" has the image file "assets/logo.png"
       When the user opens "assets/logo.png" of "shop"
       Then the images of the Space of "shop" are "logo.png"
 
+    @backlog
     Scenario: A published file-backed page is a site that follows the file
       Given "shop" has the file "docs/guide.md" reading "# Guide\n\nInstall it."
       And the user has opened "docs/guide.md" of "shop"

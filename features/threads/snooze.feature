@@ -288,7 +288,7 @@ Feature: Snoozing threads
       | the MC shuts down                          |
 
   # Upstream #2829: the new orchestrator
-  @mc @desktop @mobile @backlog-desktop @backlog-mobile @priority-high
+  @mc @desktop @mobile @backlog-mobile @priority-high
   Scenario: A late failure from an earlier run does not wake a snoozed thread
     Given "Refactor cart" is snoozed until tomorrow
     When a run that started before the snooze reports a failure
@@ -297,7 +297,7 @@ Feature: Snoozing threads
 
   # Upstream #30063: a failed run with no finish time took the next metadata update for a fresh
   # failure, so the client showed the snoozed thread as active while the MC kept it snoozed.
-  @desktop @mobile @backlog @priority-high
+  @desktop @mobile @backlog-mobile @priority-high
   Scenario: A snoozed thread whose failed run has no finish time stays snoozed after an update
     Given "Refactor cart" is snoozed until tomorrow and its last run failed without a finish time
     When the thread's details are updated
@@ -306,7 +306,7 @@ Feature: Snoozing threads
 
   # Upstream #16517: pull request sync, links, renames and reordering woke snoozed threads; only
   # new activity does now.
-  @mc @desktop @mobile @backlog-desktop @backlog-mobile @priority-high
+  @mc @desktop @mobile @backlog-mobile @priority-high
   Scenario Outline: A background update does not wake a snoozed thread
     Given "Refactor cart" is snoozed until tomorrow
     When <update>
@@ -319,24 +319,8 @@ Feature: Snoozing threads
       | the user renames it                        |
       | the user reorders the threads              |
 
-  # Upstream #17118: a run requested before the snooze no longer ends it when it completes.
-  @desktop @mobile @backlog-mobile @priority-high
-  Scenario Outline: A snoozed thread wakes early when it needs the user
-    Given "Refactor cart" is snoozed until tomorrow
-    When <event>
-    Then "Refactor cart" returns to the active threads
-    And it is marked as woke
-
-    Examples:
-      | event                                        |
-      | the agent asks for an approval               |
-      | the agent asks the user a question           |
-      | the agent run fails                          |
-      | a run that started after the snooze finishes |
-
-  # Upstream #22202: a completed run no longer ends a snooze, so a thread that wakes itself
-  # for background work stays shelved until its wake time.
-  # Replaces the scenario above once desktop and mobile carry it.
+  # Upstream #17118, #22202: a completed run no longer ends a snooze, so a thread that wakes
+  # itself for background work stays shelved until its wake time.
   @mc @desktop @mobile @priority-high
   Scenario Outline: A snoozed thread wakes early only when it needs the user
     Given "Refactor cart" is snoozed until tomorrow
@@ -351,7 +335,7 @@ Feature: Snoozing threads
       | a run that started after the snooze fails    |
 
   # Upstream #22202
-  @mc @desktop @mobile @backlog-desktop @backlog-mobile @priority-high
+  @mc @desktop @mobile @backlog-mobile @priority-high
   Scenario: A run that finishes does not wake a snoozed thread
     Given "Refactor cart" is snoozed until tomorrow
     When a run that started after the snooze finishes
@@ -421,7 +405,7 @@ Feature: Snoozing threads
   @desktop
   Scenario: A thread that woke says so in the conversation until dismissed
     Given "Refactor cart" woke from a snooze and the user has not seen it since
-    When the user is shown "Refactor cart"
+    When the user opens "Refactor cart"
     Then the thread says "Thread woke from snooze" and to send a message to continue
     When the user dismisses that notice
     Then "Refactor cart" is no longer marked as woke in the thread list either
@@ -459,7 +443,7 @@ Feature: Snoozing threads
     Then the next thread in the list opens
     And the user can undo the snooze
 
-  @backlog @desktop @mobile @priority-high
+  @desktop @mobile @backlog-mobile @priority-high
   Scenario: A run that finished before the snooze does not wake the thread
     Given a run in "Refactor cart" finished a minute ago
     And the user snoozes "Refactor cart" until tomorrow

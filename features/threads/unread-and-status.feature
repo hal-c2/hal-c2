@@ -58,7 +58,7 @@ Feature: Unread and status in the thread list
       | is waiting for an answer to a question | Needs answer   |
       | has hit a usage limit                  | Limited        |
       | had its last run fail                  | Failed         |
-      | woke early from a snooze               | Woke           |
+      | woke from a snooze                     | Woke           |
       | finished work the user has not seen    | Done           |
 
   # Upstream #21394: the phone's rows name the same states as the desktop's.
@@ -72,7 +72,7 @@ Feature: Unread and status in the thread list
       | state                               | word    |
       | has an agent working                | Working |
       | has a queued turn waiting to start  | Queued  |
-      | woke early from a snooze            | Woke    |
+      | woke from a snooze                  | Woke    |
 
   # Upstream #21394: Working counts from when the run started, Waiting from when the last
   # one finished, and only the time changes, once a second.
@@ -167,7 +167,8 @@ Feature: Unread and status in the thread list
 
   # A delegated subagent's thread has no row of its own, so what it waits on
   # shows on the nearest thread that does. Provider-native subagents already
-  # ask on their parent.
+  # ask on their parent. A question the parent's agent can answer marks nothing
+  # (timeline/plans-and-subagents.feature); a secret only the user can give.
   @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A thread whose delegated subagent waits on the user says so
     Given "Build search" delegated a task whose subagent, or its own subagent, <waits>
@@ -178,9 +179,9 @@ Feature: Unread and status in the thread list
     And "Build search" cannot be snoozed, and wakes if it was snoozed
 
     Examples:
-      | waits                                  | word           | title           |
-      | is waiting for an approval             | Needs approval | Approval needed |
-      | is waiting for an answer to a question | Needs answer   | Input needed    |
+      | waits                      | word           | title           |
+      | is waiting for an approval | Needs approval | Approval needed |
+      | is waiting for a secret    | Needs answer   | Input needed    |
 
   @desktop @mobile
   Scenario: A working thread shows how long it has been working

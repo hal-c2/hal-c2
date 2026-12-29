@@ -2,7 +2,8 @@ defmodule HalC2.Steps.Connections.DeviceHub do
   import HalC2.Test.Shell, only: [sh: 1]
 
   @moduledoc """
-  Steps for `features/connections/device-hub.feature`.
+  Steps for `features/connections/device-hub.feature` and the MC's scenarios in
+  `features/preview/devices.feature`, whose first step readies the machine (`preview/1`).
 
   The MC's device tools are real processes run against fakes: `npm` installs
   the fake hub and agent-device from `test/support` on first use, the Android SDK
@@ -15,7 +16,7 @@ defmodule HalC2.Steps.Connections.DeviceHub do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
-  alias HalC2.Test.Mc
+  alias HalC2.Test.{FakeSimlock, Mc}
   alias HalC2.Test.Mc.World
 
   @support Path.expand("../../support", __DIR__)
@@ -1176,6 +1177,157 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     context
   end
 
+  # --- a thread's end ----------------------------------------------------------------------
+
+  # "t1" drives an emulator of this machine and has a device of a pool whose gateway then
+  # stops. Its terminals' clean-up fails. "t2", for the last step, is the other way around:
+  # its terminal can close and its emulator cannot be released.
+  step ~s(thread "t1" has claimed devices on two hosts and one of those hosts is unreachable),
+       context do
+    emulators =
+      for n <- 1..2,
+          do: %{
+            "id" => "emulator-#{n}",
+            "name" => "Phone #{n}",
+            "platform" => "android",
+            "booted" => true
+          }
+
+    context =
+      context
+      |> put_env("FAKE_HUB_EMULATORS", JSON.encode!(emulators))
+      |> put_env("AGENT_DEVICE_DAEMON_BASE_URL", nil)
+      |> put_env("AGENT_DEVICE_DAEMON_AUTH_TOKEN", nil)
+      |> write_settings(%{"enableAgentDeviceAccess" => true})
+
+    pool = FakeSimlock.start(tokens: %{"pool-token" => %{"name" => "lab", "role" => "agent"}})
+    devices()
+    Mc.ensure(HalC2.Devices.Simlock)
+    # It keeps what failed; without it an effect runs once and is gone.
+    Mc.ensure(HalC2.Orchestration.Effects)
+
+    :ok =
+      World.merge_settings(%{
+        "simlockDeviceHostsEnabled" => true,
+        "simlockDeviceHosts" => %{
+          "pool" => %{
+            "label" => "Lab pool",
+            "gatewayUrl" => pool.url <> "/v1/agent-device",
+            "agentToken" => %{"value" => "pool-token"}
+          }
+        }
+      })
+
+    :sys.get_state(HalC2.Devices.Simlock)
+
+    context =
+      for {title, project, emulator} <- [
+            {"t1", "api", "emulator-1"},
+            {"t2", "web", "emulator-2"}
+          ],
+          reduce: context do
+        context ->
+          context =
+            context |> World.create_project(project) |> World.create_thread(title, project)
+
+          context =
+            context
+            |> Map.put(:agent_thread, World.thread_id(context, title))
+            |> agent_call("device_open", %{"deviceId" => emulator})
+
+          assert {_, 0} = drive(context)
+          context
+      end
+
+    t1 = World.thread_id(context, "t1")
+
+    {:ok, _} =
+      HalC2.Devices.open(%{
+        "threadId" => t1,
+        "hostId" => "pool",
+        "deviceId" => "simlock:ios:iPhone 17",
+        "platform" => "ios"
+      })
+
+    assert ["local", "pool"] = t1 |> sessions() |> Enum.map(& &1["hostId"]) |> Enum.sort()
+    FakeSimlock.unreachable(pool)
+
+    agent_post("/fake/config", %{"failRelease" => ["emulator-2"]})
+    t2 = World.thread_id(context, "t2")
+    shell = World.open_terminal(t2, World.project(context, "web").root)
+    World.put_app_env(:effect_retry_ms, 1)
+    World.put_app_env(:effects_hook, {__MODULE__, :fail_terminal_clean_up, [t1]})
+    Map.put(context, :shell, shell)
+  end
+
+  step ~s(the user archives "t1"), context do
+    context |> Map.put(:end_thread, &archive/2) |> archive("t1")
+  end
+
+  step "the user deletes its project", context do
+    context |> Map.put(:end_thread, &delete_project/2) |> delete_project("t1")
+  end
+
+  step "the reachable host's device session is released even though the other host is unreachable",
+       context do
+    t1 = World.thread_id(context, "t1")
+    :ok = HalC2.Orchestration.Effects.drain(t1)
+    assert sessions(t1) == []
+    # Agent-device holds the emulator for nobody: only "t2" still has one.
+    assert Map.values(agent_json("/fake/sessions")) == ["emulator-2"]
+    context
+  end
+
+  step "terminal cleanup and device cleanup each run even if the other fails", context do
+    assert failed_effects(context, "t1") == ["terminal.cleanup"]
+
+    # The user deletes "t2" too, unless the scenario ends its thread in another way.
+    context = Map.get(context, :end_thread, &delete_thread/2).(context, "t2")
+    assert failed_effects(context, "t2") == ["device.cleanup"]
+    assert [%{"deviceId" => "emulator-2"}] = context |> World.thread_id("t2") |> sessions()
+    HalC2.Test.Mc.Terminal.await_exit(context.shell)
+    context
+  end
+
+  # The fake effect hook: the terminals of `thread` cannot be cleaned up.
+  def fail_terminal_clean_up(thread, :execute, %{
+        "threadId" => thread,
+        "type" => "terminal.cleanup"
+      }),
+      do: raise("no luck")
+
+  def fail_terminal_clean_up(_thread, _stage, _record), do: :ok
+
+  defp archive(context, title), do: end_thread(context, title, "archive", "archivedAt")
+  defp delete_thread(context, title), do: end_thread(context, title, "delete", "deletedAt")
+
+  defp end_thread(context, title, command, field) do
+    id = World.thread_id(context, title)
+    {reply, context} = World.dispatch(context, %{"type" => "thread.#{command}", "threadId" => id})
+    assert {:ok, _} = reply
+    World.await_row(id, & &1[field])
+    context
+  end
+
+  defp delete_project(context, title) do
+    project = %{"t1" => "api", "t2" => "web"}[title]
+    id = World.project(context, project).id
+    change = %{"type" => "project.delete", "projectId" => id, "force" => true}
+    {reply, context} = World.call(context, "projects.mutate", change)
+    assert {:ok, _} = reply
+    context |> World.thread_id(title) |> World.await_row(& &1["deletedAt"])
+    context
+  end
+
+  # What is left of the thread's clean-up once all of it was tried.
+  defp failed_effects(context, title) do
+    id = World.thread_id(context, title)
+    :ok = HalC2.Orchestration.Effects.drain(id)
+    records = HalC2.Orchestration.Effects.effects(id)
+    assert Enum.all?(records, &(&1["status"] == "failed"))
+    Enum.map(records, & &1["type"])
+  end
+
   # --- booting and shutting down -----------------------------------------------------------
 
   step ~r/^an Android virtual device "(?<name>[^"]+)" that is not running$/,
@@ -1187,6 +1339,61 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     """)
 
     Map.put(context, :avd, name)
+  end
+
+  # Every command the fakes need but `ffmpeg`, which this machine may have.
+  step "the device host has no ffmpeg", context do
+    path = Mc.tmp_dir(context.mc, "no-ffmpeg")
+
+    for command <- ~w(node sh mkdir cp dirname touch cat),
+        do: script(Path.join(path, command), ~s(#!/bin/sh\nexec #{sh(found(command))} "$@"\n))
+
+    context
+    |> put_env("PATH", context.devices.bin <> ":" <> path)
+    |> put_env("SERVE_EMU_FFMPEG", nil)
+  end
+
+  # Fedora's own build has the RGB one alone in some versions, whose name starts the same.
+  step "the device host has an ffmpeg without the x264 encoder", context do
+    script(Path.join(context.devices.bin, "ffmpeg"), """
+    #!/bin/sh
+    echo " V....D libx264rgb           libx264 H.264 / AVC / MPEG-4 AVC RGB (codec h264)"
+    echo " V....D libvpx-vp9           libvpx VP9 (codec vp9)"
+    """)
+
+    put_env(context, "SERVE_EMU_FFMPEG", nil)
+  end
+
+  step "a client opens an Android emulator in a thread", context do
+    avds(context, ["Pixel_9"])
+
+    context
+    |> connected_phone()
+    |> rpc("device.open", %{
+      "threadId" => "t1",
+      "deviceId" => "Pixel_9",
+      "platform" => "android"
+    })
+  end
+
+  step ~r/^it fails saying (?<missing>ffmpeg|ffmpeg with libx264) is needed to stream the emulator$/,
+       %{args: [missing]} = context do
+    assert {:error, message, %{"_tag" => "DevicePlatformUnavailableError"}} = context.reply
+    assert message =~ "Showing an emulator's screen needs #{missing}, "
+    assert sessions("t1") == []
+    context
+  end
+
+  step "the emulator is not booted", context do
+    refute Enum.any?(hub_requests(), &(&1["url"] =~ "boot"))
+    assert HalC2.Devices.state()["bootingDevices"] == []
+    context
+  end
+
+  step "physical Android devices still open", context do
+    context = open(context, "t1", "R5CT20ABCDE", "android")
+    assert [%{"deviceId" => "R5CT20ABCDE"}] = sessions("t1")
+    context
   end
 
   step "a client has asked the MC to set up device support", context do
@@ -2102,16 +2309,7 @@ defmodule HalC2.Steps.Connections.DeviceHub do
   end
 
   step "the device hub found a connected Android phone", context do
-    phone = %{
-      "id" => "R5CT20ABCDE",
-      "name" => "Pixel 9",
-      "version" => "Android 15.0",
-      "platform" => "android",
-      "booted" => true,
-      "physical" => true
-    }
-
-    put_env(context, "FAKE_HUB_EMULATORS", JSON.encode!([phone]))
+    connected_phone(context)
   end
 
   step "listing the Android virtual devices fails", context do
@@ -2322,7 +2520,356 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     context
   end
 
+  # --- features/preview/devices.feature -----------------------------------------------------
+
+  # A PATH with node alone: neither npm nor pnpm is on it.
+  step "neither npm nor pnpm is installed on the device host", context do
+    context = preview(context)
+    bin = Mc.tmp_dir(context.mc, "only-node")
+    File.ln_s!(System.find_executable("node"), Path.join(bin, "node"))
+    context = put_env(context, "PATH", bin)
+    for name <- ~w(npm pnpm), do: assert(System.find_executable(name) == nil)
+    context
+  end
+
+  step "the user updates the device hub or agent tools", context do
+    {replies, context} =
+      Enum.map_reduce(["hub", "agent"], context, fn tool, context ->
+        context = rpc(context, "device.list", %{"updateTool" => tool})
+        {context.reply, context}
+      end)
+
+    Map.put(context, :replies, replies)
+  end
+
+  step "the failure explains that a package manager is required", context do
+    for reply <- context.replies do
+      assert {:error, message, %{"_tag" => "DeviceOperationError"}} = reply
+      assert message =~ "Device support needs a package manager, and npm was not found"
+      assert message =~ "Install Node.js with npm"
+    end
+
+    context
+  end
+
+  # What Apple's tools answer through the hub while CoreSimulator hangs (upstream #25248).
+  @core_simulator %{
+    "message" => "[apple-utils] Failed to run `xcrun simctl list devices --json`:",
+    "error" => """
+    Error: Command failed: xcrun simctl list devices --json
+    An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=60):
+    Unable to connect to CoreSimulatorService
+        at genericNodeError (node:internal/errors:985:15)
+        at async listSimulators (file:///opt/expo-device-hub/dist/server/index.mjs:41:7)
+    """
+  }
+
+  step "the machine's iOS Simulator service stops answering", context do
+    context = context |> preview() |> mac([@simulator]) |> rpc("device.list", %{})
+    assert {:ok, %{"hostStatus" => "ready"} = listed} = context.reply
+    refute Map.has_key?(listed, "hostStatusDetail")
+    hub_post("/fake/config", %{"listErrors" => [@core_simulator]})
+    context
+  end
+
+  step "the user or an agent lists the machine's devices", context do
+    context =
+      context
+      |> write_settings(%{"enableAgentDeviceAccess" => true})
+      |> rpc("device.list", %{})
+      |> agent_call("device_list", %{})
+
+    assert {:ok, listed} = context.reply
+    assert %{"structuredContent" => agent} = context.agent_result
+
+    # What the user reads, and what each of them is told of the machine.
+    Map.put(context, :warnings, [
+      listed["hostStatusDetail"],
+      listed["hostStatuses"]["local"]["detail"],
+      agent["hostStatuses"]["local"]["detail"]
+    ])
+  end
+
+  step "the warning names the cause, {string}", %{args: [cause]} = context do
+    for warning <- context.warnings, do: assert(warning =~ cause)
+    context
+  end
+
+  step "it is one line without the tools' stack trace", context do
+    for warning <- context.warnings do
+      assert String.starts_with?(warning, "[apple-utils] Failed to run `xcrun simctl list")
+      refute warning =~ ~r/\n|    at |index\.mjs|node:internal/
+    end
+
+    context
+  end
+
+  step "the machine {string} listed the iOS Simulator {string}",
+       %{args: [_machine, name]} = context do
+    context =
+      context
+      |> preview()
+      |> mac([%{@simulator | "name" => name}])
+      |> rpc("device.list", %{})
+
+    assert name in listed(context)
+    Map.put(context, :known, name)
+  end
+
+  step "its next simulator listing fails", context do
+    hub_post("/fake/config", %{"listErrors" => [@core_simulator]})
+    context |> rpc("device.list", %{}) |> Map.put(:why, "Unable to connect to CoreSimulator")
+  end
+
+  # The wait is shortened to what a test can sit through, once it is known to be 40 seconds.
+  step "its next simulator listing does not answer within 40 seconds", context do
+    assert HalC2.Devices.list_timeout() == 40_000
+    Application.put_env(:hal_c2, :device_list_timeout, 300)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :device_list_timeout) end)
+    hub_post("/fake/config", %{"list" => "hangs"})
+    context = rpc(context, "device.list", %{})
+    Application.delete_env(:hal_c2, :device_list_timeout)
+    Map.put(context, :why, "Listing the devices did not finish within 300 ms.")
+  end
+
+  step "{string} is still listed", %{args: [name]} = context do
+    assert name in listed(context)
+    context
+  end
+
+  step "the list says the iOS Simulators of {string} may be incomplete, and why", context do
+    assert {:ok, %{"hostStatus" => "ready", "hostStatuses" => %{"local" => local}} = view} =
+             context.reply
+
+    assert "ios" in local["incompletePlatforms"]
+    assert local["detail"] =~ context.why
+    assert view["hostStatusDetail"] == local["detail"]
+    context
+  end
+
+  # A client advises a runtime for a platform that is available and lists no device.
+  step "setup does not advise installing an iOS runtime", context do
+    assert {:ok, %{"hosts" => hosts, "devices" => devices, "hostStatuses" => statuses}} =
+             context.reply
+
+    platforms = Enum.find(hosts, &(&1["id"] == "local"))["platforms"]
+    assert %{"platform" => "ios", "available" => true} in platforms
+    assert Enum.any?(devices, &(&1["platform"] == "ios"))
+    refute statuses["local"]["detail"] =~ ~r/install/i
+    context
+  end
+
+  step "the warning clears once a listing succeeds again", context do
+    hub_post("/fake/config", %{"listErrors" => [], "list" => nil})
+    context = rpc(context, "device.list", %{})
+    assert {:ok, view} = context.reply
+    refute Map.has_key?(view, "hostStatusDetail")
+    assert view["hostStatuses"]["local"] == %{"status" => "ready"}
+    assert context.known in listed(context)
+    context
+  end
+
+  step "the Android listing of {string} may be incomplete", context do
+    context = context |> preview() |> tap(&avds(&1, ["Pixel 9"])) |> rpc("device.list", %{})
+
+    hub_post("/fake/config", %{
+      "listErrors" => [%{"message" => "[android-utils] Failed to run `adb devices`"}]
+    })
+
+    context = rpc(context, "device.list", %{})
+    assert {:ok, %{"hostStatuses" => %{"local" => local}}} = context.reply
+    assert local["incompletePlatforms"] == ["android"]
+    context
+  end
+
+  step "the user starts the emulator {string} and opens it", %{args: [name]} = context do
+    rpc(context, "device.open", %{"threadId" => "t1", "deviceId" => name, "platform" => "android"})
+  end
+
+  step "opening it is refused until a listing names the running emulator", context do
+    assert {:error, message, %{"reason" => "hub_rejected"}} = context.reply
+    assert message =~ "the list of devices may be incomplete and does not show it running yet"
+    assert sessions("t1") == []
+
+    # It did start, and opens under the serial the next whole listing gives it.
+    hub_post("/fake/config", %{"listErrors" => []})
+    context = rpc(context, "device.list", %{})
+    assert {:ok, %{"devices" => devices}} = context.reply
+    assert [%{"id" => "emulator-" <> _ = id}] = Enum.filter(devices, & &1["booted"])
+    context = open(context, "t1", id, "android")
+    assert [%{"deviceId" => ^id}] = sessions("t1")
+    context
+  end
+
+  # The last chunk of every PNG, with its checksum.
+  @png_end <<0::32, "IEND", 0xAE, 0x42, 0x60, 0x82>>
+
+  step "an Android device's screencap output includes warning lines around the PNG payload",
+       context do
+    context =
+      context
+      |> preview()
+      |> booted("Android")
+      |> write_settings(%{"enableAgentDeviceAccess" => true})
+      |> rpc("device.list", %{})
+
+    hub_post("/fake/config", %{"screenshot" => "noisy"})
+    # The hub itself hands on what adb printed: text, the picture, more text.
+    {:ok, 200, printed} = hub_get("/vendor/serve-emu/api/screenshot?device=emulator-5580")
+    refute String.starts_with?(printed, <<0x89, "PNG">>)
+    refute String.ends_with?(printed, @png_end)
+    context
+  end
+
+  step "a user or agent captures a screenshot of that Android device", context do
+    capture(context)
+  end
+
+  step "HAL-C2 extracts the valid PNG image and returns it cleanly", context do
+    assert %{status: 200, body: png, headers: headers} = context.user_shot
+    assert {"content-type", "image/png"} in headers
+    assert <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, _::binary>> = png
+    assert String.ends_with?(png, @png_end)
+
+    assert %{"structuredContent" => shot, "content" => [_text, image]} = context.agent_result
+    assert %{"screenshot" => %{"width" => 390, "height" => 844}} = shot
+    assert %{"type" => "image", "mimeType" => "image/png", "data" => data} = image
+    assert Base.decode64!(data) == png
+    context
+  end
+
+  step "if no complete PNG is present in the output, the capture fails with a clear error instead of returning an empty image",
+       context do
+    for {printed, why} <- [
+          {"warnings", "there was no picture in the output"},
+          {"cut short", "the picture was incomplete"}
+        ],
+        reduce: context do
+      context ->
+        hub_post("/fake/config", %{"screenshot" => printed})
+        context = capture(context)
+
+        assert %{status: 502, body: body} = context.user_shot
+        assert body == "The device's screen could not be captured: #{why}."
+        assert agent_error(context) =~ "could not be captured: #{why}"
+        context
+    end
+  end
+
+  step "the agent tools refuse to start because of a lock left by an older version", context do
+    context = context |> preview() |> rpc("device.list", %{})
+    assert {:ok, %{"hostStatus" => "ready"}} = context.reply
+    lock = Path.join(HalC2.Devices.agent_state_dir(), "daemon.lock")
+    File.mkdir_p!(Path.dirname(lock))
+    File.write!(lock, "old")
+    Map.put(context, :lock, lock)
+  end
+
+  step ~s(the user turns on "Allow agents to control devices"), context do
+    asked = System.monotonic_time(:millisecond)
+    context = rpc(context, "device.configure", %{"agentAccessEnabled" => true})
+    Map.put(context, :answered_ms, System.monotonic_time(:millisecond) - asked)
+  end
+
+  step "the device status says why the agent tools did not start and where their state is",
+       context do
+    assert {:error, _, %{"_tag" => "DeviceHostUnavailableError", "reason" => reason}} =
+             context.reply
+
+    assert reason =~ "Agent tools did not start: "
+    assert reason =~ "daemon.lock was written by agent-device 0.9.0."
+    assert reason =~ "Their state is in #{HalC2.Devices.agent_state_dir()}."
+    assert %{"hostStatusDetail" => ^reason} = HalC2.Devices.state()
+    context
+  end
+
+  step "it says so without waiting 30 seconds for them to come up", context do
+    assert context.answered_ms < 15_000
+    context
+  end
+
+  step "the old lock is left in place for the user to repair", context do
+    assert File.read!(context.lock) == "old"
+    context
+  end
+
+  # The server crashed, as its MC would: the one in its place never started the daemon.
+  step "a device daemon from an earlier MC is still running", context do
+    context = preview(context)
+    starts = Path.join(context.devices.bin, "hub-starts.log")
+
+    context =
+      context
+      |> put_env("FAKE_HUB_STARTS", starts)
+      |> write_settings(%{"enableAgentDeviceAccess" => true})
+      |> agent_call("device_open", %{"deviceId" => "Pixel_9"})
+
+    assert {"ok\n", 0} = drive(context)
+    assert File.read!(starts) == "started\n"
+    ended = Process.monitor(HalC2.Devices)
+    Process.exit(Process.whereis(HalC2.Devices), :kill)
+    assert_receive {:DOWN, ^ended, :process, _, _}, 5_000
+    await_devices()
+
+    Map.merge(context, %{
+      held_agent: hold_open(agent_origin()),
+      hub_starts: starts,
+      installed: installs(context),
+      agent_calls: agent_calls()
+    })
+  end
+
+  step "that daemon is stopped", context do
+    held = context.held_agent
+    assert_receive {:tcp_closed, ^held}, 5_000
+    refute File.exists?(HalC2.Devices.LeftDaemon.file(HalC2.Devices.agent_state_dir()))
+    context
+  end
+
+  step "nothing is installed or started to stop it", context do
+    assert installs(context) == context.installed
+    assert File.read!(context.hub_starts) == "started\n"
+    assert agent_calls() -- context.agent_calls == ["daemon stop"]
+    context
+  end
+
   # --- helpers ----------------------------------------------------------------------------
+
+  # What `features/connections/device-hub.feature` has as its Background.
+  defp preview(context) do
+    context
+    |> machine()
+    |> write_settings(%{"enableDeviceSupport" => true})
+    |> World.put_client("paired", Mc.connect_as(context.mc, Mc.pair()))
+  end
+
+  # The names of the devices the last listing answered with.
+  defp listed(context) do
+    assert {:ok, %{"devices" => devices}} = context.reply
+    Enum.map(devices, & &1["name"])
+  end
+
+  # The booted Android device's screen, as the Device tab and as an agent ask for it.
+  defp capture(context) do
+    path = "#{base()}/vendor/serve-emu/api/screenshot?device=emulator-5580"
+
+    context
+    |> Map.put(:user_shot, http(context, "POST", "#{path}&token=#{HalC2.Web.token()}"))
+    |> agent_call("device_screenshot", %{"deviceId" => "emulator-5580"})
+  end
+
+  # The supervisor's new device server answers.
+  defp await_devices do
+    if Process.whereis(HalC2.Devices), do: HalC2.Devices.state(), else: await_devices()
+  end
+
+  # The commands that started or stopped an agent-device daemon of this MC's home.
+  defp agent_calls do
+    [HalC2.Devices.agent_state_dir(), "calls.log"]
+    |> Path.join()
+    |> File.read!()
+    |> String.split("\n", trim: true)
+  end
 
   # Fake npm and the fake Android SDK; every variable is restored after the scenario.
   defp machine(context) do
@@ -2402,6 +2949,7 @@ defmodule HalC2.Steps.Connections.DeviceHub do
     |> put_env("PATH", bin <> ":" <> System.get_env("PATH", ""))
     |> put_env("ANDROID_HOME", sdk)
     |> put_env("ANDROID_SDK_ROOT", nil)
+    |> put_env("SERVE_EMU_FFMPEG", Path.join(@support, "fake_ffmpeg.sh"))
     |> put_env("FAKE_HUB_SIMULATORS", nil)
     |> put_env("FAKE_HUB_EMULATORS", nil)
     |> tap(fn _ ->
@@ -2477,6 +3025,22 @@ defmodule HalC2.Steps.Connections.DeviceHub do
 
     put_env(context, "FAKE_HUB_EMULATORS", JSON.encode!([emulator]))
   end
+
+  # A phone on a cable beside the emulators, "R5CT20ABCDE".
+  defp connected_phone(context) do
+    phone = %{
+      "id" => "R5CT20ABCDE",
+      "name" => "Pixel 9",
+      "version" => "Android 15.0",
+      "platform" => "android",
+      "booted" => true,
+      "physical" => true
+    }
+
+    put_env(context, "FAKE_HUB_EMULATORS", JSON.encode!([phone]))
+  end
+
+  defp found(command), do: System.find_executable(command) || flunk("no #{command} on PATH")
 
   defp script(path, content) do
     File.mkdir_p!(Path.dirname(path))

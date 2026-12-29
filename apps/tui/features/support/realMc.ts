@@ -136,7 +136,9 @@ export async function startRealMc(
         }
       }
       resolve(null);
-      for (const each of waiting.splice(0)) each.reject(new Error("The MC stopped."));
+      if (waiting.length === 0) return;
+      const stderr = NodeFS.readFileSync(NodePath.join(home, "mc.stderr"), "utf8").slice(-4000);
+      for (const each of waiting.splice(0)) each.reject(new Error(`The MC stopped:\n${stderr}`));
     })();
   });
   const accessToken = await announced;
@@ -178,7 +180,7 @@ export async function connectRealMc(
       environmentId: descriptor.environmentId,
       orchestrationProtocolVersion: descriptor.orchestrationProtocolVersion,
     }),
-    mc.origin,
+    () => mc.origin,
   );
 }
 

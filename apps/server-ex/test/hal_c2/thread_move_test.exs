@@ -139,6 +139,20 @@ defmodule HalC2.ThreadMoveTest do
     await_wake_started(context, id)
   end
 
+  test "what waits keeps the mode it was sent in where the thread arrives", %{context: context} do
+    {context, id} = plan(context, ["desktop"])
+    refute HalC2.Streams.get(id, "thread", id)["interactionMode"] == "plan"
+    queue_wake(id, "first", %{"interactionMode" => "plan"})
+    assert {:ok, %{"status" => "moved"}} = HalC2.ThreadMove.move(id, "desktop", confirmed: true)
+
+    :ok = Machines.on(context, "desktop", HalC2.Streams, :subscribe, [id, self(), nil])
+    await_wake_started(context, id)
+    on = &Machines.on(context, "desktop", HalC2.Streams, :get, [id, &1, &2])
+    %{"interactionMode" => "plan", "rootNodeId" => node} = on.("run", "wake")
+    assert is_binary(node)
+    refute on.("thread", id)["interactionMode"] == "plan"
+  end
+
   # hal-c2#3758: the child's end is told in the caller's stream on the machine it was
   # started on, so a caller that left before it never heard of it.
   test "a thread does not move while a task it delegated goes on", %{context: context} do
@@ -181,6 +195,43 @@ defmodule HalC2.ThreadMoveTest do
 
     assert {:error, "thread_not_movable", ^message} =
              World.mcp_tool(context, "Plan", "hal_c2_thread_move", to)
+  end
+
+  test "neither a side chat nor a thread that has one moves, and both say why", %{
+    context: context
+  } do
+    {context, id} = plan(context, ["desktop"])
+    side = "aside"
+
+    World.put_entity(context, "Plan", "thread", id, %{"s" => %{"title" => "Plan"}})
+
+    {:ok, _} =
+      HalC2.Streams.commit(side, :thread, [
+        {"thread", side,
+         %{
+           "s" => %{
+             "id" => side,
+             "projectId" => World.thread(context, "Plan")["projectId"],
+             "title" => "Aside",
+             "createdAt" => World.iso_from_now(0),
+             "lineage" => %{"parentThreadId" => id, "sideChat" => true}
+           }
+         }}
+      ])
+
+    :ok = HalC2.Streams.flush_shell(side)
+    :ok = GenServer.call(HalC2.Shell, :sync)
+
+    assert {:error, %{"code" => "thread_not_movable", "message" => message}} =
+             HalC2.ThreadMove.move(side, "desktop", [])
+
+    assert message =~ "Aside is a side chat and stays with its thread."
+
+    assert {:error, %{"code" => "thread_not_movable", "message" => message}} =
+             HalC2.ThreadMove.move(id, "desktop", [])
+
+    assert message =~ "Plan has side chats, which would stay on this machine."
+    assert holders(context, id) == ["laptop"]
   end
 
   test "a thread does not move before it heard the result of a task it delegated", %{
@@ -651,7 +702,7 @@ defmodule HalC2.ThreadMoveTest do
   end
 
   # The result of the ended task `task` waits in the queue of `id`.
-  defp queue_wake(id, task) do
+  defp queue_wake(id, task, fields \\ %{}) do
     message = "message:delegate-result:" <> task
 
     {:ok, _} =
@@ -669,15 +720,16 @@ defmodule HalC2.ThreadMoveTest do
          }},
         {"run", "wake",
          %{
-           "s" => %{
-             "id" => "wake",
-             "threadId" => id,
-             "ordinal" => 1,
-             "status" => "queued",
-             "queuePosition" => 1,
-             "userMessageId" => message,
-             "requestedAt" => Entities.now()
-           }
+           "s" =>
+             Map.merge(fields, %{
+               "id" => "wake",
+               "threadId" => id,
+               "ordinal" => 1,
+               "status" => "queued",
+               "queuePosition" => 1,
+               "userMessageId" => message,
+               "requestedAt" => Entities.now()
+             })
          }}
       ])
   end

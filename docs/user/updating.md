@@ -12,22 +12,24 @@ A server run by the desktop app on another machine is updated by that app,
 which closes and relaunches there, so HAL-C2 asks before it starts. If that desktop
 app cannot update itself from here, update it on its own machine. A server started
 by hand offers **Copy update command** instead: run the copied command on that
-machine.
+machine. In the terminal app, a server that does not run from a source checkout
+offers **Copy relaunch command**: it downloads and starts your app's version on that
+machine, and does not update the MC installed there. If there is no release file for that
+machine, or it hasn't said what it runs on, the terminal app gives no command: update that
+server by hand on its machine.
 
 ## Before you update
 
 Server updates restart the connection and can interrupt active agents and
 terminal commands. Saved threads, settings, and project files remain.
 
-**Settings › General › Continue threads after restarts** is off by default.
-Enable it to resume supported active threads after an update, crash, or machine
-restart. HAL-C2 must start again on that machine;
+Supported active threads resume after an update, crash, or machine restart. Turn
+this off, for a machine or a project, with **Settings › General › Continue
+threads after restarts**. HAL-C2 must start again on that machine;
 the setting does not enable automatic startup. Terminal commands may still be
 interrupted, and threads without saved provider resume state need a new message.
 An agent that had left a command running in the background is told the restart
 stopped it, so it can start the command again.
-If you previously enabled continuation for updates, enable this setting once
-to allow recovery without a connected client.
 
 Updates from the previous orchestration system preserve conversation transcripts but cannot carry
 every kind of runtime history forward. Read [Threads from older versions](./thread-migration.md)
@@ -125,6 +127,9 @@ When a provider such as Codex or Claude has a newer release, HAL-C2 offers to up
 when it starts. Choose **Update** to run the provider's update command on the MC, or
 open **Settings › Providers** when the update has to be done by hand. A dismissed offer
 returns when a newer release comes out.
+
+In the terminal client, **Settings › Providers** updates the providers of every connected machine:
+**Update all** runs the updates listed there, and **Refresh** checks for new versions first.
 
 While an update runs, and after it finishes, a notice at the bottom of the sidebar says how
 it went; choose it to open the provider settings. When the offer covers several connected

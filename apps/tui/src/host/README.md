@@ -13,7 +13,7 @@ desktop shell's contract names, extended for the terminal), `mode`, `status`,
 `git`, `settings`, `paneScroll`, `terminal`, `files`, `addProject`,
 `settingsSection`, `updateNotice`,
 `keybindings` (`src/keymap.ts`: the chord layers per mode, the reference
-groups and the web parity table), `projectActionKeys` (the server's `script.<id>.run` shortcuts as chords, live in the prompt), `plugins`, `problems`, `connection` (see
+groups and the web parity table), `projectActionKeys` (the MC's `script.<id>.run` shortcuts as chords, live in the prompt), `plugins`, `problems`, `connection` (see
 "Plugins, problems and connection"), `graphics`, and the open thread's keys
 from `threadView.ts` (below).
 
@@ -40,7 +40,7 @@ from `threadView.ts` (below).
   `label`), and a replacing "statusbar" plugin gives way (`errorPinned`).
   `status.history` lists the last errors in a picker that shows the highlighted
   one whole (`select.detail`); choosing one copies it.
-- `contextMenu` (null when closed): the thread menu's `threadKey`, position,
+- `contextMenu` (null when closed): the thread menu's `threadKey` (null for a project folder's menu), position,
   size, `rows` (items and separators) and highlighted index. Opening it never
   changes which thread is open.
 - `graphics.inlineImages`: the host's one inline-image decision, fixed at
@@ -60,6 +60,9 @@ from `threadView.ts` (below).
   the match it names (`findText.ts`).
 - `composer`: the prompt of the open thread or the new-thread draft (text,
   attachments, model, effort, modes, `rows`); `select` is its one open picker.
+  Files upload as soon as they are attached. `outbox.ts` is the pure machine that
+  decides when they upload again, when a message that waits for them goes, and what
+  comes back to the draft; `uploads.ts` carries out what it says.
 - `newThread` (null when closed): the draft's project, workspace mode,
   branch, worktree, refs and `pending`. Its first message is the composer's
   text; `composer.submit` starts the thread.
@@ -76,16 +79,16 @@ on every device.
 
 Actions, by area (payloads use `key` / `projectKey` from `sidebarState.ts`):
 
-| Area        | Actions                                                                                                                                                                                                                                                                                                                                                                                               |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Thread list | `thread.open`, `thread.next`, `thread.previous`, `thread.jump {index}`, `sidebar.toggle`, `sidebar.filter.focus/set/commit/cancel`, `sidebar.list.focus/blur`, `sidebar.section.toggle {section}`, `sidebar.more`, `sidebar.scope {projectKey}` (one project, or all; `{projectKeys}` for several), `sidebar.scopePicker.toggle` (`select.toggle` adds or removes the highlighted project)            |
-| Thread rows | `thread.menu {key, x, y}`, `thread.rename {key, title?}`, `thread.archive`, `thread.unarchive`, `thread.delete` (asks), `thread.delete.confirm`, `thread.settle`, `thread.unsettle`, `thread.auto-settle.set {key, enabled}`, `thread.snooze` (asks until when), `thread.unsnooze`, `thread.wokeDismiss`, `thread.markUnread`, `thread.copy {key, what: path \| branch \| link \| id}`, `thread.stop` |
-| Menus       | `contextMenu.move {delta}`, `contextMenu.select {index?}`, `overlay.cancel`, `palette.open/close/back/submenu.leave/query.set/next/previous/run {index? id?}`, `select.pin` and `palette.pin` (the highlighted project)                                                                                                                                                                               |
-| Find        | `thread.find.open`, `thread.find.type {text}`, `thread.find.next/previous`, `thread.find.close`, `thread.title.menu` (the open thread's menu, with Find in thread first)                                                                                                                                                                                                                              |
-| Composer    | `composer.text.set {text}`, `composer.submit`, `composer.escape`, `composer.paste`, `composer.history.previous/next`, `composer.grow/shrink`, `composer.*Picker.toggle`, `composer.editor.open`, `select.*`, `composer.focus`                                                                                                                                                                         |
-| New thread  | `thread.new {projectKey?}`, `newThread.workspaceMode {mode}`, `newThread.branch {name}`, `newThread.submit {message?}`, `newThread.cancel`                                                                                                                                                                                                                                                            |
-| Layout      | `rightPanel.toggle/open {kind?}`, `rightPanel.focus/blur/close`, `terminal.*` (below), `layout.popover {rows}`, `clock.tick`, `app.quit` (or `quit`)                                                                                                                                                                                                                                                  |
-| Plugins     | `plugins.refresh`, `plugin.remove {id}`, `plugin.load {file}`, `pluginTabs.select {key}` (`""` is the threads), `pluginTabs.leave`, `tabs.next/previous`                                                                                                                                                                                                                                              |
+| Area        | Actions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Thread list | `thread.open`, `thread.next`, `thread.previous`, `thread.jump {index}`, `sidebar.toggle`, `sidebar.filter.focus/set/commit/cancel`, `sidebar.list.focus/blur/next/previous`, `sidebar.list.in/out/menu` (project folders), `sidebar.folder.toggle {key}`, `projectFolders.toggle`, `projectOrder.pick`, `projectOrder.set {order}`, `sidebar.section.toggle {section}`, `sidebar.more`, `sidebar.scope {projectKey}` (one project, or all; `{projectKeys}` for several), `sidebar.scopePicker.toggle` (`select.toggle` adds or removes the highlighted project)                                                                                         |
+| Thread rows | `thread.menu {key, x, y}`, `project.folder.menu {key, x, y}`, `thread.rename {key, title?}`, `thread.title.regenerate {key}`, `thread.titles.regenerate` (asks for which), `thread.mergeBack {key}` (asks), `thread.relatives {key}` (picks one linked to it), `thread.archive`, `thread.unarchive`, `thread.delete` (asks), `thread.delete.confirm`, `thread.settle`, `thread.settle.undo` (the one settled last), `thread.unsettle`, `thread.auto-settle.set {key, enabled}`, `thread.snooze` (asks until when), `thread.unsnooze`, `thread.wokeDismiss`, `thread.markUnread`, `thread.copy {key, what: path \| branch \| link \| id}`, `thread.stop` |
+| Menus       | `contextMenu.move {delta}`, `contextMenu.select {index?}`, `overlay.cancel`, `palette.open/close/back/submenu.leave/query.set/next/previous/run {index? id?}`, `select.pin` and `palette.pin` (the highlighted project)                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Find        | `thread.find.open`, `thread.find.type {text}`, `thread.find.next/previous`, `thread.find.close`, `thread.title.menu` (the open thread's menu, with Find in thread first)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Composer    | `composer.text.set {text}`, `composer.submit`, `composer.escape`, `composer.paste`, `composer.attach {path?}` (asks for the path without one), `composer.attachment.remove/retry {id?}`, `composer.outgoing.takeBack {id?}`, `composer.history.previous/next`, `composer.grow/shrink`, `composer.*Picker.toggle`, `composer.editor.open`, `select.*`, `composer.focus`                                                                                                                                                                                                                                                                                  |
+| New thread  | `thread.new {projectKey?}`, `newThread.workspaceMode {mode}`, `newThread.branch {name}`, `newThread.submit {message?}`, `newThread.cancel`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Layout      | `rightPanel.toggle/open {kind?}`, `rightPanel.focus/blur/close`, `terminal.*` (below), `layout.popover {rows}`, `clock.tick`, `app.quit` (or `quit`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Plugins     | `plugins.refresh`, `plugin.remove {id}`, `plugin.load {file}`, `pluginTabs.select {key}` (`""` is the threads), `pluginTabs.leave`, `tabs.next/previous`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 The palette (`paletteState.ts`) lists the composer's commands (new thread,
 plan mode, workspace, model, effort, access, editor, "Implement plan"), then
@@ -132,6 +135,11 @@ node's settings and connections, and the MC's Mermaid picture of the graph. It
 follows the `flows` stream and the open flow's `flow:<id>`
 (`client-runtime/state/flows`) and offers only connections whose port types fit.
 
+The `welcome` section (`sections/welcome.ts`) opens itself once, on a device that never
+left it (`welcomeSetting.ts`), when the MC's first workspace snapshot holds no project and
+no thread (`greet` in `host.ts`). What an agent needs run goes through `agentSetup.ts`: the terminal
+drawer with a shell of its own in the place of the selected thread's.
+
 The `projects` section (`sections/projects.ts`) is where a project is changed:
 its workspace trust, where its new threads start and its actions (add, edit,
 delete, import from `hal-c2.json`), through `client.updateProject`. Removing it
@@ -140,7 +148,7 @@ and the palette's run entries are the workspace feature's (`features/workspace.t
 {projectId, actionId}` is the one runner (palette, page, shortcut): an untrusted
 project asks for trust first; otherwise it types an action's command into the
 open thread's terminal (`terminal.runAction`: the active terminal, or a new one while that
-runs something), with `HAL_C2_PROJECT_ROOT` / `HAL_C2_WORKTREE_PATH` set.
+runs something; one that stops when its thread settles always gets a terminal of its own), with `HAL_C2_PROJECT_ROOT` / `HAL_C2_WORKTREE_PATH` set.
 
 Settings and plugin tabs reach machines other than the one the terminal is connected to
 (the members of its cluster). The host keeps one list of them (`sections/shared.ts`
@@ -158,13 +166,20 @@ MC what is on screen (`clientActivity.ts`, `server.reportClientActivity` for
 the open thread and its checkout), renewed every 30 seconds.
 
 `composer.childRequest` (null when there is none) says that a subagent of the
-open thread waits on the user; its button opens that subagent (`thread.open`).
+open thread waits on the user. A question is named there and its button opens it
+in `userInput` (`userInput.reopen`), answered on the subagent's thread; for
+anything else the button opens that subagent (`thread.open`).
 
 `composer.fallback` (null when there is none) says that a new thread starts on
 its project's fallback model, as the project row's `newThreadFallback` tells it.
 `composer.fallback.useDefault` picks the default for that thread, and
 `composer.fallback.dismiss` hides the notice until that default's usage window
 resets (`HostOptions.dismissedFallbacks` keeps the dismissals).
+
+`composer.freshNotice` (null when there is none) says that the next message
+starts a fresh session, after "/clear" on a thread whose MC reports
+`threadFreshSessions`. `composer.fresh.dismiss`, or Esc on an empty prompt,
+goes on in the current session instead.
 
 The `connections` section (`sections/connections.ts`) lists who may reach this
 machine: its pairing links and paired clients,
@@ -197,21 +212,29 @@ first message asks that MC where to start (`placeNewThread` in
 `threadView.ts` publishes the open thread's keys and handles their actions
 (the timeline wraps at `layout.contentWidth`):
 
-| Key                          | Actions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `timeline`, `timelineScroll` | `timeline.showOlder`, `timeline.showNewer`, `timeline.scroll {by, page, to}`, `timeline.showStart`, `timeline.workGroup.toggle`, `timeline.fold.toggle`, `timeline.message.toggle`, `timeline.files.toggleDir`, `timeline.files.toggleAll`, `timeline.copy {key, text, label}`, `timeline.code.run {command}`, `timeline.code.wrap {key}`, `timeline.code.wrapFocused`, `timeline.code.panLeft`, `timeline.code.panRight`, `timeline.code.pan {key, by}`, `timeline.tick`, `timeline.stamp {full}`, `timeline.table.toggle {key}`, `timeline.reply.copy`, `link.open {url}` |
-| `imageViewer`                | `image.open {id}`, `image.close` (`mode: "imagePreview"`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `approvals`                  | `approval.approve`, `approval.approveSession`, `approval.decline`, `approval.reply`, `approval.cancel`, `approval.next`, `approval.previous`                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `userInput`                  | `userInput.move`, `userInput.skip`, `userInput.toggle`, `userInput.answer.set`, `userInput.submit`, `userInput.defer`, `userInput.reopen`                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `threadHints`                | `plan.implement`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `revert`                     | `checkpoint.revert.open`, `checkpoint.edit.open`, `checkpoint.edit.files`, `checkpoint.revert.move`, `checkpoint.revert.confirm`, `checkpoint.revert.cancel`                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `diff`                       | `diff.open`, `diff.all`, `diff.toggleView`, `diff.next`, `diff.previous`, `diff.close`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `notifications`              | `notification.dismiss`, `notification.action`, `thread.alerts.toggleMute` (thread alerts from `notificationsState.ts`)                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Key                          | Actions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `timeline`, `timelineScroll` | `timeline.showOlder`, `timeline.showNewer`, `timeline.scroll {by, page, to}`, `timeline.showStart`, `timeline.workGroup.toggle`, `timeline.fold.toggle`, `reasoning.toggle {id}`, `timeline.turn.load`, `timeline.message.toggle`, `timeline.message.show {id}`, `timeline.files.toggleDir`, `timeline.files.toggleAll`, `timeline.copy {key, text, label}`, `timeline.code.run {command}`, `timeline.code.wrap {key}`, `timeline.code.wrapFocused`, `timeline.code.panLeft`, `timeline.code.panRight`, `timeline.code.pan {key, by}`, `timeline.tick`, `timeline.stamp {full}`, `timeline.reply.copy`, `link.open {url, browser?}` |
+| `imageViewer`                | `image.open {id}`, `image.previous`, `image.next`, `image.close` (`mode: "imagePreview"`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `approvals`                  | `approval.approve`, `approval.approveSession`, `approval.decline`, `approval.reply`, `approval.cancel`, `approval.next`, `approval.previous`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `userInput`                  | `userInput.move`, `userInput.skip`, `userInput.toggle`, `userInput.answer.set`, `userInput.submit`, `userInput.defer`, `userInput.reopen`, and on a secret card `userInput.secret.paste {text}`, `userInput.signIn.open`, `userInput.reference`, `userInput.reference.set`, `userInput.card.show` (another waiting card)                                                                                                                                                                                                                                                                                                            |
+| `threadHints`                | `plan.implement`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `revert`                     | `checkpoint.revert.open`, `checkpoint.edit.open`, `checkpoint.edit.message {id}`, `checkpoint.edit.files`, `checkpoint.revert.move`, `checkpoint.revert.confirm`, `checkpoint.revert.cancel`                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `diff`                       | `diff.open`, `diff.all`, `diff.toggleView`, `diff.next`, `diff.previous`, `diff.close`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `notifications`              | `notification.dismiss`, `notification.action`, `thread.alerts.toggleMute` (thread alerts from `notificationsState.ts`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 A timeline line with `image` is an attachment preview (`columns` × `rows`
 cells, encoded `source`); its link line reads the URL, "resolving link…" or
 "link unavailable". Previews that failed (network error, over the byte limit)
 and unavailable links are retried when the thread is shown again.
+A file sent without words is a card (`sentAttachments.ts`): `attachment.open {id?}` reads its
+start and shows it with `files.document {name, text? note? truncated?}`, `attachment.download
+{id?}` writes it to the downloads folder. Both ask which one without an `id`, and nothing of a
+file is fetched before.
+A message of only images is copied as those images (`copiedImages.ts`): the clipboard holds
+text, and `composer.paste` attaches them while that text is the last thing copied here.
+A line with `tiles` holds the images of a message without words, side by side,
+each cropped into its `columns` × `rows` box; `source` is null while one loads.
 `imageViewer` (null when closed) is one preview fitted inside the terminal
 with its aspect kept; the timeline stays mounted under it, so closing returns
 to the same scroll position.
@@ -225,6 +248,8 @@ without one); the timeline's changed-file rows and the palette open it.
 slot: tabs, size and the active terminal's rows as styled text. The drawer's
 open state and the height the user asked for feed the layout, which clamps the
 rows; the emulator is sized from `layout.drawer.rows` and `layout.mainWidth`.
+A terminal another client shares is as large as the smallest of them, and drawn
+at that size.
 The host runs one headless emulator per open tab (`terminalState.ts`), so
 switching tabs never replays and only the shown tab tells the server its size.
 Focusing it is `mode: "terminal"`, where Ctrl+C goes to the program. Actions:
@@ -232,7 +257,9 @@ Focusing it is `mode: "terminal"`, where Ctrl+C goes to the program. Actions:
 `terminal.input {data}`, `terminal.paste {text}`, `terminal.scroll {action}`,
 `terminal.resize {height}` or `{delta}`. `host.settled()` resolves once
 client calls and emulator writes have landed (tests wait on it). Copying goes
-through `HostOptions.copyToClipboard` (OSC 52 in `src/index.ts`).
+through `HostOptions.copyToClipboard` (OSC 52 in `src/index.ts`). In the
+conversation, text the user drags over is copied when the button is let go, and
+a click acts then too (`TimelineText.press` in `timelineRuns.ts`).
 
 `files` is the workspace browser, the `rightPanel` kind `"files"`
 (`FilesPanel.qml`, or `FileViewer.qml` while `viewer` is set): the visible
@@ -246,9 +273,10 @@ its text. `e` edits a copy in `$EDITOR` (`features/editor.ts`); `i` opens the ed
 `viewer.editSeq` changes): the brick's timer asks for `files.editor.save` half a
 second after the last key, Esc saves and leaves, and a refused write keeps the
 editor open. `o` (or the palette, per editor) opens the file in an editor on
-the environment (`shell.openInEditor`). `files.view {path, line}` opens a file
-from elsewhere; the `projectSearch` section (`projects.searchContents`) uses it
-for its matches.
+the environment (`shell.openInEditor`). `files.view {path, line, linked}` opens a
+file from elsewhere; the `projectSearch` section (`projects.searchContents`)
+uses it for its matches, and the timeline for a click on a file a message links
+to (`linked`: when no file is at the path, the one it ends).
 
 `agents` is the open thread's workers (`agentsPanel.ts`, rows from
 `agentsState.ts`), the `rightPanel` kind `"agents"` (`AgentsPanel.qml`,
@@ -331,11 +359,17 @@ one is the same as pressing its chord.
 The mode keymaps are unnamed, so a top-level entry in the user's
 `keymap.json` reaches every mode (`{"ctrl+p": "palette.open"}`,
 `{"ctrl+n": null}` unbinds). The thread list's keymap is named `list` (live
-only in mode `list`, actions `next`/`previous`/`leave`) and takes the file's
+only in mode `list`, actions `next`/`previous`/`in`/`out`/`menu`/`leave`) and takes the file's
 `"list"` section, so its single-letter keys never fire while something else
 has the keys. The global layer names Ctrl+C `quit`, the action a keymap file
 uses; the host runs it as `app.quit`. Plugins can ship their own `Keymap`s;
 a higher `priority` wins a chord the shell binds.
+
+The shortcuts the user saved on another client (the MC's keybinding rules) bind
+here too. `src/savedKeys.ts` holds the order (keymap.json, then the saved rules,
+then the built-in keys), the table of contract commands to host actions, and why
+a rule is listed without being bound. They are the home MC's, whose cluster
+shares them; `features/keys.ts` works every layer out anew on each change.
 
 A key given in the client is written as `"rebound": {"<action>": "<chord>"}`,
 applied to the default layers at start: a top-level `null` would take the old

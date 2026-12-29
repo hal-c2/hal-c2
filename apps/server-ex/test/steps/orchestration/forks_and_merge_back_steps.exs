@@ -1360,14 +1360,12 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
   # cuts one, it is at an emoji.
   step "a message of its fork {string} since run {int} is longer than 240 characters with an emoji at its 237th character",
        %{args: [fork, n]} = context do
-    context = context |> complete_through("t1", n) |> fork!("t1", fork, {:run, n})
+    context |> complete_through("t1", n) |> fork!("t1", fork, {:run, n}) |> long_messages(fork)
+  end
 
-    for letter <- ~w(x y z) do
-      text = String.duplicate(letter, 236) <> String.duplicate(@emoji, 23_000)
-      assert %{"status" => "completed"} = World.finish_turn(context, fork, text)
-    end
-
-    context
+  step "a message of {string} is longer than 240 characters with an emoji at its 237th character",
+       %{args: [thread]} = context do
+    long_messages(context, thread)
   end
 
   step "the user merges {string} back into {string} and sends {string} to it",
@@ -1386,7 +1384,7 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
   end
 
   step "the provider receives that message cut before the emoji, not through it", context do
-    finished(context, "t1")
+    finished(context, context[:answering] || "t1")
     prompt = last_prompt(context, "t1")
     assert String.valid?(prompt)
 
@@ -1552,6 +1550,270 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
     assert prompt =~ "User: write f1-work-2.txt"
     refute prompt =~ "write f1-work-1.txt"
     context
+  end
+
+  # --- a source the fork outlives --------------------------------------------------
+
+  @gone "no rollout found for thread id native-thread-1"
+  @busy %{"code" => -32_603, "message" => "internal error"}
+
+  # One fork per provider whose sessions the fakes keep. Codex fails at the first request
+  # to fork for a reason of its own, and says the thread is gone at the next; Claude ends
+  # once as it starts, and then finds no transcript of the session.
+  step "a thread was forked natively from a source thread whose native provider session no longer exists",
+       context do
+    context =
+      context
+      |> claude_sessions()
+      |> ran_on("c1", "claudeAgent", 2)
+      |> ran_on("c2", "claudeAgent", 1)
+      |> fork!("t1", "f1", {:run, 2})
+      |> fork!("c1", "g1", {:run, 2})
+
+    # Each is to copy its source's session at the turn it was forked at.
+    for fork <- ~w(f1 g1) do
+      assert %{"status" => "pending", "sourcePoint" => %{"providerTurnRef" => %{"nativeId" => _}}} =
+               transfer(context, fork, "fork")
+    end
+
+    refusal = Path.join(context.mc.home, "cannot-fork")
+    File.write!(refusal, JSON.encode!([@busy, %{"code" => -32_600, "message" => @gone}]))
+    fails = Path.join(context.mc.home, "claude-fails-once")
+    File.write!(fails, "API Error: 529 Overloaded")
+    File.rm!(claude_transcript(context, "c1"))
+
+    context
+    |> codex_env("FAKE_CODEX_REFUSE_FORK", refusal)
+    |> claude_env("FAKE_CLAUDE_RESUME_FAILS_FILE", fails)
+  end
+
+  step "the user sends a message in the fork", context do
+    context
+    |> Map.put(:codex_opened, length(World.codex_requests(context, "thread/start")))
+    |> finish("f1", "Take over")
+    |> finish("g1", "Take over")
+  end
+
+  step "after transient retries are exhausted, the turn starts in a fresh native session seeded with the fork context instead of failing every send",
+       context do
+    assert [_failed, _gone] = World.codex_requests(context, "thread/fork")
+
+    assert length(World.codex_requests(context, "thread/start")) == context.codex_opened + 1
+
+    # The start that failed for a reason of its own, one that found no session (which the
+    # fake does not log), and the new session.
+    refute File.exists?(Path.join(context.mc.home, "claude-fails-once"))
+    fresh = List.last(World.claude_starts(context))
+    refute "--resume" in fresh or "--fork-session" in fresh
+
+    for {fork, driver} <- [{"f1", "codex"}, {"g1", "claudeAgent"}] do
+      prompt = List.last(World.provider_prompts(context, driver))
+      assert [history, message] = String.split(prompt, "</conversation_history>", parts: 2)
+      for n <- 1..2, do: assert(history =~ "User: write run-#{n}.txt")
+      assert String.trim(message) == "Take over"
+
+      assert %{
+               "status" => "consumed",
+               "resolution" => %{
+                 "strategy" => "portable_context",
+                 "contextHandoffId" => handoff
+               }
+             } = transfer(context, fork, "fork")
+
+      assert %{"strategy" => "full_thread_summary"} =
+               StreamState.get(World.state(context, fork), "context-handoff")[handoff]
+    end
+
+    # The next message goes on in that session, without the history again.
+    for {fork, driver} <- [{"f1", "codex"}, {"g1", "claudeAgent"}] do
+      finish(context, fork, "And now")
+      assert List.last(World.provider_prompts(context, driver)) == "And now"
+    end
+
+    assert length(World.codex_requests(context, "thread/start")) == context.codex_opened + 1
+    context
+  end
+
+  step "a fork whose source session is healthy still forks natively", context do
+    context = context |> fork!("t1", "f2", {:run, 2}) |> fork!("c2", "g2", {:run, 1})
+    asked = length(World.codex_requests(context, "thread/fork"))
+
+    for {fork, driver} <- [{"f2", "codex"}, {"g2", "claudeAgent"}] do
+      finish(context, fork, "Take over")
+      assert List.last(World.provider_prompts(context, driver)) == "Take over"
+
+      assert %{"status" => "consumed", "resolution" => %{"strategy" => "native_fork"}} =
+               transfer(context, fork, "fork")
+    end
+
+    assert length(World.codex_requests(context, "thread/fork")) == asked + 1
+    assert "--fork-session" in List.last(World.claude_starts(context))
+    context
+  end
+
+  step "a Claude thread ran in the project's old folder", context do
+    context = context |> claude_sessions() |> ran_on("c1", "claudeAgent", 2)
+    root = World.project(context, "demo").root
+    assert claude_transcript(context, "c1") =~ HalC2.PortableSessions.claude_folder(root)
+    context
+  end
+
+  step "the project's folder was changed since", context do
+    Map.put(context, :moved_to, World.move_project(context, "demo"))
+  end
+
+  step "the user forks the thread at one of its replies", context do
+    fork!(context, "c1", "g1", {:run, 1})
+  end
+
+  step "the fork's first turn runs in the project's current folder", context do
+    context = finish(context, "g1", "where are we")
+    folder = HalC2.PortableSessions.claude_folder(context.moved_to)
+    # Claude keeps the fork's session under the folder it ran the turn in.
+    assert context |> claude_transcript("g1") |> Path.dirname() |> Path.basename() == folder
+    context
+  end
+
+  step "it continues from the conversation up to that reply", context do
+    source = World.state(context, "c1")
+    reply = provider_turn(source, run(source, 1))["nativeTurnRef"]["nativeId"]
+    said = List.last(World.replies(context, "g1"))
+    assert said =~ "resumed at #{reply} fork True history False"
+    assert said =~ "write run-1.txt"
+
+    assert %{"status" => "consumed", "resolution" => %{"strategy" => "native_fork"}} =
+             transfer(context, "g1", "fork")
+
+    context
+  end
+
+  step "a thread ran two turns, rolled back the second turn with Edit from here, and ran a replacement turn",
+       context do
+    context =
+      context
+      |> fork!("t1", "before", {:run, 2})
+      |> World.rollback("t1", 1, %{"restoreFiles" => false})
+
+    assert {:ok, _} = context.reply
+    World.await_state(context, "t1", &(run(&1, 2)["status"] == "rolled_back"), 10_000)
+    complete_through(context, "t1", 3)
+  end
+
+  step "the user forks the thread after the rewind", context do
+    fork!(context, "t1", "f1", :latest)
+  end
+
+  # What the fork shows, and what an agent that reads its conversation is given: Claude
+  # takes over a Codex thread here, so it is handed the transcript.
+  step "the fork contains only the kept turns and omits the rolled-back turn", context do
+    assert shown_turns(context, "f1") == [1, 3]
+    assert handed_turns(context, "f1") == [1, 3]
+    context
+  end
+
+  step "a fork created before the rewind still keeps the turns that existed when it was forked",
+       context do
+    assert shown_turns(context, "before") == [1, 2]
+    assert handed_turns(context, "before") == [1, 2]
+    context
+  end
+
+  # The runs of the source (by the file each was asked to write) that `thread` shows.
+  defp shown_turns(context, thread) do
+    items = visible_items(context, thread)
+
+    turns_in(
+      Enum.map_join(items, "\n", &inspect(&1, limit: :infinity, printable_limit: :infinity))
+    )
+  end
+
+  defp handed_turns(context, thread) do
+    World.patch_thread(context, thread, %{"modelSelection" => @models["claudeAgent"]})
+    finish(context, thread, "Take over")
+    prompt = List.last(World.provider_prompts(context, "claudeAgent"))
+    assert [history, _message] = String.split(prompt, "</conversation_history>", parts: 2)
+    turns_in(history)
+  end
+
+  defp turns_in(text), do: Enum.filter(1..3, &(text =~ "write run-#{&1}.txt"))
+
+  step "a fork and its nested fork retain the source conversation", context do
+    context = context |> fork!("t1", "f1", :latest) |> fork!("f1", "f2", :latest)
+    counts = for fork <- ~w(f1 f2), into: %{}, do: {fork, row_counts(context, fork)}
+    for fork <- ~w(f1 f2), do: assert(shown_turns(context, fork) == [1, 2])
+    Map.put(context, :counts, counts)
+  end
+
+  step "the user deletes the source and lists threads", context do
+    context = delete_thread(context, "t1")
+    # Each fork's row is computed again, from a source that is deleted now.
+    for fork <- ~w(f1 f2), do: HalC2.Projection.rebuild(World.thread_id(context, fork))
+    Map.put(context, :listed, World.fresh_shell(context))
+  end
+
+  step "each fork's item count still matches its visible history", context do
+    assert World.thread(context, "t1")["deletedAt"]
+
+    for fork <- ~w(f1 f2) do
+      row = context.listed[World.thread_id(context, fork)]
+      assert row["visibleItemCount"] == length(visible_items(context, fork))
+      assert {row["itemCount"], row["visibleItemCount"]} == context.counts[fork]
+      # The fork's own copies, and the marker of where it was forked.
+      assert row["visibleItemCount"] == row["itemCount"] + 1
+      assert row["itemCount"] > 0
+    end
+
+    context
+  end
+
+  # What a client shows of `thread`, a fork's inherited history included.
+  defp visible_items(context, thread) do
+    resolve = fn id -> HalC2.Streams.Server.state(HalC2.Streams.ensure(id)) end
+    HalC2.Projection.Timeline.visible_items(World.state(context, thread), resolve)
+  end
+
+  defp row_counts(context, thread) do
+    id = World.thread_id(context, thread)
+    :ok = HalC2.Streams.flush_shell(id)
+    row = context |> World.fresh_shell() |> Map.fetch!(id)
+    {row["itemCount"], row["visibleItemCount"]}
+  end
+
+  # The fake Claude keeps its transcripts, in a Claude home of the scenario's own.
+  defp claude_sessions(context) do
+    World.put_os_env("CLAUDE_CONFIG_DIR", HalC2.Test.Mc.tmp_dir(context.mc, "claude-home"))
+    claude_env(context, "FAKE_SESSIONS", "1")
+  end
+
+  defp claude_env(context, var, value) do
+    ["env" | rest] = Application.get_env(:hal_c2, :claude_command)
+    Application.put_env(:hal_c2, :claude_command, ["env", "#{var}=#{value}" | rest])
+    context
+  end
+
+  defp claude_transcript(context, thread) do
+    [id] =
+      for provider <- StreamState.list(World.state(context, thread), "provider-thread"),
+          id = get_in(provider, ["nativeThreadRef", "nativeId"]),
+          do: id
+
+    "CLAUDE_CONFIG_DIR"
+    |> System.fetch_env!()
+    |> Path.join("projects/*/#{id}.jsonl")
+    |> Path.wildcard()
+    |> List.first()
+  end
+
+  # A new thread with `runs` runs on `driver`, which write `run-<n>.txt`.
+  defp ran_on(context, thread, driver, runs) do
+    context = World.create_thread(context, thread, nil, %{"modelSelection" => @models[driver]})
+
+    Enum.reduce(1..runs, context, fn n, context ->
+      assert %{"status" => "completed"} =
+               World.finish_turn(context, thread, "write run-#{n}.txt")
+
+      context
+    end)
   end
 
   # --- helpers -------------------------------------------------------------------
@@ -1741,6 +2003,15 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
     state = World.state(context, thread)
     last = state |> StreamState.list("run") |> Enum.max_by(& &1["ordinal"])
     StreamState.get(state, "message")[last["userMessageId"]]["text"]
+  end
+
+  defp long_messages(context, thread) do
+    for letter <- ~w(x y z) do
+      text = String.duplicate(letter, 236) <> String.duplicate(@emoji, 23_000)
+      assert %{"status" => "completed"} = World.finish_turn(context, thread, text)
+    end
+
+    context
   end
 
   # The last message the thread's provider CLI was sent.

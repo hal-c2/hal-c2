@@ -348,10 +348,10 @@ Feature: Thread list and thread actions in the terminal
     Then the card for "Alpha" reads:
       """
       ○ Alpha                 5m
-        shop · feature/alpha
+        shop · ⎇ feature/alpha
       """
     And a blank line follows the card for "Alpha"
-    And on the card for "Alpha" "shop · feature/alpha" and "5m" are in the dim colour
+    And on the card for "Alpha" "shop · ⎇ feature/alpha" and "5m" are in the dim colour
     And on the card for "Alpha" "Alpha" is bold in the text colour
 
   @tui

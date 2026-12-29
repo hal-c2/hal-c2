@@ -17,7 +17,8 @@ import {
 import type { TuiPaletteState } from "../../../src/host/paletteState.ts";
 import { shell, thread } from "../fakeClient.ts";
 import { shownText } from "../threadWorld.ts";
-import { findObject, geometry, pressKey, settle, snapshot, type World } from "../world.ts";
+import { mc } from "../settingsWorld.ts";
+import { boot, findObject, geometry, pressKey, settle, snapshot, type World } from "../world.ts";
 import {
   callsTo,
   composer,
@@ -38,6 +39,10 @@ interface KeymapWorld extends ComposerWorld {
   parityAction?: string;
   /** Set by "the diff viewer is open" (timeline.steps.ts). */
   diffViewBefore?: string;
+}
+
+interface PageKeysWorld extends World {
+  pageKeys?: { help: ReadonlyArray<string>; reference: ReadonlyArray<string> };
 }
 
 const keybindings = (ctx: World) =>
@@ -106,7 +111,8 @@ step(
       row.chords[0]!.replace(/(^|\+)(\w)/g, (_, sep, c) => sep + c.toUpperCase()),
     );
     await settle(ctx);
-    expect(ctx.dispatched![0]?.action).toBe(row.hostAction);
+    // The last: one the host declined before it let the key through (Shift+Tab outside a list).
+    expect(ctx.dispatched!.at(-1)?.action).toBe(row.hostAction);
   },
 );
 
@@ -476,6 +482,47 @@ step(
     for (const title of titles) expect(text).toContain(title!);
   },
 );
+
+// navigation/keybindings.feature: a built-in shortcut, and one the user saved.
+step("the user reads shortcuts bound to PageUp and PageDown", async (ctx: PageKeysWorld) => {
+  ctx.kittyKeyboard = true;
+  mc(ctx).keybindingRules = [
+    { key: "ctrl+shift+pageup", command: "chat.new" },
+    { key: "ctrl+shift+pagedown", command: "commandPalette.toggle" },
+  ] as never;
+  await boot(ctx);
+  await settle(ctx);
+  ctx.host!.dispatch("help.open");
+  await settle(ctx);
+  const help = (ctx.host!.state.get("select") as { options: Array<{ label: string }> }).options.map(
+    (option) => option.label,
+  );
+  await pressKey(ctx, "Esc");
+  ctx.host!.dispatch("settings.open", { section: "keybindings" });
+  await settle(ctx);
+  ctx.pageKeys = { help, reference: (await settingsText(ctx)).split("\n") };
+});
+
+step("the key names read {string} and {string}", (ctx: PageKeysWorld, up: string, down: string) => {
+  const { help, reference } = ctx.pageKeys!;
+  for (const label of [up, down, `Ctrl+${up}`, `Ctrl+${down}`])
+    expect(help.flatMap((keys) => keys.split(" / "))).toContain(label);
+  for (const label of [`Ctrl+Shift+${up}`, `Ctrl+Shift+${down}`]) expect(help).toContain(label);
+  const rows = reference.filter((row) => /page ?(up|down)|pg(up|dn)/i.test(row));
+  for (const keys of [
+    `^${down}/^${up} `,
+    `${up}/${down} `,
+    `^⇧${up} `,
+    `Ctrl+Shift+${up} `,
+    `Ctrl+Shift+${down} `,
+  ])
+    expect(rows.some((row) => row.includes(keys))).toBe(true);
+  // The page's own first row says how to scroll, in short.
+  const shortcuts = rows.filter((row) => !row.includes("Esc close")).join("\n");
+  expect(shortcuts.match(/page(up|down)|pg(up|dn)/gi)!.toSorted()).toEqual(
+    shortcuts.match(new RegExp(`${up}|${down}`, "g"))!.toSorted(),
+  );
+});
 
 step("every chord the client handles appears in it", async (ctx: World) => {
   const documented = new Set(

@@ -1,4 +1,5 @@
 import {
+  isOrchestrationV2WorkActive,
   type OrchestrationShellSnapshot,
   type OrchestrationThread,
   type OrchestrationThreadActivity,
@@ -6,22 +7,27 @@ import {
   type OrchestrationV2Notification,
   type OrchestrationV2Run,
   type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2SideChatSummary,
+  type OrchestrationV2SubagentWorkflow,
   type OrchestrationV2ThreadMoveTarget,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
+  type ProviderInteractionMode,
   type ThreadPluginMark,
 } from "@hal-c2/contracts";
 import { deriveThreadCheckpointSummaries } from "@hal-c2/client-runtime/state/thread-checkpoints";
+import { canSnooze, userRequests } from "@hal-c2/client-runtime/state/thread-settled";
 import {
   deriveLatestThreadRun,
   deriveThreadRuntime,
   latestUnheldRun,
 } from "@hal-c2/client-runtime/state/thread-execution";
+import { derivePendingBackgroundWork } from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
 import {
-  derivePendingBackgroundWork,
-  type PendingBackgroundWorkTask,
-} from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
+  collectComposerContextReferences,
+  replaceComposerContextReferences,
+} from "@hal-c2/shared/composerContextReferences";
 import * as DateTime from "effect/DateTime";
 import {
   AGENT_STATES,
@@ -31,7 +37,22 @@ import {
   subagentStateWord,
 } from "./agentStates.ts";
 import { printable, printableEntity } from "./controlCharacters.ts";
+import { withCodexFileCitations } from "./codexFileCitations.ts";
+import { oneLine, plainLines } from "./format.ts";
 import { servedModelName } from "./modelNames.ts";
+import { requestKey } from "./requestKey.ts";
+import { otherSenderOf } from "./sentByOthers.ts";
+import { withoutUltrathinkPrefix } from "./models.ts";
+import {
+  namedBackgroundTasks,
+  onePerWorker,
+  resumedNotification,
+  subagentStop,
+  type SubagentStop,
+  type TuiBackgroundTask,
+  type WorkflowMember,
+} from "./subagents.ts";
+import { ranOnInstance, selectionChanges } from "./timelineMarks.ts";
 import { thoughtPreview } from "./thoughtPreview.ts";
 
 import { callFailed, halC2ToolOf, type TurnItemRecord } from "./toolSummary.ts";
@@ -55,6 +76,13 @@ export interface TuiMachine {
   readonly off?: boolean;
   /** Its MC keeps project pins and archives; absent for this machine, and until it has said. */
   readonly projectOrganization?: boolean;
+  /** Its MC can start a fresh session in a thread; absent for this machine, and until it has said. */
+  readonly freshSessions?: boolean;
+}
+
+export interface OpenRequest {
+  readonly id: string;
+  readonly kind: ChildRequestKind;
 }
 
 export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "snoozedAt"> &
@@ -64,6 +92,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly snoozedAt: string | null;
     /** When the question it waits on was asked: a snooze set since then holds over it. */
     readonly pendingUserInputAt?: string | null;
+    /** The `requestKey` of every question it waits on. */
+    readonly pendingQuestions?: ReadonlyArray<string>;
     /** Set while the user has turned automatic settlement off for the thread. */
     readonly autoSettleDisabledAt?: string | null;
     /** Why the latest run failed, its class, and when a usage limit resets. */
@@ -82,6 +112,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly moving?: OrchestrationV2ThreadMoveTarget | null;
     /** Set on the row a machine keeps for a thread that left (clusterClient.ts: `movedAway`). */
     readonly movedTo?: OrchestrationV2ThreadMoveTarget | null;
+    /** Its machine is away: the row is what that machine last said, and nothing can be asked of it. */
+    readonly offline?: boolean;
     /** Only awaited background work is left: the thread reads Waiting, not Working. */
     readonly waitingOnBackground?: boolean;
     /** Why its goal stopped; absent while there is nothing to say, and from an older MC. */
@@ -90,12 +122,24 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly lastVisitedAt?: string | null;
     /** When the work it is doing began; see `continueWorkingSince` for work that wakes it. */
     readonly workingSince?: string | null;
-    /** A delegated subagent, at any depth, that waits on the user: its thread has no row. */
-    readonly childRequest?: { readonly threadId: string; readonly kind: "approval" | "input" };
+    /** All it waits on the user for, newest first, then what its subagents do; absent for none. */
+    readonly openRequests?: ReadonlyArray<OpenRequest>;
+    /** Its latest run was a wake, not something the user wrote. */
+    readonly latestRunAutomatic?: boolean;
+    /** A monitor its agent set still runs, and wakes it with each line. */
+    readonly monitored?: boolean;
+    /** It waits on a secret, which only the user can give. */
+    readonly hasPendingSecret?: boolean;
+    /** What a delegated subagent, at any depth, asks: its thread has no row to say it on. */
+    readonly childRequest?: { readonly threadId: string; readonly kind: ChildRequestKind };
+    /** What a side chat of it asks: the thread itself waits for nothing. */
+    readonly sideChatRequest?: { readonly threadId: string; readonly kind: ChildRequestKind };
     /** Why a starting session has not started work yet. */
     readonly startingAs?: StartingState;
     /** The plugin that started it, such as a code review. */
     readonly plugin?: ThreadPluginMark | null;
+    /** What its agent keeps using a lot of; absent while nothing is, and from an older MC. */
+    readonly heavyUse?: OrchestrationV2ThreadShell["heavyUse"];
     /** The label of the machine it lives on, when the shell spans several. */
     readonly machine?: string;
   };
@@ -114,6 +158,8 @@ export const projectLabel = (project: {
 export type TuiShellSnapshot = Omit<OrchestrationShellSnapshot, "threads" | "projects"> & {
   readonly projects: ReadonlyArray<TuiProjectShell>;
   readonly threads: ReadonlyArray<TuiThreadShell>;
+  /** Older settled threads `threads` lacks (`TuiClient.readSettledThreads`), counted by project. */
+  readonly settledLeftOut?: OrchestrationV2ShellSnapshot["settledLeftOut"];
   /** The cluster's machines, this one first; absent while this machine is alone. */
   readonly machines?: ReadonlyArray<TuiMachine>;
   /**
@@ -222,8 +268,17 @@ export function waitsOnBackground(
   return !(thread.status === "failed" && thread.lastErrorClass === "usage_limit");
 }
 
+const openRequestsOf = (requests: ReturnType<typeof userRequests>): ReadonlyArray<OpenRequest> =>
+  requests.map(({ id, kind, secret }) => ({
+    id,
+    kind: secret ? "secret" : kind === "user_input" ? "input" : "approval",
+  }));
+
 export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiThreadShell {
   const startingAs = startingState(thread.activityRunStatus ?? thread.status);
+  const requests = userRequests(thread);
+  const openRequests = openRequestsOf(requests);
+  const questions = requests.filter((request) => request.kind === "user_input");
   return {
     id: thread.id,
     projectId: thread.projectId,
@@ -249,6 +304,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     autoSettleDisabledAt: nullableIso(thread.autoSettleDisabledAt ?? null),
     pinnedAt: nullableIso(thread.pinnedAt ?? null),
     pinOrderKey: thread.pinOrderKey ?? null,
+    activeOrderKey: thread.activeOrderKey ?? null,
     titleRegeneration:
       thread.titleRegeneration == null
         ? null
@@ -265,18 +321,27 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     ...(thread.latestUserAuthoredMessageAt === undefined
       ? {}
       : { latestUserAuthoredMessageAt: nullableIso(thread.latestUserAuthoredMessageAt) }),
-    hasPendingApprovals:
-      thread.pendingRuntimeRequest !== null &&
-      thread.pendingRuntimeRequest.kind !== "user_input" &&
-      thread.pendingRuntimeRequest.kind !== "auth_refresh",
-    hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input",
-    ...(thread.pendingRuntimeRequest?.kind === "user_input"
-      ? { pendingUserInputAt: iso(thread.pendingRuntimeRequest.createdAt) }
+    hasPendingApprovals: requests.length > questions.length,
+    hasPendingUserInput: questions.length > 0,
+    ...(openRequests.length === 0 ? {} : { openRequests }),
+    ...(thread.latestRunAutomatic ? { latestRunAutomatic: true } : {}),
+    ...((thread.runningBackgroundTasks ?? []).some((task) => task.taskType === "monitor")
+      ? { monitored: true }
+      : {}),
+    ...(questions.some((request) => request.secret) ? { hasPendingSecret: true } : {}),
+    ...(questions[0]
+      ? {
+          pendingUserInputAt: iso(questions[0].createdAt),
+          pendingQuestions: questions.map(({ id, createdAt }) =>
+            requestKey({ requestId: id, createdAt: iso(createdAt) }),
+          ),
+        }
       : {}),
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
     backgroundLiveness: (thread.pendingBackgroundTasks?.length ?? 0) > 0 ? "working" : null,
     ...(waitsOnBackground(thread) ? { waitingOnBackground: true } : {}),
     ...(thread.goalStatus ? { goalStatus: thread.goalStatus } : {}),
+    ...(thread.heavyUse ? { heavyUse: thread.heavyUse } : {}),
     ...(thread.lastVisitedAt === undefined
       ? {}
       : { lastVisitedAt: nullableIso(thread.lastVisitedAt) }),
@@ -333,26 +398,137 @@ export const isSubagentThread = (thread: {
   readonly lineage?: TuiThreadShell["lineage"] | undefined;
 }): boolean => thread.lineage?.relationshipToParent === "subagent";
 
+/** Whether this is a side chat of the thread it was forked from, which it opens beside and goes with. */
+export const isSideChat = (thread: {
+  readonly lineage?: TuiThreadShell["lineage"] | undefined;
+}): boolean => thread.lineage?.sideChat === true;
+
+/**
+ * A thread's row, saying what a side chat of it asks, and a row for each of its side chats. The
+ * MC sends none of those: `sideChats` on their thread's names them, with no more than their title
+ * and what they ask. The rest is the thread's until the side chat is read (`asRead`).
+ */
+export function withSideChats(
+  thread: TuiThreadShell,
+  sideChats: ReadonlyArray<OrchestrationV2SideChatSummary> | undefined,
+): ReadonlyArray<TuiThreadShell> {
+  const chats = (sideChats ?? []).map((chat): TuiThreadShell => {
+    const openRequests = openRequestsOf(chat.pendingRuntimeRequests);
+    const createdAt = iso(chat.createdAt);
+    return {
+      id: chat.threadId,
+      projectId: thread.projectId,
+      title: chat.title,
+      lineage: {
+        rootThreadId: thread.lineage?.rootThreadId ?? thread.id,
+        parentThreadId: thread.id,
+        relationshipToParent: "fork",
+        sideChat: true,
+      },
+      modelSelection: thread.modelSelection,
+      runtimeMode: thread.runtimeMode,
+      interactionMode: thread.interactionMode,
+      branch: thread.branch,
+      worktreePath: thread.worktreePath,
+      pullRequests: [],
+      latestTurn: null,
+      createdAt,
+      updatedAt: createdAt,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      snoozedUntil: null,
+      snoozedAt: null,
+      pinnedAt: null,
+      pinOrderKey: null,
+      activeOrderKey: null,
+      titleRegeneration: null,
+      session: null,
+      latestUserMessageAt: null,
+      hasPendingApprovals: openRequests.some(({ kind }) => kind === "approval"),
+      hasPendingUserInput: openRequests.some(({ kind }) => kind !== "approval"),
+      ...(openRequests.length === 0 ? {} : { openRequests }),
+      hasActionableProposedPlan: false,
+      backgroundLiveness: null,
+      ...(thread.machine === undefined ? {} : { machine: thread.machine }),
+    };
+  });
+  const asking = chats.flatMap(({ id, openRequests }) =>
+    (openRequests ?? []).map(({ kind }) => ({ threadId: id as string, kind })),
+  );
+  const [request] = [
+    ...asking.filter(({ kind }) => kind === "approval"),
+    ...asking.filter(({ kind }) => kind !== "approval"),
+  ];
+  return [request ? { ...thread, sideChatRequest: request } : thread, ...chats];
+}
+
+/** A side chat's row with what its thread says of it, itself while that is what it says already. */
+export function asRead(row: TuiThreadShell, thread: OrchestrationThread): TuiThreadShell {
+  const facts = ({
+    title,
+    modelSelection,
+    runtimeMode,
+    interactionMode,
+    latestTurn,
+    session,
+  }: Pick<
+    TuiThreadShell,
+    "title" | "modelSelection" | "runtimeMode" | "interactionMode" | "latestTurn" | "session"
+  >) => ({ title, modelSelection, runtimeMode, interactionMode, latestTurn, session });
+  const said = facts(thread);
+  return JSON.stringify(facts(row)) === JSON.stringify(said) ? row : { ...row, ...said };
+}
+
+/** The thread whose row stands for `threadId` in the lists: a side chat's is its parent's. */
+export function listedAs(
+  threads: ReadonlyArray<TuiThreadShell> | undefined,
+  threadId: string,
+): string {
+  const row = threads?.find(({ id }) => id === threadId);
+  return (row && isSideChat(row) ? row.lineage.parentThreadId : null) ?? threadId;
+}
+
+/** What a subagent asks. Its parent's agent can answer an `input`; the others are the user's. */
+export type ChildRequestKind = "approval" | "secret" | "input";
+
+/**
+ * Whether the user may snooze a thread now: the server's rule, and what a subagent asks of the
+ * user holds its parent as the thread's own approval does.
+ */
+export const mayBeSnoozed = (thread: TuiThreadShell, now: string): boolean =>
+  (thread.childRequest?.kind ?? "input") === "input" && canSnooze(thread, { now });
+
 /** Whether the sidebar counts and lists this thread as one of the user's own. */
 export const isOwnThread = (thread: {
   readonly archivedAt?: string | null | undefined;
   readonly lineage?: TuiThreadShell["lineage"] | undefined;
-}): boolean => thread.archivedAt == null && !isSubagentThread(thread);
+}): boolean => thread.archivedAt == null && !isSubagentThread(thread) && !isSideChat(thread);
 
 /**
- * A delegated subagent's thread has no row, so what it asks the user shows on the nearest
- * thread that has one. The thread's own request comes first, and an approval before a question.
+ * A delegated subagent's thread has no row, so what it asks shows on the nearest thread that
+ * has one: `childRequest` offers it there. Only an approval or a secret marks that thread as
+ * needing the user, since its agent can answer a question; one whose subagent ended is left to
+ * the subagent's own thread. The thread's own request comes first, then an approval, a secret
+ * and a question. The rows of several machines go through it again once they are together: a
+ * subagent can run on another machine than its parent.
  */
-function withChildRequests(threads: ReadonlyArray<TuiThreadShell>): ReadonlyArray<TuiThreadShell> {
+export function withChildRequests(
+  threads: ReadonlyArray<TuiThreadShell>,
+): ReadonlyArray<TuiThreadShell> {
   const asking = threads.filter(
     (thread) =>
       isSubagentThread(thread) &&
       thread.archivedAt === null &&
-      (thread.hasPendingApprovals || thread.hasPendingUserInput),
+      (thread.hasPendingApprovals || (thread.hasPendingUserInput && isBusy(thread))),
   );
   if (asking.length === 0) return threads;
   const byId = new Map(threads.map((thread) => [thread.id as string, thread]));
   const requests = new Map<string, TuiThreadShell>();
+  const asked = new Map<string, ReadonlyArray<OpenRequest>>();
+  const kindOf = (child: TuiThreadShell): ChildRequestKind =>
+    child.hasPendingApprovals ? "approval" : child.hasPendingSecret ? "secret" : "input";
+  const first: ReadonlyArray<ChildRequestKind> = ["approval", "secret", "input"];
   for (const child of asking) {
     const seen = new Set<string>();
     let owner: TuiThreadShell | undefined = child;
@@ -361,23 +537,35 @@ function withChildRequests(threads: ReadonlyArray<TuiThreadShell>): ReadonlyArra
       owner = byId.get(owner.lineage.parentThreadId ?? "");
     }
     if (!owner || isSubagentThread(owner)) continue;
+    // A question of its own is its starter's agent's to answer.
+    const ofUser = (child.openRequests ?? []).filter(({ kind }) => kind !== "input");
+    if (ofUser.length > 0) asked.set(owner.id, [...(asked.get(owner.id) ?? []), ...ofUser]);
     const known = requests.get(owner.id);
-    if (!known || (child.hasPendingApprovals && !known.hasPendingApprovals)) {
+    if (!known || first.indexOf(kindOf(child)) < first.indexOf(kindOf(known))) {
       requests.set(owner.id, child);
     }
   }
-  return threads.map((thread) => {
-    const child = requests.get(thread.id);
-    if (!child || thread.hasPendingApprovals || thread.hasPendingUserInput) return thread;
+  return threads.map((row) => {
+    const child = requests.get(row.id);
+    // Not those it has already: the rows of several machines come through here twice.
+    const ofChildren = (asked.get(row.id) ?? []).filter(
+      ({ id }) => !row.openRequests?.some((known) => known.id === id),
+    );
+    const thread =
+      ofChildren.length > 0
+        ? { ...row, openRequests: [...(row.openRequests ?? []), ...ofChildren] }
+        : row;
+    const own = !thread.childRequest && (thread.hasPendingApprovals || thread.hasPendingUserInput);
+    if (!child || own || thread.childRequest?.threadId === child.id) return thread;
+    const kind = kindOf(child);
     return {
       ...thread,
-      hasPendingApprovals: child.hasPendingApprovals,
-      hasPendingUserInput: !child.hasPendingApprovals,
-      ...(child.pendingUserInputAt ? { pendingUserInputAt: child.pendingUserInputAt } : {}),
-      childRequest: {
-        threadId: child.id,
-        kind: child.hasPendingApprovals ? "approval" : "input",
-      },
+      hasPendingApprovals: kind === "approval",
+      hasPendingUserInput: kind === "secret",
+      ...(kind === "secret" && child.pendingUserInputAt
+        ? { pendingUserInputAt: child.pendingUserInputAt }
+        : {}),
+      childRequest: { threadId: child.id, kind },
     };
   });
 }
@@ -397,8 +585,13 @@ export function presentTuiShell(snapshot: OrchestrationV2ShellSnapshot): TuiShel
   return {
     snapshotSequence: snapshot.snapshotSequence,
     projects: snapshot.projects,
-    threads: withChildRequests(sourceThreads.map(presentTuiThreadShell)),
+    threads: withChildRequests(
+      sourceThreads.flatMap((thread) =>
+        withSideChats(presentTuiThreadShell(thread), thread.sideChats),
+      ),
+    ),
     updatedAt,
+    ...(snapshot.settledLeftOut ? { settledLeftOut: snapshot.settledLeftOut } : {}),
   };
 }
 
@@ -435,6 +628,11 @@ function reasoningLabel(item: Extract<OrchestrationV2TurnItem, { type: "reasonin
   return isThinking(item) ? "Thinking" : thoughtPreview(item.text ?? "", "Thought");
 }
 
+/** When it was asked, which tells it from an earlier request that had its id. */
+const askedAt = (
+  request: OrchestrationV2ThreadProjection["runtimeRequests"][number] | undefined,
+): { askedAt?: string } => (request ? { askedAt: iso(request.createdAt) } : {});
+
 /** How an answered approval ended, as its row's status (a pending one carries none). */
 function approvalOutcome(
   request: OrchestrationV2ThreadProjection["runtimeRequests"][number] | undefined,
@@ -445,40 +643,6 @@ function approvalOutcome(
   return { status: "completed" };
 }
 
-/**
- * A file change's diff: the provider's patch, or, for an agent that only named the
- * text it replaced and the text it wrote (ACP), a hunk made of the two.
- */
-function fileChangeDiff(
-  item: Extract<OrchestrationV2TurnItem, { type: "file_change" }>,
-): string | null {
-  if (item.diffStr !== undefined && item.diffStr.trim().length > 0) return item.diffStr;
-  if (item.oldStr === undefined && item.newStr === undefined) return null;
-  const lines = (text: string | undefined) =>
-    text === undefined || text.length === 0 ? [] : text.replace(/\n$/, "").split("\n");
-  const removed = lines(item.oldStr);
-  const added = lines(item.newStr);
-  if (removed.length + added.length === 0) return null;
-  return [
-    `--- a/${item.fileName}`,
-    `+++ b/${item.fileName}`,
-    `@@ -1,${removed.length} +1,${added.length} @@`,
-    ...removed.map((text) => `-${text}`),
-    ...added.map((text) => `+${text}`),
-  ].join("\n");
-}
-
-/** "+3 -1": the lines a diff adds and removes. */
-function diffStatLabel(diff: string): string {
-  let added = 0;
-  let removed = 0;
-  for (const text of diff.split("\n")) {
-    if (/^\+(?!\+\+ )/.test(text)) added += 1;
-    else if (/^-(?!-- )/.test(text)) removed += 1;
-  }
-  return `+${added} -${removed}`;
-}
-
 /** "attempt 2 of 5", as far as the provider says. */
 function retryLabel(
   retry: NonNullable<Extract<OrchestrationV2TurnItem, { type: "error" }>["retry"]>,
@@ -486,6 +650,21 @@ function retryLabel(
   return retry.maxAttempts === null
     ? `attempt ${retry.attempt}`
     : `attempt ${retry.attempt} of ${retry.maxAttempts}`;
+}
+
+/** What a compaction did or is doing, as the desktop's marker says it (timeline.rs). */
+function compactionWords(status: OrchestrationV2TurnItem["status"]): string {
+  switch (status) {
+    case "failed":
+      return "Context compaction failed";
+    case "cancelled":
+    case "interrupted":
+      return "Context compaction stopped";
+    case "completed":
+      return "Context compacted";
+    default:
+      return "Compacting context";
+  }
 }
 
 function itemSummary(item: OrchestrationV2TurnItem): string {
@@ -517,7 +696,7 @@ function itemSummary(item: OrchestrationV2TurnItem): string {
     case "dynamic_tool":
       return halC2ToolOf(item as TurnItemRecord)?.displayName ?? item.toolName ?? "Used tool";
     case "compaction":
-      return "Context compacted";
+      return compactionWords(item.status);
     case "handoff":
       return "Context handoff";
     case "fork":
@@ -619,18 +798,20 @@ function itemPayload(
           item: { command: item.input, result: { output: item.output } },
         },
       };
-    case "file_change": {
-      const diff = fileChangeDiff(item);
+    case "file_change":
       return {
         title: itemSummary(item),
-        // The row says how much changed; the lines themselves open in the diff viewer.
-        detail: diff === null ? undefined : diffStatLabel(diff),
+        // What went wrong, else how much changed; the lines themselves open in the diff viewer.
+        // A diff the MC did not count (one kept before it counted Codex's) says nothing here.
+        detail:
+          item.failure ??
+          (item.hasDiff && item.additions !== undefined && item.deletions !== undefined
+            ? `+${item.additions} -${item.deletions}`
+            : undefined),
         itemType: item.type,
         status,
         data: { item: { path: item.fileName } },
-        ...(diff === null ? {} : { diff }),
       };
-    }
     case "file_search":
       return {
         title: itemSummary(item),
@@ -692,6 +873,7 @@ function itemPayload(
         requestId: item.requestId,
         requestKind: item.requestKind,
         detail: item.prompt,
+        ...askedAt(request),
         ...approvalOutcome(request),
         // What the user told the agent when declining (the request keeps it too).
         ...(item.feedback ? { feedback: item.feedback } : {}),
@@ -706,7 +888,10 @@ function itemPayload(
     }
     case "todo_list": {
       const plan = projection.plans.find((candidate) => candidate.id === item.planId);
+      const run = projection.runs.find((candidate) => candidate.id === item.runId);
       return {
+        // Whose list it is: another provider the thread goes on with does not work on it.
+        ...(run ? { providerInstanceId: run.providerInstanceId } : {}),
         explanation: plan?.kind === "todo_list" ? printableEntity(plan.explanation ?? null) : null,
         plan:
           plan?.kind === "todo_list"
@@ -725,6 +910,7 @@ function itemPayload(
         requestId: item.requestId,
         // How it ended tells an answer from a stopped or expired question; the item's
         // own status may only be its run's.
+        ...askedAt(request),
         ...(request ? { requestStatus: request.status } : {}),
         questions: item.questions.map((question) => ({
           ...question,
@@ -732,14 +918,21 @@ function itemPayload(
         })),
       };
     }
-    case "notification":
+    case "notification": {
+      const resumed = resumedNotification(item, projection);
+      if (resumed) {
+        const { state, ...row } = resumed;
+        // As its own row marks it: one waiting on the user is still, not running.
+        const moving = AGENT_STATES[state].motion !== "none";
+        return { ...row, icon: "subagent", status: moving ? "inProgress" : "stopped" };
+      }
       // A delegated task's report names its worker: the row links to the worker's
       // thread and previews the result, as the subagent row does. Older ones, and
       // other notifications, keep the plain row.
       return item.workerThreadId
         ? {
             title: itemSummary(item),
-            detail: item.detail,
+            detail: [item.selectionChange, item.detail].filter(Boolean).join(" · ") || undefined,
             icon: "subagent",
             status:
               item.outcome === "failed"
@@ -749,7 +942,13 @@ function itemPayload(
                   : status,
             childThreadId: item.workerThreadId,
           }
-        : { title: itemSummary(item), status, data: item };
+        : {
+            title: itemSummary(item),
+            status,
+            data: item,
+            ...(item.selectionChange ? { detail: item.selectionChange } : {}),
+          };
+    }
     case "system_notice": {
       // A titled notice's row shows its title, so the message moves to the detail.
       const hints = noticeActionHints(item, projection);
@@ -817,9 +1016,26 @@ function itemActivityKind(
   return item.status === "running" || item.status === "waiting" ? "tool.updated" : "tool.completed";
 }
 
+/** The notices the MC writes the agent itself: a restart, and what is new on a pull request. */
+const TOLD: ReadonlySet<string> = new Set(["system", "pull_request"]);
+
+/** The MC's own notice with the prompt the agent received, which its row opens into. */
+function withPrompt(item: OrchestrationV2TurnItem, projection: OrchestrationV2ThreadProjection) {
+  if (item.type !== "notification" || !TOLD.has(item.source.kind)) return item;
+  const { kind } = item.source;
+  const sent = projection.messages.find(
+    (message) => message.runId === item.runId && message.notification?.source.kind === kind,
+  );
+  return sent?.text ? { ...item, prompt: printable(sent.text) } : item;
+}
+
+/** An item's place in the timeline; a fork shows its source's items too, which count their own. */
+const placeOf = (item: OrchestrationV2TurnItem) => `${item.runId}:${item.ordinal}`;
+
 function presentActivity(
   projected: OrchestrationV2ThreadProjection["visibleTurnItems"][number],
   projection: OrchestrationV2ThreadProjection,
+  messageAt: ReadonlyMap<string, string> = new Map(),
 ): OrchestrationThreadActivity | null {
   // A request's answers go back to the MC as they are, so what draws them cleans them.
   const item =
@@ -830,6 +1046,7 @@ function presentActivity(
   if (kind === null) return null;
   const createdAt =
     nullableIso(item.startedAt) ?? nullableIso(item.completedAt) ?? iso(item.updatedAt);
+  const aboveMessageId = item.type === "handoff" ? messageAt.get(placeOf(item)) : undefined;
   return {
     id: item.id as unknown as OrchestrationThreadActivity["id"],
     tone:
@@ -844,7 +1061,10 @@ function presentActivity(
     kind: kind as OrchestrationThreadActivity["kind"],
     summary: itemSummary(item) as OrchestrationThreadActivity["summary"],
     // The call's own fields, made safe to draw, which a settled group's summary reads.
-    payload: { ...itemPayload(item, projection), turnItem: item },
+    payload: {
+      ...itemPayload(item, projection),
+      turnItem: aboveMessageId ? { ...item, aboveMessageId } : withPrompt(item, projection),
+    },
     turnId: item.runId as unknown as OrchestrationThreadActivity["turnId"],
     sequence: projected.position,
     createdAt,
@@ -869,7 +1089,7 @@ export interface TuiThreadExtras {
     readonly checks?: number;
   };
   /** Work the provider still runs after the turn settled (monitors, background commands). */
-  readonly pendingBackgroundTasks?: ReadonlyArray<PendingBackgroundWorkTask>;
+  readonly pendingBackgroundTasks?: ReadonlyArray<TuiBackgroundTask>;
   /**
    * The MC holds the queue (a Stop, an MC restart, a usage limit) and something waits in
    * it, provider wakes included: it starts again on `queue.resume` or the user's next message.
@@ -881,26 +1101,104 @@ export interface TuiThreadExtras {
    * agent (15 s), when Force stop (`run.force-stop` of `runId`) is offered.
    */
   readonly runStop?: TuiRunStop;
+  /** Subagents the running turn waits for, having done nothing since it started them. */
+  readonly awaitedSubagents?: number;
   /** Why a starting session has not started work yet. */
   readonly startingAs?: StartingState;
+  /** What the running turn is at while the agent has shown nothing of it; absent once it has. */
+  readonly opening?: TurnOpening;
   /** The latest run failed on a usage limit. */
   readonly usageLimited?: boolean;
   /**
-   * The stopped run a Resume continues: the latest run was stopped and none is active
-   * (`message.dispatch` with `manualContinuationOfRunId`).
+   * The stopped run a Resume continues: the latest run was stopped, none is active and no
+   * request waits for an answer (`message.dispatch` with `manualContinuationOfRunId`).
    */
   readonly resumableRunId?: string;
+  /** The MC kept the folder as it was before the thread's first turn, so a rewind can go there. */
+  readonly rewindsToStart?: boolean;
   /** The provider instance that had taken that run's request; absent while none had. */
   readonly resumableTakenBy?: string;
   /** The latest refused host a sandbox notice still offers to allow (`^X w`). */
   readonly allowableHost?: { readonly itemId: string; readonly host: string };
+  /** The provider instance the latest run went to; absent before the first one. */
+  readonly ranOnInstance?: string;
   /** The thread's workers (delegated tasks and provider subagents), for the agents panel. */
   readonly subagents?: ReadonlyArray<TuiSubagent>;
+  /** Its worktree is still being made, or was never made: only since the last run that started. */
+  readonly awaitsWorktree?: true;
+  /** A side chat: the runs that are its own, not the ones it was forked with. */
+  readonly ownRuns?: number;
+}
+
+const NO_WORKTREE_YET = new Set(["preparing", "failed", "cancelled", "interrupted"]);
+
+/** The MC's rule for a worktree a thread waits for (HalC2.Orchestration.AwaitedWorktree). */
+function awaitsWorktree({ thread, runs }: OrchestrationV2ThreadProjection): boolean {
+  if (thread.worktreePath !== null) return false;
+  const waits = (run: OrchestrationV2Run) =>
+    run.workspacePreparation?.type === "worktree" && NO_WORKTREE_YET.has(run.status);
+  const started = Math.max(
+    0,
+    ...runs.filter((run) => !waits(run) && run.startedAt !== null).map(({ ordinal }) => ordinal),
+  );
+  return runs.some((run) => waits(run) && run.ordinal > started);
+}
+
+/** The runs a side chat started itself; undefined for any other thread. */
+function ownRunsOf({ thread, runs }: OrchestrationV2ThreadProjection): number | undefined {
+  if (!isSideChat(thread)) return undefined;
+  const from = thread.forkedFrom?.type === "run" ? thread.forkedFrom.runId : null;
+  const forked = runs.find(({ id }) => id === from)?.ordinal ?? 0;
+  return runs.filter(({ ordinal }) => ordinal > forked).length;
+}
+
+/**
+ * A turn before its first output: its provider is still starting (`startingProvider` when
+ * the MC knows its session, so it can be named), or has opened the turn and thinks.
+ */
+export type TurnOpening = "starting" | "startingProvider" | "thinking";
+
+/** How far the active run is before the agent's first item; null once there is one, or no run. */
+export function turnOpeningOf(
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "runs" | "attempts" | "providerTurns" | "providerSessions" | "turnItems"
+  >,
+): TurnOpening | null {
+  const run = projection.runs.findLast(
+    ({ status }) => status === "starting" || status === "running",
+  );
+  const attempt = projection.attempts.findLast(({ id }) => id === run?.activeAttemptId);
+  if (!run || !attempt) return null;
+  const opened =
+    attempt.providerTurnId !== null ||
+    projection.providerTurns.some((turn) => turn.runAttemptId === attempt.id);
+  if (opened)
+    return projection.turnItems.findLast(
+      // The MC marks a handoff before the agent has the turn.
+      (item) => item.runId === run.id && item.type !== "user_message" && item.type !== "handoff",
+    )
+      ? null
+      : "thinking";
+  // The thread names its own provider, which a pick made since the run began may have changed.
+  const own = run.providerInstanceId === projection.thread.providerInstanceId;
+  return own &&
+    projection.providerSessions.some(
+      (session) => session.providerInstanceId === run.providerInstanceId,
+    )
+    ? "startingProvider"
+    : "starting";
 }
 
 export interface TuiRunStop {
   readonly runId: string;
   readonly unresponsive: boolean;
+}
+
+/** Who stopped the latest turn (`latestTurn`), when an agent did. */
+export interface AgentStop {
+  readonly stoppedBy: "agent";
+  readonly stopReason?: string;
 }
 
 /** The stop asked of a run that still works (its `run_interrupt_request`), if there is one. */
@@ -919,6 +1217,53 @@ export function runStopOf(
         runId: request.runId!,
         unresponsive: request.unresponsiveAt !== undefined,
       };
+}
+
+/** An agent's stop of the run and why, unless the user had to force the stop it asked for. */
+function agentStop(
+  { turnItems }: Pick<OrchestrationV2ThreadProjection, "turnItems">,
+  runId: string,
+): AgentStop | null {
+  const asked = turnItems.findLast(
+    (item) => item.type === "run_interrupt_request" && item.runId === runId,
+  );
+  if (asked?.type !== "run_interrupt_request" || asked.stoppedBy !== "agent") return null;
+  // The request keeps who asked first; only the result says that the user forced it.
+  const forced = turnItems.some(
+    (item) =>
+      item.type === "run_interrupt_result" &&
+      item.runId === runId &&
+      item.message.startsWith("Force stopped by user"),
+  );
+  if (forced) return null;
+  // What the MC writes where the agent gave no reason.
+  const reason =
+    asked.message === "Interrupt requested" ? "" : oneLine(plainLines(asked.message)).trim();
+  return { stoppedBy: "agent", ...(reason === "" ? {} : { stopReason: reason }) };
+}
+
+/**
+ * How many subagents the active run waits for: the ones still working at its very end
+ * (upstream #36334). Anything the run did after them says it works on beside them, and one
+ * delegated to report back later (`completionWake` "always") is not waited for at all.
+ */
+export function awaitedSubagentsOf(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems" | "subagents">,
+): number {
+  const run = projection.runs.findLast((candidate) => NOTICE_RUN_WORKING.has(candidate.status));
+  if (!run) return 0;
+  const ofRun = projection.turnItems.filter((item) => item.runId === run.id);
+  const tail = ofRun.slice(ofRun.findLastIndex((item) => item.type !== "subagent") + 1);
+  return tail.filter(
+    (item) =>
+      isOrchestrationV2WorkActive(item.status) &&
+      !projection.subagents.some(
+        (agent) =>
+          item.type === "subagent" &&
+          agent.id === item.subagentId &&
+          agent.completionWake === "always",
+      ),
+  ).length;
 }
 
 function allowableHostExtras(projection: Pick<OrchestrationV2ThreadProjection, "turnItems">) {
@@ -942,8 +1287,17 @@ export interface TuiSubagent {
   readonly progress: string | null;
   readonly result: string | null;
   readonly startedAt: string | null;
+  /** When it started working again, and the spans it worked before then (`workedMs`). */
+  readonly resumedAt?: string | null;
+  readonly workedSpans?: ReadonlyArray<{ readonly from: string | null; readonly to: string }>;
   readonly completedAt: string | null;
   readonly updatedAt: string;
+  /** How the user stops it alone; null when only its turn's stop ends it. */
+  readonly stop: SubagentStop | null;
+  /** The workflow it runs, whose members are listed under it (`workflowMembers`). */
+  readonly workflow?: OrchestrationV2SubagentWorkflow;
+  /** On a row for a workflow's member. */
+  readonly member?: WorkflowMember;
 }
 
 /** A queued run's place in line, on its user message. */
@@ -959,14 +1313,25 @@ export interface TuiQueuedMessage {
   readonly compacting?: boolean;
   /** The provider can neither take it into the running turn nor be stopped for it. */
   readonly mustWait?: boolean;
+  /** The mode it was sent in and runs in, when the thread is in another. */
+  readonly mode?: ProviderInteractionMode;
 }
+
+/** The mode a queued run names, when its thread is in another. */
+const otherMode = (
+  run: Pick<OrchestrationV2ThreadProjection["runs"][number], "interactionMode">,
+  thread: Pick<OrchestrationV2ThreadProjection["thread"], "interactionMode">,
+): Pick<TuiQueuedMessage, "mode"> =>
+  run.interactionMode === undefined || run.interactionMode === thread.interactionMode
+    ? {}
+    : { mode: run.interactionMode };
 
 /** How a user's message reached the agent: queued, steered, or queued then promoted. */
 export type TuiMessageIntent = "queued_turn" | "steer" | "promoted_queued_to_steer";
 
-/** What the adapter adds to a user's message that holds control characters. */
+/** What the adapter adds to a user's message that is not drawn as it was sent. */
 interface DrawnMessage {
-  /** The message without them; `text` stays as the user sent it. */
+  /** Without control characters, and empty for only images; `text` stays as the user sent it. */
   readonly drawnText?: string;
 }
 
@@ -975,6 +1340,35 @@ export const drawnMessageText = (message: OrchestrationThread["messages"][number
   (message as DrawnMessage).drawnText ?? message.text;
 
 type ProjectedMessage = OrchestrationV2ThreadProjection["messages"][number];
+
+// What an agent is given for attachments sent without words. The MC keeps it from the thread, but
+// a thread imported from T3 Code has it as the message's text.
+const ATTACHMENTS_ONLY_PROMPT =
+  "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]";
+
+/** A message with who else sent it, less what an older MC wrote before an automation's prompt. */
+function withoutLegacyPrefix(message: ProjectedMessage) {
+  const sender = otherSenderOf(message);
+  return sender?.kind === "automation" && sender.prefix !== ""
+    ? { message: { ...message, text: message.text.slice(sender.prefix.length) }, sender }
+    : { message, sender };
+}
+
+/** A user's message as they sent it, and as it is drawn when that differs. */
+function sentText(message: ProjectedMessage): { readonly text: string } & DrawnMessage {
+  const attached = message.attachments.length > 0;
+  const wordsOf = (text: string) => withoutUltrathinkPrefix(text).trim();
+  const text =
+    attached && wordsOf(message.text) === ATTACHMENTS_ONLY_PROMPT
+      ? message.text.slice(0, message.text.indexOf(ATTACHMENTS_ONLY_PROMPT))
+      : message.text;
+  const onlyImages =
+    attached &&
+    collectComposerContextReferences(text).every(({ kind }) => kind === "image") &&
+    wordsOf(replaceComposerContextReferences(text, () => "")) === "";
+  const drawnText = onlyImages ? "" : printableEntity(message).text;
+  return drawnText === text ? { text } : { text, drawnText };
+}
 
 // <delegated_task_result taskId="…" title="…" status="…" childThreadId="…">
 const DELEGATED_RESULT =
@@ -1134,6 +1528,9 @@ export function compactsRun(
   );
 }
 
+const isInterruptRow = (item: OrchestrationV2TurnItem): boolean =>
+  item.type === "run_interrupt_request" || item.type === "run_interrupt_result";
+
 /**
  * Whether a message can only wait for `run` to end: its provider's session says it takes no
  * steer and cannot be stopped. A session not known yet reads as able, as on the desktop.
@@ -1201,11 +1598,29 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       .filter((run) => run.status === "queued")
       .map((run) => [run.id as string, run] as const),
   );
+  // Messages that began a fresh session: the run says so, and a queued one's message does.
+  const freshFrom = new Set(
+    projection.runs.flatMap((run) => (run.freshSession ? [run.userMessageId as string] : [])),
+  );
+  const changes = selectionChanges(projection.turnItems);
+  const ranOn = ranOnInstance(projection.runs);
   const intents = new Map<string, TuiMessageIntent>();
+  // The message at each place: a handoff the MC gave the same one goes above it.
+  const messageAt = new Map(
+    projection.visibleTurnItems.flatMap(({ item }) =>
+      item.type === "user_message" ? [[placeOf(item), item.messageId as string] as const] : [],
+    ),
+  );
+  // When a message that did not start its turn at once reached the agent: one that waited in
+  // the queue keeps the time it was queued as its own.
+  const wentOut = new Map<string, string>();
   for (const turnItem of projection.turnItems) {
     if (turnItem.type !== "user_message") continue;
     const intent = turnItem.inputIntent;
-    if (intent !== "turn_start") intents.set(turnItem.messageId as string, intent);
+    if (intent === "turn_start") continue;
+    intents.set(turnItem.messageId as string, intent);
+    const at = nullableIso(turnItem.startedAt);
+    if (at !== null) wentOut.set(turnItem.messageId as string, at);
   }
   // A reply a steer interrupted mid-way: the MC names the steer on the run it cut off
   // (a stop, a crash or a restart of the MC leaves no such mark).
@@ -1258,7 +1673,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       ? { ...projection, runs: begun }
       : projection;
   const workingFrom = workingSince(projection);
-  const pendingBackgroundTasks = derivePendingBackgroundWork({
+  const backgroundTasks = derivePendingBackgroundWork({
     latestRun: latestUnheldRun(projection),
     providerThreads: projection.providerThreads,
     turnItems: projection.turnItems,
@@ -1268,17 +1683,45 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     // settled turn stays listed while the next turn runs.
     listDuringActiveRun: true,
   });
+  const pendingBackgroundTasks = namedBackgroundTasks(backgroundTasks, projection);
   const latestRun = deriveLatestThreadRun(settled);
   const runStop = runStopOf(projection);
+  const awaitedSubagents = awaitedSubagentsOf(projection);
+  const ownRuns = ownRunsOf(projection);
   const runtime = deriveThreadRuntime(settled);
+  // The compaction's own row says it was stopped; the stop's rows would only repeat it.
+  const stoppedCompactions = new Set<string>(
+    projection.visibleTurnItems.flatMap(({ item }) =>
+      item.type === "compaction" &&
+      item.runId !== null &&
+      (item.status === "cancelled" || item.status === "interrupted") &&
+      compactsRun(
+        projection.runs.find((run) => run.id === item.runId),
+        projection.messages,
+      )
+        ? [item.runId]
+        : [],
+    ),
+  );
   // The run Send now names (the session's active turn), so the label and the skip agree.
   const compacting = compactsRun(
     projection.runs.find((run) => run.id === runtime?.activeRunId),
     projection.messages,
   );
   const mustWait = mustWaitFor(projection, runtime?.activeRunId ?? null);
+  // A rewind marks its runs and leaves what they said in the projection; none of it is on the
+  // thread any more.
+  const rewound = new Set(
+    projection.runs.flatMap((run) => (run.status === "rolled_back" ? [run.id as string] : [])),
+  );
+  const isRewound = (runId: string | null) => runId !== null && rewound.has(runId);
+  // What the MC sent the agent for itself (a delegated task's result, the provider's own
+  // wake-up) is its notification row, not a message of the user's.
+  const conversation = projection.messages.filter(
+    (message) => isConversation(message) && !isRewound(message.runId),
+  );
   const proposedPlans = projection.plans.flatMap((plan) => {
-    if (plan.kind !== "proposed_plan") return [];
+    if (plan.kind !== "proposed_plan" || isRewound(plan.runId)) return [];
     const item = projection.turnItems.findLast(
       (candidate) => candidate.type === "proposed_plan" && candidate.planId === plan.id,
     );
@@ -1301,6 +1744,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     ];
   });
   const startingAs = startingState(runtime?.status);
+  const opening = turnOpeningOf(projection);
   const session: OrchestrationThread["session"] =
     runtime === null
       ? null
@@ -1347,6 +1791,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
             assistantMessageId: latestRun.assistantMessageId,
             // A run the MC cut off says which (the timeline names it, not the user).
             ...(latestRun.cutOffBy === undefined ? {} : { cutOffBy: latestRun.cutOffBy }),
+            ...(latestRun.status === "interrupted" ? agentStop(projection, latestRun.runId) : {}),
             ...(latestRun.sourcePlanRef === undefined
               ? {}
               : {
@@ -1367,6 +1812,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     snoozedAt: nullableIso(thread.snoozedAt ?? null),
     pinnedAt: nullableIso(thread.pinnedAt ?? null),
     pinOrderKey: thread.pinOrderKey ?? null,
+    activeOrderKey: thread.activeOrderKey ?? null,
     titleRegeneration:
       thread.titleRegeneration == null
         ? null
@@ -1375,20 +1821,15 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
             startedAt: iso(thread.titleRegeneration.startedAt),
           },
     deletedAt: nullableIso(thread.deletedAt),
-    // What the MC sent the agent for itself (a delegated task's result, the
-    // provider's own wake-up) is its notification row, not a message of the user's.
-    messages: projection.messages.filter(isConversation).map((message) => ({
+    messages: conversation.map(withoutLegacyPrefix).map(({ message, sender }) => ({
       id: message.id,
       role: message.role,
+      // An automation or another agent sent this, not the user.
+      ...(sender ? { sentByOther: sender } : {}),
       // The user's own words go back to the prompt as they were (a rewind, a queued edit).
       ...(message.role === "user"
-        ? {
-            text: message.text,
-            ...(printableEntity(message) === message
-              ? {}
-              : { drawnText: printableEntity(message).text }),
-          }
-        : { text: printableEntity(message).text }),
+        ? sentText(message)
+        : { text: withCodexFileCitations(printableEntity(message).text) }),
       attachments: message.attachments,
       // What the text's context links name, for an edit of a queued message to send again.
       ...(message.role === "user" && message.context ? { context: message.context } : {}),
@@ -1398,15 +1839,28 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       updatedAt: iso(message.updatedAt),
       // Another agent's thread sent this message (a subagent reporting to its parent).
       ...(message.senderThreadId ? { senderThreadId: message.senderThreadId } : {}),
-      // HAL-C2 sent this itself (the /compact of an idle Claude thread, or going on once a
-      // usage limit reset, which the MC writes as the user's).
+      // HAL-C2 sent this itself (the /compact of an idle Claude thread, going on once a usage
+      // limit reset, which the MC writes as the user's, or an older MC's going on after a
+      // restart, which it wrote as an agent's though no agent sent it).
       ...(message.role === "user" &&
-      (message.createdBy === "system" || message.usageLimitContinuationOfRunId !== undefined)
+      (message.createdBy === "system" ||
+        message.usageLimitContinuationOfRunId !== undefined ||
+        (message.createdBy === "agent" && sender === null))
         ? { sentByHalC2: true }
         : {}),
+      ...(changes.has(message.id) ? { selectionChange: printable(changes.get(message.id)!) } : {}),
       ...(intents.has(message.id) ? { intent: intents.get(message.id)! } : {}),
+      ...(wentOut.has(message.id) ? { wentOutAt: wentOut.get(message.id)! } : {}),
+      ...(freshFrom.has(message.id) ||
+      (message.freshSession && message.runId !== null && queuedRuns.has(message.runId))
+        ? { startsSession: true }
+        : {}),
       // The provider has not taken this steer yet.
       ...(message.steer === "pending" ? { steerPending: true } : {}),
+      // It has, and the running turn has yet to read it.
+      ...(message.steerWaiting === true || message.steer === "waiting"
+        ? { steerWaiting: true }
+        : {}),
       ...(cutOff.has(message.id) ? { cutOff: true } : {}),
       ...(message.role === "assistant" && message.runId !== null && served.has(message.runId)
         ? { servedModel: served.get(message.runId)! }
@@ -1420,6 +1874,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
               held: queuedRuns.get(message.runId)!.queueHeld === true,
               ...(compacting ? { compacting } : {}),
               ...(mustWait ? { mustWait } : {}),
+              ...otherMode(queuedRuns.get(message.runId)!, thread),
             } satisfies TuiQueuedMessage,
           }
         : {}),
@@ -1427,7 +1882,8 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     proposedPlans,
     activities: [
       ...projection.visibleTurnItems.flatMap((item) => {
-        const activity = presentActivity(item, projection);
+        if (stoppedCompactions.has(item.item.runId ?? "") && isInterruptRow(item.item)) return [];
+        const activity = presentActivity(item, projection, messageAt);
         return activity === null ? [] : [activity];
       }),
       ...storedNoticeActivities(projection),
@@ -1449,6 +1905,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
         : []),
     ],
     ...(workingFrom ? { workingSince: workingFrom } : {}),
+    ...(ranOn === null ? {} : { ranOnInstance: ranOn }),
     ...(pendingBackgroundTasks.length > 0 ? { pendingBackgroundTasks } : {}),
     ...(providerThread?.goal
       ? {
@@ -1463,35 +1920,64 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       : {}),
     ...(projection.subagents.length > 0
       ? {
-          subagents: projection.subagents.map(printableEntity).map((entry): TuiSubagent => ({
-            id: entry.id,
-            childThreadId: entry.childThreadId,
-            title: entry.title,
-            prompt: entry.prompt,
-            driver: entry.driver,
-            model: entry.model,
-            status: entry.status,
-            progress: entry.progress ?? null,
-            result: entry.result,
-            startedAt: nullableIso(entry.startedAt),
-            completedAt: nullableIso(entry.completedAt),
-            updatedAt: iso(entry.updatedAt),
-          })),
+          subagents: onePerWorker(projection.subagents)
+            .map(printableEntity)
+            .map((entry): TuiSubagent => ({
+              id: entry.id,
+              childThreadId: entry.childThreadId,
+              title: entry.title,
+              prompt: entry.prompt,
+              driver: entry.driver,
+              model: entry.model,
+              status: entry.status,
+              progress: entry.progress ?? null,
+              result: entry.result,
+              startedAt: nullableIso(entry.startedAt),
+              ...(entry.resumedAt ? { resumedAt: iso(entry.resumedAt) } : {}),
+              ...(entry.workedSpans
+                ? {
+                    workedSpans: entry.workedSpans.map((span) => ({
+                      from: nullableIso(span.from),
+                      to: iso(span.to),
+                    })),
+                  }
+                : {}),
+              completedAt: nullableIso(entry.completedAt),
+              updatedAt: iso(entry.updatedAt),
+              stop: subagentStop(entry),
+              ...(entry.workflow ? { workflow: entry.workflow } : {}),
+            })),
         }
       : {}),
     ...([...queuedRuns.values()].some((run) => run.queueHeld === true)
       ? { queueHeld: true as const }
       : {}),
     ...(runStop === null ? {} : { runStop }),
+    ...(awaitedSubagents === 0 ? {} : { awaitedSubagents }),
+    ...(awaitsWorktree(projection) ? { awaitsWorktree: true as const } : {}),
+    ...(ownRuns === undefined ? {} : { ownRuns }),
     ...(startingAs === null ? {} : { startingAs }),
+    ...(opening === null ? {} : { opening }),
     ...(runtime?.lastErrorClass === "usage_limit" ? { usageLimited: true } : {}),
-    ...(latestRun?.status === "interrupted" && !projection.runs.some(isActiveRun)
+    // A request the ended run left open is answered first: a Resume would leave it behind.
+    ...(latestRun?.status === "interrupted" &&
+    !projection.runs.some(isActiveRun) &&
+    !projection.runtimeRequests.some((request) => request.status === "pending")
       ? {
           resumableRunId: latestRun.runId as string,
           ...takenBy(projection, latestRun.runId),
         }
       : {}),
     ...allowableHostExtras(projection),
+    // The one `revertThreadCheckpoint` takes for turn 0.
+    ...(projection.checkpoints.some(
+      (checkpoint) =>
+        checkpoint.ordinalWithinScope === 0 &&
+        checkpoint.appRunOrdinal === null &&
+        checkpoint.status === "ready",
+    )
+      ? { rewindsToStart: true }
+      : {}),
     checkpoints: deriveThreadCheckpointSummaries(projection).flatMap((checkpoint) =>
       checkpoint.status === "stale"
         ? []

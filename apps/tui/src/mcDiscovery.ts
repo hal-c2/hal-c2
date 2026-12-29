@@ -26,7 +26,11 @@ import {
 import { orchestrationProtocolCompatibilityError } from "@hal-c2/client-runtime/connection";
 import { fetchRemoteEnvironmentDescriptor } from "@hal-c2/client-runtime/environment";
 import { remoteHttpClientLayer } from "@hal-c2/client-runtime/rpc";
-import type { EnvironmentMachineKind, ExecutionEnvironmentDescriptor } from "@hal-c2/contracts";
+import type {
+  EnvironmentMachineKind,
+  ExecutionEnvironmentDescriptor,
+  ServerDirectEndpoint,
+} from "@hal-c2/contracts";
 import { resolveRemotePairingTarget } from "@hal-c2/shared/remote";
 import {
   absoluteEnvPath,
@@ -38,6 +42,8 @@ import {
 import * as Effect from "effect/Effect";
 import type { HttpClient } from "effect/unstable/http";
 
+import { type LearnedRoute, lentRoute, type McAddress, onTailnet, routeRank } from "./routes.ts";
+
 /** The label a paired session carries in the environment's client list. */
 export const TUI_CLIENT_LABEL = "HAL-C2 TUI";
 const MC_DIR = "elixir";
@@ -46,10 +52,12 @@ const START_HINT = "Start one with `mise run mc` first.";
 export class LaunchError extends Error {}
 
 /**
- * Why an environment cannot be used. `unreachable`: nothing answered;
+ * Why an environment cannot be used. `unreachable`: nothing answered, or an MC that is
+ * still starting did;
  * `untrusted`: something answered but its secure connection failed; `spent`: the
  * link or code was refused; `revoked`: it no longer accepts the saved session;
- * `unpaired`: there is no session for it.
+ * `unpaired`: there is no session for it; `mismatched`: it says it is an
+ * environment other than the one the user is pairing with.
  */
 export type EnvironmentProblem =
   | "notALink"
@@ -60,22 +68,25 @@ export type EnvironmentProblem =
   | "refused"
   | "spent"
   | "revoked"
-  | "unpaired";
+  | "unpaired"
+  | "mismatched";
 
 /** A failure to reach or pair with an environment. Its message never holds what the user entered. */
 export class EnvironmentError extends LaunchError {
   readonly problem: EnvironmentProblem;
-  constructor(problem: EnvironmentProblem, message: string) {
+  /** The environment that answered, when it is `incompatible`. */
+  readonly environmentId: string | undefined;
+  constructor(problem: EnvironmentProblem, message: string, environmentId?: string) {
     super(message);
     this.problem = problem;
+    this.environmentId = environmentId;
   }
 }
 
 /** An MC the client can connect to: where it is and who the client is there. */
-export interface McTarget {
-  /** `http(s)://host:port`, no trailing slash. */
-  readonly origin: string;
-  readonly bearerToken: string;
+export interface McTarget extends McAddress {
+  /** The paired address whose session this is, when `origin` is one its environment reported. */
+  readonly lentBy?: string | undefined;
   readonly environmentId: string;
   readonly label: string;
   readonly orchestrationProtocolVersion: number | undefined;
@@ -213,6 +224,11 @@ const NO_ANSWER: Readonly<Record<string, string>> = {
   ENETUNREACH: "there is no route to it",
 };
 
+/** An MC says 503 for as long as it prepares its data after an update. */
+const isStarting = (error: unknown) =>
+  tagOf(error) === "RemoteEnvironmentAuthUndeclaredStatusError" &&
+  (error as { status?: unknown }).status === 503;
+
 /** Turns a failed call into what the user is told; `answered` words a reply that is not the wanted one. */
 function asEnvironmentError(
   origin: string,
@@ -224,6 +240,16 @@ function asEnvironmentError(
   const unreachable = (why: string) =>
     new EnvironmentError("unreachable", `The HAL-C2 MC at ${origin} could not be reached: ${why}.`);
   if (tag === "RemoteEnvironmentAuthTimeoutError") return unreachable(NO_ANSWER.ETIMEDOUT!);
+  if (isStarting(error)) return unreachable("it is still starting. Try again in a moment");
+  if (tag === "RemoteEnvironmentAuthUndeclaredStatusError") {
+    const { status } = error as { status: number };
+    if (status >= 300 && status < 400) {
+      return new EnvironmentError(
+        "notHalC2",
+        `${origin} redirects to another address, and pairing codes and sessions are not sent on. Pair with a link to the final address.`,
+      );
+    }
+  }
   if (tag !== "RemoteEnvironmentAuthFetchError") return answered();
   const code = connectionCode(error);
   if (code !== null && code in NO_ANSWER) return unreachable(NO_ANSWER[code]!);
@@ -263,13 +289,15 @@ export const describeMc = (origin: string, io: Io = {}) =>
  * that does not answer at all passes the question on to the next: an answer of
  * any kind stands, and so does a certificate this machine does not trust.
  */
-async function findMc(origins: ReadonlyArray<string>, io: Io): Promise<McTarget> {
+export async function findMc(origins: ReadonlyArray<string>, io: Io): Promise<McTarget> {
   let failure: EnvironmentError | undefined;
   for (const origin of origins) {
     try {
       const descriptor = await describeMc(origin, io);
       const blocked = orchestrationProtocolCompatibilityError(descriptor);
-      if (blocked) throw new EnvironmentError("incompatible", blocked.detail);
+      if (blocked) {
+        throw new EnvironmentError("incompatible", blocked.detail, descriptor.environmentId);
+      }
       return mcTarget(origin, "", descriptor);
     } catch (error) {
       failure = asEnvironmentError(
@@ -277,7 +305,7 @@ async function findMc(origins: ReadonlyArray<string>, io: Io): Promise<McTarget>
         error,
         () => new EnvironmentError("notHalC2", `${origin} answered, but not as a HAL-C2 MC.`),
       );
-      if (failure.problem !== "unreachable") throw failure;
+      if (failure.problem !== "unreachable" || isStarting(error)) throw failure;
     }
   }
   throw failure!;
@@ -353,6 +381,8 @@ export interface SavedSession {
   readonly label?: string | undefined;
   readonly machine?: EnvironmentMachineKind | undefined;
   readonly machineId?: string | undefined;
+  /** Where else its environment said it is, of the addresses this session may be used at. */
+  readonly learned?: ReadonlyArray<LearnedRoute> | undefined;
 }
 
 interface SavedSessions {
@@ -373,34 +403,162 @@ export function readSavedSessions(path: string): SavedSessions["sessions"] {
   return {};
 }
 
+const savedOrigins = (path: string) => (environmentId: string) =>
+  Object.entries(readSavedSessions(path)).flatMap(([origin, session]) =>
+    session.environmentId === environmentId ? [origin] : [],
+  );
+
 function writeSavedSessions(path: string, sessions: SavedSessions["sessions"]): void {
   const saved: SavedSessions = { version: 1, sessions };
-  NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true, mode: 0o700 });
   const temp = `${path}.${process.pid}.tmp`;
   NodeFS.writeFileSync(temp, `${JSON.stringify(saved, null, 2)}\n`, { mode: 0o600 });
   NodeFS.renameSync(temp, path);
 }
 
-/** Forget the sessions saved for these origins. */
-export function forgetSessions(path: string, origins: ReadonlyArray<string>): void {
-  const kept = Object.entries(readSavedSessions(path)).filter(([at]) => !origins.includes(at));
-  writeSavedSessions(path, Object.fromEntries(kept));
+const LOCK_WAIT_MS = 10;
+const LOCK_DEAD_MS = 1_000;
+
+/** Which lock stands there, as each client makes its own; null for none. */
+function standingLock(lock: string): string | null {
+  const stat = NodeFS.statSync(lock, { throwIfNoEntry: false });
+  return stat ? `${stat.ino}:${stat.mtimeMs}` : null;
 }
 
-/** Save `mc`'s session, or bring a saved one's name and machine up to date. */
-function saveSession(path: string, mc: McTarget): void {
-  const sessions = readSavedSessions(path);
-  const known = sessions[mc.origin];
+/** Takes the lock, once it is free or the client that holds it has died with it. */
+function takeLock(lock: string): void {
+  let standing: string | null = null;
+  let since = 0;
+  for (;;) {
+    try {
+      NodeFS.closeSync(NodeFS.openSync(lock, "wx", 0o600));
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    const now = standingLock(lock);
+    if (now !== standing) {
+      standing = now;
+      since = performance.now();
+    } else if (now !== null && performance.now() - since >= LOCK_DEAD_MS) {
+      NodeFS.rmSync(lock, { force: true });
+      continue;
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, LOCK_WAIT_MS);
+  }
+}
+
+/**
+ * Changes the saved sessions while no other terminal client does: each writes the whole file,
+ * so one that read it before the other wrote would undo that. A client that died holding the
+ * lock holds the next one up for a second; `change` returning what it was given writes nothing.
+ */
+function updateSessions(
+  path: string,
+  change: (sessions: SavedSessions["sessions"]) => SavedSessions["sessions"],
+): void {
+  const before = readSavedSessions(path);
+  if (change(before) === before) return;
+  NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true, mode: 0o700 });
+  const lock = `${path}.lock`;
+  takeLock(lock);
+  try {
+    const sessions = readSavedSessions(path);
+    const changed = change(sessions);
+    if (changed !== sessions) writeSavedSessions(path, changed);
+  } finally {
+    NodeFS.rmSync(lock, { force: true });
+  }
+}
+
+/** Forget the sessions saved for these origins, and the addresses learned over them. */
+export function forgetSessions(path: string, origins: ReadonlyArray<string>): void {
+  updateSessions(path, (sessions) =>
+    Object.fromEntries(Object.entries(sessions).filter(([at]) => !origins.includes(at))),
+  );
+}
+
+/**
+ * Saves a session just paired, or brings a `resumed` one's name and machine up to date
+ * unless another terminal client forgot or replaced it meanwhile.
+ */
+function saveSession(path: string, mc: McTarget, resumed: boolean): void {
   const { bearerToken, environmentId, label, machine, machineId } = mc;
   const facts = { bearerToken, environmentId, label, machine, machineId };
-  if (
-    known !== undefined &&
-    (Object.keys(facts) as Array<keyof typeof facts>).every((key) => known[key] === facts[key])
-  ) {
-    return;
+  const at = mc.lentBy ?? mc.origin;
+  updateSessions(path, (sessions) => {
+    const known = sessions[at];
+    const same = known?.bearerToken === bearerToken;
+    if (resumed && !same) return sessions;
+    if (
+      (Object.keys(facts) as Array<keyof typeof facts>).every((key) => known?.[key] === facts[key])
+    )
+      return sessions;
+    const pairedAt = same ? known.pairedAt : new Date().toISOString();
+    const learned = known?.environmentId === environmentId ? known.learned : undefined;
+    return { ...sessions, [at]: { ...facts, pairedAt, ...(learned ? { learned } : {}) } };
+  });
+}
+
+/** An address a paired environment is reached at. */
+export interface SavedRoute extends McAddress {
+  /** The paired address whose session this is: its own, or the one it was learned over. */
+  readonly paired: string;
+  /** What its environment reported it as; absent for one the user paired. */
+  readonly kind?: LearnedRoute["kind"];
+  readonly rank: number;
+}
+
+/** Where an environment is reached, the nearest first, and a paired address before a learned one. */
+export function savedRoutes(
+  path: string,
+  environmentId: string,
+  tailnet: () => boolean = onTailnet,
+): SavedRoute[] {
+  const sessions = Object.entries(readSavedSessions(path))
+    .filter(([, session]) => session.environmentId === environmentId)
+    .sort(([, a], [, b]) => b.pairedAt.localeCompare(a.pairedAt));
+  const paired = sessions.map(([origin, { bearerToken }]): SavedRoute => ({
+    origin,
+    bearerToken,
+    paired: origin,
+    rank: routeRank(origin),
+  }));
+  const learned = sessions.flatMap(([lender, { bearerToken, learned }]) =>
+    (learned ?? []).flatMap(({ origin, kind }): SavedRoute[] =>
+      lentRoute(lender, { httpBaseUrl: origin, kind }) && (kind === "lan" || tailnet())
+        ? [{ origin, bearerToken, paired: lender, kind, rank: routeRank(origin, kind) }]
+        : [],
+    ),
+  );
+  const routes = new Map<string, SavedRoute>();
+  for (const route of [...paired, ...learned]) {
+    if (!routes.has(route.origin)) routes.set(route.origin, route);
   }
-  const pairedAt = known?.bearerToken === bearerToken ? known.pairedAt : new Date().toISOString();
-  writeSavedSessions(path, { ...sessions, [mc.origin]: { ...facts, pairedAt } });
+  return [...routes.values()].sort((a, b) => a.rank - b.rank);
+}
+
+/** The most addresses kept of what one environment reports. */
+const MOST_LEARNED = 8;
+
+/**
+ * Keeps the addresses an environment reports over the session paired at `paired` as that
+ * session's, in place of those it reported before. No paired address changes.
+ */
+export function learnRoutes(
+  path: string,
+  { paired, bearerToken }: Pick<SavedRoute, "paired" | "bearerToken">,
+  endpoints: ReadonlyArray<ServerDirectEndpoint>,
+): void {
+  const learned = endpoints
+    .flatMap((endpoint) => lentRoute(paired, endpoint) ?? [])
+    .filter(({ origin }) => origin !== paired)
+    .slice(0, MOST_LEARNED);
+  updateSessions(path, (sessions) => {
+    const session = sessions[paired];
+    if (session?.bearerToken !== bearerToken) return sessions;
+    if (JSON.stringify(learned) === JSON.stringify(session.learned ?? [])) return sessions;
+    return { ...sessions, [paired]: { ...session, learned } };
+  });
 }
 
 /** Whether the environment still accepts a session; throws when it could not be asked. */
@@ -442,12 +600,21 @@ function refusesCredential(error: unknown): boolean {
 }
 
 /** Comes back to a paired environment with its saved session, and nothing else. */
-export async function resumeSession(
+export const resumeSession = async (
   input: { readonly origin: string; readonly credentialsPath: string } & Io,
+): Promise<McTarget> => signIn(await findMc([input.origin], input), input.origin, input);
+
+/**
+ * Signs in to `mc`, as `findMc` found it, with the session paired at `paired`. That is only
+ * sent once the MC named the environment the session is of.
+ */
+export async function signIn(
+  mc: McTarget,
+  paired: string,
+  input: { readonly credentialsPath: string } & Io,
 ): Promise<McTarget> {
-  const { origin } = input;
-  const mc = await findMc([origin], input);
-  const known = readSavedSessions(input.credentialsPath)[origin];
+  const { origin } = mc;
+  const known = readSavedSessions(input.credentialsPath)[paired];
   // Another environment can answer at an address that changed hands: the session is not for it.
   const other = known?.environmentId !== undefined && known.environmentId !== mc.environmentId;
   if (known === undefined || other) {
@@ -464,8 +631,9 @@ export async function resumeSession(
       `${origin} revoked this terminal client's access. Pair again with a new pairing link.`,
     );
   }
-  const signedIn = { ...mc, bearerToken: known.bearerToken };
-  saveSession(input.credentialsPath, signedIn);
+  const lent = paired === origin ? {} : { lentBy: paired };
+  const signedIn = { ...mc, ...lent, bearerToken: known.bearerToken };
+  saveSession(input.credentialsPath, signedIn, true);
   return signedIn;
 }
 
@@ -478,9 +646,26 @@ export type PairingInput =
  * Pairs with an environment and saves the session. The link or code is only
  * sent to an MC this client can speak to, so any other outcome leaves it unspent.
  * A host typed without a scheme is asked over HTTPS, then over HTTP.
+ *
+ * An environment names its own id, so any server can claim a known one's and be
+ * used in its place. A link therefore pairs a known environment only at an address
+ * it is known at; another one joins it when the user pairs from that environment (`addTo`).
  */
 export async function pairWithEnvironment(
-  input: { readonly pair: PairingInput; readonly credentialsPath: string } & Io,
+  input: {
+    readonly pair: PairingInput;
+    readonly credentialsPath: string;
+    /** The id of the environment the user is adding an address to. */
+    readonly addTo?: string;
+    /**
+     * Where the client knows an environment to be, and whether Settings offers to add an
+     * address to it; the saved sessions by default, which all take one.
+     */
+    readonly knownAt?: (environmentId: string) => {
+      readonly origins: ReadonlyArray<string>;
+      readonly extendable: boolean;
+    };
+  } & Io,
 ): Promise<McTarget> {
   const what = "pairingUrl" in input.pair ? "link" : "code";
   let pairing: ReturnType<typeof resolveRemotePairingTarget>;
@@ -500,6 +685,23 @@ export async function pairWithEnvironment(
     ),
     input,
   );
+  if (input.addTo === undefined) {
+    const { origins, extendable } = input.knownAt?.(mc.environmentId) ?? {
+      origins: savedOrigins(input.credentialsPath)(mc.environmentId),
+      extendable: true,
+    };
+    if (origins.length > 0 && !origins.includes(mc.origin)) {
+      throw new EnvironmentError(
+        "mismatched",
+        `${mc.origin} says it is an environment this terminal client already knows at ${origins.join(" and ")}, so it was not paired. If it is the same one, ${extendable ? "add this address to it" : "choose it in the list"} in Settings → Environments.`,
+      );
+    }
+  } else if (mc.environmentId !== input.addTo) {
+    throw new EnvironmentError(
+      "mismatched",
+      `${mc.origin} is another environment, ${mc.label}. Pair with it as an environment of its own.`,
+    );
+  }
   const issued = await runHttp(
     bootstrapRemoteBearerSession({
       httpBaseUrl: mc.origin,
@@ -522,7 +724,7 @@ export async function pairWithEnvironment(
     );
   });
   const paired = { ...mc, bearerToken: issued.access_token };
-  saveSession(input.credentialsPath, paired);
+  saveSession(input.credentialsPath, paired, false);
   return paired;
 }
 

@@ -8,9 +8,10 @@ import type { SpaceAuthor, SpacePresenceViewer } from "@hal-c2/contracts";
 import type { EntityStreamFrame } from "@hal-c2/client-runtime/state/stream-entities";
 
 import type { FakeSettingsMc } from "./fakeSettingsMc.ts";
+import { editedBlock, editedTable, readTable, stamp } from "./fakeSpaceBlocks.ts";
 
 type Entity = Record<string, any>;
-type Patch = { s?: Entity; d?: true };
+type Patch = { s?: Entity; u?: string[]; d?: true };
 type Change = readonly [kind: string, id: string, patch: Patch];
 
 /** A refusal as the MC's socket sends it: the message, and the tagged detail. */
@@ -87,6 +88,8 @@ export interface FakeSpaceMc {
   tailnetName: string | null;
   /** Whether a site link answers at the moment. */
   readonly siteOpens: (url: string) => boolean;
+  /** What a browser opening the link is served: the page's or the deck's site. */
+  readonly siteAt: (url: string) => Entity | undefined;
   /** The site a page is published as. */
   readonly siteOf: (title: string) => Entity | undefined;
   /** The changes of the newest `space:<id>` transaction. */
@@ -114,6 +117,8 @@ export interface FakeSpaceMc {
   /** Another device comes to the page, and goes from wherever it is. */
   readonly deviceOn: (pageId: string, device: string) => void;
   readonly deviceGone: (device: string) => void;
+  /** The device, on the page already, says it is at this block and whether it types there. */
+  readonly deviceAt: (pageId: string, device: string, blockId: string, typing: boolean) => void;
   /** Answers the followers of every page again, as a reconnect's subscribe does. */
   readonly retellViewers: () => void;
   /** An agent, by its thread's title, comes to the page, and goes from wherever it is. */
@@ -121,6 +126,11 @@ export interface FakeSpaceMc {
   readonly agentGone: (title: string) => void;
   /** How many clients are on the page. */
   readonly clientsOn: (pageId: string) => number;
+  /** What the project's hal-c2.json says are its Space files. */
+  readonly setSpacesSection: (
+    projectId: string,
+    entries: ReadonlyArray<{ readonly path: string; readonly kind: string }>,
+  ) => void;
   /** Writes (null deletes) a file in a project's folder on this MC, as an agent or an editor does. */
   readonly writeProjectFile: (projectId: string, path: string, text: string | null) => void;
   /** A project's files on this MC by relative path, as its folder holds them. */
@@ -216,7 +226,7 @@ function parseMarkdown(markdown: string): { title: string | null; blocks: Entity
     linkedPageId: null,
   });
   const paragraphLine = (line: string) =>
-    line.trim() !== "" && !/^(#{1,6}\s|>|```|\s*[-*]\s+\[[ xX]\])/.test(line);
+    line.trim() !== "" && !/^(#{1,6}\s|>|```|!\[[^\]]*\]\(\S+\)$|\s*[-*]\s+\[[ xX]\])/.test(line);
   let index = 0;
   while (index < lines.length) {
     const line = lines[index]!;
@@ -227,6 +237,9 @@ function parseMarkdown(markdown: string): { title: string | null; blocks: Entity
       index += 1;
     } else if ((match = /^#{2,6}\s+(.*)$/.exec(line))) {
       out.push(block("heading", match[1]!.trim()));
+      index += 1;
+    } else if ((match = /^!\[([^\]]*)\]\((\S+)\)$/.exec(line))) {
+      out.push({ ...block("image", match[1]!), url: match[2]! });
       index += 1;
     } else if ((match = /^\s*[-*]\s+\[([ xX])\]\s?(.*)$/.exec(line))) {
       out.push(block("checklist", match[2]!, match[1] !== " "));
@@ -307,14 +320,24 @@ export function fakeSpaceMc(options: {
   // Who is on each page, and the clients to tell.
   const devicesOn = new Map<string, Set<string>>();
   const agentsOn = new Map<string, Set<string>>();
+  // Where on a page each device said it is, by page and device; its typing is kept until it says else.
+  const placesOn = new Map<string, Map<string, { blockId: string; typing: boolean }>>();
   const pageClients = new Map<string, Set<(viewers: ReadonlyArray<SpacePresenceViewer>) => void>>();
   const viewersOf = (pageId: string) => {
     const devices = [...(devicesOn.get(pageId) ?? [])].sort();
     const agents = [...(agentsOn.get(pageId) ?? [])];
+    const places = devices.flatMap((device) => {
+      const place = placesOn.get(pageId)?.get(device);
+      return place
+        ? [{ device, blockId: place.blockId, ...(place.typing ? { typing: true } : {}) }]
+        : [];
+    });
     return [
-      ...(devices.length > 0 ? [{ type: "user", devices }] : []),
+      ...(devices.length > 0
+        ? [{ type: "user", devices, ...(places.length > 0 ? { places } : {}) }]
+        : []),
       ...agents.map((title) => ({ type: "agent", threadId: `thread-${title}`, title })),
-    ] as ReadonlyArray<SpacePresenceViewer>;
+    ] as unknown as ReadonlyArray<SpacePresenceViewer>;
   };
   const tellPage = (pageId: string) => {
     for (const client of pageClients.get(pageId) ?? []) client(viewersOf(pageId));
@@ -354,9 +377,11 @@ export function fakeSpaceMc(options: {
         ["block", new Map()],
         ["comment", new Map()],
         ["pageAgent", new Map()],
+        ["deckAgent", new Map()],
         ["deck", new Map()],
         ["slide", new Map()],
         ["site", new Map()],
+        ["deckSite", new Map()],
         ["image", new Map()],
       ]);
       content.set(spaceId, kinds);
@@ -390,17 +415,86 @@ export function fakeSpaceMc(options: {
   /** What a site shows of its page. */
   const siteSnapshot = (spaceId: string, entry: Entity) => ({
     title: entry.title,
-    blocks: blocksOf(spaceId, entry.id).map(({ kind, text, checked }) => ({ kind, text, checked })),
+    blocks: blocksOf(spaceId, entry.id).map(({ kind, text, checked, imageId }) => ({
+      kind,
+      text,
+      checked,
+      ...(imageId ? { imageId } : {}),
+    })),
   });
 
-  /** A site whose page left goes down; one whose page changed falls behind. */
-  const followSites = (spaceId: string): Change[] =>
-    [...table(spaceId, "site").values()].flatMap((site): Change[] => {
-      const entry = table(spaceId, "page").get(site.pageId);
-      if (!entry || !isLive(spaceId, entry)) return [["site", site.id, { d: true }]];
-      const behind = JSON.stringify(site.snapshot) !== JSON.stringify(siteSnapshot(spaceId, entry));
-      return behind === site.behind ? [] : [["site", site.id, { s: { behind } }]];
+  /** What a site shows of its deck. */
+  const deckSnapshot = (spaceId: string, entry: Entity) => ({
+    title: entry.title,
+    slides: slidesOf(spaceId, entry.id).map(({ title, body, imageId }) => ({
+      title,
+      body,
+      ...(imageId ? { imageId } : {}),
+    })),
+  });
+
+  /** The site's own copies of the images it shows, as they are when it is published. */
+  const picturesOf = (spaceId: string, shown: ReadonlyArray<{ imageId?: string }>) =>
+    [...new Set(shown.flatMap(({ imageId }) => (imageId ? [imageId] : [])))].flatMap((imageId) => {
+      const { mimeType } = table(spaceId, "image").get(imageId) ?? {};
+      return mimeType
+        ? [{ id: nextId("picture"), imageId, mimeType, width: 640, height: 480 }]
+        : [];
     });
+
+  /** Publishes a page or a deck, or brings its site up to date under the same link. */
+  const publish = (kind: "site" | "deckSite", of: Entity, snapshot: Entity, input: Entity) => {
+    const sites = table(input.spaceId, kind);
+    const existing = [...sites.values()].find((site) => (site.pageId ?? site.deckId) === of.id);
+    if (input.tailscale && mc.tailnetName === null) {
+      refuse("unavailable", "Tailscale cannot publish the site.");
+    }
+    const address = input.tailscale
+      ? `https://${mc.tailnetName}`
+      : (input.baseUrl ?? mc.siteAddress);
+    const id = existing?.id ?? nextId("token");
+    const pictures = picturesOf(input.spaceId, snapshot.blocks ?? snapshot.slides);
+    const site = {
+      id,
+      spaceId: input.spaceId,
+      ...(kind === "site" ? { pageId: of.id } : { deckId: of.id }),
+      url: `${address}/sites/${input.spaceId}/${id}`,
+      localOnly: /\/\/(localhost|127\.)/.test(address),
+      publishedAt: now(),
+      behind: false,
+      snapshot,
+      pictures: pictures.length > 0 ? pictures : undefined,
+    };
+    commit(`space:${input.spaceId}`, [[kind, id, { s: site }]]);
+    return { site: sites.get(id) };
+  };
+  const unpublish = (kind: "site" | "deckSite", spaceId: string, id: string) => {
+    const found = [...table(spaceId, kind).values()].find(
+      (site) => (site.pageId ?? site.deckId) === id,
+    );
+    if (found) commit(`space:${spaceId}`, [[kind, found.id, { d: true }]]);
+  };
+
+  /** A site whose page or deck left goes down; one whose page or deck changed falls behind. */
+  const followSites = (spaceId: string): Change[] => {
+    const follow = (kind: "site" | "deckSite", now: (site: Entity) => Entity | null) =>
+      [...table(spaceId, kind).values()].flatMap((site): Change[] => {
+        const snapshot = now(site);
+        if (!snapshot) return [[kind, site.id, { d: true }]];
+        const behind = JSON.stringify(site.snapshot) !== JSON.stringify(snapshot);
+        return behind === site.behind ? [] : [[kind, site.id, { s: { behind } }]];
+      });
+    return [
+      ...follow("site", ({ pageId }) => {
+        const entry = table(spaceId, "page").get(pageId);
+        return entry && isLive(spaceId, entry) ? siteSnapshot(spaceId, entry) : null;
+      }),
+      ...follow("deckSite", ({ deckId }) => {
+        const entry = table(spaceId, "deck").get(deckId);
+        return entry && entry.trashedAt === null ? deckSnapshot(spaceId, entry) : null;
+      }),
+    ];
+  };
 
   /** Apply one transaction's changes and send them to the stream's watchers as one frame. */
   const commit = (stream: string, changes: ReadonlyArray<Change>) => {
@@ -410,11 +504,15 @@ export function fakeSpaceMc(options: {
     const apply = ([kind, id, patch]: Change) => {
       const entities =
         spaceId !== null ? table(spaceId, kind) : kind === "projectSpace" ? projectSpaces : spaces;
+      // A field set to undefined goes, as the MC's `u` names it.
+      const unset = Object.keys(patch.s ?? {}).filter((field) => patch.s![field] === undefined);
+      const next = { ...entities.get(id), ...patch.s };
+      for (const field of unset) delete next[field];
       if (patch.d) entities.delete(id);
-      else entities.set(id, { ...entities.get(id), ...patch.s });
+      else entities.set(id, next);
       const seq = (seqs.get(stream) ?? 0) + 1;
       seqs.set(stream, seq);
-      return [seq, kind, id, patch, at] as const;
+      return [seq, kind, id, unset.length > 0 ? { ...patch, u: unset } : patch, at] as const;
     };
     const events = changes.map(apply);
     // A site follows its page in the same transaction, as HalC2.Space.Sites does.
@@ -516,7 +614,7 @@ export function fakeSpaceMc(options: {
     return out.map((section) => ({ title: section.title, body: section.lines.join("\n") }));
   };
   /** A new deck and its slides, in one transaction. */
-  const newDeck = (spaceId: string, title: string, specs: Entity[]) => {
+  const newDeck = (spaceId: string, title: string, specs: Entity[], by: Entity) => {
     const at = now();
     const entry = {
       id: nextId("deck"),
@@ -538,6 +636,8 @@ export function fakeSpaceMc(options: {
         order,
         createdAt: at,
         updatedAt: at,
+        createdBy: by,
+        updatedBy: by,
       };
       changes.push(["slide", slide.id, { s: slide }]);
     }
@@ -739,6 +839,10 @@ export function fakeSpaceMc(options: {
       ...(level !== undefined ? { level } : {}),
       // The fields only some kinds keep, as the MC's `with_extras` keeps them.
       ...extras(spec),
+      ...(spec.kind === "table"
+        ? { table: readTable(spec.text) ?? refuse("invalid", "A table's text is a table.") }
+        : {}),
+      revision: 1,
       order,
       createdBy: by,
       updatedBy: by,
@@ -811,18 +915,22 @@ export function fakeSpaceMc(options: {
     return [["space", personal.id, { s: personal }]];
   };
 
-  /** Ends the page's agent; like the MC, edited says whether its thread wrote to the page. */
-  const endAgent = (spaceId: string, pageId: string, status: string, error: string | null) => {
-    const threadId = table(spaceId, "pageAgent").get(pageId)!.threadId;
-    const edited = blocksOf(spaceId, pageId).some(
-      (entry) => entry.createdBy.type === "agent" && entry.createdBy.threadId === threadId,
+  /** Ends the agent of a page or a deck; like the MC, edited says whether its thread wrote to it. */
+  const endAgent = (
+    kind: "pageAgent" | "deckAgent",
+    spaceId: string,
+    id: string,
+    status: string,
+    error: string | null,
+  ) => {
+    const { threadId } = table(spaceId, kind).get(id)!;
+    const parts = kind === "pageAgent" ? blocksOf(spaceId, id) : slidesOf(spaceId, id);
+    const edited = parts.some((entry) =>
+      [entry.createdBy, entry.updatedBy].some((by) => by?.threadId === threadId),
     );
-    commit(`space:${spaceId}`, [
-      ["pageAgent", pageId, { s: { status, edited, error, endedAt: now() } }],
-    ]);
-    return { agent: table(spaceId, "pageAgent").get(pageId) };
+    commit(`space:${spaceId}`, [[kind, id, { s: { status, edited, error, endedAt: now() } }]]);
+    return { agent: table(spaceId, kind).get(id) };
   };
-  // --- project files (lib/hal_c2/space/files.ex) ---
 
   const hashOf = (text: string) => {
     let hash = 0;
@@ -845,13 +953,26 @@ export function fakeSpaceMc(options: {
         )
         .join("(?:.*/)?")}$`,
     );
-  /** Without a spaces section every Markdown file is a page. */
-  const isSpaceFile = (projectId: string, path: string) => {
+  /** What a file opens as, by the first entry it matches; without a section Markdown is a page. */
+  const spaceFileKind = (projectId: string, path: string): string | null => {
     const section = spacesSections.get(projectId);
-    return section
-      ? section.some((entry) => globRegExp(entry.path).test(path))
-      : path.toLowerCase().endsWith(".md");
+    if (section) return section.find((entry) => globRegExp(entry.path).test(path))?.kind ?? null;
+    return path.toLowerCase().endsWith(".md") ? "page" : null;
   };
+  const isSpaceFile = (projectId: string, path: string) =>
+    spaceFileKind(projectId, path) === "page";
+  /** HalC2.Space.Slides, for plain files: a slide between each `---`, titled by its heading. */
+  const slidesIn = (text: string) =>
+    text.split(/^---$/m).map((part) => {
+      const lines = part.trim().split("\n");
+      const heading = /^#+ (.*)$/.exec(lines[0]!);
+      return {
+        title: heading?.[1] ?? "",
+        body: (heading ? lines.slice(1) : lines).join("\n").trim(),
+      };
+    });
+  const entityOfFile = (kind: string, projectId: string, path: string) =>
+    all(kind).find((entry) => entry.file?.projectId === projectId && entry.file.path === path);
   const fileIndicator = (projectId: string, path: string, text: string) => ({
     projectId,
     path,
@@ -888,62 +1009,91 @@ export function fakeSpaceMc(options: {
   let ignoringStops = false;
   let stops = 0;
   const isRunning = (agent: Entity | undefined) => agent !== undefined && agent.endedAt === null;
+  const nameOf = (kind: string) => (kind === "pageAgent" ? "page" : "deck");
+
+  /** Asks an agent on a page or a deck, writing `also` with it, or refuses and writes nothing. */
+  const askOn = (
+    kind: "pageAgent" | "deckAgent",
+    input: Entity,
+    id: string,
+    fields: Entity,
+    also: Change[] = [],
+  ) => {
+    const working = `An agent is already working on this ${nameOf(kind)}.`;
+    if (refusingAsk) {
+      refusingAsk = false;
+      refuse("invalid", working);
+    }
+    const request = String(input.request)
+      .replace(/^@agent\b/i, "")
+      .trim();
+    if (request === "") refuse("invalid", "Say what the agent should do.");
+    if (isRunning(table(input.spaceId, kind).get(id))) refuse("invalid", working);
+    const agent = {
+      id,
+      ...fields,
+      threadId: options.agentThreadId(),
+      request,
+      status: "running",
+      edited: false,
+      error: null,
+      startedAt: now(),
+      endedAt: null,
+    };
+    commit(`space:${input.spaceId}`, [...also, [kind, id, { s: agent }]]);
+    asks.push(structuredClone(input));
+    return { agent: table(input.spaceId, kind).get(id) };
+  };
+
+  /** Whether `ask`, the thread a client says it saw working or done there, is another by now. */
+  const isOver = (agent: Entity | undefined, ask: unknown) =>
+    ask !== undefined && agent?.threadId !== ask;
+  const stopOn = (kind: "pageAgent" | "deckAgent", { spaceId, threadId }: Entity, id: string) => {
+    if (isOver(table(spaceId, kind).get(id), threadId)) {
+      refuse("invalid", "That agent's work was already over. Nothing was changed.");
+    }
+    if (!isRunning(table(spaceId, kind).get(id))) {
+      refuse("invalid", `No agent is working on this ${nameOf(kind)}.`);
+    }
+    stops += 1;
+    if (!ignoringStops) return endAgent(kind, spaceId, id, "stopped", null);
+    commit(`space:${spaceId}`, [[kind, id, { s: { status: "stopping" } }]]);
+    return { agent: table(spaceId, kind).get(id) };
+  };
+
+  const dismissOn = (
+    kind: "pageAgent" | "deckAgent",
+    { spaceId, threadId }: Entity,
+    id: string,
+  ) => {
+    if (isOver(table(spaceId, kind).get(id), threadId)) {
+      refuse("invalid", "Another agent was asked here since. Nothing was changed.");
+    }
+    if (isRunning(table(spaceId, kind).get(id))) {
+      refuse("invalid", `The agent is still working on this ${nameOf(kind)}.`);
+    }
+    commit(`space:${spaceId}`, [[kind, id, { d: true }]]);
+  };
 
   const methods: Record<string, (input: Entity, by: SpaceAuthor) => unknown> = {
     "space.page.askAgent": (input) => {
-      if (refusingAsk) {
-        refusingAsk = false;
-        refuse("invalid", "An agent is already working on this page.");
-      }
       const found = livePage(input.spaceId, input.pageId);
-      const request = String(input.request)
-        .replace(/^@agent\b/i, "")
-        .trim();
-      if (request === "") refuse("invalid", "Say what the agent should do.");
-      if (isRunning(table(input.spaceId, "pageAgent").get(found.id))) {
-        refuse("invalid", "An agent is already working on this page.");
-      }
-      commit(`space:${input.spaceId}`, [
-        [
-          "pageAgent",
-          found.id,
-          {
-            s: {
-              id: found.id,
-              pageId: found.id,
-              threadId: options.agentThreadId(),
-              request,
-              status: "running",
-              edited: false,
-              error: null,
-              startedAt: now(),
-              endedAt: null,
-            },
-          },
-        ],
-      ]);
-      asks.push(structuredClone(input));
-      return { agent: table(input.spaceId, "pageAgent").get(found.id) };
+      // Asked of the page, it answers no comment: the one its last agent answered goes.
+      return askOn("pageAgent", input, found.id, { pageId: found.id, commentId: undefined });
+    },
+    "space.deck.askAgent": (input) => {
+      const found = liveDeck(input.spaceId, input.deckId);
+      return askOn("deckAgent", input, found.id, { deckId: found.id });
+    },
+    "space.deck.stopAgent": (input) => stopOn("deckAgent", input, input.deckId),
+    "space.deck.dismissAgent": (input) => {
+      dismissOn("deckAgent", input, input.deckId);
+      return { deckId: input.deckId };
     },
     "space.page.agentTarget": () => ({ projectId: options.agentProjectId?.() ?? null }),
-    "space.page.stopAgent": (input) => {
-      if (!isRunning(table(input.spaceId, "pageAgent").get(input.pageId))) {
-        refuse("invalid", "No agent is working on this page.");
-      }
-      stops += 1;
-      if (ignoringStops) {
-        commit(`space:${input.spaceId}`, [
-          ["pageAgent", input.pageId, { s: { status: "stopping" } }],
-        ]);
-        return { agent: table(input.spaceId, "pageAgent").get(input.pageId) };
-      }
-      return endAgent(input.spaceId, input.pageId, "stopped", null);
-    },
+    "space.page.stopAgent": (input) => stopOn("pageAgent", input, input.pageId),
     "space.page.dismissAgent": (input) => {
-      if (isRunning(table(input.spaceId, "pageAgent").get(input.pageId))) {
-        refuse("invalid", "The agent is still working on this page.");
-      }
-      commit(`space:${input.spaceId}`, [["pageAgent", input.pageId, { d: true }]]);
+      dismissOn("pageAgent", input, input.pageId);
       return { pageId: input.pageId };
     },
     "space.files.list": (input) => {
@@ -961,6 +1111,35 @@ export function fakeSpaceMc(options: {
               page: entry ? { spaceId: entry.spaceId, pageId: entry.id, title: entry.title } : null,
             };
           }),
+        ...Object.fromEntries(
+          ["deck", "image"].map((kind) => [
+            `${kind}s`,
+            [...files.keys()]
+              .filter((path) => spaceFileKind(input.projectId, path) === kind)
+              .sort()
+              .map((relativePath) => {
+                const entry = entityOfFile(kind, input.projectId, relativePath);
+                const { spaceId, id, title, name: called } = entry ?? {};
+                const opened =
+                  kind === "deck"
+                    ? { spaceId, deckId: id, title }
+                    : { spaceId, imageId: id, name: called };
+                return { relativePath, missing: false, [kind]: entry ? opened : null };
+              }),
+          ]),
+        ),
+        missing: all("page")
+          .filter(
+            (entry) =>
+              entry.file?.projectId === input.projectId &&
+              entry.trashedAt === null &&
+              !files.has(entry.file.path),
+          )
+          .map((entry) => ({
+            relativePath: entry.file.path,
+            kind: "page",
+            page: { spaceId: entry.spaceId, pageId: entry.id, title: entry.title },
+          })),
         spaceId:
           [...projectSpaces.values()].find((entry) => entry.projectId === input.projectId)?.id ??
           null,
@@ -981,6 +1160,29 @@ export function fakeSpaceMc(options: {
       }
       spacesSections.set(input.projectId, entries);
       return { status: "written", entries };
+    },
+    // An image beside a page's file: only an image of the project, the same words for all else.
+    "assets.createUrl": ({ resource }) => {
+      if (resource._tag === "space-image") {
+        const kept = image(resource.spaceId, resource.imageId);
+        return { relativeUrl: `/api/assets/signed/${kept.name}` };
+      }
+      const page = table(resource.spaceId, "page").get(resource.pageId);
+      const folder = page?.file?.path.split("/").slice(0, -1) ?? [];
+      const path: string[] = [];
+      for (const part of [...folder, ...String(resource.url).split("/")]) {
+        if (part === "..") path.pop();
+        else if (part !== ".") path.push(part);
+      }
+      const found = page?.file && filesOf(page.file.projectId).has(path.join("/"));
+      if (!found || !/\.(png|jpe?g|gif|webp)$/i.test(path.at(-1)!)) {
+        throw new FakeSpaceRefusal(
+          "AssetWorkspaceAssetNotFoundError",
+          "",
+          "There is no image to show there.",
+        );
+      }
+      return { relativeUrl: `/api/assets/signed/${path.join("/")}`, expiresAt: 0 };
     },
     "space.page.openFile": (input) => {
       const files = filesOf(input.projectId);
@@ -1004,6 +1206,26 @@ export function fakeSpaceMc(options: {
         fromFile,
       );
       return { spaceId, page: entry, created: true };
+    },
+    "space.files.open": (input, by) => {
+      const { projectId, relativePath: path } = input;
+      const kind = spaceFileKind(projectId, path);
+      if (kind === "page")
+        return { kind, ...(methods["space.page.openFile"]!(input, by) as object) };
+      if (kind === null) refuse("notSpaceFile", `${path} is not Space content of this project.`);
+      const text = filesOf(projectId).get(path) ?? refuse("notFound", `There is no file ${path}.`);
+      const found = entityOfFile(kind!, projectId, path);
+      if (found) return { spaceId: found.spaceId, kind, [kind!]: found, created: false };
+      const spaceId = projectSpaceOf(projectId);
+      const file = fileIndicator(projectId, path, text);
+      if (kind === "image") {
+        const spec = { name: path.split("/").at(-1), mimeType: "image/png", sizeBytes: 8, file };
+        return { spaceId, kind, created: true, ...newImage(spaceId, spec, fromFile) };
+      }
+      const slides = slidesIn(text);
+      const { deck: made } = newDeck(spaceId, slides[0]!.title, slides, fromFile);
+      commit(`space:${spaceId}`, [["deck", made.id, { s: { file } }]]);
+      return { spaceId, kind, created: true, deck: table(spaceId, "deck").get(made.id) };
     },
     "space.page.syncFile": (input) => {
       const found = livePage(input.spaceId, input.pageId);
@@ -1055,6 +1277,17 @@ export function fakeSpaceMc(options: {
       space(input.spaceId);
       const { entry, change } = newPage(input.spaceId, input.title, input.parentPageId);
       commit(`space:${input.spaceId}`, [change]);
+      return { page: entry };
+    },
+    "space.page.copy": (input, by) => {
+      const found = livePage(input.spaceId, input.pageId);
+      space(input.toSpaceId);
+      const { entry, change } = newPage(input.toSpaceId, found.title, null);
+      const blocks = blocksOf(input.spaceId, found.id).map((block): Change => {
+        const copy = newBlock(input.toSpaceId, entry.id, block, block.order, by);
+        return ["block", copy.id, { s: copy }];
+      });
+      commit(`space:${input.toSpaceId}`, [change, ...blocks]);
       return { page: entry };
     },
     "space.page.rename": (input) => {
@@ -1122,44 +1355,29 @@ export function fakeSpaceMc(options: {
       ]);
       return { deletedPageIds: [...gone] };
     },
+    "space.presence.update": (input) => {
+      if (!pageClients.get(input.pageId)?.size) {
+        refuse("invalid", "This client does not have that page open.");
+      }
+      return {};
+    },
     "space.page.publish": (input) => {
       const found = livePage(input.spaceId, input.pageId);
-      const sites = table(input.spaceId, "site");
-      const existing = [...sites.values()].find((site) => site.pageId === found.id);
-      if (input.tailscale && mc.tailnetName === null) {
-        refuse("unavailable", "Tailscale cannot publish the site.");
-      }
-      const address = input.tailscale
-        ? `https://${mc.tailnetName}`
-        : (input.baseUrl ?? mc.siteAddress);
-      const id = existing?.id ?? nextId("token");
-      commit(`space:${input.spaceId}`, [
-        [
-          "site",
-          id,
-          {
-            s: {
-              id,
-              spaceId: input.spaceId,
-              pageId: found.id,
-              url: `${address}/sites/${input.spaceId}/${id}`,
-              localOnly: /\/\/(localhost|127\.)/.test(address),
-              publishedAt: now(),
-              behind: false,
-              snapshot: siteSnapshot(input.spaceId, found),
-            },
-          },
-        ],
-      ]);
-      return { site: sites.get(id) };
+      return publish("site", found, siteSnapshot(input.spaceId, found), input);
     },
     "space.page.unpublish": (input) => {
       const found = page(input.spaceId, input.pageId);
-      const site = [...table(input.spaceId, "site").values()].find(
-        (entry) => entry.pageId === found.id,
-      );
-      if (site) commit(`space:${input.spaceId}`, [["site", site.id, { d: true }]]);
+      unpublish("site", input.spaceId, found.id);
       return { pageId: found.id };
+    },
+    "space.deck.publish": (input) => {
+      const found = liveDeck(input.spaceId, input.deckId);
+      return publish("deckSite", found, deckSnapshot(input.spaceId, found), input);
+    },
+    "space.deck.unpublish": (input) => {
+      const found = deck(input.spaceId, input.deckId);
+      unpublish("deckSite", input.spaceId, found.id);
+      return { deckId: found.id };
     },
     "space.page.exportMarkdown": (input) => {
       const found = page(input.spaceId, input.pageId);
@@ -1370,48 +1588,43 @@ export function fakeSpaceMc(options: {
       if (found.kind === "generated") {
         refuse("invalid", "What a page's update wrote cannot be edited by hand.");
       }
-      // As HalC2.Space.Blocks.edit/4: every change is checked, then all land or none.
-      if (input.text !== undefined && typeof input.text !== "string") {
-        refuse("invalid", "A block's text is a string.");
+      // Every change is checked, then all land or none; a conflict lands and is refused.
+      const { fields, refusal } = editedBlock(found, input, by, now(), refuse);
+      if (Object.keys(fields).length > 0) {
+        commit(`space:${input.spaceId}`, [["block", found.id, { s: fields }]]);
       }
-      if (input.checked !== undefined) {
-        if (typeof input.checked !== "boolean") refuse("invalid", "checked is true or false.");
-        if (found.kind !== "checklist") {
-          refuse("invalid", "Only a checklist item can be ticked.");
-        }
+      if (refusal) refuse("conflict", refusal);
+      return { block: table(input.spaceId, "block").get(found.id) };
+    },
+    "space.block.editTable": (input, by) => {
+      const found = liveBlock(input.spaceId, input.blockId);
+      const revision = found.revision ?? 0;
+      if (input.baseRevision !== undefined && input.baseRevision !== revision) {
+        refuse(
+          "conflict",
+          `This table changed since revision ${input.baseRevision} (it is at ${revision}), so its rows and columns may be elsewhere and nothing was written. Read it again and make the edit where it belongs now.`,
+        );
       }
-      if (input.level !== undefined) {
-        if (found.kind !== "heading") refuse("invalid", "Only a heading has a level.");
-        if (!(Number.isInteger(input.level) && input.level >= 1 && input.level <= 6)) {
-          refuse("invalid", "A heading's level is 1 to 6.");
-        }
-      }
-      commit(`space:${input.spaceId}`, [
-        [
-          "block",
-          found.id,
-          {
-            s: {
-              ...(input.text !== undefined ? { text: input.text } : {}),
-              ...(input.checked !== undefined ? { checked: input.checked } : {}),
-              ...(input.level !== undefined ? { level: input.level } : {}),
-              updatedBy: by,
-              updatedAt: now(),
-            },
-          },
-        ],
-      ]);
+      const fields = { ...editedTable(found, input.edit, refuse), ...stamp(found, by, now()) };
+      commit(`space:${input.spaceId}`, [["block", found.id, { s: fields }]]);
+      return { block: table(input.spaceId, "block").get(found.id) };
+    },
+    "space.block.resolveConflict": (input, by) => {
+      const found = liveBlock(input.spaceId, input.blockId);
+      if (!found.conflict) refuse("invalid", "This block has no conflict to settle.");
+      const fields = {
+        text: input.text ?? found.text,
+        conflict: undefined,
+        ...stamp(found, by, now()),
+      };
+      commit(`space:${input.spaceId}`, [["block", found.id, { s: fields }]]);
       return { block: table(input.spaceId, "block").get(found.id) };
     },
     "space.block.setChecked": (input, by) => {
       const found = liveBlock(input.spaceId, input.blockId);
       if (found.kind !== "checklist") refuse("invalid", "Only a checklist item can be ticked.");
       commit(`space:${input.spaceId}`, [
-        [
-          "block",
-          found.id,
-          { s: { checked: input.checked === true, updatedBy: by, updatedAt: now() } },
-        ],
+        ["block", found.id, { s: { checked: input.checked === true, ...stamp(found, by, now()) } }],
       ]);
       return { block: table(input.spaceId, "block").get(found.id) };
     },
@@ -1419,7 +1632,7 @@ export function fakeSpaceMc(options: {
       const found = liveBlock(input.spaceId, input.blockId);
       const order = orderAt(input.spaceId, found.pageId, input.afterBlockId, found.id);
       commit(`space:${input.spaceId}`, [
-        ["block", found.id, { s: { order, updatedBy: by, updatedAt: now() } }],
+        ["block", found.id, { s: { order, ...stamp(found, by, now()) } }],
       ]);
       return { block: table(input.spaceId, "block").get(found.id) };
     },
@@ -1451,17 +1664,40 @@ export function fakeSpaceMc(options: {
         createdAt: at,
         updatedAt: at,
       };
+      const change: Change = ["comment", entry.id, { s: entry }];
+      // Like the MC's: the comment and its agent are written together, or neither is.
+      if (by.type === "user" && /^\s*@agent\b/i.test(entry.body)) {
+        const ask = { spaceId: input.spaceId, request: entry.body };
+        const on = { pageId: target.id, commentId: entry.id };
+        askOn("pageAgent", ask, target.id, on, [change]);
+      } else commit(`space:${input.spaceId}`, [change]);
+      return { comment: entry };
+    },
+    // An agent's tool, not an RPC: what answers a comment is in the thread of the first one.
+    "comment.reply": (input, by) => {
+      const found = table(input.spaceId, "comment").get(input.commentId)!;
+      const first = table(input.spaceId, "comment").get(found.replyTo) ?? found;
+      const at = now();
+      const entry = {
+        ...first,
+        id: nextId("comment"),
+        author: by,
+        body: input.body,
+        replyTo: first.id,
+        createdAt: at,
+        updatedAt: at,
+      };
       commit(`space:${input.spaceId}`, [["comment", entry.id, { s: entry }]]);
       return { comment: entry };
     },
-    "space.deck.create": (input) => {
+    "space.deck.create": (input, by) => {
       space(input.spaceId);
       const title = name(input.title, "A deck needs a title.");
-      return newDeck(input.spaceId, title, [{ title: "", body: "" }]);
+      return newDeck(input.spaceId, title, [{ title: "", body: "" }], by);
     },
-    "space.deck.createFromPage": (input) => {
+    "space.deck.createFromPage": (input, by) => {
       const from = livePage(input.spaceId, input.pageId);
-      return newDeck(input.spaceId, from.title, sections(input.spaceId, from));
+      return newDeck(input.spaceId, from.title, sections(input.spaceId, from), by);
     },
     "space.deck.rename": (input) => {
       const found = liveDeck(input.spaceId, input.deckId);
@@ -1498,7 +1734,7 @@ export function fakeSpaceMc(options: {
       ]);
       return { deckId: found.id };
     },
-    "space.slide.insert": (input) => {
+    "space.slide.insert": (input, by) => {
       const target = liveDeck(input.spaceId, input.deckId);
       const at = now();
       const slide = {
@@ -1506,19 +1742,26 @@ export function fakeSpaceMc(options: {
         deckId: target.id,
         title: input.title ?? "",
         body: input.body ?? "",
+        ...(input.imageId ? { imageId: image(input.spaceId, input.imageId).id } : {}),
         order: slideOrderAt(input.spaceId, target.id, input.afterSlideId),
         createdAt: at,
         updatedAt: at,
+        createdBy: by,
+        updatedBy: by,
       };
       commit(`space:${input.spaceId}`, [["slide", slide.id, { s: slide }]]);
       return { slide };
     },
-    "space.slide.update": (input) => {
+    "space.slide.update": (input, by) => {
       const found = liveSlide(input.spaceId, input.slideId);
       const patch = {
         ...(input.title === undefined ? {} : { title: input.title }),
         ...(input.body === undefined ? {} : { body: input.body }),
+        ...(input.imageId === undefined
+          ? {}
+          : { imageId: input.imageId && image(input.spaceId, input.imageId).id }),
         updatedAt: now(),
+        updatedBy: by,
       };
       commit(`space:${input.spaceId}`, [["slide", found.id, { s: patch }]]);
       return { slide: table(input.spaceId, "slide").get(found.id) };
@@ -1940,9 +2183,14 @@ export function fakeSpaceMc(options: {
     const found =
       table(input.spaceId, "comment").get(input.commentId) ??
       refuse("not_found", `There is no comment ${input.commentId} in this Space.`);
-    commit(`space:${input.spaceId}`, [
-      ["comment", found.id, { s: { resolvedAt, updatedAt: now() } }],
-    ]);
+    const thread = [...table(input.spaceId, "comment").values()].filter(
+      (entry) => entry === found || entry.replyTo === found.id,
+    );
+    const updatedAt = now();
+    commit(
+      `space:${input.spaceId}`,
+      thread.map((entry): Change => ["comment", entry.id, { s: { resolvedAt, updatedAt } }]),
+    );
     return { comment: table(input.spaceId, "comment").get(found.id) };
   };
 
@@ -2037,7 +2285,8 @@ export function fakeSpaceMc(options: {
     refusals: [],
     siteAddress: "http://192.168.1.20:3773",
     tailnetName: null,
-    siteOpens: (url) => all("site").some((site) => site.url === url),
+    siteOpens: (url) => mc.siteAt(url) !== undefined,
+    siteAt: (url) => [...all("site"), ...all("deckSite")].find((site) => site.url === url),
     siteOf: (title) => {
       const found = named("page", "title", title);
       return all("site").find((site) => site.pageId === found.id);
@@ -2055,8 +2304,9 @@ export function fakeSpaceMc(options: {
     },
     stopsAsked: () => stops,
     agentEnds: (pageId, status, error) => {
-      const { spaceId } = all("page").find((candidate) => candidate.id === pageId)!;
-      endAgent(spaceId, pageId, status, error ?? null);
+      const page = all("page").find((candidate) => candidate.id === pageId);
+      const { spaceId } = page ?? all("deck").find((candidate) => candidate.id === pageId)!;
+      endAgent(page ? "pageAgent" : "deckAgent", spaceId, pageId, status, error ?? null);
     },
     agentThreadGone: (pageId) => {
       const { spaceId } = all("page").find((candidate) => candidate.id === pageId)!;
@@ -2071,13 +2321,24 @@ export function fakeSpaceMc(options: {
       }
     },
     deviceOn: (pageId, device) => on(devicesOn, pageId, device),
-    deviceGone: (device) => gone(devicesOn, device),
+    deviceGone: (device) => {
+      for (const places of placesOn.values()) places.delete(device);
+      gone(devicesOn, device);
+    },
+    deviceAt: (pageId, device, blockId, typing) => {
+      if (!devicesOn.get(pageId)?.has(device)) throw new Error(`"${device}" is not on the page`);
+      let places = placesOn.get(pageId);
+      if (!places) placesOn.set(pageId, (places = new Map()));
+      places.set(device, { blockId, typing });
+      tellPage(pageId);
+    },
     retellViewers: () => {
       for (const pageId of pageClients.keys()) tellPage(pageId);
     },
     agentOn: (pageId, title) => on(agentsOn, pageId, title),
     agentGone: (title) => gone(agentsOn, title),
     clientsOn: (pageId) => pageClients.get(pageId)?.size ?? 0,
+    setSpacesSection: (projectId, entries) => void spacesSections.set(projectId, entries),
     writeProjectFile: (projectId, path, text) => {
       let files = projectFiles.get(projectId);
       if (!files) projectFiles.set(projectId, (files = new Map()));

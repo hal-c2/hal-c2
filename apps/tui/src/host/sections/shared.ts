@@ -29,6 +29,18 @@ export function formatBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
+/** Bytes in the units a person reads: "512 B", "1.5 MB". */
+export function sizeText(bytes: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return unit === 0 ? `${bytes} B` : `${value.toFixed(1)} ${units[unit]}`;
+}
+
 export const formatPercent = (value: number): string => `${value.toFixed(1)}%`;
 
 export const plural = (count: number, one: string, many = `${one}s`): string =>
@@ -73,6 +85,17 @@ export interface Machine {
   /** How the desktop app or a service hosts it, when the MC says. */
   readonly host: string | null;
 }
+
+/** The MC the terminal is connected to, for the calls that need nothing else of it. */
+export const LOCAL: Machine = {
+  id: "local",
+  label: "This machine",
+  local: true,
+  online: true,
+  version: null,
+  capabilities: null,
+  host: null,
+};
 
 interface WireDescriptor {
   readonly environmentId?: string;
@@ -188,21 +211,25 @@ export const readSettings = (client: TuiClient, machine: Machine): Promise<Setti
 /**
  * Change a machine's settings: read them, apply `change`, and write them back
  * naming the version read. Another client's write in between sends it round again.
+ * A `change` that returns null has nothing to write. Resolves with the settings as the
+ * machine holds them then.
  */
 export async function changeSettings(
   client: TuiClient,
   machine: Machine,
-  change: (settings: Readonly<Record<string, unknown>>) => Record<string, unknown>,
-): Promise<void> {
+  change: (settings: Readonly<Record<string, unknown>>) => Record<string, unknown> | null,
+): Promise<Readonly<Record<string, unknown>>> {
   for (let attempt = 0; ; attempt += 1) {
     const current = await readSettings(client, machine);
+    const settings = change(current.settings);
+    if (settings === null) return current.settings;
     try {
       await client.mcCall(
         "hal-c2.writeSettings",
-        { settings: change(current.settings), version: current.version },
+        { settings, version: current.version },
         environmentOf(machine),
       );
-      return;
+      return settings;
     } catch (error) {
       if (attempt >= 3 || errorText(error) !== "settings changed") throw error;
     }

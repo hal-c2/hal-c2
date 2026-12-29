@@ -168,7 +168,7 @@ Feature: Approvals and agent questions
     And the message steers the waiting turn instead of queueing behind it
 
   # Upstream #21503: only a message that is really sent declines approvals.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: A send that does not reach the agent leaves the approvals waiting
     Given the agent is waiting for the user to approve a command
     When the user <sends>
@@ -181,16 +181,16 @@ Feature: Approvals and agent questions
       | edits a message already in the queue        |
 
   # Upstream #21503: a decline that fails sends nothing.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A decline that fails sends nothing
     Given the agent is waiting for the user to approve a command
     And the environment refuses the decline
-    When the user sends a message
+    When the user sends a message instead of deciding
     Then the message is not sent and stays in the composer
     And the user is told the approval could not be declined
 
   # Legacy: packages/client-runtime/src/pendingRequests.ts (closedApprovals, closedUserInputs)
-  @desktop @mobile @backlog-desktop @priority-high
+  @desktop @mobile @priority-high
   Scenario: A request that was settled stays settled whatever order the news arrived in
     Given the client hears that an approval was resolved before it hears that it was asked
     Then the approval is not offered to the user
@@ -304,7 +304,7 @@ Feature: Approvals and agent questions
     When the user picks an option and then writes again
     Then the option is unchecked and the written answer is corrected the same way
 
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A link in the agent's question opens the way a chat link does
     Given the agent asks "Authorize this device at https://example.com/device with `RTJS-TQGS`"
     When the user opens the link in the question
@@ -313,7 +313,7 @@ Feature: Approvals and agent questions
     And "RTJS-TQGS" is shown as inline code
 
   # Legacy: packages/client-runtime/src/work-log (answered question rows lead with the question)
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: An answered question's timeline row leads with the question and shows the answer beside it
     Given the agent asked "Which approach should we use?" and the user answered "Incremental migration"
     When the timeline shows the exchange collapsed
@@ -322,7 +322,7 @@ Feature: Approvals and agent questions
 
   # Upstream #21086: an answered question stays in sight after its turn.
   # Upstream #21393: the phone hid answered questions inside the turn's folded work.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: An answered question stays in sight after the turn finishes
     Given the agent asked the user a question during a turn and the user answered
     When the turn finishes
@@ -344,14 +344,14 @@ Feature: Approvals and agent questions
 
   # Upstream #29151: on the phone a file link inside an agent's question did nothing, while the same
   # link in a message opened the file.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A file link in an agent's question opens the file
     Given the agent asks a question that links "docs/probe.md" at line 12
     When the user follows the link
     Then "docs/probe.md" opens at line 12
   # Upstream #23249: an answer to a question, given after the turn ended, started a run that hid
   # the answer, so the reply appeared without what it answered.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: An answer given after the turn ended shows in the run it starts
     Given the agent asked "Which colour?" and its turn ended
     When the user answers "Blue"

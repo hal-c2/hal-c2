@@ -155,10 +155,10 @@ Feature: Reading a thread in the terminal
     Given the user asked "Fix the build", the agent ran "bun run build" and replied "Fixed."
     Then the timeline reads:
       """
-                                                   ╭───────────────╮
-                                                   │ Fix the build │
-                                                   ╰───────────────╯
-                                                              <time>
+                                                  ╭───────────────╮
+                                                  │ Fix the build │
+                                                  ╰───────────────╯
+                                                             <time>
 
       $ Ran command ✓  bun run build
 

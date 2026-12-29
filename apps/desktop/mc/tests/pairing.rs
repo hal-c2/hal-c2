@@ -138,6 +138,26 @@ fn something_else_answering_is_not_an_mc_and_stands() {
     assert!(exchanges(&seen).is_empty());
 }
 
+#[test]
+fn an_mc_that_is_still_starting_is_worth_another_try() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let starting = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0u8; 4096];
+        let _ = stream.read(&mut request);
+        let _ = write!(
+            stream,
+            "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+    });
+    let (_mc, seen, origin) = start();
+    let result = exchange(&link(&[&starting, &origin]), &client());
+    assert_eq!(result.outcome, Outcome::Unreachable);
+    assert_eq!(result.origin, starting);
+    assert!(exchanges(&seen).is_empty());
+}
+
 /// Pairs with the address of `machine` typed without a scheme, which is tried
 /// over HTTPS and then without encryption.
 fn pair_without_a_scheme(machine: &Machine) -> Pairing {

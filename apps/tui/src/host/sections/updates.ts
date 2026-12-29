@@ -1,16 +1,32 @@
+import { lostUnanswered } from "@hal-c2/client-runtime/rpc";
+import type { ServerConfig } from "@hal-c2/contracts";
 import { compareSemverVersions, parseSemver } from "@hal-c2/shared/semver";
 
 import type { TuiClient } from "../../connection.ts";
+import type { MachineFacts } from "../machineFacts.ts";
 import type { MutedThreadsStore } from "../mutedThreads.ts";
 import type { PaletteCommand } from "../paletteState.ts";
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
+import { providerUpdates, type WireProviderUpdate } from "./providerUpdates.ts";
+import { effectiveScopes } from "./secrets.ts";
 import { environmentOf, errorText, type Machine } from "./shared.ts";
 import { DEFAULT_KEY_NAMES, type KeyNameOf } from "../../keymap.ts";
+
+export { providerOutcome } from "./providerUpdates.ts";
 
 // Updating servers and their providers. The app and a server can be on
 // different versions: a server behind this app is offered its update where the
 // user is (the notice over the conversation) and on the Updates page, which
 // also updates every machine at once and each machine's providers.
+
+/** How long after the MC failed to describe the session an open page asks again. */
+export const SESSION_RETRY_MS = 30_000;
+
+/**
+ * How long a machine that never answered its update may still tell its old version before the
+ * update is said to have failed: the update may go on there with nobody waiting for it.
+ */
+export const LOST_UPDATE_MS = 5 * 60_000;
 
 const SERVER_UPDATE_SCOPES = ["access:write", "terminal:operate"] as const;
 
@@ -51,8 +67,32 @@ export function serverIsBehind(appVersion: string | null, serverVersion: string 
   );
 }
 
-/** The command for a server that cannot update itself. */
-export const manualUpdateCommand = (targetVersion: string): string => `npx hal-c2@${targetVersion}`;
+/** The machines a release has a single-file MC for (`.github/release-platforms.json`). */
+const MC_FILES: Readonly<Record<string, string>> = {
+  "linux/x64": "linux-x64",
+  "linux/arm64": "linux-arm64",
+  "darwin/arm64": "darwin-arm64",
+};
+
+/**
+ * The command for a server that cannot update itself, by how it was installed. Only a source
+ * checkout is known to be brought up to date by one; anywhere else it starts the release from
+ * a file of its own, which leaves what is installed as it is (`updates: false`). Null when the
+ * release has no file for the machine, or the machine has not said what it is.
+ */
+export function manualUpdateCommand(
+  environment: Pick<ServerConfig["environment"], "installation" | "platform"> | undefined,
+  targetVersion: string,
+): { readonly command: string; readonly updates: boolean } | null {
+  if (environment?.installation === "checkout") {
+    return { command: "git pull && mise run mc:reload", updates: true };
+  }
+  const platform = MC_FILES[`${environment?.platform?.os}/${environment?.platform?.arch}`];
+  if (platform === undefined) return null;
+  const file = `hal-c2-mc-${targetVersion}-${platform}`;
+  const url = `https://github.com/hal-c2/hal-c2/releases/download/v${targetVersion}/${file}`;
+  return { command: `curl -fLO ${url} && chmod +x ${file} && ./${file}`, updates: false };
+}
 
 /** How a server behind this app can be brought up to it. */
 export type UpdatePath = "update" | "desktop" | "desktop-manual" | "command" | "unknown";
@@ -228,53 +268,36 @@ export function createUpdateNotice(ctx: {
   };
 }
 
-interface WireProvider {
-  readonly instanceId: string;
-  readonly driver: string;
-  readonly displayName?: string;
-  readonly versionAdvisory?: {
-    readonly status: string;
-    readonly currentVersion: string | null;
-    readonly latestVersion: string | null;
-    readonly canUpdate?: boolean;
-  } | null;
-  readonly updateState?: { readonly status: string; readonly message: string | null } | null;
-}
-
-/** A provider that is behind its latest release on one machine. */
-interface ProviderUpdate {
-  readonly machine: Machine;
-  readonly provider: WireProvider;
-}
-
 type Outcome =
   | { readonly kind: "running" }
-  /** The server took the update; `from` is the version it still tells until it is back. */
+  /**
+   * The server took the update, or no answer came; `from` is the
+   * version it still tells until it is back.
+   */
   | {
       readonly kind: "restarting";
       readonly from: string | null;
       readonly target: string;
       /** It went away since, so it is back once it is online again. */
       readonly left: boolean;
+      /** Nothing came of the call, so being back on `from` does not end the update yet. */
+      readonly lost: boolean;
+      /** Why it counts as failed, until the machine tells another version after all. */
+      readonly failure?: string;
     }
   | { readonly kind: "done"; readonly text: string; readonly ok: boolean };
 
-const providerName = (provider: WireProvider) => provider.displayName ?? provider.driver;
-
-/** What a provider update came to on a machine, from the state the MC reports for it. */
-export function providerOutcome(provider: WireProvider | undefined): {
-  readonly text: string;
-  readonly ok: boolean;
-} {
-  const state = provider?.updateState;
-  if (state?.status === "succeeded") return { text: "Updated", ok: true };
-  if (state?.status === "unchanged") return { text: "Already up to date", ok: true };
-  return { text: `Failed: ${state?.message ?? "the update did not finish."}`, ok: false };
-}
-
 export function updatesSection(
   host: SectionHost,
-  options: { readonly appVersion: string | null; readonly updated: () => void },
+  options: {
+    readonly appVersion: string | null;
+    readonly updated: () => void;
+    readonly facts: MachineFacts;
+    /** Runs something after a wait, until the returned function calls it off. */
+    readonly after: (ms: number, run: () => void) => () => void;
+    /** Opens the Welcome page, which comes back here. */
+    readonly showWelcome: () => void;
+  },
 ): SettingsSection {
   const { client } = host;
   const appVersion = options.appVersion;
@@ -282,16 +305,35 @@ export function updatesSection(
   let sessionScopes: ReadonlyArray<string> | null = null;
   /** Why the MC did not describe the session on the last read, or null. */
   let sessionFailure: string | null = null;
-  let providers: ProviderUpdate[] = [];
-  let loading = true;
   const serverOutcomes = new Map<string, Outcome>();
-  /** By machine id and provider instance. */
-  const providerOutcomes = new Map<string, Outcome>();
+  const providers = providerUpdates(
+    host,
+    () => sessionScopes === null || effectiveScopes(sessionScopes).has("providers:manage"),
+  );
+  let stopFollowingProviders: (() => void) | undefined;
+  let stopFollowingFacts: (() => void) | undefined;
   let generation = 0;
 
   const behind = (machine: Machine) => serverIsBehind(appVersion, machine.version);
-  const providerKey = (update: ProviderUpdate) =>
-    `${update.machine.id}\u0000${update.provider.instanceId}`;
+
+  /** The row of a server that cannot update itself: the command to run on its machine. */
+  const byHand = (machine: Machine, base: string, target: string) => {
+    const manual = manualUpdateCommand(options.facts.environment(machine), target);
+    if (manual === null) return { value: `${base} · Update it by hand on that machine` };
+    const { command, updates } = manual;
+    const where = updates
+      ? `Run \`${command}\` in the checkout ${machine.label} runs from.`
+      : `Run \`${command}\` on ${machine.label}. It runs a copy of its own and does not update the installed MC.`;
+    const name = updates ? "update command" : "relaunch command";
+    return {
+      value: `${base} · Copy ${name}`,
+      run: () => {
+        if (host.copyToClipboard(command)) {
+          host.status(`${name[0]!.toUpperCase()}${name.slice(1)} copied. ${where}`, "success");
+        } else host.status(where, "info");
+      },
+    };
+  };
 
   /**
    * One-line reason why `server.updateServer` cannot start on `machine`, or
@@ -300,18 +342,11 @@ export function updatesSection(
   const serverUpdateBlocked = (machine: Machine): string | null => {
     const path = updatePath(machine);
     if (path !== "update" && path !== "desktop") return null;
-    if (sessionFailure !== null) return `${sessionFailure} Open settings again to ask it again.`;
+    if (sessionFailure !== null) {
+      return `${sessionFailure} It is asked again every ${SESSION_RETRY_MS / 1000} seconds while this page is open.`;
+    }
     return serverUpdateScopeReason(sessionScopes);
   };
-
-  const readProviders = (machine: Machine): Promise<ReadonlyArray<WireProvider>> =>
-    machine.local
-      ? client.getServerConfig().then((config) => config.providers as never)
-      : client
-          .mcCall<{
-            readonly providers: ReadonlyArray<WireProvider>;
-          }>("server.refreshProviders", {}, machine.id)
-          .then((result) => result.providers);
 
   /** Counts openings: a scope read belongs to the opening that asked it. */
   let opening = 0;
@@ -321,10 +356,14 @@ export function updatesSection(
    * What this session may do, unless this opening's read is already out. A slow
    * MC is not waited on: until it answers, an update goes to the MC, which
    * checks it. Not tracked, as the read can take minutes (`readSession`). A read
-   * of an earlier opening may still be out; its answer is dropped.
+   * of an earlier opening may still be out; its answer is dropped. After a failure
+   * the open page asks again by itself: the connection can stay up all the while.
    */
+  let callOffRetry: (() => void) | null = null;
   const readScopes = () => {
     if (readingIn === opening || !client.getSessionScopes) return;
+    callOffRetry?.();
+    callOffRetry = null;
     const mine = opening;
     readingIn = mine;
     client
@@ -338,6 +377,7 @@ export function updatesSection(
         (cause: unknown) => {
           if (mine !== opening) return;
           sessionFailure = errorText(cause);
+          callOffRetry = options.after(SESSION_RETRY_MS, readScopes);
         },
       )
       .finally(() => {
@@ -373,7 +413,41 @@ export function updatesSection(
   /** An update the machine took that is not over: it has yet to come back on its new version. */
   const awaited = (machine: Machine) => {
     const outcome = serverOutcomes.get(machine.id);
-    return outcome?.kind === "restarting" && !(outcome.left && machine.online) ? outcome : null;
+    if (outcome?.kind !== "restarting") return null;
+    return outcome.lost || !(outcome.left && machine.online) ? outcome : null;
+  };
+
+  /** The machines that are away, and the waits (`LOST_UPDATE_MS`) of those that are not. */
+  const away = new Set<string>();
+  const waits = new Map<string, () => void>();
+  /** Gives a machine that never answered its update so long to tell its new version. */
+  const awaitVersion = ({ id, label }: Machine) => {
+    // A closed page hears of no version; the next opening starts the wait.
+    if (!host.isOpen()) return;
+    const outcome = serverOutcomes.get(id);
+    if (outcome?.kind !== "restarting" || !outcome.lost || away.has(id) || waits.has(id)) return;
+    const callOff = options.after(LOST_UPDATE_MS, () => {
+      waits.delete(id);
+      const failure = `${label} update failed: it is still on ${outcome.from ?? "its old version"}.`;
+      serverOutcomes.set(id, { ...outcome, left: true, lost: false, failure });
+      host.status(failure, "error");
+      host.refresh();
+    });
+    waits.set(id, callOff);
+  };
+  const callOffWait = (id: string) => {
+    waits.get(id)?.();
+    waits.delete(id);
+  };
+  /** Whether the machine is there, as its connection or the cluster says. */
+  const seen = (machine: Machine, online: boolean) => {
+    if (online) {
+      away.delete(machine.id);
+      awaitVersion(machine);
+    } else {
+      away.add(machine.id);
+      callOffWait(machine.id);
+    }
   };
 
   /**
@@ -383,11 +457,14 @@ export function updatesSection(
    */
   const settleUpdates = (list: ReadonlyArray<Machine>) => {
     for (const machine of list) {
+      if (machine.local) awaitVersion(machine);
+      else seen(machine, machine.online);
       const outcome = serverOutcomes.get(machine.id);
       if (outcome?.kind !== "restarting") continue;
       if (!machine.online) serverOutcomes.set(machine.id, { ...outcome, left: true });
       else if (machine.version !== null && machine.version !== outcome.from) {
         const text = `${machine.label} was updated and reconnected on ${machine.version}.`;
+        callOffWait(machine.id);
         serverOutcomes.set(machine.id, { kind: "done", ok: true, text });
         machines = machines.map((known) => (known.id === machine.id ? machine : known));
         host.status(text, "success");
@@ -405,11 +482,15 @@ export function updatesSection(
   const followConnection = () => {
     let dropped = false;
     stopFollowingConnection = client.subscribeConnection((phase) => {
+      const here = machines.find((machine) => machine.local);
+      if (here) seen(here, phase === "connected");
       if (phase === "reconnecting") dropped = true;
       if (phase !== "connected" || !dropped) return;
       dropped = false;
+      const mine = opening;
       void host.track(
         host.machines().then((list) => {
+          if (mine !== opening) return;
           const local = list.find((machine) => machine.local);
           const outcome = local && serverOutcomes.get(local.id);
           if (outcome?.kind !== "restarting") return;
@@ -423,7 +504,6 @@ export function updatesSection(
 
   const load = () => {
     const asked = ++generation;
-    loading = true;
     readScopes();
     void host.track(
       host.machines().then(async (next) => {
@@ -432,24 +512,8 @@ export function updatesSection(
         settleUpdates(next);
         readCapabilities(asked);
         host.refresh();
-        const lists = await Promise.all(
-          next
-            .filter((machine) => machine.online)
-            .map((machine) =>
-              readProviders(machine).then(
-                (list) => ({ machine, list: list ?? [] }),
-                () => ({ machine, list: [] as ReadonlyArray<WireProvider> }),
-              ),
-            ),
-        );
-        if (asked !== generation) return;
-        providers = lists.flatMap(({ machine, list }) =>
-          list
-            .filter((provider) => provider.versionAdvisory?.status === "behind_latest")
-            .map((provider) => ({ machine, provider })),
-        );
-        loading = false;
-        host.refresh();
+        providers.cover(next);
+        await providers.read({ check: false });
       }),
     );
   };
@@ -480,6 +544,7 @@ export function updatesSection(
             from: machine.version,
             target,
             left: false,
+            lost: false,
           });
           settleUpdates(await host.machines().catch(() => []));
           if (serverOutcomes.get(machine.id)?.kind === "restarting") {
@@ -488,6 +553,26 @@ export function updatesSection(
           host.refresh();
         },
         (cause: unknown) => {
+          // The machine goes on with an update nobody waits for, and restarts at its end: only
+          // the version it tells once it is back says how that went.
+          if (lostUnanswered(cause)) {
+            serverOutcomes.set(machine.id, {
+              kind: "restarting",
+              from: machine.version,
+              target: appVersion,
+              left: false,
+              lost: true,
+            });
+            // It may have told its new version before the call was given up.
+            settleUpdates(machines);
+            if (serverOutcomes.get(machine.id)?.kind === "restarting") {
+              host.status(
+                `${machine.label} has not said how its update went. Waiting for it to come back on ${appVersion}.`,
+              );
+            }
+            host.refresh();
+            return;
+          }
           const text = `${machine.label} update failed: ${errorText(cause)}`;
           serverOutcomes.set(machine.id, { kind: "done", ok: false, text });
           host.status(text, "error");
@@ -517,51 +602,17 @@ export function updatesSection(
     }
   };
 
-  const updateProvider = (update: ProviderUpdate): Promise<void> => {
-    const key = providerKey(update);
-    if (providerOutcomes.get(key)?.kind === "running") return Promise.resolve();
-    providerOutcomes.set(key, { kind: "running" });
-    host.refresh();
-    return client
-      .mcCall<{ readonly providers: ReadonlyArray<WireProvider> }>(
-        "server.updateProvider",
-        { provider: update.provider.driver, instanceId: update.provider.instanceId },
-        environmentOf(update.machine),
-      )
-      .then(
-        (result) => {
-          const outcome = providerOutcome(
-            result.providers?.find(
-              (provider) => provider.instanceId === update.provider.instanceId,
-            ),
-          );
-          providerOutcomes.set(key, { kind: "done", ...outcome });
-          // A failed update says why where the user looks, not only in its row.
-          if (!outcome.ok) host.status(outcome.text.replace(/^Failed: /, ""), "error");
-          host.refresh();
-        },
-        (cause: unknown) => {
-          providerOutcomes.set(key, {
-            kind: "done",
-            ok: false,
-            text: `Failed: ${errorText(cause)}`,
-          });
-          host.status(errorText(cause), "error");
-          host.refresh();
-        },
-      );
-  };
-
   const serverRow = (machine: Machine): SectionItem[] => {
     const outcome = serverOutcomes.get(machine.id);
     const version = machine.version ?? "unknown version";
     const items: SectionItem[] = [];
     if (!machine.online) {
+      const waiting = awaited(machine);
       items.push({
         kind: "row",
         id: `server-${machine.id}`,
         label: machine.label,
-        value: "offline",
+        value: `offline${waiting?.lost ? ` · Waiting for it to come back on ${waiting.target}…` : ""}`,
       });
     } else if (!behind(machine)) {
       items.push({
@@ -585,22 +636,15 @@ export function updatesSection(
         ...(outcome?.kind === "running"
           ? { value: `${base} · Updating…` }
           : restarting !== null
-            ? { value: `${version} → ${restarting.target} · Restarting…` }
+            ? {
+                value: restarting.lost
+                  ? `${version} · Waiting for it to come back on ${restarting.target}…`
+                  : `${version} → ${restarting.target} · Restarting…`,
+              }
             : path === "unknown"
               ? { value: `${base} · Checking how it updates…` }
               : path === "command"
-                ? {
-                    value: `${base} · Copy update command`,
-                    run: () => {
-                      const command = manualUpdateCommand(target);
-                      if (host.copyToClipboard(command)) {
-                        host.status(
-                          `Update command copied. Run \`${command}\` on ${machine.label}.`,
-                          "success",
-                        );
-                      } else host.status(`Run \`${command}\` on ${machine.label}.`, "info");
-                    },
-                  }
+                ? byHand(machine, base, target)
                 : path === "desktop-manual"
                   ? {
                       value: `${base} · Update the desktop app on that machine to update this server.`,
@@ -638,6 +682,9 @@ export function updatesSection(
         tone: outcome.ok ? "success" : "error",
       });
     }
+    if (outcome?.kind === "restarting" && outcome.failure !== undefined && machine.online) {
+      items.push({ kind: "note", indent: 2, text: outcome.failure, tone: "error" });
+    }
     return items;
   };
 
@@ -655,20 +702,47 @@ export function updatesSection(
     ],
     open: () => {
       opening += 1;
+      callOffRetry?.();
+      callOffRetry = null;
       machines = [];
       sessionScopes = null;
       sessionFailure = null;
-      providers = [];
-      serverOutcomes.clear();
-      providerOutcomes.clear();
+      // An update that is not over stays: this page saw none of what the machine did meanwhile,
+      // so one that had yet to go away is waited for as if it never answered. One that went away
+      // is over when it is back, on either version.
+      for (const [id, outcome] of serverOutcomes) {
+        if (outcome.kind === "done" || (outcome.kind === "restarting" && outcome.failure)) {
+          serverOutcomes.delete(id);
+        } else if (outcome.kind === "restarting" && !outcome.left) {
+          serverOutcomes.set(id, { ...outcome, lost: true });
+        }
+      }
+      providers.open();
+      stopFollowingFacts?.();
+      stopFollowingFacts = options.facts.follow(host.refresh);
+      stopFollowingProviders?.();
+      stopFollowingProviders = client.subscribeProviders?.((next) =>
+        providers.told(next as unknown as ReadonlyArray<WireProviderUpdate>),
+      );
       stopFollowingConnection?.();
       followConnection();
       load();
     },
     close: () => {
       generation += 1;
+      // An answer that is still out belongs to no opening, so it starts no retry.
+      opening += 1;
+      callOffRetry?.();
+      callOffRetry = null;
       stopFollowingConnection?.();
       stopFollowingConnection = null;
+      for (const id of waits.keys()) callOffWait(id);
+      away.clear();
+      stopFollowingFacts?.();
+      stopFollowingFacts = undefined;
+      stopFollowingProviders?.();
+      stopFollowingProviders = undefined;
+      providers.close();
     },
     page: () => {
       const items: SectionItem[] = [];
@@ -704,46 +778,16 @@ export function updatesSection(
       }
       items.push({ kind: "blank" });
       items.push({ kind: "heading", text: "Providers" });
-      if (loading) items.push({ kind: "note", text: "Checking provider versions…" });
-      else if (providers.length === 0) {
-        items.push({ kind: "note", text: "Every provider is on its latest release." });
-      }
-      for (const update of providers) {
-        const outcome = providerOutcomes.get(providerKey(update));
-        const advisory = update.provider.versionAdvisory;
-        const versions = `${advisory?.currentVersion ?? "?"} → ${advisory?.latestVersion ?? "latest"}`;
-        items.push({
-          kind: "row",
-          id: `provider-${providerKey(update)}`,
-          label: `${providerName(update.provider)} on ${update.machine.label}`,
-          value:
-            outcome?.kind === "running"
-              ? `${versions} · Updating…`
-              : outcome?.kind === "done"
-                ? outcome.text
-                : `${versions} · Update`,
-          tone: outcome?.kind === "done" ? (outcome.ok ? "success" : "error") : "warning",
-          run: () => void host.track(updateProvider(update)),
-        });
-      }
-      // The same provider behind on several machines can be updated on all of them at once.
-      const drivers = new Map<string, ProviderUpdate[]>();
-      for (const update of providers) {
-        drivers.set(update.provider.driver, [
-          ...(drivers.get(update.provider.driver) ?? []),
-          update,
-        ]);
-      }
-      for (const [driver, updates] of drivers) {
-        if (updates.length < 2) continue;
-        items.push({
-          kind: "row",
-          id: `provider-all-${driver}`,
-          label: `Update ${providerName(updates[0]!.provider)} on ${updates.length} machines`,
-          tone: "accent",
-          run: () => void host.track(Promise.all(updates.map(updateProvider))),
-        });
-      }
+      items.push(...providers.rows(), ...providers.byProvider());
+      items.push({ kind: "blank" });
+      items.push({ kind: "heading", text: "About" });
+      items.push({
+        kind: "row",
+        id: "welcome",
+        label: "Welcome page",
+        value: "agents and import",
+        run: options.showWelcome,
+      });
       return { title: "updates", items };
     },
   };

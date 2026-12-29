@@ -156,6 +156,39 @@ defmodule HalC2.TerminalTest do
       assert History.value(History.reopen("\e(\\", 1_000)) == "\e(\\\e(B"
     end
 
+    test "clearing keeps the modes that hold, for a client that attaches afterwards" do
+      cleared = fn output -> History.new() |> History.append(output) |> History.clear() end
+
+      # vim, with the mouse, a hidden cursor and its own keyboard flags; what it drew and
+      # what it switched off again go.
+      vim =
+        "$ vim\r\n\e[?2004l\e[?1049h\e[?1003;1006h\e[?1003l\e[?1002h\e[>1u\e[2J~ a file\e[?25l"
+
+      assert History.value(cleared.(vim)) ==
+               "\e[?1049h\e[?1006h\e[?1002h\e[>1u\e[?25l"
+
+      assert cleared.(vim <> "\e[<u\e[?25h\e[?1002;1006l\e[?1049l$ ") |> History.value() == ""
+      assert cleared.(vim <> "\ec") |> History.value() == ""
+
+      # Cleared twice says it once, and what holds is part of the history's size.
+      twice = History.clear(cleared.(vim))
+      assert twice == cleared.(vim)
+      assert twice.bytes == byte_size(History.value(twice))
+
+      # Colours add up until they are reset; each is said once.
+      assert History.value(cleared.("\e[1mx\e[0;4mx\e[31mx\e[32mx\e[31mx")) ==
+               "\e[0;4m\e[32m\e[31m"
+    end
+
+    test "a sequence the clear cuts through is still whole afterwards" do
+      cut = fn before, rest ->
+        History.new() |> History.append(before) |> History.clear() |> History.append(rest)
+      end
+
+      assert History.value(cut.("a\e[?10", "49hb")) == "\e[?1049hb"
+      assert History.value(cut.("a\e]0;" <> String.duplicate("title", 9), "more\ab")) == "b"
+    end
+
     test "a full-screen program that died with its shell is left out" do
       shell = "$ vim\r\n"
       program = "\e[?1049h\e[?1h\e[2J~ a file"
@@ -322,6 +355,84 @@ defmodule HalC2.TerminalTest do
       Terminal.close(%{"threadId" => "thread-1", "deleteHistory" => true})
       assert Terminal.saved_scrollback("thread-1") == []
       assert Terminal.saved_scrollback(long) == [{"term-1", "long thread\n"}]
+    end
+
+    test "a shell opened for an action that stops on settle is told from the others",
+         %{input: input} do
+      marked = Map.put(input, "stopOnSettle", true)
+      {:ok, _} = Terminal.open(input)
+      # The shell that already runs was not started for the action.
+      {:ok, _} = Terminal.open(marked)
+      assert Terminal.stopping_on_settle("thread-1") == []
+
+      dev = %{marked | "terminalId" => "dev"}
+      {:ok, _} = Terminal.open(dev)
+      assert [{"dev", shell}] = Terminal.stopping_on_settle("thread-1")
+      # A client that says nothing about it leaves it be, as does closing the idle ones.
+      {:ok, _} = Terminal.open(Map.delete(dev, "stopOnSettle"))
+      :ok = Terminal.close_idle("thread-1", fn -> true end)
+      assert [{"dev", ^shell}] = Terminal.stopping_on_settle("thread-1")
+
+      # Not the shell it was asked about.
+      :ok = Terminal.close_launch(dev, make_ref())
+      assert [{"dev", ^shell}] = Terminal.stopping_on_settle("thread-1")
+      :ok = Terminal.close_launch(dev, shell)
+      assert Terminal.stopping_on_settle("thread-1") == []
+      assert Terminal.close_launch(dev, shell) == :ok
+
+      {:ok, _} = Terminal.open(dev)
+      {:ok, _} = Terminal.open(%{dev | "stopOnSettle" => false})
+      assert Terminal.stopping_on_settle("thread-1") == []
+
+      # Attaching to it says so as well.
+      {:ok, _} = Terminal.restart(dev)
+      assert [{"dev", _}] = Terminal.stopping_on_settle("thread-1")
+      {:ok, _} = Terminal.attach(Map.delete(dev, "stopOnSettle"), self())
+      assert [{"dev", _}] = Terminal.stopping_on_settle("thread-1")
+      {:ok, _} = Terminal.attach(%{dev | "stopOnSettle" => false}, self())
+      assert Terminal.stopping_on_settle("thread-1") == []
+    end
+
+    test "a shell started again in a terminal is not closed for the one before it",
+         %{input: input} do
+      {:ok, _, first} = Terminal.attach_if(input, self(), fn -> true end)
+      {:ok, _} = Terminal.restart(input)
+
+      for what <- [:shell, :all], do: :ok = Terminal.close_launch(input, first, what)
+      assert Terminal.running("thread-1") == [input["terminalId"]]
+    end
+
+    # A hot reload that left `code_change/3` out for a terminal.
+    test "a terminal from before the settle marks starts a shell and is asked about it",
+         %{input: input} do
+      {:ok, _} = Terminal.open(input)
+      [{pid, _}] = Registry.lookup(Terminal.Registry, {"thread-1", input["terminalId"]})
+      :sys.replace_state(pid, &Map.drop(&1, [:launch, :stop_on_settle]))
+
+      assert Terminal.stopping_on_settle("thread-1") == []
+      assert Terminal.close_launch(input, make_ref(), :all) == :ok
+      {:ok, _} = Terminal.restart(Map.put(input, "stopOnSettle", true))
+      assert [_] = Terminal.stopping_on_settle("thread-1")
+    end
+
+    test "a terminal of the MC's own opens only while it is wanted and its folder is there",
+         %{input: input} do
+      assert Terminal.attach_if(input, self(), fn -> false end) == :unwanted
+      gone = %{input | "cwd" => Path.join(input["cwd"], "gone")}
+      assert Terminal.attach_if(gone, self(), fn -> true end) == :unwanted
+      refute File.exists?(gone["cwd"])
+      assert Terminal.list(%{"threadId" => "thread-1"}) == {:ok, %{"terminalIds" => []}}
+
+      # The terminal itself asks, with nothing left to do but start the shell.
+      wanted? = fn ->
+        [{pid, _}] = Registry.lookup(Terminal.Registry, {"thread-1", input["terminalId"]})
+        pid == self()
+      end
+
+      assert {:ok, %{"status" => "running"}, _} = Terminal.attach_if(input, self(), wanted?)
+      # One that is open already is not the MC's own to use.
+      assert Terminal.attach_if(input, self(), fn -> true end) == :unwanted
+      assert Terminal.running("thread-1") == [input["terminalId"]]
     end
 
     # A read used to adopt the older layout's log by its name alone, so `thread:x`
@@ -512,7 +623,10 @@ defmodule HalC2.TerminalTest do
 
       {:ok, nil} = Terminal.clear(input)
       assert_receive {:hal_c2_terminal, {"thread-1", "term-1"}, %{"type" => "cleared"}}
-      assert {:ok, %{"history" => ""}} = Terminal.open(input)
+      # What the shell printed is gone; a mode its prompt holds (bracketed paste) stays.
+      assert {:ok, %{"history" => history}} = Terminal.open(input)
+      refute history =~ "hi-3"
+      refute history =~ "30 100"
 
       {:ok, nil} = Terminal.write(Map.put(input, "data", "exit 3\n"))
 
@@ -710,6 +824,24 @@ defmodule HalC2.TerminalTest do
       end
     end
 
+    # Nushell never ends a command given to an interactive shell (upstream #29461).
+    test "a startup command is given to Nushell as -l -c", %{input: input, tmp_dir: dir} do
+      shell = Path.join(dir, "nu")
+      File.write!(shell, "#!/bin/sh\necho \"shell-args:$*\"\nexec /bin/sh\n")
+      File.chmod!(shell, 0o755)
+      previous = System.get_env("SHELL")
+      System.put_env("SHELL", shell)
+
+      on_exit(fn ->
+        if previous, do: System.put_env("SHELL", previous), else: System.delete_env("SHELL")
+      end)
+
+      assert {:ok, %{"status" => "running"}} =
+               Terminal.attach(Map.put(input, "command", "echo ready"), self())
+
+      await_output("shell-args:-l -c echo ready")
+    end
+
     test "a shared terminal is as large as its smallest client, and grows when it leaves",
          %{input: input} do
       phone = spawn_link(fn -> Process.sleep(:infinity) end)
@@ -751,9 +883,41 @@ defmodule HalC2.TerminalTest do
       assert {:ok, %{"status" => "running"}} = Terminal.attach(resume, self())
     end
 
+    test "a program's question gets one answer from the clients that show it", %{input: input} do
+      {:ok, _} = Terminal.attach(input, self())
+      other = spawn_link(fn -> Process.sleep(:infinity) end)
+      {:ok, _} = Terminal.attach(Map.delete(input, "cwd"), other)
+      {:ok, nil} = Terminal.write(Map.put(input, "data", "stty -echo; echo rea''dy; cat -v\n"))
+      await_output("ready")
+
+      say = fn client, data ->
+        input = Map.merge(input, %{"data" => data, client: client})
+        assert {:ok, nil} = Terminal.write(input)
+      end
+
+      say.(self(), "\e[12;40R")
+      say.(other, "\e[12;40R")
+      # What the other types goes through, and so does an answer once the first has left.
+      say.(other, "typed\n")
+      assert await_output("typed") =~ ~r/(^|\n)\^\[\[12;40Rtyped/
+
+      Terminal.detach("thread-1", "term-1", self())
+      say.(other, "\e[13;1R")
+      say.(other, "left\n")
+      {:ok, _} = Terminal.attach(Map.delete(input, "cwd"), self())
+      say.(other, "end\n")
+      await_output("end")
+      assert {:ok, %{"history" => history}} = Terminal.open(input)
+      assert history =~ "^[[13;1Rleft"
+    end
+
     test "a missing cwd is a contract error", %{input: input} do
-      assert {:error, %{"_tag" => "TerminalCwdNotFoundError"}} =
+      assert {:error, %{"_tag" => "TerminalCwdNotFoundError"} = error} =
                Terminal.open(%{input | "cwd" => "/nope/not/here"})
+
+      # What is wrong, and beside it what to do about it.
+      assert error["message"] == "Terminal cwd does not exist: /nope/not/here"
+      assert error["advice"] == "Restore the folder /nope/not/here, then open the terminal again."
     end
 
     test "SHELL is one path, or a path and its flags when there is no such file", %{

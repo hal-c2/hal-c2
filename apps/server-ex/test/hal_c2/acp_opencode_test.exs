@@ -58,6 +58,40 @@ defmodule HalC2.Acp.OpenCodeTest do
              OpenCode.fork(server, "ses_a", "msg_3")
   end
 
+  test "a fork the server failed at, or never answered, is asked for once more" do
+    for status <- [500, 503] do
+      calls = :counters.new(1, [])
+
+      {server, log} =
+        server(%{
+          "/session/ses_a/message" => newest(@source),
+          "/session/ses_a/fork" => fn _conn ->
+            :counters.add(calls, 1, 1)
+            if :counters.get(calls, 1) == 1, do: {status, %{}}, else: {200, %{"id" => "ses_b"}}
+          end,
+          "/session/ses_b/message" => newest(Enum.take(@source, 2))
+        })
+
+      assert {:ok, "ses_b", _copies} = OpenCode.fork(server, "ses_a", "msg_3")
+      forks = Enum.filter(FakeHttp.requests(log), &(&1["path"] == "/session/ses_a/fork"))
+      assert length(forks) == 2
+    end
+  end
+
+  test "a session is gone only when the server says so" do
+    {server, _log} =
+      server(%{
+        "/session/ses_a" => {200, %{"id" => "ses_a"}},
+        "/session/ses_gone" => {404, %{}},
+        "/session/ses_broken" => {500, %{}}
+      })
+
+    refute OpenCode.gone?(server, "ses_a")
+    assert OpenCode.gone?(server, "ses_gone")
+    refute OpenCode.gone?(server, "ses_broken")
+    refute OpenCode.gone?(%{server | url: "http://127.0.0.1:1"}, "ses_gone")
+  end
+
   test "a session is titled over PATCH, and a refusal says why" do
     {server, log} =
       server(%{

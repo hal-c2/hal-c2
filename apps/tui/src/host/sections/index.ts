@@ -1,7 +1,8 @@
 import type { TuiProjectShell } from "../../orchestrationV2Adapter.ts";
+import type { MachineFacts } from "../machineFacts.ts";
 import type { SettingsSections } from "../settingsSections.ts";
 import { autoSettleSection } from "./autoSettle.ts";
-import { agentImportSection } from "./agentImport.ts";
+import { createAgentImport, type RecentImport } from "./agentImport.ts";
 import { awsSection } from "./aws.ts";
 import { backgroundActivitySection } from "./backgroundActivity.ts";
 import type { ProjectScript } from "@hal-c2/contracts";
@@ -9,7 +10,7 @@ import type { ProjectScript } from "@hal-c2/contracts";
 import { connectionsSection } from "./connections.ts";
 import { diagnosticsSection } from "./diagnostics.ts";
 import { environmentsSection } from "./environments.ts";
-import { fallbackModelSection } from "./fallbackModel.ts";
+import { defaultModelSection, fallbackModelSection } from "./modelSetting.ts";
 import { flowsSection } from "./flows.ts";
 import type { MermaidDiagrams } from "../mermaidDiagrams.ts";
 import { projectSearchSection, type SearchWorkspace } from "./projectSearch.ts";
@@ -38,15 +39,21 @@ import { idleCompactionSection } from "./idleCompaction.ts";
 import { updatesSection } from "./updates.ts";
 import type { UsageViewStore } from "../usageViewSetting.ts";
 import { usageSection } from "./usage.ts";
+import { type WelcomeOptions, welcomeSection } from "./welcome.ts";
 import { usageLimitsSection } from "./usageLimits.ts";
 
 export function registerSettingsSections(
   sections: SettingsSections,
   options: {
+    /** What each machine's MC says of itself. */
+    readonly facts: MachineFacts;
     /** The version this app shipped as; null when it was not told. */
     readonly appVersion: string | null;
-    /** Where the usage page keeps the metric and window the user chose. */
+    readonly after: Parameters<typeof updatesSection>[1]["after"];
+    /** Where the usage page keeps the metric, window and providers the user chose. */
     readonly usageView: UsageViewStore;
+    /** Whether the client is connected to its MC. */
+    readonly connected: () => boolean;
     /** A server was updated: whatever follows its version reads it again. */
     readonly serverUpdated: () => void;
     /** Run a project action in the open thread's terminal; false when it cannot. */
@@ -63,6 +70,7 @@ export function registerSettingsSections(
     readonly environments: Parameters<typeof environmentsSection>[1] | null;
     /** The diagrams the MC drew, shared with replies and pages. */
     readonly diagrams: MermaidDiagrams;
+    readonly welcome: Pick<WelcomeOptions, "store" | "setup">;
   },
 ): void {
   sections.register("projects", (host) =>
@@ -78,17 +86,33 @@ export function registerSettingsSections(
       openFile: options.openFile,
     }),
   );
-  sections.register("agentImport", agentImportSection);
+  let recent: RecentImport;
+  sections.register("agentImport", (host) => {
+    const agentImport = createAgentImport(host);
+    recent = agentImport.recent;
+    return agentImport.section;
+  });
+  sections.register("welcome", (host) =>
+    welcomeSection(host, {
+      ...options.welcome,
+      recent,
+      leave: () => sections.close(),
+      visit: (payload) =>
+        void sections.dispatch("section.open", { ...payload, returnTo: "welcome" }),
+    }),
+  );
   sections.register("flows", (host) => flowsSection(host, { diagrams: options.diagrams }));
   const { environments } = options;
   if (environments)
     sections.register("environments", (host) => environmentsSection(host, environments));
-  sections.register("connections", connectionsSection);
+  sections.register("connections", (host) => connectionsSection(host, { after: options.after }));
   sections.register("loadBalancing", () => loadBalancingSection(options.loadBalancing));
   sections.register("secrets", secretsSection);
   sections.register("aws", awsSection);
   sections.register("scheduledTasks", scheduledTasksSection);
-  sections.register("storage", storageSection);
+  sections.register("storage", (host) =>
+    storageSection(host, { facts: options.facts, after: options.after }),
+  );
   sections.register("sourceControl", sourceControlSection);
   sections.register("backgroundActivity", backgroundActivitySection);
   sections.register("subagents", subagentsSection);
@@ -96,6 +120,7 @@ export function registerSettingsSections(
   sections.register("pullRequestWakes", pullRequestWakesSection);
   sections.register("autoSettle", autoSettleSection);
   sections.register("snoozeOptions", snoozeOptionsSection);
+  sections.register("defaultModel", defaultModelSection);
   sections.register("fallbackModel", fallbackModelSection);
   sections.register("textGeneration", textGenerationSection);
   sections.register("mcpConnectors", mcpConnectorsSection);
@@ -107,9 +132,16 @@ export function registerSettingsSections(
   sections.register("reviews", reviewsSection);
   sections.register("providers", providersSection);
   sections.register("slack", slackSection);
-  sections.register("usage", (host) => usageSection(host, options.usageView));
-  sections.register("usageLimits", usageLimitsSection);
+  sections.register("usage", (host) => usageSection(host, options.usageView, options.connected));
+  sections.register("usageLimits", (host) => usageLimitsSection(host, options.usageView));
   sections.register("updates", (host) =>
-    updatesSection(host, { appVersion: options.appVersion, updated: options.serverUpdated }),
+    updatesSection(host, {
+      appVersion: options.appVersion,
+      updated: options.serverUpdated,
+      facts: options.facts,
+      after: options.after,
+      showWelcome: () =>
+        void sections.dispatch("section.open", { id: "welcome", returnTo: "updates" }),
+    }),
   );
 }

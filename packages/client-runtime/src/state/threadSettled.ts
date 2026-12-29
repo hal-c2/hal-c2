@@ -4,6 +4,8 @@ import {
   MAX_SNOOZE_OPTION_MINUTES,
   type SnoozeOption,
   type SnoozeOptionDay,
+  type TimestampFormat,
+  type OrchestrationV2ThreadShell,
 } from "@hal-c2/contracts";
 import * as DateTime from "effect/DateTime";
 
@@ -96,53 +98,82 @@ export interface ThreadSnoozeShell extends QueuedThreadShell {
   readonly snoozedAt?: string | null;
   readonly hasPendingApprovals: boolean;
   readonly hasPendingUserInput: boolean;
-  /** When the pending question was asked; without it the question counts as new. */
+  /** When the newest pending question was asked; without it the question counts as new. */
   readonly pendingUserInputAt?: string | null;
 }
 
-/**
- * Whether the thread waits on a question the user has not snoozed over: one asked before
- * the snooze waits in the snoozed thread, a newer one wakes it (the MC's
- * `Settlement.snoozed?/2`).
- */
-function hasNewQuestion(shell: ThreadSnoozeShell): boolean {
-  if (!shell.hasPendingUserInput) return false;
-  if (shell.snoozedAt == null || shell.pendingUserInputAt == null) return true;
-  return !(Date.parse(shell.pendingUserInputAt) <= Date.parse(shell.snoozedAt));
+/** The thread's last run, under either of the names a shell gives it. */
+function latestRunOf(shell: QueuedThreadShell): SettlementRunLike | null {
+  return shell.latestRun ?? shell.latestTurn ?? null;
 }
 
 /**
- * A snoozed thread "raises its hand" when something happens that outranks
- * the user's snooze: the agent is blocked on them (an approval, or a question
- * asked since), the session failed, or a run completed after the snooze was set — the
- * v1 taste of event-based snooze ("something happened" wakes early).
+ * Whether the row's status is `failed`: the shell carries it on the run
+ * ("error" in the older run vocabulary), and on the runtime for a thread
+ * that has no run to carry it.
+ */
+function threadFailed(shell: QueuedThreadShell): boolean {
+  const latestRun = latestRunOf(shell);
+  if (latestRun !== null) return latestRun.state === "error" || latestRun.status === "failed";
+  const runtime = shell.runtime ?? shell.session ?? null;
+  return runtime?.status === "error" || runtime?.status === "failed";
+}
+
+type PendingRequestSummary = NonNullable<OrchestrationV2ThreadShell["pendingRuntimeRequest"]>;
+
+/**
+ * What a thread waits on the user for, newest first: its row names every request only when
+ * there are several, and an older MC's the newest alone. A provider's token refresh is a
+ * client's to answer. The MC's twin is `HalC2.Projection.Shell.user_requests/1`.
+ */
+export function userRequests(
+  row: Pick<OrchestrationV2ThreadShell, "pendingRuntimeRequest" | "pendingRuntimeRequests">,
+): ReadonlyArray<PendingRequestSummary> {
+  const newest = row.pendingRuntimeRequest;
+  const requests = row.pendingRuntimeRequests ?? (newest ? [newest] : []);
+  return requests.filter((request) => request.kind !== "auth_refresh");
+}
+
+/**
+ * Whether the pending question is one the user snoozed over: it waits in the
+ * snoozed thread, where a question asked since wakes it.
+ */
+function questionSnoozedOver(shell: ThreadSnoozeShell): boolean {
+  if (!shell.hasPendingUserInput) return false;
+  if (shell.snoozedAt == null || shell.pendingUserInputAt == null) return false;
+  return Date.parse(shell.pendingUserInputAt) <= Date.parse(shell.snoozedAt);
+}
+
+/**
+ * A snoozed thread "raises its hand" when something outranks the user's
+ * snooze: the agent is blocked on them (an approval, or a question asked
+ * since), or a run failed after they snoozed. A run that finished,
+ * was interrupted or cancelled is not that news (upstream #22202), and
+ * neither is a failure the thread already carried when it was snoozed.
  * Raising a hand never clears the server-side snooze fields; it only stops
  * the thread from classifying as snoozed.
+ *
+ * The MC's `HalC2.Orchestration.Settlement.snoozed?/2` decides the same
+ * thing from the same row, and the two have to agree: where they differ the
+ * thread reads active in the client while the MC keeps it shelved.
  */
 export function threadRaisedHandWhileSnoozed(shell: ThreadSnoozeShell): boolean {
-  if (shell.hasPendingApprovals || hasNewQuestion(shell)) return true;
-  const runtime = shell.runtime ?? shell.session ?? null;
-  const latestRun = shell.latestRun ?? shell.latestTurn ?? null;
-  // Only a FRESH failure raises the hand: a thread snoozed while already
-  // failed stays snoozed — that snooze was the user saying "I saw it, not
-  // now". session.updatedAt stamps the status edge, so an error newer than
-  // the snooze is new information.
-  if (
-    (runtime?.status === "error" || runtime?.status === "failed") &&
-    (shell.snoozedAt == null ||
-      (runtime.updatedAt != null && Date.parse(runtime.updatedAt) > Date.parse(shell.snoozedAt)))
-  ) {
-    return true;
-  }
-  if (
-    shell.snoozedAt != null &&
-    (latestRun?.state === "completed" || latestRun?.status === "completed") &&
-    latestRun.completedAt != null &&
-    Date.parse(latestRun.completedAt) > Date.parse(shell.snoozedAt)
-  ) {
-    return true;
-  }
-  return false;
+  if (shell.hasPendingApprovals) return true;
+  if (shell.hasPendingUserInput && !questionSnoozedOver(shell)) return true;
+  if (!threadFailed(shell)) return false;
+  // A failure the user never snoozed over.
+  if (shell.snoozedAt == null) return true;
+  const snoozedAt = Date.parse(shell.snoozedAt);
+  const latestRun = latestRunOf(shell);
+  // Only the failure a run ended on after the snooze, and only from a run
+  // that was not already going before it: the user snoozed on whatever that
+  // older run was doing. updatedAt moves with every metadata update, so by
+  // it a rename reads as a fresh failure (upstream #30063); the run's own
+  // times are the ones that say when.
+  if (latestRun?.completedAt == null) return false;
+  if (!(Date.parse(latestRun.completedAt) > snoozedAt)) return false;
+  const beganAt = latestRun.startedAt ?? latestRun.requestedAt ?? null;
+  return beganAt == null || Date.parse(beganAt) > snoozedAt;
 }
 
 /**
@@ -212,17 +243,16 @@ export function threadWokeAt(
   // indicator the user already cleared by visiting (snoozedUntil is newer
   // than that visit's lastVisitedAt).
   if (threadRaisedHandWhileSnoozed(shell)) {
-    const latestRun = shell.latestRun ?? shell.latestTurn ?? null;
-    const runtime = shell.runtime ?? shell.session ?? null;
-    if (
-      shell.snoozedAt != null &&
-      (latestRun?.state === "completed" || latestRun?.status === "completed") &&
-      latestRun.completedAt != null &&
-      Date.parse(latestRun.completedAt) > Date.parse(shell.snoozedAt)
-    ) {
-      return latestRun.completedAt;
+    // The run's failure comes before the question: one the user snoozed
+    // over is older than the snooze and would read as already seen.
+    const sinceTheSnooze = (at: string | null | undefined): at is string =>
+      at != null && (shell.snoozedAt == null || Date.parse(at) > Date.parse(shell.snoozedAt));
+    const ended = latestRunOf(shell)?.completedAt;
+    if (threadFailed(shell) && sinceTheSnooze(ended)) return ended;
+    if (shell.hasPendingUserInput && sinceTheSnooze(shell.pendingUserInputAt)) {
+      return shell.pendingUserInputAt;
     }
-    return runtime?.updatedAt ?? shell.snoozedAt ?? null;
+    return (shell.runtime ?? shell.session ?? null)?.updatedAt ?? shell.snoozedAt ?? null;
   }
   // No raised hand: woke iff the timer elapsed (still-snoozed → null).
   return wakeAtMs <= Date.parse(options.now) ? shell.snoozedUntil : null;
@@ -253,8 +283,12 @@ export interface SnoozePreset {
   readonly snoozedUntil: string;
 }
 
-function snoozeTimeOfDayLabel(date: Date): string {
-  return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+function snoozeTimeOfDayLabel(date: Date, format: TimestampFormat): string {
+  return date.toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+    ...(format === "locale" ? {} : { hour12: format === "12-hour" }),
+  });
 }
 
 // Calendar-day advance instead of adding DAY_MS: fixed millisecond offsets
@@ -305,13 +339,17 @@ interface ResolvedOption extends SnoozePreset {
   readonly namesDay: boolean;
 }
 
-function resolveOption(option: SnoozeOption, now: Date): ResolvedOption | null {
+function resolveOption(
+  option: SnoozeOption,
+  now: Date,
+  format: TimestampFormat,
+): ResolvedOption | null {
   if (option.kind === "after") {
     const wake = DateTime.toDate(DateTime.makeUnsafe(now.getTime() + option.minutes * MINUTE_MS));
     return {
       id: `after:${option.minutes}`,
       label: afterLabel(option.minutes),
-      whenLabel: snoozeTimeOfDayLabel(wake),
+      whenLabel: snoozeTimeOfDayLabel(wake, format),
       snoozedUntil: wake.toISOString(),
       wakeMs: wake.getTime(),
       namesDay: false,
@@ -328,7 +366,7 @@ function resolveOption(option: SnoozeOption, now: Date): ResolvedOption | null {
   return {
     id: `at:${option.day}:${option.time}`,
     label,
-    whenLabel: snoozeTimeOfDayLabel(wake),
+    whenLabel: snoozeTimeOfDayLabel(wake, format),
     snoozedUntil: wake.toISOString(),
     wakeMs: wake.getTime(),
     namesDay: label !== "Next week",
@@ -341,17 +379,18 @@ function resolveOption(option: SnoozeOption, now: Date): ResolvedOption | null {
  * minute collapse into the first one in the user's list: on Sundays
  * "Tomorrow" and "Next week" are both Monday morning, so only "Tomorrow" is
  * offered. A choice waking on another day whose label does not say so shows
- * the weekday beside its time.
+ * the weekday beside its time. Times are written in the user's `timestampFormat`.
  */
 export function resolveSnoozePresets(
   now: Date,
   snoozeOptions: ReadonlyArray<SnoozeOption> = DEFAULT_SNOOZE_OPTIONS,
+  timestampFormat: TimestampFormat = "locale",
 ): ReadonlyArray<SnoozePreset> {
   // Duplicates go in the user's order, before the sort: within a minute the
   // seconds would otherwise pick the one kept.
   const minutes = new Set<number>();
   const resolved = snoozeOptions
-    .map((option) => resolveOption(option, now))
+    .map((option) => resolveOption(option, now, timestampFormat))
     .filter((option): option is ResolvedOption => {
       if (option === null) return false;
       const minute = Math.floor(option.wakeMs / MINUTE_MS);

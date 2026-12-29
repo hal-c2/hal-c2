@@ -8,7 +8,7 @@ defmodule HalC2.Acp.PromptErrorsTest do
   alias HalC2.Orchestration.Recovery
   alias HalC2.StreamState
   alias HalC2.Test.AcpFixtures, as: Acp
-  alias HalC2.Test.{Env, Mc}
+  alias HalC2.Test.{Env, GoneAtSend, Mc}
   alias HalC2.Test.Mc.World
 
   @moduletag :tmp_dir
@@ -152,6 +152,28 @@ defmodule HalC2.Acp.PromptErrorsTest do
 
       assert [%{"status" => "interrupted", "unsent" => true}] = Acp.await_runs(thread, 1)
       assert next_prompt(ctx, thread) =~ "Hello"
+    end
+
+    # Its end is heard of after the prompt that did not reach it, which once sent the turn
+    # to a new agent.
+    test "that ends as the prompt goes out again fails the turn, on no new agent", %{ctx: ctx} do
+      ctx = Acp.launch(ctx, "Acme", "acme", "Hello", model: "acme/fast")
+      thread = ctx.threads["Acme"]
+      assert [%{"status" => "completed"}] = Acp.await_runs(thread, 1)
+
+      File.write!(Path.join(Acp.dir(ctx), "acme.busy"), "")
+      launched = length(Acp.session_launches(ctx, "acme"))
+      Acp.follow_up(ctx, "Acme", "Never read")
+      Acp.await_log(ctx, "acme", fn _ -> length(prompts(ctx)) >= 3 end)
+      [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, thread)
+      %{conn: conn} = :sys.get_state(runtime)
+      finish = GoneAtSend.finish(HalC2.JsonRpc.Connection.os_pid(conn))
+      GoneAtSend.at_write(conn, "session/prompt", finish)
+
+      assert [_, %{"status" => "failed", "unsent" => true} = run] = Acp.await_runs(thread, 2)
+      assert run["failure"] =~ "SIGKILL"
+      assert length(Acp.session_launches(ctx, "acme")) == launched
+      File.rm!(Path.join(Acp.dir(ctx), "acme.busy"))
     end
 
     # The timer that sends the prompt again goes with the MC, the agent does not.

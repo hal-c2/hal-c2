@@ -52,12 +52,41 @@ defmodule HalC2.OpenCodeSavedModelsPropTest do
     end
   end
 
+  # #2579 (main check): a session on another of the same models marks that one as the
+  # default, which is a change of the list, so it is saved over what a read saved since.
+  test "a session on another of the models listed saves the list again" do
+    both = ["openai/gpt-5", "anthropic/claude-sonnet-4"]
+
+    steps = [
+      session: [["openai/gpt-5"], 1, ["low", "high"]],
+      session: [both, 23, []],
+      read: [nil, both],
+      session: [both, 24, ["low", "high"]]
+    ]
+
+    cmds =
+      for {{name, args}, i} <- Enum.with_index(steps, 1),
+          do: {:set, {:var, i}, {:call, __MODULE__, name, args}}
+
+    HalC2.Prop.scratch_home("opencode-saved-models")
+    HalC2.Prop.start_services([HalC2.Settings])
+
+    try do
+      {history, state, result} = run_commands(__MODULE__, cmds)
+      assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
+    after
+      HalC2.Acp.drop(@id)
+      HalC2.Prop.stop_services()
+    end
+  end
+
   # --- model ------------------------------------------------------------------
 
   # A model is {slug, variants}, its variants nil until OpenCode was on it.
   # saved: {server, models} on disk, or nil. offered: the models the MC holds in
-  # memory, or nil before anything listed them.
-  def initial_state, do: %{saved: nil, offered: nil}
+  # memory, or nil before anything listed them. on: the one of them marked the default,
+  # which is the model the last session was on.
+  def initial_state, do: %{saved: nil, offered: nil, on: nil}
 
   def command(_state) do
     frequency([
@@ -88,7 +117,8 @@ defmodule HalC2.OpenCodeSavedModelsPropTest do
   def next_state(state, _result, {:call, _, :read, [server, listed]}),
     do: %{state | saved: {server, for(slug <- listed, do: {slug, nil})}}
 
-  # A session listing none leaves offered models be; one that changes them saves them.
+  # A session listing none leaves offered models be; one that changes them, or which of
+  # them is the default, saves them.
   def next_state(%{offered: [_ | _]} = state, _result, {:call, _, :session, [[], _, _]}),
     do: state
 
@@ -96,11 +126,12 @@ defmodule HalC2.OpenCodeSavedModelsPropTest do
     known = Map.new(state.offered || saved_locally(state))
     on = current(listed, on)
     offered = for slug <- listed, do: {slug, if(slug == on, do: variants, else: known[slug])}
-    saved = if offered != [] and offered != state.offered, do: {nil, offered}, else: state.saved
-    %{state | saved: saved, offered: offered}
+    changed? = {offered, on} != {state.offered, state.on}
+    saved = if offered != [] and changed?, do: {nil, offered}, else: state.saved
+    %{state | saved: saved, offered: offered, on: on}
   end
 
-  def next_state(state, _result, {:call, _, :restart, []}), do: %{state | offered: nil}
+  def next_state(state, _result, {:call, _, :restart, []}), do: %{state | offered: nil, on: nil}
   def next_state(_state, _result, {:call, _, :remove, []}), do: initial_state()
 
   def postcondition(state, {:call, _, :read, [server, []]} = call, result) do
@@ -126,7 +157,7 @@ defmodule HalC2.OpenCodeSavedModelsPropTest do
         end
 
       saved(SavedModels.keep(@id, server, [])) == expected
-    end) and offered() == state.offered
+    end) and offered() == state.offered and default() == state.on
   end
 
   defp saved_locally(%{saved: {nil, models}}), do: models
@@ -140,6 +171,11 @@ defmodule HalC2.OpenCodeSavedModelsPropTest do
       nil -> nil
       models -> known(models)
     end
+  end
+
+  defp default do
+    models = :persistent_term.get({HalC2.Acp, @id, :models}, nil) || []
+    Enum.find_value(models, &(&1["isDefault"] && &1["slug"]))
   end
 
   defp known(models), do: Enum.map(models, &{&1["slug"], &1["variants"]})

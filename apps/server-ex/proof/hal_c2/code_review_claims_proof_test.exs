@@ -613,6 +613,9 @@ defmodule HalC2.CodeReviewClaimsProofTest do
     refute_deadlock(proof, init, "settledTake", besides: proof.rules -- ["untake"])
   end
 
+  # What the user stopped while a machine handed it over, from here on, is a shard of its
+  # own: with the handing over itself it ran past CI's hour.
+
   # The user stopped a's review while b's take of it was on its way, and a went down,
   # apart from b or only its plugin, for as long as it takes: b may take the review
   # meanwhile, and a tells b once they are back, so b ends with the review stopped and
@@ -621,14 +624,14 @@ defmodule HalC2.CodeReviewClaimsProofTest do
   # next.
   @untaken ~w(restart connect take-late withdrawn untake untaken missed)
 
-  @tag shard: :handoff
+  @tag shard: :withdrawn
   test "a review stopped while another machine takes it is withdrawn there however long they are apart",
        %{proof: proof} do
     assert_ltl(proof, "stoppedTake(true)", "<> [] untaken", fair: @untaken)
     refute_reachable(proof, "stoppedTake(true)", "unsafe", [])
   end
 
-  @tag shard: :handoff
+  @tag shard: :withdrawn
   test "a review stopped while another machine takes it is withdrawn there however long its plugin is down",
        %{proof: proof} do
     assert_ltl(proof, "stoppedTake(false)", "<> [] untaken", fair: @untaken)
@@ -638,7 +641,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
   # b's run may reach its claim while a cannot say what it has, its plugin starting, and
   # stand down for a before a's withdrawal comes: stopped then too, or b queued the review
   # again once a had it no more, and what the user stopped ran (#2579).
-  @tag shard: :handoff
+  @tag shard: :withdrawn
   test "a stopped review another machine took is not run there again once withdrawn",
        %{proof: proof} do
     for init <- ~w[stoppedTake(true) stoppedTake(false)],
@@ -650,7 +653,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
   # b, connected to a throughout, does not answer in time for a while: it may take the
   # withdrawal and its answer be lost, and a tells it again ({:untake_again, ...}) until
   # an answer comes.
-  @tag shard: :handoff
+  @tag shard: :withdrawn
   test "a review stopped while another machine takes it is withdrawn there however long that machine does not answer",
        %{proof: proof} do
     assert_ltl(proof, "slow(stoppedTake(false))", "<> [] untaken", fair: ["unmute" | @untaken])
@@ -660,7 +663,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
   # b's plugin goes down as a tells it, and comes back before or after the call's
   # failed answer reaches a: a call is answered as b was when it ran, so b's start
   # while it was under way has a tell b again once that answer is in (#2751).
-  @tag shard: :handoff
+  @tag shard: :withdrawn
   test "a review stopped while another machine takes it is withdrawn there whether that machine's plugin is back before or after a failed call's answer",
        %{proof: proof} do
     init = "bounced(stoppedTake(false))"
@@ -670,7 +673,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
 
   # Before the third round of #2751 a trigger that came while a call was under way
   # was dropped, and the call's failed answer left the withdrawal to a later trigger.
-  @tag shard: :handoff
+  @tag shard: :withdrawn
   test "a trigger dropped behind a call under way leaves the machine with the review",
        %{proof: proof} do
     assert_raise ExUnit.AssertionError, ~r/untaken fails/, fn ->
@@ -679,7 +682,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
   end
 
   # Before #2725 the withdrawal was in hand only: apart from b, a lost it.
-  @tag shard: :handoff
+  @tag shard: :withdrawn
   test "a stopped review's withdrawal kept only in hand is lost while the machines are apart",
        %{proof: proof} do
     assert_raise ExUnit.AssertionError, ~r/untaken fails/, fn ->
@@ -689,16 +692,21 @@ defmodule HalC2.CodeReviewClaimsProofTest do
 
   # b did not answer a's take in time, so a went on to c, and the user stopped the
   # review as c was asked: both may still take it, and both are told.
-  @tag shard: :handoff
+  @tag shard: :withdrawn
   test "a review stopped after an earlier machine did not answer its take is withdrawn from both",
        %{proof: proof} do
     assert_ltl(proof, "stoppedTwo(true)", "<> [] untaken", fair: @untaken)
+  end
+
+  @tag shard: :withdrawn
+  test "no machine claims, starts or posts a commit another has as a review an earlier machine may have taken is stopped",
+       %{proof: proof} do
     refute_reachable(proof, "stoppedTwo(true)", "unsafe", [])
   end
 
   # Before the fix a Stop saved only the take its run was asking for: b's, in hand only,
   # was lost while a was apart.
-  @tag shard: :handoff
+  @tag shard: :withdrawn
   test "a stop that saves only the last take's withdrawal leaves the earlier machine with the review",
        %{proof: proof} do
     assert_raise ExUnit.AssertionError, ~r/untaken fails/, fn ->
@@ -717,7 +725,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
 
   # a's plugin restarts as its run asks b to take the review, which then runs on b with
   # no one to stop it: the ask is saved with the review, so a withdraws it (#3952).
-  @tag shard: :handoff
+  @tag shard: :withdrawn
   test "a review whose machine's plugin restarts while it hands it over runs nowhere once stopped",
        %{proof: proof} do
     for init <- ~w[cut(false) cut(true)] do
@@ -734,7 +742,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
   @chains ~w[chain(empty) chain(stumbles(a)) chain(stumbles(b)) chain(stumbles(c))
              chain(drops(a,b)) chain(drops(b,c))]
 
-  @tag shard: :handoff
+  @tag shard: :withdrawn
   test "a review handed on by the machine that took it runs nowhere once stopped",
        %{proof: proof} do
     for init <- @chains do
@@ -747,7 +755,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
   end
 
   # Every withdrawal reaches its machine in the end.
-  @tag shard: :handoff
+  @tag shard: :withdrawn
   test "a stopped review's withdrawals reach every machine that took it", %{proof: proof} do
     for init <- ["cut(true)" | @chains] do
       assert_ltl(proof, init, "<> [] untaken", fair: @untaken ++ @handing)

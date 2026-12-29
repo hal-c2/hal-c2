@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 
 import {
+  ClusterDisconnectedError,
   ClusterSocket,
   type ClusterSocketStatus,
   type ShapeFrame,
@@ -74,6 +75,47 @@ describe("ClusterSocket", () => {
     first!.serve({ t: "shell", id: 1, rows: [] });
     first!.serve({ t: "shell", id: 99, rows: [] });
     expect(frames).toEqual([{ t: "shell", id: 1, rows: [] }]);
+    socket.close();
+  });
+
+  it("says of each call it could not finish whether the MC may have had it", async () => {
+    const { socket, sockets } = setup();
+    const [first] = sockets;
+    first!.serve({ t: "hello", mc: "hal_c2@a", protocol: 3 });
+    const outcome = (call: Promise<unknown>) =>
+      call.then(
+        () => null,
+        (error: unknown) => error,
+      );
+    const out = outcome(socket.call("env", "server.updateServer", {}));
+    // The MC is closing the connection, and its close event is still to come.
+    first!.readyState = 2;
+    const kept = outcome(socket.call("env", "server.updateServer", {}));
+    first!.close();
+
+    expect(first!.sent.filter((frame) => frame.t === "rpc")).toHaveLength(1);
+    expect(await out).toEqual(new ClusterDisconnectedError("disconnected", true));
+    expect(await out).toHaveProperty("sent", true);
+    expect(await kept).toBeInstanceOf(ClusterDisconnectedError);
+    expect(await kept).toHaveProperty("sent", false);
+    socket.close();
+  });
+
+  it("is busy while a call or a git action runs, and not for what it only follows", async () => {
+    const { socket, sockets } = setup();
+    const [first] = sockets;
+    first!.serve({ t: "hello", mc: "hal_c2@a", protocol: 3 });
+    socket.subscribe({ type: "shell" }, () => {});
+    expect(socket.busy()).toBe(false);
+    const call = socket.call("env", "vcs.pull", {});
+    expect(socket.busy()).toBe(true);
+    first!.serve({ t: "rpc.result", id: first!.sent.at(-1)!.id, result: null });
+    await call;
+    expect(socket.busy()).toBe(false);
+    socket.subscribe({ type: "gitAction", mc: "hal_c2@a", input: {} }, () => {});
+    expect(socket.busy()).toBe(true);
+    first!.serve({ t: "end", id: first!.sent.at(-1)!.id });
+    expect(socket.busy()).toBe(false);
     socket.close();
   });
 
@@ -174,6 +216,30 @@ describe("ClusterSocket", () => {
     socket.close();
   });
 
+  it("a shell sub names its settled limit on every socket", () => {
+    vi.useFakeTimers();
+    const { socket, sockets } = setup();
+    socket.subscribeShell(
+      () => {},
+      () => ({}),
+      25,
+    );
+    sockets[0]!.serve({ t: "hello", mc: "hal_c2@a" });
+    sockets[0]!.close();
+    vi.advanceTimersByTime(10);
+    sockets[1]!.serve({ t: "hello", mc: "hal_c2@a" });
+    const sub = {
+      t: "sub",
+      id: 1,
+      shape: { type: "shell" },
+      offset: null,
+      have: {},
+      settledLimit: 25,
+    };
+    expect(sockets.map(({ sent }) => sent)).toEqual([[sub], [sub]]);
+    socket.close();
+  });
+
   it("reconnects and resumes each stream from the last offset it saw", () => {
     vi.useFakeTimers();
     const { socket, sockets } = setup();
@@ -255,7 +321,7 @@ describe("ClusterSocket", () => {
       expect(subscription.more(200)).toBe(false);
       sockets[0]!.serve({ t: "hello", mc: "hal_c2@a" });
       expect(sockets[0]!.sent).toEqual([
-        { t: "sub", id: 1, shape, offset: null, window: { items: 200 } },
+        { t: "sub", id: 1, shape, offset: null, window: { items: 200, partial: true } },
       ]);
 
       expect(subscription.more(200)).toBe(true);
@@ -292,7 +358,7 @@ describe("ClusterSocket", () => {
       sockets[1]!.serve({ t: "hello", mc: "hal_c2@a" });
       // The events after the page are not asked for again: the offset only ever moves forward.
       expect(sockets[1]!.sent).toEqual([
-        { t: "sub", id: 1, shape, offset: 42, window: { floor: 5 }, handle: "h1" },
+        { t: "sub", id: 1, shape, offset: 42, window: { floor: 5, partial: true }, handle: "h1" },
       ]);
       expect(frames.map((frame) => frame.t)).toEqual([
         "snapshot",
@@ -357,9 +423,47 @@ describe("ClusterSocket", () => {
       second.socket.subscribeWindow(shape, 200, () => {}, undefined, point!);
       second.sockets[0]!.serve({ t: "hello", mc: "hal_c2@a" });
       expect(second.sockets[0]!.sent).toEqual([
-        { t: "sub", id: 1, shape, offset: 12, window: { floor: 3 }, handle: "log-1" },
+        {
+          t: "sub",
+          id: 1,
+          shape,
+          offset: 12,
+          window: { floor: 3, partial: true },
+          handle: "log-1",
+        },
       ]);
       second.socket.close();
+    });
+
+    it("resumes a run held in part by the MC's cut, until a page brings the rest of it", () => {
+      const { socket, sockets } = setup();
+      const cut = { run: "run-3", from: 20, keep: ["item-1"], items: 450 };
+      const subscription = socket.subscribeWindow(shape, 150, () => {});
+      const mc = sockets[0]!;
+      mc.serve({ t: "hello", mc: "hal_c2@a" });
+      mc.serve({ t: "snapshot", id: 1, done: true, offset: 40, floor: 3, cut, handle: "log-1" });
+      mc.serve({ t: "live", id: 1, offset: 40 });
+      expect(subscription.resumePoint()).toEqual({ offset: 40, floor: 3, cut, handle: "log-1" });
+      mc.serve({ t: "resync", id: 1, offset: 40 });
+      // The cut counts events of one log, so it goes out with that log's handle.
+      expect(mc.sent.at(-1)).toEqual({
+        t: "sub",
+        id: 1,
+        shape,
+        offset: 40,
+        window: { floor: 3, cut, partial: true },
+        handle: "log-1",
+      });
+
+      // An unfinished page leaves it be; the last part says the run is whole.
+      mc.serve({ t: "page", id: 1, rows: [], done: false, offset: 41, floor: 3 });
+      expect(subscription.resumePoint()).toMatchObject({ cut });
+      mc.serve({ t: "page", id: 1, rows: [], done: true, offset: 41, floor: 3 });
+      expect(subscription.resumePoint()).toEqual({ offset: 41, floor: 3, handle: "log-1" });
+      mc.serve({ t: "resync", id: 1, offset: 42 });
+      expect(mc.sent.at(-1)).toMatchObject({ offset: 42, window: { floor: 3, partial: true } });
+      expect(mc.sent.at(-1)).not.toHaveProperty("window.cut");
+      socket.close();
     });
 
     it("asks again for a stream refused while its MC was out of the cluster", () => {
@@ -378,7 +482,14 @@ describe("ClusterSocket", () => {
       expect(sockets[0]!.sent).toEqual([]);
       sockets[0]!.serve({ t: "shell.mc", id: 1, mc: shape.mc, online: true });
       expect(sockets[0]!.sent).toEqual([
-        { t: "sub", id: 2, shape, offset: 9, window: { floor: null }, handle: "log-1" },
+        {
+          t: "sub",
+          id: 2,
+          shape,
+          offset: 9,
+          window: { floor: null, partial: true },
+          handle: "log-1",
+        },
       ]);
       sockets[0]!.serve({ t: "shell.mc", id: 1, mc: shape.mc, online: true });
       expect(sockets[0]!.sent).toHaveLength(1);
@@ -392,8 +503,8 @@ describe("ClusterSocket", () => {
       socket.subscribeWindow(shape, 200, () => {}, null);
       sockets[0]!.serve({ t: "hello", mc: "hal_c2@a" });
       expect(sockets[0]!.sent).toEqual([
-        { t: "sub", id: 1, shape, offset: null, window: { floor: 5 } },
-        { t: "sub", id: 2, shape, offset: null, window: { floor: null } },
+        { t: "sub", id: 1, shape, offset: null, window: { floor: 5, partial: true } },
+        { t: "sub", id: 2, shape, offset: null, window: { floor: null, partial: true } },
       ]);
       socket.close();
     });

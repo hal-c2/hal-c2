@@ -20,7 +20,8 @@ defmodule HalC2.TextGeneration do
   Claude runs `claude -p` with a JSON schema and no tools; Codex runs `codex exec`
   in a read-only sandbox; Grok, OpenCode, Cursor, and Antigravity answer one ACP
   prompt in an empty directory, with every tool and permission request refused
-  (Antigravity fails outright on one); Pi answers one prompt in an ephemeral
+  (Antigravity fails outright on one, and OpenCode, which asks about few of its tools,
+  has them all denied); Pi answers one prompt in an ephemeral
   `pi --mode rpc --no-session` without extensions or tools.
 
   A writer that runs in a project's folder runs in the project's agent sandbox, and
@@ -37,7 +38,7 @@ defmodule HalC2.TextGeneration do
   alias HalC2.JsonRpc.Connection
   alias HalC2.ProviderUsageLimits.Spent
   alias HalC2.Subprocess.Priority
-  alias HalC2.TextGeneration.Prompts
+  alias HalC2.TextGeneration.{ProjectName, Prompts}
 
   # Text generation defaults: the selection, and each provider's model.
   @default_selection %{
@@ -162,8 +163,10 @@ defmodule HalC2.TextGeneration do
   A thread title: `%{"title", "needsRefinement"}`. From the first message, or,
   with `:previous_title`, from the thread's contents (`Prompts.thread_context/1`).
   Options: `:previous_title`, `:attachments`, `:pull_requests` (the thread's pull
-  request links), `:fork_source` (a fork's source, `Prompts.thread_title/6`),
-  `:project_root` (whose settings apply when `cwd` is not in the project). The
+  request links), `:fork_source` (a fork's source, `Prompts.thread_title/7`),
+  `:project_root` (whose settings apply when `cwd` is not in the project), `:project`
+  (the project's name, which the title leaves out unless the user has title rules of
+  their own). The
   thread's GitHub pull requests, then the GitHub pull requests and issues linked in
   the message, are looked up for the model. An answer that is only the word "title"
   is an error: the writer echoed the schema's key.
@@ -172,6 +175,7 @@ defmodule HalC2.TextGeneration do
     attachments = opts[:attachments] || []
     schema = %{"title" => :string, "needsRefinement" => :boolean}
     project = opts[:project_root] || cwd
+    instructions = settings(project)["threadTitleInstructions"]
 
     with {:ok, selection} <- usable_selection(project, :text),
          linked = linked_context(cwd, message, opts[:pull_requests] || []),
@@ -181,8 +185,9 @@ defmodule HalC2.TextGeneration do
              opts[:previous_title],
              linked,
              attachments,
-             settings(project)["threadTitleInstructions"],
-             opts[:fork_source]
+             instructions,
+             opts[:fork_source],
+             opts[:project]
            ),
          # Titles need only the prompt, not the checkout's configuration.
          {:ok, out} <-
@@ -193,6 +198,12 @@ defmodule HalC2.TextGeneration do
              operation: "a thread title"
            ),
          {:ok, title} <- written_title(out["title"]) do
+      # The user's own rules may ask for the project's name.
+      title =
+        if String.trim(instructions || "") == "",
+          do: ProjectName.leave_out(title, opts[:project]),
+          else: title
+
       {:ok, %{"title" => title, "needsRefinement" => out["needsRefinement"] == true}}
     end
   end
@@ -448,7 +459,7 @@ defmodule HalC2.TextGeneration do
     end
   end
 
-  defp executable?(command), do: System.find_executable(command) != nil
+  defp executable?(command), do: HalC2.Executable.find(command) != nil
 
   defp usable_selection(cwd, kind) do
     selection = model_selection(cwd, kind)
@@ -627,7 +638,10 @@ defmodule HalC2.TextGeneration do
     # The level a selection saved before Ultracode was a switch ran at.
     effort = if effort == "ultracode", do: "xhigh", else: effort
 
-    settings = Map.merge(settings, HalC2.Claude.Provider.alias_settings(model, instance))
+    settings =
+      settings
+      |> Map.merge(HalC2.Claude.Provider.alias_settings(model, instance))
+      |> HalC2.Claude.Provider.with_policy()
 
     args =
       ~w(-p --output-format json --json-schema) ++
@@ -1096,7 +1110,8 @@ defmodule HalC2.TextGeneration do
                   acp_prompt(conn, dir, selection["model"], prompt, false, attachments, caller)
                 end,
                 mode,
-                last_words: true
+                last_words: true,
+                launch: &launch(driver(id), &1, &2)
               )
           end
         catch
@@ -1177,6 +1192,10 @@ defmodule HalC2.TextGeneration do
           else: {:error, "#{label} request timed out."}
     end
   end
+
+  # OpenCode asks about few of its tools, so it is started with none.
+  defp launch("opencode", command, env), do: {command, HalC2.Acp.OpenCode.without_tools(env)}
+  defp launch(_driver, command, env), do: {command, env}
 
   # Only Cursor's first, sandboxed attempt is retried, and only when the bridge
   # (`packages/cursor-acp`) marked the failure as Cursor's own sandbox refusing to start.

@@ -65,6 +65,12 @@ export function message(
   } as unknown as Message;
 }
 
+/** A message of `count` lines, "Line 1 of 9." and on, with some of them said otherwise. */
+export const numberedLines = (count: number, other: Readonly<Record<number, string>> = {}) =>
+  Array.from({ length: count }, (_, i) => other[i + 1] ?? `Line ${i + 1} of ${count}.`).join(
+    "  \n",
+  );
+
 export interface ToolOptions {
   readonly kind?: string;
   readonly tone?: string;
@@ -143,6 +149,7 @@ export interface QuestionFixture {
   /** False for a question that takes only its options. */
   readonly allowCustomAnswer?: boolean;
   readonly secret?: boolean;
+  readonly signInUrl?: string;
 }
 
 export function questionRequest(
@@ -167,6 +174,7 @@ export function questionRequest(
           ? {}
           : { allowCustomAnswer: entry.allowCustomAnswer }),
         ...(entry.secret ? { secret: true } : {}),
+        ...(entry.signInUrl === undefined ? {} : { signInUrl: entry.signInUrl }),
       })),
     },
   });

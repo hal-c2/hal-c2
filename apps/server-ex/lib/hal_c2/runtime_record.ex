@@ -26,7 +26,7 @@ defmodule HalC2.RuntimeRecord do
   when a background service runs it.
   """
   def record do
-    host = Application.get_env(:hal_c2, :host)
+    host = HalC2.Web.host()
     port = HalC2.Web.port()
 
     %{
@@ -112,11 +112,14 @@ defmodule HalC2.RuntimeRecord do
     case HalC2.Paths.platform() do
       :windows ->
         # tasklist exits 0 either way; a pid that is gone gets a line of prose instead.
-        {out, 0} = System.cmd("tasklist", ["/FI", "PID eq #{pid}", "/FO", "CSV", "/NH"])
+        {out, 0} = HalC2.Executable.cmd("tasklist", ["/FI", "PID eq #{pid}", "/FO", "CSV", "/NH"])
         String.contains?(out, ",\"#{pid}\",")
 
       :unix ->
-        match?({_, 0}, System.cmd("kill", ["-0", Integer.to_string(pid)], stderr_to_stdout: true))
+        match?(
+          {_, 0},
+          HalC2.Executable.cmd("kill", ["-0", Integer.to_string(pid)], stderr_to_stdout: true)
+        )
     end
   rescue
     _ -> false

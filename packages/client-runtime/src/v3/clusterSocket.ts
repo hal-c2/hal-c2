@@ -54,6 +54,11 @@ export type ProviderAuthShape = {
   readonly mc: string;
   readonly instanceId: string;
 };
+export type ProviderInstallShape = {
+  readonly type: "providerInstall";
+  readonly mc: string;
+  readonly instanceId: string;
+};
 export type WorktreeSetupShape = {
   readonly type: "worktreeSetup";
   readonly mc: string;
@@ -139,6 +144,7 @@ export type Shape =
   | GitActionShape
   | ServerUpdateShape
   | ProviderAuthShape
+  | ProviderInstallShape
   | WorktreeSetupShape;
 
 /** A failed RPC or subscription; `detail` is the contract error as `{_tag, ...fields}`. */
@@ -150,8 +156,15 @@ export class ClusterRpcError extends Error {
   }
 }
 
-/** The socket was not connected, or dropped before the MC answered: a call may still have run. */
-export class ClusterDisconnectedError extends Error {}
+/** The socket was not connected, or dropped before the MC answered. */
+export class ClusterDisconnectedError extends Error {
+  /** The call had gone out, so the MC may have run it, or be running it still. */
+  readonly sent: boolean;
+  constructor(message: string, sent = false) {
+    super(message);
+    this.sent = sent;
+  }
+}
 
 /** A server frame addressed to one subscription (`id` already stripped of meaning). */
 export type ShapeFrame = Record<string, unknown> & { readonly t: string };
@@ -161,6 +174,19 @@ export interface ClusterSocketStatus {
   readonly mc: string | null;
   /** The socket was given up because the MC left its pings unanswered. */
   readonly silent?: boolean;
+}
+
+/**
+ * How the MC says a window starts inside a run (`HalC2.Streams.View`): the rows of `run`
+ * created `from` that event on are held, with the few older ones to `keep`; `items` of
+ * its turn items are not. A client names it again to resume, and reads only `run` and
+ * `items` of it.
+ */
+export interface WindowCut {
+  readonly run: string;
+  readonly from: number;
+  readonly keep: ReadonlyArray<string>;
+  readonly items: number;
 }
 
 interface Subscription {
@@ -175,6 +201,8 @@ interface Subscription {
    */
   readonly windowItems?: number;
   floor?: number | null;
+  /** The run at `floor`, when it is held in part. */
+  cut?: WindowCut | undefined;
   handle?: string;
   /** Items of a `more` the MC has not finished answering; asked again after a resubscription. */
   pendingMore?: number;
@@ -184,12 +212,15 @@ interface Subscription {
   refused?: boolean;
   /** The shell's rows as the client holds them, read on every sub: the MC sends only what came after. */
   readonly have?: () => Readonly<Record<string, readonly [string, number]>>;
+  /** The shell: an MC's rows sent whole hold only this many settled threads of each project. */
+  readonly settledLimit?: number;
 }
 
 /** Where a windowed thread stream is: what a subscription on another socket resumes from. */
 export interface StreamResumePoint {
   readonly offset: number;
   readonly floor: number | null | undefined;
+  readonly cut?: WindowCut | undefined;
   readonly handle: string | undefined;
 }
 
@@ -276,12 +307,28 @@ export class ClusterSocket {
    * before the reply.
    */
   call(environment: string, method: string, payload: unknown): Promise<unknown> {
-    if (!this.ready) return Promise.reject(new ClusterDisconnectedError("not connected"));
+    // A socket that is closing sends nothing more, though its close event is still to come.
+    if (!this.ready || this.socket?.readyState !== OPEN) {
+      return Promise.reject(new ClusterDisconnectedError("not connected"));
+    }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.calls.set(id, { resolve, reject });
       this.send({ t: "rpc", id, environment, method, payload });
     });
+  }
+
+  /**
+   * Whether something asked over this socket is still running: a call that was not answered,
+   * or a git action or an update of the MC, whose outcome only this socket hears.
+   */
+  busy(): boolean {
+    return (
+      this.calls.size > 0 ||
+      [...this.subscriptions.values()].some(
+        ({ shape }) => shape.type === "gitAction" || shape.type === "serverUpdate",
+      )
+    );
   }
 
   /** The MC this socket is connected to, once it said hello. */
@@ -301,20 +348,29 @@ export class ClusterSocket {
   /**
    * Subscribes to the cluster shell, saying on every sub (each socket's first, and a
    * resubscription) which rows the client holds, so the MC answers with what it lacks.
+   * With a `settledLimit`, rows sent whole leave out each project's older settled threads.
    */
   subscribeShell(
     onFrame: (frame: ShapeFrame) => void,
     have: () => Readonly<Record<string, readonly [string, number]>>,
+    settledLimit?: number,
   ): () => void {
-    return this.add({ shape: { type: "shell" }, onFrame, offset: null, have }).unsubscribe;
+    return this.add({
+      shape: { type: "shell" },
+      onFrame,
+      offset: null,
+      have,
+      ...(settledLimit === undefined ? {} : { settledLimit }),
+    }).unsubscribe;
   }
 
   /**
    * Subscribes to a thread stream as its newest `items` turn items (`page` frames
    * answer `more`). The folded thread can be shorter than the thread; `snapshot`
-   * and `page` frames say where it starts. `floor` opens the window a client already
-   * held (a replaced session's) at that run instead (null: all of the thread);
-   * `resume` carries on from where another socket's subscription was.
+   * and `page` frames say where it starts, which can be inside a run (`cut`). `floor`
+   * opens the window a client already held (a replaced session's) at that run instead,
+   * whole (null: all of the thread); `resume` carries on from where another socket's
+   * subscription was.
    */
   subscribeWindow(
     shape: StreamShape,
@@ -329,7 +385,7 @@ export class ClusterSocket {
       onFrame,
       offset: resume?.offset ?? null,
       windowItems: items,
-      ...(window === undefined ? {} : { floor: window }),
+      ...(window === undefined ? {} : { floor: window, cut: resume?.cut }),
       ...(resume?.handle === undefined ? {} : { handle: resume.handle }),
     });
   }
@@ -367,7 +423,12 @@ export class ClusterSocket {
       resumePoint: () =>
         subscription.offset === null
           ? null
-          : { offset: subscription.offset, floor: subscription.floor, handle: subscription.handle },
+          : {
+              offset: subscription.offset,
+              floor: subscription.floor,
+              cut: subscription.cut,
+              handle: subscription.handle,
+            },
     };
   }
 
@@ -464,7 +525,10 @@ export class ClusterSocket {
     if (typeof frame.handle === "string") subscription.handle = frame.handle;
     const floor = frame.floor;
     const holdsFloor = frame.t === "snapshot" || (frame.t === "page" && frame.done === true);
-    if (holdsFloor && (typeof floor === "number" || floor === null)) subscription.floor = floor;
+    if (holdsFloor && (typeof floor === "number" || floor === null)) {
+      subscription.floor = floor;
+      subscription.cut = frame.cut as WindowCut | undefined;
+    }
     if (frame.t === "page" && frame.done === true) delete subscription.pendingMore;
     if (frame.t === "page" && frame.done === true && typeof frame.offset === "number") {
       subscription.offset = Math.max(subscription.offset ?? 0, frame.offset);
@@ -476,7 +540,7 @@ export class ClusterSocket {
     this.socket = null;
     this.ready = false;
     for (const call of this.calls.values()) {
-      call.reject(new ClusterDisconnectedError("disconnected"));
+      call.reject(new ClusterDisconnectedError("disconnected", true));
     }
     this.calls.clear();
     this.stopPing();
@@ -509,6 +573,9 @@ export class ClusterSocket {
         offset,
         ...(subscription.acks ? { acks: true } : {}),
         ...(subscription.have ? { have: subscription.have() } : {}),
+        ...(subscription.settledLimit === undefined
+          ? {}
+          : { settledLimit: subscription.settledLimit }),
       });
       return;
     }
@@ -517,11 +584,15 @@ export class ClusterSocket {
       id,
       shape: subscription.shape,
       offset,
-      window:
-        subscription.floor === undefined
+      window: {
+        ...(subscription.floor === undefined
           ? { items: subscription.windowItems }
-          : { floor: subscription.floor },
-      ...(offset !== null && subscription.handle !== undefined
+          : { floor: subscription.floor, cut: subscription.cut }),
+        // An MC that does not know it answers with whole runs.
+        partial: true,
+      },
+      // A cut counts events of one log, so it is never named without that log.
+      ...((offset !== null || subscription.cut !== undefined) && subscription.handle !== undefined
         ? { handle: subscription.handle }
         : {}),
     });

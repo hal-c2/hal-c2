@@ -286,6 +286,13 @@ Feature: Starting the MC
     When the MC restarts on another port
     Then it reports the same environment id
 
+  # An empty file was an id: every later start reported "", which no client can pair with.
+  @mc
+  Scenario: An environment id whose first write was cut short is made again
+    Given the MC's environment id file is empty, its first write cut short
+    When the MC starts and later restarts
+    Then it made itself an environment id at the first start and reports it after the second
+
   @mc
   Scenario: The environment label defaults to the host name
     Given no label is configured
@@ -753,7 +760,7 @@ Feature: Starting the MC
   # Upstream #35486: long startup database migrations ran in one blocking transaction on the main
   # thread, leaving the listening port hanging with zero log output and restarting from scratch
   # on interruption.
-  @backlog @mc
+  @mc
   Scenario: Long startup migrations answer 503 promptly, log progress, and resume after a restart
     Given an existing database has several slow pending schema migrations at startup
     When the MC starts and clients probe its environment endpoint before migrations finish

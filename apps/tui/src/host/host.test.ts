@@ -19,7 +19,9 @@ import {
   type TuiRuntime,
 } from "../connection.ts";
 import { LEADER_ACTIONS } from "../keymap.ts";
+import { REPORT_ANSWER_MS } from "./clientActivity.ts";
 import { createHost } from "./host.ts";
+import { memoryMutedThreads } from "./mutedThreads.ts";
 
 const NOW = "2026-07-14T00:00:00.000Z";
 
@@ -247,7 +249,9 @@ describe("createHost", () => {
       emitThread(thread());
       host.dispatch("link.open", { url: "hal-c2://thread/env-other/t9" });
       expect(get("status")).toEqual({ kind: "busy", text: "Looking for the thread…" });
-      const waiting = () => timers.filter((timer) => !timer.cancelled);
+      // The report of what the user looks at waits for its own answer.
+      const waiting = () =>
+        timers.filter((timer) => !timer.cancelled && timer.ms !== REPORT_ANSWER_MS);
       expect(waiting()).toHaveLength(1);
       return { ...started, answer, waiting };
     };
@@ -389,7 +393,7 @@ describe("createHost", () => {
     expect(get("mode")).toBe("diff");
     host.dispatch("palette.open");
     host.dispatch("palette.close");
-    expect(get("mode")).toBe("compose");
+    expect(get("mode")).toBe("diff");
     host.dispatch("agents.show");
     expect(get("diff").open).toBe(false);
     expect(get("layout").rightPanel).toMatchObject({ kind: "agents", visible: true });
@@ -664,6 +668,26 @@ describe("sandboxed composer", () => {
     connect();
     await host.idle();
     expect(get("composer").sandboxed).toBe(false);
+    host.destroy();
+  });
+});
+
+describe("removing a machine from the cluster", () => {
+  it("forgets which of its project sections were open, once the MC has removed it", async () => {
+    const sections = memoryMutedThreads(["env2:p1", "env3:p1"]);
+    const { host, connect, override } = boot(140, { projectSections: sections });
+    connect();
+    await host.idle();
+    override("clusterRemove", async () => {
+      throw new Error("The machine could not be reached.");
+    });
+    host.dispatch("cluster.remove", { id: "env2" });
+    await host.idle();
+    expect(sections.load()).toEqual(["env2:p1", "env3:p1"]);
+    override("clusterRemove", async () => ({ clustered: true, members: [] }) as never);
+    host.dispatch("cluster.remove", { id: "env2" });
+    await host.idle();
+    expect(sections.load()).toEqual(["env3:p1"]);
     host.destroy();
   });
 });

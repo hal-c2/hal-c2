@@ -74,8 +74,12 @@ defmodule HalC2.ThreadDirectories do
           {:error, "this thread has not registered it"}
 
         %{path: path} ->
-          WorkspaceLease.with_lease(path, fn -> HalC2.Store.delete_meta(@prefix <> path) end)
-          {:ok, path}
+          case WorkspaceLease.with_lease(path, fn ->
+                 HalC2.Store.delete_meta(@prefix <> path)
+               end) do
+            :ok -> {:ok, path}
+            {:error, _} -> {:error, "it could not be saved"}
+          end
       end
     end
   end
@@ -128,6 +132,36 @@ defmodule HalC2.ThreadDirectories do
       seen -> seen.bytes
     end
   end
+
+  @typedoc "A directory of a thread: one of its own by kind, or one it registered."
+  @type directory ::
+          {:worktree | :temporary, String.t(), String.t()} | {:registered, registration}
+
+  @doc "The directories of the thread of sidebar row `row` that are there, and those it registered."
+  @spec kept(map) :: [directory]
+  def kept(%{"id" => id} = row) do
+    own = for {kind, path} <- own(row), File.dir?(path), do: {kind, id, path}
+    own ++ for(record <- of(id), do: {:registered, record})
+  end
+
+  @doc """
+  What looking through a directory tells: its bytes, nil when it was not all read by
+  `deadline` (monotonic ms), and what in a registered one keeps it (`kept_because/2`).
+  """
+  @spec measure(directory, integer) :: {non_neg_integer | nil, String.t() | nil}
+  def measure({:registered, %{path: path}}, deadline) do
+    seen = look(path, deadline)
+    {if(not seen.late, do: seen.bytes), contents(path, seen)}
+  end
+
+  def measure({_kind, _id, path}, deadline), do: {size(path, deadline), nil}
+
+  @doc """
+  Why a registered directory stays now, as `judge/2` tells it, given what in it kept it when
+  it was last looked through (`measure/2`).
+  """
+  @spec kept_because(registration, String.t() | nil) :: String.t() | nil
+  def kept_because(record, in_it), do: standing(record) || in_it || if(not on?(), do: off())
 
   @doc """
   The size of a registered directory and why it stays, nil when the next sweep deletes it:

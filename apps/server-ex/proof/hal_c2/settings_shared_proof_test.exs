@@ -14,9 +14,8 @@ defmodule HalC2.SettingsSharedProofTest do
     model: "settings_shared.maude",
     module: "SETTINGS-SHARED",
     check: "SETTINGS-SHARED-PROPS",
-    # two(2, 2, 1, 1, 1) has run past 10 minutes on a slow runner, on a model whose whole
-    # suite passes in under 6 on a fast one.
-    timeout: 1_200_000,
+    # A search takes under a minute on a fast machine; a slow runner needs several times that.
+    timeout: 900_000,
     code: [
       {:exports, HalC2.Settings.Shared},
       {:messages, HalC2.Settings},
@@ -130,8 +129,8 @@ defmodule HalC2.SettingsSharedProofTest do
 
   # One search per start refutes all three: no MC takes back a change it held, a
   # running MC's document says what its record does, and every write outranks what its
-  # MC had held.
-  for init <- ["two(2, 2, 1, 1, 1)", "three(1, 1, 1, 0, 0)"] do
+  # MC had held. The gossip timers fire in any order here.
+  for init <- ["two(any, 2, 2, 1, 1, 1)", "three(any, 1, 1, 1, 0, 0)"] do
     test "no change is taken back, torn from its document or misordered, from #{init}",
          %{proof: proof} do
       refute_reachable(proof, unquote(init), "unsafe", [])
@@ -140,7 +139,7 @@ defmodule HalC2.SettingsSharedProofTest do
 
   # A document broken for good is held, and takes nothing until a write mends it, so
   # the starts break none.
-  for init <- ["two(2, 1, 1, 0, 1)", "three(1, 1, 1, 0, 0)"] do
+  for init <- ["two(a, 2, 1, 1, 0, 1)", "three(a, 1, 1, 1, 0, 0)"] do
     test "every member ends up with the newest change, from #{init}", %{proof: proof} do
       assert_ltl(proof, unquote(init), "<> [] agreed", fair: @fair)
     end

@@ -1,6 +1,16 @@
+// @effect-diagnostics globalFetch:off
 import type { ImagePreview } from "@hal-c2/opentui-image";
 
+import { attachmentMimeType } from "@hal-c2/shared/attachmentKind";
+
 import type { TuiClient } from "../connection.ts";
+import type { SentAttachment } from "./sentAttachments.ts";
+
+/** The name and type an attachment was sent with. */
+interface ServedAs {
+  readonly name: string;
+  readonly mimeType: string;
+}
 
 /** Where an attachment's link stands: resolving, resolved to a URL, or unavailable. */
 export type AttachmentLink =
@@ -12,11 +22,21 @@ export interface AttachmentPreview {
   readonly link: AttachmentLink;
   /** The decoded preview, once loaded; null while loading, refused, failed or not drawn. */
   readonly image: ImagePreview | null;
+  /** The terminal draws a preview for it: one that is loaded, or still on its way. */
+  readonly draws: boolean;
 }
 
 export interface AttachmentPreviews {
-  /** What the timeline shows for an attachment; starts resolving it the first time. */
-  readonly get: (attachmentId: string, kind?: "image" | "file") => AttachmentPreview;
+  /**
+   * What the timeline shows for an attachment; starts resolving it the first time. Its link
+   * serves a `file` under the name and type it was sent with. One whose message is still
+   * on its way is never asked for: it shows what the draft drew.
+   */
+  readonly get: (
+    attachmentId: string,
+    kind?: "image" | "file",
+    file?: Partial<ServedAs> & Pick<SentAttachment, "sending" | "preview">,
+  ) => AttachmentPreview;
   /**
    * The attachments are being shown anew (another thread opened): forget
    * unavailable links and failed previews, so showing them again retries.
@@ -35,6 +55,30 @@ export const ATTACHMENT_LINK_TTL_MS = 50 * 60_000;
 /** A refresh that failed keeps the link it had and is tried again this much later. */
 const REFRESH_RETRY_MS = 60_000;
 
+/** The attachment's address on its thread's machine, serving a file as what it was sent as. */
+export const askForUrl = (
+  client: Pick<TuiClient, "getAttachmentUrl">,
+  id: string,
+  file?: ServedAs,
+): Promise<string | null> =>
+  file
+    ? client.getAttachmentUrl(id, { fileName: file.name, mimeType: attachmentMimeType(file) })
+    : client.getAttachmentUrl(id);
+
+/** The first `max` bytes at `url`; the rest is not fetched. */
+export async function fetchStart(url: string, max: number) {
+  const response = await globalThis.fetch(url, { signal: AbortSignal.timeout(60_000) });
+  if (!response.ok) throw new Error(`the server answered ${response.status}`);
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for await (const chunk of response.body ?? []) {
+    chunks.push(chunk);
+    length += chunk.byteLength;
+    if (length > max) break;
+  }
+  return { bytes: Buffer.concat(chunks).subarray(0, max), truncated: length > max };
+}
+
 interface Entry {
   link: AttachmentLink;
   /** When the link was resolved (epoch ms); null while it is still being asked for. */
@@ -44,6 +88,7 @@ interface Entry {
   failed: boolean;
   /** A file has a link to open but no preview to draw. */
   readonly kind: "image" | "file";
+  readonly servedAs: ServedAs | undefined;
 }
 
 const PENDING: AttachmentLink = { state: "pending" };
@@ -72,10 +117,13 @@ export function createAttachmentPreviews(options: {
     return promise;
   };
 
-  const start = (attachmentId: string, kind: "image" | "file"): Entry => {
-    const entry: Entry = { link: PENDING, resolvedAt: null, image: null, failed: false, kind };
-    entries.set(attachmentId, entry);
-    resolve(attachmentId, entry);
+  const start = (id: string, kind: Entry["kind"], file: Partial<ServedAs> = {}): Entry => {
+    const { name, mimeType } = file;
+    const servedAs = kind === "file" && name && mimeType ? { name, mimeType } : undefined;
+    const asked = { link: PENDING, resolvedAt: null, image: null, failed: false };
+    const entry: Entry = { ...asked, kind, servedAs };
+    entries.set(id, entry);
+    resolve(id, entry);
     return entry;
   };
 
@@ -88,7 +136,7 @@ export function createAttachmentPreviews(options: {
     entry.resolvedAt = null;
     void track(
       (async () => {
-        const url = await client.getAttachmentUrl(attachmentId).catch(() => null);
+        const url = await askForUrl(client, attachmentId, entry.servedAs).catch(() => null);
         if (entries.get(attachmentId) !== entry) return;
         if (!url && previous.state === "ready") {
           entry.resolvedAt = nowMs() - ATTACHMENT_LINK_TTL_MS + REFRESH_RETRY_MS;
@@ -108,12 +156,18 @@ export function createAttachmentPreviews(options: {
   };
 
   return {
-    get: (attachmentId, kind = "image") => {
-      const entry = entries.get(attachmentId) ?? start(attachmentId, kind);
+    get: (attachmentId, kind = "image", file) => {
+      if (file?.sending) {
+        const image = (options.inlineImages && file.preview) || null;
+        return { link: PENDING, image, draws: image !== null };
+      }
+      const entry = entries.get(attachmentId) ?? start(attachmentId, kind, file);
       if (entry.resolvedAt !== null && nowMs() - entry.resolvedAt >= ATTACHMENT_LINK_TTL_MS) {
         resolve(attachmentId, entry);
       }
-      return { link: entry.link, image: entry.image };
+      const { link, image, failed } = entry;
+      const lost = failed || link.state === "unavailable";
+      return { link, image, draws: image !== null || (options.inlineImages && !lost) };
     },
     forgetFailures: () => {
       for (const [id, entry] of entries) {

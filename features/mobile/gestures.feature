@@ -304,6 +304,16 @@ Feature: Touch gestures on a phone
       | the thread list      | the phone leaves the app   |
       | the archived threads | the list of settings shows |
 
+  # A dialog of the shell's own has no Back of its own, and holds the window's
+  # keys while it is up, as its scrim says: Android gives the app the Back, and
+  # nothing steps back under it.
+  @mobile @priority-high
+  Scenario: Back over a dialog with no back of its own stays on the thread
+    Given the user opened a thread from the home screen
+    And the user is renaming it in a dialog over the thread
+    When the user presses the phone's Back
+    Then the app is still in front and the same thread is still the screen under it
+
   @backlog @mobile
   Scenario: A thread chosen while the back swipe is still finishing opens
     Given the user is swiping back from a thread to the home screen

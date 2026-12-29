@@ -21,10 +21,13 @@ import {
   printableContent,
   printableSource,
 } from "../controlCharacters.ts";
-import { undoByAction } from "./editorUndo.ts";
+import { forgetUndo, undoByAction } from "./editorUndo.ts";
 import { keyedRepeater } from "./keyedRepeater.ts";
+import { markedDiff } from "./markedDiff.ts";
+import { timelineText } from "./timelineRuns.ts";
 
 type Guard = (renderable: Renderable) => void;
+type ItemType = new (engine: QmlEngine, typeName: string) => Item;
 
 /** Run what `name` of a renderable is set to through `clean`. */
 function cleanSet<Value>(name: string, clean: (value: Value) => Value): Guard {
@@ -115,6 +118,32 @@ const pictureControls: Guard = (renderable) => {
   };
 };
 
+const MASK = "•";
+
+/**
+ * A field whose `masked` is true draws a dot for each cell of its text. The value stays in the
+ * field, so typing, pasting and undoing work as in any other, and nothing on the screen (which
+ * a screen reader reads out) says what it is.
+ */
+function maskWhen(field: TextareaRenderable, masked: () => boolean): void {
+  const drawn = field as unknown as { renderSelf(buffer: OptimizedBuffer): void };
+  const draw = drawn.renderSelf;
+  drawn.renderSelf = (buffer) => {
+    draw.call(field, buffer);
+    if (!masked() || field.plainText === "") return;
+    const { char, fg, bg } = buffer.buffers;
+    // The cells of its spaces too, and every cell drawn: OpenTUI measures some as nothing.
+    const measured = Bun.stringWidth(field.plainText) - field.editorView.getViewport().offsetX;
+    const right = Math.min(buffer.width, field.screenX + field.width);
+    for (let x = Math.max(0, field.screenX); x < right; x += 1) {
+      const at = field.screenY * buffer.width + x;
+      if (x >= field.screenX + measured && (char[at] === 0 || char[at] === 0x20)) continue;
+      const colour = (channel: Uint16Array) => RGBA.fromArray(channel.slice(at * 4, at * 4 + 4));
+      buffer.setCell(x, field.screenY, MASK, colour(fg), colour(bg));
+    }
+  };
+}
+
 const content = cleanSet<string | StyledText>("content", printableContent);
 const field = [
   cleanSet<string | StyledText | null>("placeholder", (text) => text && printableContent(text)),
@@ -145,27 +174,55 @@ const GUARDS: Readonly<Record<string, ReadonlyArray<Guard>>> = {
   TextArea: [...field, (renderable) => undoByAction(renderable as TextareaRenderable)],
 };
 
+/** The one-line fields, which can hold a secret: they take `masked`. */
+const MASKABLE: ReadonlySet<string> = new Set(["TextInput", "TextField"]);
+
 /**
  * The `types` of the QML app (`runShell`, `testQml`): OpenTUI's own, cleaning what they draw
- * (and an editor that undoes by action), and the app's `KeyedRepeater`.
+ * (an editor that undoes by action, within its `document`, and a diff that marks a line), and the app's `KeyedRepeater` and `TimelineText`.
  */
 export const drawnTypes: Readonly<Record<string, QmlTypeFactory>> = (() => {
   // opentui-qml does not export its text types; an engine knows them by name.
   const engine = createQmlEngine();
-  const types = Object.entries(GUARDS).map(([name, guards]) => {
-    const Base = engine.getType(name) as unknown as new (
-      engine: QmlEngine,
-      typeName: string,
-    ) => Item;
-    const Drawn = class extends Base {
+  const drawn = (name: string, guards: ReadonlyArray<Guard>): ItemType => {
+    const Base = engine.getType(name) as unknown as ItemType;
+    return class extends Base {
+      constructor(owner: QmlEngine, typeName: string) {
+        super(owner, typeName);
+        // Whose text it edits: an undo stays within one `document`.
+        if (name === "TextArea")
+          this.defineProperty("document", {
+            type: "var",
+            onChange: () => forgetUndo(this.renderable as TextareaRenderable),
+          });
+        if (name === "TextInput")
+          this.defineProperty("document", {
+            type: "var",
+            onChange: () => (this.renderable as TextareaRenderable).editBuffer.clearHistory(),
+          });
+        if (!MASKABLE.has(name)) return;
+        this.defineProperty("masked", {
+          type: "var",
+          onChange: () => this.renderable.requestRender(),
+        });
+        maskWhen(this.renderable as TextareaRenderable, () => this.peek("masked") === true);
+      }
+
       protected override createRenderable(owner: QmlEngine, typeName: string): Renderable {
         const renderable = super.createRenderable(owner, typeName);
         for (const guard of guards) guard(renderable);
         return renderable;
       }
     };
-    return [name, Drawn as unknown as QmlTypeFactory] as const;
-  });
+  };
+  const types = Object.fromEntries(
+    Object.entries(GUARDS).map(([name, guards]) => [
+      name,
+      drawn(name, guards) as unknown as QmlTypeFactory,
+    ]),
+  );
+  const TimelineText = timelineText(drawn("Text", GUARDS.Text!));
+  const Diff = markedDiff(drawn("Diff", GUARDS.Diff!)) as unknown as QmlTypeFactory;
   engine.destroy();
-  return { ...Object.fromEntries(types), KeyedRepeater: keyedRepeater };
+  return { ...types, Diff, KeyedRepeater: keyedRepeater, TimelineText };
 })();

@@ -21,7 +21,7 @@ Feature: Terminal failures
   Rule: The MC explains why a terminal cannot open
 
     # Upstream #35849: show recovery guidance when a project folder is missing.
-    @backlog @mc @shared
+    @backlog-desktop @backlog-mobile @mc @shared
     Scenario: A missing terminal folder comes with recovery advice
       When the user opens a terminal after the project folder was moved
       Then the error names the missing path and suggests restoring the folder there before retrying

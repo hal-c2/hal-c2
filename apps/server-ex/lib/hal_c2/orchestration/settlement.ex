@@ -50,8 +50,9 @@ defmodule HalC2.Orchestration.Settlement do
 
   import HalC2.Projection.JS, only: [epoch_ms: 1, iso: 1]
 
-  alias HalC2.Orchestration.LimitRecovery
+  alias HalC2.Orchestration.{LimitRecovery, SideChat}
   alias HalC2.Projection.PullRequests, as: Links
+  alias HalC2.Projection.Shell
   alias HalC2.PullRequests.{Branches, Sync, Wakes}
 
   @interval 60_000
@@ -424,10 +425,10 @@ defmodule HalC2.Orchestration.Settlement do
 
   # The pull request of the thread's branch, read where discovery reads it: its worktree,
   # or the project folder once the worktree is gone or no longer a checkout. Nil when there
-  # is none, the project is not a GitHub checkout, or it cannot be read.
+  # is none, its host is not one discovery asks, or it cannot be read.
   defp branch_pull_request(row, checkout, opts) do
     with branch when is_binary(branch) <- row["branch"],
-         {project, %{kind: "github"} = remote} <- checkout,
+         {project, %{} = remote} <- checkout,
          worktree = row["worktreePath"],
          root = project["workspaceRoot"],
          cwd = if(worktree && File.exists?(Path.join(worktree, ".git")), do: worktree, else: root),
@@ -624,6 +625,7 @@ defmodule HalC2.Orchestration.Settlement do
   def blocker(row, now) do
     cond do
       row["archivedAt"] != nil -> "archived"
+      SideChat.side_chat?(row) -> "a side chat, which goes with its thread"
       row["settledOverride"] == "settled" -> "already settled"
       row["settledOverride"] != nil -> "kept active by the user"
       row["autoSettleDisabledAt"] != nil -> "auto-settle is turned off for it"
@@ -657,23 +659,22 @@ defmodule HalC2.Orchestration.Settlement do
       snoozed_at != nil and completed != nil and completed > snoozed_at and
         (began == nil or began > snoozed_at) and row["status"] == "failed"
 
-    # A provider's token refresh is answered by a client, not the user: the clients and
-    # alerts read it so too. A question the user snoozed over waits in the thread; a
-    # newer one wakes it (upstream #20058).
-    request = row["pendingRuntimeRequest"]
-
-    asked = request && epoch_ms(request["createdAt"])
-
-    snoozed_over? =
-      request["kind"] == "user_input" and snoozed_at != nil and asked != nil and
-        asked <= snoozed_at
-
+    # Every request that waits for the user counts, not the newest alone: a question they
+    # snoozed over waits in the thread, and hides no approval beside it; a newer one wakes
+    # it (upstream #20058).
     needs_user? =
-      (request != nil and request["kind"] != "auth_refresh" and not snoozed_over?) or
+      Enum.any?(Shell.user_requests(row), &(not snoozed_over?(&1, snoozed_at))) or
         failed_after_snooze? or (row["status"] == "failed" and snoozed_at == nil)
 
     until != nil and until > now and not needs_user?
   end
+
+  defp snoozed_over?(%{"kind" => "user_input"} = question, snoozed_at) do
+    asked = epoch_ms(question["createdAt"])
+    snoozed_at != nil and asked != nil and asked <= snoozed_at
+  end
+
+  defp snoozed_over?(_approval, _snoozed_at), do: false
 
   @doc """
   Whether the newest user message of sidebar row `row` still waits, at `now` (ms),

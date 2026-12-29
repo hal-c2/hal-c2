@@ -2,17 +2,19 @@ import type { OrchestrationThread, VcsStatusResult } from "@hal-c2/contracts";
 import type { ShellSettingsState } from "@hal-c2/contracts/shell";
 
 import { composerControls, interactionModeLabel, runtimeModeLabel } from "../controls.ts";
+import { printable } from "../controlCharacters.ts";
 import { clip } from "../format.ts";
 import { unchangedTreeText } from "../gitActions.logic.ts";
 import {
   KEYBINDING_GROUPS,
   DEFAULT_KEY_NAMES,
   type KeyNameOf,
+  type KeyBinding,
   type KeyBindingGroup,
 } from "../keymap.ts";
 import { loadBalancingSummary } from "../loadBalancing.ts";
 import { THEME } from "../theme.ts";
-import { LOCAL_ONLY_HINT, type TuiClusterState } from "./clusterState.ts";
+import { LOCAL_ONLY_HINT, otherVersions, type TuiClusterState } from "./clusterState.ts";
 import type { TuiLoadBalancingState } from "./loadBalancingState.ts";
 import { wrapWords } from "./settingsSections.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
@@ -52,29 +54,44 @@ const SECTIONS = [
 // SettingsView's key column.
 const KEY_COLUMN = 16;
 
+/** Columns a value has: the pane less its border, padding, scroll bar, and the indented label. */
+const valueColumns = (width: number): number => Math.max(8, width - KEY_COLUMN - 7);
+
 const row = (label: string, value: string, width: number): TuiSettingsRow => ({
   label,
   value,
   keys: false,
   line: styled(
     chunk(`  ${label.padEnd(KEY_COLUMN)}`, { fg: THEME.dim }),
-    chunk(clip(value, Math.max(8, width - 20)), { fg: THEME.text }),
+    chunk(clip(value, valueColumns(width)), { fg: THEME.text }),
   ),
 });
 
-const keyRow = (keys: string, description: string, width: number): TuiSettingsRow => ({
-  label: keys,
-  value: description,
-  keys: true,
-  line: styled(
-    chunk(`  ${keys.padEnd(KEY_COLUMN)}`, { fg: THEME.accent }),
-    chunk(clip(description, Math.max(8, width - KEY_COLUMN - 4)), { fg: THEME.text }),
-  ),
-});
+/** The keys in their column; longer ones run past it and stay a space off the text. */
+const keyCell = (keys: string) => (keys.length < KEY_COLUMN ? keys.padEnd(KEY_COLUMN) : `${keys} `);
+
+/** A shortcut and what it does: on one row, or `inFull` on as many as the text needs. */
+const keyRows = (
+  { keys, description }: KeyBinding,
+  inFull: boolean,
+  width: number,
+): TuiSettingsRow[] => {
+  const cell = keyCell(keys);
+  const size = valueColumns(width + KEY_COLUMN - cell.length);
+  return (inFull ? wrapWords(description, size) : [clip(description, size)]).map((value, line) => ({
+    label: line === 0 ? keys : "",
+    value,
+    keys: true,
+    line: styled(
+      chunk(`  ${line === 0 ? cell : " ".repeat(cell.length)}`, { fg: THEME.accent }),
+      chunk(value, { fg: THEME.text }),
+    ),
+  }));
+};
 
 /** A value too long to clip (an invite link), broken over as many rows as it needs. */
 const wrappedRows = (label: string, value: string, width: number): TuiSettingsRow[] => {
-  const size = Math.max(8, width - 20);
+  const size = valueColumns(width);
   const rows: TuiSettingsRow[] = [];
   for (let at = 0; at < value.length; at += size) {
     rows.push(row(at === 0 ? label : "", value.slice(at, at + size), width));
@@ -89,11 +106,23 @@ function clusterRows(cluster: TuiClusterState, width: number, palette: string): 
   else if (status === null) rows.push(row("status", "reading…", width));
   else if (!status.clustered) rows.push(row("status", status.reason, width));
   else {
-    rows.push(row("this machine", status.label, width));
+    const others = otherVersions(status);
+    // The labels and versions are what other machines say of themselves.
+    const own =
+      others.length > 0 && status.version ? `${status.label}, on ${status.version}` : status.label;
+    rows.push(row("this machine", printable(own), width));
     for (const member of status.members) {
       const state = member.connected ? "connected" : "offline";
       const other = member.version && member.version !== status.version;
-      rows.push(row(member.label, other ? `${state}, on ${member.version}` : state, width));
+      const value = other ? `${state}, on ${member.version}` : state;
+      rows.push(row(printable(member.label), printable(value), width));
+    }
+    if (others.length > 0) {
+      const them = others.length === 1 ? printable(others[0]!.label) : `${others.length} machines`;
+      const say = `${them} and this machine run different HAL-C2 versions. Update from the palette${palette}: Send this version to the other machines.`;
+      wrapWords(say, valueColumns(width)).forEach((text, line) =>
+        rows.push(row(line === 0 ? "versions" : "", text, width)),
+      );
     }
     if (status.members.length === 0) {
       rows.push(row("members", `none yet: invite a machine from the palette${palette}`, width));
@@ -122,7 +151,7 @@ function loadBalancingRows(
   return [
     row("balance load", settings.enabled ? "On" : summary, width),
     ...(settings.enabled && summary !== ""
-      ? wrapWords(summary, Math.max(8, width - 20)).map((text, line) =>
+      ? wrapWords(summary, valueColumns(width)).map((text, line) =>
           row(line === 0 ? "preferences" : "", text, width),
         )
       : []),
@@ -217,7 +246,7 @@ export function buildTuiSettingsState(input: {
       })),
       ...(input.keyGroups ?? KEYBINDING_GROUPS).map((group) => ({
         title: group.title,
-        rows: group.bindings.map((binding) => keyRow(binding.keys, binding.description, width)),
+        rows: group.bindings.flatMap((binding) => keyRows(binding, group.inFull ?? false, width)),
       })),
     ],
   };

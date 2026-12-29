@@ -11,6 +11,7 @@ Feature: Slide decks in a Space
   watching sees each edit as it lands. A deck made from a page is a copy: later edits
   of the page do not change it. Slide tables write a body's lines apart with " / ".
   A slide's body is text, so an image on the page is marked there by its caption.
+  A slide can also show one image of the Space's own beside its text.
 
   Background:
     Given a connected environment
@@ -153,6 +154,23 @@ Feature: Slide decks in a Space
       Then the slide "One" shows the line "Up"
       And the slide "One" shows the line "Down"
 
+    Scenario: Text the MC refused is offered again, also after the client starts again
+      Given the MC refuses changes to slides
+      When the user changes the slide "One" to "One" reading "Up to ten"
+      Then the deck "Pitch" offers the unsaved text "Up to ten"
+      When the client starts again
+      Then the deck "Pitch" offers the unsaved text "Up to ten"
+      When the user saves the unsaved text "Up to ten" of "Pitch"
+      Then the slide "One" shows the line "Up to ten"
+
+    Scenario: A slide the MC added though its answer was lost is not offered again
+      Given the MC's answer to a new slide is lost
+      When the user adds the slide "Two" to "Pitch"
+      Then the slides of "Pitch" are "One, Two"
+      And the deck "Pitch" offers no unsaved text
+      When the client starts again
+      Then the deck "Pitch" offers no unsaved text
+
   @desktop
   Rule: Writing a deck's title in place
 
@@ -266,6 +284,26 @@ Feature: Slide decks in a Space
       Then nothing is being presented
       And the user is told the deck has no slides
 
+  @mc @shared @backlog-desktop @backlog-mobile
+  Rule: Agents write decks too
+
+    Background:
+      Given the deck "Pitch" with the slides "One, Two"
+
+    Scenario: An agent makes and edits a deck
+      When the agent in "Work" makes the deck "Agent pitch"
+      Then the decks of "Research" are "Pitch, Agent pitch"
+
+  @mc @shared @backlog-desktop @backlog-mobile
+  Rule: An image on a slide
+
+    Background:
+      Given the deck "Pitch" with the slides "One, Two"
+
+    Scenario: A slide shows an image
+      When the user puts an image on the slide "One"
+      Then the slide "One" shows the image
+
   @backlog @mc @shared
   Rule: Still to come
 
@@ -282,15 +320,7 @@ Feature: Slide decks in a Space
       When the user exports the deck "Pitch" as PowerPoint
       Then the file has a slide for "One" and for "Two"
 
-    Scenario: A slide shows an image
-      When the user puts an image on the slide "One"
-      Then the slide "One" shows the image
-
     @priority-low
     Scenario: A deck has a theme
       When the user picks a theme for the deck "Pitch"
       Then each slide of "Pitch" is drawn in that theme
-
-    Scenario: An agent makes and edits a deck
-      When the agent in "Work" makes the deck "Agent pitch"
-      Then the decks of "Research" are "Pitch, Agent pitch"

@@ -4,8 +4,8 @@ defmodule HalC2.Space do
   (`features/space/`).
 
   The `spaces` stream indexes the Spaces, one `space` entity each, and each Space's
-  own `space:<id>` stream holds its `page`, `block`, `comment`, `image`, `site`, `deck`, `slide`
-  and `pageAgent` entities. A project's files are pages in the project's own Space, a
+  own `space:<id>` stream holds its `page`, `block`, `comment`, `image`, `site`, `deck`, `slide`,
+  `pageAgent` and `deckAgent` entities. A project's files are pages in the project's own Space, a
   `projectSpace` entity in the index carrying its `projectId` (`project_space/2`): the
   project's, not the user's, so `list/0` and the clients' Space lists leave it out.
   Every change is a `HalC2.Streams.transact/3` on one of them, so the
@@ -208,19 +208,25 @@ defmodule HalC2.Space do
   @doc """
   Like `transact/2`, with options for post-commit notifications (such as `flow_id:`
   from `HalC2.Flows.Nodes.PageWrite` so `trigger.page` can tell flow writes apart, or
-  `author:`, who the change is, when that is not who its blocks say last wrote them).
+  `author:`, who the change is, when that is not who its blocks say last wrote them). With
+  `tell: true` an edit a project's file won over replies `{:ok, result, :file_won}`: the
+  result is as it was asked for, and none of it is in the Space.
   """
   def transact(space_id, opts, fun) when is_binary(space_id) and is_list(opts) do
-    {reply, events} =
+    {reply, {events, gone, pictures}} =
       Streams.transact(stream_id(space_id), :space, fn state ->
         # The index is asked from inside the Space's stream: a delete decides there too.
         if index_entry(space_id) do
-          {changes, reply} = fun.(state) |> and_files(state) |> and_sites(state)
-          {changes, {reply, page_events(space_id, state, changes, opts)}}
+          {changes, reply} = fun.(state) |> and_files(state, opts[:tell]) |> and_sites(state)
+          events = page_events(space_id, state, changes, opts)
+          {changes, {reply, {events, gone(changes), dropped(state, changes)}}}
         else
-          {[], {no_space(space_id), []}}
+          {[], {no_space(space_id), {[], [], []}}}
         end
       end)
+
+    if gone != [], do: HalC2.Space.Presence.blocks_gone(space_id, gone)
+    Sites.remove_pictures(pictures)
 
     # The page triggers armed as the change commits are the ones it may start, however
     # long the flows take to hear it.
@@ -235,6 +241,23 @@ defmodule HalC2.Space do
   end
 
   def transact(_space_id, _opts, _fun), do: {:error, :invalid, "spaceId is required."}
+
+  # The blocks `changes` delete.
+  defp gone(changes) do
+    deleted = Patch.delete()
+
+    for change <- changes,
+        elem(change, 0) == "block",
+        elem(change, 2) == deleted,
+        do: elem(change, 1)
+  end
+
+  # The pictures of sites that come down or are published anew with `changes`.
+  defp dropped(state, changes) do
+    if Sites.published?(changes),
+      do: Sites.dropped(state, with_changes(state, changes), changes),
+      else: []
+  end
 
   @page_block_content ~w(kind text checked linkedPageId imageId url level table language fence info depth indent marker start alert label gap chart order)
 
@@ -452,12 +475,16 @@ defmodule HalC2.Space do
 
   # A page that is a project file and its file change together, or neither does
   # (`HalC2.Space.Files`).
-  defp and_files({changes, reply}, state) do
+  defp and_files({changes, reply}, state, tell) do
     case Files.follow(state, changes) do
       {:error, _, _} = refused -> {[], refused}
-      more -> {changes ++ more, reply}
+      {more, true} when tell == true -> {changes ++ more, file_won(reply)}
+      {more, _won?} -> {changes ++ more, reply}
     end
   end
+
+  defp file_won({:ok, result}), do: {:ok, result, :file_won}
+  defp file_won(refused), do: refused
 
   # Whatever a command does to pages, their sites follow in the same step.
   defp and_sites({changes, reply}, state) do
@@ -473,9 +500,12 @@ defmodule HalC2.Space do
       else: no_space(space_id)
   end
 
-  @doc "The page of a project's file, in the project's Space (`HalC2.Space.Files`)."
-  def open_file(project_id, relative, author \\ nil),
-    do: Files.open(project_id, relative, author)
+  @doc """
+  The page, deck or image of a project's file, in the project's Space
+  (`HalC2.Space.Files`); with `only`, a file of that kind.
+  """
+  def open_file(project_id, relative, author \\ nil, only \\ nil),
+    do: Files.open(project_id, relative, author, only)
 
   def sync_file(space_id, id), do: transact(space_id, &Files.sync(&1, id))
 
@@ -522,8 +552,9 @@ defmodule HalC2.Space do
   def resolve_block_conflict(space_id, id, resolution, author \\ @user),
     do: transact(space_id, &Blocks.resolve_conflict(&1, id, resolution, author))
 
-  def edit_table(space_id, id, edit, author \\ @user),
-    do: transact(space_id, &Blocks.edit_table(&1, id, edit, author))
+  @doc "Edits a table's cells, rows or columns, as `Blocks.edit_table/5`."
+  def edit_table(space_id, id, edit, base \\ nil, author \\ @user),
+    do: transact(space_id, &Blocks.edit_table(&1, id, edit, base, author))
 
   def move_block(space_id, id, after_id, author \\ @user),
     do: transact(space_id, &Blocks.move(&1, id, after_id, author))
@@ -560,26 +591,50 @@ defmodule HalC2.Space do
   def resolve_comment(space_id, id), do: transact(space_id, &Blocks.resolve(&1, id))
   def reopen_comment(space_id, id), do: transact(space_id, &Blocks.reopen(&1, id))
 
-  def create_deck(space_id, title), do: transact(space_id, &Decks.create(&1, space_id, title))
+  @doc "Answers the comment `id` in its thread."
+  def reply_to_comment(space_id, id, body, author),
+    do: transact(space_id, &Blocks.reply(&1, id, body, author))
 
-  def create_deck_from_page(space_id, page_id),
-    do: transact(space_id, &Decks.create_from_page(&1, space_id, page_id))
+  def create_deck(space_id, title, author \\ @user),
+    do: transact(space_id, &Decks.create(&1, space_id, title, author))
 
-  def rename_deck(space_id, id, title), do: transact(space_id, &Decks.rename(&1, id, title))
+  def create_deck_from_page(space_id, page_id, author \\ @user),
+    do: transact(space_id, &Decks.create_from_page(&1, space_id, page_id, author))
+
+  @doc """
+  Renames a deck. As every edit of a deck, which keeps no history, it replies
+  `{:ok, result, :file_won}` when the deck is a project's file that won over it.
+  """
+  def rename_deck(space_id, id, title),
+    do: edit_deck(space_id, &Decks.rename(&1, id, title, @user))
+
+  defp edit_deck(space_id, fun), do: transact(space_id, [tell: true], fun)
+
+  @doc "A deck with its slides in order, trashed or not."
+  def deck(space_id, id) do
+    with {:ok, state} <- state(space_id) do
+      case Decks.get(state, id) do
+        nil -> {:error, :not_found, "There is no deck #{id} in this Space."}
+        deck -> {:ok, %{deck: deck, slides: Decks.slides(state, id)}}
+      end
+    end
+  end
+
   def trash_deck(space_id, id), do: transact(space_id, &Decks.trash(&1, id))
   def restore_deck(space_id, id), do: transact(space_id, &Decks.restore(&1, id))
   def delete_deck(space_id, id), do: transact(space_id, &Decks.delete(&1, id))
 
-  def insert_slide(space_id, deck_id, spec, after_id \\ :last),
-    do: transact(space_id, &Decks.insert_slide(&1, deck_id, spec, after_id))
+  def insert_slide(space_id, deck_id, spec, after_id \\ :last, author \\ @user),
+    do: edit_deck(space_id, &Decks.insert_slide(&1, deck_id, spec, after_id, author))
 
-  def update_slide(space_id, id, fields),
-    do: transact(space_id, &Decks.update_slide(&1, id, fields))
+  def update_slide(space_id, id, fields, author \\ @user),
+    do: edit_deck(space_id, &Decks.update_slide(&1, id, fields, author))
 
-  def move_slide(space_id, id, after_id),
-    do: transact(space_id, &Decks.move_slide(&1, id, after_id))
+  def move_slide(space_id, id, after_id, author \\ @user),
+    do: edit_deck(space_id, &Decks.move_slide(&1, id, after_id, author))
 
-  def delete_slide(space_id, id), do: transact(space_id, &Decks.delete_slide(&1, id))
+  def delete_slide(space_id, id, author \\ @user),
+    do: edit_deck(space_id, &Decks.delete_slide(&1, id, author))
 
   @doc "A page with its blocks and comments, trashed or not."
   def page(space_id, page_id) do
@@ -630,16 +685,30 @@ defmodule HalC2.Space do
     end
   end
 
-  # --- the agent of a page ----------------------------------------------------------------
+  # --- the agent of a page or a deck ------------------------------------------------------
 
   @doc "See `HalC2.Space.PageAgent.ask/5`."
   defdelegate ask_page_agent(space_id, page_id, request, choices \\ %{}), to: PageAgent, as: :ask
 
-  @doc "See `HalC2.Space.PageAgent.stop/2`."
-  defdelegate stop_page_agent(space_id, page_id), to: PageAgent, as: :stop
+  @doc "See `HalC2.Space.PageAgent.ask_deck/5`."
+  defdelegate ask_deck_agent(space_id, deck_id, request, choices \\ %{}),
+    to: PageAgent,
+    as: :ask_deck
 
-  @doc "See `HalC2.Space.PageAgent.dismiss/2`."
-  defdelegate dismiss_page_agent(space_id, page_id), to: PageAgent, as: :dismiss
+  @doc "See `HalC2.Space.PageAgent.ask_in_comment/6`."
+  def ask_agent_in_comment(space_id, page_id, block_id, body, author \\ @user),
+    do: PageAgent.ask_in_comment(space_id, page_id, block_id, body, author)
+
+  @doc "Stops the agent of a page or a deck; see `HalC2.Space.PageAgent.stop/3`."
+  defdelegate stop_page_agent(space_id, id, ask \\ nil), to: PageAgent, as: :stop
+
+  @doc "Takes away what a page or a deck says of its agent (`HalC2.Space.PageAgent.dismiss/3`)."
+  defdelegate dismiss_page_agent(space_id, id, ask \\ nil), to: PageAgent, as: :dismiss
+
+  @doc "The block `id` of the Space, or nil: only this one entity is read."
+  def block(space_id, id) do
+    if index_entry(space_id), do: Streams.get(stream_id(space_id), "block", id)
+  end
 
   # --- images --------------------------------------------------------------------------
 
@@ -692,7 +761,17 @@ defmodule HalC2.Space do
   end
 
   def trash_image(space_id, id), do: transact(space_id, &Images.trash(&1, id))
-  def restore_image(space_id, id), do: transact(space_id, &Images.restore(&1, id))
+
+  @doc "Brings an image back from the trash; one that is a project's file as the file is now."
+  def restore_image(space_id, id) do
+    with {:ok, image} = restored <- transact(space_id, &Images.restore(&1, id)) do
+      with %{"projectId" => project_id} <- image["file"],
+           {:ok, root} <- Files.root(project_id),
+           do: Files.changed(root)
+
+      restored
+    end
+  end
 
   @doc """
   Deletes an image in the trash for good and removes its file. The blocks showing it
@@ -716,24 +795,58 @@ defmodule HalC2.Space do
     end
   end
 
-  # --- Markdown and threads -----------------------------------------------------------
-
-  def publish_page(space_id, page_id, where \\ %{}) do
-    # Refused first: reaching for the address can publish the MC over Tailscale.
-    with {:ok, _} <- transact(space_id, &{[], Pages.fetch_live(&1, page_id)}),
-         {:ok, reached} <- reached(where) do
-      transact(space_id, &Sites.publish(&1, page_id, reached, move: where["tailscale"] == true))
-    end
+  @doc "Whether the image is a project's file, so that what it shows can change."
+  def follows_file?(space_id, id) do
+    with({:ok, state} <- state(space_id), do: (Images.get(state, id) || %{})["file"] != nil) ==
+      true
   end
 
-  def unpublish_page(space_id, page_id), do: transact(space_id, &Sites.unpublish(&1, page_id))
+  # --- Markdown and threads -----------------------------------------------------------
+
+  def publish_page(space_id, page_id, where \\ %{}),
+    do: publish(space_id, {:page, page_id}, where)
+
+  def publish_deck(space_id, deck_id, where \\ %{}),
+    do: publish(space_id, {:deck, deck_id}, where)
+
+  def unpublish_page(space_id, id), do: transact(space_id, &Sites.unpublish(&1, {:page, id}))
+  def unpublish_deck(space_id, id), do: transact(space_id, &Sites.unpublish(&1, {:deck, id}))
+
+  defp publish(space_id, subject, where) do
+    # Refused first: reaching for the address can publish the MC over Tailscale.
+    with {:ok, _} <- transact(space_id, &{[], Sites.fetch(&1, subject)}),
+         {:ok, reached} <- reached(where),
+         do:
+           Sites.publishing(fn ->
+             publish(space_id, subject, reached, move: where["tailscale"] == true)
+           end)
+  end
+
+  defp publish(space_id, subject, reached, move) do
+    with {:ok, state} <- state(space_id),
+         {:ok, taken} <- Sites.take(state, subject) do
+      case transact(space_id, &Sites.publish(&1, subject, reached, taken, move)) do
+        {:ok, _} = published ->
+          published
+
+        refused ->
+          Sites.drop(taken)
+          if refused == :stale, do: publish(space_id, subject, reached, move), else: refused
+      end
+    end
+  end
 
   @doc """
   The site at this link: the Space's stream is only touched for a Space that exists, as
   anyone can ask, and only this one entity is read from it.
   """
   def site(space_id, token) do
-    if index_entry(space_id), do: Streams.get(stream_id(space_id), "site", token)
+    if index_entry(space_id), do: Sites.by_token(&Streams.get(stream_id(space_id), &1, &2), token)
+  end
+
+  @doc "`{:ok, file, mime}` for a picture the site at this link shows, else `:error`."
+  def site_picture(space_id, token, id) do
+    with %{} = site <- site(space_id, token), do: Sites.picture(site, id), else: (_ -> :error)
   end
 
   defp reached(where) do
@@ -784,6 +897,10 @@ defmodule HalC2.Space do
   end
 
   def import_markdown(_, _, _, _, _, _), do: {:error, :invalid, "markdown is a string."}
+
+  @doc "Copies a page into the Space `to` as an ordinary page (`HalC2.Space.Copy`)."
+  def copy_page(space_id, page_id, to, author \\ @user),
+    do: HalC2.Space.Copy.page(space_id, page_id, to, author)
 
   @doc "`state` as if `changes` were committed, to decide what follows them in one step."
   def with_changes(state, changes), do: StreamState.with_changes(state, changes)

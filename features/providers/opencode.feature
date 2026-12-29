@@ -1534,7 +1534,6 @@ Feature: OpenCode
     Then the question is shown and can be answered
 
   # Upstream #33758: OpenCode's own goals were not mirrored in the thread.
-  @backlog
   Scenario: OpenCode's goal shows in the thread
     When OpenCode sets a goal for the session
     Then the thread shows the goal and its state
@@ -1691,7 +1690,7 @@ Feature: OpenCode
     And the unsupported saved "medium" variant is dropped instead of failing the turn
 
   # Upstream #35893: /goal clear with no goal set finishes as a no-op.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Clearing or pausing an absent OpenCode goal succeeds
     Given OpenCode has no goal set
     When the user sends "/goal clear" or "/goal pause"
@@ -1713,7 +1712,7 @@ Feature: OpenCode
     Then the resume is refused, asking for a message to continue
 
   # Upstream #23120: a native OpenCode fork counts shared usage once.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A native OpenCode fork counts shared usage once
     Given an OpenCode fork copied earlier replies under new message IDs
     When the user checks usage across both threads
@@ -1727,7 +1726,7 @@ Feature: OpenCode
     Then both calls leave the running list and the resumed call shows its own result
 
   # Upstream #36430: OpenCode 1.x reports context usage without a selected variant.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: OpenCode 1.x reports context usage without a selected variant
     Given the model catalog lists a context limit and the thread uses the default variant
     When an OpenCode 1.x turn reports its usage
@@ -1827,7 +1826,7 @@ Feature: OpenCode
 
   # Upstream #35272: OpenCode threads did not support explicit hal_c2_background_wait markers on
   # running background shell processes.
-  @backlog @mc
+  @mc
   Scenario: OpenCode threads support explicit background waits
     Given an OpenCode thread has a background shell command running
     When the agent calls "hal_c2_background_wait" for that background process

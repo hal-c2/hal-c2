@@ -51,8 +51,11 @@ defmodule HalC2Plugins.BrowserImport do
   }
 
   @impl HalC2.Plugins.Extension
+  # Refused by the host, before any browser is looked at, where the machine's policy
+  # turns the import off.
   def call("sources", _input, _context) do
-    {:ok, %{"sources" => Sources.sources(home(), Sources.os())}}
+    with {:ok, _profiles} <- Host.browser_profiles(@id, "list", %{}),
+         do: {:ok, %{"sources" => Sources.sources(home(), Sources.os())}}
   end
 
   def call("profiles", _input, _context) do
@@ -81,7 +84,8 @@ defmodule HalC2Plugins.BrowserImport do
   def call(method, _input, _context), do: {:error, "browser-import has no method #{method}."}
 
   defp import(source_id, directory, target) do
-    with {:ok, %{family: family, store: store}} <-
+    with {:listed, {:ok, _profiles}} <- {:listed, Host.browser_profiles(@id, "list", %{})},
+         {:ok, %{family: family, store: store}} <-
            Sources.resolve(home(), Sources.os(), source_id, directory),
          {:ok, cookies} <- read(family, store) do
       case Host.browser_profiles(@id, "putCookies", %{"profileId" => target, "cookies" => cookies}) do
@@ -89,6 +93,7 @@ defmodule HalC2Plugins.BrowserImport do
         {:error, message} -> {:error, {:message, message}}
       end
     else
+      {:listed, {:error, message}} -> {:error, {:message, message}}
       {:error, :unknown_source} -> {:error, "unknownSource"}
       {:error, :unknown_profile} -> {:error, "unknownSourceProfile"}
       {:error, :read_failed} -> {:error, "readFailed"}

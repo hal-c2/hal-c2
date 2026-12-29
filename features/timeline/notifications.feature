@@ -226,20 +226,20 @@ Feature: Alerts when a thread needs the user
     Then the notifications list offers all 5 alerts
 
   # Upstream #32719: a new request that replaced a pending one sent no notification.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A request that replaces a pending one notifies the user
-    Given the agent is waiting for the user to approve a command
+    Given an agent out of view is waiting for the user to approve a command
     When the agent replaces it with a new request
     Then the user is notified of the new request
 
   # Upstream #32520: every line from a Claude monitor woke the thread with a completion alert.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A monitor's output does not alert on every line
     Given Claude watches a command with a monitor
     When the monitor wakes the thread with each new line
     Then the user gets no completion alert for those wakes
   # Upstream #25866: queuing another message on a thread waiting for approval or input re-announced the same pending request.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A pending approval or input request is announced once while waiting
     Given thread "t1" is waiting on an approval or input request and has announced it
     When another message is queued onto "t1" while that same request is still waiting
@@ -254,7 +254,7 @@ Feature: Alerts when a thread needs the user
     And the toast for "t2" stays visible
 
   # Upstream #33585: when a delegated background agent requested a user-only secret or link card, the parent thread did not raise an Input needed notification or waiting_for_input status.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A delegated subagent requesting a user-only secret or link notifies the parent thread
     Given a thread has a delegated background agent that requests a user-only secret or link card
     Then the parent thread surfaces an "Input needed" notification and publishes a waiting-for-input status

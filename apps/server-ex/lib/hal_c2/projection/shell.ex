@@ -14,6 +14,7 @@ defmodule HalC2.Projection.Shell do
 
   import HalC2.Projection.JS, only: [get: 2, json: 1, epoch_ms: 1, iso: 1]
 
+  alias HalC2.Orchestration.SecretRequests
   alias HalC2.Projection.{BackgroundWork, PullRequests, ThreadError, Timeline}
   alias HalC2.{Search, StreamState}
 
@@ -24,8 +25,9 @@ defmodule HalC2.Projection.Shell do
   # `moving` and `movedTo` mark a thread leaving for, or gone to, another machine
   # (`HalC2.ThreadMove`). `plugin` marks a thread a plugin started (`HalC2.Plugins.Host`).
   # `watchesStoppedAt` is when the user's Stop ended its watches (`HalC2.PullRequests.Wakes`).
+  # `heavyUse` is what its agent keeps using a lot of (`HalC2.RunUse`).
   @optional_fields ~w(linkedPullRequest branchPullRequest activeOrderKey autoSettleDisabledAt historyOrigin
-                     lastSnoozeWakeAt moving movedTo plugin watchesStoppedAt)
+                     lastSnoozeWakeAt moving movedTo plugin watchesStoppedAt heavyUse titleFailed)
 
   @spec thread_shell(StreamState.t(), StreamState.t() | Timeline.resolve() | nil) :: map
   def thread_shell(%StreamState{} = state, source \\ nil) do
@@ -41,11 +43,12 @@ defmodule HalC2.Projection.Shell do
       |> Enum.filter(&(interruptible?(&1) or get(&1, "status") == "waiting"))
       |> latest_by(&(get(&1, "ordinal") || 0))
 
-    pending_request =
+    pending_requests =
       state
       |> StreamState.list("runtime-request")
       |> Enum.filter(&(get(&1, "status") == "pending"))
-      |> latest_by(&epoch_ms(get(&1, "createdAt")))
+      |> Enum.sort_by(&epoch_ms(get(&1, "createdAt")), :desc)
+      |> Enum.map(&request_summary/1)
 
     background =
       BackgroundWork.derive(
@@ -98,9 +101,7 @@ defmodule HalC2.Projection.Shell do
     |> Map.take(@optional_fields)
     |> json()
     |> Map.merge(error)
-    |> Map.merge(
-      if automatic_run?(state, latest_run), do: %{"latestRunAutomatic" => true}, else: %{}
-    )
+    |> Map.merge(woken(state, latest_run))
     |> Map.merge(
       if HalC2.Orchestration.Delegation.owes?(state), do: %{"owedResults" => true}, else: %{}
     )
@@ -115,6 +116,12 @@ defmodule HalC2.Projection.Shell do
     # Finished links beyond the row's share stay on the thread; readers that must see
     # every link (`HalC2.PullRequests.linked_threads/1`) read the thread when this is set.
     |> Map.merge(omitted)
+    # Only when the newest, which every row has, is not the only one.
+    |> Map.merge(
+      if match?([_, _ | _], pending_requests),
+        do: %{"pendingRuntimeRequests" => pending_requests},
+        else: %{}
+    )
     |> Map.merge(%{
       "createdBy" => get(thread, "createdBy"),
       "creationSource" => get(thread, "creationSource"),
@@ -141,13 +148,7 @@ defmodule HalC2.Projection.Shell do
       "activityRunStartedAt" =>
         get(activity_run, "startedAt") || get(activity_run, "requestedAt"),
       "status" => get(latest_run, "status") || "idle",
-      "pendingRuntimeRequest" =>
-        pending_request &&
-          %{
-            "id" => get(pending_request, "id"),
-            "kind" => get(pending_request, "kind"),
-            "createdAt" => get(pending_request, "createdAt")
-          },
+      "pendingRuntimeRequest" => List.first(pending_requests),
       # Thread detail owns message bodies; shell rows stay independent of transcript size.
       "latestVisibleMessage" => nil,
       "latestUserMessageAt" => get(latest_user_message, "updatedAt"),
@@ -253,18 +254,68 @@ defmodule HalC2.Projection.Shell do
   def cancelled_unstarted?(run),
     do: get(run, "status") == "cancelled" and get(run, "startedAt") == nil
 
-  # The latest run answers a message the MC sent for the agent (a notification, a delegated
-  # result), a wake rather than something the user wrote. Present only when true.
-  defp automatic_run?(_state, nil), do: false
+  # What the row says of a latest run the user did not send. `latestRunAutomatic`: it answers
+  # a message the MC sent for the agent (a notification, a delegated result).
+  # `latestRunWokenBy`: what started it, where the message tells. Each only when there is
+  # something to say.
+  defp woken(_state, nil), do: %{}
 
-  defp automatic_run?(state, run) do
+  defp woken(state, run) do
     case StreamState.get(state, "message")[get(run, "userMessageId")] do
       %{} = message ->
-        get(message, "notification") != nil or get(message, "delegatedCompletion") != nil
+        automatic? =
+          get(message, "notification") != nil or get(message, "delegatedCompletion") != nil
+
+        Map.merge(
+          if(automatic?, do: %{"latestRunAutomatic" => true}, else: %{}),
+          case woken_by(message) do
+            nil -> %{}
+            kind -> %{"latestRunWokenBy" => kind}
+          end
+        )
 
       _ ->
-        false
+        %{}
     end
+  end
+
+  # A restart's continuation is told by its id: its notification says `background_task`, for
+  # the TUIs that refuse a kind they do not know (`HalC2.Orchestration.Recovery`). A run the
+  # user resumed keeps the fields of the message it continues, and is the user's own.
+  defp woken_by(message) do
+    source = get(get(message, "notification") || %{}, "source") || %{}
+
+    cond do
+      match?("message:restart-continuation:" <> _, get(message, "id")) -> "restart"
+      get(message, "resumedRunId") != nil -> nil
+      get(message, "usageLimitContinuationOfRunId") != nil -> "usage_limit"
+      get(message, "scheduledTaskId") != nil -> "scheduled_task"
+      get(message, "delegatedCompletion") != nil -> "delegated_task"
+      get(source, "kind") == "system" -> nil
+      true -> get(source, "kind")
+    end
+  end
+
+  @doc """
+  What the thread of sidebar `row` waits on the user for, as its request summaries, newest
+  first. A provider's token refresh is a client's to answer, so it is not among them. An
+  older MC's row has the newest request alone.
+  """
+  @spec user_requests(map) :: [map]
+  def user_requests(row) do
+    requests = row["pendingRuntimeRequests"] || List.wrap(row["pendingRuntimeRequest"])
+    Enum.reject(requests, &(&1["kind"] == "auth_refresh"))
+  end
+
+  # `secret` only when it asks for one: no agent may answer that, so clients ask the user.
+  defp request_summary(request) do
+    summary = %{
+      "id" => get(request, "id"),
+      "kind" => get(request, "kind"),
+      "createdAt" => get(request, "createdAt")
+    }
+
+    if SecretRequests.secret?(request), do: Map.put(summary, "secret", true), else: summary
   end
 
   defp interruptible?(run), do: get(run, "status") in @interruptible

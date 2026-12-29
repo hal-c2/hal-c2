@@ -29,6 +29,7 @@ import {
   RuntimeRequestId,
   ScheduledTaskId,
   SpaceId,
+  SpaceDeckId,
   SpacePageId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -109,6 +110,8 @@ export const OrchestrationV2AppThreadLineage = Schema.Struct({
   parentThreadId: Schema.NullOr(ThreadId),
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
   rootThreadId: ThreadId,
+  /** A fork that opens beside its parent, and is in no list of its own. */
+  sideChat: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2AppThreadLineage = typeof OrchestrationV2AppThreadLineage.Type;
 
@@ -361,6 +364,21 @@ export const OrchestrationV2LimitRecoveryUpdate = Schema.Struct({
 );
 export type OrchestrationV2LimitRecoveryUpdate = typeof OrchestrationV2LimitRecoveryUpdate.Type;
 
+/** How much of a resource a thread's agent uses, of what the machine has or all agents may. */
+const OrchestrationV2ResourceUse = Schema.Struct({ used: Schema.Number, total: Schema.Number });
+
+/**
+ * What a thread's agent, with everything it started, keeps using a lot of (the MC's
+ * `HalC2.RunUse`), as measured when it crossed the line: cores, bytes, and processes of
+ * those all agents together may have. Resources that are not heavy are left out.
+ */
+export const OrchestrationV2HeavyUse = Schema.Struct({
+  cpu: Schema.optional(OrchestrationV2ResourceUse),
+  memory: Schema.optional(OrchestrationV2ResourceUse),
+  processes: Schema.optional(OrchestrationV2ResourceUse),
+});
+export type OrchestrationV2HeavyUse = typeof OrchestrationV2HeavyUse.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -384,6 +402,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   plugin: Schema.optional(Schema.NullOr(ThreadPluginMark)),
   /** The page this thread's agent was asked from (`space.page.askAgent`). */
   spacePage: Schema.optional(Schema.Struct({ spaceId: SpaceId, pageId: SpacePageId })),
+  /** The slide deck this thread's agent was asked on (`space.deck.askAgent`). */
+  spaceDeck: Schema.optional(Schema.Struct({ spaceId: SpaceId, deckId: SpaceDeckId })),
   activeProviderThreadId: Schema.NullOr(ProviderThreadId),
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   lineage: OrchestrationV2AppThreadLineage,
@@ -436,6 +456,10 @@ export const OrchestrationV2AppThread = Schema.Struct({
       }),
     ),
   ),
+  /** The request whose title could not be made; absent once a title is asked for or set again. */
+  titleFailed: Schema.optional(Schema.Struct({ requestId: CommandId })),
+  /** Absent while its agent uses no resource a lot, and from older MCs. */
+  heavyUse: Schema.optional(OrchestrationV2HeavyUse),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2AppThread = typeof OrchestrationV2AppThread.Type;
@@ -496,6 +520,8 @@ export const OrchestrationV2Run = Schema.Struct({
   ordinal: PositiveInt,
   providerInstanceId: ProviderInstanceId,
   modelSelection: ModelSelection,
+  /** What a steer moved the running run to, once its provider took it. */
+  steeredSelection: Schema.optional(ModelSelection),
   providerThreadId: Schema.NullOr(ProviderThreadId),
   userMessageId: MessageId,
   rootNodeId: Schema.NullOr(NodeId),
@@ -507,14 +533,34 @@ export const OrchestrationV2Run = Schema.Struct({
    * worktree that could not be set up holds it until they resume the queue or send.
    */
   queueHeld: Schema.optional(Schema.Boolean),
-  /** A run that set up the thread's worktree as it started. */
-  workspacePreparation: Schema.optional(Schema.Struct({ type: Schema.String })),
+  /**
+   * A run that set up the thread's worktree as it started, with what the launch asked for,
+   * so that the setup can be retried after a restart.
+   */
+  workspacePreparation: Schema.optional(
+    Schema.Struct({
+      type: Schema.String,
+      baseRef: Schema.optional(Schema.NullOr(Schema.String)),
+      branch: Schema.optional(Schema.NullOr(Schema.String)),
+      startFromOrigin: Schema.optional(Schema.NullOr(Schema.Boolean)),
+      fallbackBase: Schema.optional(Schema.NullOr(Schema.Boolean)),
+    }),
+  ),
   /**
    * A queued user message's: whether its model is the user's pick. A pick gives way to
    * a later change of the thread's, and then the run names the thread's choice. Absent
    * on the MC's own messages, which keep what they name.
    */
   selectionPicked: Schema.optional(Schema.Boolean),
+  /**
+   * The mode the run's message was sent in, which the run keeps from the queue to its
+   * end whatever the thread's mode becomes. A run whose message named none has none until it
+   * starts, and then keeps the thread's as it did. A mode the user picks once the run is over
+   * removes it, as that is what a Resume of the run works in.
+   */
+  interactionMode: Schema.optional(ProviderInteractionMode),
+  /** True when `interactionMode` is the thread's as the run started, its message having named none. */
+  interactionModeFromThread: Schema.optional(Schema.Boolean),
   /**
    * The run started a fresh session: its agent was given nothing from before it, and clients
    * draw a "New session" divider above it. A queued run says nothing yet; its message's
@@ -707,6 +753,14 @@ export const OrchestrationV2Subagent = Schema.Struct({
   ]),
   progress: Schema.optional(Schema.String),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
+  // Where an app-owned task's thread works; a null worktreePath is the project's own
+  // checkout. Absent while its worktree is still being made, and on older records.
+  checkout: Schema.optional(
+    Schema.Struct({
+      worktreePath: Schema.NullOr(FolderPath),
+      branch: Schema.NullOr(Schema.String),
+    }),
+  ),
   result: Schema.NullOr(Schema.String),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   // A provider subagent resumed after it stopped: when it started working again, and
@@ -970,6 +1024,12 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
    * the turn is also marked `givenHistory`, which has it leave the provider's thread.
    */
   noInput: Schema.optional(Schema.Boolean),
+  /**
+   * What the provider's conversation holds of the thread's messages as of the turn (Claude):
+   * the pages of its PDF documents, and the bytes of its files, as base64, and text. The next
+   * message's PDFs go as documents while there is room beside it.
+   */
+  conversationLoad: Schema.optional(Schema.Struct({ pages: Schema.Int, bytes: Schema.Int })),
   ordinal: PositiveInt,
   status: Schema.Literals([
     "pending",
@@ -1043,6 +1103,8 @@ export const OrchestrationV2Notification = Schema.Struct({
       // Link keys (`host/repository#number`) of the pull requests that changed.
       pullRequests: Schema.Array(TrimmedNonEmptyString),
     }),
+    // HAL-C2 itself, such as a resumed thread.
+    Schema.Struct({ kind: Schema.Literal("system") }),
   ]),
   // Item status describes this timeline record; outcome describes the reported work.
   outcome: Schema.Literals(["completed", "failed", "cancelled", "updated", "unknown"]),
@@ -1346,15 +1408,25 @@ export const OrchestrationV2WebSearchResult = Schema.Struct({
 });
 export type OrchestrationV2WebSearchResult = typeof OrchestrationV2WebSearchResult.Type;
 
+/**
+ * On the message a new model or effort took effect with: what changed, ready to show
+ * above it ("High → Low").
+ */
+const OrchestrationV2SelectionChangeFields = {
+  selectionChange: Schema.optional(Schema.String),
+} as const;
+
 export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
+    ...OrchestrationV2SelectionChangeFields,
     type: Schema.Literal("notification"),
     ...OrchestrationV2Notification.fields,
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
     ...OrchestrationV2CreationFields,
+    ...OrchestrationV2SelectionChangeFields,
     type: Schema.Literal("user_message"),
     messageId: MessageId,
     scheduledTaskId: Schema.optional(ScheduledTaskId),
@@ -1407,6 +1479,10 @@ export const OrchestrationV2TurnItem = Schema.Union([
     additions: Schema.optional(NonNegativeInt),
     deletions: Schema.optional(NonNegativeInt),
     diffStr: Schema.optional(Schema.String),
+    /** Whether `getFileChangeDiff` has this change's diff; `status` says if it was made. */
+    hasDiff: Schema.optional(Schema.Boolean),
+    /** What the tool said of a change that failed. */
+    failure: Schema.optional(Schema.String),
     oldStr: Schema.optional(Schema.String),
     newStr: Schema.optional(Schema.String),
     changes: Schema.optional(Schema.Array(OrchestrationV2FileChangeDetail)),
@@ -1807,10 +1883,21 @@ export type OrchestrationV2ShellThreadStatus = typeof OrchestrationV2ShellThread
 export const OrchestrationV2PendingRuntimeRequestSummary = Schema.Struct({
   id: RuntimeRequestId,
   kind: OrchestrationV2RuntimeRequest.fields.kind,
+  // It asks for a secret, which no agent may answer. Absent from older MCs.
+  secret: Schema.optional(Schema.Boolean),
   createdAt: Schema.DateTimeUtc,
 });
 export type OrchestrationV2PendingRuntimeRequestSummary =
   typeof OrchestrationV2PendingRuntimeRequestSummary.Type;
+
+export const OrchestrationV2SideChatSummary = Schema.Struct({
+  threadId: ThreadId,
+  title: Schema.String,
+  createdAt: Schema.DateTimeUtc,
+  /** What it waits on the user for, newest first; an answer goes to `threadId`. */
+  pendingRuntimeRequests: Schema.Array(OrchestrationV2PendingRuntimeRequestSummary),
+});
+export type OrchestrationV2SideChatSummary = typeof OrchestrationV2SideChatSummary.Type;
 
 export const OrchestrationV2LatestVisibleMessageSummary = Schema.Struct({
   id: MessageId,
@@ -1857,6 +1944,12 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   /** True when the latest run was an automatic wake (the agent resuming on its own); omitted otherwise. */
   latestRunAutomatic: Schema.optional(Schema.Boolean),
   /**
+   * What started the latest run when the user did not: `monitor`, `background_command`,
+   * `background_task`, `delegated_task`, `pull_request`, `scheduled_task`, `usage_limit` or
+   * `restart`; omitted otherwise. A string, so a client reads a kind it does not know as some wake.
+   */
+  latestRunWokenBy: Schema.optional(Schema.String),
+  /**
    * True while a task the thread delegated has not ended, its result has not reached the thread,
    * or the thread's goal waits for one (`goalWaits`); omitted otherwise.
    */
@@ -1885,6 +1978,13 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   lastErrorCode: Schema.optional(Schema.NullOr(Schema.String)),
   usageLimitResetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   pendingRuntimeRequest: Schema.NullOr(OrchestrationV2PendingRuntimeRequestSummary),
+  // Every pending request, newest first, when `pendingRuntimeRequest` is not the only one:
+  // an approval still waits under a question asked since. Absent from older MCs.
+  pendingRuntimeRequests: Schema.optional(
+    Schema.Array(OrchestrationV2PendingRuntimeRequestSummary),
+  ),
+  /** The thread's side chats, oldest first, which have no row of their own; omitted when it has none. */
+  sideChats: Schema.optional(Schema.Array(OrchestrationV2SideChatSummary)),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummary),
   latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtc),
   // The latest message the user typed: not an agent's, a schedule's, a wake's or a
@@ -1946,6 +2046,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
       }),
     ),
   ),
+  /** As `OrchestrationV2AppThread.titleFailed`. */
+  titleFailed: Schema.optional(Schema.Struct({ requestId: CommandId })),
   /** An MC is moving the thread to this machine of its cluster (`HalC2.ThreadMove`). */
   moving: Schema.optional(Schema.NullOr(OrchestrationV2ThreadMoveTarget)),
   /**
@@ -1957,6 +2059,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   plugin: Schema.optional(Schema.NullOr(ThreadPluginMark)),
   /** When the user's Stop ended the thread's pull request watches, until its next run. */
   watchesStoppedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  /** As `OrchestrationV2AppThread.heavyUse`. */
+  heavyUse: Schema.optional(OrchestrationV2HeavyUse),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;
@@ -1969,9 +2073,19 @@ export const OrchestrationV2ThreadShellSnapshot = Schema.Struct({
 });
 export type OrchestrationV2ThreadShellSnapshot = typeof OrchestrationV2ThreadShellSnapshot.Type;
 
+/** How many settled threads of a project the MC holds that this shell does not. */
+export const OrchestrationV2SettledLeftOut = Schema.Struct({
+  projectId: ProjectId,
+  /** Of the threads plugins started, which are counted apart from the user's. */
+  plugin: Schema.Boolean,
+  count: PositiveInt,
+});
+export type OrchestrationV2SettledLeftOut = typeof OrchestrationV2SettledLeftOut.Type;
+
 export const OrchestrationV2ShellSnapshot = Schema.Struct({
   ...OrchestrationV2ThreadShellSnapshot.fields,
   projects: Schema.Array(OrchestrationProjectShell),
+  settledLeftOut: Schema.optionalKey(Schema.Array(OrchestrationV2SettledLeftOut)),
 });
 export type OrchestrationV2ShellSnapshot = typeof OrchestrationV2ShellSnapshot.Type;
 
@@ -2010,6 +2124,11 @@ export const OrchestrationV2ShellStreamItem = Schema.Union([
     sequence: NonNegativeInt,
     location: Schema.Literals(["active", "archive"]),
     threadId: ThreadId,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("settled.leftOut"),
+    sequence: NonNegativeInt,
+    leftOut: Schema.Array(OrchestrationV2SettledLeftOut),
   }),
 ]);
 export type OrchestrationV2ShellStreamItem = typeof OrchestrationV2ShellStreamItem.Type;
@@ -2183,12 +2302,14 @@ const OrchestrationV2TurnItemJsonBaseFields = {
 export const OrchestrationV2TurnItemJson = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
+    ...OrchestrationV2SelectionChangeFields,
     type: Schema.Literal("notification"),
     ...OrchestrationV2Notification.fields,
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
     ...OrchestrationV2CreationFields,
+    ...OrchestrationV2SelectionChangeFields,
     type: Schema.Literal("user_message"),
     messageId: MessageId,
     scheduledTaskId: Schema.optional(ScheduledTaskId),
@@ -2241,6 +2362,10 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     additions: Schema.optional(NonNegativeInt),
     deletions: Schema.optional(NonNegativeInt),
     diffStr: Schema.optional(Schema.String),
+    /** Whether `getFileChangeDiff` has this change's diff; `status` says if it was made. */
+    hasDiff: Schema.optional(Schema.Boolean),
+    /** What the tool said of a change that failed. */
+    failure: Schema.optional(Schema.String),
     oldStr: Schema.optional(Schema.String),
     newStr: Schema.optional(Schema.String),
     changes: Schema.optional(Schema.Array(OrchestrationV2FileChangeDetail)),
@@ -2469,6 +2594,15 @@ export const OrchestrationV2PendingRuntimeRequestSummaryJson =
 export type OrchestrationV2PendingRuntimeRequestSummaryJson =
   typeof OrchestrationV2PendingRuntimeRequestSummaryJson.Type;
 
+export const OrchestrationV2SideChatSummaryJson = OrchestrationV2SideChatSummary.mapFields(
+  (fields) => ({
+    ...fields,
+    createdAt: Schema.DateTimeUtcFromString,
+    pendingRuntimeRequests: Schema.Array(OrchestrationV2PendingRuntimeRequestSummaryJson),
+  }),
+);
+export type OrchestrationV2SideChatSummaryJson = typeof OrchestrationV2SideChatSummaryJson.Type;
+
 export const OrchestrationV2LatestVisibleMessageSummaryJson =
   OrchestrationV2LatestVisibleMessageSummary.mapFields((fields) => ({
     ...fields,
@@ -2484,6 +2618,10 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   latestRunCompletedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   pendingRuntimeRequest: Schema.NullOr(OrchestrationV2PendingRuntimeRequestSummaryJson),
+  pendingRuntimeRequests: Schema.optional(
+    Schema.Array(OrchestrationV2PendingRuntimeRequestSummaryJson),
+  ),
+  sideChats: Schema.optional(Schema.Array(OrchestrationV2SideChatSummaryJson)),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummaryJson),
   latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   latestUserAuthoredMessageAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
@@ -2943,6 +3081,12 @@ export const OrchestrationV2Command = Schema.Union([
     modelSelection: Schema.optional(ModelSelection),
     /** The thread's selectionRevision the user's choice was made against (selection-stale when moved past). */
     selectionBase: Schema.optional(NonNegativeInt),
+    /**
+     * The mode the message's own run works in, however long it waits. The thread's mode
+     * stays as it is. Left out, the run takes the thread's mode as it starts; a steer joins
+     * the running turn in that turn's mode.
+     */
+    interactionMode: Schema.optional(ProviderInteractionMode),
     sourcePlanRef: Schema.optional(Schema.Struct({ threadId: ThreadId, planId: PlanId })),
     restartContinuationOfRunId: Schema.optional(RunId),
     usageLimitContinuationOfRunId: Schema.optional(RunId),
@@ -3125,6 +3269,12 @@ export const OrchestrationV2Command = Schema.Union([
     targetThreadId: ThreadId,
     sourcePoint: OrchestrationV2ThreadForkSourcePoint,
     title: Schema.optional(TrimmedNonEmptyString),
+    /** Makes a side chat: a fork beside the thread, in no list. Needs the `sideChats` capability. */
+    sideChat: Schema.optional(Schema.Boolean),
+    /** What a side chat runs in and on, instead of what its thread does; other forks take none. */
+    runtimeMode: Schema.optional(RuntimeMode),
+    interactionMode: Schema.optional(ProviderInteractionMode),
+    modelSelection: Schema.optional(ModelSelection),
     createdAt: Schema.optional(Schema.DateTimeUtc),
   }),
   Schema.Struct({
@@ -3214,6 +3364,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getTurnDiff: "orchestration.getTurnDiff",
   getFullThreadDiff: "orchestration.getFullThreadDiff",
   getCommandOutput: "orchestration.getCommandOutput",
+  getFileChangeDiff: "orchestration.getFileChangeDiff",
   searchThread: "orchestration.searchThread",
   searchThreads: "orchestration.searchThreads",
   getArchivedShellSnapshot: "orchestration.getArchivedShellSnapshot",
@@ -3346,6 +3497,8 @@ export const OrchestrationV2SubscribeShellInput = Schema.Struct({
    * threads it did not send, as of that send. Later changes come as usual, a left-out
    * thread's included: the count still holds such a thread, so a client subtracts one
    * for each settled row of that project it later receives that the full send left out.
+   * `settledPluginLeftOut` counts the threads plugins started the same way: they are
+   * limited apart from the user's. `hal-c2.settledThreads` reads what was left out.
    * Without it every row is sent.
    */
   settledLimit: Schema.optionalKey(PositiveInt),
@@ -3375,6 +3528,17 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
 });
 export type OrchestrationV2SubscribeThreadInput = typeof OrchestrationV2SubscribeThreadInput.Type;
 
+/**
+ * The run at the start of a bounded window, when the window starts inside it: it is
+ * known, and `missingItems` of its turn items come with the earlier history. Absent
+ * when every run the window holds is whole.
+ */
+export const OrchestrationV2PartialRun = Schema.Struct({
+  runId: RunId,
+  missingItems: NonNegativeInt,
+});
+export type OrchestrationV2PartialRun = typeof OrchestrationV2PartialRun.Type;
+
 export const OrchestrationV2ThreadDetailSnapshot = Schema.Struct({
   snapshotSequence: NonNegativeInt,
   projection: OrchestrationV2ThreadProjection,
@@ -3385,6 +3549,7 @@ export const OrchestrationV2ThreadDetailSnapshot = Schema.Struct({
    */
   historyCursor: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   hasMoreHistory: Schema.optionalKey(Schema.Boolean),
+  partialRun: Schema.optionalKey(OrchestrationV2PartialRun),
   /**
    * Max local turn ordinal from the authoritative full projection at snapshot
    * time. Optional for backward-compatible warm cache entries.
@@ -3407,6 +3572,7 @@ export const OrchestrationV2ThreadStreamItem = Schema.Union([
      */
     historyCursor: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
     hasMoreHistory: Schema.optionalKey(Schema.Boolean),
+    partialRun: Schema.optionalKey(OrchestrationV2PartialRun),
     latestLocalTurnOrdinal: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
     payloadBudgetExceeded: Schema.optionalKey(Schema.Boolean),
   }),
@@ -3426,6 +3592,12 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
     message: Schema.String,
     detail: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
+    /**
+     * What went wrong in full, for a client to open from the short `message`. The MC
+     * sends it in its `rpc.error` detail, which carries this error's `_tag`, for a
+     * command its own storage failed.
+     */
+    explanation: Schema.optional(Schema.String),
   },
 ) {}
 
@@ -3453,6 +3625,8 @@ export class OrchestrationV2ThreadLaunchError extends Schema.TaggedError<Orchest
     projectId: ProjectId,
     message: Schema.String,
     cause: Schema.optional(Schema.Defect()),
+    /** As `OrchestrationV2DispatchCommandError`'s. */
+    explanation: Schema.optional(Schema.String),
   },
 ) {}
 
@@ -3490,6 +3664,25 @@ export const OrchestrationV2GetCommandOutputResult = Schema.Struct({
 });
 export type OrchestrationV2GetCommandOutputResult =
   typeof OrchestrationV2GetCommandOutputResult.Type;
+
+/**
+ * The unified diff of one tool call, for a `file_change` item with `hasDiff`: every file of the
+ * call, each under its own `diff --git` header. It is what the call changed only once the item is
+ * `completed`; until then, and for one that failed or was stopped, it is what the call set out to
+ * change, and a client says so. An item without `hasDiff` is answered with an error.
+ */
+export const OrchestrationV2GetFileChangeDiffInput = Schema.Struct({
+  threadId: ThreadId,
+  itemId: TurnItemId,
+});
+export type OrchestrationV2GetFileChangeDiffInput =
+  typeof OrchestrationV2GetFileChangeDiffInput.Type;
+
+export const OrchestrationV2GetFileChangeDiffResult = Schema.Struct({
+  diff: Schema.String,
+});
+export type OrchestrationV2GetFileChangeDiffResult =
+  typeof OrchestrationV2GetFileChangeDiffResult.Type;
 
 export const OrchestrationV2GetWorkflowScriptInput = Schema.Struct({
   threadId: ThreadId,
@@ -3606,6 +3799,10 @@ export const OrchestrationV2RpcSchemas = {
   getCommandOutput: {
     input: OrchestrationV2GetCommandOutputInput,
     output: OrchestrationV2GetCommandOutputResult,
+  },
+  getFileChangeDiff: {
+    input: OrchestrationV2GetFileChangeDiffInput,
+    output: OrchestrationV2GetFileChangeDiffResult,
   },
   getArchivedShellSnapshot: {
     input: Schema.Struct({}),

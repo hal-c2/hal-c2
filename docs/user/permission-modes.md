@@ -8,7 +8,8 @@ approvals still showing.
 Set the default for new threads in **Settings › General › New threads › Permissions**.
 Projects can override the environment default. New threads use this setting rather than the
 mode of the thread you were viewing. The initial default is **Full access**; existing threads
-and modes you choose in a draft keep their permissions.
+and modes you choose in a draft keep their permissions. An administrator can limit the modes a
+machine allows ([Managed policy](./managed-policy.md#the-most-permission-a-thread-may-have)).
 
 | Mode                  | Behavior                                                                              |
 | --------------------- | ------------------------------------------------------------------------------------- |
@@ -36,6 +37,10 @@ running still ask, and extra permissions you approve last only until the turn en
 ends when the Codex session ends, when HAL-C2 restarts, and as soon as you change the permission
 mode, even if you change it back. An agent that approves its own subagent's request approves only
 that one.
+
+Claude's own safety checks still ask in **Full access**, for example about a delete whose path could
+turn out empty. When such a check names a safer way to write the delete, HAL-C2 has Claude write it
+that way instead of asking you. If Claude sends the same command again, you are asked.
 
 Antigravity can still send native approval requests in **Full access**. It only offers remembered
 approvals for actions that support them.

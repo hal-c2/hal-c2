@@ -3,6 +3,8 @@ import {
   OrchestrationV2AppThread,
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2ShellStreamItem,
+  OrchestrationV2ThreadShell,
   OrchestrationV2TurnItem,
   WS_METHODS,
 } from "@hal-c2/contracts";
@@ -13,13 +15,14 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { refusedFolderOwner } from "../operations/projects.ts";
-import { v2Projection, v2ThreadId } from "../state/orchestrationV2TestFixtures.ts";
+import { v2Projection, v2ThreadId, v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
 import {
   ClusterDisconnectedError,
   ClusterRpcError,
   type ClusterSocket,
   type ShapeFrame,
   type StreamResumePoint,
+  type WindowCut,
 } from "./clusterSocket.ts";
 import { makeV3Session, ThreadResumes } from "./session.ts";
 
@@ -126,6 +129,72 @@ describe("makeV3Session", () => {
     }),
   );
 
+  it.effect("asks the MC for a method it has nothing of its own to do for", () =>
+    Effect.gen(function* () {
+      const commit = {
+        sha: "a1b2c3d",
+        subject: "Round the tax",
+        authorName: "Sam",
+        committedAt: "2026-01-02T03:04:05+00:00",
+      };
+      const listed = { commits: [commit], truncated: false, baseRef: "main" };
+      const { socket, calls } = socketAnswering(() => Promise.resolve(listed));
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      const input = { cwd: "/work/shop" };
+
+      const commits = yield* session.client[WS_METHODS.reviewGetBranchCommits](input as never);
+
+      expect(commits).toEqual(listed);
+      const [method, payload] = [WS_METHODS.reviewGetBranchCommits, input];
+      expect(calls).toEqual([{ environment: ENVIRONMENT, method, payload }]);
+    }),
+  );
+
+  it.effect("sends the MC what the terminal asks of a call, a project and a setup", () =>
+    Effect.gen(function* () {
+      const { socket, calls } = socketAnswering(() => Promise.resolve(null));
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      const methods = [
+        ORCHESTRATION_V2_WS_METHODS.getCommandOutput,
+        ORCHESTRATION_V2_WS_METHODS.getFileChangeDiff,
+        WS_METHODS.projectsCreateNew,
+        WS_METHODS.worktreeSetupRetry,
+      ] as const;
+
+      for (const method of methods)
+        yield* Effect.exit(session.client[method]({} as never) as Effect.Effect<unknown, Error>);
+
+      expect(calls.map(({ method }) => method)).toEqual([...methods]);
+    }),
+  );
+
+  it.effect("keeps the contract's own error of such a method, else the MC's words", () =>
+    Effect.gen(function* () {
+      const detail = {
+        _tag: "ReviewCommitUnavailableError",
+        operation: "review.getCommitDiff",
+        cwd: "/work/shop",
+        reason: "parent-missing",
+        detail: "The clone ends at a1b2c3d.",
+      };
+      let failure: Error = new ClusterRpcError("refused", detail);
+      const { socket } = socketAnswering(() => Promise.reject(failure));
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      const ask = session.client[WS_METHODS.reviewGetCommitDiff]({} as never);
+
+      expect(yield* Effect.flip(ask)).toMatchObject({
+        _tag: "ReviewCommitUnavailableError",
+        reason: "parent-missing",
+        message: "The clone ends at a1b2c3d.",
+      });
+      for (failure of [
+        new ClusterRpcError("the MC's words", undefined),
+        new ClusterDisconnectedError("disconnected", true),
+      ])
+        expect(yield* Effect.flip(ask)).toBe(failure as never);
+    }),
+  );
+
   it.effect("tells a call the connection was lost under from one the MC refused", () =>
     Effect.gen(function* () {
       const lost = new ClusterDisconnectedError("disconnected");
@@ -190,6 +259,45 @@ describe("makeV3Session", () => {
     );
   }
 
+  it.effect("follows the installation of an instance's runtime on its own MC", () =>
+    Effect.gen(function* () {
+      const state = {
+        driver: "antigravity",
+        operationId: "op-1",
+        phase: "downloading",
+        downloadedBytes: 5,
+        totalBytes: 10,
+        version: "1.2.0",
+        installedVersion: null,
+        canRemove: false,
+        message: null,
+      };
+      const { socket } = socketAnswering(async () => null);
+      const shapes: unknown[] = [];
+      const session = yield* makeV3Session({
+        environmentId: ENVIRONMENT,
+        socket: {
+          ...socket,
+          subscribe: (shape: { type: string }, listener: (frame: ShapeFrame) => void) => {
+            if (shape.type !== "providerInstall") return socket.subscribe(shape as never, listener);
+            shapes.push(shape);
+            queueMicrotask(() =>
+              listener({ t: "providerInstall", state } as unknown as ShapeFrame),
+            );
+            return () => {};
+          },
+        } as unknown as ClusterSocket,
+      });
+
+      const told = yield* session.client[WS_METHODS.providerInstallSubscribe]({
+        instanceId: "work",
+      } as never).pipe(Stream.take(1), Stream.runCollect);
+
+      expect([...told]).toEqual([state]);
+      expect(shapes).toEqual([{ type: "providerInstall", mc: "hal_c2@here", instanceId: "work" }]);
+    }),
+  );
+
   it.effect("asks its own MC where another machine's file is here", () =>
     Effect.gen(function* () {
       const { socket, calls } = socketAnswering(async () => ({
@@ -240,7 +348,8 @@ describe("makeV3Session", () => {
         const other = yield* update({ threadTitleInstructions: "Short" }, () => ({}));
         expect(other.written).toHaveLength(1);
         expect(other.written[0]).not.toHaveProperty("sourceControlHosts");
-        expect(other.written[0]?.threadTitleInstructions).toBe("Short");
+        // Nor does it save the defaults of what nobody changed.
+        expect(other.written).toEqual([{ threadTitleInstructions: "Short" }]);
 
         const hosts = yield* update({ sourceControlHosts: change }, () => ({
           sourceControlHostTokens: true,
@@ -370,6 +479,45 @@ describe("makeV3Session", () => {
         ["ready", 1],
         ["ready", 2],
       ]);
+    }),
+  );
+
+  it.effect("tells the user's own keybinding rules apart from the defaults", () =>
+    Effect.gen(function* () {
+      const rule = { key: "ctrl+shift+n", command: "chat.new" };
+      // The MC keeps any command it is given; one of a later release is still the user's.
+      const later = { key: "ctrl+shift+y", command: "chat.fromTheFuture", when: "!terminalFocus" };
+      const socket = {
+        subscribe: (_shape: unknown, listener: (frame: ShapeFrame) => void) => {
+          queueMicrotask(() => {
+            const config = { ...CONFIG, keybindingRules: [rule] };
+            listener({ t: "config", mc: "hal_c2@here", config });
+            listener({ t: "config.keybindings", rules: [rule, { key: 1 }, later] });
+            listener({ t: "config.keybindings", rules: [] });
+          });
+          return () => {};
+        },
+      } as unknown as ClusterSocket;
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+
+      const events = yield* session.client[WS_METHODS.subscribeServerConfig]({} as never).pipe(
+        Stream.take(3),
+        Stream.runCollect,
+      );
+
+      const told = Array.from(events, (event) =>
+        event.type === "snapshot"
+          ? event.config
+          : event.type === "keybindingsUpdated"
+            ? event.payload
+            : null,
+      );
+      expect(told.map((config) => config?.keybindingRules as unknown)).toEqual([
+        [rule],
+        [rule, later],
+        [],
+      ]);
+      for (const config of told) expect(config!.keybindings.length).toBeGreaterThan(1);
     }),
   );
 
@@ -574,7 +722,7 @@ describe("makeV3Session thread resumes", () => {
   ) as Record<string, unknown>;
 
   /** A socket whose thread stream sends a snapshot at offset 9 and an event at 12. */
-  function socketStreaming() {
+  function socketStreaming(window: { readonly floor: number | null; readonly cut?: WindowCut }) {
     const resumes: Array<StreamResumePoint | undefined> = [];
     const socket = {
       subscribe: (_shape: unknown, listener: (frame: ShapeFrame) => void) => {
@@ -596,14 +744,14 @@ describe("makeV3Session thread resumes", () => {
             part: 0,
             done: true,
             offset: 9,
-            floor: null,
+            ...window,
           });
           listener({ t: "events", offset: 12, events: [[12, "thread", v2ThreadId, {}, 12]] });
         });
         return {
           unsubscribe: () => {},
           more: () => true,
-          resumePoint: () => ({ offset: 12, floor: null, handle: "log-1" }),
+          resumePoint: () => ({ offset: 12, ...window, handle: "log-1" }),
         };
       },
     } as unknown as ClusterSocket;
@@ -627,7 +775,7 @@ describe("makeV3Session thread resumes", () => {
 
   it.effect("carries a replaced session's stream on when the thread state holds all of it", () =>
     Effect.gen(function* () {
-      const { socket, resumes } = socketStreaming();
+      const { socket, resumes } = socketStreaming({ floor: null });
       const store = new ThreadResumes();
       yield* subscribe(socket, store, {});
       yield* subscribe(socket, store, { afterSequence: 12 });
@@ -637,11 +785,218 @@ describe("makeV3Session thread resumes", () => {
 
   it.effect("loads the thread again when the thread state is behind the stream", () =>
     Effect.gen(function* () {
-      const { socket, resumes } = socketStreaming();
+      const { socket, resumes } = socketStreaming({ floor: null });
       const store = new ThreadResumes();
       yield* subscribe(socket, store, {});
       yield* subscribe(socket, store, { afterSequence: 9 });
       expect(resumes).toEqual([undefined, undefined]);
     }),
+  );
+
+  it.effect("carries on a stream that starts inside a run from where it starts", () =>
+    Effect.gen(function* () {
+      const cut = { run: "run-2", from: 40, keep: ["message-1"], items: 450 };
+      const { socket, resumes } = socketStreaming({ floor: 7, cut });
+      const store = new ThreadResumes();
+      const [first] = yield* subscribe(socket, store, {});
+      expect(first).toMatchObject({
+        kind: "snapshot",
+        historyCursor: "7",
+        partialRun: { runId: "run-2", missingItems: 450 },
+      });
+      yield* subscribe(socket, store, { afterSequence: 12 });
+      expect(resumes).toEqual([undefined, { offset: 12, floor: 7, cut, handle: "log-1" }]);
+    }),
+  );
+});
+
+const encodedShell = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ThreadShell))(
+  v2ThreadShell,
+) as Record<string, unknown>;
+
+describe("the settled threads a shell leaves out", () => {
+  const MC = "hal_c2@here";
+  const shellRow = (id: string) => {
+    const at = `2026-01-0${id === "newest" ? 2 : 1}T00:00:00.000Z`;
+    return [MC, id, "thread", { ...encodedShell, id, settledOverride: "settled", settledAt: at }];
+  };
+  const projectId = v2ThreadShell.projectId;
+  const NONE = { settledLeftOut: {}, settledPluginLeftOut: {} };
+
+  /** An MC whose shell leaves three settled threads out; `whole` sends its rows again. */
+  const leavingOut = (
+    settledThreads: boolean,
+    answer: (payload: Record<string, unknown>, call: number) => unknown,
+  ) => {
+    let calls = 0;
+    const { socket, calls: asked } = socketAnswering(
+      async (_method, payload) => answer(payload as Record<string, unknown>, ++calls),
+      () => ({ settledThreads }),
+    );
+    const limits: Array<number | undefined> = [];
+    let listener: (frame: ShapeFrame) => void = () => {};
+    const whole = () =>
+      listener({
+        t: "shell",
+        mcs: [
+          {
+            mc: MC,
+            epoch: "e1",
+            rev: 1,
+            ...(settledThreads ? { ...NONE, settledLeftOut: { [projectId]: 3 } } : {}),
+          },
+        ],
+        rows: [shellRow("newest")],
+      } as unknown as ShapeFrame);
+    const shellSocket = {
+      ...socket,
+      subscribeShell: (onFrame: typeof listener, _have: unknown, limit?: number) => {
+        limits.push(limit);
+        listener = onFrame;
+        queueMicrotask(whole);
+        return () => {};
+      },
+    } as unknown as ClusterSocket;
+    return { socket: shellSocket, asked, limits, whole };
+  };
+  const shellOf = (session: Effect.Success<ReturnType<typeof makeV3Session>>) =>
+    (
+      session.client[ORCHESTRATION_V2_WS_METHODS.subscribeShell] as unknown as (
+        request: unknown,
+      ) => Stream.Stream<OrchestrationV2ShellStreamItem>
+    )({});
+  const said = (item: OrchestrationV2ShellStreamItem) =>
+    item.kind === "settled.leftOut"
+      ? item.leftOut.map(({ count }) => count)
+      : item.kind === "thread.updated"
+        ? item.thread.id
+        : item.kind;
+
+  it.effect("reach the open shell once read, with what is still left out", () =>
+    Effect.gen(function* () {
+      const { socket, asked, limits } = leavingOut(true, () => ({
+        ...NONE,
+        rows: [shellRow("older")],
+        settledLeftOut: { [projectId]: 2 },
+      }));
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      const ask = { projectIds: [projectId], plugin: false, limit: 1 };
+      const items = yield* shellOf(session).pipe(
+        Stream.tap((item) =>
+          item.kind === "settled.leftOut" && item.leftOut[0]?.count === 3
+            ? Effect.orDie(session.readSettled!(ask)).pipe(
+                Effect.map((ids) => expect(ids).toEqual(["older"])),
+              )
+            : Effect.void,
+        ),
+        Stream.take(5),
+        Stream.runCollect,
+      );
+      expect([...items].map(said)).toEqual(["snapshot", "synchronized", [3], "older", [2]]);
+      expect(limits).toEqual([25]);
+      expect(asked.map(({ method, payload }) => ({ method, payload }))).toEqual([
+        {
+          method: "hal-c2.settledThreads",
+          payload: {
+            shelves: [[projectId, false, "2026-01-02T00:00:00.000Z", "newest"]],
+            limit: 1,
+          },
+        },
+      ]);
+    }),
+  );
+
+  it.effect("are asked for again when the rows were sent whole while they were read", () =>
+    Effect.gen(function* () {
+      const mc = leavingOut(true, (_payload, call) => {
+        if (call === 1) mc.whole();
+        return { ...NONE, rows: [shellRow(`answer-${call}`)], settledLeftOut: { [projectId]: 2 } };
+      });
+      const session = yield* makeV3Session({ socket: mc.socket, environmentId: ENVIRONMENT });
+      const ask = { projectIds: [projectId], plugin: false, limit: 1 };
+      let reading = false;
+      const items = yield* shellOf(session).pipe(
+        Stream.tap((item) => {
+          if (item.kind !== "settled.leftOut" || reading) return Effect.void;
+          reading = true;
+          return Effect.orDie(session.readSettled!(ask));
+        }),
+        Stream.takeUntil((item) => item.kind === "thread.updated"),
+        Stream.runCollect,
+      );
+      expect([...items].map(said).at(-1)).toBe("answer-2");
+      expect(mc.asked).toHaveLength(2);
+    }),
+  );
+
+  it.effect("are never asked of an MC that leaves none out", () =>
+    Effect.gen(function* () {
+      const { socket, asked, limits } = leavingOut(false, () => null);
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      yield* shellOf(session).pipe(Stream.take(1), Stream.runDrain);
+      yield* session.readSettled!({ query: "bill" });
+      expect(limits).toEqual([undefined]);
+      expect(asked).toEqual([]);
+    }),
+  );
+});
+
+describe("the shell of another machine of the cluster", () => {
+  const PEER = "hal_c2@there";
+  const row = (mc: string, id: string) => [mc, id, "thread", { ...encodedShell, id }];
+  const mcs = [
+    { mc: "hal_c2@here", online: true, environment: { environmentId: "env-here" } },
+    { mc: PEER, online: false, environment: { environmentId: "env-there" } },
+  ].map((entry) => ({ ...entry, epoch: "e1", rev: 1, reset: true }));
+
+  it.effect("is told as the MC last heard it, and again when it changes", () =>
+    Effect.gen(function* () {
+      let listener: (frame: ShapeFrame) => void = () => {};
+      const send = (frame: unknown) => listener(frame as ShapeFrame);
+      const { socket } = socketAnswering(
+        async () => null,
+        () => ({}),
+      );
+      const shellSocket = {
+        ...socket,
+        subscribeShell: (onFrame: typeof listener) => {
+          listener = onFrame;
+          queueMicrotask(() =>
+            send({ t: "shell", mcs, rows: [row("hal_c2@here", "ours"), row(PEER, "theirs")] }),
+          );
+          return () => {};
+        },
+      } as unknown as ClusterSocket;
+      const session = yield* makeV3Session({ socket: shellSocket, environmentId: ENVIRONMENT });
+      const subscribeShell = session.client[
+        ORCHESTRATION_V2_WS_METHODS.subscribeShell
+      ] as unknown as (request: unknown) => Stream.Stream<OrchestrationV2ShellStreamItem>;
+      yield* Effect.forkScoped(Stream.runDrain(subscribeShell({})));
+
+      const heard: string[][] = [];
+      yield* session.peerShell!("env-there").pipe(
+        Stream.tap(({ threads }) =>
+          Effect.sync(() => {
+            heard.push(threads.map((thread) => thread.id as string));
+            if (heard.length > 1) return;
+            // Only what changes on that machine is told again.
+            const changed = { t: "shell.rows", epoch: "e1", rev: 2 };
+            send({
+              ...changed,
+              mc: "hal_c2@here",
+              rows: [["ours-2", "thread", { ...encodedShell, id: "ours-2" }]],
+            });
+            send({
+              ...changed,
+              mc: PEER,
+              rows: [["theirs-2", "thread", { ...encodedShell, id: "theirs-2" }]],
+            });
+          }),
+        ),
+        Stream.take(2),
+        Stream.runDrain,
+      );
+      expect(heard).toEqual([["theirs"], ["theirs", "theirs-2"]]);
+    }).pipe(Effect.scoped),
   );
 });

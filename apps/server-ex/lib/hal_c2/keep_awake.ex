@@ -208,7 +208,7 @@ defmodule HalC2.KeepAwake do
   end
 
   defp open(program, args) do
-    case System.find_executable(program) do
+    case HalC2.Executable.find(program) do
       nil ->
         {:error, "#{program} is not installed"}
 

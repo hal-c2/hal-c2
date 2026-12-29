@@ -345,6 +345,13 @@ defmodule HalC2.Projection.BackgroundWorkTest do
              ]) == []
     end
 
+    # A damaged row can leave an id that is not text.
+    test "an item whose id is not text is work like any other" do
+      assert BackgroundWork.thread_waits(run("run-1", 1, "running"), [
+               item(3, "command_execution", "running")
+             ]) == []
+    end
+
     test "HAL-C2's tool waits on a thread by whichever name, another's of that name never" do
       running = run("run-1", 1, "running")
       waits = &BackgroundWork.thread_waits(running, [wait_call("w", &1, "running", &2)])

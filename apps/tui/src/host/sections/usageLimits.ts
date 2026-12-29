@@ -1,13 +1,20 @@
-import type { EnvironmentId, ServerProvider } from "@hal-c2/contracts";
+import {
+  type EnvironmentId,
+  PROVIDER_DISPLAY_NAMES,
+  type ServerProvider,
+  type ServerProviderUsageWindow,
+} from "@hal-c2/contracts";
 import {
   collectLimitAccounts,
   collectLimitNotices,
   collectLimitPools,
+  elapsedShare,
   formatDuration,
   formatResetsIn,
   type LimitAccount,
   type LimitPresentations,
   type LimitReset,
+  paceOf,
   remainingPercent,
 } from "@hal-c2/shared/usageLimits";
 
@@ -18,7 +25,9 @@ import type {
   SectionTone,
   SettingsSection,
 } from "../settingsSections.ts";
-import { errorText, plural } from "./shared.ts";
+import { memoryUsageView, type UsageViewStore } from "../usageViewSetting.ts";
+import { environmentOf, errorText, type Machine, plural } from "./shared.ts";
+import { toggleProvider, usageProviderOf } from "./usage.ts";
 
 /** How an account reads in the list: its name, then the hub that reports it. */
 export function accountName(account: LimitAccount): string {
@@ -27,6 +36,23 @@ export function accountName(account: LimitAccount): string {
 }
 
 const PACE = { ahead: "ahead of pace", on: "on pace", under: "under pace" } as const;
+
+const BAR_CELLS = 12;
+const EVEN_PACE = "|";
+
+/**
+ * What an account has left of a window as a bar, marked where spending evenly since the
+ * window began would have left it, with its pace in words; null when its timing is unknown.
+ */
+function paceBar(window: ServerProviderUsageWindow, now: number): string | null {
+  const elapsed = elapsedShare(window, now);
+  const pace = paceOf(window, now);
+  if (elapsed === null || pace === null) return null;
+  const filled = Math.round((remainingPercent(window) / 100) * BAR_CELLS);
+  const bar = [..."█".repeat(filled).padEnd(BAR_CELLS, "░")];
+  bar[Math.min(BAR_CELLS - 1, Math.floor((1 - elapsed) * BAR_CELLS))] = EVEN_PACE;
+  return `${bar.join("")} ${PACE[pace]}`;
+}
 
 // The same words the desktop and the MC use for each outcome.
 const OUTCOME: Record<string, string> = {
@@ -45,47 +71,115 @@ function banked(reset: LimitReset, now: number): string {
   return left > 0 ? `${count} · next expires in ${formatDuration(left)}` : count;
 }
 
+/** This machine's key: rows named by it keep their ids when its real id is learnt. */
+const HERE = "local";
+const keyOf = (machine: Machine) => (machine.local ? HERE : machine.id);
+
+/** A machine whose limits the page follows. */
+interface Followed {
+  label: string;
+  /** What calls address it by; undefined for this machine. */
+  readonly environment: string | undefined;
+  /** Null until it answers. */
+  snapshot: UsageLimitsSnapshot | null;
+  stop: () => void;
+}
+
 /** Limits are asked for afresh on opening at most this often, unless the user asks. */
 const CHECK_EVERY_MS = 5 * 60_000;
 
 /**
  * Limits: what is left of each subscription's rolling windows, pooled per
- * provider over this machine's accounts and the accounts its usage hubs
- * report. An account both report counts once. A banked reset credit is spent
- * from here, after a confirmation, through the hub when a hub holds it. An
+ * provider over the accounts of every machine the MC reaches and the accounts
+ * their usage hubs report. An account several report counts once. A banked reset
+ * credit is spent from here, after a confirmation, where it was read or through
+ * the hub that holds it. An
  * account whose credits come in kinds has a row for each, and what came of a
  * reset stays under them until the page closes.
  * Limits are followed only while the page is open, and checked on opening when
- * the last check is over five minutes old.
+ * the last check is over five minutes old. A provider hidden from usage has a
+ * row to show it again in place of its limits.
  */
-export function usageLimitsSection(host: SectionHost): SettingsSection {
+export function usageLimitsSection(
+  host: SectionHost,
+  views: UsageViewStore = memoryUsageView(),
+): SettingsSection {
   const { client } = host;
-  let checkedAt = Number.NEGATIVE_INFINITY;
-
-  const check = () => {
-    checkedAt = host.now();
-    return client.mcCall("server.refreshProviders", {});
-  };
-  let snapshot: UsageLimitsSnapshot | null = null;
-  let label = "This machine";
-  let unsubscribe: (() => void) | null = null;
+  /** The machines followed while the page is open, by key; this one's needs no id to be learnt. */
+  let followed = new Map<string, Followed>();
+  /** When each machine's limits were last asked for afresh. */
+  const checked = new Map<string, number>();
   let generation = 0;
   /** The row each account is spending a credit from: one at a time. */
   const using = new Map<string, string>();
   /** What came of the kinds used since the page opened, by row. */
   let outcomes = new Map<string, { account: string; text: string; tone: SectionTone }>();
 
-  const presentations = (current: UsageLimitsSnapshot): LimitPresentations =>
-    new Map([
-      [
-        // One machine, so its real id is not needed: rows keep their ids when it is learnt.
-        "local" as EnvironmentId,
-        {
-          entry: { target: { label } },
-          serverConfig: { providers: current.providers, usageLimitSources: current.sources },
-        },
-      ],
-    ]);
+  const check = (key: string) => {
+    checked.set(key, host.now());
+    return client.mcCall("server.refreshProviders", {}, followed.get(key)?.environment);
+  };
+
+  const follow = (key: string, label: string, environment: string | undefined) => {
+    const machine: Followed = { label, environment, snapshot: null, stop: () => {} };
+    followed.set(key, machine);
+    machine.stop = client.subscribeUsageLimits((next) => {
+      machine.snapshot = next;
+      host.refresh();
+    }, environment);
+    if (host.now() - (checked.get(key) ?? Number.NEGATIVE_INFINITY) >= CHECK_EVERY_MS)
+      void host.track(check(key).catch(() => {}));
+  };
+
+  const stopAll = () => {
+    generation += 1;
+    for (const machine of followed.values()) machine.stop();
+    followed = new Map();
+  };
+
+  /** Follows the machines that can be reached now; one that went away takes its limits with it. */
+  const followMachines = () => {
+    const asked = generation;
+    void host.track(
+      host.machines().then((machines) => {
+        if (asked !== generation) return;
+        const online = new Map(
+          machines.filter((each) => each.online).map((each) => [keyOf(each), each]),
+        );
+        for (const [key, machine] of followed)
+          if (key !== HERE && !online.has(key)) {
+            machine.stop();
+            followed.delete(key);
+          }
+        for (const [key, machine] of online) {
+          const known = followed.get(key);
+          if (known) known.label = machine.label;
+          else follow(key, machine.label, environmentOf(machine));
+        }
+        host.refresh();
+      }),
+    );
+  };
+
+  const presentations = (): LimitPresentations =>
+    new Map(
+      [...followed].flatMap(([key, { label, snapshot }]) =>
+        snapshot === null
+          ? []
+          : [
+              [
+                key as EnvironmentId,
+                {
+                  entry: { target: { label } },
+                  serverConfig: {
+                    providers: snapshot.providers,
+                    usageLimitSources: snapshot.sources,
+                  },
+                },
+              ] as const,
+            ],
+      ),
+    );
 
   const rowId = (account: LimitAccount, reset?: LimitReset) =>
     reset ? `credit-${account.key}:${reset.key}` : `credit-${account.key}`;
@@ -111,6 +205,11 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
         });
     };
     outcomes.delete(id);
+    const machine = followed.get(redeem.environmentId);
+    if (!machine) {
+      told("Its environment cannot be reached now, so nothing was used.", "info");
+      return;
+    }
     if (reset && !stillOffered(account, reset)) {
       told("This reset is no longer offered, so nothing was used.", "info");
       host.refresh();
@@ -123,7 +222,7 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
         .mcCall<{
           readonly outcome: string;
           readonly warning?: string;
-        }>("provider.consumeResetCredit", redeem.input)
+        }>("provider.consumeResetCredit", redeem.input, machine.environment)
         .then(
           (result) =>
             told(
@@ -149,8 +248,7 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
 
   /** Whether the credit the user was asked about is still the one its row would use. */
   const stillOffered = (account: LimitAccount, reset: LimitReset) =>
-    snapshot !== null &&
-    collectLimitAccounts(presentations(snapshot)).some(
+    collectLimitAccounts(presentations()).some(
       (now) =>
         now.key === account.key &&
         now.resets.some((offer) => offer.key === reset.key && offer.creditId === reset.creditId),
@@ -183,8 +281,12 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
       .filter((outcome) => of(outcome.account))
       .map(({ text, tone }) => ({ kind: "note", text, tone }));
 
+  // The provider's own name first: an account's display name would head the whole pool.
   const providerLabel = (driver: ServerProvider["driver"]) =>
-    snapshot?.providers.find((provider) => provider.driver === driver)?.displayName ??
+    PROVIDER_DISPLAY_NAMES[driver] ??
+    [...followed.values()]
+      .flatMap((machine) => machine.snapshot?.providers ?? [])
+      .find((provider) => provider.driver === driver)?.displayName ??
     `${String(driver).charAt(0).toUpperCase()}${String(driver).slice(1)}`;
 
   return {
@@ -199,41 +301,24 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
       },
     ],
     open: () => {
-      const asked = ++generation;
-      unsubscribe?.();
-      snapshot = null;
-      unsubscribe = client.subscribeUsageLimits((next) => {
-        snapshot = next;
-        host.refresh();
-      });
-      if (host.now() - checkedAt >= CHECK_EVERY_MS) void host.track(check().catch(() => {}));
-      void host.track(
-        client.getServerConfig().then(
-          (config) => {
-            if (asked !== generation) return;
-            const environment = config.environment as { label?: string } | undefined;
-            label = environment?.label ?? label;
-            host.refresh();
-          },
-          () => {},
-        ),
-      );
+      stopAll();
+      // This machine's at once; the others when the MC has named them.
+      follow(HERE, "This machine", undefined);
+      followMachines();
     },
+    machinesChanged: followMachines,
     close: () => {
-      generation += 1;
-      unsubscribe?.();
-      unsubscribe = null;
+      stopAll();
       outcomes = new Map();
     },
     page: () => {
       const items: SectionItem[] = [];
-      const current = snapshot;
-      if (current === null) {
+      const shown = presentations();
+      if (shown.size === 0) {
         items.push({ kind: "note", text: "Reading limits…" });
         return { title: "limits", items };
       }
       const now = host.now();
-      const shown = presentations(current);
       for (const notice of collectLimitNotices(shown)) {
         items.push({ kind: "note", text: notice, tone: "error" });
       }
@@ -244,8 +329,33 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
           text: "No provider on the selected environments reports subscription limits.",
         });
       }
+      const hidden = views.load().hidden ?? [];
+      const timed = pools.some(
+        (pool) =>
+          !hidden.includes(usageProviderOf(pool.driver)) &&
+          pool.windows.some((window) => window.pace !== null),
+      );
+      if (timed)
+        items.push({
+          kind: "note",
+          text: `${EVEN_PACE} in a bar marks what an even pace would have left.`,
+        });
       for (const pool of pools) {
         items.push({ kind: "blank" });
+        const provider = usageProviderOf(pool.driver);
+        if (hidden.includes(provider)) {
+          items.push({
+            kind: "row",
+            id: `provider-${provider}`,
+            label: providerLabel(pool.driver),
+            value: "hidden from usage",
+            run: () => {
+              views.save(toggleProvider(views.load(), provider));
+              host.refresh();
+            },
+          });
+          continue;
+        }
         items.push({
           kind: "heading",
           text: `${providerLabel(pool.driver)} · ${plural(pool.accounts.length, "account")}`,
@@ -262,17 +372,25 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
               .join(" · "),
           });
           for (const member of window.members) {
+            const restores = window.resets.find(
+              (reset) => reset.member === member,
+            )?.restoresPercent;
             items.push({
               kind: "note",
               indent: 2,
               text: [
                 accountName(member.account),
+                member.account.plan,
                 `${remainingPercent(member.window)}% left`,
+                member.weeklySpent ? "weekly allowance spent" : null,
                 formatResetsIn(member.window, now),
+                restores && window.members.length > 1 ? `pool +${restores}%` : null,
               ]
                 .filter(Boolean)
                 .join(" · "),
             });
+            const bar = paceBar(member.window, now);
+            if (bar) items.push({ kind: "note", indent: 2, text: bar });
           }
         }
         for (const account of pool.accounts) {
@@ -304,11 +422,22 @@ export function usageLimitsSection(host: SectionHost): SettingsSection {
         label: "Check limits now",
         run: () =>
           void host.track(
-            check().then(
-              () => host.status("Limits checked.", "success"),
-              (cause: unknown) =>
-                host.status(`Could not check limits: ${errorText(cause)}`, "error"),
-            ),
+            Promise.all(
+              [...followed].map(([key, { label }]) =>
+                check(key).then(
+                  () => [],
+                  (cause: unknown) => [{ label, text: errorText(cause) }],
+                ),
+              ),
+            ).then((answers) => {
+              const failed = answers.flat();
+              if (failed.length === 0) return host.status("Limits checked.", "success");
+              const why =
+                answers.length === 1
+                  ? failed[0]!.text
+                  : failed.map(({ label, text }) => `${label}: ${text}`).join("; ");
+              host.status(`Could not check limits: ${why}`, "error");
+            }),
           ),
       });
       return { title: "limits", items };

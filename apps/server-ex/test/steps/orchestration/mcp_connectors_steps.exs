@@ -340,6 +340,54 @@ defmodule HalC2.Steps.Orchestration.McpConnectors do
     context
   end
 
+  # --- a connector's event stream --------------------------------------------------------
+
+  # The MC reads an MCP server's answers when it carries them for an agent, over the
+  # agent's own ACP connection or its stdin; both go through `HalC2.Mcp.Bridge.Http`.
+  step "a connector responds with {string}", %{args: [media_type]} = context do
+    progress = %{"jsonrpc" => "2.0", "method" => "notifications/progress"}
+
+    route = fn conn ->
+      %{"id" => id} = JSON.decode!(conn.assigns.fake_http_body)
+      answer = %{"jsonrpc" => "2.0", "id" => id, "result" => %{"tools" => []}}
+      body = for m <- [progress, answer], do: "event: message\ndata: #{JSON.encode!(m)}\n\n"
+
+      # As it is written, not as `put_resp_content_type/2` would have it.
+      conn
+      |> Plug.Conn.prepend_resp_headers([{"content-type", media_type}])
+      |> Plug.Conn.send_resp(200, body)
+    end
+
+    {base, _log} = HalC2.Test.FakeHttp.start(%{"/mcp" => route})
+    Map.merge(context, %{connector: base <> "/mcp", streamed: progress, media_type: media_type})
+  end
+
+  step "the MC reads the streamed messages", context do
+    test = self()
+    emit = &send(test, {:payload, &1})
+    ask = JSON.encode!(%{"jsonrpc" => "2.0", "id" => 7, "method" => "tools/list"})
+
+    assert {:ok, 200, headers} =
+             HalC2.Mcp.Bridge.Http.post(context.connector, %{}, ask, emit)
+
+    assert headers["content-type"] == context.media_type
+    assert_received {:payload, first}
+    assert_received {:payload, %{"id" => 7, "result" => %{"tools" => []}}}
+    assert first == context.streamed
+
+    over_acp =
+      ExUnit.Callbacks.start_supervised!(
+        {HalC2.Mcp.OverAcp, endpoint: context.connector, authorization: "Bearer test"}
+      )
+
+    {:ok, connection} = HalC2.Mcp.OverAcp.connect(over_acp, "hal-c2")
+
+    assert HalC2.Mcp.OverAcp.message(over_acp, connection, "tools/list") ==
+             {:ok, %{"tools" => []}}
+
+    context
+  end
+
   # --- helpers -------------------------------------------------------------------------
 
   defp configure(context, connector) do

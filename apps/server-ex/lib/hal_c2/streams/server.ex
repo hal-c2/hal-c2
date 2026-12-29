@@ -9,14 +9,16 @@ defmodule HalC2.Streams.Server do
     * what it lacks, one of
       * `{:snapshot, seq, updated_at, rows, :more | :done, %{handle: h, floor: f}}`
         chunks when it starts fresh, where `rows` is a list of `{kind, id, entity}`
-        and `floor` is its window's (absent without a window),
+        and `floor` is its window's (absent without a window), with its `cut` when it
+        has one,
       * `{:events, events, seq}` chunks when it resumes from an offset: the log's
         events since, merged per entity, or one event replacing each entity changed
         since (`HalC2.StreamState.changed_since/2`) when the log holds more than
         `@max_replay` of them or they do not fit one chunk,
     * `{:live, seq, handle}` once it is caught up, then
     * `{:events, events, seq}` for every later commit that touches its view, and
-    * `{:page, seq, rows, floor, :more | :done}` chunks answering `more/4`.
+    * `{:page, seq, rows, floor, :more | :done}` chunks answering `more/4`, with the
+      window's `cut` (nil once it has none) as a sixth element for a `partial` client.
 
   Each arrives as `{:hal_c2_stream, stream_id, message}`, or as
   `{:hal_c2_stream, {stream_id, tag}, message}` when the client gave a `tag`: a
@@ -78,12 +80,16 @@ defmodule HalC2.Streams.Server do
   @typedoc """
   What a client asks for: the `handle` its offset came from, the `kinds` it folds
   (`HalC2.Streams.View`), and its `window`, either `{:items, n}` to start with the
-  newest runs holding `n` turn items or `{:floor, f}` to keep the window it has.
+  newest runs holding `n` turn items or `{:floor, f}` to keep the window it has. One
+  that understands a run held in part says so with `partial`, and names the `cut` of
+  the window it keeps. Any other is only ever sent whole runs.
   """
   @type client :: %{
           optional(:handle) => String.t() | nil,
           optional(:kinds) => View.kinds(),
           optional(:window) => {:items, pos_integer} | {:floor, integer | nil} | nil,
+          optional(:partial) => boolean,
+          optional(:cut) => View.cut() | nil,
           optional(:tag) => term
         }
 
@@ -391,7 +397,13 @@ defmodule HalC2.Streams.Server do
         %{state | relays: Map.put(state.relays, pid, relay)} |> pinned(stream, relay)
       end
 
-    sub = %{ref: Process.monitor(pid), view: view, name: name(state.id, client)}
+    sub = %{
+      ref: Process.monitor(pid),
+      view: view,
+      name: name(state.id, client),
+      partial: partial?(client)
+    }
+
     state = %{state | subscribers: Map.put(state.subscribers, pid, sub)}
     {:reply, :ok, state, timeout(state)}
   end
@@ -678,24 +690,29 @@ defmodule HalC2.Streams.Server do
   def handle_cast({:more, pid, items}, state) do
     state =
       case state.subscribers do
-        %{^pid => %{view: %{window: %{floor: floor}} = view} = sub} when floor != nil ->
+        %{^pid => %{view: %{window: window} = view} = sub}
+        when window.floor != nil or is_map_key(window, :cut) ->
           state = ensure_migrating(state)
-          {runs, floor} = View.take_runs(state.stream, floor, items)
+          partial? = partial?(sub)
+          {runs, window} = View.take(state.stream, view.window, items, partial?)
+          paged = %{view | window: window}
 
           # By the way its events go, so it arrives after the ones it follows.
           to = Map.get(state.relays, pid, pid)
 
-          send_chunks(View.page(view, state.stream, runs), fn rows, more ->
-            send(to, {:hal_c2_stream, sub.name, {:page, state.stream.seq, rows, floor, more}})
+          send_chunks(View.page(paged, view.window, state.stream, runs), fn rows, more ->
+            page = page(state.stream.seq, rows, window, more, partial?)
+            send(to, {:hal_c2_stream, sub.name, page})
           end)
 
-          sub = %{sub | view: %{view | window: %{floor: floor}}}
+          sub = %{sub | view: paged}
           %{state | subscribers: Map.put(state.subscribers, pid, sub)}
 
         # Nothing lies before a window that reaches the start, or before no window.
-        %{^pid => %{view: %{}, name: name}} ->
+        %{^pid => %{view: %{}, name: name} = sub} ->
           to = Map.get(state.relays, pid, pid)
-          send(to, {:hal_c2_stream, name, {:page, state.stream.seq, [], nil, :done}})
+          page = page(state.stream.seq, [], %{floor: nil}, :done, partial?(sub))
+          send(to, {:hal_c2_stream, name, page})
           state
 
         _ ->
@@ -704,6 +721,14 @@ defmodule HalC2.Streams.Server do
 
     {:noreply, state, timeout(state)}
   end
+
+  defp page(seq, rows, window, more, false), do: {:page, seq, rows, window.floor, more}
+
+  defp page(seq, rows, window, more, true),
+    do: {:page, seq, rows, window.floor, more, window[:cut]}
+
+  # A client's request, or a subscription, which one made before this was kept lacks.
+  defp partial?(client_or_sub), do: match?(%{partial: true}, client_or_sub)
 
   @impl true
   def handle_info({:DOWN, _ref, :process, pid, _}, state) do
@@ -974,20 +999,32 @@ defmodule HalC2.Streams.Server do
 
   defp initial(%{stream: stream} = state, pid, offset, client) do
     id = name(state.id, client)
-    handle = handle_of(stream, client[:kinds])
+    log = handle_of(stream, client[:kinds])
+    partial? = partial?(client)
+    # Named apart, so that an MC from before runs were held in part, which would take the
+    # copy to hold all of its floor's run, sends it whole instead of resuming it.
+    handle = if partial?, do: log <> ".cut", else: log
     # A client that names no log is taken to have this one, unless rows of it were damaged:
     # it may hold what they said.
     same_log? =
-      client[:handle] == handle or (client[:handle] == nil and stream.damaged == [])
+      client[:handle] in [log, handle] or (client[:handle] == nil and stream.damaged == [])
 
     # An offset from another log, or a window that was never set, resumes nothing.
     resumes? = same_log? and not match?({:items, _}, client[:window])
 
     window =
       case client[:window] do
-        {:items, items} -> %{floor: View.tail(stream, items)}
-        {:floor, floor} -> %{floor: floor}
-        nil -> nil
+        {:items, items} ->
+          stream |> View.take(nil, items, partial?) |> elem(1)
+
+        {:floor, floor} ->
+          # A cut names places in one log, and says nothing of another.
+          if cut = partial? && same_log? && client[:cut],
+            do: %{floor: floor, cut: cut},
+            else: %{floor: floor}
+
+        nil ->
+          nil
       end
 
     view = %{kinds: client[:kinds], window: window}
@@ -1029,7 +1066,7 @@ defmodule HalC2.Streams.Server do
 
        case missed do
          :unknown ->
-           meta = if window, do: %{handle: handle, floor: window.floor}, else: %{handle: handle}
+           meta = Map.put(window || %{}, :handle, handle)
 
            send_chunks(View.rows(view, stream), fn rows, more ->
              send(

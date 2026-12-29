@@ -19,7 +19,9 @@ defmodule HalC2.DrivesPropTest do
   - a deleted thread's watches go;
   - a look asks `df` only for the drives threads watch, and for one that does not answer
     ever more seldom, whether a look, a watch or a list asks, while the others are read as
-    always.
+    always;
+  - clients are told of the drives below a limit when one falls below it or recovers, and
+    after a restart, but not of each look, and what they then read is what was last read.
   """
 
   use ExUnit.Case, async: false
@@ -35,6 +37,7 @@ defmodule HalC2.DrivesPropTest do
 
   @gb 1_000_000_000
   @total 100
+  @drive_bytes 100_000_000_000
   @threads ["t", "u"]
   @mounts ["/a", "/b"]
   @table __MODULE__
@@ -87,6 +90,7 @@ defmodule HalC2.DrivesPropTest do
       Drives
     ])
 
+    HalC2.Settings.watch(self())
     # The third is never deleted: an empty sidebar is one that has not been read.
     for id <- ["other" | @threads], do: commit(id, %{"id" => id})
   end
@@ -101,7 +105,9 @@ defmodule HalC2.DrivesPropTest do
 
   # drives: GB free, or `:unmounted | :hung`. watches: `{thread, mount} => %{limit, told,
   # wake}`, `wake` whether a message for this fall has been made. now: minutes. rest: mounts
-  # that did not answer, with how often in a row and when they may be asked again.
+  # that did not answer, with how often in a row and when they may be asked again. read: GB
+  # free by mount as last read, low: what clients read, `{mount, free, limit}`, known: which
+  # were low when they were last told, heard: whether that was since they last looked.
   def initial_state,
     do: %{
       drives: Map.new(@mounts, &{&1, 80}),
@@ -109,7 +115,11 @@ defmodule HalC2.DrivesPropTest do
       now: 0,
       rest: %{},
       away: [],
-      deleted: []
+      deleted: [],
+      read: %{},
+      low: [],
+      known: nil,
+      heard: false
     }
 
   def command(state) do
@@ -118,6 +128,7 @@ defmodule HalC2.DrivesPropTest do
       {1, {:call, __MODULE__, :unwatch, [oneof(@threads), mount()]}},
       {8, let(m <- mount(state), do: {:call, __MODULE__, :drive, [m, space(state, m)]})},
       {2, {:call, __MODULE__, :list, [oneof(@threads)]}},
+      {8, {:call, __MODULE__, :clients, []}},
       {12, let(e <- ending(state), do: {:call, __MODULE__, :look, [e]})},
       {3,
        let m <- mount(state) do
@@ -210,25 +221,47 @@ defmodule HalC2.DrivesPropTest do
   defp changed(state, :unarchive, [thread]), do: %{state | away: List.delete(state.away, thread)}
   defp changed(state, :delete, [thread]), do: %{state | deleted: [thread | state.deleted]}
   # What a mount owes is not kept: after a restart each is asked again.
-  defp changed(state, :restart, [Drives]), do: %{state | rest: %{}}
+  defp changed(state, :restart, [Drives]), do: restarted(state)
   defp changed(state, :restart, [HalC2.Store]), do: state
 
   defp changed(state, :watch, [thread, mount, limit]) do
     if watched?(state, mount, limit) do
       watch = %{limit: limit, told: state.drives[mount] < limit, wake: false}
-      asked(put_in(state.watches[{thread, mount}], watch), [mount])
+      state = put_in(state.read[mount], state.drives[mount])
+      put_in(state.watches[{thread, mount}], watch) |> asked([mount]) |> hear()
     else
       asked(state, [mount])
     end
   end
 
   # By its mount, whether or not it answers.
-  defp changed(state, :unwatch, [thread, mount]),
-    do: %{state | watches: Map.delete(state.watches, {thread, mount})}
+  defp changed(state, :unwatch, [thread, mount]) do
+    if is_map_key(state.watches, {thread, mount}),
+      do: hear(%{state | watches: Map.delete(state.watches, {thread, mount})}),
+      else: state
+  end
+
+  defp changed(state, :clients, []), do: %{state | heard: false}
 
   defp changed(state, :list, [thread]), do: asked(state, watched(state, thread))
   defp changed(state, :look, [ending]), do: state |> look_model(ending) |> elem(3)
   defp changed(state, :look_during, args), do: state |> during_model(args) |> elem(1)
+
+  defp restarted(state), do: %{state | rest: %{}, read: %{}, low: [], known: nil}
+
+  # What clients read after a look or a change of the watches, and whether they are told.
+  defp hear(state) do
+    limits =
+      for {{thread, mount}, watch} <- state.watches,
+          watch.told or watch.wake,
+          here?(state, thread) and is_map_key(state.read, mount),
+          reduce: %{},
+          do: (limits -> Map.update(limits, mount, watch.limit, &max(&1, watch.limit)))
+
+    low = for {mount, limit} <- Enum.sort(limits), do: {mount, state.read[mount], limit}
+    known = Enum.sort(limits)
+    %{state | low: low, known: known, heard: state.heard or known != state.known}
+  end
 
   # A look with its ending: `{the mounts df is asked for, the wakes sent, how often each is
   # tried, the state}`.
@@ -243,7 +276,7 @@ defmodule HalC2.DrivesPropTest do
         {asked, sent, tries(sent, 10), looked}
 
       :stopped ->
-        {asked, sent, tries(sent, 1), %{looked | rest: %{}}}
+        {asked, sent, tries(sent, 1), restarted(looked)}
 
       {how, change} ->
         {more, new, changed} = meanwhile_model(looked, change, sent)
@@ -267,11 +300,15 @@ defmodule HalC2.DrivesPropTest do
     key = if watched?(now, mount, limit), do: {thread, mount}
     {_asked, sent, looked} = looked(later(state), [], key)
 
-    {sent,
-     looked
-     |> told(sent)
-     |> changed(:drive, [mount, space])
-     |> changed(:watch, [thread, mount, limit])}
+    after_look =
+      looked
+      |> told(sent)
+      |> changed(:drive, [mount, space])
+      |> changed(:watch, [thread, mount, limit])
+
+    # Clients hear of the watch first, and of the look after it.
+    first = changed(now, :watch, [thread, mount, limit])
+    {sent, hear(%{after_look | known: first.known, heard: first.heard})}
   end
 
   defp tries(sent, times), do: List.duplicate(times, length(sent))
@@ -340,7 +377,9 @@ defmodule HalC2.DrivesPropTest do
         end
       end)
 
-    {Enum.sort(mine), Enum.sort(sent), asked(%{state | watches: Map.new(watches)}, mine)}
+    read = for mount <- mine, is_integer(state.drives[mount]), do: {mount, state.drives[mount]}
+    state = asked(%{state | watches: Map.new(watches), read: Map.new(read)}, mine)
+    {Enum.sort(mine), Enum.sort(sent), hear(state)}
   end
 
   def postcondition(state, {:call, _, :watch, [_, mount, limit]}, result),
@@ -364,6 +403,9 @@ defmodule HalC2.DrivesPropTest do
     {sent, after_look} = during_model(state, args)
     seen.tries == tries(sent, 1) and told?(seen, sent, after_look)
   end
+
+  def postcondition(state, {:call, _, :clients, []}, result),
+    do: result == {state.low, state.heard}
 
   def postcondition(_state, _call, result), do: result == :ok
 
@@ -391,6 +433,25 @@ defmodule HalC2.DrivesPropTest do
 
     {for(drive <- drives, do: {drive.mount, div(drive.free, @gb)}), silent,
      Enum.filter(asked(), &(&1 in @mounts))}
+  end
+
+  # The low drives as clients read them, and whether they were told to since they last did.
+  def clients do
+    :sys.get_state(HalC2.Settings)
+
+    low =
+      for %{"mount" => mount, "totalBytes" => @drive_bytes} = drive <- Drives.low(),
+          do: {mount, div(drive["freeBytes"], @gb), div(drive["limitBytes"], @gb)}
+
+    {low, told?(false)}
+  end
+
+  defp told?(told) do
+    receive do
+      {:hal_c2_discovered, _mc} -> told?(true)
+    after
+      0 -> told
+    end
   end
 
   defp asked, do: FakeDf.runs() |> List.flatten() |> Enum.sort()

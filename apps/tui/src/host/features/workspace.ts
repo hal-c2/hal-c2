@@ -1,6 +1,5 @@
-import type { PreviewSessionSnapshot, ProjectScript, ThreadId } from "@hal-c2/contracts";
+import type { PreviewSessionSnapshot, ProjectId, ProjectScript, ThreadId } from "@hal-c2/contracts";
 import { normalizePreviewUrl } from "@hal-c2/shared/preview";
-import { createComputed, createRoot } from "opentui-qml";
 
 import {
   checkoutsOf,
@@ -9,8 +8,11 @@ import {
   removeCheckouts,
   renameCheckouts,
 } from "../projectCheckouts.ts";
+import { actionTimes } from "../../projectActions.ts";
 import { plainText, type StyledText } from "../styledText.ts";
 import { previewAddressProblem } from "./previewAddress.ts";
+import { isSideChat } from "../../orchestrationV2Adapter.ts";
+import { settledLeftOut } from "../../sidebar.logic.ts";
 import { soleProjectScope } from "../../store.ts";
 import { errorText, payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
@@ -26,8 +28,6 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
   const { client, store } = kit;
   // The script run last in each project is offered first, as in the other clients.
   const lastRun = new Map<string, string>();
-  // Scripts that open their URL as a preview once the terminal shows it.
-  let awaitingUrls: Array<{ readonly threadId: string; readonly url: string }> = [];
 
   /** The open thread's project, else the list's scope, else the only project there is. */
   const project = () => {
@@ -63,7 +63,7 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
       label: "project name",
       value: current.title,
       onSubmit: (title) => {
-        if (title !== "" && title === current.title) return;
+        if (title !== "" && checkouts.every((checkout) => checkout.title === title)) return;
         void kit.track(renameCheckouts(kit, checkouts, title, errorText));
       },
     });
@@ -90,24 +90,30 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
     const state = store.getState();
     const checkouts = checkoutsOf(state.shell?.projects ?? [], current);
     const ids = new Set(checkouts.map((checkout) => checkout.id));
-    const threads = (state.shell?.threads ?? []).filter((thread) =>
-      ids.has(thread.projectId),
-    ).length;
+    const threads =
+      (state.shell?.threads ?? []).filter(
+        (thread) => ids.has(thread.projectId) && !isSideChat(thread),
+      ).length + settledLeftOut(state.shell, (id) => ids.has(id as ProjectId));
     const several = checkouts.length > 1;
     const clears =
       threads === 0
         ? "It has no threads."
         : `Clears its ${threads} thread${threads === 1 ? " and its" : "s and their"} conversation history.`;
+    const removes = several
+      ? `Removes its ${checkouts.length} checkouts on ${checkouts.map((checkout) => checkout.machine ?? "this machine").join(" and ")}. ${clears}`
+      : clears;
+    // Under the choices, in full: the row above it is cut to the menu's width.
+    const goes = `${threads === 0 ? "Any" : threads === 1 ? "That thread and any" : "Those threads and any"} archived threads are deleted from HAL-C2. The provider's own sessions are kept.`;
+    const detail = several ? `${removes} ${goes}` : goes;
     kit.menu({
       title: `remove ${current.title}${several ? " everywhere" : ""}? its files on disk are kept`,
       options: [
-        { label: `Keep ${current.title}`, description: "Change nothing.", value: "keep" },
+        { label: `Keep ${current.title}`, description: "Change nothing.", value: "keep", detail },
         {
           label: `Remove ${current.title}${several ? " everywhere" : ""}`,
-          description: several
-            ? `Removes its ${checkouts.length} checkouts on ${checkouts.map((checkout) => checkout.machine ?? "this machine").join(" and ")}. ${clears}`
-            : clears,
+          description: removes,
           value: "remove",
+          detail,
         },
       ],
       onChoose: (choice) => {
@@ -165,13 +171,6 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
     lastRun.set(current.id, script.id);
     // One runner for the palette, the projects page and a script's shortcut (terminalState.ts).
     kit.dispatch("project.action.run", { projectId: current.id, actionId: script.id });
-    if (current.trusted === false) {
-      kit.commandsChanged();
-      return;
-    }
-    if (script.autoOpenPreview === true && script.previewUrl) {
-      awaitingUrls = [...awaitingUrls, { threadId: workspace.threadId, url: script.previewUrl }];
-    }
     kit.commandsChanged();
   };
 
@@ -186,7 +185,7 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
       searchable: true,
       options: all.map((script) => ({
         label: script.name,
-        description: script.command,
+        description: `${script.command}${actionTimes(script)}`,
         value: script.id,
       })),
       index: Math.max(
@@ -390,29 +389,7 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
     );
   };
 
-  // A script set to open its URL: once the terminal prints it, it becomes a preview.
-  const dispose = createRoot((disposeRoot) => {
-    createComputed(() => {
-      kit.state.get("terminal");
-      if (awaitingUrls.length === 0) return;
-      const shown = terminalText();
-      const ready = awaitingUrls.filter((entry) => shown.includes(entry.url));
-      if (ready.length === 0) return;
-      awaitingUrls = awaitingUrls.filter((entry) => !ready.includes(entry));
-      for (const entry of ready) {
-        void kit.track(
-          client.openPreview(entry.threadId as ThreadId, entry.url).then(
-            () => kit.status(`Preview opened: ${entry.url}`, "success"),
-            (error: unknown) => kit.status(`Preview failed: ${errorText(error)}`, "error"),
-          ),
-        );
-      }
-    });
-    return disposeRoot;
-  });
-
   return {
-    dispose,
     commands: () => {
       const current = project();
       if (!current) return [];

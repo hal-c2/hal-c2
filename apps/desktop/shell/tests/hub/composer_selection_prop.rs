@@ -118,6 +118,8 @@ struct Submission {
     text: String,
     /// instance/model the composer showed.
     shown: String,
+    /// The interaction mode the composer showed.
+    mode: Json,
     /// The thread's model as this client had it.
     row: String,
     /// Whether this client had the MC's latest selection.
@@ -515,6 +517,14 @@ impl Sut {
         let Some(sent) = self.submission.take() else {
             return self.violate("a message nobody sent, or one sent again after a refusal".into());
         };
+        // The message names the mode it was sent in: it runs in that one however
+        // long it waits, and whatever the thread's becomes.
+        if command["interactionMode"] != sent.mode {
+            self.violate(format!(
+                "the composer showed {} mode and the message names {}",
+                sent.mode, command["interactionMode"]
+            ));
+        }
         let carried = command.get("modelSelection").map(name_of);
         if let Some(carried) = &carried
             && *carried != sent.shown
@@ -657,6 +667,7 @@ impl Sut {
                 self.submission = Some(Submission {
                     text: text.clone(),
                     shown: self.shown_model(),
+                    mode: self.shown()["interactionMode"].clone(),
                     row: self.seen_model(),
                     current: name_of(&self.selection) == self.seen_model(),
                     foreign: self.foreign.len(),

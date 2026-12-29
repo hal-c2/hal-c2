@@ -60,6 +60,18 @@ Rectangle {
                 text: conversation.header ? conversation.header.right.text : ""
             }
         }
+        Text {
+            objectName: "sideChatBar"
+            visible: conversation.header !== null && Shell.state.sideChat !== null && Shell.state.sideChat.bar !== null
+            height: 1
+            flexShrink: 0
+            wrapMode: "none"
+            truncate: true
+            text: Shell.state.sideChat ? Shell.state.sideChat.bar ?? "" : ""
+            color: Theme.colors.accent
+            onMouseDown: Shell.dispatch("sideChat.switch")
+        }
+        HeavyUse { visible: conversation.header !== null && use !== null }
         FindBar { visible: conversation.header !== null && find !== null }
         // The header of a plugin's thread, built by the host (`Shell.state.pluginExtras`).
         Item {

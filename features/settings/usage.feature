@@ -191,19 +191,19 @@ Feature: Usage and limits
       When the user sets a custom input and output rate for one model
       Then that model's cost uses the custom rates
 
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A custom price with no cache rates uses the input rate
       When the user sets only input and output prices for a model
       Then cache reads and writes are priced at the input rate
 
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: Resetting a model to automatic pricing can be undone before saving
       Given a model with a custom price
       When the user resets it to automatic
       And the user discards the change
       Then the custom price remains
 
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A price saved to several environments reports each result
       Given the user applies a price to "laptop" and "server"
       And "server" is unreachable
@@ -212,7 +212,7 @@ Feature: Usage and limits
       And retrying only saves to "server"
 
     # Legacy: apps/web/src/components/usage/usagePriceTargets.ts, UsagePriceOverrides.tsx
-    @backlog @desktop
+    @desktop @tui @backlog-desktop
     Scenario: A price save an environment refuses says to try again
       Given the user applies a price to "laptop"
       And "laptop" refuses the change
@@ -220,40 +220,40 @@ Feature: Usage and limits
       Then "laptop" reports "Not saved · Could not save. Try again."
       And the staged price is kept for another try
 
-    @backlog @desktop
+    @desktop @tui @backlog-desktop
     Scenario: An environment removed before a retry is reported as removed
       Given a price could not be saved to "server"
       And the user removed "server" from this app
       When the user retries the failed saves
       Then "server" reports "Not saved · Environment removed"
 
-    @backlog @desktop
+    @desktop @tui @backlog-desktop
     Scenario: Model prices say so when no environment is connected
       Given no environment is connected
       When the user opens model prices
       Then the user is told to connect an environment to set model prices
 
-    @backlog @desktop
+    @desktop @tui @backlog-desktop
     Scenario: An environment with no custom prices says how to add one
       Given the selected environment has no custom prices
       When the user opens model prices
       Then the user is told there are no custom prices and that a row overrides automatic pricing
 
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: Environments with different prices show the price as mixed
       Given "laptop" and "server" have different prices for "my-model"
       When the user views prices for all environments
       Then the price for "my-model" shows as mixed
 
     # Upstream #23768: a price edit saved to one environment, skipped another where the model maps to another model, and reported both saved.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A price cannot be saved to an environment where the model is mapped
       Given "my-model" has its own price on "laptop" and maps to "other-model" on "server"
       When the user edits the price of "my-model" for "laptop" and "server"
       Then the user is told "server" still maps the model, to remove it from the environments the price applies to or clear its mapping first
       And the price cannot be saved until that is resolved
 
-    @backlog @desktop
+    @desktop @tui @backlog-desktop
     Scenario Outline: A model price that is incomplete or invalid is not saved
       Given the user is adding a price for a model
       When the user enters <entry>
@@ -289,13 +289,13 @@ Feature: Usage and limits
         | 0,075 | the input rate is saved as 0.075                          |
         | 1,2,3 | the user is told "Use non-negative numbers for prices."   |
 
-    @backlog @desktop
+    @desktop @tui @backlog-desktop
     Scenario: A model that already has a price row is edited there
       Given "my-model" already has a custom price
       When the user adds a new price for "my-model"
       Then the user is told "This model already has a row. Edit its prices there."
 
-    @backlog @desktop
+    @desktop @tui @backlog-desktop
     Scenario: An explicit zero cache rate means free
       When the user sets a cache read rate of 0 for a model
       Then cache reads of that model cost nothing
@@ -415,7 +415,7 @@ Feature: Usage and limits
       And the usage of "server" is not counted
 
     # Upstream #10076: a provider this app does not know leaves the rest of the usage shown.
-    @shared @backlog @priority-low
+    @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario: A provider this app does not know leaves the rest of usage shown
       Given "server" reports usage for a provider this app does not know, alongside Claude
       When the user views usage for all environments
@@ -423,7 +423,7 @@ Feature: Usage and limits
       And the unknown provider's usage is left out
 
     # Upstream #13991: a cost estimate says what share of its window has no price.
-    @shared @backlog
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A cost estimate says what share of its window has no price
       Given some usage in the past 90 days has no price
       When the user views cost for the past 90 days
@@ -465,7 +465,7 @@ Feature: Usage and limits
       And the usage of this environment is not counted
 
     # Upstream #16970: the filter removes a provider before totals are made, not only its rows.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: Usage can be narrowed to the providers the user picks
       Given usage has Codex and Claude sessions
       When the user filters usage to Claude only
@@ -473,7 +473,7 @@ Feature: Usage and limits
       And the shares are worked out again among what is shown
       And the choice is kept after usage is opened again
 
-    @backlog @shared @priority-low
+    @backlog-desktop @backlog-mobile @shared @priority-low
     Scenario: A provider that appears after the user filtered usage is shown
       Given the user hid Codex from usage
       When OpenCode reports usage for the first time
@@ -487,7 +487,7 @@ Feature: Usage and limits
       Then usage answers at once with the Cursor figures last read, marked as refreshing
       And the fresh Cursor figures follow when they have been read
 
-    @backlog @shared @priority-low
+    @backlog-desktop @backlog-mobile @shared @priority-low
     Scenario: Only the figures still being read are dimmed
       Given Cursor's usage is refreshing and the other providers have answered
       When the user views usage
@@ -495,7 +495,7 @@ Feature: Usage and limits
       And the other providers' rows are not
       But a hidden provider that is refreshing dims nothing
 
-    @backlog @shared @priority-low
+    @backlog-desktop @backlog-mobile @shared @priority-low
     Scenario: Switching the period keeps the previous one on screen until the new one answers
       Given the user views cost for the past 7 days
       When the user switches to the past 30 days
@@ -586,7 +586,7 @@ Feature: Usage and limits
       And the usage of this environment is not counted
 
     # Upstream #33993: opening the Usage page or switching periods blocked on a full transcript scan before showing any totals.
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario: The Usage page shows cached figures immediately while refreshing exact totals
       Given the MC has a completed usage scan saved from earlier
       When the user opens the Usage page or switches the time period
@@ -631,7 +631,7 @@ Feature: Usage and limits
       And the account that resets soonest comes first
 
     # Upstream #20349: accounts out of weekly allowance add no usable session quota to the pool.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: An account that spent its weekly allowance adds no session quota to the pool
       Given two Codex accounts with all their 5-hour quota left
       And one of them has spent its whole weekly allowance
@@ -676,7 +676,7 @@ Feature: Usage and limits
 
     # Upstream #25214: a pooled limit could show an older plan beside fresh quota, depending on the
     # order environments answered.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A pooled limit names the plan its freshest report gives
       Given "laptop" last reported the Claude account on the Team plan an hour ago
       And "server" reported the same account on the Max plan a minute ago
@@ -801,7 +801,7 @@ Feature: Usage and limits
         | 80%     | 30%  | under pace: headroom left for the rest of the window  |
 
     # Upstream #14477: pooled Limits bars lacked the even-pace mark single-account bars have.
-    @backlog @shared @priority-low
+    @backlog-desktop @backlog-mobile @shared @priority-low
     Scenario: A pooled limit marks where each account would be at an even pace
       Given two Codex accounts whose 5-hour windows are 25% and 75% through
       When the user views limits
@@ -890,9 +890,16 @@ Feature: Usage and limits
       When the user types "t"
       Then the Usage page still shows cost
 
+  # The MC prices each turn by token type and speed, but its usage buckets carry only the sum.
   @backlog @shared
-  Scenario: Cost breaks down by token type, speed and model
+  Scenario: Cost breaks down by token type and speed
     When the user opens the Usage tab
     Then cost is split by token type, and by speed when Fast or Ultrafast was used
-    And opening a model shows its cost, tokens, cost per million tokens, cache hit rate and trend
+
+  @shared @backlog-desktop @backlog-mobile
+  Scenario: Cost breaks down by model
+    Given a model with priced usage on two days, and one without a known price
+    When the user opens the Usage tab
+    Then opening a model shows its cost, tokens, cost per million tokens, cache hit rate and trend
+    And what is not counted by token type or speed is named, not estimated
     And an unpriced model offers Set price

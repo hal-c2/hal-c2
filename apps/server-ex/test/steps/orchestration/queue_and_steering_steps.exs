@@ -84,6 +84,21 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     Map.delete(context, :reply)
   end
 
+  step "{string} has a running turn on {string} and a message {string} queued in {string} mode",
+       %{args: [thread, provider, text, mode]} = context do
+    context =
+      context
+      |> provider_turn(thread, provider)
+      |> World.dispatch_message(thread, text, %{
+        "dispatchMode" => %{"type" => "queue_after_active"},
+        "interactionMode" => mode
+      })
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    assert %{"status" => "queued", "id" => id} = run_for(context, text)
+    context |> Map.delete(:reply) |> Map.put(:queued, [id])
+  end
+
   step "{string} has a queued message {string}", %{args: [thread, text]} = context do
     context |> World.running_turn(thread) |> World.queue_message(thread, text)
   end
@@ -811,6 +826,91 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
 
   # --- cancelling, editing and reordering --------------------------------------------
 
+  # --- the mode a message was sent in --------------------------------------------------
+
+  step "the user switches {string} to {string} mode", %{args: [thread, mode]} = context do
+    queue_command(Map.put(context, :thread, thread), "thread.interaction-mode.set", %{
+      "interactionMode" => mode
+    })
+  end
+
+  step "the running turn ends", context do
+    step_complete(context)
+    await_ended(context)
+  end
+
+  step "the user edits {string} and the running turn ends", %{args: [text]} = context do
+    context =
+      queue_command(context, "queued-run.edit", %{
+        "runId" => run_for(context, text)["id"],
+        "text" => text <> ", as edited"
+      })
+
+    step_complete(context)
+    await_ended(context)
+  end
+
+  step "the user sends {string} now and the running turn does not take it",
+       %{args: [text]} = context do
+    File.write!(Path.join(context.mc.home, "reject-steer"), "")
+
+    context =
+      queue_command(context, "queued-message.promote-to-steer", %{
+        "queuedRunId" => run_for(context, text)["id"],
+        "targetRunId" => context.running
+      })
+
+    # The refusal ends the running turn, and the message runs next in a turn of its own.
+    await_ended(context)
+    assert [_refused] = World.codex_requests(context, "turn/steer")
+    assert run(context, context.running)["status"] == "interrupted"
+    context
+  end
+
+  step "the MC restarts and the user resumes the queue", context do
+    context |> restart_mc(context.thread) |> queue_command("queue.resume", %{})
+  end
+
+  # What Codex was asked for, not only what the run says of itself.
+  step "{string} is sent to Codex in {string} mode", %{args: [text, mode]} = context do
+    [id] = context.queued
+    World.await_state(context, context.thread, &(&1.entities["run"][id]["status"] == "completed"))
+    assert run(context, id)["interactionMode"] == mode
+    assert [_first, turn] = World.codex_requests(context, "turn/start")
+    assert JSON.encode!(turn["input"]) =~ text
+    assert turn["collaborationMode"]["mode"] == mode
+    context
+  end
+
+  step "{string} is in {string} mode with a running turn on {string} whose message named no mode",
+       %{args: [thread, mode, provider]} = context do
+    context
+    |> World.patch_thread(thread, %{"interactionMode" => mode})
+    |> provider_turn(thread, provider)
+  end
+
+  # What the turn's agent may do, and what Codex was asked for.
+  step "the running turn still works in {string} mode", %{args: [mode]} = context do
+    thread = World.thread(context, context.thread)
+    assert HalC2.Mcp.Tools.in_turn(thread)["interactionMode"] == mode
+    assert run(context, context.running)["interactionMode"] == mode
+    assert [turn] = World.codex_requests(context, "turn/start")
+    assert turn["collaborationMode"]["mode"] == mode
+    context
+  end
+
+  step "{string} stays in {string} mode", %{args: [thread, mode]} = context do
+    assert World.thread(context, thread)["interactionMode"] == mode
+    context
+  end
+
+  step "Codex was asked for one turn, in {string} mode", %{args: [mode]} = context do
+    assert [turn] = World.codex_requests(context, "turn/start")
+    assert turn["collaborationMode"]["mode"] == mode
+    assert run(context, context.running)["interactionMode"] in [nil, mode]
+    context
+  end
+
   step "the user cancels queued message {string}", %{args: [text]} = context do
     queue_command(context, "queued-run.cancel", %{"runId" => run_for(context, text)["id"]})
   end
@@ -1267,14 +1367,11 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
        %{args: [text, thread]} = context do
     assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
 
-    sent =
-      World.entities(context, thread, "run")
-      |> Enum.reject(&(&1["status"] == "queued"))
-      |> Enum.max_by(& &1["ordinal"])
-
-    World.await_state(context, thread, &(&1.entities["run"][sent["id"]]["status"] == "completed"))
+    # So is what the user sent: started, it would run in the project's own checkout.
     :ok = HalC2.Orchestration.start_next(World.thread_id(context, thread))
-    assert %{"status" => "queued", "queueHeld" => true} = run_for(context, text)
+    assert [_, _] = held = Enum.filter(World.entities(context, thread, "run"), & &1["queueHeld"])
+    assert Enum.all?(held, &(&1["status"] == "queued"))
+    assert run_for(context, text)["id"] in Enum.map(held, & &1["id"])
 
     # Once it has one, the user sending again resumes the queue.
     worktree = Mc.tmp_dir(context.mc, "worktree")
@@ -2509,7 +2606,8 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     Map.put(context, :resumed, resumed["runId"])
   end
 
-  # The resumed request was taken: a Resume of its run once stopped has nothing unsent.
+  # The resumed request was taken: a Resume of its run once stopped has nothing unsent, so
+  # Codex goes on with its saved session, given nothing.
   step "later resumes do not resend accepted input", context do
     context = interrupt(context, "t1", context.resumed)
     World.await_runs(context, "t1", ["interrupted", "interrupted", "interrupted"])
@@ -2518,9 +2616,9 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     context =
       World.dispatch_message(context, "t1", "", %{"manualContinuationOfRunId" => context.resumed})
 
-    assert {:error, message, _} = context.reply
-    assert message =~ "cannot resume without a new message"
-    assert start_inputs(context) == starts
+    assert {:ok, _} = context.reply, "Resume failed: #{inspect(context.reply)}"
+    World.await_latest_run(context, "t1", "running")
+    assert start_inputs(context) -- starts == [[]]
     context
   end
 

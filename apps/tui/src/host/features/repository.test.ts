@@ -21,6 +21,7 @@ async function openActions(
   refusal?: string,
   client: Record<string, unknown> = {},
   onUpdate: (next: Pick<Menu, "options">) => void = () => {},
+  over: Record<string, unknown> = {},
 ) {
   const menus: Menu[] = [];
   const statuses: string[] = [];
@@ -34,6 +35,8 @@ async function openActions(
     title: "Add tax",
     headBranch: "tax",
     baseBranch: "main",
+    url: "https://github.com/acme/shop/pull/42",
+    state: "open",
     isDraft: false,
   };
   const kit = {
@@ -68,26 +71,43 @@ async function openActions(
       requestReviewers: async (input: unknown) => void ran.push(input),
       ...client,
     },
-    store: { getState: () => ({ vcsStatus: null }) },
+    store: { getState: () => ({ vcsStatus: null, selection: null }) },
     workspace: () => ({ projectId: "p1", cwd: "/repo" }),
     menu: (spec: Menu) => {
       menus.push(spec);
       return onUpdate;
     },
+    state: { get: () => null, set: () => {} },
     status: (text: string) => statuses.push(text),
+    hostPluginOff: () => null,
     track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
+    ...over,
   } as unknown as FeatureKit;
   const settle = async () => {
     while (pending.length > 0) await pending.shift();
   };
   createRepositoryFeature(kit).dispatch("repo.pullRequestActions", null);
   await settle();
-  menus.at(-1)!.onChoose("42");
+  menus.at(-1)!.onChoose(menus.at(-1)!.options[0]!.value);
   await settle();
   return { menus, statuses, ran, settle };
 }
 
 describe("pull request actions", () => {
+  it("reads no pull request and says why while the host's plugin is off", () => {
+    const statuses: string[] = [];
+    // A kit without a client: reading anything would throw.
+    const kit = {
+      hostPluginOff: () => "github",
+      state: { get: () => null, set: () => {} },
+      status: (text: string) => statuses.push(text),
+    } as unknown as FeatureKit;
+    createRepositoryFeature(kit).dispatch("repo.pullRequestActions", null);
+    expect(statuses).toEqual([
+      "The github plugin isn't running. Turn it on in Settings › Plugins for pull requests.",
+    ]);
+  });
+
   it("approves workflows for the commit the user was shown, and names it for nothing else", async () => {
     const { menus, ran, settle } = await openActions({ actions: ["close", "approve-workflows"] });
     menus.at(-1)!.onChoose("approve-workflows");
@@ -134,6 +154,58 @@ describe("pull request actions", () => {
     menus.at(-1)!.onChoose("merge");
     await settle();
     expect(statuses.at(-1)).toContain(refusal);
+  });
+
+  it("names the pull request whose merge is refused once another thread is open, and ends its pending merge", async () => {
+    let open = { id: "t1", number: 42 };
+    let rows: ReadonlyArray<{ name: string; state: string }> = [];
+    const refused = Promise.withResolvers<void>();
+    const { menus, statuses, settle } = await openActions(
+      { actions: ["merge"] },
+      {},
+      undefined,
+      { runPullRequestAction: () => refused.promise },
+      undefined,
+      {
+        workspace: () => ({ projectId: "p1", cwd: "/repo", threadId: open.id }),
+        store: {
+          getState: () => ({
+            vcsStatus: null,
+            selection: { kind: "thread", id: open.id },
+            detail: {
+              id: open.id,
+              pullRequests: [
+                {
+                  host: "github.com",
+                  repository: "acme/shop",
+                  number: open.number,
+                  url: `https://github.com/acme/shop/pull/${open.number}`,
+                  snapshot: { state: "open", title: "Add tax", isDraft: false },
+                },
+              ],
+            },
+          }),
+        },
+        state: {
+          get: () => null,
+          set: (key: string, value: { rows: typeof rows }) => {
+            if (key === "pullRequests") rows = value.rows;
+          },
+        },
+      },
+    );
+    menus.at(-1)!.onChoose("merge");
+    expect(rows.map((row) => row.state)).toEqual(["merging…"]);
+    open = { id: "t2", number: 57 };
+    refused.reject(new Error("The base branch was changed."));
+    await settle();
+    expect(statuses.at(-1)).toBe("#42: The base branch was changed.");
+    expect(rows.map(({ name, state }) => [name, state])).toEqual([["◰ PR #57", "open"]]);
+    // Nothing is left pending on its own thread either: once another merge ends, no older one shows.
+    open = { id: "t1", number: 42 };
+    menus.at(-1)!.onChoose("merge");
+    await settle();
+    expect(rows.map((row) => row.state)).toEqual(["open"]);
   });
 
   it("asks the team chosen, not the person of the same name", async () => {
@@ -201,12 +273,15 @@ describe("pull request actions", () => {
   it("says why an action is missing when the host did not report the permission", async () => {
     const notice = "GitHub did not report which access you have on this repository.";
     const some = await openActions({ actions: ["close"], notice });
-    expect(some.menus.at(-1)!.options.map((option) => option.value)).toEqual(["close"]);
+    expect(some.menus.at(-1)!.options.map((option) => option.value)).toEqual([
+      "close",
+      "threads-on-it",
+    ]);
     expect(some.statuses.at(-1)).toContain(notice);
 
-    // With nothing left to offer, the empty answer says it too.
+    // With no action allowed, going on with it in a thread is still offered, and why still said.
     const none = await openActions({ actions: [], notice });
-    expect(none.menus).toHaveLength(1);
+    expect(none.menus.at(-1)!.options.map((option) => option.value)).toEqual(["threads-on-it"]);
     expect(none.statuses.at(-1)).toContain(notice);
   });
 });
@@ -217,6 +292,7 @@ it("says why publishing stops when the checkout's machine cannot say who is sign
     client: { discoverSourceControl: () => Promise.reject(new Error("studio is away")) },
     store: { getState: () => ({ vcsStatus: null }) },
     workspace: () => ({ projectId: "p1", cwd: "/repo" }),
+    state: { get: () => null, set: () => {} },
     status: (text: string, kind: string) => statuses.push([text, kind]),
     track: <T>(promise: Promise<T>) => promise,
   } as unknown as FeatureKit;
@@ -316,6 +392,7 @@ describe("menus of a checkout's refs", () => {
         },
         store: { getState: () => ({ vcsStatus: null }) },
         workspace: () => ({ projectId: "p1", cwd: "/repo" }),
+        state: { get: () => null, set: () => {} },
         status: (text: string) => statuses.push(text),
         track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
       } as unknown as FeatureKit;
@@ -324,4 +401,166 @@ describe("menus of a checkout's refs", () => {
       expect(statuses).toEqual([`Could not list ${listed}: no git here`]);
     });
   }
+});
+
+describe("a branch out in another checkout", () => {
+  const PROJECT = "/repo/.claude/worktrees/x";
+  const WORKTREE = "/worktrees/tax";
+  const CHECKOUTS = { main: "/repo", x: PROJECT, tax: WORKTREE };
+
+  /** Picks `branch` for a thread working in `cwd` of a project in a worktree inside its repository. */
+  const pick = async (branch: string, cwd: string) => {
+    const moves: unknown[] = [];
+    const menus: Menu[] = [];
+    const pending: Array<Promise<unknown>> = [];
+    const kit = {
+      client: {
+        // As the MC lists them: current is the branch of the checkout it was asked from.
+        listRefs: async (from: string) => ({
+          refs: Object.entries(CHECKOUTS).map(([name, worktreePath]) => ({
+            name,
+            current: worktreePath === from,
+            isDefault: name === "main",
+            worktreePath,
+          })),
+        }),
+        followRefs: () => () => {},
+        moveThreadToCheckout: async (_threadId: string, to: unknown) => void moves.push(to),
+      },
+      store: {
+        getState: () => ({
+          vcsStatus: { isRepo: true },
+          detail: null,
+          selection: null,
+          shell: { projects: [{ id: "p1", workspaceRoot: PROJECT }] },
+        }),
+        subscribe: () => () => {},
+      },
+      workspace: () => ({
+        threadId: "t1",
+        projectId: "p1",
+        home: true,
+        worktree: cwd !== PROJECT,
+        cwd,
+      }),
+      menu: (spec: Menu) => void menus.push(spec),
+      state: { get: () => null, set: () => {} },
+      status: () => {},
+      track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
+    } as unknown as FeatureKit;
+    const settle = async () => {
+      while (pending.length > 0) await pending.shift();
+    };
+    createRepositoryFeature(kit).dispatch("repo.switch", null);
+    await settle();
+    menus.at(-1)!.onChoose(branch);
+    await settle();
+    return moves;
+  };
+
+  it("takes the thread to that checkout, which may be the one around the project's own", async () => {
+    expect(await pick("main", PROJECT)).toEqual([{ branch: "main", worktreePath: "/repo" }]);
+    expect(await pick("main", WORKTREE)).toEqual([{ branch: "main", worktreePath: "/repo" }]);
+  });
+
+  it("takes the thread back to the project's folder for the branch that is out there", async () => {
+    expect(await pick("x", WORKTREE)).toEqual([{ branch: "x", worktreePath: null }]);
+  });
+});
+
+describe("the worktrees of a project on several machines", () => {
+  type Row = Menu["options"][number] & { description: string; disabled?: boolean };
+  /** Its worktree menu for the laptop's checkout; `answer` settles what the server lists. */
+  const open = async () => {
+    const theirs = Promise.withResolvers<unknown>();
+    const removed: unknown[][] = [];
+    const pending: Array<Promise<unknown>> = [];
+    const menus: Array<Menu & { onClose?: () => void }> = [];
+    const updates: Row[][] = [];
+    const refs = (name: string) => ({ refs: [{ name, worktreePath: `/trees/${name}` }] });
+    const project = (id: string, machine: string, canonicalKey: string) => ({
+      id,
+      title: "shop",
+      machine,
+      machineId: machine,
+      // The same folder on each: only the project says whose it is.
+      workspaceRoot: "/src/shop",
+      repositoryIdentity: { canonicalKey },
+    });
+    const kit = {
+      client: {
+        listRefs: (_cwd: string, _query: unknown, projectId: string) =>
+          projectId === "p-laptop" ? Promise.resolve(refs("tax")) : theirs.promise,
+        followRefs: () => () => {},
+        removeWorktree: async (...args: unknown[]) => void removed.push(args),
+      },
+      store: {
+        getState: () => ({
+          vcsStatus: { isRepo: true, refName: "main" },
+          shell: {
+            projects: [
+              project("p-laptop", "laptop", "github.com/acme/shop"),
+              project("p-server", "server", "github.com/acme/shop"),
+              project("p-other", "server", "gitlab.com/acme/shop"),
+            ],
+          },
+        }),
+      },
+      workspace: () => ({ threadId: "t1", projectId: "p-laptop", cwd: "/src/shop" }),
+      menu: (spec: Menu) => {
+        menus.push(spec);
+        return ({ options }: { options: Row[] }) => updates.push(options);
+      },
+      status: () => {},
+      state: { get: () => null, set: () => {} },
+      track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
+    } as unknown as FeatureKit;
+    const settle = async () => {
+      while (pending.length > 0) await pending.shift();
+      await theirs.promise.catch(() => {});
+      await Promise.resolve();
+    };
+    createRepositoryFeature(kit).dispatch("repo.worktrees", null);
+    await pending.shift();
+    return { menus, updates, removed, refs, theirs, settle };
+  };
+  const rows = (options: ReadonlyArray<{ label: string }>) =>
+    (options as Row[]).slice(1).map(({ label, description }) => [label, description]);
+
+  it("shows this machine's at once and the other's when it answers, and removes one where it is", async () => {
+    const { menus, updates, removed, refs, theirs, settle } = await open();
+    expect(rows(menus[0]!.options)).toEqual([["tax", "laptop · /trees/tax"]]);
+    // The same branch in the same folder on both machines.
+    theirs.resolve(refs("tax"));
+    await settle();
+    expect(updates).toHaveLength(1);
+    expect(rows(updates[0]!)).toEqual([
+      ["tax", "laptop · /trees/tax"],
+      ["tax", "server · /trees/tax"],
+    ]);
+    menus[0]!.onChoose(updates[0]![2]!.value);
+    menus.at(-1)!.onChoose("remove");
+    expect(removed).toEqual([["/src/shop", "/trees/tax", "p-server"]]);
+  });
+
+  it("says why another machine's could not be read, in a row that opens nothing", async () => {
+    const { menus, updates, theirs, settle } = await open();
+    theirs.reject(new Error("server is away"));
+    await settle();
+    expect(updates[0]![2]).toMatchObject({
+      label: "server · /src/shop",
+      description: "Not read: server is away",
+      disabled: true,
+    });
+    menus[0]!.onChoose(updates[0]![2]!.value);
+    expect(menus).toHaveLength(1);
+  });
+
+  it("leaves a closed list alone when the other machine answers late", async () => {
+    const { menus, updates, refs, theirs, settle } = await open();
+    menus[0]!.onClose!();
+    theirs.resolve(refs("login"));
+    await settle();
+    expect(updates).toEqual([]);
+  });
 });

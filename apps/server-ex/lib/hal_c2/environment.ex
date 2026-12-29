@@ -30,6 +30,7 @@ defmodule HalC2.Environment do
       "label" => label(),
       "platform" => platform(),
       "serverVersion" => version(),
+      "installation" => HalC2.Upgrade.installation(),
       "orchestrationProtocolVersion" => @protocol,
       # Commands are resolved against the thread on the MC, so clients need not
       # read the projection before sending.
@@ -47,6 +48,8 @@ defmodule HalC2.Environment do
         # A message can start a fresh session in its thread
         # (`HalC2.Orchestration.Handoff.fresh_session/6`).
         "threadFreshSessions" => true,
+        # A fork can open beside its thread, in no list (`HalC2.Orchestration.SideChat`).
+        "sideChats" => true,
         # Stacks merge and rebase as a whole (`HalC2.PullRequests.GitHubStack`).
         "pullRequestStackActions" => true,
         "threadPullRequestLinking" => true,
@@ -72,11 +75,15 @@ defmodule HalC2.Environment do
         # Quota plugins report as usage limit sources (`HalC2.UsageLimitSources`).
         "usageLimitSources" => true,
         "storageCleanup" => true,
+        # `hal-c2.threadDirectories` (`HalC2.DirectorySizes`).
+        "threadDirectories" => true,
         # Releases move to a new version in place, or restart into it (`HalC2.Upgrade`).
         "serverSelfUpdateProgress" => HalC2.Upgrade.capability() != nil,
         "projectWorktreeCleanup" => true,
         # Thread commands `HalC2.Orchestration` understands (`@thread_updates`).
         "threadSettlement" => true,
+        # Reads the settled threads a `settledLimit` left out (`HalC2.Shell.settled/1`).
+        "settledThreads" => true,
         "threadSnooze" => true,
         "threadPinning" => true,
         "threadPinReorder" => true,
@@ -97,7 +104,11 @@ defmodule HalC2.Environment do
         # (`HalC2.SourceControl.HostTokens`).
         "sourceControlHostTokens" => true,
         # `server.refreshProviders` knows `modelCatalogOnly`.
-        "modelCatalogRefresh" => true
+        "modelCatalogRefresh" => true,
+        # `server.refreshProviders` knows `latestVersionsOnly`.
+        "providerVersionCheck" => true,
+        # `review.getBranchCommits`, `getCommitDiff` and `getCommitLink` (`HalC2.Review`).
+        "commitDiffs" => true
       }
     }
 
@@ -108,8 +119,9 @@ defmodule HalC2.Environment do
         method -> put_in(base, ["capabilities", "serverSelfUpdate"], method)
       end
 
-    # The desktop app that started this MC updates when asked (`HalC2.DesktopUpdate`).
-    if HalC2.DesktopUpdate.available?(),
+    # The desktop app that started this MC updates when asked, where it can and the
+    # machine's policy lets it.
+    if HalC2.Upgrade.capability() == "desktop-managed" and HalC2.DesktopUpdate.installs?(),
       do: put_in(base, ["capabilities", "desktopAppUpdate"], true),
       else: base
   end
@@ -131,7 +143,24 @@ defmodule HalC2.Environment do
   checked (`HalC2.ModelManifest.check/1`), and providers are read again only when it
   changed, as they are on a schedule. It answers no providers: a changed list reaches
   every client as any other change does.
+
+  `latestVersionsOnly` is a client's check for updates: the newest release of every
+  provider is read again, whatever was read within the hour, and no provider is probed.
+  It answers once they are read. Checks asked for while one runs share it, and its answer.
   """
+  def refresh_providers(%{"latestVersionsOnly" => true}) do
+    read = fn ->
+      HalC2.ProviderUpdates.reread_latest()
+      HalC2.Settings.notify_providers()
+      {:ok, %{"providers" => providers()}}
+    end
+
+    case HalC2.SkillScans.run(:latest_versions, read) do
+      {:stopped, _detail} -> {:error, "Could not check for provider updates."}
+      answer -> answer
+    end
+  end
+
   def refresh_providers(%{"modelCatalogOnly" => true}) do
     read_changed(HalC2.ModelManifest.check(&HalC2.ProviderUpdates.reread_latest/0))
     {:ok, %{"providers" => []}}
@@ -546,11 +575,11 @@ defmodule HalC2.Environment do
       with {:error, detail} <- HalC2.Acp.Antigravity.refresh_models(id),
            do: Logger.warning("refreshing Antigravity models (#{id}) failed: #{detail}")
     else
-      HalC2.Acp.reload(id)
+      HalC2.Acp.refresh(id)
     end
   end
 
-  defp read_agent(id, false), do: HalC2.Acp.reload(id)
+  defp read_agent(id, false), do: HalC2.Acp.refresh(id)
 
   defp antigravity_account?(id) do
     HalC2.Acp.driver(id) == "antigravity" and HalC2.Acp.enabled?(id) and
@@ -586,6 +615,7 @@ defmodule HalC2.Environment do
       "availableEditors" => found["availableEditors"],
       "remoteOpenTargets" => found["remoteOpenTargets"],
       "directEndpoints" => HalC2.Web.direct_endpoints(),
+      "lowDrives" => HalC2.Drives.low(),
       # Export is a plugin's job: what the running trace exporters say of
       # themselves (`HalC2.Plugins.trace_export_status/0`), or no export at all.
       "observability" =>
@@ -607,7 +637,11 @@ defmodule HalC2.Environment do
       "settings" => HalC2.SecretProviders.client_view(HalC2.Settings.settings()),
       "serverTime" => DateTime.to_iso8601(DateTime.utc_now(:millisecond))
     }
+    |> put_freeze(HalC2.Freezes.latest())
   end
+
+  defp put_freeze(config, nil), do: config
+  defp put_freeze(config, freeze), do: Map.put(config, "lastFreeze", freeze)
 
   # An export URL only when an exporter named one (already redacted by it).
   defp put_url(config, _key, url) when url in [nil, ""], do: config
@@ -640,6 +674,7 @@ defmodule HalC2.Environment do
         |> with_binary()
         |> with_secrets(settings)
         |> with_problem(settings)
+        |> with_policy(settings)
         |> without_secrets(settings)
         |> with_resume()
         |> with_route())
@@ -694,6 +729,19 @@ defmodule HalC2.Environment do
   end
 
   defp with_problem(entry, _settings), do: entry
+
+  # One the machine's policy does not allow says so where a provider that is off does.
+  defp with_policy(%{"instanceId" => id} = entry, settings) do
+    case HalC2.Settings.provider_disallowed(settings, id) do
+      nil ->
+        entry
+
+      message ->
+        Map.merge(entry, %{"enabled" => false, "status" => "disabled", "message" => message})
+    end
+  end
+
+  defp with_policy(entry, _settings), do: entry
 
   # Why an instance does not work often quotes what its CLI or its plugin said, which
   # can hold a key the instance gave it.
@@ -810,13 +858,15 @@ defmodule HalC2.Environment do
   # what offers providers, so a driver whose bundled plugin this MC lacks, such
   # as Grok without `HalC2.Plugins.Bundled.Grok`, is not listed.
   defp builtin_providers do
-    drivers =
-      MapSet.new(HalC2.Plugins.Bundled.modules(), &to_string(&1.manifest()[:provider][:driver]))
+    entries =
+      Enum.group_by(
+        HalC2.Codex.Provider.entries() ++
+          HalC2.Claude.Provider.entries() ++ HalC2.Acp.entries(),
+        & &1["driver"]
+      )
 
-    for entry <-
-          HalC2.Codex.Provider.entries() ++
-            HalC2.Claude.Provider.entries() ++ HalC2.Acp.entries(),
-        MapSet.member?(drivers, entry["driver"]) do
+    for module <- HalC2.Plugins.Bundled.modules(),
+        entry <- Map.get(entries, to_string(module.manifest()[:provider][:driver]), []) do
       entry
       |> HalC2.ProviderUpdates.put_state()
       |> with_instance_settings()
@@ -958,30 +1008,58 @@ defmodule HalC2.Environment do
 
   defp custom_model(_, _, _), do: nil
 
+  @doc "The id clients pair with, made the first time and the same for the home's life."
   @spec id() :: String.t()
   def id do
     case :persistent_term.get({__MODULE__, :id}, nil) do
       nil ->
-        path = Path.join(HalC2.Paths.data_dir(), "environment-id")
-
-        id =
-          case File.read(path) do
-            {:ok, id} ->
-              String.trim(id)
-
-            {:error, :enoent} ->
-              id = uuid4()
-              File.mkdir_p!(Path.dirname(path))
-              File.write!(path, id)
-              id
-          end
-
+        id = stored_id(Path.join(HalC2.Paths.data_dir(), "environment-id"))
         HalC2.PersistentTerm.put({__MODULE__, :id}, id)
         id
 
       id ->
         id
     end
+  end
+
+  # Whoever finds no id gets the first one stored, whatever process of this machine made
+  # it: it is written whole beside the file and linked into place. An empty file is a
+  # write that was cut short, never an id (`HalC2.Secrets.replace_empty/2`).
+  # `path` is a fixed name in the MC's own directory.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp stored_id(path) do
+    case File.read(path) do
+      {:ok, ""} ->
+        :ok = HalC2.Secrets.replace_empty(path, uuid4())
+        stored_id(path)
+
+      {:ok, id} ->
+        String.trim(id)
+
+      {:error, :enoent} ->
+        id = uuid4()
+        beside = "#{path}.#{id}"
+        File.mkdir_p!(Path.dirname(path))
+        :ok = HalC2.Paths.write_replace(beside, id, 0o600)
+        linked = File.ln(beside, path)
+        File.rm(beside)
+
+        case linked do
+          :ok -> id
+          {:error, :eexist} -> stored_id(not_dangling(path))
+          {:error, reason} -> raise File.Error, reason: reason, action: "link", path: path
+        end
+    end
+  end
+
+  # A link to nothing reads as no file and still takes the name, for good.
+  defp not_dangling(path) do
+    with {:ok, target} <- File.read_link(path), false <- File.exists?(path) do
+      raise "The environment id #{path} links to #{target}, which does not exist. " <>
+              "Put that file back, or remove the link to get a new id and pair again."
+    end
+
+    path
   end
 
   @doc """

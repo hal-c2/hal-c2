@@ -17,6 +17,8 @@ export const LEADER_ACTIONS: ReadonlyArray<{
   { key: "/", short: "find", title: "Find in thread", action: "thread.find.open" },
   { key: "l", short: "panel", title: "Source-control panel", action: "rightPanel.toggle" },
   { key: "a", short: "agents", title: "Agents panel", action: "agents.toggle" },
+  { key: "t", short: "side chat", title: "Side chat", action: "sideChat.new" },
+  { key: "z", short: "close it", title: "Close the side chat", action: "sideChat.close" },
   { key: "e", short: "terminal", title: "Terminal", action: "terminal.toggle" },
   { key: "s", short: "settings", title: "Settings", action: "settings.open" },
   { key: "b", short: "files", title: "Browse files", action: "files.open" },
@@ -38,6 +40,12 @@ export const LEADER_ACTIONS: ReadonlyArray<{
   },
   { key: "i", short: "stop the turn", title: "Stop the turn", action: "composer.interrupt" },
   { key: "x", short: "force stop", title: "Force stop", action: "composer.forceStop" },
+  {
+    key: "h",
+    short: "stop heavy",
+    title: "Stop a thread that uses a lot",
+    action: "thread.heavy.stop",
+  },
   { key: "r", short: "resume", title: "Resume", action: "composer.run.resume" },
   {
     key: "w",
@@ -69,6 +77,8 @@ export interface KeyBinding {
 export interface KeyBindingGroup {
   readonly title: string;
   readonly bindings: ReadonlyArray<KeyBinding>;
+  /** Descriptions wrap onto more rows instead of being cut at the pane's edge. */
+  readonly inFull?: boolean;
 }
 
 const OVERLAYS = "Overlays (palette / diff / files / Spaces / pickers)";
@@ -88,7 +98,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       { keys: "^L", description: "Toggle source-control panel", chords: ["ctrl+l"] },
       { keys: "F1", description: "Keys for what has focus", chords: ["f1"] },
       {
-        keys: "^PgDn/^PgUp",
+        keys: "^PageDown/^PageUp",
         description: "Next / previous tab (threads and plugin pages)",
         chords: ["ctrl+pagedown", "ctrl+pageup"],
       },
@@ -115,6 +125,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
           "d",
           "i",
           "x",
+          "h",
           "r",
           "w",
           "c",
@@ -135,7 +146,12 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         description: "Jump to the Nth thread, from the terminal too",
         chords: ["alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7", "alt+8", "alt+9"],
       },
-      { keys: "PgUp/PgDn", description: "Scroll the conversation", chords: ["pageup", "pagedown"] },
+      { keys: "Alt+C", description: "Copy the thread, or its pull request", chords: ["alt+c"] },
+      {
+        keys: "PageUp/PageDown",
+        description: "Scroll the conversation",
+        chords: ["pageup", "pagedown"],
+      },
       {
         keys: "Enter/↓ · Shift+Enter/↑",
         description: "Find in thread: next / previous match",
@@ -176,6 +192,11 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         description: "Toggle plan / build mode",
         chords: ["ctrl+b", "shift+tab"],
       },
+      {
+        keys: "Tab · Shift+Tab",
+        description: "In a list: nest the item under the one above / move it back out",
+        chords: ["tab", "shift+tab"],
+      },
       { keys: "^O", description: "Runtime access picker", chords: ["ctrl+o"] },
       { keys: "Ctrl+Shift+M", description: "Model picker", chords: ["ctrl+shift+m"] },
       { keys: "Ctrl+Shift+E", description: "Effort picker", chords: ["ctrl+shift+e"] },
@@ -196,6 +217,12 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         description: "Always allow a request this session / cancel it",
         chords: ["ctrl+s", "ctrl+x"],
       },
+      {
+        keys: "^S",
+        description: "Stash the prompt for later / list the stash when it is empty",
+        chords: ["ctrl+s"],
+        mode: "global",
+      },
       { keys: "^U", description: "Reopen a pending question", chords: ["ctrl+u"] },
       {
         keys: "Space",
@@ -205,8 +232,20 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       {
         keys: "Tab · Shift+Tab",
-        description: "Question: next / previous question, answered or not",
+        description: "Question: next / previous question or request, answered or not",
         chords: ["tab", "shift+tab"],
+        mode: "userInput",
+      },
+      {
+        keys: "^L",
+        description: "Secret card: open the page to sign in on",
+        chords: ["ctrl+l"],
+        mode: "userInput",
+      },
+      {
+        keys: "^R",
+        description: "Secret card: answer from a secret provider",
+        chords: ["ctrl+r"],
         mode: "userInput",
       },
       { keys: "Esc", description: "Clear the draft / stop the turn", chords: ["escape"] },
@@ -225,9 +264,14 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       { keys: "^↑/^↓", description: "Resize the terminal", chords: ["ctrl+up", "ctrl+down"] },
       { keys: "^O", description: "Copy the terminal viewport", chords: ["ctrl+o"] },
       {
-        keys: "Shift+PgUp/PgDn · Shift+↑/↓",
-        description: "Scroll the scrollback by a page / a line",
-        chords: ["shift+pageup", "shift+pagedown", "shift+up", "shift+down"],
+        keys: "Shift+PageUp/PageDown",
+        description: "Scroll back by a page",
+        chords: ["shift+pageup", "shift+pagedown"],
+      },
+      {
+        keys: "Shift+↑/↓",
+        description: "Scroll back by a line",
+        chords: ["shift+up", "shift+down"],
       },
       { keys: "tabs", description: "Click a number to switch · ✕ close · + new" },
     ],
@@ -252,6 +296,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
     title: "Agents",
     bindings: [
       { keys: "^X a", description: "Show / hide the agents panel", chords: ["ctrl+x", "a"] },
+      { keys: "F6", description: "Between a thread and its side chat", chords: ["f6"] },
       {
         keys: "panel",
         description: "! needs you (an approval or a question) · ● working · ✓ done · ✗ failed",
@@ -269,7 +314,8 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       { keys: "↑/↓ · j/k", description: "Move the selection", chords: ["up", "down", "j", "k"] },
       {
         keys: "Enter · →",
-        description: "Run / open / apply · Spaces: follow a link, edit a block",
+        description:
+          "Run / open / apply · Spaces: follow a link, edit a block, open a section, see an image",
         chords: ["return", "right"],
       },
       {
@@ -281,7 +327,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       {
         keys: "s · i · o",
         description:
-          "File: rendered / source, edit, open in the environment's editor · i: Settings imports agent sessions, Spaces a Markdown file",
+          "File: rendered / source, edit, open in the environment's editor · o: opens the file a tool call's diff names · i: Settings imports agent sessions, Spaces a Markdown file",
         chords: ["s", "i", "o"],
       },
       {
@@ -291,7 +337,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         actions: ["section.scrollLeft", "section.scrollRight"],
       },
       {
-        keys: "PgUp/PgDn",
+        keys: "PageUp/PageDown",
         description: "Scroll a file, diff, settings, Spaces or a long error in the status history",
         chords: ["pageup", "pagedown"],
       },
@@ -320,6 +366,13 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         chords: ["ctrl+p"],
       },
       { keys: "s", description: "Diff: toggle split / stacked", chords: ["s"] },
+      {
+        keys: "h",
+        description: "Diff: choose a commit of the branch, or another diff",
+        chords: ["h"],
+        actions: ["repo.reviewCommit"],
+        mode: "diff",
+      },
       {
         keys: "y / n",
         description:
@@ -359,8 +412,22 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       {
         keys: "Space · x",
-        description: "Spaces: tick / untick a checklist item, resolve / reopen a comment",
+        description:
+          "Spaces: tick / untick a checklist item, resolve / reopen a comment, open / close a section",
         chords: ["space", "x"],
+      },
+      { keys: "w", description: "Spaces: copy a block, code without its fence", chords: ["w"] },
+      {
+        keys: ".",
+        description:
+          "Spaces: a block's menu, a heading's level, an alert's kind, code's language, a table's cells",
+        chords: ["."],
+      },
+      {
+        keys: "tab / shift+tab",
+        description: "Spaces: indent / outdent a list item",
+        chords: ["tab", "shift+tab"],
+        mode: "space",
       },
       { keys: "l", description: "Spaces: link a subpage", chords: ["l"] },
       { keys: "u", description: "Spaces: give a page an update", chords: ["u"] },
@@ -377,8 +444,14 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         chords: ["f"],
       },
       {
+        keys: "C · O",
+        description: "Spaces: make an ordinary page of this one in a Space · open it",
+        chords: ["shift+c", "shift+o"],
+      },
+      {
         keys: "A · s · o · z",
-        description: "Spaces: ask an agent about a page · stop it · open its thread · clear it",
+        description:
+          "Spaces: ask an agent about a page or a deck · stop it · open its thread · clear it",
         chords: ["shift+a", "s", "o", "z"],
       },
       {
@@ -392,9 +465,10 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         chords: ["s", "shift+s"],
       },
       {
-        keys: "p · P",
-        description: "Spaces: present a deck or publish a page · publish it over Tailscale",
-        chords: ["p", "shift+p"],
+        keys: "p · L · P",
+        description:
+          "Spaces: present a deck or publish a page · publish a deck · publish over Tailscale",
+        chords: ["p", "shift+l", "shift+p"],
       },
       {
         keys: "Y · U",
@@ -415,6 +489,11 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         keys: "j/k · ↑/↓ · Esc",
         description: "Thread list: next / previous · back to the prompt",
         chords: ["j", "k", "up", "down", "escape"],
+      },
+      {
+        keys: "←/→ · m",
+        description: "Thread list by project: close / open a folder · its menu",
+        chords: ["left", "right", "m"],
       },
     ],
   },
@@ -479,6 +558,12 @@ const COMPOSE: KeymapLayer = {
   escape: "composer.escape",
   return: "composer.submit",
 };
+/** An open thread's prompt: what acts on the thread itself is not a new thread's. */
+const CONVERSATION: KeymapLayer = {
+  ...COMPOSE,
+  "alt+c": "thread.copyReference",
+  f6: "sideChat.switch",
+};
 
 /**
  * The chords each mode binds: the one source of the client's keys (no brick
@@ -497,21 +582,32 @@ export const KEYMAP_LAYERS = {
     "ctrl+p": "composer.focus",
     f1: "help.open",
     "ctrl+x": "leader.open",
+    // As ^X: ^S answers an approval that can be allowed for the session (COMPOSE), else it stashes.
+    "ctrl+s": "composer.stash",
     // Plugin pages are tabs beside the threads (the web's mod+alt+[ and ], which
     // a terminal reads as escape sequences).
     "ctrl+pagedown": "tabs.next",
     "ctrl+pageup": "tabs.previous",
   },
-  compose: COMPOSE,
+  compose: CONVERSATION,
   newThread: COMPOSE,
+  // Over the prompt's own layers. The host declines both outside a list, and the keys go on to
+  // what the prompt does with them.
+  promptList: {
+    tab: "composer.list.indent",
+    "shift+tab": "composer.list.outdent",
+  },
   userInput: {
     up: "userInput.previous",
     down: "userInput.next",
     space: "userInput.toggle",
     tab: "userInput.nextQuestion",
     "shift+tab": "userInput.previousQuestion",
+    "ctrl+l": "userInput.signIn.open",
+    "ctrl+r": "userInput.reference",
     return: "userInput.submit",
     escape: "userInput.defer",
+    f6: "sideChat.switch",
   },
   revert: {
     up: "checkpoint.revert.previous",
@@ -549,7 +645,7 @@ export const KEYMAP_LAYERS = {
   select: {
     up: "select.previous",
     down: "select.next",
-    return: "select.confirm",
+    "return, tab": "select.confirm",
     escape: "select.close",
     pageup: "select.detail.pageUp",
     pagedown: "select.detail.pageDown",
@@ -570,16 +666,22 @@ export const KEYMAP_LAYERS = {
   join: { escape: "cluster.join.cancel" },
   ask: { escape: "ask.cancel" },
   leader: LEADER_LAYER,
-  imagePreview: { escape: "image.close" },
+  imagePreview: { escape: "image.close", left: "image.previous", right: "image.next" },
   confirmDelete: { y: "thread.delete.confirm", "n, escape": "overlay.cancel" },
   diff: {
     up: "diff.previous",
     down: "diff.next",
+    tab: "diff.nextFile",
+    "shift+tab": "diff.previousFile",
+    "return, space": "diff.toggleFile",
     pageup: "diff.scrollUp",
     pagedown: "diff.scrollDown",
     s: "diff.toggleView",
+    o: "diff.openFile",
     r: "diff.refresh",
     c: "context.diffNote",
+    h: "repo.reviewCommit",
+    "ctrl+k": "palette.open",
     "escape, ctrl+p": "diff.close",
   },
   files: {
@@ -603,6 +705,8 @@ export const KEYMAP_LAYERS = {
     "up, pageup": "settings.scrollUp",
     "down, pagedown": "settings.scrollDown",
     "escape, ctrl+p": "settings.close",
+    "ctrl+k": "palette.open",
+    "ctrl+n": "thread.new",
     r: "keymap.rebind.open",
     i: "settings.importSessions",
     e: "settings.environments",
@@ -618,6 +722,7 @@ export const KEYMAP_LAYERS = {
     escape: "section.back",
     "ctrl+p": "section.close",
     "ctrl+k": "palette.open",
+    "ctrl+n": "thread.new",
   },
   /** Spaces and their pages (`spaceState.ts`). */
   // A plugin page is shown: Esc goes back to the threads, ^K is the palette.
@@ -649,7 +754,14 @@ export const KEYMAP_LAYERS = {
     l: "space.link",
     u: "space.update",
     y: "space.export",
+    "shift+c": "space.copyPage",
+    "shift+o": "space.openMadePage",
+    w: "space.copyBlock",
+    ".": "space.blockMenu",
+    tab: "space.indent",
+    "shift+tab": "space.outdent",
     p: "space.presentOrPublish",
+    "shift+l": "space.publish",
     "shift+p": "space.publishTailscale",
     "shift+y": "space.copySiteLink",
     "shift+u": "space.unpublish",
@@ -735,7 +847,16 @@ export const KEYMAP_LAYERS = {
    * "list" section overrides it). Its actions are the list's own names; one
    * chord per entry so a `"j": null` override frees just that key.
    */
-  list: { j: "next", down: "next", k: "previous", up: "previous", escape: "leave" },
+  list: {
+    j: "next",
+    down: "next",
+    k: "previous",
+    up: "previous",
+    left: "out",
+    right: "in",
+    m: "menu",
+    escape: "leave",
+  },
 } satisfies Record<string, KeymapLayer>;
 
 /** Every chord the layers bind, split into single chords ("up, k" → "up", "k"). */
@@ -749,7 +870,12 @@ export function boundChords(layers: Record<string, KeymapLayer> = KEYMAP_LAYERS)
   return [...chords];
 }
 
-const splitChords = (chords: string): string[] => chords.split(",").map((part) => part.trim());
+/** "up, k" → "up", "k"; the comma key itself is spelled "comma". */
+export const splitChords = (chords: string): string[] =>
+  chords
+    .replace(/\+,/g, "+comma")
+    .split(",")
+    .map((part) => part.trim());
 
 const KEY_NAMES: Record<string, string> = {
   esc: "escape",
@@ -757,6 +883,7 @@ const KEY_NAMES: Record<string, string> = {
   pgup: "pageup",
   pgdn: "pagedown",
   del: "delete",
+  ",": "comma",
 };
 const MODIFIERS = ["ctrl", "alt", "shift"];
 
@@ -774,6 +901,14 @@ export function normalizeChord(text: string): string | null {
   return [...MODIFIERS.filter((part) => modifiers.includes(part)), KEY_NAMES[key] ?? key].join("+");
 }
 
+/** The names on the keys, where a capital first letter is not enough. */
+const KEY_LABELS: Record<string, string> = {
+  pageup: "PageUp",
+  pagedown: "PageDown",
+  comma: ",",
+  plus: "+",
+};
+
 /** A chord as the client spells it for the user: "ctrl+shift+m" → "Ctrl+Shift+M". */
 export function chordLabel(chords: string): string {
   return splitChords(chords)
@@ -781,7 +916,9 @@ export function chordLabel(chords: string): string {
       chord
         .split("+")
         .map((part) =>
-          part.length === 1 ? part.toUpperCase() : part[0]!.toUpperCase() + part.slice(1),
+          part.length === 1
+            ? part.toUpperCase()
+            : (KEY_LABELS[part] ?? part[0]!.toUpperCase() + part.slice(1)),
         )
         .join("+"),
     )
@@ -825,6 +962,22 @@ export function describeChord(chords: string, action: string, mode: string): str
   return action;
 }
 
+/** What runs by a key only once the user gives it one, in the words of its palette command. */
+const WITHOUT_A_KEY: Record<string, string> = {
+  "sidebar.toggle": "Show or hide the sidebar",
+  "terminal.new": "New terminal",
+  "terminal.close": "Close the terminal",
+  "rightPanel.close": "Close the right panel",
+  "diff.all": "Show the thread's changes",
+  "theme.pick": "Choose the theme",
+  "composer.workspacePicker.toggle": "Where a new thread works",
+  "composer.branchPicker.toggle": "Choose the branch",
+  "composer.increaseEffort": "Raise the effort",
+  "composer.decreaseEffort": "Lower the effort",
+  "thread.settle": "Settle the thread",
+  "thread.settle.undo": "Undo settling",
+};
+
 /** What the reference says `action` does in `mode`, by the chord it has by default. */
 export function describeAction(action: string, mode: string): string {
   const layers: Record<string, KeymapLayer> = KEYMAP_LAYERS;
@@ -832,7 +985,11 @@ export function describeAction(action: string, mode: string): string {
     const chord = Object.keys(layer).find((candidate) => layer[candidate] === action);
     if (chord !== undefined) return describeChord(chord, action, mode);
   }
-  return action;
+  return (
+    LEADER_ACTIONS.find((entry) => entry.action === action)?.title ??
+    WITHOUT_A_KEY[action] ??
+    action
+  );
 }
 
 /**
@@ -865,38 +1022,93 @@ const isSection = (value: unknown): value is Record<string, unknown> =>
 const boundByDefault = (action: string) =>
   Object.values(KEYMAP_LAYERS).some((layer) => Object.values(layer).includes(action as never));
 
+/** True when a mode's built-in keys run `action` (the thread list has its own names). */
+export const boundInLayers = (action: string): boolean =>
+  Object.entries<KeymapLayer>(KEYMAP_LAYERS).some(
+    ([mode, layer]) => mode !== "list" && Object.values(layer).includes(action),
+  );
+
+const reboundIn = (file: Record<string, unknown>): Array<[action: string, chord: string]> => {
+  const rebound = file[REBOUND];
+  return Object.entries(isSection(rebound) ? rebound : {}).flatMap(([action, text]) => {
+    const chord = typeof text === "string" ? normalizeChord(text) : null;
+    return chord === null ? [] : [[action, chord] as [string, string]];
+  });
+};
+
+/** True when keymap.json gives `chord` to an action, or takes it from every one. */
+export const boundInFile = (file: Record<string, unknown>, chord: string): boolean =>
+  chordsIn(file).has(chord) || reboundIn(file).some(([, moved]) => moved === chord);
+
+/** True when the user gave `action` a key in the client (rebindFile: where that is kept). */
+export const movedInFile = (file: Record<string, unknown>, action: string): boolean =>
+  reboundIn(file).some(([moved]) => moved === action) ||
+  (!boundByDefault(action) && Object.values(file).some((value) => actionOf(value) === action));
+
+/** The chords of keymap.json's top-level entries. */
+const chordsIn = (file: Record<string, unknown>): Set<string> =>
+  new Set(
+    Object.entries(file)
+      .filter(([, value]) => !isSection(value))
+      .flatMap(([chords]) => splitChords(chords).map((chord) => normalizeChord(chord) ?? chord)),
+  );
+
+/** What `held` has that `file` does not, or has otherwise. */
+const changedFrom = (held: Record<string, unknown>, file: Record<string, unknown>) =>
+  Object.fromEntries(Object.entries(held).filter(([key, value]) => file[key] !== value));
+
 /**
- * `layers` with one command moved to `chord`. One that only keymap.json binds has
- * no layer of its own: it goes in every mode, as the file's top-level entry does.
+ * The built-in layers with the keys keymap.json's `rebound` section moved, for an engine
+ * that was started with `held` and still binds its top-level entries. `file` is keymap.json
+ * as it is now.
  */
-export function moveKey(
-  layers: Record<string, KeymapLayer>,
-  action: string,
-  chord: string,
+export function reboundLayers(
+  file: Record<string, unknown> = {},
+  held: Record<string, unknown> = file,
 ): Record<string, KeymapLayer> {
-  if (boundByDefault(action)) return rebindLayers(layers, action, chord);
+  const gone = changedFrom(held, file);
+  const taken = chordsIn(gone);
+  let layers = builtInLayers(gone);
+  for (const [action, chord] of reboundIn(file)) {
+    // An entry the engine still holds on this chord would drop or take a binding spelled
+    // the same way; a repeated chord is one it does not know.
+    layers = rebindLayers(layers, action, taken.has(chord) ? `${chord}, ${chord}` : chord);
+  }
+  return layers;
+}
+
+/**
+ * `layers` with the top-level entries keymap.json got since the engine was started with
+ * `held`: in every mode, as the engine puts the ones it knows.
+ */
+export function withAddedKeys(
+  layers: Record<string, KeymapLayer>,
+  file: Record<string, unknown>,
+  held: Record<string, unknown>,
+): Record<string, KeymapLayer> {
+  const added = Object.entries(changedFrom(file, held)).filter(([, value]) => !isSection(value));
+  if (added.length === 0) return layers;
+  const taken = chordsIn(changedFrom(held, file));
   return Object.fromEntries(
     Object.entries(layers).map(([name, layer]) => {
       // The thread list takes its own section of the file, never a top-level entry.
       if (name === "list") return [name, layer];
-      const others = Object.entries(layer).filter(([, candidate]) => candidate !== action);
-      return [name, { ...Object.fromEntries(others), [chord]: action }];
+      let next: Record<string, string> = { ...layer };
+      for (const [chords, value] of added) {
+        const id = chordIdOnce(chords);
+        next = Object.fromEntries(
+          Object.entries(next).filter(([bound]) => chordIdOnce(bound) !== id),
+        );
+        const action = actionOf(value);
+        if (typeof action !== "string") continue;
+        const first = splitChords(chords)[0]!;
+        next[
+          splitChords(chords).some((chord) => taken.has(chord)) ? `${chords}, ${first}` : chords
+        ] = action;
+      }
+      return [name, next];
     }),
   );
-}
-
-/** The default layers with the keys keymap.json's `rebound` section moved. */
-export function reboundLayers(
-  overrides: Record<string, unknown> | undefined,
-): Record<string, KeymapLayer> {
-  const rebound = overrides?.[REBOUND];
-  let layers: Record<string, KeymapLayer> = KEYMAP_LAYERS;
-  if (!isSection(rebound)) return layers;
-  for (const [action, text] of Object.entries(rebound)) {
-    const chord = typeof text === "string" ? normalizeChord(text) : null;
-    if (chord !== null) layers = rebindLayers(layers, action, chord);
-  }
-  return layers;
 }
 
 /**
@@ -933,16 +1145,13 @@ export function rebindFile(
   return next;
 }
 
-/** Every "chord action" pair keymap.json's top-level entries bind. */
-export const boundPairs = (overrides: Record<string, unknown>): string[] =>
-  mergedLayer({}, overrides).flatMap(([chords, action]) =>
-    splitChords(chords).map((chord) => `${chord} ${action}`),
-  );
-
 const chordId = (chords: string) =>
   splitChords(chords)
     .map((chord) => normalizeChord(chord) ?? chord)
     .join(",");
+
+/** The chords of an entry however often it spells them. */
+const chordIdOnce = (chords: string) => [...new Set(chordId(chords).split(","))].join(",");
 
 /**
  * The built-in layers for an engine that still holds `held` (keymap.json as the client
@@ -1023,9 +1232,16 @@ export function mergedLayer(
     if (isSection(value)) continue;
     merged.set(chordId(chords), value);
   }
+  // A chord spelled twice for the engine is still one binding.
+  const seen = new Set<string>();
   return [...merged].flatMap(([chords, value]): Array<[string, string]> => {
     const action = actionOf(value);
-    return typeof action === "string" ? [[[...new Set(chords.split(","))].join(","), action]] : [];
+    if (typeof action !== "string") return [];
+    const once = chordIdOnce(chords);
+    const pair = `${once} ${action}`;
+    if (seen.has(pair)) return [];
+    seen.add(pair);
+    return [[once, action]];
   });
 }
 
@@ -1040,22 +1256,28 @@ export function effectiveChord(
   mode: string,
   action: string,
 ): string | null {
-  for (const layer of [layers[mode], mode === "terminal" ? undefined : layers.global]) {
-    if (!layer) continue;
-    for (const [chords, bound] of mergedLayer(layer, overrides)) {
-      if (bound === action) return chords.split(",")[0]!;
-    }
+  const own = mergedLayer(layers[mode] ?? {}, overrides);
+  for (const [chords, bound] of own) if (bound === action) return splitChords(chords)[0]!;
+  if (mode === "terminal") return null;
+  // A chord the mode gives another action never gets to the global layer.
+  const taken = new Set(
+    own.flatMap(([chords, bound]) => (PASSES_ON.test(bound) ? [] : splitChords(chords))),
+  );
+  for (const [chords, bound] of mergedLayer(layers.global ?? {}, overrides)) {
+    const free = bound === action && splitChords(chords).find((chord) => !taken.has(chord));
+    if (free) return free;
   }
   return null;
 }
+
+/** What the host declines when it does not apply: the key goes on to the global layer. */
+const PASSES_ON = /^(approval\.|terminal\.focus$)/;
 
 const HINT_KEYS: Record<string, string> = {
   Up: "↑",
   Down: "↓",
   Left: "←",
   Right: "→",
-  Pageup: "PgUp",
-  Pagedown: "PgDn",
   Escape: "Esc",
   Return: "Enter",
 };
@@ -1359,5 +1581,14 @@ export const KEYMAP_PARITY: ReadonlyArray<KeymapParityRow> = [
     hostAction: "thread.jump.1",
     chords: ["alt+1", "alt+9"],
     status: "aligned",
+  },
+  {
+    action: "copy thread",
+    webKeys: "Cmd/Ctrl+Shift+C",
+    // Terminals keep Ctrl+Shift+C for their own copy, or send it as ^C.
+    keys: "Alt+C",
+    hostAction: "thread.copyReference",
+    chords: ["alt+c"],
+    status: "divergent",
   },
 ];

@@ -578,10 +578,18 @@ defmodule HalC2.Claude.Provider do
     end
   end
 
+  # What the machine's policy sets goes over the file (`with_policy/1`).
+  defp settings_env(instance, keys) do
+    Map.merge(
+      own_settings_env(instance, keys),
+      Map.take(HalC2.ManagedPolicy.Providers.held_variables("claudeAgent"), keys)
+    )
+  end
+
   # The `env` object of the instance's Claude settings file, keyed as written.
   # Only that fixed file under the instance's config directory is read.
   # sobelow_skip ["Traversal.FileModule"]
-  defp settings_env(instance, keys) do
+  defp own_settings_env(instance, keys) do
     path = Path.join(config_dir(instance), "settings.json")
 
     with {:ok, text} <- File.read(path),
@@ -907,7 +915,7 @@ defmodule HalC2.Claude.Provider do
         %{cli: path, id: nil}
       )
 
-    case run_check(exe, ["auth", "status"], env) do
+    case run_check(id, exe, ["auth", "status"], env) do
       {:ok, %{stdout: output}} ->
         case JSON.decode(String.trim(output)) do
           {:ok, %{"loggedIn" => true}} -> :signed_in
@@ -927,9 +935,10 @@ defmodule HalC2.Claude.Provider do
 
   # A health check's run of the CLI. One still running at the deadline is ended, by
   # force when it ignores SIGTERM (`HalC2.Command.run/3`), so none is left behind.
-  defp run_check(exe, args, env) do
+  defp run_check(id, exe, args, env) do
     env = HalC2.Subprocess.Env.probe_vars() ++ Enum.to_list(env)
-    timeout = Application.get_env(:hal_c2, :claude_health_timeout_ms, @health_timeout)
+    default = Application.get_env(:hal_c2, :claude_health_timeout_ms, @health_timeout)
+    timeout = HalC2.ProbeTimeout.ms("claudeAgent", id, default)
     HalC2.Command.run(exe, args, [env: env, timeout: timeout] ++ check_dir())
   end
 
@@ -983,7 +992,7 @@ defmodule HalC2.Claude.Provider do
   # another copy may run through that by now.
   defp launcher(id, path) do
     with [exe | _] <- command(id),
-         found when is_binary(found) <- System.find_executable(exe),
+         found when is_binary(found) <- HalC2.Executable.find(exe),
          true <- HalC2.ProviderCli.target(id, found) != found do
       found
     else
@@ -1053,7 +1062,7 @@ defmodule HalC2.Claude.Provider do
 
         health =
           try do
-            probe_version(path)
+            probe_version(id, path)
           rescue
             _ -> {:error, "Failed to execute Claude Agent CLI health check.", nil}
           end
@@ -1065,8 +1074,8 @@ defmodule HalC2.Claude.Provider do
     end
   end
 
-  defp probe_version(path) do
-    case run_check(path, ["--version"], []) do
+  defp probe_version(id, path) do
+    case run_check(id, path, ["--version"], []) do
       {:ok, %{code: 0} = ran} ->
         {:ok, version_token(ran.stdout <> ran.stderr) || "unknown"}
 
@@ -1092,7 +1101,7 @@ defmodule HalC2.Claude.Provider do
   end
 
   defp not_run(path) do
-    if System.find_executable(path),
+    if HalC2.Executable.find(path),
       do: {:error, "Failed to execute Claude Agent CLI health check.", nil},
       else: {:error, "Claude Agent CLI (`claude`) was not found on PATH.", nil}
   end
@@ -1221,6 +1230,8 @@ defmodule HalC2.Claude.Provider do
     end
   end
 
+  defp probe_timeout, do: Application.get_env(:hal_c2, :claude_probe_timeout_ms, @probe_timeout)
+
   # Without the user's hooks or MCP servers, as the usage probe runs it. One that ends
   # before it answers gives way to another installed `claude`. The reply comes with the one
   # that gave it, nil for a `claude` that is not chosen (`HalC2.ProviderCli.starting/2`).
@@ -1266,7 +1277,7 @@ defmodule HalC2.Claude.Provider do
             {:EXIT, ^session, reason} ->
               HalC2.ProviderCli.failover(started, reason)
           after
-            @probe_timeout -> :error
+            HalC2.ProbeTimeout.ms("claudeAgent", id, probe_timeout()) -> :error
           end
 
         if match?({:ok, _, _}, result),
@@ -1491,6 +1502,13 @@ defmodule HalC2.Claude.Provider do
 
   defp bare(name), do: name |> String.downcase() |> unsuffixed()
 
+  # The catalog's slug for a model id that may carry a release date, else the id: a date
+  # on one the catalog does not know may tell it from another.
+  defp undated(id) do
+    id = bare(id)
+    (find(id) || find(String.replace(id, ~r/-\d{8}$/, "")) || %{})["slug"] || id
+  end
+
   defp served_models(id) do
     for %{"slug" => slug} = model <-
           (HalC2.Plugins.ProviderRoutes.models(id) || %{})["models"] || [] do
@@ -1506,12 +1524,25 @@ defmodule HalC2.Claude.Provider do
     end
   end
 
+  # A short name (`opus`) covers the model Claude Code runs for it, not the one the
+  # manifest gives that name: it may run an older one, or one the user set.
   defp merge_models(from_cli, others) do
-    covered = MapSet.new(Enum.flat_map(from_cli, &names/1))
+    covered =
+      from_cli
+      |> Enum.flat_map(fn
+        %{"resolvedModel" => id} = row -> names(%{row | "slug" => undated(id)})
+        row -> names(row)
+      end)
+      |> MapSet.new()
+
     has_default? = Enum.any?(from_cli, &(&1["isDefault"] == true))
+
+    taken = MapSet.new(from_cli, &bare(&1["slug"]))
 
     extra =
       for model <- others, not Enum.any?(names(model), &MapSet.member?(covered, &1)) do
+        aliases = Enum.reject(model["aliases"] || [], &(bare(&1) in taken))
+        model = Map.put(model, "aliases", aliases)
         if has_default?, do: Map.put(model, "isDefault", false), else: model
       end
 
@@ -1744,23 +1775,53 @@ defmodule HalC2.Claude.Provider do
   defp text(value) when is_binary(value), do: if(String.trim(value) == "", do: nil, else: value)
   defp text(_value), do: nil
 
-  # The catalog's models the CLI at `version` can run, in manifest order.
+  # The catalog's models the CLI at `version` can run, in manifest order. The short name
+  # and the default of one it cannot go to the model `runnable/2` puts in its place.
   defp manifest_models(version) do
     catalog = catalog()
+    {models, gated} = Enum.split_with(catalog["models"], &runs?(&1, version))
+    default = default_entry(version)["slug"]
 
-    for model <- catalog["models"], runs?(model, version) do
+    inherited =
+      for model <- gated, name = short_name(model), name in (model["aliases"] || []) do
+        {runnable(model, version)["slug"], name}
+      end
+
+    for model <- models do
       %{
         "slug" => model["slug"],
         "name" => model["name"],
-        "aliases" => model["aliases"] || [],
+        "aliases" =>
+          for({slug, name} <- inherited, slug == model["slug"], do: name) ++
+            (model["aliases"] || []),
         "isCustom" => false,
-        "isDefault" => model["slug"] == get_in(catalog, ["defaults", "chat"]),
+        "isDefault" => model["slug"] == default,
         "isLegacy" => model["status"] == "legacy",
         "capabilities" => manifest_profile(model)["capabilities"],
         "adapter" => get_in(manifest_profile(model), ["adapter", "claudeCode"])
       }
       |> then(&if model["badge"], do: Map.put(&1, "badge", model["badge"]), else: &1)
     end
+  end
+
+  @doc """
+  The model a thread of `instance` that names none runs on: the catalog's default, or
+  what stands in for it on a CLI too old for it, as the instance's list marks it. With
+  no catalog it is a short name, which Claude Code itself takes for the model it has.
+  """
+  @spec default_model(String.t()) :: String.t()
+  def default_model(instance), do: default_entry(cli_version(instance))["slug"] || "opus"
+
+  # The catalog's default as the CLI at `version` can run it (`runnable/2`). Where the
+  # catalog names none, or the CLI is too old for all of that family, it is the first
+  # model in the catalog's order that the CLI can run.
+  defp default_entry(version) do
+    catalog = catalog()
+    named = runnable(find(get_in(catalog, ["defaults", "chat"])), version)
+
+    if named && (runs?(named, version) or Version.parse(version) == :error),
+      do: named,
+      else: Enum.find(catalog["models"], named, &runs?(&1, version))
   end
 
   @doc """
@@ -2088,6 +2149,18 @@ defmodule HalC2.Claude.Provider do
   end
 
   @doc """
+  `settings` for `--settings` with the variables the machine's policy sets on Claude: its
+  settings file would otherwise go over the ones in its environment.
+  """
+  @spec with_policy(map) :: map
+  def with_policy(settings) do
+    case HalC2.ManagedPolicy.Providers.held_variables("claudeAgent") do
+      held when held == %{} -> settings
+      held -> Map.update(settings, "env", held, &Map.merge(&1, held))
+    end
+  end
+
+  @doc """
   The name instance `instance` lists `model` under, for one Claude reports by its full id;
   `model` itself when nothing lists it.
   """
@@ -2107,7 +2180,8 @@ defmodule HalC2.Claude.Provider do
         name = is_binary(model) && cli_name(model, instance)
 
         case match_manifest_entry(model) do
-          {:exact, entry} ->
+          {:exact, _entry} ->
+            entry = find(unsuffixed(String.trim(model)), instance)
             profile = manifest_profile(entry)
             adapter = get_in(profile, ["adapter", "claudeCode"]) || %{}
 
@@ -2225,7 +2299,7 @@ defmodule HalC2.Claude.Provider do
   def too_old(model, instance \\ "claudeAgent") do
     with false <- custom_alias?(model, instance),
          nil <- listed(model, instance),
-         %{} = entry <- find(model),
+         %{} = entry <- find(model, instance),
          nil <- cloud_name(entry, instance),
          min when is_binary(min) <- get_in(entry, ["adapter", "claudeCode", "minVersion"]),
          path when is_binary(path) <- executable(instance),
@@ -2250,7 +2324,7 @@ defmodule HalC2.Claude.Provider do
   # The instance's `claude` on this machine, or nil when it names nothing.
   defp executable(id) do
     with [executable | _] <- command(id),
-         path when is_binary(path) <- System.find_executable(executable),
+         path when is_binary(path) <- HalC2.Executable.find(executable),
          do: HalC2.ProviderCli.target(id, path),
          else: (_ -> nil)
   end
@@ -2265,6 +2339,37 @@ defmodule HalC2.Claude.Provider do
   end
 
   defp find(_model), do: nil
+
+  # `find/1`, with a short name (`opus`) naming what instance `instance`'s Claude Code can
+  # run for it, as Claude Code's own short names do.
+  defp find(model, instance) do
+    entry = find(model)
+
+    if entry && bare(model) == short_name(entry),
+      do: runnable(entry, cli_version(instance)),
+      else: entry
+  end
+
+  # `entry`, or the newest model of its family the CLI at `version` can run (the catalog
+  # lists each family newest first) when it is too old for it. An unknown version is left
+  # to refuse the model itself.
+  defp runnable(entry, version) do
+    if entry == nil or runs?(entry, version) or Version.parse(version) == :error do
+      entry
+    else
+      family = short_name(entry)
+      older = &(short_name(&1) == family and runs?(&1, version))
+      Enum.find(catalog()["models"], entry, older)
+    end
+  end
+
+  # The name of a model's family, by which Claude Code takes its newest: `opus`.
+  defp short_name(%{"slug" => slug}) do
+    case Regex.run(~r/^claude-([a-z]+)-\d/, slug) do
+      [_, family] -> family
+      nil -> nil
+    end
+  end
 
   defp profile(model) do
     case catalog()["profiles"][model["profile"]] do
@@ -2379,7 +2484,7 @@ defmodule HalC2.Claude.Provider do
 
       _ ->
         version =
-          case probe_version(path) do
+          case probe_version("claudeAgent", path) do
             {:ok, version} -> version
             {:error, _message, version} -> version || "unknown"
           end

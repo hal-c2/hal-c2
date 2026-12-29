@@ -1495,6 +1495,39 @@ defmodule HalC2.StorageCleanupTest do
     refute File.exists?(sub)
   end
 
+  # Its action has yet to open the terminal that protects the worktree.
+  test "a thread that settled by itself just now keeps its worktree for its settle action",
+       %{repo: repo} do
+    path = thread(repo, "th-1")
+    # As old as its last activity, though it was written just now.
+    settle("th-1")
+
+    save = fn on? ->
+      script = %{"id" => "a", "name" => "A", "command" => "true", "runOnSettle" => on?}
+      update = %{"type" => "project.update", "projectId" => "p1", "trusted" => true}
+      {:ok, _} = HalC2.Projects.mutate(Map.put(update, "scripts", [script]))
+      :ok = HalC2.Streams.flush_shell("p1")
+      :ok = GenServer.call(HalC2.Shell, :sync)
+    end
+
+    save.(true)
+    settings(%{"worktreeUnchanged" => true, "worktreeSettledAfterDays" => 0})
+    assert kept(path) == "Settled moments ago"
+
+    # However long the action takes to get to its terminal: here it is not one the project
+    # still has.
+    save.(false)
+    start_supervised!(HalC2.WorkspaceLease)
+
+    HalC2.WorkspaceLease.with_lease({:settle_action, "th-1"}, fn ->
+      :ok = HalC2.StorageCleanup.sweep()
+      assert kept(path) == "Settled moments ago"
+    end)
+
+    :ok = HalC2.StorageCleanup.sweep()
+    refute File.exists?(path)
+  end
+
   test "a settled subagent waits for a subagent between it and the settled thread that is active again",
        %{repo: repo} do
     thread(repo, "th-parent")
@@ -1981,6 +2014,7 @@ defmodule HalC2.StorageCleanupTest do
       git(repo, ~w(checkout -q hal-c2/t1))
 
       why = ~s(Could not make the worktree of "hal-c2/t1" again at #{path}.)
+      advice = "Restore the folder #{path}, then open the terminal again."
       input = terminal("t1", "a", path)
 
       ExUnit.CaptureLog.capture_log(fn ->
@@ -1994,7 +2028,8 @@ defmodule HalC2.StorageCleanupTest do
                     "_tag" => "TerminalCwdNotFoundError",
                     "cwd" => ^path,
                     "reason" => ^why,
-                    "message" => ^why
+                    "message" => ^why,
+                    "advice" => ^advice
                   }} = start.()
         end
       end)

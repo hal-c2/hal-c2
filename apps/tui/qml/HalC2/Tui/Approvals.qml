@@ -16,7 +16,7 @@ Rectangle {
     flexDirection: "column"
     flexShrink: 0
     width: Shell.state.timeline.width
-    alignSelf: "center"
+    alignSelf: Shell.state.timeline.align
     border.width: 1
     border.style: "rounded"
     border.color: Theme.colors.error
@@ -45,14 +45,25 @@ Rectangle {
         model: panel.approvals.items
         delegate: Item {
             objectName: "approval-" + modelData.requestId
-            flexDirection: "row"
-            Text {
-                text: modelData.active ? "▸ " : "  "
-                color: modelData.active ? Theme.colors.accent : Theme.colors.dim
+            flexDirection: "column"
+            Item {
+                flexDirection: "row"
+                Text {
+                    text: modelData.active ? "▸ " : "  "
+                    color: modelData.active ? Theme.colors.accent : Theme.colors.dim
+                }
+                Text {
+                    text: modelData.label
+                    color: modelData.active ? Theme.colors.text : Theme.colors.dim
+                }
             }
             Text {
-                text: modelData.label
-                color: modelData.active ? Theme.colors.text : Theme.colors.dim
+                objectName: "approvalFailure-" + modelData.requestId
+                visible: modelData.failure !== ""
+                marginLeft: 2
+                wrapMode: "word"
+                text: modelData.failure
+                color: Theme.colors.error
             }
         }
     }

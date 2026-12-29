@@ -1,8 +1,9 @@
 defmodule HalC2.StoreTest do
   use ExUnit.Case, async: false
 
-  alias HalC2.Store
   alias Exqlite.Sqlite3
+  alias HalC2.Store
+  alias HalC2.Test.{HeldMigrations, Wait}
 
   @moduletag :tmp_dir
 
@@ -729,6 +730,113 @@ defmodule HalC2.StoreTest do
     assert [{"t1", _, "user", "Thé fermé", _}] = Store.search_messages(path, ["%the%"], 10)
   end
 
+  describe "an older store's migrations" do
+    @older """
+    DROP INDEX events_shell;
+    DROP INDEX messages_typed;
+    ALTER TABLE messages DROP COLUMN typed;
+    DROP TRIGGER messages_refold;
+    DROP INDEX messages_unfolded;
+    ALTER TABLE messages DROP COLUMN folded;
+    DROP TRIGGER searched_inserted;
+    DROP TRIGGER searched_updated;
+    ALTER TABLE messages DROP COLUMN hidden;
+    INSERT INTO messages (stream, id, role, text, created_at)
+      SELECT key, 'm1', 'user', 'Café', '2026-01-01T09:00:00Z' FROM streams;
+    """
+
+    setup %{path: path} do
+      {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
+      :ok = stop_supervised(Store)
+      {:ok, db} = Sqlite3.open(path)
+      :ok = Sqlite3.execute(db, @older)
+      :ok = Sqlite3.close(db)
+    end
+
+    test "say how far they are, and one cut short goes on at the next", %{path: path} do
+      :ok = HeldMigrations.hold()
+
+      names = [
+        "adding the events_shell index",
+        "marking the messages the user typed",
+        "preparing messages for search",
+        "marking the messages the transcript hides",
+        "noting how far search has read"
+      ]
+
+      assert Store.pending_migrations(path) == names
+
+      first = open(path)
+
+      assert {store, "store migration 1 of 5: adding the events_shell index"} =
+               HeldMigrations.next()
+
+      HeldMigrations.go(store)
+
+      assert {^store, "store migration 2 of 5: marking the messages the user typed"} =
+               HeldMigrations.next()
+
+      HeldMigrations.go(store)
+      # Two are done and the third has not begun: the MC ends here.
+      assert {^store, "store migration 3 of 5: " <> _} = HeldMigrations.next()
+      HeldMigrations.cut(store)
+      assert_receive {^first, {:error, :killed}}, Wait.ms()
+
+      assert Store.pending_migrations(path) == Enum.drop(names, 2)
+      second = open(path)
+
+      assert {store, "store migration 1 of 3: preparing messages for search"} =
+               HeldMigrations.next()
+
+      HeldMigrations.go(store)
+
+      assert {^store, "store migration 2 of 3: marking the messages the transcript hides"} =
+               HeldMigrations.next()
+
+      HeldMigrations.go(store)
+
+      assert {^store, "store migration 3 of 3: noting how far search has read"} =
+               HeldMigrations.next()
+
+      HeldMigrations.go(store)
+      assert_receive {^second, {:ok, ^store}}, Wait.ms()
+
+      assert Store.pending_migrations(path) == []
+      assert [{"t1", "m1", "user", "Café", _}] = Store.search_messages(path, "%cafe%", 10)
+      GenServer.stop(store)
+
+      # Nothing is left, so nothing is said and nothing waits.
+      {:ok, store} = Store.start_link(path: path)
+      refute_received {:migration, _, _}
+      GenServer.stop(store)
+    end
+
+    test "are none for a store that is new, missing or no store", %{path: path} do
+      dir = Path.dirname(path)
+      assert Store.pending_migrations(Path.join(dir, "missing.sqlite")) == []
+      refute File.exists?(Path.join(dir, "missing.sqlite"))
+      File.write!(Path.join(dir, "text.sqlite"), String.duplicate("no database", 500))
+      assert Store.pending_migrations(Path.join(dir, "text.sqlite")) == []
+
+      # A new one says nothing of the tables it makes.
+      :ok = HeldMigrations.hold()
+      {:ok, store} = Store.start_link(path: Path.join(dir, "new.sqlite"))
+      refute_received {:migration, _, _}
+      GenServer.stop(store)
+    end
+
+    # Opens the store beside the test, which holds it in the middle.
+    defp open(path) do
+      test = self()
+
+      spawn(fn ->
+        Process.flag(:trap_exit, true)
+        send(test, {self(), Store.start_link(path: path)})
+        Process.sleep(:infinity)
+      end)
+    end
+  end
+
   test "a text re-indexed with only its case or accents changed is found at once", %{
     path: path
   } do
@@ -884,6 +992,106 @@ defmodule HalC2.StoreTest do
                Store.cold_rows(path, "t1", [{"turn-item", "i1"}])
 
       assert [{"t1", "thread", %{"id" => "t1"}}] = Store.list_shell(path)
+    end
+  end
+
+  describe "a disk that takes no more" do
+    import ExUnit.CaptureLog
+
+    setup do
+      assert {:ok, 1} = Store.append([{:thread, "t1", [change("t1")]}])
+      :ok = Store.put_meta("k", "before")
+      %{store: Process.whereis(Store)}
+    end
+
+    # More than any page the file has free.
+    defp too_big, do: Base.encode64(:crypto.strong_rand_bytes(400_000))
+
+    defp pragma(store, pragma) do
+      :sys.replace_state(store, fn state ->
+        :ok = Sqlite3.execute(state.db, "PRAGMA #{pragma}")
+        state
+      end)
+    end
+
+    # What the write answers, with what the user is told of it.
+    defp refused(write) do
+      {answer, log} = with_log(write)
+      assert {:error, _} = answer
+      {HalC2.StoreFailure.told(answer)["message"], log}
+    end
+
+    test "full, it refuses a write and the store carries on", %{path: path, store: store} do
+      big = too_big()
+      # No page past those it has: SQLite raises the limit to the file's own size.
+      pragma(store, "max_page_count = 1")
+
+      {told, log} = refused(fn -> Store.put_meta("k", big) end)
+      assert told =~ "out of disk space"
+      assert log =~ "database or disk is full"
+      refute log =~ "before"
+
+      assert {told, _} = refused(fn -> Store.put_receipt("r", big, "provisional") end)
+      assert told =~ "out of disk space"
+
+      patch = %{"s" => %{"id" => "t1", "text" => big}}
+
+      assert {told, _} =
+               refused(fn -> Store.append([{:thread, "t1", [{"thread", "t1", patch}]}]) end)
+
+      assert told =~ "out of disk space"
+
+      assert Process.whereis(Store) == store
+      assert Store.metas(path, "") |> Map.take(["k", "r"]) == %{"k" => "before"}
+
+      pragma(store, "max_page_count = 1000000")
+      assert :ok = Store.put_meta("k", "after")
+      assert :ok = Store.put_receipt("r", "outcome", "provisional")
+      assert {:ok, 2} = Store.append([{:thread, "t1", [change("t1")]}])
+      assert %{"k" => "after", "r" => "outcome"} = Store.metas(path, "")
+    end
+
+    test "read-only, it refuses a write and the store carries on", %{path: path, store: store} do
+      :ok = Store.put_shell(Store, "t1", 1, {"thread", %{"id" => "t1"}})
+      pragma(store, "query_only = ON")
+
+      for write <- [
+            fn -> Store.put_meta("k", "after") end,
+            fn -> Store.delete_meta("k") end,
+            fn -> Store.put_receipt("k", "after", "before") end,
+            fn -> Store.drop_projections("t1") end,
+            fn -> Store.reclaim(10) end
+          ] do
+        assert {told, _} = refused(write)
+        assert told =~ "may not write its database"
+      end
+
+      assert Process.whereis(Store) == store
+      assert Store.meta(path, "k") == "before"
+      assert [{"t1", "thread", _}] = Store.list_shell(path)
+
+      pragma(store, "query_only = OFF")
+      assert :ok = Store.drop_projections("t1")
+      assert [] = Store.list_shell(path)
+      assert :ok = Store.delete_meta("k")
+      assert Store.meta(path, "k") == nil
+      assert {:ok, _} = Store.reclaim(10)
+    end
+
+    test "read-only, the compactor leaves the space for its next run", %{store: store} do
+      compactor =
+        start_supervised!({Store.Compactor, store: Store, notify: self(), after: nil})
+
+      pragma(store, "query_only = ON")
+
+      capture_log(fn ->
+        send(compactor, :reclaim)
+        assert_receive {:error, "attempt to write a readonly database"}, 5_000
+      end)
+
+      pragma(store, "query_only = OFF")
+      send(compactor, :reclaim)
+      assert_receive {:reclaimed, 0}, 5_000
     end
   end
 

@@ -172,7 +172,9 @@ interface ToolSource {
   readonly kind: string;
 }
 
+/** Where a tool call went; an agent's own shell or edit it labelled that way is still a command or an edit. */
 function sourceOf(item: TurnItemRecord): ToolSource | null {
+  if (item.type === "command_execution" || item.type === "file_change") return null;
   const source = item.toolSource as Partial<ToolSource> | undefined;
   return source && typeof source.key === "string" && typeof source.name === "string"
     ? { key: source.key, name: source.name, kind: String(source.kind ?? "") }
@@ -286,6 +288,13 @@ export function commandDisplayText(command: string): string {
 /** A path inside the workspace, relative to its root; any other path as it is. */
 export function workspaceRelative(path: string, root: string | null | undefined): string {
   if (!root) return path;
-  const base = root.endsWith("/") ? root : `${root}/`;
-  return path.startsWith(base) ? path.slice(base.length) : path;
+  // Windows takes both slashes, and a letter in either case, as the same.
+  const windows = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(root);
+  const slashed = (text: string) => (windows ? text.replaceAll("\\", "/") : text);
+  const base = slashed(root).replace(/\/?$/, "/");
+  const inside = slashed(path);
+  const start = inside.slice(0, base.length);
+  return start === base || (windows && start.toLowerCase() === base.toLowerCase())
+    ? inside.slice(base.length)
+    : path;
 }

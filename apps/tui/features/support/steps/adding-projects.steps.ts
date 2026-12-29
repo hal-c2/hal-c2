@@ -7,7 +7,7 @@ import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 import { step } from "../../steps.ts";
 import { objectRows } from "../design.ts";
 import { plain, recorded } from "../threadWorld.ts";
-import { pressKey, settle, typeText, type World } from "../world.ts";
+import { pasteText, pressKey, settle, snapshot, typeText, type World } from "../world.ts";
 import {
   chooseSource,
   env,
@@ -16,6 +16,11 @@ import {
   openAddProject,
   type ProjectsWorld,
 } from "./projects.steps.ts";
+
+interface RankWorld extends ProjectsWorld {
+  /** The current folder's folders, the best match first. */
+  ranked?: string[];
+}
 
 const none = { _tag: "None" };
 const some = (value: string) => ({ _tag: "Some", value });
@@ -194,10 +199,86 @@ async function lookUp(ctx: ProjectsWorld, repository: string, label: string) {
   expect(flow(ctx).step).toBe("destination");
 }
 
+// --- What a typed name finds ----------------------------------------------------------
+
+step(
+  "the current folder contains {string}, {string}, {string}, {string} and {string}",
+  (ctx: RankWorld, ...folders: string[]) => {
+    ctx.ranked = folders;
+    // As the MC lists them: by name.
+    const listed = [...folders, "docs"].toSorted();
+    ctx.fake!.override("browseFilesystem", (async () => ({
+      parentPath: "/home/sam",
+      entries: listed.map((name) => ({ name, fullPath: `/home/sam/${name}` })),
+    })) as never);
+  },
+);
+
+step(
+  /^the user searches for "([^"]+)" while choosing a (local project folder|clone destination)$/,
+  async (ctx: RankWorld, text: string, destination: string) => {
+    if (destination === "clone destination") {
+      await openAddProject(ctx);
+      await chooseSource(ctx, "Git URL");
+      await fillField(ctx, "https://example.com/acme/shop.git");
+      await pressKey(ctx, "Enter");
+      await settle(ctx);
+      expect(flow(ctx).step).toBe("destination");
+    } else await browseLocal(ctx);
+    await fillField(ctx, `~/${text}`);
+  },
+);
+
+step("those folders are offered in that order", async (ctx: RankWorld) => {
+  const offered = titles(ctx).filter((title) => title !== "..");
+  expect(offered).toEqual(ctx.ranked!);
+  const screen = await snapshot(ctx);
+  const drawn = offered.map((name) => screen.search(new RegExp(`(?<![\\w/-])${name}(?![\\w-])`)));
+  expect(drawn).not.toContain(-1);
+  expect(drawn).toEqual(drawn.toSorted((a, b) => a - b));
+});
+
 step(
   /^the user looked up "([^"]+)" on (GitHub|Forgejo \/ Gitea|GitLab|Bitbucket|Azure DevOps)$/,
   lookUp,
 );
+// The MC reads the address (its own steps prove how); the client hands it over as pasted.
+step("the user adds a GitLab project", async (ctx: ProjectsWorld) => {
+  env(ctx).providers = Object.keys(KINDS).map((name) => provider(name, {}));
+  const previous = ctx.prepare;
+  ctx.prepare = () => {
+    previous?.();
+    ctx.fake!.override("lookupRepository", (async (kind: string, address: string) => {
+      const { host, pathname } = new URL(address);
+      const nameWithOwner = pathname.slice(1);
+      const sshUrl = `git@${host}:${nameWithOwner}.git`;
+      return { provider: kind, nameWithOwner, url: address, sshUrl };
+    }) as never);
+  };
+  await openAddProject(ctx);
+  await chooseSource(ctx, "GitLab repository");
+  (ctx as { paste?: (text: string) => Promise<void> }).paste = async (address) => {
+    await pasteText(ctx, address);
+    await settle(ctx);
+    expect(flow(ctx).query).toBe(address);
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+  };
+});
+step(
+  "the MC looks up {string} on {string} and offers its clone addresses",
+  async (ctx: ProjectsWorld, name: string, host: string) => {
+    expect(recorded(ctx, "lookupRepository")).toEqual([["gitlab", `https://${host}/${name}`]]);
+    expect(flow(ctx)).toMatchObject({ step: "destination", query: "~/app" });
+    const frame = await settle(ctx);
+    expect(frame).toContain(name);
+    expect(frame).toContain(`git@${host}:${name}.git`);
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(recorded(ctx, "cloneRepository")).toEqual([[`git@${host}:${name}.git`, "~/app"]]);
+  },
+);
+
 step("the user clones it", async (ctx: World) => {
   await pressKey(ctx, "Enter");
   await settle(ctx);

@@ -4962,6 +4962,23 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert message["text"] =~ "hal_c2_queue_resume (threadId c)"
     end
 
+    # A restart's continuation is a notice too, and goes on with the task itself.
+    test "still owes the work a restart's held continuation goes on with" do
+      delegate("interrupted")
+      id = "message:restart-continuation:cr"
+      message = %{"id" => id, "role" => "user", "runId" => "q1", "notification" => %{}}
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          {"message", id, %{"s" => message}},
+          run("q1", 2, "queued", %{"queueHeld" => true, "userMessageId" => id})
+        ])
+
+      Delegation.finished("c", "cr", "interrupted")
+      assert task()["status"] == "running"
+      assert [_] = messages("message:delegate-held:")
+    end
+
     test "says why in an adapter's own words when its failure is plain text" do
       delegate("failed")
 
@@ -4988,6 +5005,37 @@ defmodule HalC2.Orchestration.DelegationTest do
 
       Delegation.finished("c", "cr", "completed")
       assert messages("message:delegate-held:") == []
+    end
+  end
+
+  # hal-c2#4372
+  describe "a follow-up to a child whose worktree could not be set up" do
+    setup do
+      delegate("completed")
+      setup = %{"workspacePreparation" => %{"type" => "worktree", "baseRef" => "main"}}
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cr", 1, "failed", Map.put(setup, "completedAt", @at)),
+          run("q1", 2, "queued", %{"queueHeld" => true})
+        ])
+
+      %{setup: setup}
+    end
+
+    test "has its status say nothing starts until the setup is retried" do
+      assert {:ok, %{"worktreeMissing" => true, "workState" => "idle", "next" => next}} =
+               Delegation.task_status("p", "task")
+
+      assert next =~ "hal_c2_queue_resume"
+      assert next =~ "delegate_task"
+    end
+
+    test "is only waiting while the setup runs again", %{setup: setup} do
+      {:ok, _} = HalC2.Streams.commit("c", :thread, [run("cr", 1, "preparing", setup)])
+
+      assert {:ok, status} = Delegation.task_status("p", "task")
+      refute Map.has_key?(status, "worktreeMissing")
     end
   end
 
@@ -6129,6 +6177,79 @@ defmodule HalC2.Orchestration.DelegationTest do
 
       assert inherited["worktreePath"] == wt
       assert inherited["branch"] == "live-branch"
+
+      # The clients are told where each works: at once where that is the caller's.
+      assert checkout_of(inherited_id) == %{"worktreePath" => wt, "branch" => "live-branch"}
+      assert await_checkout(child_id) == Map.take(child, ~w(worktreePath branch))
+    end
+
+    test "is told to the caller when it is there, follows its branch, and stays with an ended task" do
+      commit_parent(%{"branch" => "main", "worktreePath" => nil})
+
+      assert {:ok, %{"childThreadId" => child_id}} =
+               Delegation.delegate(%{"id" => "p"}, "codex", %{
+                 "task" => "work",
+                 "workspace" => %{"type" => "worktree"}
+               })
+
+      child = await_worktree(child_id)
+      path = child["worktreePath"]
+      await_checkout(child_id)
+      works_in = &dispatch_checkout(child_id, &1, &2)
+      works_in.(path, "renamed")
+      assert checkout_of(child_id) == %{"worktreePath" => path, "branch" => "renamed"}
+
+      # A stop before the caller heard: the next start tells it.
+      task = task_of(child_id)
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [{"subagent", task["id"], %{"u" => ["checkout"]}}])
+
+      assert checkout_of(child_id) == nil
+      Delegation.reconcile("p")
+      assert checkout_of(child_id) == %{"worktreePath" => path, "branch" => "renamed"}
+
+      # Its worktree is no more than gone; it does not work in the project's checkout.
+      works_in.(nil, "renamed")
+      assert checkout_of(child_id) == nil
+      works_in.(path, "renamed")
+
+      ended = %{"s" => %{"status" => "completed"}}
+      {:ok, _} = HalC2.Streams.commit("p", :thread, [{"subagent", task["id"], ended}])
+      works_in.(nil, nil)
+      assert checkout_of(child_id) == %{"worktreePath" => path, "branch" => "renamed"}
+    end
+
+    defp dispatch_checkout(child_id, path, branch) do
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "thread.metadata.update",
+          "threadId" => child_id,
+          "worktreePath" => path,
+          "branch" => branch
+        })
+    end
+
+    defp checkout_of(child_id), do: task_of(child_id)["checkout"]
+
+    # The setup tells the caller after the thread has its worktree.
+    defp await_checkout(child_id) do
+      :ok = HalC2.Streams.subscribe("p", self(), nil)
+      await_told(child_id)
+    end
+
+    defp await_told(child_id) do
+      with nil <- checkout_of(child_id) do
+        assert_receive {:hal_c2_stream, "p", _}, HalC2.Test.Wait.ms()
+        await_told(child_id)
+      end
+    end
+
+    defp task_of(child_id) do
+      "p"
+      |> HalC2.Streams.state()
+      |> StreamState.list("subagent")
+      |> Enum.find(&(&1["childThreadId"] == child_id))
     end
   end
 

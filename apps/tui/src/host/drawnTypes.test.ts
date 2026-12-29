@@ -121,6 +121,42 @@ describe("the types that draw text", () => {
   });
 });
 
+describe("a masked field", () => {
+  const masked = `TextInput { objectName: "field"; width: 12; height: 1; focus: true; masked: hidden; text: value }`;
+
+  for (const [name, value, dots] of [
+    ["its spaces too", "se cr et ", 9],
+    ["characters two cells wide", "日本e\u0301x", 6],
+    // OpenTUI cuts the line short by the characters it measures as nothing.
+    ["control characters", "a\x1b[31mb\x07cd", 8],
+  ] as const) {
+    it(`draws a dot for each cell, ${name}, and keeps the value`, async () => {
+      const { app, screen, written } = await draw(masked, { value, hidden: true });
+      expect(screen.split("\n")[0]!.trimEnd()).toBe("•".repeat(dots));
+      expect(fromTexts(written)).not.toMatch(/se cr|日|\[31mb|cd/);
+      expect(findObject({ app } as never, "field").get("text")).toBe(value);
+    });
+  }
+
+  it("is typed into, erased and undone like any other", async () => {
+    const { app } = await draw(masked, { value: "", hidden: true });
+    const field = findObject({ app } as never, "field");
+    await app.typeText("sesame-street-42");
+    expect(app.captureCharFrame()).not.toMatch(/[a-z0-9]/);
+    expect(field.get("text")).toBe("sesame-street-42");
+    app.pressKey("BACKSPACE");
+    await app.renderOnce();
+    expect(field.get("text")).toBe("sesame-street-4");
+    expect(app.captureCharFrame()).not.toMatch(/[a-z0-9]/);
+  });
+
+  it("shows its text once it is not masked, and its placeholder while it is empty", async () => {
+    expect((await draw(masked, { value: "sesame", hidden: false })).screen).toContain("sesame");
+    const empty = `TextInput { width: 12; height: 1; masked: true; placeholderText: "The key" }`;
+    expect((await draw(empty, {})).screen).toContain("The key");
+  });
+});
+
 describe("a text field's own value", () => {
   for (const type of ["TextInput", "TextField", "TextArea"]) {
     it(`${type}: pictures its control characters and keeps the value`, async () => {

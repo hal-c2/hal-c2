@@ -256,10 +256,13 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
   # the harness's stop takes down, and one left over would stop its program later.
   # How long the stop took and when it ended, for what a stop must not outlast. A
   # scenario that does not restart the MC after it is no longer stopping when it ends.
-  step ~r/^the MC (?:dies|shuts down)$/, context do
+  # An MC that shuts down stops its device tools as well; one that dies leaves them.
+  step ~r/^the MC (?<how>dies|shuts down)$/, %{args: [how]} = context do
     ExUnit.Callbacks.on_exit(fn -> Recovery.leaving(false) end)
     started = System.monotonic_time(:millisecond)
     context = stop_mc(context)
+    devices = Process.whereis(HalC2.Devices)
+    if how == "shuts down" and devices, do: GenServer.stop(devices, :shutdown)
 
     Map.merge(context, %{
       stopped_in: System.monotonic_time(:millisecond) - started,
@@ -689,6 +692,8 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
        %{args: [thread]} = context do
     context = context |> durable() |> World.fake_providers()
     World.put_os_env("FAKE_CODEX_GATE", HalC2.Test.Mc.tmp_dir(context.mc, "gate"))
+    # What is held stays held: a slow machine's wait must not count as the agent's pause.
+    World.put_app_env(:paragraph_pause_ms, :timer.hours(1))
     context = World.launch_on(context, thread, "codex", "stream paragraphs")
     run = World.await_running(context, thread)
     context = context |> Map.put(:thread, thread) |> Map.put(:running, run["id"])

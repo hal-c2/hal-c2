@@ -59,7 +59,7 @@ Feature: Device panel
   straight from the device.
 
   # Upstream #27084: explain missing npm during tool updates.
-  @backlog @plugin-devices @mc @desktop
+  @plugin-devices @mc @desktop @backlog-desktop
   Scenario: Device tool updates explain a missing package manager
     Given neither npm nor pnpm is installed on the device host
     When the user updates the device hub or agent tools
@@ -172,7 +172,7 @@ Feature: Device panel
       And the warning goes away once Android discovery works again
 
     # Upstream #25248: the warning stopped at the hub's message and dropped the cause it reported.
-    @backlog @mc
+    @mc
     Scenario: A device discovery warning gives the cause the device tools reported
       Given the machine's iOS Simulator service stops answering
       When the user or an agent lists the machine's devices
@@ -181,7 +181,7 @@ Feature: Device panel
 
     # Upstream #25971: a failed or hung simulator listing dropped the known devices, and setup
     # then advised installing an iOS runtime that was already there.
-    @backlog @mc @desktop
+    @mc @desktop @backlog-desktop
     Scenario Outline: Known devices stay listed when a listing <fails>
       Given the machine "studio" listed the iOS Simulator "iPhone 17"
       When its next simulator listing <fails>
@@ -205,7 +205,7 @@ Feature: Device panel
 
     # Upstream #25971: a device booted while its platform's listing was incomplete opened the
     # stale entry, such as an emulator by its virtual device name.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A booted device is not opened from a listing that may be incomplete
       Given the Android listing of "studio" may be incomplete
       When the user starts the emulator "Pixel 9" and opens it
@@ -753,7 +753,7 @@ Feature: Device panel
 
     # Upstream #25121: adb screencap on Android devices such as multi-display foldables can
     # emit text warnings around the PNG bytes, producing a corrupt 0x0 screenshot.
-    @backlog @mc @desktop @plugin-devices
+    @mc @desktop @plugin-devices @backlog-desktop
     Scenario: Android screenshots ignore surrounding adb warnings and fail clearly without a valid PNG
       Given an Android device's screencap output includes warning lines around the PNG payload
       When a user or agent captures a screenshot of that Android device
@@ -1148,7 +1148,7 @@ Feature: Device panel
         | updating                | Updating agent access…       |
         | ready with agent tools  | Agent tools are ready.       |
 
-    @backlog @mc @desktop
+    @mc @desktop @backlog-desktop
     Scenario: Agent tools that exit at startup say why at once
       Given the agent tools refuse to start because of a lock left by an older version
       When the user turns on "Allow agents to control devices"
@@ -1256,7 +1256,7 @@ Feature: Device panel
       And so does the Device tab once setup is done
 
     # Upstream #33587: a device daemon left by an earlier server ran on forever.
-    @backlog @mc @plugin-devices
+    @mc @plugin-devices
     Scenario: Quitting stops a device daemon an earlier MC left running
       Given a device daemon from an earlier MC is still running
       When the MC shuts down

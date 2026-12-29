@@ -167,6 +167,13 @@ Feature: Runs, interruptions and the queue
       | sent as a steer                      | marked "Steered the active turn"                                    |
       | queued and later promoted to a steer | marked "Originally queued, then promoted to steer the active turn" |
 
+  # The MC says when a provider holds a steer its running turn has not read yet.
+  @shared @backlog-desktop @backlog-mobile
+  Scenario: A steer the agent has not read yet says it is waiting
+    Given the provider took the user's steer but the running turn has not read it
+    Then the message is marked as waiting for the agent to read it
+    And once the agent reads it the message is marked "Steered the active turn"
+
   @shared @priority-high
   Scenario: A reply that finished before a steer stays the turn's answer
     Given the agent finished its reply
@@ -188,7 +195,7 @@ Feature: Runs, interruptions and the queue
     When the run ends interrupted without a steer
     Then what the agent had written is not folded as cut off
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A queued run that starts after a steer shows in a thread with only recent history loaded
     Given a thread with only its recent history loaded has a queued follow-up
     And a steer sent after it ran first
@@ -211,7 +218,7 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #26769: a message of only images showed the prompt the agent receives for it
   # ("[User attached one or more files without additional text. ...]") as if the user had typed it.
-  @backlog @shared @mobile @priority-high
+  @backlog-desktop @backlog-mobile @shared @mobile @priority-high
   Scenario Outline: A message of only images shows the images, not the agent's prompt
     Given the user sent <images> with no text
     Then the message shows <shown> without a text bubble behind them
@@ -225,21 +232,27 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #27383: titles, search, the minimap, a queued edit and prompt links still used the
   # prompt the agent receives for a message of only images.
-  @backlog @shared @mobile
+  @shared @mobile
   Scenario Outline: The prompt for a message of only images is not taken for the user's words
     Given the user sent "cart.png" with no text
     Then <place> does not use the prompt the agent received for it
 
+    @backlog-desktop @backlog-mobile
+    Examples:
+      | place                        |
+      | the thread's generated title |
+
+    # The terminal client has none of these yet.
+    @backlog
     Examples:
       | place                                 |
-      | the thread's generated title          |
       | the thread's regenerated title        |
       | a search across threads               |
       | the timeline's overview               |
       | a link copied to the message's prompt |
 
   # Upstream #27383: editing a queued message of only images opened with the agent's prompt in it.
-  @backlog @shared @mobile
+  @backlog-desktop @backlog-mobile @shared @mobile
   Scenario: Editing a queued message of only images starts with no text
     Given the user queued "cart.png" with no text and the ultrathink effort
     When the user edits the queued message
@@ -280,7 +293,7 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #27372: macOS and Windows give ".ts" files a video type, so a TypeScript file showed as
   # a black video player.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario Outline: A TypeScript file is not taken for a video
     When the user sent "clamp.ts" with the type "<type>"
     Then the message shows "clamp.ts" as a code file with a text preview
@@ -294,7 +307,7 @@ Feature: Runs, interruptions and the queue
   # Upstream #27306: images and videos sent with words were squeezed into the text bubble
   # as small thumbnails, unlike the same media sent alone.
   # Upstream #27373: same change as #27306.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario Outline: Images and videos sent with text sit above the text bubble
     When the user sent <media> with the text "Here is the bug"
     Then <shown> above the bubble holding "Here is the bug"
@@ -308,7 +321,7 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #27324: a file sent without words was a bubble around a name chip.
   # Upstream #27373: same change as #27324.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario: A file sent without text shows as a file card
     When the user sent "report.pdf" of 2 MB with no text
     Then the message shows a card for "report.pdf" with its icon, name, type and size and no text bubble
@@ -316,7 +329,7 @@ Feature: Runs, interruptions and the queue
     And a file sent with text still shows inline in its bubble
 
   # Upstream #27377: a few attachments still showed as a bubble around a label or in confusing states.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario Outline: An attachment sent on its own takes the shape of what it is
     When the user sent <attachment> with no text
     Then the message shows <shown>
@@ -329,7 +342,7 @@ Feature: Runs, interruptions and the queue
       | "report.pdf" that is still uploading   | "Sending…" on the card where its type and size go, without buttons |
 
   # Upstream #27377: images or videos sent without words could not be copied.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario: Copying a message of only images attaches them again when pasted
     Given the user sent "cart.png" with no text
     When the user copies the message and pastes it into the composer
@@ -338,7 +351,7 @@ Feature: Runs, interruptions and the queue
   # Upstream #27305: two steers in a row each repeated their label with a full message gap
   # between them, so the follow-up did not read as part of the same thought.
   # Upstream #27373: same change as #27305.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario: Messages the user sends back to back sit together under one steer label
     Given the user steered the running turn twice in a row
     Then the two messages sit close together as one burst
@@ -346,7 +359,7 @@ Feature: Runs, interruptions and the queue
     And each message keeps its own time and actions
 
   # Upstream #27305
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario Outline: A message from someone else breaks the user's burst
     Given the user sent a message, then <other>, then another message
     Then the user's two messages are spaced apart as separate messages
@@ -445,7 +458,7 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #23814: a command the MC had finished still showed as running from the client's
   # saved copy of the thread, and Stop did not clear it.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Stop clears commands the MC already finished
     Given the client's saved copy of "Fix checkout" shows "npm test" running
     And the MC finished "npm test" long ago
@@ -523,7 +536,7 @@ Feature: Runs, interruptions and the queue
     Given the provider stopped the turn at its usage limit, resetting at the top of an hour
     Then the timeline shows one warning line naming when to retry
 
-  @shared @backlog
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A usage limit can resume the thread when it resets
     Given the thread stopped because the provider's usage limit was reached
     And the limit resets at 3 pm
@@ -684,6 +697,12 @@ Feature: Runs, interruptions and the queue
       | 100,000 | 70 minutes | shown, saying how many tokens come from earlier |
       | 99,999  | 3 hours    | not shown                                      |
       | 400,000 | 69 minutes | not shown                                      |
+
+  @backlog @desktop @priority-low
+  Scenario: A usage limit leaves the tokens the offer to continue with less context counts
+    Given a Claude thread with 244,541 tokens in its context window whose last turn a usage limit stopped 3 hours ago
+    When the user opens the thread
+    Then the offer "Resume with less context" is shown, saying that 244,541 tokens come from earlier
 
   @backlog @desktop @priority-low
   Scenario: Only Claude threads are offered to continue with less context
@@ -880,20 +899,20 @@ Feature: Runs, interruptions and the queue
     Then its elapsed time reads "1m", not "60s"
 
   # Upstream #21499: a turn blocked only in a thread wait looked busy (its label is upstream #21500).
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A turn that only waits on another thread says so
     Given a thread's agent waits for the thread "Add search" to finish
     And nothing else in the turn is running
     Then the thread shows it is waiting on another thread, not working
 
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A turn that waits on another thread and runs a command reads as working
     Given a thread's agent waits for the thread "Add search" to finish
     And the agent also runs a command
     Then the thread shows it is working
 
   # Upstream #22638: automation prompts are long runbooks repeated on every run; they fold to one line.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A message an automation sent is folded to one line
     Given <task> sent its prompt into the thread
     When the user looks at the thread
@@ -905,7 +924,7 @@ Feature: Runs, interruptions and the queue
       | a scheduled task since deleted, with "Triage new issues" first | "Triage new issues"       |
 
   # Upstream #22638: opening the fold shows the whole prompt and only then its actions.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Opening an automation message shows its prompt and actions
     Given the scheduled task "PR dispatcher" sent its prompt into the thread
     When the user opens the folded message
@@ -914,7 +933,7 @@ Feature: Runs, interruptions and the queue
     And opening it again folds it back to one line
 
   # Upstream #22638: find reaches into folded automation messages.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Finding text inside a folded automation message opens it
     Given a folded automation message whose prompt mentions "label events"
     When the user finds "label events" in the thread
@@ -922,7 +941,7 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #23135: a few messages from other agents pushed the user's own last message off the
   # screen; they fold like automation prompts.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A message another agent sent is folded to one line
     Given <sender> sent "Review notes:" and more lines into the thread
     When the user looks at the thread
@@ -934,7 +953,7 @@ Feature: Runs, interruptions and the queue
       | an agent whose thread is not known          | "Agent"                |
 
   # Upstream #23135: another agent's folded message opens whole and leads to its thread.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Opening another agent's message shows it whole and leads to its thread
     Given the agent of "Review the 2.4 notes" sent a message into the thread
     When the user opens the folded message
@@ -942,7 +961,7 @@ Feature: Runs, interruptions and the queue
     And "Open thread" opens "Review the 2.4 notes"
 
   # Upstream #23135: finding text inside a folded agent message opens it.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Finding text inside a folded agent message opens it
     Given a folded message from another agent mentions "release blocker"
     When the user finds "release blocker" in the thread
@@ -955,7 +974,7 @@ Feature: Runs, interruptions and the queue
     Then the message is shown whole, not folded
 
   # Upstream #22638: older messages carried the schedule as a text prefix.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: An older automation message is shown without its trigger prefix
     Given a message from before automations were marked starts "[Triggered by schedule task: PR dispatcher]"
     When the user opens it
@@ -963,7 +982,7 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #34501: steering while the agent wrote its final reply folded that reply away with
   # the run's other superseded work.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A final reply cut short by a steer stays visible
     Given the agent is writing its final reply
     When the user steers the run
@@ -982,7 +1001,7 @@ Feature: Runs, interruptions and the queue
   # rest. The end of the timeline now reads past, now, next; the composer keeps what affects sending.
 
   # Upstream #28810: Resume thread was still offered when a run ended with an unresolved approval or runtime request, and clicking it always failed.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Resume thread is hidden while a runtime request is still pending
     Given a thread's latest run ended while an approval or user-input request is still pending
     Then the "Resume thread" action is hidden until the pending request is resolved

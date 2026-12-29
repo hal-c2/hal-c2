@@ -7,6 +7,7 @@ import {
   type McTarget,
   type PairingInput,
 } from "../../mcDiscovery.ts";
+import { firstRanked, mcpAddress, mcpCommand } from "../../mcpAddress.ts";
 import type {
   SectionHost,
   SectionItem,
@@ -33,6 +34,7 @@ const PROBLEMS: Readonly<Partial<Record<EnvironmentProblem, string>>> = {
   incompatible: "another version",
   revoked: "access revoked",
   unpaired: "not paired",
+  mismatched: "another environment",
 };
 
 const PHASES: Readonly<Record<TuiConnectionPhase, string>> = {
@@ -41,12 +43,12 @@ const PHASES: Readonly<Record<TuiConnectionPhase, string>> = {
   reconnecting: "reconnecting",
 };
 
-/** What the one question asked of an environment came to. */
-type Check = "checking" | "reachable" | { readonly error: unknown };
+/** What the one question asked of an environment came to: the address it was reached at, or why not. */
+type Check = "checking" | { readonly at: string } | { readonly error: unknown };
 
 const checkText = (check: Check): { readonly text: string; readonly tone: SectionTone } => {
   if (check === "checking") return { text: "checking…", tone: "dim" };
-  if (check === "reachable") return { text: "reachable", tone: "text" };
+  if ("at" in check) return { text: "reachable", tone: "text" };
   const problem = check.error instanceof EnvironmentError ? check.error.problem : null;
   return {
     text: (problem && PROBLEMS[problem]) ?? "cannot connect",
@@ -64,10 +66,14 @@ export function environmentsSection(
   },
 ): SettingsSection {
   const { environments } = options;
-  const requests = tickets<"page" | "list" | "switch">();
+  const requests = tickets<"page" | "list" | "switch" | "copy">();
   let known: ReadonlyArray<KnownEnvironment> = [];
   /** By key, and by the environment's id once it is known. */
   const checks = new Map<string, Check>();
+  /** The questions of this opening of the page, by key. */
+  const checking = new Map<string, Promise<void>>();
+  /** The environment whose MCP address was copied last, and how to add it to an agent. */
+  let copied: { readonly key: string; readonly command: string } | null = null;
   /** What came of the last switch or pairing, under the row it was about (null: under the list). */
   let failure: { readonly key: string | null; readonly text: string } | null = null;
   /** The switch or pairing under way, as the user reads it. */
@@ -87,7 +93,7 @@ export function environmentsSection(
     let target: McTarget | null = null;
     try {
       target = await environments.reach(key);
-      outcome = "reachable";
+      outcome = { at: target.origin };
     } catch (error) {
       outcome = { error };
     }
@@ -128,7 +134,7 @@ export function environmentsSection(
             environments.open(target);
             return undefined;
           }
-          checks.set(target.environmentId, "reachable");
+          checks.set(target.environmentId, { at: target.origin });
           host.status(reason, "error");
           return list();
         },
@@ -153,8 +159,19 @@ export function environmentsSection(
       );
   };
 
-  const pair = (input: PairingInput) =>
-    go({ going: "Pairing", failed: "Could not pair" }, null, () => environments.pair(input));
+  /** Pairs with the input; `to` is the environment the user is adding an address to. */
+  const pair = (input: PairingInput, to?: KnownEnvironment) =>
+    go({ going: "Pairing", failed: "Could not pair" }, null, () =>
+      environments.pair(input, to?.key),
+    );
+
+  const askLink = (to?: KnownEnvironment) =>
+    host.ask(
+      { label: "Pairing link", placeholder: "paste the link the environment shows" },
+      (pairingUrl) => {
+        if (pairingUrl !== "") pair({ pairingUrl }, to);
+      },
+    );
 
   const remove = ({ key, label }: KnownEnvironment) =>
     host.confirm(
@@ -166,6 +183,57 @@ export function environmentsSection(
         void host.track(list());
       },
     );
+
+  /** Copies the address this client reaches an environment at, as one its agents can use. */
+  const copyMcpAddress = async ({ key, label, origin, origins, current }: KnownEnvironment) => {
+    const holds = requests.next("copy");
+    if (checks.get(key) === "checking") host.status(`Finding how ${label} is reached…`, "busy");
+    await checking.get(key);
+    if (!holds()) return;
+    const check = checks.get(key);
+    const reached = current
+      ? options.phase() === "connected" && origin
+      : typeof check === "object" && "at" in check && check.at;
+    const at = reached || firstRanked(origins);
+    copied = { key, command: mcpCommand(label, at) };
+    host.refresh();
+    if (host.copyToClipboard(mcpAddress(at))) host.status(`Copied ${mcpAddress(at)}.`, "success");
+    else host.status("This terminal cannot copy; the address is on the page.", "warning");
+  };
+
+  const copyCommand = (command: string) =>
+    host.copyToClipboard(command)
+      ? host.status("Command copied.", "success")
+      : host.status("This terminal cannot copy; the command is on the page.", "warning");
+
+  const mcpRows = (environment: KnownEnvironment): SectionItem[] => {
+    const { key, label } = environment;
+    const command = copied?.key === key ? copied.command : null;
+    return [
+      {
+        kind: "row",
+        id: `environment-mcp-${key}`,
+        label: `Copy the MCP address of ${label}`,
+        run: () => void host.track(copyMcpAddress(environment)),
+      },
+      ...(command === null
+        ? []
+        : [
+            {
+              kind: "note",
+              text: `To add it to Claude Code, with a credential of that MC: ${command}`,
+              tone: "dim",
+              indent: 2,
+            } as const,
+            {
+              kind: "row",
+              id: `environment-mcp-command-${key}`,
+              label: "  Copy this command",
+              run: () => copyCommand(command),
+            } as const,
+          ]),
+    ];
+  };
 
   const rowsFor = (environment: KnownEnvironment): SectionItem[] => {
     const { key, label } = environment;
@@ -187,6 +255,25 @@ export function environmentsSection(
       ...(failure?.key === key
         ? [{ kind: "note", text: failure.text, tone: "error", indent: 2 } as const]
         : []),
+      ...environment.learned.map(
+        ({ origin, kind }) =>
+          ({
+            kind: "note",
+            text: `Also at ${origin} (${kind === "lan" ? "local network" : "tailnet"}, found automatically)`,
+            tone: "dim",
+            indent: 2,
+          }) as const,
+      ),
+      ...(environment.extendable
+        ? [
+            {
+              kind: "row",
+              id: `environment-address-${key}`,
+              label: `  Add an address for ${label}`,
+              run: () => askLink(environment),
+            } as const,
+          ]
+        : []),
       ...(environment.removable
         ? [
             {
@@ -207,13 +294,7 @@ export function environmentsSection(
       kind: "row",
       id: "environment-pair-link",
       label: "Pair with a pairing link",
-      run: () =>
-        host.ask(
-          { label: "Pairing link", placeholder: "paste the link the environment shows" },
-          (pairingUrl) => {
-            if (pairingUrl !== "") pair({ pairingUrl });
-          },
-        ),
+      run: () => askLink(),
     },
     {
       kind: "row",
@@ -236,7 +317,7 @@ export function environmentsSection(
         id: "section.environments",
         title: "Environments",
         keywords:
-          "switch environment machine server connect pair pairing link host code remote ssh",
+          "switch environment machine server connect pair pairing link host code remote ssh mcp address",
         action: "section.open",
         payload: { id: "environments" },
       },
@@ -246,13 +327,19 @@ export function environmentsSection(
       failure = null;
       going = null;
       checks.clear();
+      checking.clear();
+      copied = null;
       const holds = requests.held("page");
       void host.track(
         list().then(() =>
           Promise.all(
             known
               .filter((environment) => !environment.current)
-              .map((environment) => check(environment, holds)),
+              .map((environment) => {
+                const asked = check(environment, holds);
+                checking.set(environment.key, asked);
+                return asked;
+              }),
           ),
         ),
       );
@@ -274,6 +361,13 @@ export function environmentsSection(
           ? [{ kind: "note", text: failure.text, tone: "error" } as const]
           : []),
         ...(going === null ? [] : [{ kind: "note", text: `${going}…`, tone: "accent" } as const]),
+        ...(known.length === 0
+          ? []
+          : [
+              { kind: "blank" } as const,
+              { kind: "heading", text: "Agents outside HAL-C2" } as const,
+              ...known.flatMap(mcpRows),
+            ]),
       ],
     }),
   };

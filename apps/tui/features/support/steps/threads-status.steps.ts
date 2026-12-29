@@ -40,7 +40,7 @@ import { workingRow } from "./timeline-streaming.steps.ts";
 
 type Fields = Partial<Record<string, unknown>>;
 
-interface StatusWorld extends TurnWorld {
+export interface StatusWorld extends TurnWorld {
   /** The thread the scenario is about. */
   about?: string;
 }
@@ -54,7 +54,10 @@ const sinceIso = (ctx: World, seconds: number) =>
   new Date(ctx.nowMs! - seconds * 1000).toISOString();
 
 /** Send the MC's rows of these threads, each with what the snapshot makes of the others. */
-function sendRows(ctx: World, rows: ReadonlyArray<readonly [title: string, fields: Fields]>): void {
+export function sendRows(
+  ctx: World,
+  rows: ReadonlyArray<readonly [title: string, fields: Fields]>,
+): void {
   change(ctx, () => {
     const threads = rows.map(([title, fields]) =>
       mcRow(ctx, title, {
@@ -88,9 +91,10 @@ function list(ctx: World, title: string) {
  * The user has another thread open before these are listed: the client opens the newest thread
  * when it starts, which is a visit.
  */
-async function lookElsewhere(ctx: World, ...titles: string[]) {
-  list(ctx, VIEWED);
+export async function lookElsewhere(ctx: World, ...titles: string[]) {
+  change(ctx, () => list(ctx, VIEWED));
   await ui(ctx);
+  await flush(ctx);
   await selectThread(ctx, VIEWED);
   await showOpenThread(ctx, VIEWED);
   for (const title of titles) list(ctx, title);
@@ -112,7 +116,7 @@ async function pass(ctx: World, seconds: number) {
   await settle(ctx);
 }
 
-const idleRun = (ctx: World, endedSecondsAgo: number): Fields => ({
+export const idleRun = (ctx: World, endedSecondsAgo: number): Fields => ({
   latestRunRequestedAt: ago(ctx, endedSecondsAgo + 5 * MINUTE),
   latestRunStartedAt: ago(ctx, endedSecondsAgo + 5 * MINUTE),
   latestRunCompletedAt: ago(ctx, endedSecondsAgo),
@@ -143,7 +147,7 @@ step("a second later it reads {string}", async (ctx: StatusWorld, label: string)
 });
 
 /** The open thread's row, as HalC2.Projection.Shell makes it from the same runs. */
-async function syncRow(ctx: StatusWorld, fields: Fields = {}) {
+export async function syncRow(ctx: StatusWorld, fields: Fields = {}) {
   const fixture = await turns(ctx);
   const runs = fixture.runs.filter((run) => run.status !== "queued");
   const run = runs.at(-1)!;
@@ -258,14 +262,14 @@ step(
 const CHILD = "Write the index";
 const GRANDCHILD = "Check the index";
 
-const REQUESTS: Record<string, { kind: string; row: string; button: string }> = {
+const REQUESTS: Record<string, { ask: Fields; row: string; button: string }> = {
   "is waiting for an approval": {
-    kind: "command",
+    ask: { kind: "command" },
     row: "A subagent needs approval",
     button: "[Review]",
   },
-  "is waiting for an answer to a question": {
-    kind: "user_input",
+  "is waiting for a secret": {
+    ask: { kind: "user_input", secret: true },
     row: "A subagent needs an answer",
     button: "[Answer]",
   },
@@ -280,7 +284,7 @@ function sendFamily(ctx: ChildWorld, asking: string | null, build: Fields = {}) 
   const request = {
     pendingRuntimeRequest: {
       id: "request-1",
-      kind: REQUESTS[ctx.waits!]!.kind,
+      ...REQUESTS[ctx.waits!]!.ask,
       createdAt: ago(ctx, 1),
     },
   };
@@ -433,7 +437,7 @@ step("its row reads Done and unread, not Waiting", async (ctx: StatusWorld) => {
 const DEV_SERVER = "bun run dev";
 
 /** The agent's session lists what still runs once its turn is over. */
-async function leaveRunning(ctx: StatusWorld, tasks: ReadonlyArray<Fields>) {
+export async function leaveRunning(ctx: StatusWorld, tasks: ReadonlyArray<Fields>) {
   const fixture = await turns(ctx);
   fixture.thread = { ...fixture.thread, activeProviderThreadId: "provider-thread-1" };
   fixture.providerThreads = [

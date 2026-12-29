@@ -279,6 +279,19 @@ defmodule HalC2.Orchestration.HandoffTest do
     assert Handoff.transcript(state(with_images), 2) ==
              "## Run 1\n\nUser: [User attached one or more files without additional text. Respond using the conversation context and the attached files.]\n\nAssistant: a button"
 
+    # Asked for with ultrathink, its provider read that before the prompt.
+    ultrathink =
+      Enum.map(with_images, fn
+        {"message", %{"role" => "user"} = message} ->
+          {"message", %{message | "text" => "Ultrathink:"}}
+
+        row ->
+          row
+      end)
+
+    assert Handoff.transcript(state(ultrathink), 2) =~
+             "User: Ultrathink:\n[User attached one or more files without additional text."
+
     # Words of its own are replayed as stored.
     worded =
       Enum.map(with_images, fn
@@ -1180,6 +1193,74 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert %{handed_history: false} = plan_run(state([silent]), 2)
     end
 
+    defp marks(plan),
+      do: for({"turn-item", _, %{"s" => %{"type" => "handoff"} = m}} <- plan.changes, do: m)
+
+    defp on(instance, model),
+      do: %{"modelSelection" => %{"instanceId" => instance, "model" => model, "options" => []}}
+
+    test "a run handed the thread's history is marked so once, above its message" do
+      other = [
+        {1, "po", "completed", "one", on("codex", "gpt-5.4")},
+        {2, "po", "completed", "two", on("codex", "gpt-5.4")}
+      ]
+
+      # The message was shown while its workspace was prepared.
+      shown =
+        {"turn-item", %{"id" => "turn-item:user:m-3", "ordinal" => 7, "type" => "user_message"}}
+
+      thread = state(runs(other) ++ [shown])
+
+      ids = %{
+        driver: "claudeAgent",
+        run: "run-3",
+        thread: "t",
+        provider_thread: "pt",
+        message: "m-3"
+      }
+
+      message = %{text: "next", attachments: [], model: "opus"}
+      plan = Handoff.plan(thread, nil, ids, 3, "2026-10-01T10:09:00Z", message)
+
+      assert [
+               %{
+                 "id" => "turn-item:handoff:run-3",
+                 "runId" => "run-3",
+                 "ordinal" => 7,
+                 "status" => "completed",
+                 "contextHandoffId" => "context-handoff:run-3",
+                 "strategy" => "full_thread_summary",
+                 "fromProviderThreadIds" => ["po"],
+                 "toProviderThreadId" => "pt",
+                 "fromProviderInstanceIds" => ["codex"],
+                 "fromModelSelections" => [%{"instanceId" => "codex", "model" => "gpt-5.4"}],
+                 "toProviderInstanceId" => "claudeAgent",
+                 "toModel" => "opus"
+               } = mark
+             ] = marks(plan)
+
+      refute Map.has_key?(mark, "summary")
+      # Of two items in one place, clients show the one whose id is lower first.
+      assert mark["id"] < "turn-item:user:m-3"
+    end
+
+    test "a run that goes on is marked for what other agents ran, not for its own unread message" do
+      mine = {1, "pt", "completed", "one", on("claudeAgent", "opus")}
+      own = provider_thread(%{"firstRunOrdinal" => 1, "lastRunOrdinal" => 1})
+      theirs = {2, "po", "completed", "two", on("codex", "gpt-5.4")}
+
+      assert [%{"strategy" => "delta_since_target_last_seen"} = mark] =
+               marks(plan_run(state(runs([mine, theirs]) ++ [own]), 3))
+
+      assert mark["fromModelSelections"] == [%{"instanceId" => "codex", "model" => "gpt-5.4"}]
+
+      failed = {2, "pt", "failed", "two", on("claudeAgent", "opus")}
+      assert %{context: "" <> _} = plan = plan_run(state(runs([mine, failed]) ++ [own]), 3)
+      assert marks(plan) == []
+      assert marks(plan_run(state(runs([mine]) ++ [own]), 2)) == []
+      assert marks(plan_run(state([{"thread", %{"id" => "t"}}]), 1)) == []
+    end
+
     # A wake's turn is the provider thread's own: it answered it itself.
     test "a delta leaves out the provider thread's own completed runs between the ones it missed" do
       state =
@@ -1393,6 +1474,7 @@ defmodule HalC2.Orchestration.HandoffTest do
          %{
            "id" => "turn-item:run:run-2:signal:interrupt-request",
            "runId" => "run-2",
+           "ordinal" => 0,
            "type" => "run_interrupt_request",
            "stopDelegated" => stop?
          }}
@@ -2946,7 +3028,9 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert {["one", "two"], plan} = restored(steps, %{"lastRunOrdinal" => 4})
       refute plan.new_conversation
       assert plan.unconfirmed_since == 0
-      assert [{"context-handoff", _, _}] = plan.changes
+
+      assert [{"context-handoff", _, _}, {"turn-item", "turn-item:handoff:run-6", _}] =
+               plan.changes
 
       # What came after the rewind goes along, in order, and nothing twice.
       assert {["one", "two", "six"], _} =
@@ -3478,6 +3562,19 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert %{window: 32_000, reserve: 16_000, reported: false} = room.([], "small")
       assert %{window: 128_000, reported: false} = room.([], "unknown")
       assert %{window: 64_000, reported: true} = room.([window(64_000)], "big")
+    end
+
+    test "is sized by the window the message's model runs with over an earlier report" do
+      room = fn entities, given ->
+        message = %{text: "", attachments: [], model: "m", window: given}
+        Handoff.room(state(entities), %{"id" => "pt"}, message)
+      end
+
+      assert %{window: 500_000, reserve: 125_000, reported: true} =
+               room.([window(200_000)], 500_000)
+
+      assert %{window: 1_000_000, reported: false} = room.([], 1_000_000)
+      assert %{window: 200_000} = room.([window(200_000)], nil)
     end
 
     test "keeps an earlier run's answer the room its own model could have filled" do

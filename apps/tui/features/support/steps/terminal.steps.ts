@@ -16,6 +16,7 @@ import { expectColour, rectOf, regionRows, textWithin, type Rect } from "../desi
 import { shell } from "../fakeClient.ts";
 import { recorded } from "../threadWorld.ts";
 import { chooseCommand, palette } from "../threadUi.ts";
+import { followThread, type LinkWorld } from "./timeline-links.steps.ts";
 import {
   boot,
   paste,
@@ -26,6 +27,7 @@ import {
   useClient,
   type World,
 } from "../world.ts";
+import { showsTitle } from "./launch-title.steps.ts";
 
 type Deferred = { promise: Promise<void>; resolve: () => void };
 type Overrides = {
@@ -832,7 +834,9 @@ step("the command is not run as if typed", (ctx: World) => {
 });
 // Into whatever has focus: the terminal's program, or the prompt (which
 // remembers what it held, for composer.steps.ts' outcomes).
-step("the user pastes {string}", (ctx: World & { textBeforePaste?: string }, text: string) => {
+type PasteWorld = World & { textBeforePaste?: string; paste?: (text: string) => Promise<void> };
+step("the user pastes {string}", (ctx: PasteWorld, text: string) => {
+  if (ctx.paste) return ctx.paste(text);
   const prompt = ctx.host?.state.get("composer") as { text: string } | undefined;
   if (prompt) ctx.textBeforePaste = prompt.text;
   return pasteText(ctx, text);
@@ -1061,6 +1065,7 @@ step("only {string} is a link", (ctx: World, url: string) => {
   expect(linked(ctx).map((chunk) => chunk.text)).toEqual([url]);
 });
 step("following it opens {string}", (ctx: World, url: string) => {
+  if ((ctx as LinkWorld).linked) return followThread(ctx as LinkWorld, url);
   expect(linked(ctx).map((chunk) => chunk.link!.url)).toEqual([url]);
 });
 
@@ -1114,6 +1119,8 @@ async function drawerInner(ctx: World): Promise<Rect> {
 }
 
 step("the thread is titled {string}", async (ctx: TerminalWorld, title: string) => {
+  // After Claude's own rename this is what must be seen (claude-between-turns.steps.ts).
+  if (ctx.acted) return showsTitle(ctx, title);
   const threads = shell().threads.map((thread) =>
     thread.id === THREAD_ID ? { ...thread, title } : thread,
   );

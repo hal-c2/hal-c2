@@ -18,7 +18,10 @@ defmodule HalC2.Push do
   the flows that start on an alert (`HalC2.Flows.alert_event/1`, the `trigger.alert`
   node). The web-push plugin (`plugins/web-push`) is the channel that delivers to
   the registered phones; with no channel on, an alert goes nowhere outside the
-  connected clients, whose own notifications are theirs. The MC records when it
+  connected clients, whose own notifications are theirs. A failed run, an approval
+  and a question go out at once; a finished turn only once its thread has stayed done
+  (`HalC2.Push.Alerts.settled/4`), and one that waits is kept in the store, so a
+  restart meanwhile does not lose it. The MC records when it
   started, and threads that finished before it say nothing; nor do those of an MC
   whose rows arrive for the first time, as when it joins the cluster (the shell
   sends them even when there are none, so a member's first thread is news). Alerts
@@ -38,6 +41,7 @@ defmodule HalC2.Push do
 
   @prefix "push:"
   @held_prefix "push-held:"
+  @finished_key "push-finished"
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -210,16 +214,68 @@ defmodule HalC2.Push do
       migrated: take_held(registrations),
       card: :unset,
       card_refresh_at: nil,
+      # Finished turns whose threads have yet to stay done (`Alerts.settled/4`).
+      finished: load_finished(),
       # Thread rows the shell sent that are not evaluated yet.
       pending: [],
+      # Subagents that ask the user while the thread that started them is on no MC whose
+      # rows are here, as `%{id => mc}`: told once it is.
+      unplaced: %{},
       timer: nil,
       scheduled: false
     }
 
     # Everything the shell holds now is the baseline, as of startup.
     {seen, _due} = Alerts.observe(%{}, threads(shell), state.started_at)
-    if state.migrated != [], do: send(self(), :tick)
+    if state.migrated != [] or state.finished != %{}, do: send(self(), :tick)
     {:ok, %{state | seen: seen}, :hibernate}
+  end
+
+  # Before finished turns waited, the state had none of them; before subagents were told
+  # of, every view was remembered by its thread's own id, and a thread by what it was last
+  # told of alone.
+  @impl true
+  def code_change(_old, state, _extra) do
+    pending =
+      for view <- state[:pending] || [] do
+        open = if view[:attention], do: [{view.attention, view.attention_at}], else: []
+        view |> Map.put_new(:seen_as, view.thread_id) |> Map.put_new(:open, open)
+      end
+
+    seen =
+      Map.new(state.seen, fn {id, entry} ->
+        {last, entry} = Map.pop(entry, :attention)
+        {id, Map.put_new(entry, :told, List.wrap(last))}
+      end)
+
+    state = state |> Map.put_new(:finished, %{}) |> Map.put_new(:unplaced, %{})
+    {:ok, %{state | seen: seen} |> Map.put(:pending, pending)}
+  end
+
+  defp load_finished do
+    if Process.whereis(HalC2.Store) do
+      case HalC2.Store.meta(HalC2.Store.path(), @finished_key) do
+        nil -> %{}
+        json -> JSON.decode!(json)
+      end
+    else
+      %{}
+    end
+  end
+
+  # Written before the alerts that leave it go out: a crash between loses one rather than
+  # repeats it.
+  defp put_finished(%{finished: finished} = state, finished), do: state
+
+  defp put_finished(state, finished) do
+    if Process.whereis(HalC2.Store) do
+      :ok =
+        if finished == %{},
+          do: HalC2.Store.delete_meta(@finished_key),
+          else: HalC2.Store.put_meta(@finished_key, JSON.encode!(finished))
+    end
+
+    %{state | finished: finished}
   end
 
   # Hears of revoked sessions; later, while the store of sign-ins cannot be read.
@@ -330,23 +386,61 @@ defmodule HalC2.Push do
   # An MC's first rows are what it had when it joined: remembered, not news.
   defp put_rows(state, mc, rows) do
     threads = thread_rows(mc, rows)
+    unplaced = unplaced(mc, rows)
 
     state =
-      if MapSet.member?(state.known, mc),
-        do: state,
-        else: %{
+      if MapSet.member?(state.known, mc) do
+        waiting = Map.new(unplaced, &{&1["id"], mc})
+        ids = for {id, _} <- rows, do: id
+        %{state | unplaced: state.unplaced |> Map.drop(ids) |> Map.merge(waiting)}
+      else
+        asked = Enum.map(unplaced, &Alerts.asking(%{archived: false}, &1))
+
+        %{
           state
-          | seen: Alerts.baseline(state.seen, threads),
+          | seen: Alerts.baseline(state.seen, threads ++ asked),
             known: MapSet.put(state.known, mc)
         }
+      end
 
-    %{state | pending: state.pending ++ threads}
+    # A deleted thread has nothing to open: its finished turn is no longer told.
+    deleted = for {id, {"thread", %{"deletedAt" => at}}} <- rows, at != nil, do: id
+    gone? = &(&1.thread_id in deleted or &1.seen_as in deleted)
+    pending = Enum.reject(state.pending, gone?) ++ threads
+    put_finished(%{state | pending: pending}, Map.drop(state.finished, deleted))
+  end
+
+  # The rows of subagents that ask with no thread here to tell it of.
+  defp unplaced(mc, rows) do
+    for {_id, {"thread", row}} <- rows,
+        Alerts.subagent?(row) and Alerts.asks_user?(row),
+        starter(mc, row) == nil,
+        do: row
+  end
+
+  # The unplaced whose starters came join what is evaluated; those still without wait on.
+  defp place(state) do
+    rows = for {id, mc} <- state.unplaced, row = HalC2.Shell.row(mc, id), do: {mc, {id, row}}
+
+    unplaced =
+      for {mc, row} <- rows, %{"id" => id} <- unplaced(mc, [row]), into: %{}, do: {id, mc}
+
+    placed =
+      for {mc, {id, _} = row} <- rows, not is_map_key(unplaced, id), do: thread_rows(mc, [row])
+
+    %{state | unplaced: unplaced, pending: state.pending ++ Enum.concat(placed)}
   end
 
   defp evaluate_rows(state) do
+    state = place(state)
     {seen, due} = Alerts.observe(state.seen, state.pending, state.started_at)
-    due = Enum.uniq_by(state.migrated ++ Enum.map(due, &due_json/1), & &1["id"])
-    evaluate(%{state | seen: seen, pending: [], scheduled: false, migrated: []}, due, false)
+    due = Enum.map(due, &due_json/1)
+    {due, finished, seen} = Alerts.settled(state.finished, due, seen, state.clock.())
+    due = Enum.uniq_by(state.migrated ++ due, & &1["id"])
+
+    %{state | seen: seen, pending: [], scheduled: false, migrated: []}
+    |> put_finished(finished)
+    |> evaluate(due, false)
   end
 
   @impl true
@@ -395,19 +489,54 @@ defmodule HalC2.Push do
 
   # --- evaluation -------------------------------------------------------------------
 
-  defp thread_rows(mc, rows) do
-    environment = environment_id(mc)
+  defp thread_rows(mc, rows),
+    do: for({_id, {"thread", row}} <- rows, thread = view(mc, row), do: thread)
 
-    for {_id, {"thread", row}} <- rows,
-        thread = Alerts.thread(environment, row, project_title(mc, row["projectId"])),
-        do: thread
+  defp threads(rows),
+    do: for({{mc, _id}, {"thread", row}} <- rows, thread = view(mc, row), do: thread)
+
+  # A thread's view, or for a subagent that asks the user its starter's. Nil when there is
+  # nothing to tell of it.
+  defp view(mc, row) do
+    cond do
+      not Alerts.subagent?(row) ->
+        Alerts.thread(environment_id(mc), row, project_title(mc, row["projectId"]))
+
+      Alerts.asks_user?(row) ->
+        with {mc, starter} <- starter(mc, row),
+             %{} = thread <- view(mc, starter),
+             do: Alerts.asking(thread, row)
+
+      true ->
+        nil
+    end
   end
 
-  defp threads(rows) do
-    for {{mc, _id}, {"thread", row}} <- rows,
-        thread = Alerts.thread(environment_id(mc), row, project_title(mc, row["projectId"])),
-        do: thread
+  # The nearest thread above the subagent of `row` that is not a subagent itself, on
+  # whichever MC it is now: `{mc, row}`.
+  defp starter(mc, row, depth \\ 0)
+  defp starter(_mc, _row, 16), do: nil
+
+  defp starter(mc, row, depth) do
+    id = row["lineage"]["parentThreadId"]
+
+    case is_binary(id) && held(mc, id) do
+      {mc, parent} ->
+        if Alerts.subagent?(parent), do: starter(mc, parent, depth + 1), else: {mc, parent}
+
+      _ ->
+        nil
+    end
   end
+
+  # Thread `id`'s row and its MC: `mc`'s own, or another's when it moved there.
+  defp held(mc, id) do
+    here = live({{mc, id}, HalC2.Shell.row(mc, id)})
+    here || Enum.find_value(HalC2.Shell.query(id: id, kind: "thread"), &live/1)
+  end
+
+  defp live({{mc, _id}, {"thread", row}}), do: if(row["movedTo"] == nil, do: {mc, row})
+  defp live(_none), do: nil
 
   defp environment_id(mc) do
     environments = if Process.whereis(HalC2.Shell), do: HalC2.Shell.environments(), else: []
@@ -467,12 +596,15 @@ defmodule HalC2.Push do
 
   defp delay(ms), do: ms |> max(0) |> min(:timer.hours(24))
 
-  # Wakes at the next moment the card changes with time alone: a finished row
-  # leaving it, a running card due again.
+  # Wakes at the next moment something changes with time alone: a finished row leaving
+  # the card, a running card due again, a thread that has stayed done.
   defp schedule(state, all, now) do
     if state.timer, do: Process.cancel_timer(state.timer)
 
-    case Enum.reject([Alerts.next_expiry(all, now), state.card_refresh_at], &is_nil/1) do
+    settled = for {_, %{"until" => until}} <- state.finished, do: until
+    times = [Alerts.next_expiry(all, now), state.card_refresh_at | settled]
+
+    case Enum.reject(times, &is_nil/1) do
       [] -> %{state | timer: nil}
       # At most a day ahead: it evaluates again then, and a timer cannot wait for ever.
       times -> %{state | timer: Process.send_after(self(), :tick, delay(Enum.min(times) - now))}

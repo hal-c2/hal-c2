@@ -16,6 +16,9 @@ defmodule HalC2.Space.ImageFile do
   # What a client can decode: Qt refuses images over 256 MB at 4 bytes a pixel.
   @max_pixels 64_000_000
 
+  # A site's picture as `kept/1` names it: a uuid the MC made.
+  @kept_name ~r/\Aspace_site_([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.image\z/
+
   @not_an_image "That file is not a PNG, JPEG, GIF or WebP image."
 
   @doc "Where the image `id` is kept."
@@ -53,6 +56,22 @@ defmodule HalC2.Space.ImageFile do
     end
   end
 
+  @doc "The file of the image `id` again, as a new image's: `{:ok, id, file}`, or a refusal."
+  # Both names are a uuid the MC made: `id` is an image's in a stream, `new` is made here.
+  # sobelow_skip ["Traversal.FileModule"]
+  def copy(id) do
+    new = HalC2.Environment.uuid4()
+
+    with :ok <- File.cp(path(id), path(new)),
+         {:ok, file} <- check(path(new)) do
+      {:ok, new, file}
+    else
+      _ ->
+        remove(new)
+        {:error, :invalid, @not_an_image}
+    end
+  end
+
   # A `.part` is an upload still being written: `HalC2.Attachments.store/2` renames it.
   defp pending("pending-" <> _ = id) do
     with true <- Attachments.valid_id?(id),
@@ -76,16 +95,93 @@ defmodule HalC2.Space.ImageFile do
   defp not_uploaded, do: {:error, :invalid, "That image was not uploaded."}
 
   @doc """
+  Copies the image at `source`, a Space's or a project's, as a picture of a published site
+  (`HalC2.Space.Sites`): `{:ok, id, file}`, or a refusal. What was checked is what is kept.
+  The site's `earlier` picture from there is kept as it is while it has the same content.
+  """
+  # `kept/1` is a uuid the MC made; `source` is a file its caller found in the project.
+  # sobelow_skip ["Traversal.FileModule"]
+  def keep(source, earlier \\ nil) do
+    with {:ok, bytes, file} <- read(source) do
+      if earlier && File.read(kept(earlier)) == {:ok, bytes},
+        do: {:ok, earlier, file},
+        else: copy(bytes, file)
+    end
+  end
+
+  # `kept/1` is a uuid the MC made.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp copy(bytes, file) do
+    id = HalC2.Environment.uuid4()
+
+    with :ok <- File.mkdir_p(Attachments.dir()), :ok <- File.write(kept(id), bytes) do
+      {:ok, id, file}
+    else
+      _ ->
+        drop(id)
+        {:error, :invalid, "That image could not be kept."}
+    end
+  end
+
+  @doc """
+  The image a project's file is (`HalC2.Space.Files`), its links followed by the caller:
+  `{:ok, bytes, file}`, or a refusal. `put/2` keeps those bytes.
+  """
+  def load(source), do: read(source)
+
+  @doc "Keeps `bytes`, which `load/1` read, as the image `id`'s: a reader sees the old or the new."
+  # `path/1` is a uuid the MC made.
+  # sobelow_skip ["Traversal.FileModule"]
+  def put(id, bytes) do
+    waiting = path(id) <> ".part"
+
+    with :ok <- File.mkdir_p(Attachments.dir()),
+         :ok <- File.write(waiting, bytes),
+         :ok <- File.rename(waiting, path(id)) do
+      :ok
+    else
+      _ ->
+        File.rm(waiting)
+        {:error, :invalid, "That image could not be kept."}
+    end
+  end
+
+  @doc "Where the picture `id` of a published site is kept."
+  def kept(id), do: Path.join(Attachments.dir(), "space_site_#{id}.image")
+
+  @doc "The ids of the sites' pictures on disk that were written over `seconds` ago."
+  def kept_ids(seconds) do
+    before = System.os_time(:second) - seconds
+    names = with {:error, _} <- File.ls(Attachments.dir()), do: {:ok, []}
+
+    for name <- elem(names, 1),
+        [_, id] <- [Regex.run(@kept_name, name)],
+        {:ok, %File.Stat{type: :regular, mtime: written}} when written < before <-
+          [File.lstat(kept(id), time: :posix)],
+        do: id
+  end
+
+  @doc "Removes the picture `id` of a published site."
+  # `kept/1` is a uuid the MC made, from the site's own list.
+  # sobelow_skip ["Traversal.FileModule"]
+  def drop(id) do
+    File.rm(kept(id))
+    :ok
+  end
+
+  @doc """
   Checks a file on disk: `{:ok, %{mime_type, size_bytes, width, height}}` or a refusal.
   Only a regular file within the upload limit is opened.
   """
-  def check(file) do
+  def check(file), do: with({:ok, _bytes, info} <- read(file), do: {:ok, info})
+
+  defp read(file) do
     with {:ok, %File.Stat{type: :regular, size: size}} <- File.lstat(file),
          true <- size <= Attachments.max_image_bytes() || :too_big,
          {:ok, bytes} <- File.read(file),
          {:ok, mime_type, width, height} <- sniff(bytes),
          true <- width * height <= @max_pixels || :too_many_pixels do
-      {:ok, %{mime_type: mime_type, size_bytes: size, width: width, height: height}}
+      {:ok, bytes, %{mime_type: mime_type, size_bytes: size, width: width, height: height}}
     else
       :too_big ->
         {:error, :invalid,

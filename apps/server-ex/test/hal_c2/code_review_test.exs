@@ -8421,6 +8421,57 @@ defmodule HalC2.CodeReviewTest do
 
       assert %{"status" => "waiting", "verdict" => "approve", "error" => nil} = review()
     end
+
+    # Only some of the reasons a sandbox closes for were passed on: for these the review said
+    # that its agent's turn was interrupted, and no more.
+    test "a review that could not be measured, or whose lease was lost, says so", context do
+      # The agent's program, which does nothing until it is stopped.
+      bwrap = Path.join(context.dir, "bwrap")
+
+      File.write!(bwrap, """
+      #!/bin/sh
+      for last; do :; done
+      case "$last" in *true) exit 0 ;; esac
+      exec sleep 600
+      """)
+
+      File.chmod!(bwrap, 0o755)
+      HalC2.Test.Env.put_app(:os_type, {:unix, :linux})
+      HalC2.Test.Env.put_app(:bwrap_paths, %{"bwrap" => bwrap, "socat" => "/bin/true"})
+      HalC2.Test.Env.put_app(:codex_command, ["/bin/cat"])
+
+      HalC2.Test.Env.put_app(:review_sandbox_proxy, %{
+        base: "http://127.0.0.1:8317",
+        key: "cliproxyapi-key"
+      })
+
+      rules!(context, head: 1, association: "NONE")
+      save_settings(%{"sandbox" => "os"})
+      start_untrusted()
+
+      close = fn close ->
+        %{"threadId" => thread_id} = review()
+        :ok = HalC2.Streams.watch(thread_id, self())
+        await_state(thread_id, fn _ -> active_runs(thread_id) != [] end)
+        HalC2.Streams.Server.unsubscribe(thread_id, self())
+        close.(thread_id, HalC2.ReviewSandbox.binding(thread_id).gateway_token)
+        await_review(&(&1["status"] == "failed"))
+        settle()
+        review()["error"]
+      end
+
+      assert close.(fn thread_id, token ->
+               send(HalC2.ReviewSandbox, {:measured, thread_id, token, "unmeasured", 0})
+             end) == HalC2.ReviewSandbox.ended_text("unmeasured")
+
+      {:ok, _} = call("retry", %{"key" => @key})
+
+      # Its leases are in the process; the review's agent works on without it.
+      assert close.(fn _, _ ->
+               :ok = stop_supervised(HalC2.ReviewSandbox)
+               start_supervised!(HalC2.ReviewSandbox)
+             end) == HalC2.ReviewSandbox.ended_text("restart")
+    end
   end
 
   # --- helpers ----------------------------------------------------------------------------

@@ -107,7 +107,7 @@ defmodule HalC2.Projection.BackgroundWork do
   def thread_waits(_run, _turn_items), do: []
 
   # `HalC2.Orchestration.Delegation`'s item for a task it started.
-  defp delegated?(item), do: String.starts_with?(get(item, "id") || "", "turn-item:subagent:")
+  defp delegated?(item), do: match?("turn-item:subagent:" <> _, get(item, "id"))
 
   # Each provider names an MCP tool with its server in its own way. An agent's own tool, or
   # another server's, may have the same name and waits on no thread.

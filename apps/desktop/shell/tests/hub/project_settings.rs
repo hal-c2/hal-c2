@@ -325,6 +325,31 @@ fn a_project_picked_keeps_its_choices_as_overrides_and_reset_drops_them() {
     assert!(calls_before >= 1);
 }
 
+/// Leaving Settings drops the environments' settings, and coming back asks for
+/// them again. The page is there before they are, and a choice made then used
+/// to be dropped with "Setting not saved".
+#[test]
+fn a_choice_made_before_the_settings_arrive_again_is_saved() {
+    let hub = hub(true);
+    pick(&hub);
+    hub.dispatch("settingsScope.environment", json!({"id": "env-1"}));
+    hub.dispatch("settings.back", json!({}));
+    assert_eq!(state(&hub), json!({"open": false}));
+    hub.dispatch("settings.navigate", json!({"to": "/settings/projects"}));
+    pick(&hub);
+    hub.dispatch("settingsScope.environment", json!({"id": "env-1"}));
+    assert_eq!(state(&hub)["status"], "ready");
+
+    hub.dispatch("projectSettings.workspace", json!({"value": "worktree"}));
+    assert!(toast_titles(&hub).is_empty(), "{:?}", toast_titles(&hub));
+    let settings = written(&hub, json!({"clock": "24h"}));
+    assert_eq!(
+        settings,
+        json!({"clock": "24h",
+            "projectSettingsOverrides": {"p1": {"defaultThreadEnvMode": "worktree"}}})
+    );
+}
+
 #[test]
 fn a_model_must_be_offered_by_every_environment_in_the_scope() {
     let hub = hub(true);

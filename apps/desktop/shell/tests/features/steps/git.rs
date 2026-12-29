@@ -1114,28 +1114,31 @@ pub fn register(steps: &mut Steps) {
     // The checkout's states.
     type State = (&'static str, fn(&mut FakeCheckout));
     let states: Vec<State> = vec![
-        ("has uncommitted changes and no remote", |g| {
+        ("the checkout has uncommitted changes and no remote", |g| {
             g.changed = vec!["src/cart.ts".into()];
             g.has_remote = false;
             g.upstream = false;
         }),
-        ("has uncommitted changes on the default branch", |g| {
-            g.changed = vec!["src/cart.ts".into()];
-            g.branch = Some(g.default_branch.clone());
-        }),
         (
-            "has uncommitted changes on a branch with an open pull request",
+            "the checkout has uncommitted changes on the default branch",
+            |g| {
+                g.changed = vec!["src/cart.ts".into()];
+                g.branch = Some(g.default_branch.clone());
+            },
+        ),
+        (
+            "the checkout has uncommitted changes on a branch with an open pull request",
             |g| {
                 g.changed = vec!["src/cart.ts".into()];
                 g.pr = true;
             },
         ),
         (
-            "has uncommitted changes on a feature branch with a remote",
+            "the checkout has uncommitted changes on a feature branch with a remote",
             |g| g.changed = vec!["src/cart.ts".into()],
         ),
         (
-            "has uncommitted changes on the default branch that is behind its upstream",
+            "the checkout has uncommitted changes on the default branch that is behind its upstream",
             |g| {
                 g.changed = vec!["src/cart.ts".into()];
                 g.branch = Some(g.default_branch.clone());
@@ -1143,7 +1146,7 @@ pub fn register(steps: &mut Steps) {
             },
         ),
         (
-            "has uncommitted changes on a branch with an open pull request that is behind its upstream",
+            "the checkout has uncommitted changes on a branch with an open pull request that is behind its upstream",
             |g| {
                 g.changed = vec!["src/cart.ts".into()];
                 g.pr = true;
@@ -1151,71 +1154,74 @@ pub fn register(steps: &mut Steps) {
             },
         ),
         (
-            "has uncommitted changes on a feature branch with a remote that is behind its upstream",
+            "the checkout has uncommitted changes on a feature branch with a remote that is behind its upstream",
             |g| {
                 g.changed = vec!["src/cart.ts".into()];
                 g.behind = 1;
             },
         ),
-        ("has uncommitted changes", |g| {
+        ("the checkout has uncommitted changes", |g| {
             g.changed = vec!["src/cart.ts".into()];
             g.ahead_of_default = Some(1);
         }),
-        ("has commits on a feature branch with no upstream", |g| {
-            g.upstream = false;
-            g.ahead = vec!["Add tax".into()];
-        }),
-        ("is behind its upstream", |g| {
+        (
+            "the checkout has commits on a feature branch with no upstream",
+            |g| {
+                g.upstream = false;
+                g.ahead = vec!["Add tax".into()];
+            },
+        ),
+        ("the checkout is behind its upstream", |g| {
             g.behind = 2;
             g.ahead_of_default = Some(1);
         }),
-        ("is ahead of its upstream with an open pull request", |g| {
-            g.ahead = vec!["Add tax".into()];
-            g.pr = true;
-        }),
         (
-            "is pushed and ahead of the default branch with no pull request",
+            "the checkout is ahead of its upstream with an open pull request",
+            |g| {
+                g.ahead = vec!["Add tax".into()];
+                g.pr = true;
+            },
+        ),
+        (
+            "the checkout is pushed and ahead of the default branch with no pull request",
             |g| g.ahead_of_default = Some(2),
         ),
-        ("is up to date with an open pull request", |g| g.pr = true),
-        ("has no status yet", |g| g.known = false),
-        ("has diverged from its upstream", |g| {
+        (
+            "the checkout is up to date with an open pull request",
+            |g| g.pr = true,
+        ),
+        ("the checkout has no status yet", |g| g.known = false),
+        ("the checkout has diverged from its upstream", |g| {
             g.ahead = vec!["Add tax".into()];
             g.behind = 1;
         }),
-        ("is up to date with nothing to do", |g| {
+        ("the checkout is up to date with nothing to do", |g| {
             g.ahead_of_default = Some(0)
         }),
-        ("has no upstream and no local commits", |g| {
+        ("the checkout has no upstream and no local commits", |g| {
             g.upstream = false
         }),
-        ("has no uncommitted changes", |_| {}),
-        ("is on a detached HEAD with changes", |g| {
+        ("the checkout has no uncommitted changes", |_| {}),
+        ("the checkout is on a detached HEAD with changes", |g| {
             g.branch = None;
             g.changed = vec!["src/cart.ts".into()];
         }),
-        ("has commits and no remote", |g| {
+        ("the checkout has commits and no remote", |g| {
             g.has_remote = false;
             g.upstream = false;
             g.ahead = vec!["Add tax".into()];
         }),
-        ("'s branch has an open pull request", |g| g.pr = true),
-        (" is not a repository", |g| g.is_repo = false),
+        ("the checkout's branch has an open pull request", |g| {
+            g.pr = true
+        }),
+        ("the checkout is not a repository", |g| g.is_repo = false),
     ];
     for (state, apply) in states {
-        let sep = if state.starts_with('\'') || state.starts_with(' ') {
-            ""
-        } else {
-            " "
-        };
-        steps.step(
-            &format!("the checkout{sep}{}", fancy_regex::escape(state)),
-            move |world, _, _| {
-                clean(fake(world));
-                apply(fake(world));
-                settle(world)
-            },
-        );
+        steps.step(state, move |world, _, _| {
+            clean(fake(world));
+            apply(fake(world));
+            settle(world)
+        });
     }
     steps.step(
         "the checkout is running another git action",

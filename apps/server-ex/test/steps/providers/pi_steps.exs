@@ -10,6 +10,7 @@ defmodule HalC2.Steps.Providers.Pi do
 
   import ExUnit.Assertions
 
+  alias HalC2.Steps.SourceControl.AgentCodeReviewBuiltIn, as: BuiltIn
   alias HalC2.StreamState
   alias HalC2.Test.{FakeAcp, PiExtension}
   alias HalC2.Test.Mc.World
@@ -166,7 +167,10 @@ defmodule HalC2.Steps.Providers.Pi do
   end
 
   step "Pi is not started", context do
-    assert FakeAcp.starts(context) |> Enum.filter(&("rpc" in &1["argv"])) == []
+    if context[:provider_starts],
+      do: BuiltIn.not_started(context),
+      else: assert(Enum.filter(FakeAcp.starts(context), &("rpc" in &1["argv"])) == [])
+
     context
   end
 
@@ -3755,6 +3759,26 @@ defmodule HalC2.Steps.Providers.Pi do
 
   step "the work log shows {string} as a warning", %{args: [warning]} = context do
     assert [%{"message" => ^warning, "tone" => "warning"}] = items(context, "system_notice")
+    context
+  end
+
+  step "a Pi extension's {word} notification {string} appears in the thread",
+       %{args: [level, text]} = context do
+    notice = %{"method" => "notify", "message" => text, "notifyType" => level}
+    context = event_thread(context, [%{"uiEmit" => notice}, %{"text" => "Done."}], "notify me")
+    assert [%{"message" => ^text}] = items(context, "system_notice")
+    context
+  end
+
+  step("the notice is marked as information", context, do: marked(context, "info"))
+  step("the notice is marked as a warning, in orange", context, do: marked(context, "warning"))
+
+  # Clients draw a notice by its tone, a warning in orange. A `level` would make it an error.
+  defp marked(context, tone) do
+    assert [%{"tone" => ^tone, "origin" => "extension"} = notice] =
+             items(context, "system_notice")
+
+    refute Map.has_key?(notice, "level")
     context
   end
 

@@ -89,6 +89,13 @@ your own, and a shell file of your own can replace the [layout](appearance.md#la
 You can continue without configuring agents or importing projects, or return to an earlier step
 using the setup progress bar. Navigation pauses while an import is running.
 
-In the terminal client, run "Import agent sessions" from the command palette, or
+The terminal client shows a single Welcome page instead of these steps. It lists the agents on
+the machine, each with the one thing it needs next, and signing in or installing runs in a
+terminal below the page. **Start** needs one agent that is ready; **Start without an agent**, or
+Escape, goes on without. Recent projects are imported when you start, unless you clear the checkbox.
+Started with a pairing link, the terminal client goes to that computer instead. To see the page again, run
+"Welcome page" from the command palette, or open **Settings › Updates › About**.
+
+To import later in the terminal client, run "Import agent sessions" from the command palette, or
 open Settings and press `i`. With several connected machines, the Machine row
 picks which one to import from. You can leave the page while an import runs.

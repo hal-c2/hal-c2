@@ -1165,7 +1165,7 @@ Feature: Moving a thread and its agent to another machine
       And "desktop" keeps none of the thread's events
       And "desktop" lists no thread "Legacy"
 
-    @backlog @mc
+    @mc
     Scenario: An import keeps a copy of the destination's stored data from before it
       When the user imports the file on "desktop"
       Then the user is told where the copy of "desktop"'s data from before the import was kept

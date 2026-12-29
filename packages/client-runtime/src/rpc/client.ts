@@ -1,4 +1,8 @@
-import { ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from "@hal-c2/contracts";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2ShellSnapshot,
+  WS_METHODS,
+} from "@hal-c2/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
@@ -15,6 +19,9 @@ import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import type { EntityStreamFrame } from "../state/streamEntities.ts";
+import type { SettledAsk } from "../v3/shellShape.ts";
+
+export type { SettledAsk };
 
 export class EnvironmentRpcUnavailableError extends Schema.TaggedError<EnvironmentRpcUnavailableError>()(
   "EnvironmentRpcUnavailableError",
@@ -164,6 +171,14 @@ export const mcRequest = Effect.fn("EnvironmentRpc.mcRequest")(function* (
   return yield* session.mcCall(method, payload);
 });
 
+/** Reads settled threads the shell left out into it, and gives their ids (`RpcSession.readSettled`). */
+export const readSettledThreads = Effect.fn("EnvironmentRpc.readSettledThreads")(function* (
+  ask: SettledAsk,
+) {
+  const session = yield* currentSession();
+  return session.readSettled ? yield* session.readSettled(ask) : [];
+});
+
 /**
  * Emits when the cluster of the MC the environment is changes: a machine joined, left,
  * went offline or came back. Never on a server that is not an MC.
@@ -181,6 +196,27 @@ export const mcMembers: Stream.Stream<void, never, EnvironmentSupervisor> = Stre
     );
   }),
 );
+
+/**
+ * What the MC last heard of another machine's shell (`RpcSession.peerShell`), across the
+ * environment's connections. Never on a server that is not an MC.
+ */
+export const peerShell = (
+  environmentId: string,
+): Stream.Stream<OrchestrationV2ShellSnapshot, never, EnvironmentSupervisor> =>
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const supervisor = yield* EnvironmentSupervisor;
+      return SubscriptionRef.changes(supervisor.session).pipe(
+        Stream.switchMap(
+          Option.match({
+            onNone: () => Stream.empty,
+            onSome: (session) => session.peerShell?.(environmentId) ?? Stream.empty,
+          }),
+        ),
+      );
+    }),
+  );
 
 /**
  * The frames of one of the MC's entity streams (`spaces`, `space:<id>`). Follows the

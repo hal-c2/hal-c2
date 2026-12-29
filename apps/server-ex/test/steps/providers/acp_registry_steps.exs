@@ -617,8 +617,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   end
 
   step "the local executable runs with the registry's arguments and environment", context do
-    root = World.project(context).root
-    assert [launch | _] = Enum.filter(Acp.launches(context, "acme"), &(&1["cwd"] == root))
+    assert [launch | _] = Acp.session_launches(context, "acme")
     assert launch["argv0"] == context.local
     assert launch["args"] == ["--acp"]
     assert launch["env"]["ACME_MODE"] == "registry"
@@ -1107,7 +1106,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     assert Acp.assistant_text(thread(context)) =~ "printed"
     Acp.follow_up(context, context.thread, "hello")
     assert [_, %{"status" => "completed"}] = Acp.await_runs(thread(context), 2)
-    assert [_] = Acp.launches(context, "acme")
+    assert [_] = Acp.session_launches(context, "acme")
     context
   end
 
@@ -1122,7 +1121,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     # The next message runs on a new process.
     Acp.follow_up(context, context.thread, "hello again")
     assert [_, _, _, %{"status" => "completed"}] = Acp.await_runs(thread(context), 4)
-    assert [_, _] = Acp.launches(context, "acme")
+    assert [_, _] = Acp.session_launches(context, "acme")
     context
   end
 
@@ -1505,8 +1504,8 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     session = context.native_session
 
     # A second agent process, which resumed the conversation instead of starting one.
-    assert length(Acp.launches(context, "acme")) == 2
-    assert [_] = Acp.requests(context, "acme", "session/new")
+    assert length(Acp.session_launches(context, "acme")) == 2
+    assert [_] = Acp.session_requests(context, "acme", "session/new")
 
     assert [%{"params" => %{"sessionId" => ^session}} | _] =
              Acp.requests(context, "acme", "session/resume") ++
@@ -1583,7 +1582,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
 
     assert cwd == worktree
     assert meta == %{"sessionCwd" => root}
-    assert [_] = Acp.requests(context, "acme", "session/new")
+    assert [_] = Acp.session_requests(context, "acme", "session/new")
     assert [_, %{"params" => %{"sessionId" => ^session}}] = turn_prompts(context)
     assert native_session(context) == session
     context
@@ -1614,7 +1613,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   # prompt carried the thread so far.
   defp handed_thread(context, worktree, session) do
     assert [_, %{"params" => %{"cwd" => ^worktree}}] =
-             Acp.requests(context, "acme", "session/new")
+             Acp.session_requests(context, "acme", "session/new")
 
     assert [_, %{"params" => %{"sessionId" => fresh}} = prompt] = turn_prompts(context)
     assert fresh != session
@@ -1721,9 +1720,10 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx = acme(context)
     # Probed first, so the picker already holds the agent's starting models.
     refute Enum.any?(Acp.check("acme")["models"], &(&1["slug"] == "acme/huge"))
+    looks = looks(ctx)
     ctx = ctx |> watch_providers() |> run_on_acme("new model")
     Acp.await_runs(thread(ctx), 1)
-    ctx
+    Map.put(ctx, :looks, looks)
   end
 
   step "the model picker offers it without a provider refresh", context do
@@ -1731,10 +1731,15 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
       await_acme(context, fn entry -> Enum.any?(entry["models"], &(&1["slug"] == "acme/huge")) end)
 
     assert %{"isCustom" => false} = Enum.find(entry["models"], &(&1["slug"] == "acme/huge"))
-    # Only the probe and the thread's session ran the agent: nothing probed it again.
-    assert length(Acp.launches(ctx, "acme")) == 2
+    # The thread's session told of it: nothing probed the agent again.
+    assert [_] = Acp.session_launches(ctx, "acme")
+    assert looks(ctx) == context.looks
     ctx
   end
+
+  # How often the MC started the agent itself, to read what it offers.
+  defp looks(ctx),
+    do: length(Acp.launches(ctx, "acme") -- Acp.session_launches(ctx, "acme"))
 
   # --- plan mode -----------------------------------------------------------------------
 
@@ -1799,8 +1804,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
              mode_calls(context)
 
     # The agent that ran the last turn is a new process, on the session it had.
-    root = World.project(context).root
-    assert [_, _] = Enum.filter(Acp.launches(context, "acme"), &(&1["cwd"] == root))
+    assert [_, _] = Acp.session_launches(context, "acme")
     assert [_] = Acp.requests(context, "acme", "session/resume")
     context
   end
@@ -2469,7 +2473,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
 
   step "no session with {string} is created", %{args: [_]} = context do
     # The agent is never started in the thread's workspace, and never prompted.
-    refute Enum.any?(Acp.launches(context, "acme"), &(&1["cwd"] == World.project(context).root))
+    assert Acp.session_launches(context, "acme") == []
     assert Acp.requests(context, "acme", "session/prompt") == []
 
     assert [%{"nativeThreadRef" => nil}] =
@@ -3707,7 +3711,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx = run_on_acme(context, "hello")
     Acp.await_runs(thread(ctx), 1)
     assert Acp.assistant_text(thread(ctx)) =~ "Hello from acme"
-    launch = Enum.find(Acp.launches(ctx, "acme"), &(&1["cwd"] == World.project(ctx).root))
+    launch = List.first(Acp.session_launches(ctx, "acme"))
     assert launch["argv0"] == exe
     ctx
   end
@@ -4021,7 +4025,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx = Map.put(ctx, :thread, "Pkg")
     Acp.await_runs(thread(ctx), 1)
     assert Acp.assistant_text(thread(ctx)) =~ "Hello from acme"
-    launch = Enum.find(Acp.launches(ctx, "acme"), &(&1["cwd"] == World.project(ctx).root))
+    launch = List.first(Acp.session_launches(ctx, "acme"))
     assert Path.basename(launch["argv0"]) == command
     ctx
   end
@@ -4275,7 +4279,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
 
   step "the command the MC installed is the one that runs", context do
     assert Acp.assistant_text(thread(context)) =~ "Hello from acme"
-    launch = Enum.find(Acp.launches(context, "acme"), &(&1["cwd"] == World.project(context).root))
+    launch = List.first(Acp.session_launches(context, "acme"))
     assert launch["argv0"] =~ "/npm/bin/acme"
     refute File.exists?(context.rogue_marker)
     Map.put(context, :launch, launch)
@@ -4416,7 +4420,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
        %{args: [_]} = context do
     Acp.follow_up(context, context.thread, "hello")
     assert [_, %{"status" => "completed"}] = Acp.await_runs(thread(context), 2)
-    assert length(Acp.launches(context, "acme")) == 2
+    assert length(Acp.session_launches(context, "acme")) == 2
     context
   end
 
@@ -4425,7 +4429,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     lines = for n <- 1..250, do: "acme error line #{String.pad_leading("#{n}", 4, "0")}"
     text = Enum.join(lines, "\n")
     File.write!(Path.join(Acp.dir(context), "acme.stderr"), text)
-    [%{"pid" => pid} | _] = Acp.launches(context, "acme")
+    [%{"pid" => pid} | _] = Acp.session_launches(context, "acme")
     {_, 0} = System.cmd("kill", ["-USR1", "#{pid}"])
     Map.put(context, :stderr, text)
   end
@@ -4807,12 +4811,12 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
              Acp.await_runs(thread(context), 2)
 
     assert Enum.any?(Acp.log(context, "copilot"), &(&1["event"] == "shell exited"))
-    assert [_] = Acp.launches(context, "copilot")
+    assert [_] = Acp.session_launches(context, "copilot")
     context
   end
 
   defp copilot_signal(context) do
-    [%{"pid" => pid}] = Acp.launches(context, "copilot")
+    [%{"pid" => pid}] = Acp.session_launches(context, "copilot")
     {_, 0} = System.cmd("kill", ["-USR2", "#{pid}"])
     context
   end
@@ -4844,13 +4848,13 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     end)
 
     assert Acp.requests(context, "copilot", "session/cancel") == []
-    assert length(Acp.launches(context, "copilot")) == 1
+    assert length(Acp.session_launches(context, "copilot")) == 1
     assert [_] = user_prompts_of(context, "copilot")
     context
   end
 
   step "the message is sent once Copilot's current prompt finishes", context do
-    [%{"pid" => pid}] = Acp.launches(context, "copilot")
+    [%{"pid" => pid}] = Acp.session_launches(context, "copilot")
     {_, 0} = System.cmd("kill", ["-USR2", "#{pid}"])
 
     assert [%{"status" => "completed"}, %{"status" => "completed"}] =
@@ -4986,7 +4990,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   end
 
   step "the unrelated program is not signalled", context do
-    [%{"pid" => agent}] = Acp.launches(context, "acme")
+    [%{"pid" => agent}] = Acp.session_launches(context, "acme")
     await_exit(agent)
     assert File.exists?("/proc/#{context.unrelated}")
     assert File.read!(context.unrelated_log) == ""
@@ -5010,7 +5014,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
        context do
     ctx = context |> acme() |> run_on_acme("leave one behind")
     assert [%{"status" => "completed"}] = Acp.await_runs(thread(ctx), 1)
-    [%{"pid" => agent}] = Acp.launches(ctx, "acme")
+    [%{"pid" => agent}] = Acp.session_launches(ctx, "acme")
     [%{"pid" => helper}] = Enum.filter(Acp.log(ctx, "acme"), &(&1["event"] == "helper"))
     on_exit_kill(helper)
 
@@ -5040,7 +5044,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
              Acp.await_runs(thread(context), 2)
 
     # The stopped agent's successor resumed its session.
-    assert [_, _] = Acp.launches(context, "acme")
+    assert [_, _] = Acp.session_launches(context, "acme")
     context
   end
 
@@ -6230,7 +6234,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     Acp.follow_up(context, context.thread, "hello again")
     assert [failed, %{"status" => "completed"}] = Acp.await_runs(thread(context), 2)
     assert failed["failure"] =~ "decode-wire-message"
-    assert [_, _] = Acp.launches(context, "acme")
+    assert [_, _] = Acp.session_launches(context, "acme")
     # It is told once, as the turn's own failure.
     assert failures(context) == []
     refute inspect(Acp.stream(thread(context)), limit: :infinity) =~ "exited"

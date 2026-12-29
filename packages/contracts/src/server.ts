@@ -22,6 +22,7 @@ import {
   KeybindingValue,
   KeybindingWhen,
   ResolvedKeybindingsConfig,
+  SavedKeybindingRule,
 } from "./keybindings.ts";
 import { EditorId, FileManagerRevealKind, RemoteOpenTarget } from "./editor.ts";
 import { ModelCapabilities } from "./model.ts";
@@ -30,6 +31,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { ServerProviderUsageLimits, UsageLimitSourceSnapshots } from "./providerUsageLimits.ts";
 import { PluginProviderInstanceSetting } from "./plugin.ts";
 import { ServerSettings } from "./settings.ts";
+import { LowDrive } from "./storage.ts";
 
 const KeybindingsMalformedConfigIssue = Schema.Struct({
   kind: Schema.Literal("keybindings.malformed-config"),
@@ -462,6 +464,8 @@ export const ServerProcessDiagnosticsEntry = Schema.Struct({
   command: TrimmedNonEmptyString,
   depth: NonNegativeInt,
   childPids: Schema.Array(PositiveInt),
+  /** The thread whose agent or terminal this is, or was started by; absent for any other process. */
+  threadId: Schema.optional(ThreadId),
 });
 export type ServerProcessDiagnosticsEntry = typeof ServerProcessDiagnosticsEntry.Type;
 
@@ -783,12 +787,24 @@ export const ServerDirectEndpoint = Schema.Struct({
 });
 export type ServerDirectEndpoint = typeof ServerDirectEndpoint.Type;
 
+/** A time the server's machine was too busy for it to run at all. */
+export const ServerFreeze = Schema.Struct({
+  detectedAt: IsoDateTime,
+  durationMs: NonNegativeInt,
+  /** The machine's one-minute load, where the system says it. */
+  loadAverage: Schema.optionalKey(Schema.Number),
+  cpuCount: PositiveInt,
+});
+export type ServerFreeze = typeof ServerFreeze.Type;
+
 export const ServerConfig = Schema.Struct({
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
   cwd: FolderPath,
   keybindingsConfigPath: TrimmedNonEmptyString,
   keybindings: ResolvedKeybindingsConfig,
+  /** The user's own rules, which `keybindings` holds merged with the defaults. */
+  keybindingRules: Schema.optionalKey(ForwardCompatibleArray(SavedKeybindingRule)),
   issues: ServerConfigIssues,
   providers: ServerProviders,
   // Editor ids grow over time; drop ones this build does not know rather than
@@ -806,6 +822,17 @@ export const ServerConfig = Schema.Struct({
    * servers that predate the field, empty on one bound to loopback only.
    */
   directEndpoints: Schema.optionalKey(ForwardCompatibleArray(ServerDirectEndpoint)),
+  /**
+   * The machine's drives below a limit one of its threads set, empty when none is. The
+   * server sends its config again when one falls below its limit or recovers. Absent on
+   * servers that predate the field.
+   */
+  lowDrives: Schema.optionalKey(Schema.Array(LowDrive)),
+  /**
+   * The server's last freeze of 5 seconds or more, for 5 minutes after it. A client tells
+   * its user of one once, by `detectedAt`. Absent when there was none.
+   */
+  lastFreeze: Schema.optionalKey(ServerFreeze),
   observability: ServerObservability,
   settings: ServerSettings,
   /** Whether shell subscriptions can emit an opt-in catch-up completion marker. */
@@ -899,6 +926,7 @@ export type ServerConfigUpdatedPayload = typeof ServerConfigUpdatedPayload.Type;
 
 export const ServerConfigKeybindingsUpdatedPayload = Schema.Struct({
   keybindings: ResolvedKeybindingsConfig,
+  keybindingRules: Schema.optionalKey(ForwardCompatibleArray(SavedKeybindingRule)),
   issues: ServerConfigIssues,
 });
 export type ServerConfigKeybindingsUpdatedPayload =

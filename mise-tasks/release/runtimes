@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Check, before anything is built, that a desktop release on this machine would bundle the Node and CEF runtime-digests.json records"
+#MISE dir="{{config_root}}"
+set -euo pipefail
+source mise-tasks/_lib/pinned-node.sh
+node apps/desktop/scripts/stage-runtime.mjs --check

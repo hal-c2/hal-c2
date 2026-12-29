@@ -109,6 +109,8 @@ defmodule HalC2.DelegationPropTest do
   - the periodic check meets a child that owes a background command no process is
     left to run, its own having gone, and ends the command: the task settles as
     interrupted rather than waiting on it forever (hal-c2#525);
+  - an open task says where its child works (`checkout`) as that changes, and an ended
+    one what it ended with;
   - a child stopped by a usage limit that resumes at its reset, as the settings or the
     user have it, is not done: its task stays open, reads `waiting_for_usage_limit` and
     until when, and ends as the resumed run does. One nothing resumes ends its task with
@@ -260,7 +262,8 @@ defmodule HalC2.DelegationPropTest do
         {1, {:call, __MODULE__, :stop_caller, []}},
         {move_weight, {:call, __MODULE__, :move, [not state.moving]}},
         {if(state.off, do: 3, else: 1), {:call, __MODULE__, :provider, [state.off]}},
-        {2, {:call, __MODULE__, :settings, [not state.auto]}}
+        {2, {:call, __MODULE__, :settings, [not state.auto]}},
+        {2, {:call, __MODULE__, :child_works_in, [oneof([nil, "/w/a", "/w/b"]), oneof(~w(a b))]}}
       ] ++
         case limited_run(state) do
           nil -> []
@@ -725,6 +728,7 @@ defmodule HalC2.DelegationPropTest do
   def next_state(state, _result, {:call, _, :restart, []}), do: state
 
   def next_state(state, _result, {:call, _, :check, []}), do: state
+  def next_state(state, _result, {:call, _, :child_works_in, _}), do: state
 
   # The check looks at each of the caller's open tasks.
   def next_state(%{sibling: :lost} = state, _result, {:call, _, :sweep, []}),
@@ -910,6 +914,15 @@ defmodule HalC2.DelegationPropTest do
             read["workState"] ==
               if(status == "interrupted", do: "interrupted", else: "result_available"),
         else: before == task and read_open?(read, child, state)
+  end
+
+  # An open task says where its child works now, and nothing else of any task changes.
+  def postcondition(_state, {:call, _, :child_works_in, [path, branch]}, {before, task, _}) do
+    checkout = %{"worktreePath" => path, "branch" => branch}
+
+    if settled?(before),
+      do: before == task,
+      else: task == put_in(before, ["subagent", "checkout"], checkout)
   end
 
   # The end of a move, the provider coming back or a wake that could not start changes
@@ -2195,6 +2208,19 @@ defmodule HalC2.DelegationPropTest do
   # The periodic check for a child no provider process drives.
   def check, do: observe(fn -> Delegation.settle_if_quiet(@child) end)
 
+  # The child's worktree is made or renamed, or it moves to another.
+  def child_works_in(path, branch) do
+    observe(fn ->
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "thread.metadata.update",
+          "threadId" => @child,
+          "worktreePath" => path,
+          "branch" => branch
+        })
+    end)
+  end
+
   # The periodic check as `HalC2.Orchestration.IdleSessions` runs it, from the rows: it
   # reads the caller's open tasks once and checks only their children.
   def sweep do
@@ -2330,7 +2356,13 @@ defmodule HalC2.DelegationPropTest do
 
     commit(@child, [
       {"message", message,
-       %{"id" => message, "runId" => id, "role" => "user", "text" => "Continue"}},
+       %{
+         "id" => message,
+         "runId" => id,
+         "role" => "user",
+         "text" => "Continue",
+         "notification" => %{"summary" => "HAL-C2 restarted and resumed this turn"}
+       }},
       {"run", id, run(id, "running")}
     ])
 

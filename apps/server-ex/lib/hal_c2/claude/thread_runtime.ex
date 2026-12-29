@@ -30,7 +30,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   import HalC2.Orchestration.TurnWriter
 
-  alias HalC2.Claude.{AgentFiles, Budget}
+  alias HalC2.Claude.{AgentFiles, Budget, ConversationLoad, FilePatch}
   alias HalC2.Claude.LiveSettings
   alias HalC2.Claude.Provider
   alias HalC2.Subprocess.Durable
@@ -733,6 +733,13 @@ defmodule HalC2.Claude.ThreadRuntime do
             else: turn
 
         {state, turn} = HalC2.Orchestration.Handoff.fresh_start(state, turn)
+
+        # A resume says nothing new: Claude goes on with the stopped turn.
+        {content, turn} =
+          if Handoff.bare_resume?(turn),
+            do: {[], loaded(turn, state.thread_id)},
+            else: claude_content(turn, :prompt, loaded(turn, state.thread_id))
+
         state = %{state | turn: turn}
 
         # Claude's goal (`goal/2`) lived in the conversation it could not resume, and the
@@ -749,8 +756,6 @@ defmodule HalC2.Claude.ThreadRuntime do
             state = announce_bypass(state, turn)
             state = put_in(state.turn[:prompt], %{uuid: uuid, started: false})
             state = Map.put(state, :wake_origins, [])
-            # A resume says nothing new: Claude goes on with the stopped turn.
-            content = if Handoff.bare_resume?(turn), do: [], else: claude_content(turn)
             Session.send_message(state.session, content, [uuid: uuid] ++ opts)
             {:reply, :ok, state}
 
@@ -875,10 +880,23 @@ defmodule HalC2.Claude.ThreadRuntime do
   def handle_call({:steer, run_id, message}, _from, %{turn: %{ids: %{run: run_id}}} = state)
       when state.session != nil do
     # A steer sent on another model or effort is answered with it (Upstream #34564).
-    state = take_selection(state, Map.get(message, :selection))
-    content = claude_content(Map.put(message, :launch, state.turn.launch))
+    selection = Map.get(message, :selection)
+
+    state =
+      case take_selection(state, selection) do
+        {:taken, state} ->
+          commit(state, &Orchestration.selection_steered(&1, run_id, message[:id], selection))
+          state
+
+        {:left, state} ->
+          state
+      end
+
     # Its uuid is one the turn's result may name (`other_turn?/2`).
     uuid = HalC2.Environment.uuid4()
+    message = Map.put(message, :launch, state.turn.launch)
+    {content, turn} = claude_content(message, uuid, loaded_so_far(state, message[:id]))
+    state = record_load(%{state | turn: turn})
     urgent = Map.get(message, :priority, :now) != :next
     priority = if urgent, do: "now", else: "next"
     state = if urgent, do: background_subagents(state), else: state
@@ -1193,7 +1211,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     do: {:noreply, Durable.save_due(state, &flush(&1, :timer))}
 
   def handle_info({:claude, _session, {:message, message}}, state) do
-    message = message |> result_meta(state.turn != nil and state.interrupted) |> arrived()
+    stopped = state.turn != nil and state.interrupted
+    message = message |> FilePatch.mark() |> result_meta(stopped) |> arrived()
     message = owing(message, state)
     state = state |> budget(message) |> steer_heard(message) |> activity(message)
     {:noreply, receive_message(message, state)}
@@ -1301,69 +1320,17 @@ defmodule HalC2.Claude.ThreadRuntime do
     {:noreply, %{state | requests: Map.put(state.requests, request_id, request)}}
   end
 
-  def handle_info({:claude, _session, {:permission, id, tool, input, context}}, state) do
-    kind =
-      cond do
-        tool in @file_tools -> "file-change"
-        tool in ["Read", "Glob", "Grep", "LS"] -> "file-read"
-        # Bash, the subagent and web tools, and any tool HAL-C2 does not know.
-        true -> "command"
-      end
+  # A command Claude's own check names the safe spelling of goes back to Claude to write
+  # that way, without waiting on the user.
+  def handle_info({:claude, session, {:permission, id, tool, input, context}}, state) do
+    case hand_back(state, input, context) do
+      {message, state} ->
+        Session.answer_permission(session, id, {:deny, message})
+        {:noreply, state}
 
-    # The user approves what will actually run: a request carrying a command
-    # shows that command, and Claude's description of it only stands in when
-    # there is no command to show.
-    prompt =
-      context["title"] ||
-        if(command?(input),
-          do: summarize_tool(tool, input),
-          else:
-            context["description"] || context["decision_reason"] || summarize_tool(tool, input)
-        )
-
-    # When Claude forbids an always-allow rule, the approval offers only decline and
-    # approve (Upstream #22546).
-    # The CLI writes it snake_case; the SDKs' camelCase spelling stays read.
-    once? =
-      context["suppress_always_allow_rule"] == true or context["suppressAlwaysAllowRule"] == true
-
-    options =
-      if once?,
-        do: [
-          %{"decision" => "decline", "label" => "Decline"},
-          %{"decision" => "accept", "label" => "Approve"}
-        ]
-
-    {state, request_id} =
-      open_request(
-        flush(state),
-        id,
-        kind,
-        prompt,
-        options,
-        request_reason(state, prompt, context)
-      )
-
-    request =
-      {:permission, id, tool, if(once?, do: :once, else: context["permission_suggestions"])}
-
-    state = %{state | requests: Map.put(state.requests, request_id, request)}
-
-    # Claude reuses an answered request's id, so each ask sets its own id's place.
-    mode_ask? = not once? and mode_ask?(context)
-
-    mode_asks =
-      if mode_ask?,
-        do: MapSet.put(state.mode_asks, request_id),
-        else: MapSet.delete(state.mode_asks, request_id)
-
-    state = %{state | mode_asks: mode_asks}
-
-    # Claude wrote it before it read the switch to Full access, so it goes as the
-    # switch's others did.
-    state = if mode_ask? and state.switching, do: allow_mode_asks(state), else: state
-
-    {:noreply, state}
+      nil ->
+        ask_permission(state, id, tool, input, context)
+    end
   end
 
   # Nobody can be asked without a turn, so the request is cancelled rather than
@@ -1485,6 +1452,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       cond do
         # Stopped before the CLI took its prompt, which went with the CLI.
         state.turn && state.interrupted && prompt_unstarted?(state) ->
+          state = unsent_load(state)
           unsent(state, state.turn)
           end_turn(put_in(state.turn[:unsent], true), "interrupted", nil)
 
@@ -1502,6 +1470,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         # the conversation.
         state.turn && prompt_unstarted?(state) ->
           HalC2.ProviderCli.failover(Map.get(state, :started), reason)
+          state = unsent_load(state)
           unsent(state, state.turn)
           finish(state, "failed", unstarted_failure(reason))
           %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}}
@@ -1553,7 +1522,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   # `apply_selection/2`.
   def handle_info({:selection, selection}, %{turn: turn, session: session} = state)
       when turn != nil and session != nil,
-      do: {:noreply, take_selection(state, selection)}
+      do: {:noreply, state |> take_selection(selection) |> elem(1)}
 
   def handle_info({:selection, _selection}, state), do: {:noreply, state}
 
@@ -1627,6 +1596,96 @@ defmodule HalC2.Claude.ThreadRuntime do
       context["decision_reason_code"] == nil and context["matched_ask_rule"] == nil and
       context["classifier_approvable"] == nil and context["requires_user_interaction"] != true
   end
+
+  defp ask_permission(state, id, tool, input, context) do
+    kind =
+      cond do
+        tool in @file_tools -> "file-change"
+        tool in ["Read", "Glob", "Grep", "LS"] -> "file-read"
+        # Bash, the subagent and web tools, and any tool HAL-C2 does not know.
+        true -> "command"
+      end
+
+    # The user approves what will actually run: a request carrying a command
+    # shows that command, and Claude's description of it only stands in when
+    # there is no command to show.
+    prompt =
+      context["title"] ||
+        if(command?(input),
+          do: summarize_tool(tool, input),
+          else:
+            context["description"] || context["decision_reason"] || summarize_tool(tool, input)
+        )
+
+    # When Claude forbids an always-allow rule, the approval offers only decline and
+    # approve (Upstream #22546).
+    # The CLI writes it snake_case; the SDKs' camelCase spelling stays read.
+    once? =
+      context["suppress_always_allow_rule"] == true or context["suppressAlwaysAllowRule"] == true
+
+    options =
+      if once?,
+        do: [
+          %{"decision" => "decline", "label" => "Decline"},
+          %{"decision" => "accept", "label" => "Approve"}
+        ]
+
+    {state, request_id} =
+      open_request(
+        flush(state),
+        id,
+        kind,
+        prompt,
+        options,
+        request_reason(state, prompt, context)
+      )
+
+    request =
+      {:permission, id, tool, if(once?, do: :once, else: context["permission_suggestions"])}
+
+    state = %{state | requests: Map.put(state.requests, request_id, request)}
+
+    # Claude reuses an answered request's id, so each ask sets its own id's place.
+    mode_ask? = not once? and mode_ask?(context)
+
+    mode_asks =
+      if mode_ask?,
+        do: MapSet.put(state.mode_asks, request_id),
+        else: MapSet.delete(state.mode_asks, request_id)
+
+    state = %{state | mode_asks: mode_asks}
+
+    # Claude wrote it before it read the switch to Full access, so it goes as the
+    # switch's others did.
+    state = if mode_ask? and state.switching, do: allow_mode_asks(state), else: state
+
+    {:noreply, state}
+  end
+
+  # Claude's check on a delete whose variable may be empty names the spelling it would
+  # let through (`rewrite it as "${DIR:?}"/*`). The command is not edited and approved
+  # here: an approval covers the whole command, and the check names only the first thing
+  # wrong with it, so Claude writes it again and its checks read it again. The same
+  # command sent twice in a turn is the user's to answer.
+  @rm_rewrite ~r/\ADangerous rm operation .*\(rewrite it as ./s
+  defp hand_back(%{turn: turn} = state, %{"command" => command}, %{"decision_reason" => reason})
+       when is_binary(command) and is_binary(reason) do
+    reason = plain_reason(reason)
+    # In the turn's map, which a turn of an earlier MC's has no key for.
+    handed_back = Map.get(turn, :handed_back, [])
+    hash = :erlang.phash2(command, 4_294_967_296)
+
+    if reason =~ @rm_rewrite and hash not in handed_back do
+      message =
+        "HAL-C2 did not run this command. The user was not asked and did not decline it: " <>
+          "Claude Code's own check stops it only for how it is written. " <>
+          "#{bounded(reason, 2000)}. Make that change and run the whole command again."
+
+      {message, %{state | turn: Map.put(turn, :handed_back, [hash | handed_back])}}
+    end
+  end
+
+  defp hand_back(_state, _input, _context), do: nil
 
   # The tool approvals Claude asked only for its mode (`mode_asks`), which a session
   # bypassing permissions would not have asked, answered as the user's "Approve" would
@@ -1841,10 +1900,13 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp kept_to_workers?(disallowed), do: Enum.any?(@agent_tools, &(&1 in disallowed))
 
   # Allowing for the session keeps the CLI's own suggested rules, scoped to this
-  # session, or allows the whole tool when it suggested none.
+  # session, or allows the whole tool when it suggested none. A suggested mode, which would
+  # take the session past the cap a policy sets, is left out under one.
   defp session_rules(tool, suggestions) do
-    case suggestions do
-      [_ | _] ->
+    capped? = HalC2.ManagedPolicy.Limits.max_mode() != nil
+
+    case Enum.reject(List.wrap(suggestions), &(capped? and &1["type"] == "setMode")) do
+      [_ | _] = suggestions ->
         Enum.map(suggestions, &Map.put(&1, "destination", "session"))
 
       _ ->
@@ -2012,7 +2074,21 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp non_empty(_value, default), do: default
 
-  # The message, with where its files are; images go inline as content blocks. The
+  # A message sent in `turn`, which its files count in (`HalC2.Claude.ConversationLoad`):
+  # the turn's own prompt, or the steer `sent` names.
+  defp claude_content(message, sent, %{load: load} = turn) do
+    {media, added} =
+      ConversationLoad.media(
+        message.text,
+        Map.get(message, :attachments) || [],
+        ConversationLoad.total(load)
+      )
+
+    {claude_content(Map.put(message, :media, media)),
+     %{turn | load: %{load | sent: [{sent, added} | load.sent]}}}
+  end
+
+  # The message, with where its files are; images and PDFs go inline as content blocks. The
   # history a turn hands over (`HalC2.Orchestration.Handoff.ahead/2`) goes in front of
   # what the user wrote, and in a block of its own when that is a command: Claude runs
   # a slash command only from the last block (#1342). The user's text is read on its
@@ -2036,18 +2112,11 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp claude_content(turn) do
     attachments = Map.get(turn, :attachments, [])
-    images = HalC2.Attachments.native_images(attachments)
-
-    image_blocks =
-      for {mime, data} <- images,
-          do: %{
-            "type" => "image",
-            "source" => %{"type" => "base64", "media_type" => mime, "data" => data}
-          }
+    media = turn.media
 
     # A `$skill` mention runs as Claude's own `/skill` command: the command is
     # the last block (where Claude expands it), after any leading text and the
-    # message's images. Skills are re-read at each send, as they change
+    # message's files. Skills are re-read at each send, as they change
     # mid-session; one that may not run for the user stays plain text. A sandboxed
     # review's message (#1412) is sent as it is: this machine's skills, and their
     # paths, are not the sandbox's.
@@ -2066,20 +2135,20 @@ defmodule HalC2.Claude.ThreadRuntime do
 
         cond do
           # Claude runs a command only from the last block, as typed: what came with
-          # it (where its files are, its images) goes ahead of it.
+          # it (where its files are, and the files) goes ahead of it.
           attachments != [] and String.starts_with?(String.trim_leading(text), "/") ->
             notes = HalC2.Attachments.prompt_text("", attachments)
 
             ([if(notes != "", do: %{"type" => "text", "text" => notes})] ++
-               image_blocks ++ [%{"type" => "text", "text" => text}])
+               media ++ [%{"type" => "text", "text" => text}])
             |> Enum.reject(&is_nil/1)
 
-          images == [] ->
+          media == [] ->
             HalC2.Attachments.prompt_text(text, attachments)
 
           true ->
             [%{"type" => "text", "text" => HalC2.Attachments.prompt_text(text, attachments)}] ++
-              image_blocks
+              media
         end
 
       {leading, command} ->
@@ -2092,7 +2161,7 @@ defmodule HalC2.Claude.ThreadRuntime do
           [
             if(leading != "", do: %{"type" => "text", "text" => leading})
           ] ++
-            image_blocks ++ [%{"type" => "text", "text" => command}],
+            media ++ [%{"type" => "text", "text" => command}],
           &is_nil/1
         )
     end
@@ -2118,8 +2187,11 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp with_launch_args(launch, %{review_sandbox: true}, _instance),
     do: launch |> apply_launch_args({:ok, []}, nil) |> Map.put(:review_sandbox, true)
 
-  defp with_launch_args(launch, turn, instance),
-    do: apply_launch_args(launch, Provider.launch_args(instance), Map.get(turn, :cwd))
+  defp with_launch_args(launch, turn, instance) do
+    launch
+    |> Map.update!(:settings, &Provider.with_policy/1)
+    |> apply_launch_args(Provider.launch_args(instance), Map.get(turn, :cwd))
+  end
 
   defp apply_launch_args(launch, args, cwd) do
     case args do
@@ -2704,7 +2776,9 @@ defmodule HalC2.Claude.ThreadRuntime do
   # transcript is not where this instance looks) or no message to resume at where the
   # turn asks (a subagent's). Ending for any other reason, the prompt never reached
   # Claude and the session may well be there: the turn fails and the thread keeps it,
-  # for the next turn to resume (Upstream #34762).
+  # for the next turn to resume (Upstream #34762). A fork is opened from its source's
+  # session the same way, and once more when Claude ends for another reason: no later
+  # turn forks again.
   defp ensure_session(state, turn) do
     Process.flag(:trap_exit, true)
 
@@ -2716,18 +2790,25 @@ defmodule HalC2.Claude.ThreadRuntime do
         start_new(Map.put(state, :fresh_start, true), new_conversation(turn))
 
       :resume ->
-        with {:ended, reason, state} <- start_opened(state, turn, fn _started -> true end) do
-          cond do
-            resume_gone?(reason) ->
-              start_new(Map.put(state, :fresh_start, true), new_conversation(turn))
+        open_saved(state, turn, if(Map.get(turn, :fork), do: 1, else: 0))
+    end
+  end
 
-            HalC2.ProviderCli.failover(state.started, reason) == :next ->
-              ensure_session(state, turn)
+  defp open_saved(state, turn, retries) do
+    with {:ended, reason, state} <- start_opened(state, turn, fn _started -> true end) do
+      cond do
+        resume_gone?(reason) ->
+          start_new(Map.put(state, :fresh_start, true), new_conversation(turn))
 
-            true ->
-              {:error, reason}
-          end
-        end
+        HalC2.ProviderCli.failover(state.started, reason) == :next ->
+          ensure_session(state, turn)
+
+        retries > 0 and not HalC2.Subprocess.Priority.not_started?(reason) ->
+          open_saved(state, turn, retries - 1)
+
+        true ->
+          {:error, reason}
+      end
     end
   end
 
@@ -2778,7 +2859,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   # The running turn's session takes the selection's model, effort and fast mode live
   # (`retune/2`), and the turn goes on with them. A selection on another provider, one
   # whose launch cannot be read, one on a model the CLI is too old for, or one that
-  # needs a new session is left to the next turn, which starts with it or says why not.
+  # needs a new session is left to the next turn (`{:left, state}`), which starts with it or
+  # says why not.
   defp take_selection(%{turn: turn} = state, %{"model" => model} = selection)
        when is_binary(model) do
     instance = Entities.instance(turn.ids)
@@ -2804,17 +2886,17 @@ defmodule HalC2.Claude.ThreadRuntime do
       with nil <- picked[:launch_error],
            nil <- too_old(%{turn | model: model}, instance),
            {:ok, state} <- retune(state, wanted) do
-        %{state | turn: %{state.turn | launch: wanted}}
+        {:taken, %{state | turn: %{state.turn | launch: wanted}}}
       else
-        {:failed, state} -> state
-        _ -> state
+        {:failed, state} -> {:left, state}
+        _ -> {:left, state}
       end
     else
-      state
+      {:left, state}
     end
   end
 
-  defp take_selection(state, _selection), do: state
+  defp take_selection(state, _selection), do: {:left, state}
 
   defp restart_session(state, turn), do: state |> end_session() |> ensure_session(turn)
 
@@ -2894,11 +2976,13 @@ defmodule HalC2.Claude.ThreadRuntime do
       state
   end
 
-  # A fork names its own session, and a carried one is checked as it opens (`open_session/2`).
-  # A sandboxed review's transcripts are in its sandbox, so nothing here is read for it.
-  defp saved_session(%{fork: %{}}), do: :new
+  # A carried session is checked as it opens (`open_session/2`), and a fork's source by
+  # Claude. A sandboxed review's transcripts are in its sandbox, so nothing here is read
+  # for it.
+  defp saved_session(%{fork: %{carried: true}}), do: :new
   defp saved_session(%{sandbox: true}), do: :new
   defp saved_session(%{review_sandbox: true}), do: :new
+  defp saved_session(%{fork: %{}}), do: :resume
 
   defp saved_session(%{native_thread_id: id} = turn) when is_binary(id) do
     instance = Entities.instance(turn.ids)
@@ -2922,11 +3006,11 @@ defmodule HalC2.Claude.ThreadRuntime do
     File.Error -> true
   end
 
-  # A fresh conversation resumes at nothing, but a run the provider never takes puts
-  # the head back (`unsent/2`), so it is kept aside for that.
+  # A fresh conversation resumes and forks nothing, but a run the provider never takes
+  # puts the head back (`unsent/2`), so it is kept aside for that.
   defp new_conversation(turn),
     do:
-      %{turn | native_thread_id: nil}
+      Map.merge(turn, %{native_thread_id: nil, fork: nil})
       |> Map.delete(:head)
       |> Map.put(:unsent_head, turn[:head])
 
@@ -2942,6 +3026,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp start_session(state, turn) do
     connectors = mcp_connectors(state, turn)
+    moved = moved_source(turn)
 
     trusted =
       if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
@@ -2962,9 +3047,9 @@ defmodule HalC2.Claude.ThreadRuntime do
       strict_mcp: strict_mcp(turn),
       title: title(state.thread_id),
       permission_mode: permission_mode(turn),
-      resume: fork_or(turn, :thread, turn.native_thread_id),
+      resume: moved || fork_or(turn, :thread, turn.native_thread_id),
       resume_at: fork_or(turn, :turn, resume_at(turn)),
-      fork_session: Map.get(turn, :fork) != nil,
+      fork_session: Map.get(turn, :fork) != nil or moved != nil,
       partial_messages: true,
       stop_hook: true,
       thinking_display: Map.get(turn.launch, :thinking_summaries, false),
@@ -3013,6 +3098,8 @@ defmodule HalC2.Claude.ThreadRuntime do
        # Which `claude` it is, for what its end says of it. A runtime adopted from before
        # an upgrade has none.
        |> Map.put(:started, started)
+       # The thread's session it copies, whose copy it reports as a new one (`copied/2`).
+       |> Map.put(:copies, if(moved && Map.get(turn, :fork) == nil, do: turn.native_thread_id))
        # Where it reads the project's agent files (`subagent_model/2`).
        |> Map.put(:cwd, Map.get(turn, :cwd))
        # Where it writes what its commands print (`follow_output/3`).
@@ -3093,7 +3180,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     (path || "/bin:/usr/bin")
     |> String.split(":")
     |> Enum.map(&Path.join(Path.expand(&1, cd), exe))
-    |> Enum.find(&match?({:ok, %{type: :regular}}, File.stat(&1)))
+    |> Enum.find(&HalC2.Executable.regular?/1)
   end
 
   # A sandboxed review's CLI runs in its sandbox (#1412) with the sandbox's environment
@@ -3244,6 +3331,25 @@ defmodule HalC2.Claude.ThreadRuntime do
   # A fork's first turn resumes the source session at the fork point, as a new session.
   defp fork_or(%{fork: %{} = fork}, key, _default), do: Map.fetch!(fork, key)
   defp fork_or(_turn, _key, default), do: default
+
+  # The transcript of the session a turn goes on from, the thread's own or its fork's
+  # source, when that ran in another folder than the turn does, as when the project moved.
+  # Claude looks a session's id up among those of the folder it runs in, and takes a
+  # transcript's path from anywhere: it copies that one to its own folder, as a new
+  # session. Nil for any other turn; a sandboxed review keeps its transcripts to itself.
+  defp moved_source(%{fork: %{carried: _}}), do: nil
+  defp moved_source(%{fork: %{thread: id}} = turn), do: moved_transcript(turn, id)
+  defp moved_source(turn), do: moved_transcript(turn, turn.native_thread_id)
+
+  defp moved_transcript(turn, id) when is_binary(id) do
+    if Map.get(turn, :sandbox) != true and Map.get(turn, :review_sandbox) != true do
+      path = HalC2.PortableSessions.claude_transcript(Entities.instance(turn.ids), id, turn.cwd)
+      folder = HalC2.PortableSessions.claude_folder(turn.cwd)
+      if path && path |> Path.dirname() |> Path.basename() != folder, do: path
+    end
+  end
+
+  defp moved_transcript(_turn, _id), do: nil
 
   # --- messages ------------------------------------------------------------------
 
@@ -3827,7 +3933,7 @@ defmodule HalC2.Claude.ThreadRuntime do
               thread
 
             thread ->
-              Map.merge(thread, %{
+              Entities.with_title(thread, %{
                 "title" => title,
                 "titleRegeneration" => nil,
                 "updatedAt" => Entities.now()
@@ -4084,7 +4190,11 @@ defmodule HalC2.Claude.ThreadRuntime do
       end)
     end
 
-    %{state | session_id: session_id, turn: left_session(state.turn, session_id)}
+    state = copied(state, session_id)
+    # `/clear` left what the conversation held behind with its session.
+    cleared? = turn_session(state.turn) not in [nil, session_id]
+    state = %{state | session_id: session_id, turn: left_session(state.turn, session_id)}
+    if cleared?, do: emptied(state), else: state
   end
 
   # An answer is under way from its first partial message: should the prompt end
@@ -4152,8 +4262,11 @@ defmodule HalC2.Claude.ThreadRuntime do
     {blocks, placed} = placed(state.placed, id, with_presentation(content, message))
 
     write = fn state ->
+      model = get_in(message, ["message", "model"])
+
       Enum.reduce(blocks, flush(%{state | placed: placed}), fn {block, index}, state ->
-        assistant_block(block, id, index, state)
+        state = said_before_tool(state, block, id, model)
+        block |> assistant_block(id, index, state) |> thought(block, id, index)
       end)
     end
 
@@ -4285,6 +4398,12 @@ defmodule HalC2.Claude.ThreadRuntime do
             &(&1 |> Map.put(:head, message["uuid"]) |> Map.delete(:resumed_at))
           ),
         else: state
+
+    # One that says which messages it kept may have kept any of the files.
+    state =
+      if meta["preserved_segment"] || meta["preserved_messages"],
+        do: state,
+        else: emptied(state)
 
     end_compaction(put_in(state.turn[:compacted], true))
   end
@@ -5267,7 +5386,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   # Shows an answer Claude gave only in its result. The items of the turns the run was
-  # held after (`owing/2`) are answers to something else.
+  # held after (`owing/2`) are answers to something else, and what Claude wrote before a
+  # tool call (`say_thought/2`) is one only when the result repeats it.
   defp result_answer(state, result) do
     text = non_empty(result["result"], "")
     before = Map.get(state.turn, :held_items, [])
@@ -5275,7 +5395,10 @@ defmodule HalC2.Claude.ThreadRuntime do
     answered? =
       state.items
       |> Map.drop(before)
-      |> Enum.any?(fn {_, item} -> item.kind == :assistant end)
+      |> Enum.any?(fn
+        {_, %{kind: :assistant, promoted: said}} -> String.trim(said) == text
+        {_, item} -> item.kind == :assistant
+      end)
 
     if text == "" or answered? or text in Map.get(state.turn, :notices, []) do
       state
@@ -5783,6 +5906,36 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp cut_reply(state, _reason), do: state
 
+  # Claude 5.1 and later send what they write for the user just before a tool call as a
+  # thinking block, so the thought right before a call in the same message is shown as
+  # Claude's answer (upstream #18364).
+  defp said_before_tool(
+         %{turn: %{thought: {id, key}}} = state,
+         %{"type" => "tool_use"},
+         id,
+         model
+       ),
+       do: if(writes_as_thinking?(model), do: say_thought(state, key), else: state)
+
+  defp said_before_tool(state, _block, _id, _model), do: state
+
+  # The thought Claude's last complete block was, if it said anything (`said_before_tool/4`).
+  defp thought(state, %{"type" => "thinking", "thinking" => text}, id, index) do
+    if String.trim(text) == "",
+      do: update_in(state.turn, &Map.delete(&1, :thought)),
+      else: put_in(state.turn[:thought], {id, block_key(id, index)})
+  end
+
+  defp thought(state, _block, _id, _index), do: update_in(state.turn, &Map.delete(&1, :thought))
+
+  defp writes_as_thinking?(model) do
+    case Regex.run(~r/claude-[a-z]+-(\d+)(?:-(\d{1,2}))?(?!\d)/, model || "") do
+      [_, major] -> String.to_integer(major) > 5
+      [_, major, minor] -> {String.to_integer(major), String.to_integer(minor)} >= {5, 1}
+      nil -> false
+    end
+  end
+
   # A complete assistant message: finishes streamed blocks with their final text,
   # and creates items for blocks that did not stream (tool calls, unstreamed text).
   defp assistant_block(%{"type" => "text", "text" => text}, id, index, state) do
@@ -5851,12 +6004,13 @@ defmodule HalC2.Claude.ThreadRuntime do
        when name in @agent_tools and not is_map_key(state.work, tool_id) do
     input = block["input"] || %{}
     state = flush(state)
+    model = subagent_model(state, input) || block[:owner_model]
 
     sub =
       NativeSubagent.start(work_ids(state), tool_id, %{
         "prompt" => input["prompt"],
         "title" => input["description"],
-        "model" => subagent_model(state, input) || block[:owner_model],
+        "model" => model,
         "effort" => input["effort"]
       })
 
@@ -5866,7 +6020,9 @@ defmodule HalC2.Claude.ThreadRuntime do
       background: input["run_in_background"] == true,
       origin_run_id: work_origin_run_id(state),
       # What only its transcript says of it (`report_subagent/4`).
-      unreported: if(input["effort"] == nil, do: :effort)
+      unreported: if(input["effort"] == nil, do: :effort),
+      # Its launch named no model: its first reply does (`hear_model/3`).
+      model_unknown: model == nil
     })
   end
 
@@ -5898,7 +6054,8 @@ defmodule HalC2.Claude.ThreadRuntime do
           sub: sub,
           item: nil,
           background: true,
-          origin_run_id: work_origin_run_id(state)
+          origin_run_id: work_origin_run_id(state),
+          model_unknown: entity["model"] == nil
         })
 
       # An agent this thread has no record of, as when the MC missed its launch: the
@@ -5995,6 +6152,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     state
     |> parent_work(launched, origin)
     |> hear_effort(parent)
+    |> hear_model(parent, message["message"]["model"])
     |> to_subagent(parent, fn sub ->
       {blocks, placed} =
         placed(sub[:placed], message["message"]["id"], with_presentation(content, message))
@@ -6197,8 +6355,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
       {kind, tools} ->
         status = result_status(result)
-        field = result_field(kind)
-        fields = if field, do: %{field => result_text(result["content"])}, else: %{}
+        fields = result_fields(kind, status, result)
 
         fields =
           if kind == :tool,
@@ -6263,45 +6420,52 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
-  # How an MCP tool call reads: Claude's title for it and the integration it groups
-  # under (`HalC2.Codex.ToolPresentation` gives Codex's the same fields), else a title
-  # made from its `mcp__<server>__<tool>` name. HAL-C2's own tools are named by the
+  # How an MCP tool call reads: its title and the integration it groups under
+  # (`HalC2.Codex.ToolPresentation` gives Codex's the same fields), as Claude names them,
+  # else as its `mcp__<server>__<tool>` name does. HAL-C2's own tools are named by the
   # clients.
-  defp presentation_fields(_name, %{"display_name" => title} = meta)
-       when is_binary(title) and title != "" do
-    fields = %{"title" => bounded(title, 160)}
+  defp presentation_fields(name, meta) do
+    {server, tool} = mcp_names(name)
+    fields = if title = said(meta["display_name"]) || tool, do: %{"title" => title}, else: %{}
 
-    case meta["server_display_name"] do
-      server when is_binary(server) and server != "" ->
-        server = bounded(server, 160)
+    case said(meta["server_display_name"]) || server do
+      nil ->
+        fields
 
+      server ->
         source =
           %{"key" => "mcp:#{String.downcase(server)}", "name" => server, "kind" => "integration"}
-          |> then(fn source ->
-            case http_url(meta["icon_url"]) do
-              nil -> source
-              url -> Map.put(source, "icon", %{"_tag" => "themed-logo", "logoUrl" => url})
-            end
-          end)
 
-        Map.put(fields, "toolSource", source)
+        icon = http_url(meta["icon_url"])
 
-      _ ->
-        fields
+        Map.put(
+          fields,
+          "toolSource",
+          if(icon,
+            do: Map.put(source, "icon", %{"_tag" => "themed-logo", "logoUrl" => icon}),
+            else: source
+          )
+        )
     end
   end
 
-  defp presentation_fields("mcp__" <> rest, _meta) do
+  defp said(name) when is_binary(name) and name != "", do: bounded(name, 160)
+  defp said(_name), do: nil
+
+  # The server and the tool in an MCP tool's name. A connector of the user's Claude account
+  # is `claude_ai_<name>`, which Claude's own name for it leaves out.
+  defp mcp_names("mcp__" <> rest) do
     case String.split(rest, "__", parts: 2) do
-      [server, tool] when server not in ["hal-c2", "hal_c2"] and tool != "" ->
-        %{"title" => tool |> String.replace(["_", "-"], " ") |> String.capitalize()}
+      [server, tool] when server not in ["", "hal-c2", "hal_c2"] and tool != "" ->
+        server = server |> String.replace_prefix("claude_ai_", "") |> String.replace("_", " ")
+        {said(server), tool |> String.replace(["_", "-"], " ") |> String.capitalize()}
 
       _ ->
-        %{}
+        {nil, nil}
     end
   end
 
-  defp presentation_fields(_name, _meta), do: %{}
+  defp mcp_names(_name), do: {nil, nil}
 
   # The approval item's account of why Claude asked: its reason when it says more
   # than the prompt, and in Full access which kind of check still asked
@@ -6311,7 +6475,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     reason =
       case context["decision_reason"] do
         reason when is_binary(reason) ->
-          reason = reason |> String.replace(~r/\e\[[0-9;?]*[A-Za-z]/, "") |> String.trim()
+          reason = plain_reason(reason)
           if reason != "" and reason != prompt, do: bounded(reason, 2000)
 
         _ ->
@@ -6329,6 +6493,10 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     Map.reject(%{"reason" => reason, "fullAccessOverride" => override}, fn {_, v} -> is_nil(v) end)
   end
+
+  # Claude's reason without its terminal colours.
+  defp plain_reason(reason),
+    do: reason |> String.replace(~r/\e\[[0-9;?]*[A-Za-z]/, "") |> String.trim()
 
   defp bounded(text, max), do: text |> String.trim() |> String.slice(0, max)
 
@@ -6393,11 +6561,14 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp viewed_image_path(_name, _input), do: nil
 
-  # Where a tool's result goes on its item.
-  defp result_field(:command), do: "output"
-  defp result_field(:file), do: "diffStr"
-  defp result_field(:tool), do: "output"
-  defp result_field(_kind), do: nil
+  # What a tool's result puts on its item.
+  defp result_fields(kind, _status, result) when kind in [:command, :tool],
+    do: %{"output" => result_text(result["content"])}
+
+  defp result_fields(:file, status, result),
+    do: FilePatch.ended(status, result_text(result["content"]), result)
+
+  defp result_fields(_kind, _status, _result), do: %{}
 
   # Claude marks a tool call it did not run, one an explicit steer cut short say, in the
   # message's `tool_result_meta`; each result carries its mark, and a call Claude did not
@@ -6527,15 +6698,80 @@ defmodule HalC2.Claude.ThreadRuntime do
           state,
           tool_id,
           status,
-          fn entity ->
-            if field = result_field(kind),
-              do: entity |> Map.put(field, output) |> Map.merge(images),
-              else: entity
-          end,
+          &(&1 |> Map.merge(result_fields(kind, status, result)) |> Map.merge(images)),
           if(kind == :web, do: %{"output" => output}, else: %{})
         )
     end
   end
+
+  # `turn`, which is about to start, with what its conversation holds
+  # (`HalC2.Claude.ConversationLoad`).
+  defp loaded(turn, thread_id),
+    do: Map.put(turn, :load, %{base: ConversationLoad.before(thread_id, turn), sent: []})
+
+  # The running turn with what its conversation holds, before the steer `joining` it. A
+  # wake's has yet to look it up, as has one that began before an upgrade of the MC in
+  # place, which had sent its own messages by then.
+  defp loaded_so_far(%{turn: %{load: _} = turn}, _joining), do: turn
+
+  defp loaded_so_far(%{turn: turn, thread_id: thread_id}, joining) do
+    sent = ConversationLoad.sent_unrecorded(thread_id, turn, joining)
+    put_in(loaded(turn, thread_id).load.sent, prompt: sent)
+  end
+
+  # The conversation holds none of what Claude had read by now, only what it has yet to
+  # take: the prompt it has not started, and the steers it has not heard.
+  defp emptied(%{turn: turn} = state) do
+    unread? = fn
+      {:prompt, _added} -> not match?(%{prompt: %{started: true}}, turn)
+      {uuid, _added} -> List.keymember?(turn[:unheard_steers] || [], uuid, 0)
+    end
+
+    turn = loaded_so_far(state, nil)
+    load = %{base: ConversationLoad.none(), sent: Enum.filter(turn.load.sent, unread?)}
+    record_load(%{state | turn: %{turn | load: load}})
+  end
+
+  # The turn's prompt never reached the conversation, which holds what it did before.
+  defp unsent_load(%{turn: %{load: load} = turn} = state),
+    do:
+      record_load(%{
+        state
+        | turn: %{turn | load: %{load | sent: List.keydelete(load.sent, :prompt, 0)}}
+      })
+
+  defp unsent_load(state), do: state
+
+  # A turn's start records its own (`HalC2.Orchestration.TurnWriter`).
+  defp record_load(%{turn: turn} = state) do
+    commit(state, fn stream ->
+      [
+        Orchestration.upsert(
+          stream,
+          "provider-turn",
+          turn.ids.provider_turn,
+          &(&1 && Map.put(&1, "conversationLoad", ConversationLoad.total(turn.load)))
+        )
+      ]
+    end)
+
+    state
+  end
+
+  # A session copied to the folder the project moved to (`moved_source/1`) goes on as
+  # `session_id`, with all the one the turn resumed held. Not when the turn is a
+  # `/clear`: Claude's new session is then an empty one.
+  defp copied(%{copies: from, turn: turn} = state, session_id) when is_binary(from) do
+    copy? = turn_session(turn) == from and String.trim(turn[:text] || "") != "/clear"
+
+    %{
+      state
+      | copies: nil,
+        turn: if(copy?, do: Map.put(turn, :on_session, session_id), else: turn)
+    }
+  end
+
+  defp copied(state, _session_id), do: state
 
   # Native `/clear` goes on in a new session (Upstream #35054). Where the turn would
   # resume the conversation (`:head`, `:resumed_at`) is a message of the session it
@@ -6729,6 +6965,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     # run before it ends: no answer or usage report follows, so the handoff's room
     # keeps no reserve for one (`HalC2.Orchestration.Handoff.room/3`).
     if opts[:never_started] do
+      unsent_load(state)
+
       commit(state, fn stream ->
         [
           Orchestration.upsert(
@@ -6969,7 +7207,8 @@ defmodule HalC2.Claude.ThreadRuntime do
       sub: sub,
       item: nil,
       background: task["is_backgrounded"] != false,
-      origin_run_id: work_origin_run_id(state)
+      origin_run_id: work_origin_run_id(state),
+      model_unknown: entity["model"] == nil
     }
 
     %{
@@ -7000,6 +7239,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       background: task["is_backgrounded"] != false,
       origin_run_id: work_origin_run_id(state),
       unreported: if(forked_skill?(task), do: :model),
+      model_unknown: true,
       workflow: non_empty(task["workflow_name"], nil)
     }
 
@@ -7031,6 +7271,21 @@ defmodule HalC2.Claude.ThreadRuntime do
       _ -> state
     end
   end
+
+  # Each reply of a subagent names the model it ran on, which its launch may not have. The
+  # work of an MC from before `model_unknown` does not say, and its record is asked.
+  defp hear_model(state, parent, model) when is_binary(model) and model != "<synthetic>" do
+    with {tool, %{sub: sub} = work} <- running_subagent(state, parent),
+         true <- Map.get(work, :model_unknown, true) do
+      instance = Entities.instance(work_ids(state))
+      NativeSubagent.name_model(sub, Provider.slug(model, instance))
+      put_in(state.work[tool], Map.put(work, :model_unknown, false))
+    else
+      _ -> state
+    end
+  end
+
+  defp hear_model(state, _parent, _model), do: state
 
   # What Claude left out of a subagent's launch is in its transcript: `:read` once it was.
   defp report_subagent(state, tool, %{sub: sub, unreported: what}, status) when what != nil do

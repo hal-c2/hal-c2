@@ -8,6 +8,7 @@ SidebarThreadRow 1.0 SidebarThreadRow.qml
 StatusLine 1.0 StatusLine.qml
 Conversation 1.0 Conversation.qml
 FindBar 1.0 FindBar.qml
+HeavyUse 1.0 HeavyUse.qml
 ContextMenu 1.0 ContextMenu.qml
 ImageViewer 1.0 ImageViewer.qml
 CommandPalette 1.0 CommandPalette.qml
@@ -20,6 +21,7 @@ TimelineLine 1.0 TimelineLine.qml
 WorkingIndicator 1.0 WorkingIndicator.qml
 Approvals 1.0 Approvals.qml
 AgentsPanel 1.0 AgentsPanel.qml
+SideChatPane 1.0 SideChatPane.qml
 PlanStatus 1.0 PlanStatus.qml
 PendingUserInput 1.0 PendingUserInput.qml
 RevertPicker 1.0 RevertPicker.qml

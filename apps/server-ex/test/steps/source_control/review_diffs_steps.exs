@@ -510,6 +510,21 @@ defmodule HalC2.Steps.SourceControl.ReviewDiffs do
     context
   end
 
+  step "the change totals say there are too many untracked files to count", context do
+    source = source(context, "working-tree")
+    refute Map.has_key?(source, "files")
+    assert source["tooManyUntracked"] == true
+    # Only the working tree has untracked files.
+    refute Map.has_key?(source(context, "branch-range"), "tooManyUntracked")
+
+    # Listed whole, they are counted and the totals are back.
+    World.put_app_env(:review_untracked_listing_max, 1024 * 1024)
+    counted = source(review(context), "working-tree")
+    refute Map.has_key?(counted, "tooManyUntracked")
+    assert Enum.count(counted["files"], &(&1["path"] =~ "node_modules/")) == 20
+    context
+  end
+
   step "{string} is a sparse checkout that leaves out the folder {string}",
        %{args: [_project, folder]} = context do
     World.commit!(
@@ -915,5 +930,216 @@ defmodule HalC2.Steps.SourceControl.ReviewDiffs do
     link = Path.join(context.cwd, "elsewhere")
     File.ln_s!(World.git_repo(context, "elsewhere"), link)
     link
+  end
+
+  # --- one commit ----------------------------------------------------------------------------
+
+  # Picking from the list and drawing the diff are the client's (`@backlog-<surface>`): the MC
+  # lists the commits and answers the picked one's diff.
+  step "the user picks the second of those commits in the diff", context do
+    {%{"commits" => commits, "truncated" => false}, context} =
+      World.call!(context, "review.getBranchCommits", %{"cwd" => context.cwd})
+
+    assert Enum.map(commits, & &1["subject"]) == ["Step 3", "Step 2", "Step 1"]
+    picked = Enum.at(commits, 1)
+    assert picked["authorName"] == git(context, ~w(log -1 --format=%an))
+    context |> commit_diff(picked["sha"]) |> Map.put(:picked, picked)
+  end
+
+  step "the diff shows only the changes that commit made", context do
+    assert {:ok, %{"source" => %{"kind" => "commit", "files" => files} = source}} = context.reply
+    assert [%{"path" => "src/step2.ts", "additions" => 1, "deletions" => 0}] = files
+    assert source["diff"] =~ "+export const step = 2"
+    refute source["diff"] =~ ~r/step[13]/
+    context
+  end
+
+  step "the commit's hash is shown in the diff's header", context do
+    sha = git(context, ~w(rev-parse HEAD~1))
+    assert {:ok, %{"commit" => commit, "source" => %{"headRef" => ^sha}}} = context.reply
+    assert commit == context.picked
+    assert %{"sha" => ^sha, "subject" => "Step 2"} = commit
+    context
+  end
+
+  defp commit_diff(context, sha) do
+    {reply, context} =
+      World.call(context, "review.getCommitDiff", %{"cwd" => context.cwd, "sha" => sha})
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the checkout is a shallow clone and {string} is its oldest commit",
+       %{args: [name]} = context do
+    World.commit!(context.cwd, %{"src/cart.ts" => "one\n"}, "First")
+    oldest = World.commit!(context.cwd, %{"src/cart.ts" => "two\n"}, "Oldest")
+    World.commit!(context.cwd, %{"src/cart.ts" => "three\n"}, "Newest")
+    git(context, ["clone", "-q", "--depth", "2", "file://#{context.cwd}", "shallow"])
+    context = %{context | cwd: Path.join(context.cwd, "shallow")}
+    assert git(context, ~w(rev-parse --is-shallow-repository)) == "true"
+    assert context |> git(~w(rev-list HEAD)) |> String.split("\n") |> List.last() == oldest
+    Map.put(context, :commits, %{name => oldest})
+  end
+
+  step "a client asks for the diff of {string}", %{args: [name]} = context do
+    commit_diff(context, context.commits[name])
+  end
+
+  step "the MC refuses it because the commit's parent is missing", context do
+    assert {:error, message, %{"_tag" => "ReviewCommitUnavailableError"} = detail} = context.reply
+    assert detail["reason"] == "parent-missing"
+    assert message =~ "shallow clone"
+
+    # It is that commit alone: the one after it is shown.
+    newest = git(context, ~w(rev-parse HEAD))
+    assert {:ok, %{"source" => %{"diff" => diff}}} = commit_diff(context, newest).reply
+    assert diff =~ "-two\n+three"
+    context
+  end
+
+  @commit_hosts %{
+    "GitHub" => {"git@github.com:acme/shop.git", "https://github.com/acme/shop/commit/"},
+    "GitLab" => {"git@gitlab.com:acme/shop.git", "https://gitlab.com/acme/shop/-/commit/"},
+    "Forgejo or Gitea" =>
+      {"https://git.forge.test:3000/acme/shop.git",
+       "https://git.forge.test:3000/acme/shop/commit/"},
+    "GitCafe" => {"https://git.cafe/acme/shop.git", "https://git.cafe/acme/shop/commit/"},
+    "Bitbucket Cloud" =>
+      {"git@bitbucket.org:acme/shop.git", "https://bitbucket.org/acme/shop/commits/"},
+    "Azure DevOps" =>
+      {"git@ssh.dev.azure.com:v3/acme/web/shop",
+       "https://dev.azure.com/acme/web/_git/shop/commit/"}
+  }
+
+  step ~r/^the thread's checkout has the commit "(?<name>[^"]+)" and its remote is on (?<host>.+)$/,
+       %{args: [name, host]} = context do
+    sha = World.commit!(context.cwd, %{"src/linked.ts" => "linked\n"}, "Linked")
+    World.commit!(context.cwd, %{"src/later.ts" => "later\n"}, "Later")
+    {remote, _url} = Map.fetch!(@commit_hosts, host)
+    git(context, ["remote", "set-url", "origin", remote])
+    Map.put(context, :commits, %{name => sha})
+  end
+
+  # Opening the diff is the client's (`@backlog-<surface>`): it asks the MC what the address
+  # is, then for that commit.
+  step ~r/^the user clicks a (?<host>.+) link to commit "(?<name>[^"]+)" of that repository$/,
+       %{args: [host, name]} = context do
+    {_remote, url} = Map.fetch!(@commit_hosts, host)
+    sha = context.commits[name]
+    context = click(context, url <> sha)
+    assert %{"sha" => ^sha, "remote" => "origin"} = context.link
+    refute Map.has_key?(context.link, "pullRequestNumber")
+    commit_diff(context, context.link["sha"])
+  end
+
+  defp click(context, url) do
+    {%{"link" => link}, context} =
+      World.call!(context, "review.getCommitLink", %{"cwd" => context.cwd, "url" => url})
+
+    Map.merge(context, %{link: link, url: url})
+  end
+
+  step "the diff shows commit {string}", %{args: [name]} = context do
+    sha = context.commits[name]
+    assert {:ok, %{"commit" => %{"sha" => ^sha, "subject" => "Linked"}} = shown} = context.reply
+    assert [%{"path" => "src/linked.ts"}] = shown["source"]["files"]
+    context
+  end
+
+  # A click with a modifier is the client's alone, which opens the address and asks the MC
+  # nothing. The MC's part is that saying what a link is opens it nowhere.
+  step "the user clicks the link with a modifier held", context do
+    click(context, context.url)
+  end
+
+  step "the link opens in the browser instead", context do
+    HalC2.Test.Mc.ensure(HalC2.Preview)
+    thread = World.thread_id(context, context.thread_title)
+    {%{"sessions" => []}, context} = World.call!(context, "preview.list", %{"threadId" => thread})
+    context
+  end
+
+  step "the thread's checkout does not have the commit a link points at", context do
+    {remote, url} = @commit_hosts["GitHub"]
+    git(context, ["remote", "set-url", "origin", remote])
+    sha = String.duplicate("a1b2c3d4", 5)
+    Map.merge(context, %{missing: sha, url: url <> sha})
+  end
+
+  step "the user clicks the link", context do
+    context = click(context, context.url)
+    commit_diff(context, context.link["sha"])
+  end
+
+  # The setting is the client's; the MC says the commit is not here, apart from any other
+  # failure, so the client knows to go by it.
+  step "it opens the way links are set to open", context do
+    assert context.link["sha"] == context.missing
+    refute Map.has_key?(context.link, "pullRequestNumber")
+
+    assert {:error, _message, %{"_tag" => tag, "reason" => "commit-not-found"}} = context.reply
+    assert tag == "ReviewCommitUnavailableError"
+    context
+  end
+
+  step "a pull request's commit opens in that pull request's review instead", context do
+    url = "https://github.com/acme/shop/pull/12/commits/#{context.missing}"
+
+    assert click(context, url).link == %{
+             "sha" => context.missing,
+             "remote" => "origin",
+             "repository" => "github.com/acme/shop",
+             "pullRequestNumber" => 12
+           }
+
+    context
+  end
+
+  # --- the automatic base --------------------------------------------------------------------
+
+  step "{string} tracks {string} and {string} is behind it",
+       %{args: [default, tracked, behind]} = context do
+    [remote, branch] = String.split(tracked, "/", parts: 2)
+    reviewed = git(context, ~w(branch --show-current))
+    other = Path.join(Path.dirname(context.bare), "#{remote}.git")
+    File.mkdir_p!(other)
+    World.git!(other, ["init", "-q", "--bare", "-b", branch])
+    git(context, ["remote", "add", remote, other])
+
+    git(context, ["checkout", "-q", default])
+    World.commit!(context.cwd, %{"src/theirs.ts" => "theirs\n"}, "Theirs")
+    git(context, ["push", "-q", "-u", remote, "#{default}:#{branch}"])
+    assert git(context, ["rev-list", "--count", "#{behind}..#{tracked}"]) == "1"
+
+    # The branch is cut from there, and remembers the base by its bare name as the MC writes it.
+    git(context, ["checkout", "-q", "-B", reviewed, "--no-track", default])
+    git(context, ["config", "branch.#{reviewed}.gh-merge-base", default])
+    World.commit!(context.cwd, %{"src/mine.ts" => "mine\n"}, "Mine")
+    context
+  end
+
+  step "the user reviews the branch changes", context do
+    review(context)
+  end
+
+  step "the diff compares against {string}", %{args: [base]} = context do
+    assert %{"baseRef" => ^base, "title" => title} = source(context, "branch-range")
+    assert title == "Against #{base}"
+    context
+  end
+
+  step "commits already on {string} are not counted as changes", %{args: [base]} = context do
+    assert Map.keys(stats(context, "branch-range")) == ["src/mine.ts"]
+
+    {%{"commits" => commits}, context} =
+      World.call!(context, "review.getBranchCommits", %{"cwd" => context.cwd})
+
+    assert Enum.map(commits, & &1["subject"]) == ["Mine"]
+
+    # The Changes totals beside the diff say the same.
+    {status, context} = World.call!(context, "vcs.refreshStatus", %{"cwd" => context.cwd})
+
+    assert status["branchChanges"] == %{"baseRef" => base, "insertions" => 1, "deletions" => 0}
+    context
   end
 end

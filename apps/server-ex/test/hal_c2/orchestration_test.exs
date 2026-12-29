@@ -251,6 +251,17 @@ defmodule HalC2.OrchestrationTest do
     end
   end
 
+  # Read as gone, an answer the disk had no room for was told as "no pending request".
+  test "a session the MC's storage failed says so, rather than being gone" do
+    failed = HalC2.Streams.Unrecorded.of("database or disk is full")
+    call = fn -> exit({{failed, []}, {GenServer, :call, [:stand_in, :work, 0]}}) end
+
+    assert {:error, %{"message" => message, "explanation" => _}} =
+             Orchestration.session_call(call, :gone)
+
+    assert message =~ "free disk space and try again"
+  end
+
   # main-check #2579: the process starting a turn was stopped (its effect worker shut
   # down) while git ran, took the stop for the turn's failure, and recorded it, which
   # opened the thread's stream after its MC was gone. It ends instead, its run as it was.
@@ -1857,6 +1868,50 @@ defmodule HalC2.OrchestrationTest do
       await_thread(thread_id, &(&1["titleRegeneration"] == nil))
     end
 
+    test "a title that could not be made says so, until the next is asked for or set", %{
+      tmp_dir: dir
+    } do
+      thread_id = launch("list the files")
+      _ = await_run(thread_id, "completed")
+      previous = Application.fetch_env!(:hal_c2, :text_codex_command)
+      on_exit(fn -> Application.put_env(:hal_c2, :text_codex_command, previous) end)
+      {:ok, _} = rename(thread_id, "Mine")
+
+      # No text generator is installed in tests, so the attempt fails.
+      {:ok, _} = regenerate(thread_id, "cmd-fails")
+
+      await_thread(thread_id, &(&1["titleRegeneration"] == nil))
+
+      assert %{"title" => "Mine", "titleFailed" => %{"requestId" => "cmd-fails"}} =
+               thread(thread_id)
+
+      # Asking again takes it back at once, before the title is made.
+      hold_titles()
+      Application.put_env(:hal_c2, :text_codex_command, titling_codex(dir, "Mine"))
+      {:ok, _} = regenerate(thread_id, "cmd-keeps")
+      assert_receive {:title_held, held}, 5_000
+      refute Map.has_key?(thread(thread_id), "titleFailed")
+
+      # The same title again is one kept, not one that failed.
+      send(held, :release)
+      await_thread(thread_id, &(&1["titleRegeneration"] == nil))
+      assert %{"title" => "Mine"} = kept = thread(thread_id)
+      refute Map.has_key?(kept, "titleFailed")
+
+      # An answer with no title in it is none made.
+      Application.put_env(:hal_c2, :text_codex_command, titling_codex(dir, " "))
+      {:ok, _} = regenerate(thread_id, "cmd-blank")
+      assert_receive {:title_held, held}, 5_000
+      send(held, :release)
+      await_thread(thread_id, &(&1["titleRegeneration"] == nil))
+
+      assert %{"title" => "Mine", "titleFailed" => %{"requestId" => "cmd-blank"}} =
+               thread(thread_id)
+
+      {:ok, _} = rename(thread_id, "Chosen")
+      refute Map.has_key?(thread(thread_id), "titleFailed")
+    end
+
     test "codex in plan mode proposes a plan and keeps a todo list; implementing completes it" do
       thread_id = launch("make a plan", "codex", "full-access", "plan")
       state = await_run(thread_id, "completed")
@@ -3004,6 +3059,30 @@ defmodule HalC2.OrchestrationTest do
       assert Registry.lookup(HalC2.Codex.Registry, thread_id) == []
     end
 
+    # Upstream #34199: a session that failed can still hold a running provider, and its
+    # record stayed "error" on a thread that was gone.
+    test "deleting a thread whose session failed stops the session and its runtime" do
+      thread_id = launch("hello")
+      _ = await_run(thread_id, "completed")
+      [%{"id" => session_id}] = StreamState.list(current(thread_id), "provider-session")
+      [{runtime, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id)
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"provider-session", session_id,
+           %{"s" => %{"status" => "error", "lastError" => "It fell over."}}}
+        ])
+
+      assert {:ok, _} =
+               Orchestration.dispatch(%{"type" => "thread.delete", "threadId" => thread_id})
+
+      assert [%{"status" => "stopped", "lastError" => "It fell over."}] =
+               StreamState.list(current(thread_id), "provider-session")
+
+      refute Process.alive?(runtime)
+      assert Registry.lookup(HalC2.Codex.Registry, thread_id) == []
+    end
+
     # A thread is not archived while its agent runs, but a message sent to an archived
     # one still starts a turn.
     test "a turn ending in an archived thread stops its session, which the next turn starts again" do
@@ -3826,6 +3905,8 @@ defmodule HalC2.OrchestrationTest do
 
       :ok = await_turn_item(thread_id, "turn-item:user:m2")
       HalC2.Orchestration.TurnWriter.abandon(thread_id, active["id"], "interrupted", nil)
+      # The runtime waits on the held steer, so it can't answer the archive's release.
+      HalC2.Test.Env.put_app(:release_timeout_ms, 0)
       {:ok, _} = Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => thread_id})
       [{runtime, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id)
       Process.exit(runtime, :kill)
@@ -5713,6 +5794,28 @@ defmodule HalC2.OrchestrationTest do
              )
     end
 
+    test "a file alone answers a question" do
+      thread_id = launch("ask me")
+      request = await_request(thread_id)
+
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "runtime-request.respond",
+          "threadId" => thread_id,
+          "requestId" => request["id"],
+          "answers" => %{"color" => ""},
+          "attachmentsByQuestionId" => %{"color" => [pending_upload()]}
+        })
+
+      state = await_run(thread_id, "completed")
+      assert [%{"status" => "resolved"}] = StreamState.list(state, "runtime-request")
+
+      assert Enum.any?(
+               StreamState.list(state, "turn-item"),
+               &String.contains?(&1["text"] || "", ~s(Attached image \\"a.png\\": ))
+             )
+    end
+
     test "an answer to a request the agent no longer has gives its copies back" do
       thread_id = launch("ask me")
       _ = await_request(thread_id)
@@ -7551,9 +7654,18 @@ defmodule HalC2.OrchestrationTest do
       {:ok, _} = HalC2.Settings.put(%{"continueThreadsAfterServerUpdate" => true}, version)
 
       thread_id = launch("wait for it")
-      _ = await_run(thread_id, "running")
+      [run] = runs(await_run(thread_id, "running"))
       :ok = HalC2.Shell.subscribe(self())
       await_shell_row(thread_id, &(&1["activeRunId"] != nil))
+
+      # A steer changed the effort it began on.
+      steered =
+        Map.put(run["modelSelection"], "options", [%{"id" => "reasoningEffort", "value" => "low"}])
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"run", run["id"], %{"s" => %{"steeredSelection" => steered}}}
+        ])
 
       # The MC stops: its provider processes go with it.
       for {pid, _} <- Registry.lookup(HalC2.Codex.Registry, thread_id),
@@ -7564,10 +7676,16 @@ defmodule HalC2.OrchestrationTest do
 
       state = await_statuses(thread_id, ["interrupted", "completed"])
 
-      assert %{"text" => "Continue where you left off." <> _, "createdBy" => "agent"} =
+      assert %{
+               "text" => "Continue where you left off." <> _,
+               "createdBy" => "agent",
+               "notification" => %{"summary" => "HAL-C2 restarted and resumed this turn"}
+             } =
                StreamState.get(state, "message")[
                  "message:restart-continuation:" <> hd(runs(state))["id"]
                ]
+
+      assert [_, %{"modelSelection" => ^steered}] = runs(state)
 
       # It asks once.
       :ok = HalC2.Orchestration.Recovery.continue()
@@ -7624,8 +7742,10 @@ defmodule HalC2.OrchestrationTest do
       # The wake says "wait", on which the fake keeps its turn running.
       state = await_statuses(thread_id, ["completed", "running"])
 
-      assert %{"text" => text} =
+      assert %{"text" => text, "notification" => notice} =
                StreamState.get(state, "message")["message:restart-continuation:" <> run["id"]]
+
+      assert notice["summary"] == "HAL-C2 restarted and stopped background work"
 
       assert text ==
                "The server stopped, which ended the background work this thread was waiting " <>
@@ -8476,6 +8596,194 @@ defmodule HalC2.OrchestrationTest do
 
     assert %{"answers" => %{"0" => ^text}, "context" => ^context} =
              StreamState.get(state, "turn-item")["turn-item:q1"]["questionAnswer"]
+  end
+
+  describe "a question answered with a message, with files" do
+    setup do
+      thread_id = launch("hello")
+      _ = await_run(thread_id, "completed")
+      ask_by_message(thread_id, [{"b", "Which button?"}, {"a", "Which page?"}])
+      %{thread_id: thread_id}
+    end
+
+    test "sends them with the message, in the order asked, once", %{thread_id: thread_id} do
+      [first, second] = [pending_upload(), pending_document_upload()]
+      before = length(attachment_files())
+
+      answer = fn ->
+        answer_by_message(thread_id, %{"b" => "Pay", "a" => "Checkout"}, %{
+          "a" => [second],
+          "b" => [first]
+        })
+      end
+
+      assert {:ok, _} = answer.()
+      state = current(thread_id)
+
+      assert %{"text" => text, "attachments" => [one, two] = files} =
+               StreamState.get(state, "message")["async-answer:q1"]
+
+      assert text ==
+               "Which button?\nPay\nAttached: a.png\n\nWhich page?\nCheckout\nAttached: plan.docx"
+
+      assert [%{"name" => "a.png"}, %{"name" => "plan.docx"}] = files
+      # The thread's own copies, which the recorded answer names too.
+      assert one["id"] != first["id"]
+      assert Enum.all?(files, &File.exists?(HalC2.Attachments.path(&1)))
+
+      assert %{"attachmentsByQuestionId" => %{"b" => [^one], "a" => [^two]}} =
+               StreamState.get(state, "turn-item")["turn-item:q1"]["questionAnswer"]
+
+      stored = length(attachment_files())
+      assert stored > before
+
+      # The same answer again finds it sent.
+      assert {:ok, _} = answer.()
+      assert length(attachment_files()) == stored
+
+      assert StreamState.get(current(thread_id), "message")["async-answer:q1"]["attachments"] ==
+               files
+
+      assert [_, %{"userMessageId" => "async-answer:q1"}] = runs(current(thread_id))
+    end
+
+    test "takes a file alone as an answer", %{thread_id: thread_id} do
+      upload = pending_upload()
+
+      assert {:error, "Answer each question before sending."} =
+               answer_by_message(thread_id, %{"b" => ""}, %{"b" => [upload]})
+
+      assert {:ok, _} =
+               answer_by_message(thread_id, %{"b" => "", "a" => []}, %{
+                 "b" => [upload],
+                 "a" => [pending_document_upload()]
+               })
+
+      assert %{"text" => text, "attachments" => [_, _]} =
+               StreamState.get(current(thread_id), "message")["async-answer:q1"]
+
+      assert text == "Which button?\nAttached: a.png\n\nWhich page?\nAttached: plan.docx"
+    end
+
+    test "leaves the question open when a file cannot be taken", %{thread_id: thread_id} do
+      upload = pending_upload()
+      never = %{upload | "id" => "pending-00000000-0000-0000-0000-000000000000"}
+      before = attachment_files()
+      answers = %{"b" => "Pay", "a" => "Checkout"}
+
+      assert {:error, "Attachment 'a.png' was not uploaded." <> _} =
+               answer_by_message(thread_id, answers, %{"b" => [upload], "a" => [never]})
+
+      many = for n <- 1..51, do: %{upload | "id" => "#{upload["id"]}-#{n}"}
+
+      assert {:error, "You can attach up to 100 files" <> _} =
+               answer_by_message(thread_id, answers, %{"b" => many, "a" => many})
+
+      state = current(thread_id)
+      assert StreamState.get(state, "runtime-request")["q1"]["status"] == "pending"
+      assert StreamState.get(state, "turn-item")["turn-item:q1"]["status"] == "waiting"
+      refute StreamState.get(state, "message")["async-answer:q1"]
+      # No copies stay, and the upload that was good is still there to send again.
+      assert attachment_files() == before
+
+      assert {:ok, _} = answer_by_message(thread_id, answers, %{"b" => [upload]})
+      message = StreamState.get(current(thread_id), "message")["async-answer:q1"]
+      assert [%{"name" => "a.png"}] = message["attachments"]
+    end
+
+    test "sent twice at once, is one message with one set of files", %{thread_id: thread_id} do
+      upload = pending_upload()
+      before = length(attachment_files())
+
+      answers =
+        for _ <- 1..2 do
+          Task.async(fn ->
+            answer_by_message(thread_id, %{"b" => "Pay", "a" => "Checkout"}, %{"b" => [upload]})
+          end)
+        end
+
+      assert [{:ok, _}, {:ok, _}] = Task.await_many(answers)
+      state = current(thread_id)
+      assert [_] = StreamState.get(state, "message")["async-answer:q1"]["attachments"]
+      assert length(attachment_files()) == before + 1
+      assert [_, _] = runs(state)
+    end
+
+    test "is refused once the question was dismissed", %{thread_id: thread_id} do
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "thread.user-input.dismiss",
+          "threadId" => thread_id,
+          "requestId" => "q1"
+        })
+
+      upload = pending_upload()
+      before = attachment_files()
+
+      assert {:error, "This question has already been answered."} =
+               answer_by_message(thread_id, %{"b" => "Pay", "a" => "x"}, %{"b" => [upload]})
+
+      assert attachment_files() == before
+    end
+  end
+
+  # The provider can refuse the message it is handed mid-turn, once the question is
+  # closed: the answer waits for the next turn instead of being lost.
+  test "an answer the running turn does not take waits behind it, with its files" do
+    thread_id = launch("wait for it")
+    _ = await_run(thread_id, "running")
+    ask_by_message(thread_id, [{"b", "Which button?"}])
+    stand_in(HalC2.Codex.Registry, thread_id, :steer)
+
+    assert {:ok, _} =
+             answer_by_message(thread_id, %{"b" => "Pay"}, %{"b" => [pending_upload()]})
+
+    state = current(thread_id)
+
+    assert [%{"status" => "running"}, %{"status" => "queued"} = queued] = runs(state)
+    assert queued["userMessageId"] == "async-answer:q1"
+
+    assert %{"attachments" => [file]} = StreamState.get(state, "message")["async-answer:q1"]
+    assert File.exists?(HalC2.Attachments.path(file))
+    assert StreamState.get(state, "runtime-request")["q1"]["status"] == "resolved"
+  end
+
+  # A question asked in the background: the user answers it with a message.
+  defp ask_by_message(thread_id, questions) do
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"runtime-request", "q1",
+         %{
+           "s" => %{
+             "id" => "q1",
+             "status" => "pending",
+             "kind" => "user-input",
+             "nodeId" => "node:q1",
+             "createdAt" => HalC2.Orchestration.Entities.now(),
+             "responseCapability" => %{"type" => "message"}
+           }
+         }},
+        {"turn-item", "turn-item:q1",
+         %{
+           "s" => %{
+             "id" => "turn-item:q1",
+             "type" => "user_input_request",
+             "status" => "waiting",
+             "ordinal" => 100,
+             "questions" => for({id, text} <- questions, do: %{"id" => id, "question" => text})
+           }
+         }}
+      ])
+  end
+
+  defp answer_by_message(thread_id, answers, files) do
+    Orchestration.dispatch(%{
+      "type" => "runtime-request.respond",
+      "threadId" => thread_id,
+      "requestId" => "q1",
+      "answers" => answers,
+      "attachmentsByQuestionId" => files
+    })
   end
 
   # A run whose turn start cannot read the thread's state on any try fails before its

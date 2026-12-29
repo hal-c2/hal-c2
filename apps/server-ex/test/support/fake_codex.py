@@ -14,8 +14,13 @@
 # with "hold ..." writes "steer.held" and waits for the gate file "steer" before it answers.
 # A steer the turn takes in is recorded first as a userMessage item, as Codex does; while
 # the gate file "queue-steer" exists, one is accepted and left pending, never taken in.
-# FAKE_CODEX_HOLD_REVERT holds thread/revert (see its handler).
+# FAKE_CODEX_HOLD_REVERT holds thread/revert (see its handler). `--version` answers
+# FAKE_CODEX_VERSION and ends, as Codex's does.
 import glob, json, os, re, signal, string, subprocess, sys, threading, time, uuid, stat
+VERSION = os.environ.get("FAKE_CODEX_VERSION", "0.160.0")
+if sys.argv[1:] == ["--version"]:
+    print(f"codex-cli {VERSION}")
+    sys.exit(0)
 sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tree
 import fake_codex_goals as goals  # thread/goal/*: Codex's own goal
 import fake_codex_chatgpt  # the ChatGPT sign-in, while FAKE_CODEX_CHATGPT is set
@@ -284,7 +289,7 @@ def answer_from_gate(ctx, turn_id, name="answer"):
 # "stream paragraphs" writes three paragraphs and a code block in pieces; "stream titles"
 # writes section titles and pauses after each; "stream inline code" starts a line with
 # inline triple-backtick code; "stream a title last" ends the reply on a
-# title; "stream a reply" writes text while a command runs and the plan changes. Each
+# title; "stream and pause" stops after a paragraph; "stream a reply" writes text while a command runs and the plan changes. Each
 # waits at gates in between.
 def stream_reply(ctx, text):
     if "stream paragraphs" in text:
@@ -295,6 +300,8 @@ def stream_reply(ctx, text):
         parts = ["```npm ci``` installs it.\n\nTw", "o.\n\nThr", "ee."]
     elif "stream a title last" in text:
         parts = ["Done.\n\n## Next steps\n\n"]
+    elif "stream and pause" in text:
+        parts = ["First.\n\nThe second one.", " It goes on.\n\nThird."]
     else:
         parts = ["Working on it.\n\nStill ", "going.\n\nDone."]
     msg = {**ctx, "item": {"type": "agentMessage", "id": "msg-stream", "text": ""}}
@@ -367,7 +374,6 @@ def say(ctx, text):
 # As Codex does, the fake holds the open thread's rollout open (`rollout`): one deleted
 # meanwhile stays gone, whatever turns the thread still takes.
 SESSIONS = os.environ.get("CODEX_HOME") if os.environ.get("FAKE_SESSIONS") else None
-VERSION = os.environ.get("FAKE_CODEX_VERSION", "0.130.0")
 rollout = None
 
 def version(text):
@@ -427,6 +433,7 @@ paginated = os.environ.get("FAKE_CODEX_LEGACY") != "1"
 # FAKE_CODEX_PAGE_SIZE=N keeps N turns per history page; thread/revert only reaches the latest page.
 page_size = int(os.environ.get("FAKE_CODEX_PAGE_SIZE", "0"))
 turns = 0
+hal_c2 = None  # the HAL-C2 server the thread was opened with; a forked one names none here
 finishing = False  # "finishing": the turn ends as a steer for it arrives
 closing = False  # "closing": the turn takes a steer, answers it and ends before it replies
 stopped_last = False  # turn/interrupt ended the last turn
@@ -794,7 +801,7 @@ for line in sys.stdin:
             continue
         if goals.turn(ctx, text) or fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send) or fake_codex_tools.play(text, ctx, send, say):
             continue
-        if any(cue in text for cue in ("stream paragraphs", "stream titles", "stream inline code", "stream a title last", "stream a reply")):
+        if any(cue in text for cue in ("stream paragraphs", "stream titles", "stream inline code", "stream a title last", "stream and pause", "stream a reply")):
             stream_reply(ctx, text)
             continue
         # "print output N" runs a command that prints N bytes (the letters a-z over and over,
@@ -1218,7 +1225,17 @@ for line in sys.stdin:
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
     elif method == "thread/fork" and refusal("FAKE_CODEX_REFUSE_FORK") is not None:
         # While the file FAKE_CODEX_REFUSE_FORK names exists, forking is refused with its text.
-        send({"id": mid, "error": {"code": -32600, "message": refusal("FAKE_CODEX_REFUSE_FORK")}})
+        # One that holds a JSON list of errors refuses once with each, and is gone after the last.
+        said = refusal("FAKE_CODEX_REFUSE_FORK")
+        error = {"code": -32600, "message": said}
+        if said.startswith("["):
+            error, *left = json.loads(said)
+            if left:
+                with open(os.environ["FAKE_CODEX_REFUSE_FORK"], "w") as f:
+                    json.dump(left, f)
+            else:
+                os.remove(os.environ["FAKE_CODEX_REFUSE_FORK"])
+        send({"id": mid, "error": error})
     elif method == "thread/fork" and SESSIONS:
         # A fork by `path` reads that rollout; the new thread works in the given cwd.
         path = params.get("path") or rollout_find(params["threadId"])

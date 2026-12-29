@@ -641,8 +641,15 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     assert %{"status" => "interrupted", "completedAt" => completed} = run
     assert is_binary(completed)
 
-    for kind <- ~w(run-attempt provider-turn node) do
-      entities = HalC2.StreamState.list(state, kind)
+    # The continuation the restart starts has an attempt and nodes of its own.
+    for {kind, field, id} <- [
+          {"run-attempt", "runId", run["id"]},
+          {"provider-turn", "runAttemptId", run["activeAttemptId"]},
+          {"node", "runId", run["id"]}
+        ] do
+      entities =
+        for entity <- HalC2.StreamState.list(state, kind), entity[field] == id, do: entity
+
       assert entities != [], "no #{kind}"
       assert Enum.all?(entities, &(&1["status"] == "interrupted")), inspect({kind, entities})
     end
@@ -742,7 +749,9 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
       assert Registry.lookup(HalC2.Streams.Registry, World.thread_id(context, title)) == []
     end
 
-    assert %{"status" => "interrupted"} = World.latest_run(context, thread)
+    assert %{"status" => "interrupted"} =
+             World.state(context, thread).entities["run"][context.running]
+
     context
   end
 
@@ -2485,17 +2494,66 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
 
   # The turn completed with its dev server still running; the provider process then
   # dies with the MC, with no time to end the command itself.
-  step "thread {string} finished its turn and left a command running in the background",
-       %{args: [thread]} = context do
-    context = idle_turn(context, thread)
-    context = World.dispatch_message(context, thread, "Start the dev server in the background")
-    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
-    run = World.await_run(context, thread, &(&1["ordinal"] == 2 and &1["status"] == "completed"))
-    context = await_background(context)
-    Process.exit(context.runtime, :kill)
-    assert_receive {:DOWN, _, :process, _, :killed}
-    assert length(World.row(context, thread)["runningBackgroundTasks"]) == 1
-    Map.put(context, :settled_run, run)
+  step(
+    "thread {string} finished its turn and left a command running in the background",
+    %{args: [thread]} = context,
+    do: left_running(context, thread)
+  )
+
+  # --- what the timeline says of a continuation (upstream #17723) -------------------------
+
+  step ~r/^(?<work>the agent's turn|only the agent's background work) was cut off when the MC stopped and continuing after restarts is on$/,
+       %{args: [work]} = context do
+    HalC2.Test.Mc.ensure(HalC2.Settings)
+    {_, version} = HalC2.Settings.get()
+    {:ok, _} = HalC2.Settings.put(%{"continueThreadsAfterServerUpdate" => true}, version)
+
+    if work == "the agent's turn" do
+      context = World.running_turn(context, "t1")
+      context |> kill_provider("t1") |> Map.put(:cut_off, context.running)
+    else
+      context = left_running(context, "t1")
+      Map.put(context, :cut_off, context.settled_run["id"])
+    end
+  end
+
+  step "the MC starts again and resumes the thread", context do
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    :ok = HalC2.Orchestration.Effects.drain(World.thread_id(context, context.thread))
+    message = "message:restart-continuation:#{context.cut_off}"
+
+    # Its item is in the timeline once its run has started.
+    World.await_state(context, context.thread, fn state ->
+      match?(%{"runId" => _}, HalC2.StreamState.fetch(state, "message", message)) and
+        HalC2.StreamState.fetch(state, "turn-item", "turn-item:user:#{message}") != nil
+    end)
+
+    Map.put(context, :continuation, message)
+  end
+
+  step "the timeline says {string} instead of showing a message of the user's",
+       %{args: [summary]} = context do
+    items =
+      HalC2.Projection.Timeline.local_items(World.state(context, context.thread))
+
+    assert %{"type" => "notification", "summary" => ^summary} =
+             notice = Enum.find(items, &(&1["id"] == "turn-item:user:#{context.continuation}"))
+
+    refute Enum.any?(items, &(&1["messageId"] == context.continuation))
+    Map.put(context, :notice, notice)
+  end
+
+  step "opening the notice shows the prompt the agent received", context do
+    prompt = context.notice["detail"]
+
+    World.await_state(context, context.thread, fn _state ->
+      Enum.any?(
+        World.codex_requests(context, "turn/start"),
+        &match?(%{"input" => [%{"text" => ^prompt} | _]}, &1)
+      )
+    end)
+
+    context
   end
 
   # The label is cut at the last character before an emoji made of several code points
@@ -3042,7 +3100,15 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     Map.put(context, :claude, claude)
   end
 
+  # Of a thread linked to a pull request (`HalC2.Steps.Orchestration.PullRequestWakes`)
+  # it is the news that might wake it, here what the restart cut short.
   step "the thread is not woken", context do
+    if is_map_key(context, :prs),
+      do: HalC2.Steps.Orchestration.PullRequestWakes.not_woken(context),
+      else: not_continued(context)
+  end
+
+  defp not_continued(context) do
     id = World.thread_id(context, "t1")
     :ok = HalC2.Orchestration.Effects.drain(id)
     state = World.state(context, "t1")
@@ -3167,11 +3233,19 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
   end
 
   defp native_running(context, thread) do
-    context = context |> World.providers() |> World.named_thread(thread)
+    stops = Path.join(context.mc.home, "stops")
+    World.put_env("FAKE_CLAUDE_STOP_TASKS", stops)
+
+    context =
+      context |> Map.put(:stops, stops) |> World.providers() |> World.named_thread(thread)
+
     claude = %{"modelSelection" => %{"instanceId" => "claudeAgent", "model" => "sonnet"}}
-    context = World.dispatch_message(context, thread, "wait for it", claude)
+    context = World.dispatch_message(context, thread, "start and wait for it", claude)
     assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
     World.await_latest_run(context, thread, "running")
+    # Claude has a subagent only once it reads its prompt; asked to stop one before that,
+    # the request waits behind the prompt and the stop goes unconfirmed.
+    World.await_claude(context, thread, &World.prompt_started?/1)
 
     for message <- [
           claude_tool_use(nil, "agent-own", "Agent", %{"prompt" => "Survey the repo"}),
@@ -3221,6 +3295,58 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     context,
     do: idle_subagent_thread(context)
   )
+
+  # Claude says the task ended as it is asked to stop it; the turn it ran in goes on.
+  step "the user stops only the subagent", context do
+    thread = World.thread_id(context, context.thread)
+    ends = %{"task-agent-own" => %{"tool_use_id" => "agent-own", "status" => "stopped"}}
+    File.write!(context.stops <> ".ends", JSON.encode!(ends))
+    %{"runId" => run} = HalC2.Streams.get(thread, "subagent", context.native_subagent)
+
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "subagent.stop",
+        "threadId" => thread,
+        "runId" => run,
+        "subagentId" => context.native_subagent
+      })
+
+    assert {:ok, _} = reply
+    assert HalC2.Streams.get(thread, "run", run)["status"] == "running"
+    context
+  end
+
+  # Its provider died with the MC.
+  step "the MC restarts after it stopped", context do
+    [{runtime, _}] =
+      Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, context.thread))
+
+    ref = Process.monitor(runtime)
+    Process.exit(runtime, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, :killed}
+    %{context | mc: Mc.restart(context.mc), clients: %{}}
+  end
+
+  step "the subagent, its tool calls and its own thread no longer read as running", context do
+    id = context.native_subagent
+
+    state =
+      World.await_state(context, context.thread, fn state ->
+        state.entities["subagent"][id]["status"] not in ~w(pending running)
+      end)
+
+    # Stopped by itself it reads as cancelled, with its turn as interrupted.
+    for {kind, id} <- [
+          {"subagent", id},
+          {"node", id},
+          {"turn-item", "turn-item:subagent:#{id}"}
+        ] do
+      assert %{"status" => status, "completedAt" => <<_::binary>>} = state.entities[kind][id]
+      assert status in ~w(cancelled interrupted), "#{kind} is #{status}"
+    end
+
+    idle_subagent_thread(context)
+  end
 
   step "the subagent and its thread read as stopped", context do
     context |> stopped_subagent() |> idle_subagent_thread()
@@ -3879,6 +4005,20 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     {pid, _} = World.codex_runtime(context, thread)
     Process.monitor(pid)
     Map.put(context, :runtime, pid)
+  end
+
+  # A Codex turn that completed with a command still running, whose provider process then
+  # died with the MC.
+  defp left_running(context, thread) do
+    context = idle_turn(context, thread)
+    context = World.dispatch_message(context, thread, "Start the dev server in the background")
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    run = World.await_run(context, thread, &(&1["ordinal"] == 2 and &1["status"] == "completed"))
+    context = await_background(context)
+    Process.exit(context.runtime, :kill)
+    assert_receive {:DOWN, _, :process, _, :killed}
+    assert length(World.row(context, thread)["runningBackgroundTasks"]) == 1
+    Map.put(context, :settled_run, run)
   end
 
   # Two turns on the fake Claude: "Hi", then one that leaves `count` tasks running in the

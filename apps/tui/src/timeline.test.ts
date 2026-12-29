@@ -55,6 +55,79 @@ const latestTurn = (over: Record<string, unknown>): OrchestrationThread["latestT
   over as unknown as OrchestrationThread["latestTurn"];
 
 describe("deriveTimelineEntries", () => {
+  it("puts a handoff right above its message, or where it came when it has none", () => {
+    const handoff = (id: string, second: number, turnItem: Record<string, unknown> = {}) => ({
+      ...toolActivity(id, `2026-06-19T00:00:0${second}.000Z`, "t2"),
+      payload: { itemType: "dynamic_tool_call", turnItem: { type: "handoff", ...turnItem } },
+    });
+    const order = (activities: OrchestrationThreadActivity[]) =>
+      deriveTimelineEntries(
+        [
+          message("u1", "user", "2026-06-19T00:00:00.000Z", { turnId: "t1" }),
+          message("u2", "user", "2026-06-19T00:00:03.000Z", { turnId: "t2" }),
+          message("a2", "assistant", "2026-06-19T00:00:09.000Z", { turnId: "t2" }),
+        ],
+        activities,
+      ).map((row) => row.id);
+    const at = (rows: string[], id: string) => rows.findIndex((row) => row.includes(id));
+
+    const placed = order([handoff("h9", 4, { aboveMessageId: "u2" })]);
+    expect(at(placed, "h9")).toBe(at(placed, "u2") - 1);
+    for (const turnItem of [{}, { aboveMessageId: "not-loaded" }]) {
+      const inTime = order([handoff("h9", 4, turnItem)]);
+      expect(at(inTime, "h9")).toBeGreaterThan(at(inTime, "u2"));
+      expect(at(inTime, "h9")).toBeLessThan(at(inTime, "a2"));
+    }
+  });
+
+  describe("Given a settled turn that ran a subagent and compacted its context", () => {
+    const itemActivity = (id: string, second: number, turnItem: Record<string, unknown>) => ({
+      ...toolActivity(id, `2026-06-19T00:00:0${second}.000Z`, "t1"),
+      payload: { itemType: "dynamic_tool_call", title: String(turnItem.label), turnItem },
+    });
+    const rows = (subagentStatus: string) =>
+      deriveTimelineEntries(
+        [
+          message("u1", "user", "2026-06-19T00:00:00.000Z", { turnId: "t1" }),
+          message("a1", "assistant", "2026-06-19T00:00:09.000Z", { turnId: "t1" }),
+        ],
+        [
+          toolActivity("w1", "2026-06-19T00:00:01.000Z", "t1"),
+          itemActivity("w2", 2, { type: "compaction", label: "Compacted" }),
+          toolActivity("w3", "2026-06-19T00:00:03.000Z", "t1"),
+          itemActivity("w4", 4, { type: "subagent", label: "Reader", status: subagentStatus }),
+        ] as OrchestrationThreadActivity[],
+        latestTurn({
+          turnId: "t1",
+          state: "completed",
+          startedAt: "2026-06-19T00:00:00.000Z",
+          completedAt: "2026-06-19T00:00:09.000Z",
+        }),
+      );
+    const fold = (status: string) => {
+      const row = rows(status).find((entry) => entry.kind === "turn-fold");
+      return row?.kind === "turn-fold" ? row : null;
+    };
+
+    it("then the compaction stands alone among the calls, and the folded turn says it", () => {
+      expect(
+        fold("completed")?.hiddenRows.map((row) =>
+          row.kind === "work" ? row.groupedEntries.map((entry) => entry.id) : row.kind,
+        ),
+      ).toEqual([["w1"], ["w2"], ["w3", "w4"]]);
+      expect(fold("completed")?.compacted).toBeTruthy();
+    });
+
+    it("then a subagent still at work stays outside the fold until it ends", () => {
+      const outside = (status: string) =>
+        rows(status).some(
+          (row) => row.kind === "work" && row.groupedEntries.some((entry) => entry.id === "w4"),
+        );
+      expect(["pending", "running", "waiting"].map(outside)).toEqual([true, true, true]);
+      expect(["completed", "failed", "cancelled"].map(outside)).toEqual([false, false, false]);
+    });
+  });
+
   it("Given messages and tool activities, then they interleave in chronological order", () => {
     const rows = deriveTimelineEntries(
       [
@@ -73,6 +146,25 @@ describe("deriveTimelineEntries", () => {
       [toolActivity("a1", "2026-06-19T00:00:00.000Z")],
     );
     expect(rows.map((r) => r.kind)).toEqual(["message", "work"]);
+  });
+
+  it("Given a message that waited in the queue, then it stands where it went out", () => {
+    const queued = {
+      ...message("queued", "user", "2026-06-19T00:00:01.000Z"),
+      wentOutAt: "2026-06-19T00:00:05.000Z",
+    };
+    const rows = deriveTimelineEntries(
+      [
+        message("m1", "user", "2026-06-19T00:00:00.000Z"),
+        queued,
+        message("steer", "user", "2026-06-19T00:00:03.000Z"),
+      ],
+      [
+        toolActivity("a1", "2026-06-19T00:00:04.000Z"),
+        toolActivity("a2", "2026-06-19T00:00:06.000Z"),
+      ],
+    );
+    expect(rows.map((r) => r.id)).toEqual(["m1", "steer", "a1", "queued", "a2"]);
   });
 
   it("Given consecutive tool activities, then they group into one work row", () => {
@@ -166,6 +258,44 @@ describe("turn folds", () => {
     expect(rows.some((r) => r.kind === "turn-fold")).toBe(false);
     expect(rows.map((r) => r.kind)).toEqual(["message", "message"]);
   });
+
+  it("folds a settled turn that is loaded in part with what is missing and all of its time", () => {
+    const partial = { turnId: "t1", missing: 450, startedAt: "2026-06-19T00:00:00.000Z" };
+    const work = [toolActivity("a451", "2026-06-19T00:10:00.000Z", "t1")];
+    for (const loaded of [work, []]) {
+      const rows = deriveTimelineEntries(
+        [
+          message("u1", "user", "2026-06-19T00:00:00.000Z", { turnId: "t1" }),
+          message("m1", "assistant", "2026-06-19T00:12:00.000Z", { turnId: "t1", text: "done" }),
+        ],
+        loaded,
+        null,
+        partial,
+      );
+      // Folded even with none of the work loaded: opening it is how the work loads.
+      expect(rows.map((r) => r.kind)).toEqual(["message", "turn-fold", "message"]);
+      expect(rows[1]).toMatchObject({ turnId: "t1", missing: 450, label: "Worked for 12m" });
+    }
+  });
+
+  it("says where a running turn is loaded from, before the first of its loaded work", () => {
+    const rows = deriveTimelineEntries(
+      [
+        message("u1", "user", "2026-06-19T00:00:00.000Z", { turnId: "t1" }),
+        message("c1", "assistant", "2026-06-19T00:10:02.000Z", { turnId: "t1" }),
+      ],
+      [toolActivity("a451", "2026-06-19T00:10:00.000Z", "t1")],
+      latestTurn({
+        turnId: "t1",
+        state: "running",
+        startedAt: "2026-06-19T00:00:00.000Z",
+        completedAt: null,
+      }),
+      { turnId: "t1", missing: 450, startedAt: "2026-06-19T00:00:00.000Z" },
+    );
+    expect(rows.map((r) => r.kind)).toEqual(["message", "missing", "work", "message"]);
+    expect(rows[1]).toMatchObject({ id: "missing:t1", missing: 450 });
+  });
 });
 
 describe("extension notices", () => {
@@ -247,6 +377,13 @@ describe("an interrupted turn's fold label", () => {
 
   it("says the user stopped a run they stopped", () => {
     expect(foldLabel({})).toBe("You stopped after 30s");
+  });
+
+  it("names the agent that stopped a run and why, not the user", () => {
+    expect(foldLabel({ stoppedBy: "agent" })).toBe("An agent stopped after 30s");
+    expect(foldLabel({ stoppedBy: "agent", stopReason: "superseded" })).toBe(
+      "An agent stopped after 30s: superseded",
+    );
   });
 
   it("names the restart that cut a run off, not the user", () => {

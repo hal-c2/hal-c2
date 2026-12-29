@@ -49,7 +49,7 @@ export interface EnvProject {
   machine?: string;
   workspaceRoot: string;
   /** What makes checkouts on several machines one project. */
-  repositoryIdentity?: { canonicalKey: string } | null;
+  repositoryIdentity?: { canonicalKey: string; displayName?: string; name?: string } | null;
   defaultModelSelection: { instanceId: string; model: string };
   createdAt: string;
   updatedAt: string;
@@ -82,6 +82,9 @@ export interface EnvThread {
   snoozedUntil: string | null;
   snoozedAt: string | null;
   pinnedAt: string | null;
+  /** Where the user placed it among the pinned, or the active, threads; absent when they never did. */
+  pinOrderKey?: string | null;
+  activeOrderKey?: string | null;
   /** Set while the user has turned automatic settlement off for the thread. */
   autoSettleDisabledAt?: string | null;
   session: { status: string } | null;
@@ -108,7 +111,10 @@ export interface EnvThread {
     rootThreadId: string;
     parentThreadId: string | null;
     relationshipToParent: "subagent" | "fork" | null;
+    sideChat?: boolean;
   };
+  /** The request its MC is making a new title for (`thread.title.regenerate`). */
+  titleRegeneration?: { requestId: string } | null;
 }
 
 /** The id the fake environment's server config reports for itself. */
@@ -125,6 +131,8 @@ export interface Environment {
   autoSettleOptOut: boolean;
   /** The server keeps what the user has seen (`capabilities.threadVisitedTracking`). */
   visitedTracking: boolean;
+  /** The server makes titles anew (`capabilities.threadTitleRegeneration`), as its config says. */
+  makesTitles?: boolean;
   /** The server keeps project pins and archives (`capabilities.projectOrganization`). */
   projectOrganization: boolean;
   defaultThreadEnvMode: ThreadEnvMode | null;
@@ -134,6 +142,8 @@ export interface Environment {
   machines: EnvMachine[];
   /** Threads that moved to a machine with no client here, and where each went (clusterClient.ts). */
   movedAway: Array<{ id: string; movedTo: { label: string; environmentId: string } }>;
+  /** Settled threads the shell leaves out until they are asked for (`readSettledThreads`). */
+  leftOut?: EnvThread[];
   /** How each machine is doing, by label; one not named is idle. */
   loads: Record<string, EnvLoad>;
   /** The home MC's settings document and its version (`hal-c2.readSettings`). */
@@ -280,6 +290,13 @@ function snapshotOf(environment: Environment): OrchestrationShellSnapshot {
       ? { machines: environment.machines.map((machine) => ({ ...machine })) }
       : {}),
     ...(environment.movedAway.length > 0 ? { movedAway: [...environment.movedAway] } : {}),
+    ...(environment.leftOut?.length
+      ? {
+          settledLeftOut: [...Map.groupBy(environment.leftOut, (thread) => thread.projectId)].map(
+            ([projectId, threads]) => ({ projectId, plugin: false, count: threads.length }),
+          ),
+        }
+      : {}),
     updatedAt: new Date().toISOString(),
   } as unknown as OrchestrationShellSnapshot;
 }
@@ -329,7 +346,7 @@ export function autoSettleSweep(ctx: World): void {
 
 const errorFor = (reason: string) => Promise.reject(new Error(reason));
 
-function installClient(ctx: World): void {
+export function installClient(ctx: World): void {
   const environment = env(ctx);
   const update = (id: unknown, patch: (thread: EnvThread) => void): Promise<void> => {
     const thread = environment.threads.find((candidate) => candidate.id === id);
@@ -355,7 +372,6 @@ function installClient(ctx: World): void {
             threadVisitedTracking: environment.visitedTracking,
           },
         },
-        keybindings: environment.keybindings,
       }) as never,
     renameThread: (id, title) =>
       update(id, (thread) => {
@@ -398,8 +414,19 @@ function installClient(ctx: World): void {
       return update(id, (next) => {
         next.settledOverride = "settled";
         next.settledAt = nowIso(ctx);
+        // Settling clears the thread's place, as HalC2.Orchestration's does.
+        next.pinnedAt = null;
+        next.pinOrderKey = null;
+        next.activeOrderKey = null;
       });
     },
+    restoreThreadPlace: (id, { pinned, orderKey }) =>
+      update(id, (thread) => {
+        if (pinned) {
+          thread.pinnedAt = nowIso(ctx);
+          thread.pinOrderKey = orderKey;
+        } else thread.activeOrderKey = orderKey;
+      }),
     unsettleThread: (id) =>
       update(id, (thread) => {
         thread.settledOverride = "active";
@@ -455,11 +482,19 @@ function installClient(ctx: World): void {
       return thread.id as never;
     },
   });
-  fake.override("interrupt", (id) =>
-    update(id, (thread) => {
+  fake.settings.resolvedKeybindings = environment.keybindings;
+  fake.override("subscribeConfig", (onConfig) => {
+    const capabilities = { threadTitleRegeneration: true };
+    if (environment.makesTitles)
+      onConfig({ environment: { environmentId: ENVIRONMENT_ID, capabilities } } as never);
+    return () => {};
+  });
+  fake.override("interrupt", async (id) => {
+    await update(id, (thread) => {
       thread.session = { status: "ready" };
-    }),
-  );
+    });
+    return true;
+  });
   // A thread its plugin keeps is refused before anything else is asked.
   const refuseKept = (id: string) => {
     const plugin = environment.kept[id];

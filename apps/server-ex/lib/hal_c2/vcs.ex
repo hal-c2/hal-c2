@@ -264,6 +264,14 @@ defmodule HalC2.Vcs do
     end
   end
 
+  # Reading untracked files stops for good once 500 of them or 8 MB have been read (upstream
+  # #16771: counting thousands of untracked files pegged the CPU).
+  @untracked_budget {500, 8_000_000}
+
+  # Untracked files of more than this together are not read at all, and leave the Changes
+  # totals unknown (upstream #34916). A diff shows as many (`HalC2.Review`).
+  @untracked_max 256 * 1024 * 1024
+
   defp local_status(cwd, status, unchanged) do
     branch = parse_branch(status, cwd)
     changed = changed_paths(status)
@@ -280,13 +288,22 @@ defmodule HalC2.Vcs do
     # Untracked and binary files have no line counts but are still changes.
     untracked = MapSet.new(untracked_paths(status))
 
+    # The copy a `git rm --cached` left is untracked too, but has the counts of its deletion:
+    # it is not read, so it is no part of the budget or of the size.
+    uncounted = Enum.reject(changed, &Map.has_key?(stats, &1))
+
+    oversized? =
+      uncounted |> Enum.filter(&MapSet.member?(untracked, &1)) |> oversized?(root || cwd)
+
     # Reading untracked files is bounded (`@untracked_budget`): past it they count none.
     {others, _spent} =
-      changed
-      |> Enum.reject(&Map.has_key?(stats, &1))
-      |> Enum.map_reduce({0, 0}, fn path, budget ->
-        untracked_file(root || cwd, path, MapSet.member?(untracked, path), budget)
-      end)
+      Enum.map_reduce(
+        uncounted,
+        if(oversized?, do: @untracked_budget, else: {0, 0}),
+        fn path, budget ->
+          untracked_file(root || cwd, path, MapSet.member?(untracked, path), budget)
+        end
+      )
 
     files =
       (for({path, {ins, del, previous}} <- stats, do: file(path, ins, del, previous)) ++ others)
@@ -310,10 +327,16 @@ defmodule HalC2.Vcs do
       "defaultRefName" => default,
       "refName" => branch.head,
       "hasWorkingTreeChanges" => changed != [],
-      "workingTree" => working_tree,
-      "branchChanges" =>
-        branch_changes(cwd, {scope, unchanged}, branch.head, untracked, working_tree)
+      "workingTree" => working_tree
     }
+    |> Map.merge(
+      if oversized?,
+        do: %{"branchChangesUnavailable" => true},
+        else: %{
+          "branchChanges" =>
+            branch_changes(cwd, {scope, unchanged}, branch.head, untracked, working_tree)
+        }
+    )
     |> then(&if(merging?, do: Map.put(&1, "mergeInProgress", true), else: &1))
     |> then(&if(host, do: Map.put(&1, "sourceControlProvider", host), else: &1))
   end
@@ -335,13 +358,13 @@ defmodule HalC2.Vcs do
   end
 
   # The Changes totals: the branch's own work, from where it left its base (the merge
-  # base of `Git.base_branch/2` and HEAD) to the working tree, untracked files included.
+  # base of `Git.compared_base/2` and HEAD) to the working tree, untracked files included.
   # Without a base (no branch, unrelated history) they are the working tree's, against no
   # base. So are they when the branch is gone by the time its base is known: renamed
   # under the read (a new thread's temporary branch), its base would be a guess, the
   # remote's default branch (upstream #26125).
   defp branch_changes(cwd, {scope, unchanged}, head, untracked, working_tree) do
-    base = head && Git.base_branch(cwd, head)
+    base = head && Git.compared_base(cwd, head)
 
     with base when is_binary(base) <- base,
          true <- branch?(cwd, head),
@@ -386,14 +409,26 @@ defmodule HalC2.Vcs do
   defp file(path, ins, del, previous),
     do: file(path, ins, del, nil) |> Map.put("previousPath", previous)
 
+  # Whether the `untracked` files under `root` come to more than `@untracked_max` bytes. Read
+  # past the file server (`:raw`), as there may be thousands. A link is not followed.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp oversized?(untracked, root) do
+    Enum.reduce_while(untracked, 0, fn path, bytes ->
+      bytes =
+        with {:ok, info} <- :file.read_link_info(Path.join(root, path), [:raw]),
+             %{type: :regular, size: size} <- File.Stat.from_record(info),
+             do: bytes + size,
+             else: (_ -> bytes)
+
+      if bytes > @untracked_max, do: {:halt, :oversized}, else: {:cont, bytes}
+    end) == :oversized
+  end
+
   # An untracked text file counts its lines as all inserted; other changes without line
   # counts (binary, mode only) count none. Files past a megabyte are not read.
   # `path` is one git listed under the repository's top, and a link is never
-  # followed (`lstat`).
+  # followed (`lstat`). `budget` is the `{files, bytes}` spent of `@untracked_budget`.
   @untracked_read_limit 1_000_000
-  # A read stops for good once 500 files or 8 MB have been read (upstream #16771: counting
-  # thousands of untracked files pegged the CPU); `budget` is `{files, bytes}` spent.
-  @untracked_budget {500, 8_000_000}
   # sobelow_skip ["Traversal.FileModule"]
   defp untracked_file(cwd, path, true, {files, bytes} = budget) do
     {max_files, max_bytes} = @untracked_budget
@@ -506,6 +541,7 @@ defmodule HalC2.Vcs do
       # What is left of the budget, at most `@host_default_wait`, for asking the host.
       left = @status_budget - (System.monotonic_time(:millisecond) - started)
       default = default_branch(cwd, left |> min(@host_default_wait) |> max(0))
+      # The commits a pull request would have, so against the branch it would merge into.
       base = branch.head && Git.base_branch(cwd, branch.head)
       default? = default_ref?(branch.head, default)
       pr = status_pull_request(cwd, branch.head, default?, opts)
@@ -1493,7 +1529,7 @@ defmodule HalC2.Vcs do
         else: add ++ [path, ref]
 
     fresh = not File.exists?(path)
-    new_branch = input["newRefName"] && not branch?(cwd, input["newRefName"])
+    start = input["newRefName"] && not branch?(cwd, input["newRefName"]) && commit(cwd, ref)
 
     with :ok <- check_ref(cwd, ref, "vcs.createWorktree"),
          :ok <-
@@ -1507,7 +1543,7 @@ defmodule HalC2.Vcs do
              args,
              [timeout: Keyword.get(opts, :timeout, worktree_timeout()), stop_children: path] ++
                checkout_progress(opts[:on_progress]),
-             &clear_cut_short(&1, cwd, lock, fresh, if(new_branch, do: branch))
+             &clear_cut_short(&1, cwd, opts[:lock], lock, fresh, {branch, start || nil})
            ) do
       unless opts[:lock], do: release_worktree(cwd, lock)
       if input["newRefName"], do: remember_base(cwd, input["newRefName"], ref)
@@ -1555,25 +1591,60 @@ defmodule HalC2.Vcs do
 
   # Git stopped before it could say anything, by the time limit, has not cleaned up after
   # itself as a git that fails does: what it left is the worktree locked with `lock` and
-  # the branch it was to make (`branch`, nil when there was none or it was there before),
-  # taken away whole when the path was free (`fresh`). Only a worktree with that lock is
-  # this add's: one another process registered at the path in the meantime stays, and so
-  # does its branch. A git that fails cleans up its worktree, or keeps one whose hook
-  # failed, and keeps the branch, which goes whether the path was free or not: an add
-  # tried again makes it again.
-  defp clear_cut_short({:error, error}, cwd, lock, true, branch)
+  # the branch it was to make, taken away whole when the path was free (`fresh`). Only a
+  # worktree with that lock is this add's: one another process registered at the path in
+  # the meantime stays, and so does its branch. A git that fails cleans up its worktree,
+  # or keeps one whose hook failed (locked still when the caller gave the lock, `own`, to
+  # find it by), and keeps the branch, which goes whether the path was free or not: an add
+  # tried again makes it again. `start` is the commit the branch was to be made at, nil
+  # when it was there before; see `delete_new_branch/3`.
+  defp clear_cut_short({:error, error}, cwd, _own, lock, true, {branch, start})
        when not is_map_key(error, "exitCode") do
-    for path <- locked_worktrees(cwd, lock), do: clear_worktree(cwd, path, branch)
+    for path <- locked_worktrees(cwd, lock) do
+      clear_worktree(cwd, path)
+      delete_new_branch(cwd, branch, start)
+    end
+
     :ok
   end
 
-  defp clear_cut_short({:error, _}, cwd, lock, _fresh, branch) do
-    release_worktree(cwd, lock)
-    if is_binary(branch), do: Git.run(cwd, ["branch", "-D", "--", branch])
+  defp clear_cut_short({:error, error}, cwd, own, lock, _fresh, {branch, start}) do
+    unless own, do: release_worktree(cwd, lock)
+
+    # Made by another process after the look for it.
+    unless branch_taken?(error, branch), do: delete_new_branch(cwd, branch, start)
+
     changed(cwd)
   end
 
-  defp clear_cut_short(_result, _cwd, _lock, _fresh, _branch), do: :ok
+  defp clear_cut_short(_result, _cwd, _own, _lock, _fresh, _branch), do: :ok
+
+  @doc "Whether `create_worktree/2` failed as the branch it was to make was there by then."
+  def branch_taken?(%{"detail" => detail}, branch),
+    do: detail =~ "a branch named '#{branch}' already exists"
+
+  @doc """
+  Deletes `branch`, which this MC made at the commit `start`, while it still points there:
+  one with commits since stays, as does one a checkout is on, which git refuses. A nil
+  `start` is a branch that was there before, or one whose start is unknown: it stays.
+  """
+  def delete_new_branch(_cwd, _branch, nil), do: :ok
+
+  def delete_new_branch(cwd, branch, start) do
+    if commit(cwd, "refs/heads/#{branch}") == start,
+      do: Git.run(cwd, ["branch", "-D", "--", branch])
+
+    changed(cwd)
+  end
+
+  defp commit(cwd, ref) do
+    args = ~w(rev-parse --verify --quiet --end-of-options)
+
+    case Git.ok(cwd, args ++ ["#{ref}^{commit}"]) do
+      {:ok, sha} -> String.trim(sha)
+      _ -> nil
+    end
+  end
 
   @doc """
   A lock reason no other `git worktree add` uses: an add marks its worktree with it
@@ -1605,11 +1676,10 @@ defmodule HalC2.Vcs do
 
   @doc """
   Takes away a worktree this MC made in a folder that was free, whole or cut short: the
-  folder, git's record of it, and `branch` when that is one it made too (else nil), or
-  the names in a list when it may have either.
+  folder and git's record of it. Its branch stays (`delete_new_branch/3`).
   What git started for it must have stopped (`Git.stop_children/1`).
   """
-  def clear_worktree(cwd, path, branch) do
+  def clear_worktree(cwd, path) do
     Git.run(cwd, ["worktree", "unlock", path])
 
     Git.run(cwd, @long_paths ++ ["worktree", "remove", "--force", path],
@@ -1618,7 +1688,6 @@ defmodule HalC2.Vcs do
 
     File.rm_rf(path)
     Git.run(cwd, ["worktree", "prune"])
-    for name <- List.wrap(branch), do: Git.run(cwd, ["branch", "-D", "--", name])
     changed(cwd)
     changed(path)
   end
@@ -1741,6 +1810,17 @@ defmodule HalC2.Vcs do
       (HalC2.Checkpoint.no_checkout?(path) or in_another_checkout?(path, branch))
   end
 
+  @doc """
+  Whether `path`, a thread's worktree of the checkout `cwd` on `branch`, is one that lost
+  its checkout (`leftover?/2`), and not just a folder a thread works in: git still lists
+  it as a worktree of `cwd`, or it is in a folder of the MC's worktrees.
+  """
+  def lost_checkout?(cwd, path, branch) do
+    leftover?(path, branch) and
+      (Enum.any?(HalC2.WorktreeLocation.roots(), &(path != &1 and Workspace.within?(&1, path))) or
+         match?({:ok, _}, linked_worktree(cwd, path)))
+  end
+
   defp in_another_checkout?(path, branch) do
     with {:ok, current} <- Git.ok(path, ~w(branch --show-current)),
          {:ok, tracked} <- Git.ok(path, ~w(ls-files -- .)),
@@ -1753,25 +1833,35 @@ defmodule HalC2.Vcs do
   (`leftover?/2`): the files in it stay as they are, and show as changes to the branch.
   Git only adds a worktree in a folder that is empty, so it is added without files beside
   this one, and its `.git` moved in here. Whatever fails leaves the folder as it was.
+
+  With `fill: true` the branch's files that are not in the folder are checked out into it,
+  for a turn that is to work there: one that fails part-way leaves those it made.
   """
-  def reattach_worktree(cwd, branch, path) do
+  def reattach_worktree(cwd, branch, path, opts \\ []) do
     beside = path <> ".hal-c2-checkout"
     [made, link] = for dir <- [beside, path], do: Path.join(dir, ".git")
     lock = worktree_lock()
 
     # What an MC stopped here left. It holds the branch, and no file of anyone's.
-    if File.exists?(made), do: clear_worktree(cwd, beside, nil)
+    if File.exists?(made), do: clear_worktree(cwd, beside)
     # A branch brought back is not one made here: its commits may be nowhere else.
-    branch_made = if branch?(cwd, branch) or bring_back(cwd, branch), do: nil, else: branch
+    branch_made = not (branch?(cwd, branch) or bring_back(cwd, branch))
 
     # Locked, so that no prune takes its record while `.git` is between the folders.
     with {:ok, _} <- restore_worktree(cwd, branch, beside, lock: lock, checkout: false) do
       attached =
         with {:ok, _} <- Git.ok(beside, ~w(reset -q)),
-             :ok <- File.rename(made, link),
-             {:error, _} = error <- Git.ok(cwd, ["worktree", "repair", path]) do
-          File.rename(link, made)
-          error
+             :ok <- File.rename(made, link) do
+          with {:ok, _} <- Git.ok(cwd, ["worktree", "repair", path]),
+               {:ok, _} = filled <- if(opts[:fill], do: fill(path), else: {:ok, ""}) do
+            filled
+          else
+            error ->
+              # Git's record goes back with it, for what is cleared below to be this one.
+              File.rename(link, made)
+              Git.run(cwd, ["worktree", "repair", beside])
+              error
+          end
         end
 
       case attached do
@@ -1783,9 +1873,22 @@ defmodule HalC2.Vcs do
           {:ok, %{"worktree" => %{"path" => path, "refName" => branch}}}
 
         error ->
-          clear_worktree(cwd, beside, branch_made)
+          start = if branch_made, do: commit(beside, "HEAD")
+          clear_worktree(cwd, beside)
+          delete_new_branch(cwd, branch, start)
           error
       end
+    end
+  end
+
+  # Checks out the files the worktree `path` lacks. Git leaves one that is there alone,
+  # and refuses to go through a link to make one.
+  defp fill(path) do
+    with {:ok, missing} when missing != "" <- Git.ok(path, ~w(ls-files --deleted -z)) do
+      Git.ok(path, @long_paths ++ ~w(checkout-index -q -z --stdin),
+        input: missing,
+        timeout: worktree_timeout()
+      )
     end
   end
 
@@ -2432,6 +2535,11 @@ defmodule HalC2.Vcs do
       nil ->
         base
 
+      # Said in full here: git's own words are "invalid reference" (upstream #17794).
+      "ref_not_found" = reason ->
+        sentence = "The ref could not be found. It may have been deleted or renamed."
+        Map.merge(base, %{"detail" => sentence, "message" => sentence, "reason" => reason})
+
       reason ->
         %{base | "message" => base["message"] <> " (#{reason})"} |> Map.put("reason", reason)
     end
@@ -2447,9 +2555,19 @@ defmodule HalC2.Vcs do
     {~r/could not resolve host|connection (refused|timed out)/i, "remote_unreachable"}
   ]
 
-  defp failure_reason(said),
-    do:
+  @ref_not_found ~r/^fatal: (?:invalid reference: |not a valid object name|needed a single revision|bad revision |'.+' is not a commit and a branch '.+' cannot be created from it)/i
+  # The ref is there, and names something that cannot be checked out.
+  @not_a_commit ~r/^error: .*(?:not a commit|expected commit type)/i
+
+  defp failure_reason(said) do
+    known =
       Enum.find_value(@failure_reasons, fn {pattern, tag} ->
         Enum.any?(said, &(&1 =~ pattern)) && tag
       end)
+
+    missing? =
+      Enum.any?(said, &(&1 =~ @ref_not_found)) and not Enum.any?(said, &(&1 =~ @not_a_commit))
+
+    known || if missing?, do: "ref_not_found"
+  end
 end

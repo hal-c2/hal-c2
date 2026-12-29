@@ -39,6 +39,12 @@ a notification with **Undo** for five seconds. Undo restores the thread's previo
 state, including its pinned position, and reopens an archived thread you were
 viewing. `mod+z` triggers the most recent Undo when no text field is focused; see
 [Keybindings](./keybindings.md#commands-with-special-behavior).
+In the terminal client, **Undo settle** in the command palette brings back the thread
+you settled last, to the place it had.
+
+In the terminal client, **Linked threads…** in a thread's menu or the command palette goes
+to the thread it was forked from and to its own forks, side chats and subagents, including
+settled ones the list does not show.
 
 On desktop, you can also drag files from your computer onto any thread row:
 the thread opens and the files are attached in its composer, ready for
@@ -116,6 +122,24 @@ While the section is on, the active list keeps the order threads came back in, s
 rearrange it; drags into other sections still work. Turn it off with **Working section** in
 Settings › General to arrange the active list yourself.
 
+### Group threads by project
+
+In the terminal client, choose **Turn on Boring sidebar (group by project)** in the command
+palette to list active threads in a folder per project, between your pinned threads and
+**Snoozed**. The setting is kept on this device and starts off.
+
+Click a folder to close or open it, its **+** to start a thread there, and right-click it to pin
+the project, copy its path or open its settings. A closed folder shows how many threads it holds
+and whether one needs you. With **Go to the thread list** in the command palette, use the arrow
+keys: `Left` closes a folder, `Right` opens it, and `m` opens its menu.
+
+A project without active threads has no folder unless you pin it or filter the list to it.
+There is no Working section while threads are grouped.
+
+Folders follow your own project order. To put the project with the latest message or the newest
+thread first, choose **Change project order…** in the command palette. The choice is for this
+terminal client only.
+
 ## Settle finished work
 
 Choose **Settle thread** from its menu to move finished work out of the active list
@@ -170,6 +194,10 @@ On desktop, open the command palette with `Cmd/Ctrl+K` or **Search** in
 the sidebar to search threads across connected environments by title, project,
 branch or linked pull request.
 
+In the terminal client, press `Ctrl+F` and type part of a title, a project's name or a branch.
+From two characters on, threads whose messages have those words are listed too, under
+**In messages**, on every connected machine of your cluster. `Enter` opens the selected thread.
+
 To find text in the open thread on desktop, press `Cmd/Ctrl+F` or choose **Find in thread**
 in the command palette. `Return` goes to the next match and `Shift+Return` to the previous
 one, starting from what you are reading; matches in earlier messages that are not loaded yet
@@ -197,7 +225,8 @@ threads** in **Settings › General** on desktop, or **Settings › Thread
 behavior** on mobile, to schedule limit stops by default.
 The environment must be running when the reset arrives; it resumes overdue
 continuations after a restart. Sending a new message, archiving, or settling the
-thread prevents a pending continuation from starting.
+thread prevents a pending continuation from starting. Unsettling does not bring
+it back; choose **Resume at reset** again.
 
 In the terminal client, choose **Resume thread** on the limit notice, in the thread's
 menu or in the command palette to continue right away, for example after switching to
@@ -222,12 +251,34 @@ Expand a tool call in the conversation to see its full command and output.
 Summaries shorten shell wrappers and can still describe the latest call after it
 finishes; the call's own result shows its status.
 
+## Ask in a side chat
+
+A side chat answers a question about a thread without stopping or steering it. It knows
+the conversation so far and works in the same folder. In the terminal client, send
+`/side` or `/btw` followed by your question, or choose **Side chat** in the command
+palette. The thread stays beside it when the terminal is wide enough; `F6` moves
+between the two.
+
+A side chat is text only, starts with the model and permission mode the thread's composer
+shows, and is in no thread list. What it needs from you shows on its thread, and you
+answer it in the side chat.
+
+Choose **Bring back** in the side chat's title menu to give its answer to the thread with
+your next message there. The thread has to finish its turn first. Closing a side chat you
+sent something in keeps it: choose **Reopen a side chat…** in the command palette.
+Deleting a thread deletes its side chats.
+
 ## Snooze until later
 
 Choose **Snooze → Custom…** from a thread's menu to pick a date and time in your
 local time zone, or a duration in minutes, hours, or days. Durations start when
 you confirm; one day means 24 hours. On desktop, you can also snooze
 several selected threads together. Choose **Wake thread** to bring a thread back early.
+
+A snoozed thread comes back by itself only when it needs you: the agent asks for
+an approval or a question, or a run it started after you snoozed it fails. Work
+that merely finishes, including a run the thread started on its own, leaves it
+snoozed until its wake time.
 
 The choices in the **Snooze** menu are yours to pick: up to eight, kept by the
 environment, so every device connected to it shares the same list. Each is a

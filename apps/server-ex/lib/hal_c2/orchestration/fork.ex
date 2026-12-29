@@ -7,14 +7,24 @@ defmodule HalC2.Orchestration.Fork do
   if the source is deleted. Its first run picks the conversation up from there
   (`HalC2.Orchestration.Handoff`). Merging back queues the fork's newer work for the
   parent's next run.
+
+  With `sideChat: true` the fork is a side chat (`HalC2.Orchestration.SideChat`): it may
+  start from a thread none of whose runs has finished, with no history then, and takes the
+  modes and the model the command names over its source's.
   """
 
+  alias HalC2.ManagedPolicy.Limits
   alias HalC2.{Orchestration, Patch, StreamState}
-  alias HalC2.Orchestration.{Entities, Handoff, Rollback}
+  alias HalC2.Orchestration.{Entities, Handoff, Rollback, SideChat}
 
   # What a thread's history is made of; each belongs to a run, but for the messages a
   # thread was imported with (`imported?/3`).
   @history ~w(run-attempt node message turn-item plan checkpoint mcp-app-context)
+
+  # Where the user put the source, what it waits for and where it is moving: none of it is
+  # the fork's, which starts like a new thread (upstream #28378).
+  @sources_own ~w(unsettledAt lastSnoozeWakeAt pinOrderKey activeOrderKey limitRecovery
+                  settleRequest watchesStoppedAt moving movedTo titleFailed)
 
   @spec fork(map) :: :ok | {:error, String.t()}
   def fork(%{"sourceThreadId" => source_id, "targetThreadId" => target_id} = command) do
@@ -22,18 +32,18 @@ defmodule HalC2.Orchestration.Fork do
     Rollback.finish_left(source_id)
     source = state(source_id)
     thread = live(source, source_id)
+    side_chat? = command["sideChat"] == true
 
     with %{} <- thread || {:error, "Thread #{source_id} was not found."},
-         {:ok, run} <- source_run(source, command["sourcePoint"]),
-         # A run its provider finished ("waiting": not settled yet) is as good a point.
-         :ok <- completed(run, ["completed", "waiting"]),
+         :ok <- if(side_chat?, do: beside(source, thread, command), else: :ok),
+         {:ok, run} <- fork_run(source, command, side_chat?),
          :ok <- native_fork_policy(thread, command) do
       at = command["createdAt"] || Entities.now()
 
       target =
         Map.merge(thread, %{
           "id" => target_id,
-          "title" => command["title"] || "#{thread["title"]} fork",
+          "title" => command["title"] || titled(thread, side_chat?),
           "createdBy" => command["createdBy"] || "user",
           "creationSource" => command["creationSource"] || "web",
           "activeProviderThreadId" => nil,
@@ -42,7 +52,8 @@ defmodule HalC2.Orchestration.Fork do
             "relationshipToParent" => "fork",
             "rootThreadId" => get_in(thread, ["lineage", "rootThreadId"]) || source_id
           },
-          "forkedFrom" => %{"type" => "run", "threadId" => source_id, "runId" => run["id"]},
+          "forkedFrom" =>
+            run && %{"type" => "run", "threadId" => source_id, "runId" => run["id"]},
           "createdAt" => at,
           "updatedAt" => at,
           "archivedAt" => nil,
@@ -58,10 +69,12 @@ defmodule HalC2.Orchestration.Fork do
           "titleRegeneration" => nil
         })
         # The source's own run is what waits to continue again (`ContinuationRetry`).
-        |> Map.delete("continuationRetry")
+        |> Map.drop(["continuationRetry" | @sources_own])
+        |> HalC2.RunUse.dropped()
         |> unwatched()
+        |> then(&if(side_chat?, do: as_side_chat(&1, command), else: &1))
 
-      {point, provider_thread} = point(source, run)
+      {point, provider_thread} = point(source, source_id, run)
 
       transfer =
         command
@@ -69,7 +82,7 @@ defmodule HalC2.Orchestration.Fork do
         |> lacking(source_id, provider_thread, run)
 
       hook(:reading, source_id)
-      read = HalC2.Streams.read(source_id, &history(&1, run["ordinal"], target_id, at))
+      read = HalC2.Streams.read(source_id, &history(&1, run["ordinal"] || 0, target_id, at))
       hook(:copied, source_id)
 
       with {:ok, history, copies} <- read do
@@ -99,10 +112,93 @@ defmodule HalC2.Orchestration.Fork do
           end
 
         unless result == :ok, do: discard(copies)
-        result
+        if result == :ok and side_chat?, do: settle_beside(source_id, target_id), else: result
       end
     end
   end
+
+  defp titled(thread, true), do: "#{thread["title"]} side chat"
+  defp titled(thread, false), do: "#{thread["title"]} fork"
+
+  defp beside(source, thread, command) do
+    selection = command["modelSelection"]
+    mode = command["runtimeMode"] || thread["runtimeMode"]
+
+    cond do
+      message = SideChat.refusal(source, thread) ->
+        {:error, message}
+
+      # The mode it copies is left to the user, as in `thread.runtime-mode.set`.
+      message = mode != thread["runtimeMode"] && Limits.mode_refusal(mode) ->
+        {:error, message}
+
+      # The history goes with it as it does when a thread switches to another provider.
+      is_map(selection) and selection["instanceId"] != instance(thread) ->
+        case HalC2.Settings.provider_off(thread["projectId"], selection["instanceId"]) do
+          nil ->
+            HalC2.Orchestration.CommandPolicy.ensure(selection["instanceId"], :context_handoff)
+
+          reason ->
+            {:error, reason}
+        end
+
+      true ->
+        :ok
+    end
+  end
+
+  # What a side chat starts from: the source's last finished run, or nil when it has none.
+  defp fork_run(source, command, side_chat?) do
+    case source_run(source, command["sourcePoint"]) do
+      # A run its provider finished ("waiting": not settled yet) is as good a point.
+      {:ok, run} ->
+        with :ok <- completed(run, ["completed", "waiting"]), do: {:ok, run}
+
+      {:error, _none} = refused ->
+        if side_chat? and command["sourcePoint"]["type"] not in ["run", "checkpoint"],
+          do: {:ok, nil},
+          else: refused
+    end
+  end
+
+  # What a composer would send with next, unsent, wins over what the thread runs with
+  # (upstream #32315). The source's pull requests stay its own.
+  defp as_side_chat(target, command) do
+    named = for key <- ~w(runtimeMode interactionMode), command[key], do: {key, command[key]}
+    selection = command["modelSelection"]
+
+    target
+    |> put_in(["lineage", "sideChat"], true)
+    |> Map.delete("pullRequests")
+    |> Map.merge(Map.new(named))
+    |> Map.merge(
+      if is_map(selection),
+        do: %{"modelSelection" => selection, "providerInstanceId" => selection["instanceId"]},
+        else: %{}
+    )
+  end
+
+  # A delete of the parent takes the side chats its rows name (`SideChat.of/1`). One made
+  # as the parent was deleted is named by then, or finds the parent gone here.
+  defp settle_beside(source_id, target_id) do
+    HalC2.Streams.flush_shell(target_id)
+    hook(:beside, source_id)
+
+    if live(state(source_id), source_id) do
+      :ok
+    else
+      Orchestration.dispatch(%{
+        "type" => "thread.delete",
+        "commandId" => "side-chat-orphan:#{target_id}",
+        "threadId" => target_id
+      })
+
+      {:error, "Thread #{source_id} was deleted."}
+    end
+  end
+
+  defp instance(thread),
+    do: thread["providerInstanceId"] || get_in(thread, ["modelSelection", "instanceId"])
 
   # A fork keeps its source's pull request links, but their news wakes the source
   # only (upstream #16623): each copy is subscribed to nothing until the fork asks.
@@ -151,6 +247,7 @@ defmodule HalC2.Orchestration.Fork do
            (get_in(thread, ["lineage", "parentThreadId"]) == parent_id and forked != nil) ||
              {:error, "Thread #{fork_id} is not a fork of #{parent_id}."},
          {:ok, run} <- source_run(fork, command["sourcePoint"]),
+         :ok <- SideChat.answered(fork, thread, run),
          :ok <- mergeable(fork, run) do
       at = command["createdAt"] || Entities.now()
 
@@ -290,6 +387,10 @@ defmodule HalC2.Orchestration.Fork do
   end
 
   # Where the source's conversation stood after `run`, natively when its provider says.
+  # Before any finished run there is nothing to stand at but the thread.
+  defp point(_state, source_id, nil), do: {%{"threadId" => source_id}, nil}
+  defp point(state, _source_id, run), do: point(state, run)
+
   defp point(state, run) do
     attempts =
       for attempt <- StreamState.list(state, "run-attempt"),
@@ -402,7 +503,7 @@ defmodule HalC2.Orchestration.Fork do
       for {kind, id, entity} <- StreamState.rows(state),
           (kind == "run" and Map.has_key?(runs, id)) or
             (kind in @history and Map.has_key?(runs, entity["runId"])) or
-            merged_into?(runs, kind, entity) or
+            told?(runs, kind, entity) or
             imported?(origin, kind, entity) or
             (kind == "checkpoint-scope" and MapSet.member?(scopes, id)) do
         entity =
@@ -441,11 +542,14 @@ defmodule HalC2.Orchestration.Fork do
   end
 
   # What was merged back into a copied run is part of what that run was told, for
-  # `HalC2.Orchestration.Handoff` to hand on with it. How it was merged stays in the source.
-  defp merged_into?(runs, "context-handoff", %{"strategy" => "fork_delta_summary"} = handoff),
-    do: Map.has_key?(runs, handoff["targetRunId"])
+  # `HalC2.Orchestration.Handoff` to hand on with it, as what a side chat heard of its parent
+  # is. How it was merged stays in the source.
+  defp told?(runs, "context-handoff", handoff) do
+    Map.has_key?(runs, handoff["targetRunId"]) and
+      (handoff["strategy"] == "fork_delta_summary" or SideChat.handoff?(handoff))
+  end
 
-  defp merged_into?(_runs, _kind, _entity), do: false
+  defp told?(_runs, _kind, _entity), do: false
 
   # The copied run with the driver that ran it (`Handoff` tells a native `/clear` by it): its
   # provider thread, which says so, stays in the source. A copy of a copy keeps what the

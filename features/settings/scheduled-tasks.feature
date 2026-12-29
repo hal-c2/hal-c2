@@ -27,7 +27,8 @@
 #     one timer: timer records, missed runs, run status)
 #   apps/server-ex/lib/hal_c2/scheduled_tasks/webhook.ex (a webhook task's checks,
 #     filters, duplicate key and the prompt it fills in), scheduled_tasks/webhook_endpoint.ex
-#     (the URL a webhook task runs on)
+#     (the URL a webhook task runs on), scheduled_tasks/windows.ex (requests grouped into
+#     one run), scheduled_tasks/zone.ex (the name of the time zone a daily time is in)
 #   apps/server-ex/lib/hal_c2/flows.ex (a task's flow; tasks saved before they were
 #     flows become flows as the MC starts)
 #   apps/server-ex/lib/hal_c2/flows/nodes/steps.ex (agent.send: the prompt a
@@ -184,7 +185,7 @@ Feature: Scheduled tasks
       And only choosing "New thread each run" unbinds it
 
     # Upstream #30326
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: The task editor says deleting a one-thread task's thread deletes the task
       When the user picks the destination "One thread" for the task "Check Sentry"
       Then the editor says deleting its thread deletes the task too
@@ -407,20 +408,25 @@ Feature: Scheduled tasks
       Then the task "Check Sentry" no longer says "The flow could not start: its stream is not there"
 
     # Upstream #31764: a task that posts into one thread gave no way to get to that thread.
-    @backlog @shared
     Scenario Outline: A task that posts into one thread opens it from scheduled tasks
       Given a task that runs in the thread "Nightly triage"
       When the user opens scheduled tasks <on>
       And the user <opens>
       Then settings close and "Nightly triage" is open
 
+      @backlog @desktop @mobile
       Examples:
         | on              | opens                                         |
         | on the desktop  | chooses the task's "Nightly triage" link      |
         | on the phone    | chooses "Open thread" from the task's menu    |
 
+      @tui
+      Examples:
+        | on              | opens                                         |
+        | in the terminal | chooses "Open thread" in the task's editor    |
+
     # Upstream #31764: a task that starts a new thread each run has no single thread to link to.
-    @backlog @shared @priority-low
+    @backlog-desktop @backlog-mobile @shared @priority-low
     Scenario: A task that starts a new thread each run links to no thread
       Given a task that starts a new thread each run
       When the user opens scheduled tasks
@@ -452,6 +458,15 @@ Feature: Scheduled tasks
       Then the editor says saving raises the interval to a minute
       And saving it runs every minute
 
+    # HAL-C2 #4408: a save says which schedule it was made on, and the MC refuses one made on
+    # another than the task has.
+    @backlog-desktop @backlog-mobile @shared
+    Scenario: A schedule changed elsewhere is not saved over unseen
+      Given a task "Check Sentry"
+      When the user changes its time to "10:00" while another client changes it to "11:00", and saves
+      Then the user is told it now runs "Daily at 11:00", and their "10:00" is still in the editor
+      And the user can open the task as it is now, or save their "10:00" over it
+
     # #2385: the editors read a one-time task as a daily one and saved it as one.
     @shared @backlog-mobile @priority-low
     Scenario: Editing a one-time task keeps it one-time
@@ -460,7 +475,7 @@ Feature: Scheduled tasks
       Then the task still runs once at 2099-06-01T09:00:30Z
 
     # Upstream #26658: the editor kept a task's destination thread without ever showing it.
-    @backlog @shared @priority-low
+    @backlog-desktop @backlog-mobile @shared @priority-low
     Scenario Outline: The task editor says where the task's runs go
       Given the task "Check Sentry" <binding>
       When the user edits it
@@ -726,7 +741,7 @@ Feature: Scheduled tasks
       Then the new task's editor stays open with the prompt the user typed
 
     # Upstream #29851: a task an agent saved at "9:05" opened with an empty time, and saving fell back to 09:00.
-    @backlog @shared @priority-low
+    @backlog-desktop @backlog-mobile @shared @priority-low
     Scenario: Editing a task saved with a one-digit hour shows its time
       Given an agent scheduled a daily task at "9:05"
       When the user edits the task
@@ -734,7 +749,7 @@ Feature: Scheduled tasks
       And saving it without changes keeps its next run
     # Upstream #23111: fixed-time tasks run in the server's time zone, but their labels gave a
     # bare time that a remote client could read as its own.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: A fixed time task says which time zone its time is in
       Given the MC's time zone is "America/Los_Angeles" and a task runs daily at 16:31
       When the user looks at the task from a client in another time zone
@@ -742,7 +757,7 @@ Feature: Scheduled tasks
 
     # Upstream #36628: a scheduled task bound to an existing thread left its Model picker enabled
     # and displayed the task's unused stored model even though bound runs use the thread's model.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: A scheduled task bound to a thread locks its Model field to the bound thread's model
       Given thread "go" uses model "Multi turn" and the task default model is "Showcase"
       When the user creates or edits a scheduled task bound to continue thread "go"
@@ -1067,7 +1082,7 @@ Feature: Scheduled tasks
       When a client saves the task with a daily 09:00 schedule that replaces the webhook
       Then the task runs at 09:00 and has no webhook URL
 
-    # HAL-C2 #2637: the editors have no webhook form yet; they carry the trigger through untouched.
+    # HAL-C2 #2637: no editor can swap a webhook for another trigger; they carry it through untouched.
     @shared
     Scenario: Editing a webhook task from a client without webhook forms keeps its trigger
       Given a scheduled task that runs on a webhook
@@ -1085,7 +1100,7 @@ Feature: Scheduled tasks
       And at most 20 filtered deliveries are kept
 
     # Upstream #22194
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: The user sets a webhook task's filters
       Given a saved webhook task
       When the user adds the filter "body.action" equals "opened" and saves
@@ -1104,7 +1119,7 @@ Feature: Scheduled tasks
 
     # Upstream #22234: deliveries with the same coalesce key run once, with the latest payload,
     # when the window that opened with the first one closes.
-    @backlog @mc
+    @mc
     Scenario: Webhook deliveries for the same item are coalesced into one run
       Given a webhook task whose coalesce key is "{{body.pull_request.number}}" with a 120 second window
       When three deliveries for pull request 42 arrive 30 seconds apart
@@ -1113,7 +1128,7 @@ Feature: Scheduled tasks
 
     # Upstream #29476: a coalesced run rendered the prompt saved when its window opened, but took the
     # model, thread and other settings from the task as it was at dispatch.
-    @backlog @mc
+    @mc
     Scenario: A coalesced webhook run uses the prompt saved while its window was open
       Given a webhook task with the prompt "Use the original instructions." and a 60 second coalesce window
       And a delivery opened a window
@@ -1122,7 +1137,7 @@ Feature: Scheduled tasks
       And a retry of that run sends the same prompt again
 
     # Upstream #24046: coalesced deliveries whose filled-in prompt was too long escaped the 20-row limit for such failures.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Coalesced deliveries whose prompt is too long keep at most 20 failures
       Given a webhook task with a coalesce key
       When 30 coalescing windows each close with a filled-in prompt longer than the provider allows
@@ -1139,7 +1154,7 @@ Feature: Scheduled tasks
       And it ends in "aaa", with no replacement character
 
     # Upstream #22234: the window does not move with later deliveries and survives a restart.
-    @backlog @mc
+    @mc
     Scenario: A coalescing window keeps its deadline across an MC restart
       Given a coalescing window for pull request 42 opened 60 seconds ago with a 120 second window
       When the MC restarts
@@ -1173,14 +1188,24 @@ Feature: Scheduled tasks
         | a coalesce window of 7200 seconds          |
 
     # Upstream #22234
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: The user sets a webhook task's replay and coalesce keys
       Given a saved webhook task
       When the user sets its replay key, its coalesce key and a 300 second window, and saves
       Then repeated deliveries are dropped and deliveries for the same item wait 300 seconds to run once
 
+    # HAL-C2 #4408: a request waiting for its window looked like a run in progress, and one that
+    # joined it like a repeat that was dropped.
+    @backlog-desktop @backlog-mobile @shared
+    Scenario: A task's run log says which requests wait and which were grouped
+      Given a webhook task that groups requests, whose last run was filled in from "Triage the pull request."
+      And a request opened a window that another joined
+      When the user opens the task for editing
+      Then the first request waits for its window to close and the second is grouped with it
+      And the run says it was filled in from "Triage the pull request."
+
     # Upstream #24149: "Replay key" did not say it stops duplicate runs.
-    @backlog @shared @priority-low
+    @backlog-desktop @backlog-mobile @shared @priority-low
     Scenario: The duplicate request key says what it is for
       When the user edits a webhook task
       Then the field that drops repeated deliveries is called "Duplicate request key"

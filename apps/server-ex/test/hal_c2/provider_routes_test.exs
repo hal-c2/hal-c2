@@ -108,6 +108,15 @@ defmodule HalC2.ProviderRoutesTest do
     sync_plugins()
   end
 
+  defp claude, do: %{"driver" => "claudeAgent", "enabled" => true}
+
+  defp under(dir, limits) do
+    # The policy names providers this MC ships.
+    Application.delete_env(:hal_c2, :bundled_plugins)
+    HalC2.Test.Policy.deploy(dir, HalC2.Test.Policy.document(%{}, %{"limits" => limits}))
+    :ok = HalC2.ManagedPolicy.load()
+  end
+
   defp sync_plugins do
     _ = :sys.get_state(Plugins)
     :ok
@@ -178,6 +187,27 @@ defmodule HalC2.ProviderRoutesTest do
       assert {:ok, %{"cleared" => ["claudeAgent"]}} = ProviderRoutes.clear("alpha")
       assert ProviderRoutes.get("claudeAgent") == nil
       assert ProviderRoutes.routed_by?("opencode", "beta")
+    end
+
+    @tag :tmp_dir
+    test "a provider whose start the machine's policy decides has no route", %{tmp_dir: dir} do
+      route = %{"env" => %{"ANTHROPIC_BASE_URL" => "http://127.0.0.1:8317"}}
+      {:ok, _} = HalC2.Settings.update(&put_in(&1, ["providerInstances"], %{"work" => claude()}))
+      sync_plugins()
+      assert :ok = ProviderRoutes.mark_active("alpha")
+      routes = %{"claudeAgent" => route, "work" => route, "codex" => route}
+      assert {:ok, _, _} = ProviderRoutes.put("alpha", routes)
+      assert routes |> Map.keys() |> Enum.all?(&ProviderRoutes.get/1)
+
+      lock = %{"instances" => %{"claudeAgent" => %{"locked" => true, "binaryPath" => "/c"}}}
+      under(dir, %{"providers" => lock})
+      assert ProviderRoutes.get("claudeAgent") == nil
+      assert ProviderRoutes.get("work") == nil
+      assert ProviderRoutes.models("work") == nil
+      assert Map.keys(ProviderRoutes.all()) == ["codex"]
+
+      under(dir, %{"maxRuntimeMode" => "auto"})
+      assert ProviderRoutes.all() == %{}
     end
 
     test "validates inputs strictly while preserving empty string env values" do

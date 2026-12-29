@@ -553,6 +553,37 @@ defmodule HalC2.Steps.Orchestration.RuntimeRequestsAndPlans do
     respond(context, %{"answers" => %{"0" => first, "1" => second}})
   end
 
+  step "the user answers {string} and {string}, attaching {string} to the second",
+       %{args: [first, second, name]} = context do
+    respond(context, %{
+      "answers" => %{"0" => first, "1" => second},
+      "attachmentsByQuestionId" => %{"1" => [upload(name, true)]}
+    })
+  end
+
+  step "the user answers it with {string} and no text", %{args: [name]} = context do
+    respond(context, %{
+      "answers" => %{"0" => ""},
+      "attachmentsByQuestionId" => %{"0" => [upload(name, true)]}
+    })
+  end
+
+  step "the user answers it attaching {string}, whose upload expired",
+       %{args: [name]} = context do
+    answer_by_message(context, %{"0" => "Here"}, %{"0" => [upload(name, false)]})
+  end
+
+  step "the message answering {string} carries {string}, which the thread keeps",
+       %{args: [thread, name]} = context do
+    assert [%{"name" => ^name} = file] = answer_message(context, thread)["attachments"]
+    assert File.read!(HalC2.Attachments.path(file)) == "png!"
+
+    assert [[^file]] =
+             Map.values(request_item(context)["questionAnswer"]["attachmentsByQuestionId"])
+
+    context
+  end
+
   step "the user answers only the first", context do
     answer_by_message(context, %{"0" => "Postgres"})
   end
@@ -902,7 +933,9 @@ defmodule HalC2.Steps.Orchestration.RuntimeRequestsAndPlans do
     context
   end
 
+  # The rows from before the run started have no request either.
   step "it returns to running when the request is resolved", context do
+    World.forget_rows()
     context = respond(context, %{"decision" => "accept"})
     row = World.await_row(World.thread_id(context, "t1"), &(&1["pendingRuntimeRequest"] == nil))
     assert row["activeRunId"] == context.running
@@ -1125,12 +1158,13 @@ defmodule HalC2.Steps.Orchestration.RuntimeRequestsAndPlans do
     })
   end
 
-  defp answer_by_message(context, answers) do
+  defp answer_by_message(context, answers, files \\ %{}) do
     World.command(context, %{
       "type" => "runtime-request.respond",
       "threadId" => World.thread_id(context, "t1"),
       "requestId" => context.request,
-      "answers" => answers
+      "answers" => answers,
+      "attachmentsByQuestionId" => files
     })
   end
 

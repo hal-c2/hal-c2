@@ -100,9 +100,26 @@ defmodule HalC2.Settings do
   @doc """
   The settings as they apply to one project: its `projectSettingsOverrides` entry
   over the environment's values. A model
-  override on a disabled provider falls back to the environment's.
+  override on a disabled provider falls back to the environment's, and so does a default
+  model the user hid, which stays stored for when they show it again.
   """
   def for_project(project_id), do: resolve(settings(), project_id)
+
+  @doc """
+  Whether a turn of the project's that a restart cut off is continued: yes, unless the
+  user turned "Continue threads after restarts" off. While the settings cannot say, no: a
+  turn is not started for a user who may have turned it off.
+  """
+  def continue_threads?(project_id) do
+    case try_get() do
+      {:ok, {settings, _version}} ->
+        not unreadable?() and
+          Map.get(resolve(settings, project_id), "continueThreadsAfterServerUpdate", true) == true
+
+      :unavailable ->
+        false
+    end
+  end
 
   @doc false
   def resolve(settings, project_id) do
@@ -115,6 +132,10 @@ defmodule HalC2.Settings do
 
         key in ~w(textGenerationModelSelection defaultModelSelection) and is_map(value) and
             not provider_on?(settings, project_id, value["instanceId"]) ->
+          acc
+
+        key == "defaultModelSelection" and
+            HalC2.Settings.ModelPreferences.hidden?(settings, value) ->
           acc
 
         true ->
@@ -172,12 +193,23 @@ defmodule HalC2.Settings do
     unless provider_on?(settings, project_id, instance) do
       name = HalC2.ThreadMove.provider_name(instance)
 
-      if project_switch(settings, project_id, instance) == false,
-        do:
-          "#{name} is turned off for this project. Turn it on in the project's provider settings or pick another provider.",
-        else:
+      cond do
+        refusal = provider_disallowed(settings, instance) ->
+          refusal
+
+        project_switch(settings, project_id, instance) == false ->
+          "#{name} is turned off for this project. Turn it on in the project's provider settings or pick another provider."
+
+        true ->
           "#{name} is turned off on this MC. Turn it on in provider settings or pick another provider."
+      end
     end
+  end
+
+  @doc "Why the machine's policy keeps `instance` from running, or nil where it does not."
+  def provider_disallowed(settings \\ settings(), instance) do
+    driver = map(map(settings["providerInstances"])[instance])["driver"] || instance
+    HalC2.ManagedPolicy.Providers.refusal(driver)
   end
 
   @doc """
@@ -213,6 +245,9 @@ defmodule HalC2.Settings do
       when is_binary(message),
       do: message
 
+  def disabled_reason(%{"enabled" => false, "instanceId" => id}),
+    do: provider_disallowed(id) || "Provider instance is disabled."
+
   def disabled_reason(%{"enabled" => false}), do: "Provider instance is disabled."
   def disabled_reason(_provider), do: nil
 
@@ -245,8 +280,11 @@ defmodule HalC2.Settings do
     case get_in(settings, ["projectSettingsOverrides", project_id]) do
       %{"providerInstances" => %{} = switches} ->
         case switches[instance] do
-          %{"enabled" => on} when is_boolean(on) -> on
-          _ -> nil
+          %{"enabled" => on} when is_boolean(on) ->
+            on and provider_disallowed(settings, instance) == nil
+
+          _ ->
+            nil
         end
 
       _ ->
@@ -259,9 +297,12 @@ defmodule HalC2.Settings do
   @doc """
   The `enabled` switch settings carry for `instance`: its `providerInstances` entry's,
   else its driver's in `providers`; nil where neither says. `resolve/2` writes a
-  project's switch to the same place.
+  project's switch to the same place. One the machine's policy does not allow is off.
   """
-  def switch(settings, instance) do
+  def switch(settings, instance),
+    do: if(provider_disallowed(settings, instance), do: false, else: chosen(settings, instance))
+
+  defp chosen(settings, instance) do
     case get_in(settings, ["providerInstances", instance]) do
       %{"enabled" => on} when is_boolean(on) ->
         on
@@ -466,6 +507,7 @@ defmodule HalC2.Settings do
              :ok <- validate_provider_settings(settings, stored),
              :ok <- validate_secret_providers(settings, stored),
              :ok <- validate_token_hosts(settings, stored),
+             :ok <- validate_offered_hosts(settings, stored),
              :ok <- validate_allowed_hosts(settings, stored),
              :ok <- validate_snooze_options(settings, stored),
              do: validate_temporary_files_folder(settings, stored)
@@ -533,14 +575,19 @@ defmodule HalC2.Settings do
   defp validate_token_hosts(settings, stored) do
     with :ok <- HostTokens.validate(settings, stored),
          {:error, message} <- DeviceHostTokens.validate(settings, stored) do
-      token_hosts_error(message)
+      hosts_error(message)
     else
       :ok -> :ok
-      {:error, message} -> token_hosts_error(message)
+      {:error, message} -> hosts_error(message)
     end
   end
 
-  defp token_hosts_error(message) do
+  defp validate_offered_hosts(settings, stored) do
+    with {:error, message} <- HalC2.SourceControl.Offered.validate(settings, stored),
+         do: hosts_error(message)
+  end
+
+  defp hosts_error(message) do
     {:error,
      %{
        "_tag" => "ServerSettingsError",
@@ -850,7 +897,11 @@ defmodule HalC2.Settings do
   """
   def seal_provider_settings, do: GenServer.cast(__MODULE__, :seal_provider_settings)
 
-  @doc "Tells watchers the host's editors or SSH names changed (`HalC2.HostDiscovery`)."
+  @doc """
+  Tells watchers what this MC found of its machine changed, so each reads the config again:
+  the host's editors or SSH names (`HalC2.HostDiscovery`), or a drive that went below its
+  limit or recovered (`HalC2.Drives.low/0`).
+  """
   def notify_discovered, do: GenServer.cast(__MODULE__, :discovered)
 
   @doc "Tells watchers this MC now runs another version (`HalC2.Upgrade`)."
@@ -1458,6 +1509,8 @@ defmodule HalC2.Settings do
       settings
       |> HalC2.Plugins.Host.seal_records(state.settings, writer == :client)
       |> carry_over(base, disk)
+      # What the client chose is told from what it had, whatever the file holds by now.
+      |> HalC2.ProjectScripts.one_on_settle_in_settings(state.settings)
     end
 
     handle_call({:update, save}, from, state)
@@ -1709,7 +1762,8 @@ defmodule HalC2.Settings do
 
     case disk(state, file) do
       {:ok, disk} ->
-        state = save(%{state | stamp: text_stamp(file)}, settings.(disk), :save)
+        settings = HalC2.ProjectScripts.one_on_settle_in_settings(settings.(disk), disk)
+        state = save(%{state | stamp: text_stamp(file)}, settings, :save)
         {:reply, {:ok, state.version}, state}
 
       {:error, reason} ->

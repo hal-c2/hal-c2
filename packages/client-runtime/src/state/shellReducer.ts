@@ -145,6 +145,8 @@ export function applyShellStreamEvent(
         archivedThreads: snapshot.archivedThreads.filter((thread) => thread.id !== event.threadId),
         snapshotSequence: event.sequence,
       };
+    case "settled.leftOut":
+      return { ...snapshot, settledLeftOut: event.leftOut, snapshotSequence: event.sequence };
     default:
       return snapshot;
   }

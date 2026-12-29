@@ -178,7 +178,7 @@ defmodule HalC2.MuseTest do
   # A host a v4 runtime started was started trusted, so it serves on until the
   # project's trust says otherwise.
   test "a v4 runtime's host keeps serving a trusted project after a hot update" do
-    assert {:ok, %{v: 7, host: {"muse", "full-access", "/w", true}}} =
+    assert {:ok, %{v: 8, host: {"muse", "full-access", "/w", true}}} =
              ThreadRuntime.code_change(
                4,
                %{v: 4, host: {"muse", "full-access", "/w"}, turn: nil},
@@ -187,10 +187,17 @@ defmodule HalC2.MuseTest do
   end
 
   test "a v1 runtime state keeps working after a hot update" do
-    assert {:ok, %{v: 7, last_ids: nil, started: true, subs: %{}} = state} =
+    assert {:ok, %{v: 8, last_ids: nil, usage_ids: nil, started: true, subs: %{}} = state} =
              ThreadRuntime.code_change(1, %{v: 1, last_turn: "provider-turn:x", turn: nil}, nil)
 
     refute Map.has_key?(state, :last_turn)
+  end
+
+  test "a v7 runtime's last run is still the one its late usage goes to after a hot update" do
+    ids = %{run: "run-1", provider_turn: "provider-turn:x"}
+
+    assert {:ok, %{v: 8, last_ids: ^ids, usage_ids: ^ids}} =
+             ThreadRuntime.code_change(7, %{v: 7, last_ids: ids, turn: nil}, nil)
   end
 
   # The migrated `:tool` routing itself: a later revision of that subagent is shown
@@ -222,7 +229,7 @@ defmodule HalC2.MuseTest do
     {:ok, state} =
       ThreadRuntime.code_change(6, Map.put(v6(started), :requests, %{"r1" => request}), nil)
 
-    assert %{v: 7, answered: [], requests: %{"r1" => {:approval, %{ids: %{run: "run-1"}}}}} =
+    assert %{v: 8, answered: [], requests: %{"r1" => {:approval, %{ids: %{run: "run-1"}}}}} =
              state
 
     {:noreply, state} = ended(%{state | requests: %{}}, "turn-1")
@@ -571,7 +578,7 @@ defmodule HalC2.MuseTest do
         runtime_state(%{v: 5, turn: nil, joined: MapSet.new(["joined"])})
         |> Map.drop([:wakes, :ended])
 
-      assert {:ok, %{v: 7} = state} = ThreadRuntime.code_change(5, v5, nil)
+      assert {:ok, %{v: 8} = state} = ThreadRuntime.code_change(5, v5, nil)
 
       state =
         for id <- ["turn-1", "joined"], reduce: state do
@@ -806,7 +813,7 @@ defmodule HalC2.MuseTest do
                  "completed"
                )
 
-      assert {:file, %{"fileName" => "src/a.ts", "oldStr" => "a", "newStr" => "b"}} =
+      assert {:file, %{"fileName" => "src/a.ts", "oldStr" => "a", "newStr" => "b"} = file} =
                ThreadRuntime.tool(
                  %{
                    "kind" => "toolCall",
@@ -815,6 +822,9 @@ defmodule HalC2.MuseTest do
                  },
                  "completed"
                )
+
+      assert %{"additions" => 1, "deletions" => 1, "diffStr" => "diff --git " <> _ = diff} = file
+      assert diff =~ "-a\n+b\n"
 
       assert {:web,
               %{"patterns" => ["elixir"], "results" => [%{"url" => "https://x", "title" => "X"}]}} =

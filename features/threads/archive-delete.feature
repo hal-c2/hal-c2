@@ -190,7 +190,7 @@ Feature: Archiving and deleting threads
     Then the thread and its worktree are deleted without a question
 
   # Upstream #23900: the worktree was counted as the subagent's and left behind.
-  @backlog @mc
+  @mc
   Scenario: Deleting a thread whose subagents shared its worktree removes the worktree
     Given "Old spike" and the subagents it started are the only threads using its worktree
     And the user chose to always remove orphaned worktrees
@@ -333,7 +333,7 @@ Feature: Archiving and deleting threads
 
 
   # Upstream #29164: deleting an archived thread left its draft, staged uploads and terminal state behind.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Deleting an archived thread clears what it left in the composer and terminal
     Given "Old spike" has unsent text, a staged attachment and an open terminal
     And "Old spike" is archived
@@ -342,7 +342,7 @@ Feature: Archiving and deleting threads
     And its staged attachment is released
 
   # Upstream #29832: deleting a thread left its side chats' drafts and uploads behind.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Deleting a thread clears its side chats' drafts
     Given "Old spike" has a side chat with unsent text and a staged attachment
     When the user deletes "Old spike"
@@ -350,7 +350,7 @@ Feature: Archiving and deleting threads
     And its staged attachment is released
 
   # Upstream #30370: the thread opened after deleting the open one could be a side chat or a subagent.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Deleting the open thread opens another of the project's sidebar threads
     Given the user is viewing "Old spike"
     And the newest other threads in "shop" are a side chat and a subagent run, then "Cart totals"
@@ -358,7 +358,7 @@ Feature: Archiving and deleting threads
     Then "Cart totals" opens
   # Upstream #34199: deleting threads skipped provider sessions that had failed, though such a
   # session can still hold a running provider and its MCP credentials.
-  @backlog @mc
+  @mc
   Scenario: Deleting a thread whose provider session failed lets go of the session
     Given thread "t1" has a provider session that failed but still holds a running provider
     When the project of "t1" is removed and its threads are deleted
@@ -372,7 +372,7 @@ Feature: Archiving and deleting threads
     Then the MC refuses and leaves the thread available to receive the result
 
   # Upstream #36800: deleting a thread with side chats offers to delete its worktree.
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: Side chats being deleted do not prevent offering worktree removal
     Given only a thread and its side chats occupy a worktree
     When the user deletes the parent thread
@@ -402,7 +402,7 @@ Feature: Archiving and deleting threads
 
   # Upstream #30428: opening a project from search or falling back after deleting the open thread
   # could land on a task delegated from a linked environment instead of a normal user thread.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Opening a project or deleting the open thread skips tasks delegated from another environment
     Given a project has both ordinary user threads and a thread delegated from a linked environment
     When the user opens the project from the command palette or deletes the currently open thread

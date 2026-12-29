@@ -80,7 +80,7 @@ Feature: Linking pull requests to threads
 
   # Upstream #22937: Forgejo, Gitea and GitCafe pull request addresses use /pulls/<n>, which
   # discovery did not read a repository from, so their pull requests were never linked.
-  @backlog @mc
+  @mc
   Scenario Outline: A thread finds its branch's pull request on a host that uses /pulls/
     Given the project's remote is on <host>
     And a pull request is opened for "feature/cart" at "<url>"
@@ -91,7 +91,14 @@ Feature: Linking pull requests to threads
       | host                                   | url                                                       |
       | Codeberg                               | https://codeberg.org/team/shop/pulls/42                   |
       | a Forgejo served from a port and path  | http://code.example:3000/forgejo/team/shop/pulls/42/files |
-      | GitCafe                                | https://git.cafe/team/shop/pulls/42                       |
+
+  # The MC reads GitCafe addresses, but asks GitCafe for nothing: it has no provider for it.
+  @backlog @mc
+  Scenario: A thread finds its branch's pull request on GitCafe
+    Given the project's remote is on GitCafe
+    And a pull request is opened for "feature/cart" at "https://git.cafe/team/shop/pulls/42"
+    When the environment looks for pull requests
+    Then "Cart totals" is linked to that pull request
 
   @mc
   Scenario: Archived threads are not linked to new pull requests
@@ -231,7 +238,7 @@ Feature: Linking pull requests to threads
     Then "Cart totals" stays linked to pull request 42
 
   # Upstream #17365: pull request links stay while a reconnect changes the thread's details
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A linked pull request stays shown through a reconnect
     Given "Cart totals" is linked to pull request 42
     When the client reconnects and the thread's title or status has changed meanwhile
@@ -239,7 +246,7 @@ Feature: Linking pull requests to threads
 
   # Upstream #22832: a draft marked ready, or ready turned back to draft, changes nothing else
   # about the pull request, and the sidebar kept showing the old status.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: The sidebar shows a linked pull request leaving draft
     Given "Cart totals" is linked to pull request 42, a draft
     When pull request 42 is marked ready for review

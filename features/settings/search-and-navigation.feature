@@ -259,7 +259,7 @@ Feature: Settings search and navigation
   Rule: Searching settings
 
     # Upstream #35715: find scheduled tasks in Settings search.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: Settings search finds scheduled tasks
       When the user searches settings for "scheduled" and opens Scheduled tasks
       Then the user reaches the scheduled tasks settings

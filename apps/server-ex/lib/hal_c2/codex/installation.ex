@@ -104,7 +104,7 @@ defmodule HalC2.Codex.Installation do
   the PATH runs the thread's next turn, not the copy the thread first started.
   """
   def fingerprint(instance, [exe | _]) do
-    with path when is_binary(path) <- System.find_executable(exe),
+    with path when is_binary(path) <- HalC2.Executable.find(exe),
          {real, _inode, size, mtime, _ctime} <-
            instance |> ProviderCli.target(path) |> ProviderCli.identity() do
       {real, size, mtime}

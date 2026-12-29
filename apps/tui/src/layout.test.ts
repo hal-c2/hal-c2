@@ -9,6 +9,7 @@ import {
   resolveChatColumnLayout,
   resolveChatVerticalLayout,
   resolveSidebarListViewport,
+  sideChatPaneWidth,
   STATUS_ROWS,
 } from "./layout.ts";
 
@@ -30,6 +31,12 @@ describe("responsive chat layout", () => {
     const layout = resolveChatColumnLayout(100, true);
     expect(layout.rightPanelAsMain).toBe(true);
     expect(layout.rightWidth).toBe(0);
+  });
+
+  it("Given a side chat, its pane leaves the one with the prompt a usable column or stays away", () => {
+    expect(sideChatPaneWidth(79)).toBeNull();
+    expect(sideChatPaneWidth(80)).toBe(32);
+    expect(sideChatPaneWidth(200)).toBe(90);
   });
 
   it("Given a full-height sidebar, its item window reserves every chrome row", () => {

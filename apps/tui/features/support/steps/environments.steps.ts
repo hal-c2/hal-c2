@@ -31,11 +31,13 @@ import {
 } from "../settingsWorld.ts";
 import { cellAt, expectColour, textAt } from "../design.ts";
 import { settle, snapshot } from "../world.ts";
-import { runPaletteCommand } from "./controls.steps.ts";
+import { closeClient, runPaletteCommand } from "./controls.steps.ts";
 
 interface EnvironmentsWorld extends LaunchWorld, SettingsWorld {
   local?: FakeMc;
   remote?: FakeMc;
+  /** The server that says it is an environment the client knows. */
+  claimant?: FakeMc;
   /** Addresses on the scenario's network, and the fake MC that answers plain HTTP there. */
   lan?: Record<string, FakeMc>;
   /** Every origin the client asked something of, in order. */
@@ -309,6 +311,176 @@ step("asks for a fresh link", async (ctx: EnvironmentsWorld) => {
   expect(await paneWords(ctx)).not.toContain(CODE);
 });
 
+// --- An address of a known environment ----------------------------------------------
+
+const WORK = { environmentId: "env-work", label: "work" };
+
+step(
+  "a device paired with the environment {string} at {string}",
+  async (ctx: EnvironmentsWorld, label: string, host: string) => {
+    await onThisMachine(ctx);
+    ctx.remote = elsewhere(ctx, { ...WORK, label });
+    await pairedBefore(ctx, ctx.remote, host);
+  },
+);
+
+step(
+  "the user pairs with a link to {string} whose server says it is {string}",
+  async (ctx: EnvironmentsWorld, host: string, label: string) => {
+    ctx.claimant = ctx.lan![host] ?? elsewhere(ctx, { ...WORK, label });
+    ctx.lan = { ...ctx.lan, [host]: ctx.claimant };
+    ctx.claimant.pairingTokens.add(CODE);
+    await openList(ctx);
+    await chooseRow(ctx, "Pair with a pairing link");
+    await fillField(ctx, `http://${host}/pair#token=${CODE}`);
+  },
+);
+
+step(
+  "the pairing is refused and {string} keeps only {string}",
+  async (ctx: EnvironmentsWorld, label: string, host: string) => {
+    expect(status(ctx)).toBe("Could not pair; still on desk.");
+    expect(await paneWords(ctx)).toContain(
+      `says it is an environment this terminal client already knows at http://${host}`,
+    );
+    // The link's secret never left, and nothing it could be used for was kept.
+    expect(ctx.claimant!.tokenExchanges).toBe(0);
+    expect(Object.keys(savedSessions(ctx))).toEqual([`http://${host}`]);
+    expect(ctx.opened).toEqual([]);
+    // Going to it still asks the server it was paired with.
+    expect(await paneWords(ctx)).toContain(`Add an address for ${label}`);
+    await chooseRow(ctx, `http://${host}`);
+    const { bearerToken } = ctx.remote!.sessions[0]!;
+    expect(ctx.opened).toMatchObject([{ origin: `http://${host}`, bearerToken }]);
+  },
+);
+
+step(
+  "{string} is paired again at {string} with the new session",
+  (ctx: EnvironmentsWorld, label: string, host: string) => {
+    const origin = `http://${host}`;
+    expect(ctx.remote!.sessions).toHaveLength(2);
+    const { bearerToken } = ctx.remote!.sessions[1]!;
+    expect(Object.entries(savedSessions(ctx))).toMatchObject([[origin, { bearerToken, label }]]);
+    expect(ctx.opened).toMatchObject([{ origin, bearerToken }]);
+  },
+);
+
+step(
+  "a device paired with an environment at {string}",
+  async (ctx: EnvironmentsWorld, host: string) => {
+    await onThisMachine(ctx);
+    ctx.remote = elsewhere(ctx, WORK);
+    await pairedBefore(ctx, ctx.remote, host);
+  },
+);
+
+step(
+  "the user adds a route to it from its settings with a fresh link at {string}",
+  async (ctx: EnvironmentsWorld, host: string) => {
+    ctx.lan = { ...ctx.lan, [host]: ctx.remote! };
+    ctx.remote!.pairingTokens.add(CODE);
+    await openList(ctx);
+    await chooseRow(ctx, "Add an address for work");
+    await fillField(ctx, `http://${host}/pair#token=${CODE}`);
+  },
+);
+
+step("it connects with the new link's session and its access", (ctx: EnvironmentsWorld) => {
+  const { bearerToken } = ctx.remote!.sessions[1]!;
+  expect(ctx.opened).toMatchObject([{ origin: "http://localhost:3773", bearerToken }]);
+});
+
+step(
+  "the earlier address is kept as a fallback with its own session",
+  async (ctx: EnvironmentsWorld) => {
+    const [first, second] = ctx.remote!.sessions;
+    const earlier = { origin: "http://127.0.0.1:3773", bearerToken: first!.bearerToken };
+    expect(savedSessions(ctx)).toMatchObject({
+      [earlier.origin]: { bearerToken: earlier.bearerToken },
+      "http://localhost:3773": { bearerToken: second!.bearerToken },
+    });
+    // One environment, reached at the address that still answers.
+    await openList(ctx);
+    expect(sectionState(ctx).lines.filter((line) => line.includes("Remove work"))).toHaveLength(1);
+    const gone = elsewhere(ctx, WORK);
+    gone.stop();
+    ctx.lan = { ...ctx.lan, "localhost:3773": gone };
+    ctx.opened!.length = 0;
+    await chooseRow(ctx, "http://localhost:3773");
+    expect(ctx.opened).toMatchObject([earlier]);
+  },
+);
+
+// --- The MCP address of an environment ----------------------------------------------
+
+/** "studio", paired with at `origins` before, whatever `network` lets answer now. */
+async function studioAt(ctx: EnvironmentsWorld, origins: string[]): Promise<void> {
+  // A background may have started a client that knows no environments.
+  if (ctx.app) await closeClient(ctx);
+  await onThisMachine(ctx);
+  const studio = (ctx.remote = elsewhere(ctx, { environmentId: "env-studio", label: "studio" }));
+  for (const origin of origins) {
+    ctx.lan = { ...ctx.lan, [new URL(origin).host]: studio };
+    studio.pairingTokens.add("before");
+    await pairWithEnvironment({
+      pair: { pairingUrl: `${origin}/pair#token=before` },
+      credentialsPath: saved(ctx),
+      addTo: "env-studio",
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        const { pathname, search } = new URL(request.url);
+        return fetch(new Request(studio.origin + pathname + search, request));
+      }) as typeof fetch,
+    });
+  }
+  expect(Object.keys(savedSessions(ctx)).toSorted()).toEqual(origins.toSorted());
+}
+
+step("the user has an environment saved", async (ctx: EnvironmentsWorld) => {
+  await studioAt(ctx, ["http://studio.lan:3773"]);
+});
+
+step(
+  /^the user's environment "studio" is reached over (.+)$/,
+  async (ctx: EnvironmentsWorld, routes: string) => {
+    await studioAt(
+      ctx,
+      [...routes.matchAll(/"([^"]+)"/g)].map(([, origin]) => origin!),
+    );
+    // On this network nothing answers over HTTPS, and plain HTTP does while the MC runs.
+    if (routes.endsWith("neither connected")) ctx.remote!.stop();
+  },
+);
+
+step("the user chooses to copy its MCP address", async (ctx: EnvironmentsWorld) => {
+  await openList(ctx);
+  await chooseRow(ctx, "Copy the MCP address of studio");
+});
+
+step(
+  /^the copied address is on (?:the first ranked of them, )?"([^"]+)"$/,
+  async (ctx: EnvironmentsWorld, origin: string) => {
+    expect(ctx.clipboard).toEqual([`${origin}/mcp`]);
+    expect(status(ctx)).toBe(`Copied ${origin}/mcp.`);
+    expect(await paneWords(ctx)).toContain(`'${origin}/mcp'`);
+  },
+);
+
+step(
+  "the address is copied with an example command for adding it to an agent",
+  async (ctx: EnvironmentsWorld) => {
+    const address = "http://studio.lan:3773/mcp";
+    expect(ctx.clipboard).toEqual([address]);
+    const command = `claude mcp add --transport http hal-c2-studio '${address}' --header "Authorization: Bearer <credential>"`;
+    expect(await paneWords(ctx)).toContain(command);
+    await chooseRow(ctx, "Copy this command");
+    expect(ctx.clipboard).toEqual([address, command]);
+    // The session of this client is no agent's.
+    expect(await paneWords(ctx)).not.toContain(ctx.remote!.sessions[0]!.bearerToken);
+  },
+);
+
 // --- A real client that leaves one environment for another --------------------------
 
 const KEYS = { palette: "\x0b", filter: "\x06", enter: "\r", down: "\x1b[B", escape: "\x1b" };
@@ -415,8 +587,8 @@ step("the client pairs and lists the environment", async (ctx: EnvironmentsWorld
   expect(ctx.remote!.sessions).toMatchObject([{ label: "HAL-C2 TUI", revoked: false }]);
   expect(Object.keys(savedSessions(ctx))).toEqual([ctx.remote!.origin]);
   await openListOnScreen(ctx);
-  await screen(ctx).until("ai-beast");
-  expect(screen(ctx).text()).toMatch(/ai-beast\s+connected/);
+  // Listed as soon as it is paired, first as connecting.
+  await screen(ctx).until(/ai-beast\s+connected/);
   // The link was a secret: it is not left on the screen, in the log or on disk.
   expect(screen(ctx).text()).not.toContain(CODE);
   expect(clientLog(ctx)).not.toContain(CODE);

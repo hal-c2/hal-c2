@@ -29,8 +29,9 @@ defmodule HalC2.Terminal do
 
   require Logger
 
+  alias HalC2.LocalServers.Stop
   alias HalC2.Subprocess.Scopes
-  alias HalC2.Terminal.{History, Hub}
+  alias HalC2.Terminal.{Answers, History, Hub}
 
   @registry HalC2.Terminal.Registry
   @supervisor HalC2.Terminal.Supervisor
@@ -42,6 +43,9 @@ defmodule HalC2.Terminal do
   @stop_ms 5_000
   @quiet_ms 2_000
   @call_timeout 15_000
+  # What a shell started is waited for before and after the shell itself
+  # (`HalC2.LocalServers.Stop`).
+  @stop_all_ms 30_000
   @default_terminal_id "term-1"
   @fallback_shells ~w(/bin/zsh /bin/bash /bin/sh)
   @excluded_env ~w(PORT ELECTRON_RENDERER_PORT ELECTRON_RUN_AS_NODE BINDIR ROOTDIR EMU PROGNAME
@@ -88,6 +92,21 @@ defmodule HalC2.Terminal do
   end
 
   def attach(input, subscriber), do: attach(input, subscriber, input)
+
+  @doc """
+  `attach/2` that opens a new terminal of the MC's own, unless it is there already, its
+  folder is gone or `wanted?` says no: `:unwanted`. The terminal's process asks `wanted?`
+  as the last thing before it starts the shell, holding the folder's lease; the thread's
+  worktree is not made again for it. The third element names the shell (`close_launch/3`).
+  """
+  @spec attach_if(map, pid, (-> boolean)) :: {:ok, map, launch} | :unwanted
+  def attach_if(%{"threadId" => _, "terminalId" => _, "cwd" => cwd} = input, subscriber, wanted?) do
+    HalC2.WorkspaceLease.with_lease(leased_folder(input, cwd), fn ->
+      if check_cwd(cwd) == :ok,
+        do: start_session(input, {:attach_if, input, subscriber, wanted?}),
+        else: :unwanted
+    end)
+  end
 
   # `asked` is the input as the client sent it, to attach with again.
   defp attach(%{"threadId" => thread_id, "terminalId" => terminal_id} = input, subscriber, asked) do
@@ -136,7 +155,14 @@ defmodule HalC2.Terminal do
     :ok
   end
 
-  def write(%{"data" => data} = input), do: with_session(input, &call(&1, {:write, data}))
+  @doc """
+  `terminal.write`: what `client` (a socket, in the input's `:client`) types, or answers a
+  program that asks its terminal something. Several clients show one terminal and each may
+  answer; the program gets one answer (`HalC2.Terminal.Answers`). A writer that names no
+  client is written as given.
+  """
+  def write(%{"data" => data} = input),
+    do: with_session(input, &call(&1, {:write, data, input[:client]}))
 
   @doc """
   `terminal.resize`: the size `owner`'s view of the terminal has room for. A terminal
@@ -207,13 +233,43 @@ defmodule HalC2.Terminal do
   """
   @spec close_idle(String.t(), (-> boolean)) :: :ok
   def close_idle(thread_id, wanted?) do
-    pids =
-      if Process.whereis(@registry),
-        do: Registry.select(@registry, [{{{thread_id, :_}, :"$1", :_}, [], [:"$1"]}]),
-        else: []
-
+    pids = for {_id, pid} <- sessions(thread_id), do: pid
     if pids != [] and wanted?.(), do: Enum.each(pids, &send(&1, {:close_idle, wanted?}))
     :ok
+  end
+
+  @doc """
+  The thread's terminals opened for an action that stops when its thread settles
+  (`stopOnSettle` in the open that started the shell), each with that shell's launch.
+  """
+  @spec stopping_on_settle(String.t()) :: [{String.t(), launch}]
+  def stopping_on_settle(thread_id) do
+    for {id, pid} <- sessions(thread_id),
+        {:ok, launch} <- [ask(pid, :stopping_on_settle)],
+        do: {id, launch}
+  end
+
+  @typedoc "Names one shell of a terminal: each one started in it since has another."
+  @opaque launch :: reference
+
+  @doc """
+  `close/1` for a terminal while its shell is the one `launch` names; one started in it
+  since stays. With `:all` what that shell started ends too, a process that left it
+  included. The terminal's own process does all of it, so no other shell starts meanwhile.
+  """
+  @spec close_launch(map, launch, :shell | :all) :: :ok
+  def close_launch(%{"threadId" => thread_id, "terminalId" => id}, launch, what \\ :shell) do
+    if pid = lookup(thread_id, id), do: ask(pid, {:close_launch, launch, what}, @stop_all_ms)
+    :ok
+  end
+
+  defp sessions(thread_id) do
+    if Process.whereis(@registry),
+      do:
+        Registry.select(@registry, [
+          {{{thread_id, :"$1"}, :"$2", :_}, [], [{{:"$1", :"$2"}}]}
+        ]),
+      else: []
   end
 
   @doc "`terminal.close`: one terminal, or every terminal of the thread without a `terminalId`."
@@ -264,7 +320,7 @@ defmodule HalC2.Terminal do
     receive do
       {:DOWN, ^ref, :process, _, _} -> :ok
     after
-      @call_timeout -> Process.demonitor(ref, [:flush])
+      call_timeout() -> Process.demonitor(ref, [:flush])
     end
   end
 
@@ -329,11 +385,11 @@ defmodule HalC2.Terminal do
   defp via(thread_id, terminal_id), do: {:via, Registry, {@registry, {thread_id, terminal_id}}}
 
   @doc "How long a call to a terminal waits for its reply, in milliseconds."
-  def call_timeout, do: @call_timeout
+  def call_timeout, do: Application.get_env(:hal_c2, :terminal_call_ms, @call_timeout)
 
   # A terminal that just closed is not an error to a caller that raced it.
   defp call(pid, message) do
-    GenServer.call(pid, message, @call_timeout)
+    GenServer.call(pid, message, call_timeout())
   catch
     :exit, {:noproc, _} ->
       {:error, %{"_tag" => "TerminalSessionLookupError", "message" => "terminal closed"}}
@@ -344,8 +400,8 @@ defmodule HalC2.Terminal do
 
   # For a caller that goes on with the next terminal: `:closed` when this one was gone
   # already, or closed before it answered.
-  defp ask(pid, message) do
-    GenServer.call(pid, message, @call_timeout)
+  defp ask(pid, message, timeout \\ call_timeout()) do
+    GenServer.call(pid, message, timeout)
   catch
     :exit, {reason, _} when reason in [:noproc, :normal] -> :closed
   end
@@ -447,7 +503,8 @@ defmodule HalC2.Terminal do
          %{
            "_tag" => "TerminalCwdNotFoundError",
            "cwd" => cwd,
-           "message" => "Terminal cwd does not exist: #{cwd}"
+           "message" => "Terminal cwd does not exist: #{cwd}",
+           "advice" => "Restore the folder #{cwd}, then open the terminal again."
          }}
 
       {:error, reason} ->
@@ -509,6 +566,8 @@ defmodule HalC2.Terminal do
        # Each attached client's last reported size; a shared terminal is as large
        # as the smallest (`fit/2`).
        sizes: %{},
+       # Which client answers the program's questions (`HalC2.Terminal.Answers`).
+       answers: %{},
        # The pid of an attach in flight, told what the attach itself produces
        # as `:hal_c2_terminal_attach` (see `handle_call({:attach, …})`).
        attach_capture: nil,
@@ -517,15 +576,31 @@ defmodule HalC2.Terminal do
        # run (`given_work/1`), and a mark that changes whenever someone uses the terminal.
        shell: nil,
        worked_at: nil,
-       used: nil
+       used: nil,
+       # Changes with every shell started here (`close_launch/3`), and whether this one was
+       # started for an action that stops when the thread settles.
+       launch: nil,
+       stop_on_settle: false
      }}
   end
 
   @impl true
   def handle_call({:open, input}, _from, state) do
-    state = state |> open_session(input) |> used()
+    state = state |> keep_on_settle(input) |> open_session(input) |> used()
     {:reply, {:ok, snapshot(state)}, state}
   end
+
+  def handle_call({:attach_if, input, subscriber, wanted?}, from, %{cwd: nil} = state) do
+    if wanted?.() do
+      {:reply, {:ok, snapshot}, state} = handle_call({:attach, input, subscriber}, from, state)
+      {:reply, {:ok, snapshot, state.launch}, state}
+    else
+      {:stop, :normal, :unwanted, state}
+    end
+  end
+
+  def handle_call({:attach_if, _input, _subscriber, _wanted?}, _from, state),
+    do: {:reply, :unwanted, state}
 
   def handle_call({:starts?, input}, _from, state),
     do: {:reply, attach_starts?(state, input), used(state)}
@@ -543,7 +618,11 @@ defmodule HalC2.Terminal do
 
     # `Map.put/3`, not a strict update: a terminal whose suspend timed out
     # in a hot reload never ran `code_change/3` and has no field yet.
-    state = flush_output(%{state | subscribers: others} |> Map.put(:attach_capture, subscriber))
+    state =
+      %{state | subscribers: others}
+      |> Map.put(:attach_capture, subscriber)
+      |> flush_output()
+      |> keep_on_settle(input)
 
     open? = attach_starts?(state, input)
     state = put_size(state, subscriber, input["cols"], input["rows"])
@@ -579,11 +658,17 @@ defmodule HalC2.Terminal do
   def handle_call({:attach_running, input, subscriber, _refused}, from, state),
     do: handle_call({:attach, Map.delete(input, "cwd"), subscriber}, from, state)
 
-  def handle_call({:write, _data}, _from, %{os_pid: nil} = state),
+  def handle_call({:write, data}, from, state),
+    do: handle_call({:write, data, nil}, from, state)
+
+  def handle_call({:write, _data, _client}, _from, %{os_pid: nil} = state),
     do: {:reply, {:error, not_running_error(state)}, state}
 
-  def handle_call({:write, data}, _from, state) do
-    :ok = :exec.send(state.os_pid, data)
+  def handle_call({:write, data, client}, _from, state) do
+    now = System.monotonic_time(:millisecond)
+    {answers, data} = state |> Map.get(:answers, %{}) |> Answers.take(data, client, now)
+    state = Map.put(state, :answers, answers)
+    if data != "", do: :ok = :exec.send(state.os_pid, data)
     # Enter, or readline's Ctrl-O: the rest only edits the line, or is a client's
     # answer to the shell.
     {:reply, {:ok, nil}, if(data =~ ~r/[\r\n\x0F]/, do: given_work(state), else: state)}
@@ -614,7 +699,7 @@ defmodule HalC2.Terminal do
       state
       |> stop_shell()
       |> launch_context(input)
-      |> Map.update!(:history, &History.clear/1)
+      |> Map.put(:history, History.new())
       |> start_shell("restarted")
 
     {:reply, {:ok, snapshot(state)}, state}
@@ -625,6 +710,24 @@ defmodule HalC2.Terminal do
     persist(state)
     {:reply, :ok, %{state | persist_timer: nil}}
   end
+
+  def handle_call(:stopping_on_settle, _from, %{stop_on_settle: true} = state),
+    do: {:reply, {:ok, state.launch}, state}
+
+  def handle_call(:stopping_on_settle, _from, state), do: {:reply, :no, state}
+
+  def handle_call({:close_launch, launch, :shell}, _from, %{launch: launch} = state),
+    do: {:stop, :normal, :ok, state |> stop_shell() |> retire(false)}
+
+  def handle_call({:close_launch, launch, :all}, _from, %{launch: launch} = state) do
+    Stop.started_in(state.thread_id, state.terminal_id)
+    state = stop_shell(state)
+    # What its shell started again meanwhile.
+    Stop.left_by(state.thread_id, state.terminal_id)
+    {:stop, :normal, :ok, retire(state, false)}
+  end
+
+  def handle_call({:close_launch, _launch, _what}, _from, state), do: {:reply, :ok, state}
 
   def handle_call({:close, delete_history}, _from, state) do
     {:stop, :normal, {:ok, nil}, state |> stop_shell() |> retire(delete_history)}
@@ -638,7 +741,7 @@ defmodule HalC2.Terminal do
 
       {ref, subscribers} ->
         Process.demonitor(ref, [:flush])
-        {:noreply, %{state | subscribers: subscribers} |> drop_size(subscriber)}
+        {:noreply, %{state | subscribers: subscribers} |> gone(subscriber)}
     end
   end
 
@@ -680,7 +783,7 @@ defmodule HalC2.Terminal do
   def handle_info({:DOWN, ref, :process, pid, _}, state) do
     case state.subscribers do
       %{^pid => ^ref} ->
-        {:noreply, %{state | subscribers: Map.delete(state.subscribers, pid)} |> drop_size(pid)}
+        {:noreply, %{state | subscribers: Map.delete(state.subscribers, pid)} |> gone(pid)}
 
       _ ->
         {:noreply, state}
@@ -739,6 +842,10 @@ defmodule HalC2.Terminal do
     end
   end
 
+  # `HalC2.Orchestration.SettleAction` stops it with what it left running.
+  def handle_info({:close_idle, _wanted?}, %{stop_on_settle: true} = state),
+    do: {:noreply, state}
+
   # Lines typed while the process list was read are in the mailbox by now. The second
   # message is behind them, so it is handled once they are, and finds `used` changed.
   def handle_info({:close_idle, wanted?}, %{os_pid: os_pid, shell: shell} = state)
@@ -758,13 +865,25 @@ defmodule HalC2.Terminal do
 
   def handle_info(_other, state), do: {:noreply, state}
 
-  # A terminal from before the attach capture, the client sizes or `close_idle/2` has no
-  # field for them; without a `shell` the last leaves it open.
+  # A terminal from before the attach capture, the client sizes, `close_idle/2` or
+  # `close_launch/3` has no field for them; without a `shell` the third leaves it open. The
+  # answers are read with a default instead, a suspend that timed out never getting here.
   @impl true
   def code_change(_old, state, _extra),
     do:
       {:ok,
-       Map.merge(%{attach_capture: nil, sizes: %{}, shell: nil, worked_at: nil, used: nil}, state)}
+       Map.merge(
+         %{
+           attach_capture: nil,
+           sizes: %{},
+           shell: nil,
+           worked_at: nil,
+           used: nil,
+           launch: make_ref(),
+           stop_on_settle: false
+         },
+         state
+       )}
 
   @impl true
   def terminate(_reason, state) do
@@ -835,7 +954,7 @@ defmodule HalC2.Terminal do
           state
           |> stop_shell()
           |> launch_context(input)
-          |> Map.update!(:history, &History.clear/1)
+          |> Map.put(:history, History.new())
           |> schedule_persist()
 
         state.cwd == nil ->
@@ -861,7 +980,14 @@ defmodule HalC2.Terminal do
         )
   end
 
-  # A new shell is as large as the smallest attached client too.
+  # The running shell goes on for something else than the action it was started for.
+  defp keep_on_settle(state, %{"stopOnSettle" => false}),
+    do: Map.put(state, :stop_on_settle, false)
+
+  defp keep_on_settle(state, _input), do: state
+
+  # A new shell is as large as the smallest attached client too. `Map.merge/2` for the
+  # fields a terminal that missed `code_change/3` has not got.
   defp launch_context(state, input) do
     {cols, rows} = fit(state, input)
 
@@ -873,6 +999,7 @@ defmodule HalC2.Terminal do
         cols: cols,
         rows: rows
     }
+    |> Map.merge(%{launch: make_ref(), stop_on_settle: input["stopOnSettle"] == true})
   end
 
   defp env_input(input) do
@@ -1036,6 +1163,12 @@ defmodule HalC2.Terminal do
 
   defp put_size(state, _pid, _cols, _rows), do: state
 
+  # A client left: its size no longer counts, and another answers the program.
+  defp gone(state, pid) do
+    answers = state |> Map.get(:answers, %{}) |> Answers.leave(pid)
+    state |> Map.put(:answers, answers) |> drop_size(pid)
+  end
+
   # A client that left no longer holds the terminal small.
   defp drop_size(state, pid) do
     sizes = Map.get(state, :sizes, %{})
@@ -1188,21 +1321,24 @@ defmodule HalC2.Terminal do
   """
   def shell, do: Enum.find(shells(), &File.exists?(hd(&1)))
 
+  @doc "What a shell's program goes by, whatever its folder: `pwsh`, `cmd`, `nu`, `zsh`."
+  def shell_name(program) do
+    program
+    |> Path.basename()
+    |> String.downcase()
+    |> String.replace_suffix(".exe", "")
+  end
+
   # How a startup command is handed to the shell that will run it: PowerShell
-  # takes `-Command`, cmd `/c`, and POSIX shells `-ic`. No command, no extras.
+  # takes `-Command`, cmd `/c`, Nushell `-c` with the login flag that makes it read its
+  # config, and POSIX shells `-ic`. No command, no extras.
   defp command_argv(shell, nil), do: shell
 
   defp command_argv(shell, command) do
-    name =
-      shell
-      |> hd()
-      |> Path.basename()
-      |> String.downcase()
-      |> String.replace_suffix(".exe", "")
-
-    case name do
+    case shell_name(hd(shell)) do
       name when name in ["pwsh", "powershell"] -> shell ++ ["-Command", command]
       "cmd" -> shell ++ ["/c", command]
+      "nu" -> shell ++ ["-l", "-c", command]
       _posix -> shell ++ ["-ic", command]
     end
   end
@@ -1218,7 +1354,7 @@ defmodule HalC2.Terminal do
   # the first installed, by the name it is on the path under.
   defp windows_shells do
     for name <- ~w(pwsh powershell cmd),
-        path = System.find_executable(name),
+        path = HalC2.Executable.find(name),
         path != nil,
         do: [path]
   end

@@ -201,14 +201,42 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
   # Codex lost the conversation: its app-server is gone, and the new one cannot find it.
   step "the next run of {string} cannot resume its provider conversation",
        %{args: [thread]} = context do
+    context = context |> lose_codex(thread) |> run(thread, "Carry on")
+    assert %{"status" => "completed"} = World.latest_run(context, thread)
+    context
+  end
+
+  step "the provider's conversation of the thread can no longer be resumed", context do
+    context |> lose_codex("t1") |> Map.merge(%{provider: "codex", thread: "t1"})
+  end
+
+  # Clients word a `handoff` item that stands as "Context handoff".
+  step "the thread marks \"Context handoff\" above it", context do
+    {items, context} = World.timeline(context, "t1")
+    # The order clients show them in.
+    items = Enum.sort_by(items, &{&1["ordinal"], &1["id"]})
+    run = World.latest_run(context, "t1")["id"]
+    assert [%{"runId" => ^run, "status" => "completed"}] = Enum.filter(items, &handoff?/1)
+    at = Enum.find_index(items, &handoff?/1)
+    assert %{"type" => "user_message", "text" => "hello"} = Enum.at(items, at + 1)
+    context
+  end
+
+  step "the agent continues from a summary of the thread", context do
+    # In a new conversation, which holds nothing but what it is handed.
+    assert %{"status" => "completed"} = World.latest_run(context, "t1")
+    assert_history_before(context, "hello")
+  end
+
+  defp handoff?(item), do: item["type"] == "handoff"
+
+  defp lose_codex(context, thread) do
     {_, runtime} = World.codex_runtime(context, thread)
     ref = Process.monitor(runtime.conn)
     os_pid = HalC2.Subprocess.os_pid(:sys.get_state(runtime.conn).sub)
     {_, 0} = System.cmd("kill", ["-9", Integer.to_string(os_pid)])
     assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
     World.put_os_env("FAKE_CODEX_RESUME_ERROR", "no rollout found for thread id")
-    context = run(context, thread, "Carry on")
-    assert %{"status" => "completed"} = World.latest_run(context, thread)
     context
   end
 
@@ -466,6 +494,41 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     usage = await_usage(context, thread, 160_000)
     assert %{"usedTokens" => 160_000, "maxTokens" => 200_000} = usage
     context |> end_turn(thread) |> Map.put(:usage_before, usage)
+  end
+
+  step "a thread previously ran turns on one provider that reported turn token usage", context do
+    context = context |> World.running_turn("t1") |> report_usage(160_000)
+    usage = await_usage(context, "t1", 160_000)
+    context |> end_turn("t1") |> Map.put(:usage_before, usage)
+  end
+
+  step "the thread switches to a different provider whose conversation has not reported usage yet",
+       context do
+    context = switch(context, "t1", "claudeAgent", @models["claudeAgent"])
+    assert {:ok, _} = context.reply
+    run(context, "t1", "Carry on")
+  end
+
+  # A client's meter reads the usage of the thread's active provider thread.
+  step "the context meter reflects only the active provider thread's usage instead of the retired provider's count",
+       context do
+    state = World.state(context, "t1")
+    [thread] = HalC2.StreamState.list(state, "thread")
+    run = state |> HalC2.StreamState.list("run") |> Enum.max_by(& &1["ordinal"])
+    provider_threads = state.entities["provider-thread"]
+
+    assert %{"providerInstanceId" => "claudeAgent"} =
+             active = provider_threads[thread["activeProviderThreadId"]]
+
+    assert active["id"] == run["providerThreadId"]
+    assert active["contextUsage"] == nil
+
+    # Codex's count stays Codex's, for when the thread goes back to it.
+    assert [%{"providerInstanceId" => "codex", "contextUsage" => usage}] =
+             provider_threads |> Map.delete(active["id"]) |> Map.values()
+
+    assert usage == context.usage_before
+    context
   end
 
   step "the user changes {string} to another model on the same provider",
@@ -1648,10 +1711,9 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     |> Map.put(:window, window || 128_000)
   end
 
+  # Cursor's scenario (`cursor_steps.exs`) hands over a thread of its own.
   step "the conversation is handed over with a new message", context do
-    context = switch(context, context.thread, "codex", @models["codex"])
-    assert {:ok, _} = context.reply
-    run(context, context.thread, "Carry on")
+    hand_over(context)
   end
 
   # What Codex holds is what its conversation had, unless the run started a new one.
@@ -3034,6 +3096,14 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     |> Enum.find_value(
       &(&1["providerInstanceId"] == "claudeAgent" && get_in(&1, ["nativeThreadRef", "nativeId"]))
     )
+  end
+
+  defp hand_over(%{hand_over: hand_over} = context), do: hand_over.(context)
+
+  defp hand_over(context) do
+    context = switch(context, context.thread, "codex", @models["codex"])
+    assert {:ok, _} = context.reply
+    run(context, context.thread, "Carry on")
   end
 
   defp switch(context, thread, provider, model) do

@@ -8,8 +8,9 @@ defmodule HalC2.OpenCodePlacementPropTest do
   Whatever the order, every OpenCode the placement starts is contained exactly when the
   thread's project asks for the sandbox, and reads the project's own configuration
   exactly when the project is trusted; the other project always asks for the opposite.
-  Where the sandbox cannot be made none is started, and the thread comes with a note of
-  why instead of its session. Where a later step of the import fails, OpenCode is started
+  Where the sandbox cannot be made none is started, and neither is git: the thread comes to
+  the project's checkout, with a note of why instead of its session and one of the worktree
+  it did not get. Where a later step of the import fails, OpenCode is started
   the same way to take the session back, and none is left.
   """
 
@@ -78,6 +79,15 @@ defmodule HalC2.OpenCodePlacementPropTest do
     ask(%{project => placement.sandbox, other => not placement.sandbox})
     trust(project, placement.trusted)
     trust(other, not placement.trusted)
+
+    # The laptop can read its own checkout, whatever this machine lacks.
+    Application.put_env(:hal_c2, :bwrap_paths, FakeBwrap.programs(home))
+
+    archive =
+      OpenCodeArchive.build(home, root(home, project), "th-#{n}", placement.version,
+        worktree: placement.in == :worktree
+      )
+
     missing = FakeBwrap.missing()
     if placement.bwrap, do: Application.put_env(:hal_c2, :bwrap_paths, FakeBwrap.programs(home))
     refused? = placement.sandbox and not placement.bwrap
@@ -87,12 +97,6 @@ defmodule HalC2.OpenCodePlacementPropTest do
     File.mkdir_p!(store)
     command = FakeBwrap.logged(OpenCodeArchive.agent(store, placement.version), log)
     HalC2.Prop.put_env(:acp_commands, %{"opencode" => command})
-
-    archive =
-      OpenCodeArchive.build(home, root(home, project), "th-#{n}", placement.version,
-        worktree: placement.in == :worktree
-      )
-
     Machines.refuse_changes(if(placement.fails, do: "th-#{n}"))
     imported = ThreadArchive.import_archive(archive, project: project)
     Machines.refuse_changes(nil)
@@ -105,9 +109,15 @@ defmodule HalC2.OpenCodePlacementPropTest do
           start <- FakeBwrap.starts(log, path),
           do: start
 
-    # A refused start and a failed import together leave no trace of the folder.
-    worktree? = placement.in == :worktree and not (refused? and placement.fails)
-    notes = if refused?, do: ["OpenCode's session was not carried. #{missing}"], else: []
+    worktree? = placement.in == :worktree and not refused?
+
+    no_worktree =
+      "Cart could not get its own worktree on the branch feature-th-#{n} in #{project} on " <>
+        "#{ThreadArchive.label()}; it works in the project's checkout."
+
+    notes =
+      if(refused? and placement.in == :worktree, do: [no_worktree], else: []) ++
+        if refused?, do: ["OpenCode's session was not carried. #{missing}"], else: []
 
     answer =
       if placement.fails,

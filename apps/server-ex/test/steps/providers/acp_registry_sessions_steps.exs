@@ -220,7 +220,7 @@ defmodule HalC2.Steps.Providers.AcpRegistrySessions do
   # They came all along (`loadKeeps`): had they counted, the load would have run to its own
   # limit, and the turn onto a new session.
   step "updates of other sessions and keep-alive chunks do not count as activity", context do
-    assert [_] = Acp.requests(context, "acme", "session/new")
+    assert [_] = Acp.session_requests(context, "acme", "session/new")
     session = context |> prompts() |> session_ids() |> hd()
     chunk = &%{"sessionId" => &1, "update" => said(&2)}
     refute SessionOpening.replays?(chunk.("someone-else", "elsewhere"), session)
@@ -274,7 +274,7 @@ defmodule HalC2.Steps.Providers.AcpRegistrySessions do
     ctx = context |> acme(Map.merge(%{"deaf" => true}, control)) |> run_on_acme("wait")
     File.write!(unheard(ctx), "")
     await_prompted(ctx)
-    [%{"pid" => pid}] = Acp.launches(ctx, "acme")
+    [%{"pid" => pid}] = Acp.session_launches(ctx, "acme")
     kill_on_exit(pid)
     Map.put(ctx, :agent_pid, pid)
   end
@@ -286,7 +286,7 @@ defmodule HalC2.Steps.Providers.AcpRegistrySessions do
     assert HalC2.Acp.cancel_timeout() == 10_000
     World.put_app_env(:acp_cancel_timeout_ms, 300)
     File.write!(unheard(context), "")
-    [%{"pid" => pid}] = Acp.launches(context, "acme")
+    [%{"pid" => pid}] = Acp.session_launches(context, "acme")
     assert {:ok, _} = interrupt(context)
     Map.merge(context, %{provider: "acme", agent_pid: pid})
   end
@@ -334,9 +334,9 @@ defmodule HalC2.Steps.Providers.AcpRegistrySessions do
   end
 
   step "a new agent process is started and the same session is loaded into it", context do
-    assert [_, %{"pid" => pid}] = Acp.launches(context, "acme")
+    assert [_, %{"pid" => pid}] = Acp.session_launches(context, "acme")
     assert pid != context.agent_pid
-    assert [_] = Acp.requests(context, "acme", "session/new")
+    assert [_] = Acp.session_requests(context, "acme", "session/new")
     [first | _] = context |> prompts() |> session_ids()
     assert [^first] = context |> Acp.requests("acme", "session/load") |> session_ids()
     context
@@ -373,7 +373,7 @@ defmodule HalC2.Steps.Providers.AcpRegistrySessions do
     assert [%{"status" => "interrupted"}] = Acp.await_runs(thread(context), 1)
     await_exit(context.agent_pid)
     assert [_] = results(context)
-    assert [_] = Acp.launches(context, "acme")
+    assert [_] = Acp.session_launches(context, "acme")
     refute Enum.any?(items(context), &(&1["type"] == "error"))
     context
   end
@@ -432,7 +432,7 @@ defmodule HalC2.Steps.Providers.AcpRegistrySessions do
         {helper["helper"], helper["pid"]}
       end
 
-    [%{"pid" => agent}] = Acp.launches(ctx, "acme")
+    [%{"pid" => agent}] = Acp.session_launches(ctx, "acme")
     Map.merge(ctx, %{helpers: helpers, agent_pid: agent, end_session: &end_session/1})
   end
 

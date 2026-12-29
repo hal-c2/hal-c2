@@ -217,9 +217,9 @@ Feature: A thread hears when a pull request it owns needs attention
     And the message says "It was merged."
     And the message does not say "left the merge queue"
 
-  # The snapshot carries whether the pull request is in the queue; the clients do not
-  # show it yet.
-  @backlog @shared
+  # The snapshot carries whether the pull request is in the queue; the desktop and the phone
+  # do not show it yet.
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A client shows that a linked pull request is in the merge queue
     When it enters the merge queue and the MC reads "acme/app#12" again
     Then the client shows "acme/app#12" as in the merge queue on thread "t1"
@@ -690,7 +690,7 @@ Feature: A thread hears when a pull request it owns needs attention
     And if all of them have become stale before promotion, the queued wake is cancelled
 
   # Upstream #37032: PR watch wakes quote a bot comment's text, not its HTML.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A review wake quotes the bot's words
     Given a review bot starts a comment with a long HTML badge followed by a warning about `Promise<void>`
     When the comment wakes the thread

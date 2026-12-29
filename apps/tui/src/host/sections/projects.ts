@@ -1,13 +1,20 @@
-import type { HalC2ProjectFile, ProjectScript, ProjectScriptIcon } from "@hal-c2/contracts";
+import type {
+  HalC2ProjectFile,
+  ProjectScript,
+  ProjectScriptIcon,
+  ServerProvider,
+} from "@hal-c2/contracts";
 
 import { projectLabel, type TuiProjectShell } from "../../orchestrationV2Adapter.ts";
 import {
+  actionTimes,
   importableProjectActions,
   nextProjectActionId,
   PROJECT_ACTION_ICONS,
   projectActionFromFile,
   readProjectFile,
   validateProjectAction,
+  withSettleAction,
 } from "../../projectActions.ts";
 import {
   checkoutsOf,
@@ -16,6 +23,7 @@ import {
   organizeProjects,
   renameCheckouts,
 } from "../projectCheckouts.ts";
+import { idOnItsMachine, providerSwitches, withProviderSwitch } from "../../projectProviders.ts";
 import { soleProjectScope } from "../../store.ts";
 import type { PaletteCommand } from "../paletteState.ts";
 import type {
@@ -24,6 +32,8 @@ import type {
   SectionPage,
   SettingsSection,
 } from "../settingsSections.ts";
+import { printable } from "../../controlCharacters.ts";
+import { providerName } from "../../models.ts";
 import { changeSettings, errorText, type Machine, plural, readSettings } from "./shared.ts";
 
 type ShellProject = NonNullable<
@@ -127,6 +137,8 @@ export function projectsSection(
 ): SettingsSection {
   const { client, store } = host;
   let view: View = { kind: "list" };
+  /** The machine whose projects are listed, kept until the user picks another; null is all. */
+  let machineId: string | null = null;
   let unsubscribe: (() => void) | null = null;
   // Each project's hal-c2.json as last read (null: none, or not valid).
   const files = new Map<string, HalC2ProjectFile | null>();
@@ -138,12 +150,14 @@ export function projectsSection(
   let settingsMachineKey: string | null = null;
   let settingsOffline = false;
   let settingsGeneration = 0;
+  /** The providers of that MC; null until it lists them. */
+  let providers: ReadonlyArray<ServerProvider> | null = null;
+  let switchSaves: Promise<void> = Promise.resolve();
+  let pendingSwitches = 0;
 
   const projects = (): ReadonlyArray<ShellProject> => store.getState().shell?.projects ?? [];
   const project = (id: string) => projects().find((candidate) => candidate.id === id) ?? null;
   const scriptsOf = (target: ShellProject): ReadonlyArray<ProjectScript> => target.scripts ?? [];
-  const threadCount = (id: string) =>
-    (store.getState().shell?.threads ?? []).filter((thread) => thread.projectId === id).length;
 
   /**
    * The MC that owns `target`: this machine when alone or matching the cluster's
@@ -164,16 +178,6 @@ export function projectsSection(
       host: null,
     };
   };
-
-  /**
-   * The project's id on its own MC: `makeClusterClient` prefixes peer projects
-   * with `${machineId}:` in the merged shell, while each MC keys
-   * `projectSettingsOverrides` by its own unprefixed id.
-   */
-  const ownProjectId = (target: ShellProject, machine: Machine): string =>
-    !machine.local && target.id.startsWith(`${machine.id}:`)
-      ? target.id.slice(machine.id.length + 1)
-      : target.id;
 
   /** The project the user is in: the open thread's, the list's scope, or the only one. */
   const currentProject = (): ShellProject | null => {
@@ -210,6 +214,7 @@ export function projectsSection(
       settings = undefined;
       settingsError = null;
       settingsMachineKey = machineKey;
+      providers = null;
     }
     if (!machine.online) {
       settings = null;
@@ -219,10 +224,21 @@ export function projectsSection(
       return Promise.resolve();
     }
     settingsOffline = false;
+    void host.track(
+      client.getServerConfig(target.workspaceRoot, target.id).then(
+        (config) => {
+          if (settingsMachineKey !== machineKey) return;
+          providers = config.providers ?? [];
+          host.refresh();
+        },
+        () => undefined,
+      ),
+    );
     return host.track(
       readSettings(client, machine).then(
         (document) => {
-          if (asked !== settingsGeneration) return;
+          // One read before a switch was saved would show it back for a moment.
+          if (asked !== settingsGeneration || pendingSwitches > 0) return;
           settings = document.settings;
           settingsError = null;
           host.refresh();
@@ -243,7 +259,7 @@ export function projectsSection(
       host.status(`${machine.label} is offline.`, "warning");
       return;
     }
-    const projectId = ownProjectId(target, machine);
+    const projectId = idOnItsMachine(target);
     void host.track(
       changeSettings(client, machine, (current) => {
         const overrides = overridesOf(current);
@@ -272,7 +288,7 @@ export function projectsSection(
     if (settings === undefined) {
       return [{ kind: "row", id: "environment", label: "Project environment", value: "…" }];
     }
-    const { source, file } = environmentOf(settings, ownProjectId(target, machine));
+    const { source, file } = environmentOf(settings, idOnItsMachine(target));
     const rows: SectionItem[] = [
       {
         kind: "row",
@@ -341,7 +357,7 @@ export function projectsSection(
     }
 
     if (settings === undefined) return [];
-    const own = sandboxOf(settings, ownProjectId(target, machine));
+    const own = sandboxOf(settings, idOnItsMachine(target));
     const tier: SandboxTier = stateTier ?? own.tier;
     const reason = tier === "off" ? "" : (state?.reason ?? "");
     const { hosts } = own;
@@ -388,6 +404,67 @@ export function projectsSection(
           : "Agents write only to the thread's checkout and reach only their provider, the git forges over HTTPS and the hosts you allow. A machine that cannot sandbox fails the turn and says why.",
     });
     return rows;
+  };
+
+  /**
+   * Switch `instance` for every checkout the project has on this machine, or hand it back to
+   * the environment (null). Shown at once; the presses are saved in their order, and what the
+   * MC then holds is read once the last is done.
+   */
+  const switchProvider = (target: ShellProject, instance: string, enabled: boolean | null) => {
+    const machine = machineFor(target);
+    const ids = checkoutsOf(projects(), target)
+      .filter((row) => row.machineId === target.machineId)
+      .map(idOnItsMachine);
+    const change = (current: Settings) => withProviderSwitch(current, ids, instance, enabled);
+    if (settings) settings = change(settings);
+    pendingSwitches += 1;
+    host.refresh();
+    switchSaves = switchSaves
+      .then(() => changeSettings(client, machine, change))
+      .then(
+        () => undefined,
+        (cause: unknown) =>
+          host.status(`Could not save the provider switch: ${errorText(cause)}`, "error"),
+      )
+      .then(() => {
+        pendingSwitches -= 1;
+        const shown = view.kind === "list" ? null : project(view.projectId);
+        if (pendingSwitches === 0 && shown) return readEnvironment(shown);
+      });
+    void host.track(switchSaves);
+  };
+
+  const providerRows = (target: ShellProject): SectionItem[] => {
+    if (!settings || !providers?.length || !machineFor(target).online) return [];
+    const switches = providerSwitches(settings, idOnItsMachine(target));
+    return [
+      { kind: "blank" },
+      { kind: "heading", text: "Providers" },
+      ...providers.flatMap((provider): SectionItem[] => {
+        const id = provider.instanceId;
+        const own = switches[id];
+        const enabled = own ?? provider.enabled !== false;
+        const name = printable(providerName(provider));
+        const row: SectionItem = {
+          kind: "row",
+          id: `provider-${id}`,
+          label: name,
+          value: `${enabled ? "On" : "Off"}${own === undefined ? "" : " · this project"}`,
+          run: () => switchProvider(target, id, !enabled),
+        };
+        if (own === undefined) return [row];
+        return [
+          row,
+          {
+            kind: "row",
+            id: `provider-clear-${id}`,
+            label: `Clear project override: ${name}`,
+            run: () => switchProvider(target, id, null),
+          },
+        ];
+      }),
+    ];
   };
 
   const saveScripts = (
@@ -442,6 +519,7 @@ export function projectsSection(
     const chosen = names === null ? offered : offered.filter((entry) => names.includes(entry.name));
     if (chosen.length === 0) return;
     const scripts = [...scriptsOf(target)];
+    const had = scripts.length;
     for (const entry of chosen) {
       scripts.push(
         projectActionFromFile(
@@ -453,9 +531,11 @@ export function projectsSection(
         ),
       );
     }
+    // As the MC does: the first that comes with the mark takes it.
+    const onSettle = scripts.slice(had).find((script) => script.runOnSettle);
     saveScripts(
       target,
-      scripts,
+      onSettle ? withSettleAction(scripts, onSettle.id, true) : scripts,
       chosen.length === 1
         ? `Imported ${chosen[0]!.name}.`
         : `Imported ${plural(chosen.length, "action")}.`,
@@ -467,8 +547,29 @@ export function projectsSection(
     if (projects().length === 0) {
       items.push({ kind: "note", text: "No projects yet. Add one from the command palette." });
     }
+    const machines = store.getState().shell?.machines ?? [];
+    // A chosen machine that has left the cluster: every machine's again.
+    const only = machines.find((machine) => machine.id === machineId) ?? null;
+    if (machines.length > 1) {
+      items.push({
+        kind: "row",
+        id: "machine",
+        label: "Machine",
+        value: only?.label ?? "All machines",
+        run: () => {
+          machineId = machines[only ? machines.indexOf(only) + 1 : 0]?.id ?? null;
+          host.refresh();
+        },
+      });
+    }
     const { pickable, pinned, archived } = organizeProjects(projects());
-    for (const entry of [...pickable, ...archived]) {
+    const listed = [...pickable, ...archived].filter(
+      (entry) => only === null || (entry.machineId ?? machines[0]!.id) === only.id,
+    );
+    if (only && listed.length === 0) {
+      items.push({ kind: "note", text: `No projects on ${only.label}.` });
+    }
+    for (const entry of listed) {
       items.push({
         kind: "row",
         id: `project-${entry.id}`,
@@ -518,6 +619,23 @@ export function projectsSection(
     };
   };
 
+  /** The model new threads here start on, as the project's MC says it; an older one does not. */
+  const modelRow = (target: ShellProject): SectionItem[] => {
+    const model = target.newThreadFallback?.defaultModelSelection ?? target.newThreadModelSelection;
+    if (!model) return [];
+    const provider = providers?.find(({ instanceId }) => instanceId === model.instanceId);
+    const name = provider?.models.find(({ slug }) => slug === model.model)?.name ?? model.model;
+    const account = provider ? providerName(provider) : model.instanceId;
+    return [
+      {
+        kind: "row",
+        id: "model",
+        label: "Default model",
+        value: printable(`${account} · ${name}`),
+      },
+    ];
+  };
+
   const organizeRows = (target: ShellProject): SectionItem[] =>
     organizeActions(checkoutsOf(projects(), target), options.keepsOrganization).map((action) => ({
       kind: "row",
@@ -561,8 +679,10 @@ export function projectsSection(
       },
       ...organizeRows(target),
       workspaceRow(target),
+      ...modelRow(target),
       ...environmentRows(target),
       ...sandboxRows(target),
+      ...providerRows(target),
       { kind: "blank" },
       { kind: "heading", text: "Actions" },
     ];
@@ -578,7 +698,7 @@ export function projectsSection(
         kind: "row",
         id: `action-${script.id}`,
         label: script.name,
-        value: script.runOnWorktreeCreate ? `${script.command} · setup script` : script.command,
+        value: `${script.command}${actionTimes(script)}`,
         run: () => {
           view = { kind: "action", projectId: target.id, actionId: script.id };
           host.refresh();
@@ -644,6 +764,9 @@ export function projectsSection(
         scriptsOf(target).map((entry) => (entry.id === script.id ? { ...entry, ...patch } : entry)),
         done,
       );
+    const settler = scriptsOf(target).find(
+      (entry) => entry.runOnSettle && entry.id !== script.id,
+    )?.name;
     const edit = (field: "name" | "command", label: string) =>
       host.ask({ label, value: script[field] }, (text) => {
         const problem = validateProjectAction({ ...script, [field]: text });
@@ -692,6 +815,39 @@ export function projectsSection(
                 ]!,
               },
               "Action saved.",
+            ),
+        },
+        {
+          kind: "row",
+          id: "run-on-settle",
+          label: "Run when a thread settles",
+          value: script.runOnSettle
+            ? "On · in the thread's worktree"
+            : settler
+              ? `Off · ${printable(settler)} runs then`
+              : "Off",
+          run: () => {
+            const runs = !script.runOnSettle;
+            saveScripts(
+              target,
+              withSettleAction(scriptsOf(target), script.id, runs),
+              !runs
+                ? `${script.name} no longer runs when a thread settles.`
+                : `${script.name} runs when a thread settles${settler ? `; ${settler} no longer does` : ""}.`,
+            );
+          },
+        },
+        {
+          kind: "row",
+          id: "stop-on-settle",
+          label: "Stop when its thread settles",
+          value: script.stopOnSettle ? "On · in a terminal of its own" : "Off",
+          run: () =>
+            change(
+              { stopOnSettle: !script.stopOnSettle },
+              script.stopOnSettle
+                ? `${script.name} keeps running when its thread settles.`
+                : `${script.name} stops when its thread settles, from its next run.`,
             ),
         },
         { kind: "blank" },
@@ -795,7 +951,7 @@ export function projectsSection(
         id: "section.projects",
         title: "Projects",
         keywords:
-          "project settings actions scripts remove folder pin archive unarchive environment dotenv mise direnv",
+          "project settings providers actions scripts remove folder pin archive unarchive environment dotenv mise direnv",
         action: "section.open",
         payload: { id: "projects" },
       },
@@ -847,6 +1003,7 @@ export function projectsSection(
       settings = undefined;
       settingsError = null;
       settingsMachineKey = null;
+      providers = null;
       settingsOffline = false;
       settingsGeneration += 1;
     },

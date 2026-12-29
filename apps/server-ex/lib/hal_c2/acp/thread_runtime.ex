@@ -38,20 +38,20 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, Handoff, NativeSubagent}
-  alias HalC2.Orchestration.{ToolImages, TurnWriter}
+  alias HalC2.Orchestration.{FileDiff, ToolImages, TurnWriter}
   alias HalC2.Acp.Antigravity.{ClientFiles, EditDiff, Reads, Silence, TurnRecord}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
   alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy, Elicitation, UpdateShape, UrlAuth}
-  alias HalC2.Acp.Devin
+  alias HalC2.Acp.{Devin, FilePatch}
   alias HalC2.Acp.Form
   alias HalC2.Acp.{GrokSkills, GrokWork}
   alias HalC2.Acp.Kimi
-  alias HalC2.Acp.ModelOptions
+  alias HalC2.Acp.{ModeCap, ModelOptions}
   alias HalC2.Acp.OpenCode
   alias HalC2.Acp.{OwnTools, Progress, PromptErrors, PromptUsage, SessionOpening, SessionSignIn}
   alias HalC2.Projection.BackgroundWork
 
-  @state_version 29
+  @state_version 30
 
   # How many ended tasks of Grok's keep their turn item for a late result.
   @ended_tasks 128
@@ -149,6 +149,23 @@ defmodule HalC2.Acp.ThreadRuntime do
       nil -> {:error, "no active ACP turn in this thread"}
       pid -> HalC2.RuntimeStop.call(pid, {:interrupt, run_id}, 15_000)
     end
+  end
+
+  @doc """
+  Marks (`awaited`) or clears the mark on background commands of OpenCode 2, named by the
+  shell ids it showed its agent: one it waits on holds the thread Working, and its end wakes
+  the thread. Answers the ids that name running commands; `:unsupported` for another agent.
+  """
+  @spec await_background(String.t(), [String.t()], boolean) ::
+          {:ok, [String.t()]} | :unsupported
+  def await_background(thread_id, task_ids, awaited) do
+    case lookup(thread_id) do
+      nil -> {:ok, []}
+      pid -> GenServer.call(pid, {:await_background, task_ids, awaited}, 15_000)
+    end
+  catch
+    # A runtime that stopped runs no background work.
+    :exit, _ -> {:ok, []}
   end
 
   @doc """
@@ -361,6 +378,8 @@ defmodule HalC2.Acp.ThreadRuntime do
        # before the call that launched them did: session -> {status, answer}.
        replies: %OpenCode.Replies{},
        early_ends: %{},
+       # The commands OpenCode 2 left running in the background, each a task of `tasks`.
+       shells: %OpenCode.Shells{},
        # The OpenCode session and the thread title it was last given: `{session, title}`.
        titled: nil,
        # An Antigravity process's runtime temp directory, removed with it.
@@ -407,12 +426,14 @@ defmodule HalC2.Acp.ThreadRuntime do
             restored
             | prompts: :gen_server.reqids_new(),
               mcp_bridge: nil,
-              wire: restored.wire && %{restored.wire | timer: nil}
+              wire: restored.wire && %{restored.wire | timer: nil},
+              shells: %{restored.shells | timer: nil}
           },
           :conn,
           conn,
           snapshot
         )
+        |> look_again()
 
       answer_cut_off(state.conn, snapshot.channel)
 
@@ -555,6 +576,19 @@ defmodule HalC2.Acp.ThreadRuntime do
       {:reply, :ok, state}
     else
       {:reply, :ok, state}
+    end
+  end
+
+  def handle_call({:await_background, task_ids, awaited}, _from, state) do
+    if opencode?(state) do
+      # The agent may mark one that ended since: nothing would tell it so later.
+      state = look_at_shells(state)
+      {matched, shells} = OpenCode.Shells.await(state.shells, task_ids, awaited)
+      # Cleared as false: a patch only sets fields.
+      for id <- matched, do: task_item(state, id, &Map.put(&1, "awaited", awaited))
+      {:reply, {:ok, matched}, %{state | shells: shells}}
+    else
+      {:reply, :unsupported, state}
     end
   end
 
@@ -839,7 +873,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:noreply, offer(state, commands)}
 
       update["sessionUpdate"] == "current_mode_update" ->
-        {:noreply, mode_changed(state, update)}
+        {:noreply, state |> mode_changed(update) |> ask_within_cap()}
 
       antigravity_command_end?(update, state) ->
         # Its exit code is shown, not a failure by itself, as `finish_tool/3` reads it.
@@ -847,6 +881,9 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       OpenCode.Replies.repeat?(state.replies, update) ->
         {:noreply, state}
+
+      goal = opencode?(state) && told_goal(update) ->
+        {:noreply, put_goal(state, goal)}
 
       state.turn == nil ->
         state = if(compacted?(update), do: forgotten(state), else: state)
@@ -890,11 +927,20 @@ defmodule HalC2.Acp.ThreadRuntime do
     {:noreply, if(is_binary(task), do: grok(state, {:ended, task, status, %{}}), else: state)}
   end
 
+  def handle_info({:json_rpc, _conn, {:reply, :within_cap, reply}}, state) do
+    with {:error, reason} <- reply,
+         do: Logger.warning("could not lower the agent's mode: #{redacted(state.agent, reason)}")
+
+    {:noreply, state}
+  end
+
   # A wait asked for before v27 did not say what it was for.
   def handle_info({:grok_wait, {:waited, task}}, state),
     do: handle_info({:grok_wait, {:waited, task, state.grok_work.owed[task]}}, state)
 
   def handle_info({:grok_wait, event}, state), do: {:noreply, grok(state, event)}
+
+  def handle_info(:opencode_shells, state), do: {:noreply, look_at_shells(state)}
 
   def handle_info({:json_rpc, _conn, {:notification, @copilot_event, params}}, state),
     do: copilot_event(state, params || %{})
@@ -1619,7 +1665,10 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp busy_retry(state) do
     Logger.info("#{state.agent} is still busy; run #{state.turn.ids.run} waits for it")
     retry_later(state)
-    Map.put(state, :busy, true)
+
+    # The agent answered this turn, so the turn ends with it, whichever is heard first of
+    # its end and of a prompt it no longer got (`resends?/1`).
+    state |> Map.update!(:turn, &Map.delete(&1, :resend)) |> Map.put(:busy, true)
   end
 
   defp retry_later(state),
@@ -2350,6 +2399,10 @@ defmodule HalC2.Acp.ThreadRuntime do
     |> migrate()
   end
 
+  # One from before followed none of the commands OpenCode 2 leaves running.
+  defp migrate(%{v: 29} = state),
+    do: state |> Map.merge(%{v: 30, shells: %OpenCode.Shells{}}) |> migrate()
+
   defp agent_id(nil), do: nil
   defp agent_id(instance), do: HalC2.Acp.agent_id(instance)
 
@@ -2373,6 +2426,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          :ok <- applied(state),
          state = set_options(state, turn),
          {:ok, state} <- set_session_options(state, turn),
+         {:ok, state} <- within_cap(state),
          state = set_parameters(state, turn),
          :ok <- applied(state),
          do: {:ok, Map.delete(state, :shown), turn}
@@ -2891,12 +2945,18 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp fork_first(_state, %{fork: %{carried: true}} = turn), do: {:ok, turn}
 
   # A forked OpenCode thread's first turn opens a fork of the source's session, cut
-  # before the source's turn after the fork point.
+  # before the source's turn after the fork point. One whose source OpenCode no longer
+  # has starts a new session, handed the thread.
   defp fork_first(%{server: server} = state, %{fork: %{thread: source, before: before}} = turn)
        when server != nil and is_binary(source) do
     case OpenCode.fork(server, source, before) do
-      {:ok, id, _copies} -> {:ok, %{turn | native_thread_id: id}}
-      {:error, reason} -> {:error, reason, state}
+      {:ok, id, _copies} ->
+        {:ok, %{turn | native_thread_id: id}}
+
+      {:error, reason} ->
+        if OpenCode.gone?(server, source),
+          do: {:ok, %{turn | fork: :transcript}},
+          else: {:error, reason, state}
     end
   end
 
@@ -3648,9 +3708,12 @@ defmodule HalC2.Acp.ThreadRuntime do
       |> Map.merge(options)
       |> Enum.sort()
       |> Enum.reduce_while({:ok, state}, fn {id, value}, {:ok, state} ->
-        case HalC2.Acp.check_option(offered, id, value) do
-          :ok ->
-            {:cont, {:ok, set_picked(state, id, value)}}
+        with :ok <- HalC2.Acp.check_option(offered, id, value),
+             nil <- ModeCap.refusal(session_option(state, id), value) do
+          {:cont, {:ok, set_picked(state, id, value)}}
+        else
+          refusal when is_binary(refusal) ->
+            {:halt, {:refused, refusal, state}}
 
           # The model's own option (its `_meta.parameters`) is not the session's to set.
           :skip ->
@@ -3672,6 +3735,42 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp set_session_options(state, _turn), do: {:ok, state}
 
+  defp session_option(state, id),
+    do: Enum.find(Map.get(state, :session_options) || [], %{"id" => id}, &(&1["id"] == id))
+
+  # A session can be in a mode of the agent's own above the cap a policy sets, from before
+  # the policy or because the agent went there itself. A turn starts only once it left it.
+  defp within_cap(state) do
+    Enum.reduce_while(over_cap(state), {:ok, state}, fn {id, mode}, {:ok, state} ->
+      if mode,
+        do: {:cont, {:ok, set_config(state, id, mode)}},
+        else:
+          {:halt, {:refused, ModeCap.refusal(session_option(state, id), state.config[id]), state}}
+    end)
+  end
+
+  # The same for a mode the agent goes to by itself, a turn running or not. Its answer is
+  # not waited for; where it says no, the next turn does not start (`within_cap/1`).
+  defp ask_within_cap(state) do
+    for {id, mode} <- over_cap(state), mode != nil do
+      {method, params} =
+        if state.legacy_modes != nil and id == "mode",
+          do: {"session/set_mode", %{"modeId" => mode}},
+          else: {"session/set_config_option", %{"configId" => id, "value" => mode}}
+
+      params = Map.put(params, "sessionId", state.session_id)
+      Connection.ask(state.conn, method, params, :within_cap)
+    end
+
+    state
+  end
+
+  defp over_cap(state) do
+    if HalC2.Acp.driver(state.agent) == "acpRegistry",
+      do: ModeCap.over(Map.get(state, :session_options) || [], state.config),
+      else: []
+  end
+
   # What the session offers with the model it is on; one that said nothing, what the
   # instance's last session did.
   defp session_offers(state) do
@@ -3686,7 +3785,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # next one writes it again (upstream #34782). A mode decides what the agent may do, so
   # no turn runs in another than the one picked.
   defp set_picked(state, id, value) do
-    option = Enum.find(Map.get(state, :session_options) || [], %{}, &(&1["id"] == id))
+    option = session_option(state, id)
     refused = Map.get(state, :refused_options, [])
     pick = {state.model, id, value}
 
@@ -4135,6 +4234,26 @@ defmodule HalC2.Acp.ThreadRuntime do
     native_call(state.conn, method, params)
   end
 
+  defp told_goal(update), do: with(:error <- OpenCode.goal(update), do: nil)
+
+  # The session's goal, which OpenCode changes in a turn or between two.
+  defp put_goal(state, {:ok, goal}) do
+    if ids = (state.turn && state.turn.ids) || state.last_ids do
+      commit(state, fn stream ->
+        known = HalC2.StreamState.get(stream, "provider-thread")[ids.provider_thread]
+
+        if known == nil or known["goal"] == goal do
+          []
+        else
+          put = &Map.put(&1, "goal", goal)
+          [Orchestration.upsert(stream, "provider-thread", ids.provider_thread, put)]
+        end
+      end)
+    end
+
+    state
+  end
+
   # The session the thread resumes from now on, and the directory it was opened in
   # (`started_in/2`).
   defp record_session(state, session_id) do
@@ -4145,12 +4264,20 @@ defmodule HalC2.Acp.ThreadRuntime do
       [
         Orchestration.upsert(stream, "provider-thread", ids.provider_thread, fn thread ->
           thread
+          |> left_goal(session_id)
           |> Map.put("nativeThreadRef", Entities.provider_ref(session_id, ids.driver))
           |> Map.update("nativeMetadata", session_cwd(%{}, cwd), &session_cwd(&1 || %{}, cwd))
         end)
       ]
     end)
   end
+
+  # A goal is its session's own: one in place of another starts without.
+  defp left_goal(%{"goal" => %{}, "nativeThreadRef" => %{"nativeId" => id}} = thread, session)
+       when id != session,
+       do: Map.put(thread, "goal", nil)
+
+  defp left_goal(thread, _session), do: thread
 
   defp session_cwd(metadata, cwd) when is_binary(cwd), do: Map.put(metadata, "sessionCwd", cwd)
   defp session_cwd(metadata, _cwd), do: Map.delete(metadata, "sessionCwd")
@@ -4338,6 +4465,20 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
+  # What a running command just printed, from Cursor's agent (`packages/cursor-acp`): the new
+  # text alone. It is gathered and kept off the thread's log as every running command's is
+  # (`HalC2.Orchestration.CommandTail`).
+  defp update(
+         %{"sessionUpdate" => "tool_call_update", "_meta" => %{"outputDelta" => text}} = call,
+         state
+       )
+       when is_binary(text) do
+    case state.items[call["toolCallId"]] do
+      %{kind: :command} -> buffer(state, call["toolCallId"], "output", text)
+      _ -> state
+    end
+  end
+
   defp update(%{"sessionUpdate" => "tool_call_update", "toolCallId" => id} = call, state) do
     state = plan_file(state, call)
     call = grok_call(call, state)
@@ -4483,7 +4624,10 @@ defmodule HalC2.Acp.ThreadRuntime do
   # Models the agent adds or drops mid-session reach the picker without a provider refresh.
   defp update(%{"sessionUpdate" => "config_option_update", "configOptions" => options}, state)
        when is_list(options) do
-    state |> offer_models(options) |> remember_model(%{"configOptions" => options})
+    state
+    |> offer_models(options)
+    |> remember_model(%{"configOptions" => options})
+    |> ask_within_cap()
   end
 
   # OpenCode 2 reports a compaction, asked for (`/compact`) or its own, in the
@@ -4673,6 +4817,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       |> ensure_item(id, kind, fields)
       |> owned(id, call)
       |> place_edit(call)
+      |> note_changes(id, call)
       |> note_asks(id, call)
       |> note_read(id, call)
 
@@ -4808,6 +4953,27 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp place_edit(state, _call), do: state
 
+  # What an edit changes, by the diff blocks of its call. The update that ends the call need
+  # not carry them again.
+  defp note_changes(state, id, call) do
+    with %{kind: :file} = item <- state.items[id],
+         [_ | _] = blocks <- FilePatch.blocks(call["content"]) do
+      %{state | items: Map.put(state.items, id, Map.put(item, :blocks, blocks))}
+    else
+      _ -> state
+    end
+  end
+
+  defp drop_blocks(items, id) when is_map_key(items, id),
+    do: Map.update!(items, id, &Map.delete(&1, :blocks))
+
+  defp drop_blocks(items, _id), do: items
+
+  # The diff a file change ends with: the one placed in its file, or its call's.
+  defp file_diff(%{diff: diff}), do: %{"diffStr" => diff}
+  defp file_diff(%{blocks: blocks}), do: FilePatch.fields(blocks)
+  defp file_diff(_item), do: nil
+
   # The diff an edit's approval carries. The change itself keeps one that is longer.
   @max_asked_diff 8_000
 
@@ -4929,6 +5095,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       state
       |> owned(id, call)
       |> place_edit(call)
+      |> note_changes(id, call)
       |> note_asks(id, call)
       |> note_read(id, call)
 
@@ -5354,6 +5521,14 @@ defmodule HalC2.Acp.ThreadRuntime do
             when is_binary(text) ->
               child_text(sub, update["messageId"], text)
 
+            %{"sessionUpdate" => "agent_thought_chunk", "content" => %{"text" => text}}
+            when is_binary(text) ->
+              child_thought(sub, update["messageId"], text)
+
+            # The child thread shows its command's output when the command ends.
+            %{"_meta" => %{"outputDelta" => _}} ->
+              sub
+
             %{"sessionUpdate" => kind, "toolCallId" => call_id}
             when kind in ["tool_call", "tool_call_update"] and is_binary(call_id) ->
               child_tool(sub, call_id, update, state)
@@ -5391,9 +5566,11 @@ defmodule HalC2.Acp.ThreadRuntime do
   # the parent thread's calls take.
   # An update carries only what changed, so it is merged into the call the child
   # announced before the item is computed, as the parent's calls are. A tool call also
-  # ends the message before it: what the child says after it is a new message.
+  # ends the message before it: what the child says after it is a new message. News of a
+  # call it already made ends none: the child may be saying something meanwhile.
   defp child_tool(sub, call_id, call, state) do
     calls = Map.get(sub, :calls, %{})
+    made? = call["sessionUpdate"] == "tool_call" or not is_map_key(calls, call_id)
     changed = call |> Enum.reject(fn {_key, value} -> is_nil(value) end) |> Map.new()
     call = Map.merge(Map.get(calls, call_id, %{}), changed)
     {type, status, fields} = child_item(call, state)
@@ -5403,7 +5580,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     sub
     |> Map.merge(%{
       calls: Map.put(calls, call_id, compact_child_call(call, fields)),
-      segment: Map.get(sub, :segment, 0) + 1
+      segment: Map.get(sub, :segment, 0) + if(made?, do: 1, else: 0)
     })
     |> NativeSubagent.item("cursor-task-tool:#{call_id}", type, status, fields)
   end
@@ -5425,8 +5602,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   # What the next sparse update needs of a call, and no more: the output is kept as the
   # bounded text the item shows (the cache lives in memory and in the durable checkpoint),
   # beside the raw fields `child_item/2` reads the exit code, line counts and results from.
+  # A file change's diff is not kept: the item has it, and an update without one leaves it.
   defp compact_child_call(call, fields) do
-    output = fields["output"] || fields["diffStr"]
+    output = fields["output"] || fields["failure"]
 
     raw =
       with %{} = raw <- call["rawOutput"] do
@@ -5452,17 +5630,36 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp child_text(sub, _message_id, ""), do: sub
 
   defp child_text(sub, message_id, text) do
-    key = message_id || "segment-#{Map.get(sub, :segment, 0)}"
-    native = "cursor-task-message:#{key}"
-    chunks = Map.get(sub, :chunks, %{})
-    whole = Map.get(chunks, key, "") <> text
-    sub = Map.put(sub, :chunks, Map.put(chunks, key, whole))
+    {sub, native, whole, started?} = child_chunk(sub, "message", message_id, text)
 
     # A message shows as it starts. The rest is written on the flush timer, as the
     # parent's own text is: a write for every chunk sends each client that many.
-    if is_map_key(chunks, key),
+    if started?,
       do: NativeSubagent.hold(sub, native, whole),
       else: NativeSubagent.item(sub, native, "assistant_message", "completed", %{"text" => whole})
+  end
+
+  # What the child thinks, written as its messages are, but never its answer.
+  defp child_thought(sub, _message_id, ""), do: sub
+
+  defp child_thought(sub, message_id, text) do
+    {sub, native, whole, started?} = child_chunk(sub, "thought", message_id, text)
+
+    if started?,
+      do: NativeSubagent.hold_thought(sub, native, whole),
+      else: NativeSubagent.thought(sub, native, whole)
+  end
+
+  # The item a chunk of the child's text or thinking belongs to, that item's text so far
+  # with it, and whether the item was there before.
+  defp child_chunk(sub, kind, message_id, text) do
+    key = message_id || "segment-#{Map.get(sub, :segment, 0)}"
+    native = "cursor-task-#{kind}:#{key}"
+    # A message is kept under its plain key, as an MC from before thoughts kept it.
+    key = if kind == "message", do: key, else: native
+    chunks = Map.get(sub, :chunks, %{})
+    whole = Map.get(chunks, key, "") <> text
+    {Map.put(sub, :chunks, Map.put(chunks, key, whole)), native, whole, is_map_key(chunks, key)}
   end
 
   # Writes the turn's buffered text (`TurnWriter.flush/2`) and what the subagents said
@@ -5526,17 +5723,28 @@ defmodule HalC2.Acp.ThreadRuntime do
           "running"
       end
 
+    diff = if kind == :file, do: call["content"] |> FilePatch.blocks() |> FilePatch.fields()
+    content = if diff, do: FilePatch.rest(call["content"]), else: call["content"]
+    text = ClientDisplay.text(content) || raw_output(call["rawOutput"])
+
     # The child thread keeps the last `CommandTail.kept/0` bytes, as the parent's does.
-    output = bounded_output(ClientDisplay.text(call["content"]) || raw_output(call["rawOutput"]))
+    output = bounded_output(text)
 
     fields =
       fields
       |> then(fn fields ->
         cond do
-          kind == :command and is_binary(output) -> Map.put(fields, "output", output)
-          kind == :file and is_binary(output) -> Map.put(fields, "diffStr", output)
-          kind == :tool and is_binary(output) -> Map.put(fields, "output", output)
-          true -> fields
+          kind == :command and is_binary(output) ->
+            Map.put(fields, "output", output)
+
+          kind == :file ->
+            Map.merge(fields, FileDiff.ended(status, text, diff, fields["fileName"]))
+
+          kind == :tool and is_binary(output) ->
+            Map.put(fields, "output", output)
+
+          true ->
+            fields
         end
       end)
       |> then(fn fields ->
@@ -5930,10 +6138,10 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp grok_change({:printed, task, text}, state),
-    do: grok_output(state, task, &appended(&1, text))
+    do: task_item(state, task, &appended(&1, text))
 
   defp grok_change({:output, task, text}, state),
-    do: grok_output(state, task, &Map.put(&1, "output", bounded_output(text)))
+    do: task_item(state, task, &Map.put(&1, "output", bounded_output(text)))
 
   defp grok_change({:ended, task, status, info}, state) do
     ended = for item <- [grok_item(state, task)], item, do: {task, item}
@@ -5959,7 +6167,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     state
   end
 
-  defp grok_output(state, task, fun) do
+  defp task_item(state, task, fun) do
     # A rewind may have removed the item.
     fun = fn item -> item && fun.(item) end
 
@@ -6009,13 +6217,40 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # The task the call's result started, unless another call is already its own.
   defp starts(state, id, call) do
-    with true <- grok?(state),
-         {task, _info} = started <- GrokWork.started(call),
+    with {task, _info} = started <- started(state, call),
          true <- startable?(state, id, task) do
       started
     else
       _ -> nil
     end
+  end
+
+  # A command OpenCode 2 left running that cannot be followed is none: its call ends.
+  defp started(state, call) do
+    cond do
+      grok?(state) ->
+        GrokWork.started(call)
+
+      opencode?(state) ->
+        with {shell, _pid} = launched <- OpenCode.Shells.launched(call),
+             false <- is_map_key(state.tasks, shell),
+             {:ok, shells} <- OpenCode.Shells.follow(state.shells, launched, agent_pid(state)) do
+          {shell, %{shells: shells}}
+        else
+          _ -> nil
+        end
+
+      true ->
+        nil
+    end
+  end
+
+  # None for an agent whose processes are not the machine's (`Connection.os_pid/1`), or
+  # one that has just ended.
+  defp agent_pid(state) do
+    Connection.os_pid(state.conn)
+  catch
+    :exit, _ -> nil
   end
 
   defp startable?(state, id, task),
@@ -6048,7 +6283,46 @@ defmodule HalC2.Acp.ThreadRuntime do
       ]
     end)
 
-    grok(state, {:started, task, info})
+    if info[:shells],
+      do: look_again(%{state | shells: info.shells}),
+      else: grok(state, {:started, task, info})
+  end
+
+  # What a command whose end only its process told is shown to have ended with.
+  @shell_ended "(The command ended. OpenCode does not report its exit code here.)"
+
+  # The commands OpenCode 2 left running that have ended since end here. In a turn OpenCode
+  # tells its agent by itself. Between turns it does too, in a reply ACP says nothing of: a
+  # command the agent waits on wakes the thread, whose run OpenCode then answers with it.
+  defp look_at_shells(state) do
+    {ended, shells} = OpenCode.Shells.look(state.shells)
+    state = %{state | shells: shells}
+
+    told =
+      for {id, true} <- ended, state.turn == nil do
+        "#{ended_name(state, [], id)} (ended; OpenCode's own notice has its exit code and output)"
+      end
+
+    state =
+      Enum.reduce(ended, state, fn {id, _}, state ->
+        end_tool_task(state, id, "completed", &appended(&1, @shell_ended))
+      end)
+
+    state = look_again(state)
+    if told == [], do: state, else: wake(%{state | finished: state.finished ++ told})
+  end
+
+  # Nothing tells of the end, so the processes are looked at again while there are any.
+  defp look_again(%{shells: shells} = state) do
+    if shells.timer, do: Process.cancel_timer(shells.timer)
+
+    timer =
+      if shells.running != %{} do
+        every = Application.get_env(:hal_c2, :opencode_shells_ms, 5_000)
+        Process.send_after(self(), :opencode_shells, every)
+      end
+
+    %{state | shells: %{shells | timer: timer}}
   end
 
   # The tasks a call checks on or kills are on the call, which its updates need not
@@ -6367,6 +6641,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     {forms, requests} = Map.split_with(state.requests, &match?({_, {:form, _, _, _}}, &1))
     state = %{cancel_requests(%{state | requests: forms}) | requests: requests}
     state = %{state | grok_work: state.grok_work |> GrokWork.handle(:stopped) |> elem(0)}
+    state = look_again(%{state | shells: %{state.shells | running: %{}}})
     cut_off = &Orchestration.Recovery.cut_off/1
     Enum.reduce(Map.keys(state.tasks), state, &end_tool_task(&2, &1, status, cut_off))
   end
@@ -6751,6 +7026,8 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp finish_tool(state, id, call) do
     %{kind: kind} = state.items[id]
+    # What it printed last is part of what it leaves, and must not follow its end.
+    state = if is_map_key(state.buffer, {id, "output"}), do: flush(state), else: state
 
     # A command's reported exit code is shown either way; whether it failed
     # the tool depends on who reported it. OpenCode reports a shell command's
@@ -6782,11 +7059,14 @@ defmodule HalC2.Acp.ThreadRuntime do
         true -> "completed"
       end
 
+    diff = if kind == :file, do: file_diff(state.items[id])
+    content = if diff, do: FilePatch.rest(call["content"]), else: call["content"]
+
     # The stop's error ("Tool execution aborted") is no output: what ran so far stays.
     output =
       unless stopped?(state, call),
         do:
-          (grok?(state) && GrokWork.output(call)) || ClientDisplay.text(call["content"]) ||
+          (grok?(state) && GrokWork.output(call)) || ClientDisplay.text(content) ||
             raw_output(call["rawOutput"])
 
     {output, state} = last_output(state, id, output)
@@ -6803,6 +7083,9 @@ defmodule HalC2.Acp.ThreadRuntime do
       if kind == :tool,
         do: ToolImages.store(%{}, ClientDisplay.images(call["content"]), state.thread_id),
         else: %{}
+
+    # The item keeps the diff, so the texts it was made from can go.
+    state = update_in(state.items, &drop_blocks(&1, id))
 
     finish_item(state, id, status, fn entity ->
       case kind do
@@ -6832,7 +7115,6 @@ defmodule HalC2.Acp.ThreadRuntime do
 
         :file ->
           entity
-          |> Map.put("diffStr", state.items[id][:diff] || output || entity["diffStr"] || "")
           # A file named only once the call completes (a generated image's path).
           |> then(fn entity ->
             case call do
@@ -6843,6 +7125,7 @@ defmodule HalC2.Acp.ThreadRuntime do
                 entity
             end
           end)
+          |> then(&Map.merge(&1, FileDiff.ended(status, output, diff, &1["fileName"])))
           |> then(fn entity ->
             case call["rawOutput"] do
               %{"linesAdded" => added, "linesRemoved" => removed}

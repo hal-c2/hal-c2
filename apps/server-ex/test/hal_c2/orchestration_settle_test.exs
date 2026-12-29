@@ -39,6 +39,41 @@ defmodule HalC2.OrchestrationSettleTest do
   defp stream(thread_id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(thread_id))
   defp thread(thread_id), do: StreamState.get(stream(thread_id), "thread")[thread_id]
 
+  # A client answers a token refresh by itself (`Shell.user_requests/1`), so it is no
+  # approval the user leaves behind.
+  test "a provider's token refresh does not refuse a snooze; an approval does", %{
+    thread_id: thread_id
+  } do
+    ask = fn kind ->
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"runtime-request", "request-1",
+           %{
+             "s" => %{
+               "id" => "request-1",
+               "kind" => kind,
+               "status" => "pending",
+               "responseCapability" => %{"type" => "live"},
+               "createdAt" => "2026-01-01T00:00:00.000Z"
+             }
+           }}
+        ])
+    end
+
+    snooze = %{
+      "type" => "thread.snooze",
+      "threadId" => thread_id,
+      "snoozedUntil" => "#{Date.add(Date.utc_today(), 2)}T09:00:00.000Z"
+    }
+
+    ask.("auth_refresh")
+    assert {:ok, _} = Orchestration.dispatch(snooze)
+
+    ask.("command_execution_approval")
+    assert {:error, reason} = Orchestration.dispatch(snooze)
+    assert inspect(reason) =~ "has a pending approval"
+  end
+
   # Settling emits thread.unsnoozed after thread.settled, and the
   # desktop's undo snoozes again because the MC ended the snooze.
   test "settling a snoozed thread ends its snooze", %{thread_id: thread_id} do
@@ -282,9 +317,9 @@ defmodule HalC2.OrchestrationSettleTest do
     end
   end
 
-  # Upstream #24610: only Claude implements `await_background/3`
+  # Upstream #24610: only Claude and OpenCode 2 take `await_background/3`
   # (`hal_c2_background_wait`). On the other adapters (Codex here; the ACP
-  # adapter behind Grok, Cursor, OpenCode and Antigravity is the same) the
+  # adapter behind Grok, Cursor and Antigravity is the same) the
   # mark is refused as unsupported, so a running command or monitor can never
   # hold the thread: settlement must not answer "has background work" for it,
   # and the thread may auto-settle while it runs. The work still counts as
@@ -676,10 +711,79 @@ defmodule HalC2.OrchestrationSettleTest do
       assert_received {:close_idle, _}
       %{"settledAt" => settled_at} = thread(thread_id)
 
-      :ok = Orchestration.close_settled_terminals(thread_id, "2026-01-01T00:00:00.000Z")
+      :ok = Orchestration.thread_settled(thread_id, "2026-01-01T00:00:00.000Z")
       refute_received {:close_idle, _}
-      :ok = Orchestration.close_settled_terminals(thread_id, settled_at)
+      :ok = Orchestration.thread_settled(thread_id, settled_at)
       assert_received {:close_idle, _}
+    end
+  end
+
+  describe "a settled thread's agent" do
+    # Stands for the runtime of the thread's provider, which leaves as it is told to.
+    defmodule Runtime do
+      use GenServer
+      def start_link(thread_id), do: GenServer.start_link(__MODULE__, thread_id)
+
+      def init(thread_id) do
+        {:ok, _} = Registry.register(HalC2.Codex.Registry, thread_id, nil)
+        {:ok, nil}
+      end
+
+      def handle_call(:release, _from, state), do: {:stop, :normal, :ok, state}
+    end
+
+    setup %{thread_id: thread_id} do
+      start_supervised!({Registry, keys: :unique, name: HalC2.Codex.Registry})
+
+      runtime =
+        start_supervised!(Supervisor.child_spec({Runtime, thread_id}, restart: :temporary))
+
+      session = %{"id" => "s1", "providerInstanceId" => "codex", "status" => "ready"}
+      plugin = %{"plugin" => %{"id" => "acme", "listed" => true}}
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"provider-session", "s1", %{"s" => session}},
+          {"thread", thread_id, %{"s" => plugin}}
+        ])
+
+      %{runtime: runtime}
+    end
+
+    defp session(thread_id), do: StreamState.get(stream(thread_id), "provider-session")["s1"]
+
+    test "is let go when the plugin that started the thread settles it", %{
+      thread_id: thread_id,
+      runtime: runtime
+    } do
+      assert :ok =
+               Orchestration.organize_plugin_thread(thread_id, "acme", %{"settled" => true})
+
+      assert %{"status" => "stopped", "stopReason" => "Thread settled."} = session(thread_id)
+      refute Process.alive?(runtime)
+    end
+
+    test "is let go when the turn that ends settles the thread, and not for an earlier settle",
+         %{thread_id: thread_id, runtime: runtime} do
+      at = "2026-01-02T00:00:00.000Z"
+      settled = %{"settledOverride" => "settled", "settledAt" => at}
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [{"thread", thread_id, %{"s" => settled}}])
+
+      :ok = Orchestration.thread_settled(thread_id, "2026-01-01T00:00:00.000Z")
+      assert %{"status" => "ready"} = session(thread_id)
+      assert Process.alive?(runtime)
+
+      :ok = Orchestration.thread_settled(thread_id, at)
+      assert %{"status" => "stopped"} = session(thread_id)
+      refute Process.alive?(runtime)
+    end
+
+    test "stays for a thread that is not settled", %{thread_id: thread_id, runtime: runtime} do
+      :ok = Orchestration.thread_settled(thread_id)
+      assert %{"status" => "ready"} = session(thread_id)
+      assert Process.alive?(runtime)
     end
   end
 

@@ -8,6 +8,10 @@ import {
   type TuiAddProjectState,
 } from "./addProjectState.ts";
 
+const configured = (addProjectBaseDirectory: string) => async () =>
+  ({ settings: { addProjectBaseDirectory } }) as never;
+const getServerConfig = configured("/work");
+
 /** The flow at its Local folder step, on a machine with `folders` beside each other in /work. */
 async function localFolder(
   folders: ReadonlyArray<string>,
@@ -31,6 +35,7 @@ async function localFolder(
         parentPath: "/work",
         entries: folders.map((name) => ({ name, fullPath: `/work/${name}` })),
       }),
+      getServerConfig,
       discoverSourceControl: async () => ({
         versionControlSystems: [],
         sourceControlProviders: [],
@@ -44,7 +49,6 @@ async function localFolder(
     machines: () => [{ id: null, label: "" }],
     openConnections: () => {},
     currentProject: () => null,
-    baseDirectory: () => "/work",
     foldsCase: () => false,
     viewport: () => ({ width: 80, maxRows: 20 }),
     setOpen: () => {},
@@ -114,6 +118,7 @@ async function browsing(
         parentPath: path.slice(0, -1),
         entries: (tree[path] ?? []).map((name) => ({ name, fullPath: `${path}${name}` })),
       }),
+      getServerConfig,
       discoverSourceControl: async () => ({
         versionControlSystems: [],
         sourceControlProviders: [],
@@ -126,7 +131,6 @@ async function browsing(
     machines: () => [{ id: null, label: "" }],
     openConnections: () => {},
     currentProject: () => null,
-    baseDirectory: () => "/work",
     foldsCase: () => foldsCase,
     viewport: () => ({ width: 80, maxRows: 40 }),
     setOpen: () => {},
@@ -166,6 +170,20 @@ describe("browsing folders by key", () => {
     await flow.send("project.add.toggleFocus");
     expect(flow.state().query).toBe("/work/docs/");
     expect(flow.state().listFocused).toBe(false);
+  });
+
+  it("completes a name found by its middle only when it is the one folder found", async () => {
+    const flow = await browsing({ "/work/": ["app-web", "my-web", "webs", "docs"] }, "local");
+    const tab = async (text: string) => {
+      await flow.send("project.add.input", { text });
+      await flow.send("project.add.toggleFocus");
+      return flow.state().query;
+    };
+    expect(await tab("/work/ocs")).toBe("/work/docs/");
+    // What starts with it is completed, whatever else has it.
+    expect(await tab("/work/we")).toBe("/work/webs/");
+    // Two that only have it agree on nothing to type.
+    expect(await tab("/work/-web")).toBe("/work/-web");
   });
 
   it("goes down into the list and back up out of its first row", async () => {
@@ -231,6 +249,7 @@ async function newProject(
   const project = { id: "desk:p-new", workspaceRoot: "/projects/tilt", machineId: "desk" };
   const projects = [{ id: "p-notes", workspaceRoot: "/work/notes", machineId: "here" }];
   const machine = {
+    getServerConfig,
     discoverSourceControl: async () => ({
       versionControlSystems: [],
       sourceControlProviders: [signedIn("github", "GitHub")],
@@ -266,7 +285,6 @@ async function newProject(
     ],
     openConnections: () => {},
     currentProject: () => null,
-    baseDirectory: () => "/work",
     foldsCase: () => false,
     viewport: () => ({ width: 80, maxRows: 40 }),
     setOpen: () => {},
@@ -337,5 +355,114 @@ describe("a new project on another machine", () => {
     await flow.send("project.add.input", { text: "/work/notes" });
     await flow.send("project.add.action");
     expect(flow.asked).toEqual([["createProject", "/work/notes"]]);
+  });
+});
+
+describe("the add project base directory", () => {
+  /** Two machines, whose settings answer only when told to. */
+  async function machines() {
+    let state!: TuiAddProjectState;
+    const answers: Record<string, (folder: string) => void> = {};
+    const machine = (id: string) => ({
+      getServerConfig: () =>
+        new Promise((resolve) => {
+          answers[id] = (addProjectBaseDirectory) =>
+            resolve({ settings: { addProjectBaseDirectory } });
+        }),
+      discoverSourceControl: async () => ({
+        versionControlSystems: [],
+        sourceControlProviders: [],
+      }),
+      browseFilesystem: async () => ({ parentPath: "/", entries: [] }),
+    });
+    const all = { here: machine("here"), desk: machine("desk") };
+    const controller = createAddProjectController({
+      client: {
+        hostPlatform: "linux",
+        onMachine: (id: "here" | "desk") => all[id],
+      } as unknown as AddProjectControllerOptions["client"],
+      store: {
+        getState: () => ({ shell: { projects: [] }, projectScopeIds: [] }),
+        setStatus: () => {},
+      } as unknown as Store,
+      machines: () => [
+        { id: "here", label: "here" },
+        { id: "desk", label: "desk" },
+      ],
+      openConnections: () => {},
+      currentProject: () => null,
+      foldsCase: () => false,
+      viewport: () => ({ width: 80, maxRows: 40 }),
+      setOpen: () => {},
+      openDraft: () => {},
+      publish: (next) => (state = next),
+    });
+    // The settings are held back, so only the turns already due are waited for.
+    const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+    const send = async (action: string, payload: unknown = null) => {
+      controller.dispatch(action, payload);
+      await turn();
+    };
+    return {
+      send,
+      choose: (title: string) =>
+        send("project.add.select", { index: state.rows.find((row) => row.title === title)!.index }),
+      answer: async (id: string, folder: string) => {
+        answers[id]!(folder);
+        await turn();
+      },
+      state: () => state,
+    };
+  }
+
+  it("is the one of the machine the project is added on", async () => {
+    const flow = await machines();
+    await flow.send("project.add");
+    await flow.choose("desk");
+    await flow.answer("desk", "/srv/code");
+    await flow.choose("Local folder");
+    expect(flow.state().query).toBe("/srv/code/");
+  });
+
+  it("starts a clone's destination", async () => {
+    const flow = await machines();
+    await flow.send("project.add");
+    await flow.choose("desk");
+    await flow.answer("desk", "/srv/code");
+    await flow.choose("Git URL");
+    await flow.send("project.add.input", { text: "https://example.com/tools/tilt.git" });
+    await flow.send("project.add.action");
+    expect(flow.state().query).toBe("/srv/code/tilt");
+  });
+
+  it("moves a folder list opened before it was known, unless the user typed", async () => {
+    const flow = await machines();
+    await flow.send("project.add");
+    await flow.choose("desk");
+    await flow.choose("Local folder");
+    expect(flow.state().query).toBe("~/");
+    await flow.answer("desk", "/srv/code");
+    expect(flow.state().query).toBe("/srv/code/");
+
+    const typed = await machines();
+    await typed.send("project.add");
+    await typed.choose("desk");
+    await typed.choose("Local folder");
+    await typed.send("project.add.input", { text: "~/own/" });
+    await typed.answer("desk", "/srv/code");
+    expect(typed.state().query).toBe("~/own/");
+  });
+
+  it("is never the one of a machine left for another", async () => {
+    const flow = await machines();
+    await flow.send("project.add");
+    await flow.choose("desk");
+    await flow.send("project.add.back");
+    await flow.choose("here");
+    await flow.choose("Local folder");
+    await flow.answer("desk", "/srv/code");
+    expect(flow.state().query).toBe("~/");
+    await flow.answer("here", "");
+    expect(flow.state().query).toBe("~/");
   });
 });

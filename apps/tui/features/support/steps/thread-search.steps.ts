@@ -1,9 +1,10 @@
 // features/threads/search.feature on the terminal: a sidebar search result, and find in thread
-// (the bar under the thread's header; `src/host/threadFind.ts`).
+// (the bar under the thread's header; `src/host/threadFind.ts`). And the message search of
+// features/mc/orchestration/search.feature, which the sidebar search asks the MC for.
 import { expect } from "bun:test";
 
 import { step } from "../../steps.ts";
-import { addThread, ui } from "../environment.ts";
+import { addThread, env, ui } from "../environment.ts";
 import { objectRows } from "../design.ts";
 import { findBar, findText, markedMatch, openSearchable, type FindWorld } from "../threadSearch.ts";
 import {
@@ -15,8 +16,8 @@ import {
   rowPosition,
   sidebar,
 } from "../threadUi.ts";
-import { hostState, message } from "../threadWorld.ts";
-import { clickObject, pressKey, settle, type World } from "../world.ts";
+import { hostState, message, numberedLines } from "../threadWorld.ts";
+import { clickObject, pressKey, settle, snapshot, type World } from "../world.ts";
 
 // --- A sidebar search result -----------------------------------------------------------------
 
@@ -66,6 +67,53 @@ step("the search clears and the list scrolls to the opened thread", async (ctx: 
   const [filter] = await objectRows(ctx, "sidebarFilter");
   expect(filter).not.toContain("dark");
 });
+
+// --- What was said in the threads --------------------------------------------------------------
+
+interface MessagesWorld extends World {
+  /** What the MC was asked to find. */
+  asked?: string[];
+}
+
+step("a message reads {string}", async (ctx: MessagesWorld, text: string) => {
+  addThread(ctx, "Rollout");
+  addThread(ctx, "Fix the parser");
+  const asked: string[] = (ctx.asked = []);
+  // The MC compares apostrophes alike (`HalC2.TextFold`), and answers with the message as written.
+  const folded = (words: string) => words.replaceAll("’", "'").toLowerCase();
+  await ui(ctx);
+  ctx.fake!.override("searchMessages", async (query) => {
+    asked.push(query);
+    const said = folded(text).includes(folded(query));
+    const threadId = env(ctx).threads.find(({ title }) => title === "Rollout")!.id;
+    return { matches: said ? [{ threadId, snippet: text }] : [], unasked: [] };
+  });
+});
+
+step(
+  "the user searches messages for {string} without a full-text index",
+  async (ctx: MessagesWorld, query: string) => {
+    await filterBy(ctx, query);
+    await settle(ctx);
+    expect(ctx.asked!.at(-1)).toBe(query);
+  },
+);
+
+step(
+  "the results include {string} with its original punctuation",
+  async (ctx: MessagesWorld, text: string) => {
+    expect(listedTitles(ctx)).toEqual(["Rollout"]);
+    const rows = (await snapshot(ctx)).split("\n");
+    const heading = rows.findIndex((row) => row.includes("In messages"));
+    expect(rows[heading + 1]).toContain("Rollout");
+    expect(rows[heading + 2]).toContain(text);
+    // Enter opens it, and the search is over.
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(sidebar(ctx).activeThreadKey).toBe(listedRow(ctx, "Rollout")!.key);
+    expect(sidebar(ctx).filter).toBe("");
+  },
+);
 
 // --- Find in the open thread -----------------------------------------------------------------
 
@@ -147,6 +195,22 @@ step("all {int} matches can be visited in order", async (ctx: FindWorld, total: 
   await expectAt(total - 2);
 });
 
+step(
+  "only line {int} of a message of {int} lines contains {string}",
+  (ctx: FindWorld, at: number, count: number, word: string) =>
+    openSearchable(ctx, [
+      message("m1", "user", "Go on", 0),
+      message("m2", "assistant", numberedLines(count, { [at]: `Here is the ${word}.` }), 10),
+    ]),
+);
+
+step("the line with the match is on screen", async (ctx: FindWorld) => {
+  expect(findBar(ctx)).toMatchObject({ count: "1/1", error: "" });
+  const { text } = markedMatch(ctx)!;
+  await settle(ctx);
+  expect(await snapshot(ctx)).toContain(`Here is the ${text}.`);
+});
+
 step("a video has a generated failure description", async (ctx: FindWorld) => {
   const video = { type: "file", id: "v1", name: "demo.mp4", mimeType: "video/mp4", sizeBytes: 9 };
   await openSearchable(ctx, [
@@ -179,7 +243,10 @@ step("a message mentions {string}", (ctx: FindWorld, path: string) =>
   ]),
 );
 
-step("the user searches for {string}", (ctx: FindWorld, text: string) => find(ctx, text));
+// In whatever the scenario has opened to search; the thread itself when it names nothing else.
+step("the user searches for {string}", (ctx: FindWorld, text: string) =>
+  (ctx.search ?? find)(ctx, text),
+);
 
 step("the message matches with the underscores intact", async (ctx: FindWorld) => {
   expect(findBar(ctx)!.count).toBe("1/2");

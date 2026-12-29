@@ -178,7 +178,7 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.launch_thread/2" =>
         "creates a thread, then sends its message as dispatch/1 does",
       "HalC2.Orchestration.organize_plugin_thread/3" =>
-        "settles a plugin's thread and lists or unlists it: sidebar organization, no turn state",
+        "settles a plugin's thread, as thread_settled/2 says, and lists or unlists it: no run changes",
       # A send that would start a turn checks it first (HalC2.Mcp.Tools.deliver/3).
       "HalC2.Orchestration.restore_worktree/1" =>
         "makes a thread's missing worktree again before a turn runs in it: files on disk, no run changes",
@@ -186,8 +186,8 @@ defmodule HalC2.TurnsProofTest do
         "restore_worktree/1 for a terminal, which holds the folder's lease: files on disk, no run changes",
       "HalC2.Orchestration.restore_checkout/1" =>
         "restore_worktree/1 for a rewind that restores files, for a folder without its checkout too: files on disk, no run changes",
-      "HalC2.Orchestration.close_settled_terminals/2" =>
-        "closes a settled thread's idle terminals: processes beside the thread, no run changes",
+      "HalC2.Orchestration.thread_settled/2" =>
+        "stops a settled thread's idle session, as release_session/3 does, closes its idle terminals and runs its project's settle action: no run changes",
       "HalC2.Orchestration.release_prepared/2" => @preparing,
       "HalC2.Orchestration.progress_prepared/3" => @preparing,
       "HalC2.Orchestration.fail_prepared/5" => @preparing,
@@ -208,6 +208,8 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.dismiss_questions/1" => @items,
       "HalC2.Orchestration.close_stale_questions/2" => @items,
       "HalC2.Orchestration.run_taken/2" => @items,
+      "HalC2.Orchestration.selection_steered/4" =>
+        "marks a steer with the model its run went on with, which the run keeps as data: no run changes state",
       "HalC2.Orchestration.upsert/4" => @changes,
       "HalC2.Orchestration.create/3" => @changes,
       "HalC2.Orchestration.next_ordinal/1" => @changes,
@@ -241,6 +243,7 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWriter.end_item/5" => @items,
       "HalC2.Orchestration.TurnWriter.observe_item/3" => @observe,
       "HalC2.Orchestration.TurnWriter.finish_plan/3" => @items,
+      "HalC2.Orchestration.TurnWriter.say_thought/2" => @items,
       "HalC2.Orchestration.TurnWriter.plans_ended/4" => @changes,
       "HalC2.Orchestration.TurnWriter.woken_by_request/3" => @changes,
       "HalC2.Orchestration.TurnWriter.write_todo/4" => @items,

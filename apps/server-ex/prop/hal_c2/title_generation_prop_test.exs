@@ -2,12 +2,15 @@ defmodule HalC2.TitleGenerationPropTest do
   @moduledoc """
   A state machine over threads whose titles are being generated: launched asking for
   a title, asked to regenerate it, renamed, and their title generations let finish
-  (with a title or failing) one at a time, in the order they were asked for.
+  (with a title, a blank answer or failing) one at a time, in the order they were asked
+  for.
 
-  The model is each thread's title, the request its in-flight mark names, and the
-  requests still generating. A generation lands its title, or on failure clears the
-  mark, only while its request is still the mark's: a rename (hal-c2#3132) or a newer
-  request made meanwhile wins.
+  The model is each thread's title, the request its in-flight mark names, the request
+  whose title could not be made, and the requests still generating. A generation lands
+  its title, or clears the mark and says it failed, only while its request is still the
+  mark's: a rename (hal-c2#3132) or a newer request made meanwhile wins. A title kept
+  because the writer chose it again did not fail, and the next title or request for one
+  takes back what failed before it.
   """
 
   use ExUnit.Case, async: false
@@ -20,7 +23,7 @@ defmodule HalC2.TitleGenerationPropTest do
 
   @threads ~w(t1 t2)
   @renames ["Mine", "Parser work"]
-  @answers ["Generated", "fail"]
+  @answers ["Generated", " ", "fail"]
   @fake_codex Path.expand("../../test/support/fake_codex.py", __DIR__)
 
   setup_all do
@@ -85,7 +88,8 @@ defmodule HalC2.TitleGenerationPropTest do
 
   # --- model ----------------------------------------------------------------------
 
-  # threads: tid => %{title: _, mark: request | nil, generating: [request]};
+  # threads: tid => %{title: _, mark: request | nil, failed: request | nil,
+  # generating: [request]};
   # asked: the regenerations asked for, so each command id is new.
   def initial_state, do: %{threads: %{}, asked: []}
 
@@ -131,38 +135,45 @@ defmodule HalC2.TitleGenerationPropTest do
 
   def next_state(state, _result, {:call, _, :launch, [tid]}) do
     request = "launch-#{tid}"
-    put_in(state, [:threads, tid], %{title: "Launched", mark: request, generating: [request]})
+
+    put_in(state, [:threads, tid], %{
+      title: "Launched",
+      mark: request,
+      failed: nil,
+      generating: [request]
+    })
   end
 
   def next_state(state, _result, {:call, _, :regenerate, [tid, request]}) do
     state
-    |> update_in([:threads, tid], &%{&1 | mark: request, generating: &1.generating ++ [request]})
+    |> update_in(
+      [:threads, tid],
+      &%{&1 | mark: request, failed: nil, generating: &1.generating ++ [request]}
+    )
     |> Map.update!(:asked, &[request | &1])
   end
 
   def next_state(state, _result, {:call, _, :rename, [tid, title]}),
-    do: update_in(state, [:threads, tid], &%{&1 | title: title, mark: nil})
+    do: update_in(state, [:threads, tid], &%{&1 | title: title, mark: nil, failed: nil})
 
   def next_state(state, _result, {:call, _, :finish, [tid, _more, answer]}),
     do: update_in(state, [:threads, tid], &finished(&1, answer))
 
   # The oldest generation ends; it counts only while its request is the mark's.
   defp finished(%{generating: [request | rest], mark: request} = thread, answer) do
-    title = if answer == "fail", do: thread.title, else: answer
-    %{thread | title: title, mark: nil, generating: rest}
+    thread = %{thread | mark: nil, generating: rest}
+    if answer in ["fail", " "], do: %{thread | failed: request}, else: %{thread | title: answer}
   end
 
   defp finished(%{generating: [_ | rest]} = thread, _answer), do: %{thread | generating: rest}
 
   def postcondition(state, {:call, _, _, [tid | _]} = call, seen) do
     want = next_state(state, nil, call).threads[tid]
-    ok? = seen.reply == :ok and seen.title == want.title and seen.mark == want.mark
+    want = Map.take(want, [:title, :mark, :failed])
+    ok? = seen.reply == :ok and Map.delete(seen, :reply) == want
 
     unless ok?,
-      do:
-        IO.puts(
-          "#{inspect(call)}: want #{inspect(Map.take(want, [:title, :mark]))}, saw #{inspect(seen)}"
-        )
+      do: IO.puts("#{inspect(call)}: want #{inspect(want)}, saw #{inspect(seen)}")
 
     ok?
   end
@@ -259,7 +270,8 @@ defmodule HalC2.TitleGenerationPropTest do
     %{
       reply: if(reply == :ok or match?({:ok, _}, reply), do: :ok, else: reply),
       title: thread["title"],
-      mark: (thread["titleRegeneration"] || %{})["requestId"]
+      mark: (thread["titleRegeneration"] || %{})["requestId"],
+      failed: (thread["titleFailed"] || %{})["requestId"]
     }
   end
 

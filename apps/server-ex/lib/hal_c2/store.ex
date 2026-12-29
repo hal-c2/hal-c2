@@ -623,9 +623,13 @@ defmodule HalC2.Store do
     end)
   end
 
+  @doc "Puts one `meta` entry, or answers why the disk took no write of it."
+  @spec put_meta(GenServer.server(), String.t(), String.t()) :: :ok | {:error, String.t()}
   def put_meta(store \\ __MODULE__, key, value),
     do: write(store, {:put_meta, key, value})
 
+  @doc "Deletes one `meta` entry, or answers why the disk took no write, and it stays."
+  @spec delete_meta(GenServer.server(), String.t()) :: :ok | {:error, String.t()}
   def delete_meta(store \\ __MODULE__, key), do: write(store, {:delete_meta, key})
 
   @doc """
@@ -638,6 +642,7 @@ defmodule HalC2.Store do
   @doc """
   Records a command's outcome under `key`, unless another outcome is there already:
   it replaces only `provisional`, the receipt its own commit carried (`append/4`).
+  Answers `{:error, reason}` when the disk took no write.
   """
   def put_receipt(store \\ __MODULE__, key, value, provisional),
     do: write(store, {:put_receipt, key, value, provisional})
@@ -664,9 +669,10 @@ defmodule HalC2.Store do
 
   @doc """
   Gives up to `pages` free pages back to the disk, for a store that frees them while
-  running. Returns how many bytes it still holds free.
+  running. Returns how many bytes it still holds free, or why the disk took no write.
   """
-  @spec reclaim(GenServer.server(), pos_integer) :: {:ok, non_neg_integer}
+  @spec reclaim(GenServer.server(), pos_integer) ::
+          {:ok, non_neg_integer} | {:error, String.t()}
   def reclaim(store \\ __MODULE__, pages), do: write(store, {:reclaim, pages})
 
   @doc """
@@ -1181,16 +1187,102 @@ defmodule HalC2.Store do
 
   @doc """
   Creates in `db` every table, index, trigger and column of this release's store that it
-  lacks. `HalC2.StoreGuard` asks it what that format is.
+  lacks, one migration at a time: each commits on its own, so one cut short leaves those
+  before it done and the next open goes on from there. `HalC2.StoreGuard` asks it what
+  that format is.
   """
   @spec ensure_schema(reference) :: :ok
   def ensure_schema(db) do
-    Enum.each(@schema, &(:ok = Sqlite3.execute(db, &1)))
-    add_typed(db)
-    add_folded(db)
-    add_hidden(db)
-    add_searched(db)
+    pending = pending(db)
+    # A new store has nobody waiting on it: only one with threads says how far it is.
+    log? = made?(db)
+
+    for {{name, _needs, run}, n} <- Enum.with_index(pending, 1) do
+      if log?, do: Logger.info("store migration #{n} of #{length(pending)}: #{name}")
+      run.(db)
+    end
+
+    if log? and pending != [], do: Logger.info("store migrations finished")
     :ok
+  end
+
+  @doc """
+  The migrations the store at `path` still needs, by name, in the order its next open runs
+  them: `[]` for one that is not there yet or cannot be read, which is left to that open.
+  Only reads it.
+  """
+  # The store's own path (`HalC2.Paths`), never client input.
+  # sobelow_skip ["Traversal.FileModule"]
+  @spec pending_migrations(Path.t()) :: [String.t()]
+  def pending_migrations(path) do
+    with {:ok, db} <- Sqlite3.open(path, mode: :readonly) do
+      try do
+        if made?(db), do: for({name, _, _} <- pending(db), do: name), else: []
+      rescue
+        _ -> []
+      after
+        Sqlite3.close(db)
+      end
+    else
+      _ -> []
+    end
+  end
+
+  # What brings a store to this release's format, in order: `{name, needs, run}`, with the
+  # tables, indexes, triggers (a name) and columns (`{table, column}`) it leaves behind.
+  # Whether one is still to run is read from the store, never remembered.
+  defp migrations do
+    made =
+      for sql <- @schema do
+        [_, kind, name] = Regex.run(~r/CREATE (TABLE|INDEX) IF NOT EXISTS (\w+)/, sql)
+        run = &(:ok = Sqlite3.execute(&1, sql))
+        {"adding the #{name} #{String.downcase(kind)}", [name], run}
+      end
+
+    made ++
+      [
+        {"marking the messages the user typed", [{"messages", "typed"}, "messages_typed"],
+         &add_typed/1},
+        {"preparing messages for search",
+         [{"messages", "folded"}, "messages_unfolded", "messages_refold"], &add_folded/1},
+        {"marking the messages the transcript hides", [{"messages", "hidden"}], &add_hidden/1},
+        {"noting how far search has read",
+         [{"streams", "searched"}, "searched_inserted", "searched_updated"], &add_searched/1}
+      ]
+  end
+
+  defp pending(db) do
+    has = has(db)
+    unfolded? = "messages_unfolded" in has and unfolded?(db)
+
+    for {_, needs, _} = migration <- migrations(),
+        Enum.any?(needs, &(&1 not in has)) or (unfolded? and "messages_unfolded" in needs),
+        do: migration
+  end
+
+  # The names of everything in the store, and its tables' columns as `{table, column}`.
+  defp has(db) do
+    rows =
+      all(db, """
+      SELECT made.name, field.name FROM sqlite_schema made
+      LEFT JOIN pragma_table_info(made.name) field ON made.type = 'table'
+      """)
+
+    for [name, column] <- rows, one <- [name, {name, column}], into: MapSet.new(), do: one
+  end
+
+  defp unfolded?(db), do: all(db, "SELECT 1 FROM messages WHERE folded IS NULL LIMIT 1") != []
+
+  # Whether an MC finished opening this store once.
+  defp made?(db) do
+    all(db, "SELECT 1 FROM sqlite_schema WHERE name = 'meta'") != [] and stored_version(db) > 0
+  end
+
+  defp all(db, sql) do
+    {:ok, stmt} = Sqlite3.prepare(db, sql)
+    {:ok, rows} = Sqlite3.fetch_all(db, stmt)
+    :ok = Sqlite3.release(db, stmt)
+    rows
   end
 
   defp open(path, db) do
@@ -1577,17 +1669,19 @@ defmodule HalC2.Store do
     with_existing_stream(state, stream_id, fn key ->
       case begin_immediate(state.db) do
         :ok ->
-          try do
-            for table <- ~w(hot_snapshots cold shell messages),
-                do: :ok = exec(state.db, "DELETE FROM #{table} WHERE stream = ?1", [key])
+          guarded(fn ->
+            try do
+              for table <- ~w(hot_snapshots cold shell messages),
+                  do: :ok = exec(state.db, "DELETE FROM #{table} WHERE stream = ?1", [key])
 
-            :ok = exec(state.db, "UPDATE streams SET searched = NULL WHERE key = ?1", [key])
-            :ok = Sqlite3.execute(state.db, "COMMIT")
-          rescue
-            error ->
-              Sqlite3.execute(state.db, "ROLLBACK")
-              reraise error, __STACKTRACE__
-          end
+              :ok = exec(state.db, "UPDATE streams SET searched = NULL WHERE key = ?1", [key])
+              :ok = Sqlite3.execute(state.db, "COMMIT")
+            rescue
+              error ->
+                Sqlite3.execute(state.db, "ROLLBACK")
+                reraise error, __STACKTRACE__
+            end
+          end)
 
         {:error, reason} ->
           {:error, reason}
@@ -1603,8 +1697,13 @@ defmodule HalC2.Store do
   end
 
   defp handle_write({:reclaim, pages}, _from, state) when is_integer(pages) and pages > 0 do
-    :ok = Sqlite3.execute(state.db, "PRAGMA incremental_vacuum(#{pages})")
-    {:reply, {:ok, space_of(state.db).free}, state}
+    answer =
+      guarded(fn ->
+        :ok = Sqlite3.execute(state.db, "PRAGMA incremental_vacuum(#{pages})")
+        {:ok, space_of(state.db).free}
+      end)
+
+    {:reply, answer, state}
   end
 
   defp handle_write(:id, _from, state), do: {:reply, read_id(state.db), state}
@@ -1615,19 +1714,14 @@ defmodule HalC2.Store do
   end
 
   defp handle_write({:delete_meta, key}, _from, state) do
-    :ok = exec(state.db, "DELETE FROM meta WHERE key = ?1", [key])
-    {:reply, :ok, state}
+    {:reply, guarded(fn -> exec(state.db, "DELETE FROM meta WHERE key = ?1", [key]) end), state}
   end
 
   defp handle_write({:put_receipt, key, value, provisional}, _from, state) do
-    :ok =
-      exec(
-        state.db,
-        "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value = ?3",
-        [key, value, provisional]
-      )
+    sql =
+      "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value = ?3"
 
-    {:reply, :ok, state}
+    {:reply, guarded(fn -> exec(state.db, sql, [key, value, provisional]) end), state}
   end
 
   defp handle_write({:change_metas, changes}, _from, state) do
@@ -1638,14 +1732,27 @@ defmodule HalC2.Store do
   end
 
   defp handle_write({:put_meta, key, value}, _from, state) do
-    :ok =
-      exec(
-        state.db,
-        "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        [key, value]
-      )
+    sql =
+      "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
 
-    {:reply, :ok, state}
+    {:reply, guarded(fn -> exec(state.db, sql, [key, value]) end), state}
+  end
+
+  # What `write` answers, or `{:error, reason}` when SQLite refuses it (a full or a
+  # read-only disk): the store carries on for the reads and the writes that still work.
+  # The log names no key or value, which can hold a user's own.
+  defp guarded(write) do
+    write.()
+  rescue
+    error in MatchError ->
+      case error.term do
+        {:error, reason} when is_binary(reason) ->
+          Logger.warning("the store refused a write: #{reason}")
+          {:error, reason}
+
+        _ ->
+          reraise error, __STACKTRACE__
+      end
   end
 
   defp append_batches(state, batches, at, receipt) do
@@ -1954,9 +2061,14 @@ defmodule HalC2.Store do
 
   defp exec(db, sql, args) do
     {:ok, stmt} = Sqlite3.prepare(db, sql)
-    :ok = Sqlite3.bind(stmt, args)
-    :done = Sqlite3.step(db, stmt)
-    Sqlite3.release(db, stmt)
+
+    try do
+      :ok = Sqlite3.bind(stmt, args)
+      :done = Sqlite3.step(db, stmt)
+      :ok
+    after
+      Sqlite3.release(db, stmt)
+    end
   end
 
   defp with_time({kind, entity, patch}, at), do: {kind, entity, patch, at}

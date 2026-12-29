@@ -54,6 +54,20 @@ pub(super) fn options_of(selection: &Obj) -> Vec<Json> {
 }
 
 impl Composer {
+    /// The environment `target` runs on: a thread's, a draft's, or the one a
+    /// page and a Space's images are on; empty for none of them.
+    fn target_environment(&self, engine: &Engine, target: &str) -> String {
+        if self.on_page() || self.on_images() {
+            return self.mc.environment();
+        }
+        match drafts::draft(engine, target) {
+            Some(draft) => draft.environment_id,
+            None => thread_of(engine, target)
+                .map(|t| t.environment_id)
+                .unwrap_or_default(),
+        }
+    }
+
     /// The route thread's requests, plan and queue; a draft's sending.
     pub(super) fn turn_state(&self, engine: &Engine) -> Json {
         if self.on_page() {
@@ -102,7 +116,7 @@ impl Composer {
             // The running turn is a bare `/compact`: Send now skips it.
             "compacting": false,
         });
-        let (Some(_), Some(obj)) = (&thread, self.timeline) else {
+        let (Some(thread), Some(obj)) = (&thread, self.timeline) else {
             return state;
         };
         let (answer_files, answer_comments, replies) = kept::read(engine, |d| {
@@ -319,7 +333,7 @@ impl Composer {
             // step with its status and how long it took. Not shown while an
             // approval or a question waits above the composer.
             let mut tasks = Json::Null;
-            let active_run = thread.as_ref().and_then(|t| t.active_run_id.as_deref());
+            let active_run = thread.active_run_id.as_deref();
             if let Some(run_id) = active_run
                 && approvals.is_empty()
                 && questions.is_empty()
@@ -390,7 +404,8 @@ impl Composer {
                     let words = field(command, "text");
                     json!({"runId": "", "messageId": field(command, "messageId"),
                            "text": words, "shown": text::quoted_plainly(words),
-                           "attachments": attachments, "pending": true})
+                           "attachments": attachments, "pending": true,
+                           "interactionMode": field(command, "interactionMode")})
                 })
                 .collect();
             (
@@ -420,6 +435,17 @@ impl Composer {
                 }
             }
             queued.queue.extend(pending);
+            // The mode a message was sent in is worth saying only while the
+            // thread is in another.
+            let own = match thread.interaction_mode.as_str() {
+                "" => "default",
+                own => own,
+            };
+            for entry in &mut queued.queue {
+                if entry["interactionMode"] == own {
+                    entry["interactionMode"] = json!("");
+                }
+            }
             state["approvals"] = Json::Array(approvals);
             state["questions"] = Json::Array(questions);
             state["plan"] = plan;
@@ -570,13 +596,7 @@ impl Composer {
         } else {
             "refine"
         };
-        let mut environment_id = thread
-            .as_ref()
-            .map(|t| t.environment_id.clone())
-            .unwrap_or_default();
-        if is_draft && let Some(draft) = drafts::draft(engine, &target) {
-            environment_id = draft.environment_id;
-        }
+        let environment_id = self.target_environment(engine, &target);
         let offline = !store::with(engine, |s| s.environment_online(&environment_id));
         let no_provider = !self.catalogue.iter().any(Instance::ready);
         let busy = is_draft && self.launching.contains(&target);
@@ -787,6 +807,8 @@ impl Composer {
         let images = self.on_images();
         let stand_in = model::no_provider_stand_in(&self.catalogue);
         json!({
+            // Whose providers these are.
+            "environmentId": self.target_environment(engine, &target),
             "instances": instances,
             "locked": !images && thread.as_ref().is_some_and(|t| t.runtime.is_some()),
             // What stands where the model would be when no provider can run

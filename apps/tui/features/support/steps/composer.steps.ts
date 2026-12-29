@@ -31,6 +31,7 @@ import { THEME } from "../../../src/theme.ts";
 import { block, cellAt, cellOn, expectColour, objectRows, rectOf, textAt } from "../design.ts";
 import { vcsStatus } from "../gitWorld.ts";
 import { chooseCommand, clickText, statusText } from "../threadUi.ts";
+import { openSearchable } from "../threadSearch.ts";
 import { message, shownText } from "../threadWorld.ts";
 import {
   boot,
@@ -54,7 +55,7 @@ export const PNG = Uint8Array.from(
     "base64",
   ),
 );
-const HOME = "/home/tester";
+export const HOME = "/home/tester";
 
 export interface ComposerWorld extends World {
   /** Mutable: steps set `VISUAL` / `EDITOR` after boot. */
@@ -64,6 +65,8 @@ export interface ComposerWorld extends World {
   editorSaves?: string | null;
   localImages?: Map<string, Uint8Array>;
   localReads?: string[];
+  /** Any other file of this machine, by path. */
+  localFiles?: Map<string, Uint8Array>;
   /** Images whose reading a step holds open, oldest first: `finish` one, then wait for `read`. */
   heldImages?: Array<{ finish: () => void; read: Promise<unknown> }>;
   clipboardImage?: { bytes: Uint8Array; mimeType: string };
@@ -90,6 +93,7 @@ export function prepareHost(ctx: ComposerWorld): void {
   const runs = (ctx.editorRuns ??= []);
   const localImages = (ctx.localImages ??= new Map());
   const localReads = (ctx.localReads ??= []);
+  const localFiles = (ctx.localFiles ??= new Map());
   ctx.kittyKeyboard = true;
   ctx.hostOptions = {
     env,
@@ -104,6 +108,12 @@ export function prepareHost(ctx: ComposerWorld): void {
       const bytes = localImages.get(path);
       if (!bytes) throw new Error("The pasted image path is not a file.");
       return bytes;
+    },
+    openLocalFile: async (path) => {
+      const bytes = localFiles.get(path) ?? localImages.get(path);
+      if (!bytes) throw new Error("not a file");
+      const mimeType = Bun.file(path).type.split(";")[0]!;
+      return { sizeBytes: bytes.byteLength, mimeType, read: async () => bytes };
     },
     decodeImage: async (encoded) => {
       const decode = () => decodeImage(encoded, { maxWidth: 240, maxHeight: 160 });
@@ -1003,6 +1013,8 @@ step("the user is starting a new thread in the project", async (ctx: World) => {
 });
 
 step("the user sends {string}", async (ctx: World, text: string) => {
+  // A Background that only names the thread the user is looking at: open it, empty.
+  if (!ctx.app && "subject" in ctx) await openSearchable(ctx, []);
   await typeText(ctx, text);
   await settle(ctx);
   // A "/" opens the provider's command menu and what follows narrows it: Enter picks the

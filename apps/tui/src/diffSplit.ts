@@ -20,8 +20,9 @@ export interface DiffFile {
   readonly body: string;
 }
 
-// OpenTUI 0.4.1 bundles tree-sitter grammars only for these languages; anything
-// else falls back to the generic diff (+/-) colouring with no code highlighting.
+// The languages with a tree-sitter grammar: OpenTUI's own and those in `apps/tui/grammars`
+// (`host/codeColours.ts` registers them). A dialect is read with its language's grammar;
+// anything else keeps the generic diff (+/-) colouring with no code highlighting.
 const FILETYPE_BY_EXT: Readonly<Record<string, string>> = {
   ts: "typescript",
   tsx: "typescript",
@@ -34,14 +35,35 @@ const FILETYPE_BY_EXT: Readonly<Record<string, string>> = {
   md: "markdown",
   markdown: "markdown",
   zig: "zig",
+  py: "python",
+  pyi: "python",
+  ex: "elixir",
+  exs: "elixir",
+  qml: "qml",
+  lua: "lua",
+  luau: "lua",
+  xml: "xml",
+  xsd: "xml",
+  xsl: "xml",
+  xslt: "xml",
+  svg: "xml",
+  asm: "asm",
+  nasm: "asm",
+  s: "asm",
 };
 
-/** Map a path to an OpenTUI highlight grammar (by extension), or undefined. */
+/** The highlight grammar for a file name's extension, or undefined. */
+export function filetypeForExtension(extension: string): string | undefined {
+  const name = extension.toLowerCase();
+  return Object.hasOwn(FILETYPE_BY_EXT, name) ? FILETYPE_BY_EXT[name] : undefined;
+}
+
+/** Map a path to a highlight grammar (by extension), or undefined. */
 export function filetypeForPath(path: string): string | undefined {
   const base = path.split("/").pop() ?? path;
   const dot = base.lastIndexOf(".");
   if (dot <= 0) return undefined;
-  return FILETYPE_BY_EXT[base.slice(dot + 1).toLowerCase()];
+  return filetypeForExtension(base.slice(dot + 1));
 }
 
 /** Strip a leading `a/` or `b/` (git prefix) from a diff path. */
@@ -160,8 +182,9 @@ function pathForSection(lines: ReadonlyArray<string>): string {
 function changeOfSection(lines: ReadonlyArray<string>): DiffChange | null {
   for (const line of lines) {
     if (line.startsWith("@@")) break;
-    if (line.startsWith("new file mode ")) return "added";
-    if (line.startsWith("deleted file mode ")) return "deleted";
+    // A tool call's own diff has no mode lines: the missing side says it.
+    if (line.startsWith("new file mode ") || line === "--- /dev/null") return "added";
+    if (line.startsWith("deleted file mode ") || line === "+++ /dev/null") return "deleted";
     if (line.startsWith("rename from ")) return "renamed";
   }
   return null;

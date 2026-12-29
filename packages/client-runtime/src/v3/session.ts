@@ -13,6 +13,7 @@ import {
   ExternalLauncherError,
   ExternalLauncherUnknownEditorError,
   FilesLocalPathError,
+  ForwardCompatibleArray,
   FilesystemBrowseError,
   GitCommandError,
   GitManagerError,
@@ -35,6 +36,7 @@ import {
   ProjectWriteFileError,
   type ProjectWriteFileInput,
   ProviderAuthState,
+  ProviderInstallState,
   ProviderSetupError,
   PullRequestOperationError,
   PullRequestUnavailableError,
@@ -53,6 +55,7 @@ import {
   DiscoveredLocalServerList,
   PreviewError,
   ResourceTelemetrySnapshot,
+  SavedKeybindingRule,
   SpacePresenceStreamEvent,
   PreviewEvent,
   PreviewInvalidUrlError,
@@ -90,6 +93,7 @@ import {
   ProviderUploadFeedbackError,
   type PreviewAutomationHost,
   type McSettingsDocument,
+  type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
   type PluginEntry,
   type AwsStatus,
@@ -122,6 +126,7 @@ import { EarlierTurnsUnavailableError, type RpcSession } from "../rpc/session.ts
 import type { EntityStreamFrame } from "../state/streamEntities.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import {
+  ClusterDisconnectedError,
   ClusterRpcError,
   ClusterSocket,
   type ClusterSocketOptions,
@@ -129,13 +134,15 @@ import {
   type ShapeFrame,
   type TerminalShape,
   type StreamResumePoint,
+  type WindowCut,
   type WindowedSubscription,
 } from "./clusterSocket.ts";
-import { ShellRows, ShellShapeFold, type ShellRow } from "./shellShape.ts";
+import { type SettledAsk, ShellRows, ShellShapeFold, type ShellRow } from "./shellShape.ts";
 import { ThreadShapeFold, type ShapeEvent, type ShapeRow } from "./threadShape.ts";
 
 const decodeServerConfig = Schema.decodeUnknownSync(Schema.toCodecJson(ServerConfig));
 const decodeKeybindingRule = Schema.decodeUnknownOption(KeybindingRule);
+const decodeSavedRules = Schema.decodeUnknownSync(ForwardCompatibleArray(SavedKeybindingRule));
 const decodeLauncherError = Schema.decodeUnknownOption(ExternalLauncherError);
 
 /** An MC's keybinding rules, merged with the defaults and compiled. */
@@ -170,6 +177,7 @@ const decodeUsageLimitSources = Schema.decodeUnknownSync(
 );
 const decodeUsageLimitSourceError = Schema.decodeUnknownOption(UsageLimitSourceError);
 const decodeAuthState = Schema.decodeUnknownSync(Schema.toCodecJson(ProviderAuthState));
+const decodeInstallState = Schema.decodeUnknownSync(Schema.toCodecJson(ProviderInstallState));
 const decodeWorktreeSetup = Schema.decodeUnknownSync(Schema.toCodecJson(WorktreeSetupStreamEvent));
 const decodeScheduledTasks = Schema.decodeUnknownSync(Schema.toCodecJson(ScheduledTaskListResult));
 const decodeScheduledTaskError = Schema.decodeUnknownOption(ScheduledTaskError);
@@ -210,9 +218,35 @@ function settingsError(
  * the MC and of other clients (load balancing, for one), which a write leaves as they are.
  */
 function unknownSettings(document: unknown): Record<string, unknown> {
-  if (typeof document !== "object" || document === null) return {};
   return Object.fromEntries(
-    Object.entries(document).filter(([key]) => !(key in ServerSettings.fields)),
+    settingsEntries(document).filter(([key]) => !(key in ServerSettings.fields)),
+  );
+}
+
+function settingsEntries(document: unknown): Array<[string, unknown]> {
+  return typeof document === "object" && document !== null ? Object.entries(document) : [];
+}
+
+/**
+ * `document` without the settings the MC's `saved` one does not hold and this write leaves as
+ * they were `before`: they are defaults, which a write must not keep from following a later
+ * version's.
+ */
+function withoutUnsavedDefaults(
+  document: unknown,
+  saved: unknown,
+  before: unknown,
+  patch: ServerSettingsPatch,
+): Record<string, unknown> {
+  const held = new Map(settingsEntries(saved));
+  const unchanged = new Map(settingsEntries(before));
+  return Object.fromEntries(
+    settingsEntries(document).filter(
+      ([key, value]) =>
+        held.has(key) ||
+        key in patch ||
+        JSON.stringify(value) !== JSON.stringify(unchanged.get(key)),
+    ),
   );
 }
 
@@ -295,9 +329,9 @@ const decodeAgentSessionError = Schema.decodeUnknownOption(
   ]),
 );
 
-// A thread opens as its newest runs holding about this many turn items, and each
-// page adds as many (the Qt desktop's window).
-const THREAD_WINDOW_ITEMS = 200;
+// A thread opens as its newest turn items, about this many of them, with the message
+// that started them; each page adds as many.
+const THREAD_WINDOW_ITEMS = 150;
 
 /**
  * Where the thread streams of replaced sessions stopped, so the session that replaces
@@ -351,6 +385,7 @@ function foldThreadFrame(
         offset: Number(frame.offset),
         at: typeof frame.at === "number" ? frame.at : null,
         ...(typeof frame.floor === "number" || frame.floor === null ? { floor: frame.floor } : {}),
+        cut: frame.cut as WindowCut | undefined,
       });
     case "page":
       return fold.page({
@@ -358,6 +393,7 @@ function foldThreadFrame(
         done: frame.done === true,
         offset: Number(frame.offset),
         floor: typeof frame.floor === "number" ? frame.floor : null,
+        cut: frame.cut as WindowCut | undefined,
       });
     case "events":
       return fold.events(frame.events as ReadonlyArray<ShapeEvent>);
@@ -441,11 +477,16 @@ function unsupported(tag: string): RpcClientError.RpcClientError {
   });
 }
 
+/** How many settled threads of each project the shell starts with. */
+const SETTLED_LIMIT = 25;
+/** How many threads one `hal-c2.settledThreads` answers for (`HalC2.Shell.settled/1`). */
+const SETTLED_MOST = 100;
+
 /**
  * An `RpcSession` for one MC of a protocol-3 cluster, carried over a shared
  * `ClusterSocket`. The shell and thread subscriptions and the server config are
  * served from shapes, so the environment state code runs unchanged; every other
- * RPC fails as unsupported until the MC serves it.
+ * RPC goes to the MC, but a stream fails as unsupported until it has a shape here.
  */
 export function makeV3Session(input: {
   readonly socket: ClusterSocket;
@@ -486,7 +527,8 @@ export function makeV3Session(input: {
     const { mc, config } = yield* Deferred.await(reply).pipe(
       Effect.ensuring(Effect.sync(unsubscribeConfig)),
     );
-    const initialConfig = Effect.succeed(config);
+    // Protocol 3 ends every catch-up of a thread with `live`, which its config does not say.
+    const initialConfig = Effect.succeed({ ...config, threadResumeCompletionMarker: true });
 
     // The MC says on the shell subscription when a machine of its cluster comes, goes
     // or changes; what follows the cluster (`mcMembers`) is told from there.
@@ -502,6 +544,66 @@ export function makeV3Session(input: {
       ),
     );
 
+    // What this MC last heard of another machine's shell, which it has while that machine
+    // is away too. It is read out of the rows held only while someone asks for it.
+    const peerListeners = new Set<(mc: string | null) => void>();
+    const peerShell = (environmentId: string) =>
+      Stream.callback<OrchestrationV2ShellSnapshot>((queue) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            const tell = (changed: string | null) => {
+              const peer = shellRows.peer(environmentId);
+              if (peer === null || (changed !== null && changed !== peer.mc)) return;
+              const [item] = new ShellShapeFold(peer.mc).shell(peer.rows);
+              if (item?.kind === "snapshot") Queue.offerAllUnsafe(queue, [item.snapshot]);
+            };
+            peerListeners.add(tell);
+            tell(null);
+            return tell;
+          }),
+          (tell) => Effect.sync(() => peerListeners.delete(tell)),
+        ),
+      );
+
+    // Asks an MC that can read them out to leave the older settled threads out of the
+    // shell. What it left out is asked for one request at a time, each going on from the
+    // last, and the threads read reach every open shell as if the MC had sent them.
+    const limited = config.environment.capabilities.settledThreads === true;
+    type SettledRows = ReturnType<ShellRows["read"]>;
+    const shellReaders = new Set<(rows: SettledRows) => void>();
+    let lastRead: Promise<unknown> = Promise.resolve();
+    const readSettled = (ask: SettledAsk): Promise<ReadonlyArray<string>> => {
+      const read = async (): Promise<ReadonlyArray<string>> => {
+        const { generation } = shellRows;
+        const payload = limited ? shellRows.request(mc, ask) : null;
+        if (payload === null) return [];
+        const answer = await socket.call(input.environmentId, "hal-c2.settledThreads", payload);
+        // The rows were sent whole meanwhile, and what they left out is counted anew.
+        if (generation !== shellRows.generation) return read();
+        const rows = shellRows.read(mc, ask, answer as Record<string, unknown>);
+        for (const tell of shellReaders) tell(rows);
+        // Those held already too: the MC has them all the same.
+        return (answer as { rows: ReadonlyArray<ShellRow> }).rows.map(([, id]) => id);
+      };
+      const reading = lastRead.then(read);
+      lastRead = reading.catch(() => {});
+      return reading;
+    };
+    // Threads held that the MC's rows, sent whole again, left out.
+    let checking = false;
+    const checkUnsure = async () => {
+      if (checking || !limited) return;
+      checking = true;
+      try {
+        for (let ids; (ids = [...shellRows.unsure(mc)].slice(0, SETTLED_MOST)).length > 0;)
+          await readSettled({ threadIds: ids });
+      } catch {
+        // The connection dropped: the next one's first answer checks them.
+      } finally {
+        checking = false;
+      }
+    };
+
     // The shell says which rows the client holds (`shellRows`), so a new socket's
     // answer carries only what changed; each answer still reaches the fold whole.
     const shell = () => {
@@ -509,33 +611,54 @@ export function makeV3Session(input: {
       const onFrame = (frame: ShapeFrame): ReadonlyArray<OrchestrationV2ShellStreamItem> => {
         if (frame.t === "shell.mc" || frame.t === "shell.environment") {
           if (frame.t === "shell.mc" && frame.removed === true) shellRows.forget(String(frame.mc));
+          if (frame.t === "shell.environment")
+            shellRows.serves(String(frame.mc), frame.environment);
           for (const listener of memberListeners) listener();
           return [];
         }
-        if (frame.t === "shell")
-          return fold.shell(
-            shellRows.answer(
-              (frame.mcs ?? []) as ReadonlyArray<Record<string, unknown>>,
-              frame.rows as ReadonlyArray<ShellRow>,
-            ),
+        if (frame.t === "shell") {
+          const rows = shellRows.answer(
+            (frame.mcs ?? []) as ReadonlyArray<Record<string, unknown>>,
+            frame.rows as ReadonlyArray<ShellRow>,
           );
+          return [...fold.shell(rows), ...fold.leftOut(shellRows.leftOut(mc))];
+        }
         if (frame.t === "shell.rows") {
           const rows = frame.rows as ReadonlyArray<
             readonly [string, string, Record<string, unknown>]
           >;
-          shellRows.changed(String(frame.mc), rows, frame.reset === true, frame.epoch, frame.rev);
-          return fold.rows(String(frame.mc), rows, frame.reset === true);
+          shellRows.changed(String(frame.mc), rows, frame.reset === true, frame);
+          return [
+            ...fold.rows(String(frame.mc), rows, frame.reset === true, shellRows.unsure(mc)),
+            ...fold.leftOut(shellRows.leftOut(mc)),
+          ];
         }
         return [];
       };
       return Stream.callback<OrchestrationV2ShellStreamItem>((queue) =>
         Effect.acquireRelease(
-          Effect.sync(() =>
-            socket.subscribeShell(
-              (frame) => Queue.offerAllUnsafe(queue, onFrame(frame)),
+          Effect.sync(() => {
+            const tell = (rows: SettledRows) =>
+              Queue.offerAllUnsafe(queue, [
+                ...fold.rows(mc, rows),
+                ...fold.leftOut(shellRows.leftOut(mc)),
+              ]);
+            shellReaders.add(tell);
+            const unsubscribe = socket.subscribeShell(
+              (frame) => {
+                Queue.offerAllUnsafe(queue, onFrame(frame));
+                for (const tell of peerListeners)
+                  tell(frame.t === "shell" ? null : String(frame.mc));
+                if (shellRows.unsure(mc).size > 0) void checkUnsure();
+              },
               () => shellRows.have(),
-            ),
-          ),
+              limited ? SETTLED_LIMIT : undefined,
+            );
+            return () => {
+              shellReaders.delete(tell);
+              unsubscribe();
+            };
+          }),
           (unsubscribe) => Effect.sync(unsubscribe),
         ),
       );
@@ -680,7 +803,11 @@ export function makeV3Session(input: {
               {
                 version: 1 as const,
                 type: "keybindingsUpdated" as const,
-                payload: { keybindings: resolveKeybindings(frame.rules), issues: [] },
+                payload: {
+                  keybindings: resolveKeybindings(frame.rules),
+                  keybindingRules: decodeSavedRules(frame.rules),
+                  issues: [],
+                },
               },
             ];
           if (frame.t === "config.providers")
@@ -1229,6 +1356,14 @@ export function makeV3Session(input: {
         (frame) => setupError(request.instanceId, "subscribe", String(frame.reason), frame.detail),
       );
 
+    const providerInstallSubscribe = (request: { readonly instanceId: string }) =>
+      shapeStream(
+        socket,
+        { type: "providerInstall", mc, instanceId: request.instanceId },
+        (frame) => (frame.t === "providerInstall" ? [decodeInstallState(frame.state)] : []),
+        (frame) => setupError(request.instanceId, "subscribe", String(frame.reason), frame.detail),
+      );
+
     // ACP Registry search and installs run on the MC that will run the agent.
     const acpRegistryCommand = (tag: string) =>
       forward(tag, (_request: object, message, cause) =>
@@ -1389,7 +1524,12 @@ export function makeV3Session(input: {
         const next = mutation === undefined ? patched : withProviderInstance(patched, mutation);
         const document = Object.assign(
           unknownSettings(current.settings),
-          yield* encodeSettings(next),
+          withoutUnsavedDefaults(
+            yield* encodeSettings(next),
+            current.settings,
+            yield* encodeSettings(settings),
+            request.patch,
+          ),
         );
         // The MC applies a change of these itself, and one it is not sent leaves them as they
         // are: `next` says only that a token is saved.
@@ -1716,6 +1856,7 @@ export function makeV3Session(input: {
       ),
       [WS_METHODS.subscribeWorktreeSetup]: worktreeSetup,
       [WS_METHODS.worktreeSetupCancel]: cancelWorktreeSetup,
+      [WS_METHODS.providerInstallSubscribe]: providerInstallSubscribe,
       [WS_METHODS.providerAuthSubscribe]: providerAuthSubscribe,
       [WS_METHODS.providerAuthStart]: providerAuthCommand(WS_METHODS.providerAuthStart, "start"),
       [WS_METHODS.providerAuthRespond]: providerAuthCommand(
@@ -1767,15 +1908,32 @@ export function makeV3Session(input: {
       [WS_METHODS.subscribeServerLifecycle]: serverLifecycle,
     };
 
-    // Every other method fails in the shape its callers expect: a stream or an effect.
+    // A method with nothing of its own to do here is the MC's to answer, or to refuse: with the
+    // contract's error, else in its own words. What streams needs a shape of its own.
+    const asked = (tag: string, rpc: { readonly errorSchema: Schema.Top }) => {
+      const decode = Schema.decodeUnknownOption(
+        Schema.toCodecJson(rpc.errorSchema as Schema.Codec<unknown, unknown>),
+      );
+      return forward(tag, (_request: object, message, cause) =>
+        decode(cause instanceof ClusterRpcError ? cause.detail : undefined).pipe(
+          Option.getOrElse(() =>
+            cause instanceof ClusterRpcError || cause instanceof ClusterDisconnectedError
+              ? cause
+              : new ClusterRpcError(message, undefined, { cause }),
+          ),
+        ),
+      );
+    };
+    // Every method not served above.
     const client = new Proxy(served, {
       get(target, tag) {
         if (typeof tag !== "string") return undefined;
         const handler = target[tag];
         if (handler !== undefined) return handler;
         const rpc = WsRpcGroup.requests.get(tag);
-        const streaming = rpc !== undefined && RpcSchema.isStreamSchema(rpc.successSchema);
-        return () => (streaming ? Stream.fail(unsupported(tag)) : Effect.fail(unsupported(tag)));
+        if (rpc !== undefined && RpcSchema.isStreamSchema(rpc.successSchema))
+          return () => Stream.fail(unsupported(tag));
+        return rpc === undefined ? () => Effect.fail(unsupported(tag)) : asked(tag, rpc);
       },
     }) as unknown as WsRpcProtocolClient;
 
@@ -1787,6 +1945,14 @@ export function makeV3Session(input: {
       probe: Effect.void,
       closed: Effect.never,
       mcCall,
+      readSettled: (ask) =>
+        Effect.tryPromise({
+          try: () => readSettled(ask),
+          catch: (cause) =>
+            cause instanceof ClusterRpcError
+              ? cause
+              : new ClusterRpcError(String(cause), undefined, { cause }),
+        }),
       loadEarlierThread,
       ackTerminal: (threadId, terminalId, sequence) =>
         terminalAcks.get(`${threadId}:${terminalId}`)?.(sequence),
@@ -1800,6 +1966,7 @@ export function makeV3Session(input: {
               : new ClusterRpcError(String(cause), undefined, { cause }),
         }),
       mcMembers,
+      peerShell,
       subscribeStream,
       subscribeStoreSpace,
       subscribeAws,
@@ -1882,6 +2049,7 @@ export const connectV3Session = (
         Effect.map((session): RpcSession => ({
           ...session,
           closed: Deferred.await(closed),
+          busy: () => socket.busy(),
           forEnvironment,
         })),
       );

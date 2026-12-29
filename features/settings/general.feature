@@ -429,7 +429,7 @@ Feature: General settings
       Then the thread stays interrupted
 
     # Upstream #18461 turned it on by default once continuations were capped.
-    @backlog @mc
+    @mc
     Scenario Outline: Continuing threads after restarts is on unless the user turned it off
       Given <settings>
       Then "Continue threads after restarts" is <state> for the project

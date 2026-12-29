@@ -720,6 +720,13 @@ defmodule HalC2.Web.Socket do
     "message" => "paired clients are managed on the MC the caller's session belongs to"
   }
 
+  # Where this client is on a page it has open. Said from here, which knows what it has
+  # open and keeps the order it says it in.
+  defp run_rpc(state, id, environment, "space.presence.update" = method, payload) do
+    reply_traced(id, method, System.system_time(:millisecond), place(state, environment, payload))
+    state
+  end
+
   defp run_rpc(state, id, environment, method, payload) do
     socket = self()
     timeout = rpc_timeout(method)
@@ -739,6 +746,21 @@ defmodule HalC2.Web.Socket do
 
     state
   end
+
+  defp place(state, environment, %{"spaceId" => space, "pageId" => page, "blockId" => block} = i)
+       when is_binary(block) or is_nil(block) do
+    mc = HalC2.Shell.mc_for(environment)
+
+    if Enum.any?(state.subs, &match?({_, {:space_presence, ^mc, ^space, ^page, _}}, &1)) do
+      HalC2.Space.Presence.place(mc, self(), space, page, block, i["typing"] == true)
+      {:ok, %{}}
+    else
+      HalC2.Space.Rpc.handle("presence.update", i)
+    end
+  end
+
+  defp place(_state, _environment, payload),
+    do: HalC2.Space.Rpc.handle("presence.update", payload)
 
   # Reading diagnostics would otherwise fill the trace with the reads of it.
   @untraced_methods ~w(server.getTraceDiagnostics server.getProcessDiagnostics
@@ -834,6 +856,11 @@ defmodule HalC2.Web.Socket do
         # A shared terminal is as large as its smallest client, this socket one of them.
         method == "terminal.resize" ->
           {HalC2.Terminal, :resize, [payload || %{}, socket]}
+
+        # One client answers a program's questions for all who show the terminal. An older
+        # MC passes over who writes.
+        method == "terminal.write" ->
+          {HalC2.Rpc, :handle, [method, Map.put(payload || %{}, :client, socket)]}
 
         true ->
           {HalC2.Rpc, :handle, [method, payload || %{}]}
@@ -1007,7 +1034,10 @@ defmodule HalC2.Web.Socket do
     else
       # Names the MC too, for ending the subscription if this follow gives up.
       tag = {mc, make_ref()}
-      client = resume |> Map.take([:handle, :window, :kinds]) |> Map.put(:tag, tag)
+
+      client =
+        resume |> Map.take([:handle, :window, :partial, :cut, :kinds]) |> Map.put(:tag, tag)
+
       socket = self()
 
       # The MCs may part while the follow is out: watched from here, so a follow they
@@ -2841,12 +2871,21 @@ defmodule HalC2.Web.Socket do
   defp device_key(%{session: nil}), do: inspect(self())
   defp device_key(%{session: session}), do: session
 
-  # Everyone on the page but this device; all of the user's devices are one viewer.
-  defp space_viewers(%{devices: devices, agents: agents}, own) do
+  # Everyone on the page but this device; all of the user's devices are one viewer. A
+  # member from before places sends none.
+  defp space_viewers(%{devices: devices, agents: agents} = view, own) do
     labels = for(device <- devices, device.key != own, uniq: true, do: device.label)
-    user = if labels != [], do: [%{"type" => "user", "devices" => Enum.sort(labels)}], else: []
 
-    user ++
+    places =
+      for %{key: key} = place when key != own <- Map.get(view, :places, []) do
+        at = %{"device" => place.label, "blockId" => place.block}
+        if place.typing, do: Map.put(at, "typing", true), else: at
+      end
+
+    user = %{"type" => "user", "devices" => Enum.sort(labels)}
+    user = if places == [], do: user, else: Map.put(user, "places", places)
+
+    if(labels != [], do: [user], else: []) ++
       for agent <- agents,
           do: %{"type" => "agent", "threadId" => agent.thread_id, "title" => agent.title}
   end
@@ -2911,7 +2950,7 @@ defmodule HalC2.Web.Socket do
         "handle" => meta.handle,
         "rows" => for({kind, eid, entity} <- rows, do: [kind, eid, entity])
       }
-      |> put_floor(meta)
+      |> Map.merge(window_fields(meta))
 
     # Still replaying until `live`, through every snapshot part: a page is only
     # ever an answer to a `more` sent once live (below). An ask held from
@@ -2962,20 +3001,24 @@ defmodule HalC2.Web.Socket do
   # subscription before this one's, and goes nowhere. (For a `more` sent by
   # pre-upgrade code on the legacy route, same-sender ordering from the
   # stream server or its relay is what keeps its page behind `live`.)
-  defp stream_message(state, id, {:page, seq, rows, floor, part_state}) do
+  defp stream_message(state, id, {:page, seq, rows, floor, part_state}),
+    do: stream_message(state, id, {:page, seq, rows, floor, part_state, nil})
+
+  defp stream_message(state, id, {:page, seq, rows, floor, part_state, cut}) do
     if get_in(state.buffers, [id, :replay]) do
       {:ok, state}
     else
       {frames, state} = flush(state)
 
-      page = %{
-        "t" => "page",
-        "id" => id,
-        "offset" => seq,
-        "floor" => floor,
-        "done" => part_state == :done,
-        "rows" => for({kind, eid, entity} <- rows, do: [kind, eid, entity])
-      }
+      page =
+        %{
+          "t" => "page",
+          "id" => id,
+          "offset" => seq,
+          "done" => part_state == :done,
+          "rows" => for({kind, eid, entity} <- rows, do: [kind, eid, entity])
+        }
+        |> Map.merge(window_fields(%{floor: floor, cut: cut}))
 
       {:push, frames ++ [Protocol.encode(page)], state}
     end
@@ -3099,8 +3142,10 @@ defmodule HalC2.Web.Socket do
     Protocol.encode(%{"t" => "events", "id" => id, "offset" => seq, "events" => wire})
   end
 
-  defp put_floor(frame, %{floor: floor}), do: Map.put(frame, "floor", floor)
-  defp put_floor(frame, _meta), do: frame
+  # What a client is told of its window, for a frame.
+  defp window_fields(%{floor: floor, cut: %{} = cut}), do: %{"floor" => floor, "cut" => cut}
+  defp window_fields(%{floor: floor}), do: %{"floor" => floor}
+  defp window_fields(_meta), do: %{}
 
   # Sends what the subscriptions have buffered, with their held progress unless
   # `held?` is false.
@@ -3239,5 +3284,9 @@ defmodule HalC2.Web.Socket do
   # The settled threads of each project an MC's rows sent whole left out, for a client
   # that asked for a settled limit.
   defp put_left_out(frame, nil), do: frame
-  defp put_left_out(frame, left_out), do: Map.put(frame, "settledLeftOut", left_out)
+
+  defp put_left_out(frame, left_out) do
+    {threads, plugins} = HalC2.Shell.Settled.by_starter(left_out)
+    Map.merge(frame, %{"settledLeftOut" => threads, "settledPluginLeftOut" => plugins})
+  end
 end

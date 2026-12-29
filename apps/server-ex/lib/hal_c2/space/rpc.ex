@@ -49,10 +49,20 @@ defmodule HalC2.Space.Rpc do
   defp call("page.importMarkdown", %{"spaceId" => s, "markdown" => markdown} = i),
     do: page(Space.import_markdown(s, markdown, i["title"], i["parentPageId"]))
 
+  defp call("page.copy", %{"spaceId" => s, "pageId" => p, "toSpaceId" => to}),
+    do: page(Space.copy_page(s, p, to))
+
   defp call("page.createFromThread", %{"spaceId" => s, "threadId" => t} = i),
     do: page(Space.create_page_from_thread(s, t, i["parentPageId"]))
 
   defp call("page.openFile", %{"projectId" => p, "relativePath" => path}),
+    do:
+      with(
+        {:ok, opened} <- Space.open_file(p, path, nil, "page"),
+        do: {:ok, Map.delete(opened, "kind")}
+      )
+
+  defp call("files.open", %{"projectId" => p, "relativePath" => path}),
     do: Space.open_file(p, path)
 
   defp call("page.syncFile", %{"spaceId" => s, "pageId" => p}), do: page(Space.sync_file(s, p))
@@ -102,11 +112,22 @@ defmodule HalC2.Space.Rpc do
 
   defp call("page.agentTarget", _input), do: PageAgent.default_project()
 
-  defp call("page.stopAgent", %{"spaceId" => s, "pageId" => p}),
-    do: agent(Space.stop_page_agent(s, p))
+  defp call("page.stopAgent", %{"spaceId" => s, "pageId" => p} = i),
+    do: agent(Space.stop_page_agent(s, p, i["threadId"]))
 
-  defp call("page.dismissAgent", %{"spaceId" => s, "pageId" => p}),
-    do: with({:ok, _} <- Space.dismiss_page_agent(s, p), do: {:ok, %{"pageId" => p}})
+  defp call("page.dismissAgent", %{"spaceId" => s, "pageId" => p} = i),
+    do:
+      with({:ok, _} <- Space.dismiss_page_agent(s, p, i["threadId"]), do: {:ok, %{"pageId" => p}})
+
+  defp call("deck.askAgent", %{"spaceId" => s, "deckId" => d, "request" => request} = input),
+    do: agent(Space.ask_deck_agent(s, d, request, Map.take(input, PageAgent.choices())))
+
+  defp call("deck.stopAgent", %{"spaceId" => s, "deckId" => d} = i),
+    do: agent(Space.stop_page_agent(s, d, i["threadId"]))
+
+  defp call("deck.dismissAgent", %{"spaceId" => s, "deckId" => d} = i),
+    do:
+      with({:ok, _} <- Space.dismiss_page_agent(s, d, i["threadId"]), do: {:ok, %{"deckId" => d}})
 
   defp call("page.schedule.set", %{"spaceId" => s, "pageId" => p} = i)
        when is_map_key(i, "instruction") and is_map_key(i, "cadence"),
@@ -150,8 +171,8 @@ defmodule HalC2.Space.Rpc do
   defp call("block.resolveConflict", %{"spaceId" => s, "blockId" => b} = i),
     do: block(Space.resolve_block_conflict(s, b, Map.take(i, ~w(text summary origin))))
 
-  defp call("block.editTable", %{"spaceId" => s, "blockId" => b, "edit" => edit}),
-    do: block(Space.edit_table(s, b, edit))
+  defp call("block.editTable", %{"spaceId" => s, "blockId" => b, "edit" => edit} = i),
+    do: block(Space.edit_table(s, b, edit, i["baseRevision"]))
 
   defp call("block.setChecked", %{"spaceId" => s, "blockId" => b, "checked" => checked}),
     do: block(Space.set_checked(s, b, checked))
@@ -167,8 +188,12 @@ defmodule HalC2.Space.Rpc do
     block(Space.visualize(s, p, request, i["blockId"], after_id))
   end
 
-  defp call("comment.add", %{"spaceId" => s, "pageId" => p, "body" => body} = i),
-    do: comment(Space.add_comment(s, p, i["blockId"], body))
+  # Only a person's comment comes this way, so an agent's own never asks another.
+  defp call("comment.add", %{"spaceId" => s, "pageId" => p, "body" => body} = i) do
+    if PageAgent.asks?(body),
+      do: comment(Space.ask_agent_in_comment(s, p, i["blockId"], body)),
+      else: comment(Space.add_comment(s, p, i["blockId"], body))
+  end
 
   defp call("comment.resolve", %{"spaceId" => s, "commentId" => c}),
     do: comment(Space.resolve_comment(s, c))
@@ -183,7 +208,7 @@ defmodule HalC2.Space.Rpc do
     do: deck(Space.create_deck_from_page(s, p))
 
   defp call("deck.rename", %{"spaceId" => s, "deckId" => d, "title" => title}),
-    do: deck(Space.rename_deck(s, d, title))
+    do: s |> Space.rename_deck(d, title) |> edited("deck")
 
   defp call("deck.trash", %{"spaceId" => s, "deckId" => d}), do: deck(Space.trash_deck(s, d))
   defp call("deck.restore", %{"spaceId" => s, "deckId" => d}), do: deck(Space.restore_deck(s, d))
@@ -191,19 +216,27 @@ defmodule HalC2.Space.Rpc do
   defp call("deck.delete", %{"spaceId" => s, "deckId" => d}),
     do: with({:ok, id} <- Space.delete_deck(s, d), do: {:ok, %{"deckId" => id}})
 
+  defp call("deck.publish", %{"spaceId" => s, "deckId" => d} = i) do
+    with {:ok, site} <- Space.publish_deck(s, d, Map.take(i, ~w(baseUrl tailscale))),
+         do: {:ok, %{"site" => site}}
+  end
+
+  defp call("deck.unpublish", %{"spaceId" => s, "deckId" => d}),
+    do: with({:ok, id} <- Space.unpublish_deck(s, d), do: {:ok, %{"deckId" => id}})
+
   defp call("slide.insert", %{"spaceId" => s, "deckId" => d} = i) do
-    spec = Map.take(i, ~w(title body))
-    slide(Space.insert_slide(s, d, spec, Map.get(i, "afterSlideId", :last)))
+    spec = Map.take(i, ~w(title body imageId))
+    s |> Space.insert_slide(d, spec, Map.get(i, "afterSlideId", :last)) |> edited("slide")
   end
 
   defp call("slide.update", %{"spaceId" => s, "slideId" => id} = i),
-    do: slide(Space.update_slide(s, id, Map.take(i, ~w(title body))))
+    do: s |> Space.update_slide(id, Map.take(i, ~w(title body imageId))) |> edited("slide")
 
   defp call("slide.move", %{"spaceId" => s, "slideId" => id} = i),
-    do: slide(Space.move_slide(s, id, Map.get(i, "afterSlideId", :last)))
+    do: s |> Space.move_slide(id, Map.get(i, "afterSlideId", :last)) |> edited("slide")
 
   defp call("slide.delete", %{"spaceId" => s, "slideId" => id}),
-    do: with({:ok, id} <- Space.delete_slide(s, id), do: {:ok, %{"slideId" => id}})
+    do: s |> Space.delete_slide(id) |> edited("slideId")
 
   defp call("image.add", %{"spaceId" => s, "attachmentId" => a, "name" => name}),
     do: image(Space.add_image(s, a, name))
@@ -220,6 +253,12 @@ defmodule HalC2.Space.Rpc do
   defp call("image.delete", %{"spaceId" => s, "imageId" => id}),
     do: with({:ok, id} <- Space.delete_image(s, id), do: {:ok, %{"imageId" => id}})
 
+  # A client on a page says it over the socket it is on the page with, which answers this
+  # itself (`HalC2.Web.Socket`): what gets here is from one that is not.
+  defp call("presence.update", %{"spaceId" => _, "pageId" => _} = i)
+       when is_map_key(i, "blockId"),
+       do: {:error, :invalid, "This client does not have that page open."}
+
   defp call("image.providers", _), do: {:ok, HalC2.Space.ImageGeneration.providers()}
 
   defp call(method, _input) do
@@ -230,14 +269,16 @@ defmodule HalC2.Space.Rpc do
 
   @methods ~w(list create rename delete page.create page.rename page.move page.trash
     page.restore page.delete page.publish page.unpublish page.exportMarkdown page.importMarkdown
-    page.createFromThread page.openFile page.syncFile files.list files.scan
+    page.copy page.createFromThread page.openFile page.syncFile files.list files.open files.scan
     page.history page.version page.restoreVersion search page.links links.dead
     page.schedule.set page.schedule.setEnabled page.schedule.runNow page.schedule.remove
     page.askAgent page.agentTarget page.stopAgent page.dismissAgent block.insert block.update block.setChecked
     block.resolveConflict block.editTable block.move block.delete block.visualize comment.add comment.resolve comment.reopen
     deck.create deck.createFromPage deck.rename deck.trash deck.restore deck.delete
+    deck.publish deck.unpublish
+    deck.askAgent deck.stopAgent deck.dismissAgent
     slide.insert slide.update slide.move slide.delete image.add image.generate image.trash
-    image.restore image.delete image.providers)
+    image.restore image.delete image.providers presence.update)
 
   defp agent({:ok, agent}), do: {:ok, %{"agent" => agent}}
   defp agent(refused), do: refused
@@ -260,7 +301,12 @@ defmodule HalC2.Space.Rpc do
   defp block(result), do: with({:ok, block} <- result, do: {:ok, %{"block" => block}})
   defp comment(result), do: with({:ok, comment} <- result, do: {:ok, %{"comment" => comment}})
   defp deck(result), do: with({:ok, deck} <- result, do: {:ok, %{"deck" => deck}})
-  defp slide(result), do: with({:ok, slide} <- result, do: {:ok, %{"slide" => slide}})
+
+  # An edit of a deck, with whether the deck's file won over it.
+  defp edited({:ok, result, :file_won}, key), do: {:ok, %{key => result, "fileWon" => true}}
+  defp edited({:ok, result}, key), do: {:ok, %{key => result}}
+  defp edited(refused, _key), do: refused
+
   defp image(result), do: with({:ok, image} <- result, do: {:ok, %{"image" => image}})
 
   @reasons %{

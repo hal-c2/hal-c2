@@ -1,5 +1,5 @@
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
-import { changeSettings, errorText, type Machine, readSettings } from "./shared.ts";
+import { changeSettings, errorText, LOCAL, readSettings } from "./shared.ts";
 
 // Settings → Connections → Secrets: the vaults this machine's provider settings can read
 // a value from (`secretProviders` in its settings, keyed by an id made from the label).
@@ -10,16 +10,6 @@ import { changeSettings, errorText, type Machine, readSettings } from "./shared.
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Json) : {};
-
-const LOCAL: Machine = {
-  id: "local",
-  label: "This machine",
-  local: true,
-  online: true,
-  version: null,
-  capabilities: null,
-  host: null,
-};
 
 /** One secret provider as the settings hold it. */
 export interface SecretProviderEntry {

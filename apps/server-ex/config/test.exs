@@ -115,6 +115,9 @@ config :hal_c2, mermaid_font_cache: Path.join(System.tmp_dir!(), "hal-c2-test-me
 # on a loaded machine a test would see that instead of what it checks.
 config :hal_c2, checkpoint_turn_start_timeout_ms: 60_000
 
+# Which models Pi writes text with is left unknown after 5 s, which a busy CI runner can take.
+config :hal_c2, pi_text_models_ms: 60_000
+
 # An OpenCode 2 fake that lists no models is asked again at once.
 config :hal_c2, opencode_catalog_pause_ms: 10
 

@@ -32,6 +32,8 @@ function makeShell(input: {
   readonly sessionStatus?: "starting" | "running" | "ready" | "error";
   readonly pending?: "approval" | "user-input";
   readonly askedAt?: string;
+  readonly turnState?: "completed" | "error";
+  readonly turnStartedAt?: string | null;
   readonly turnCompletedAt?: string | null;
 }): ThreadSnoozeShell {
   const threadId = ThreadId.make("thread-1");
@@ -58,9 +60,9 @@ function makeShell(input: {
         ? null
         : {
             turnId: TurnId.make("turn-1"),
-            state: "completed",
+            state: input.turnState === "error" ? "error" : "completed",
             requestedAt: SNOOZED_AT,
-            startedAt: null,
+            startedAt: input.turnStartedAt ?? null,
             completedAt: input.turnCompletedAt,
             assistantMessageId: null,
           },
@@ -117,27 +119,17 @@ describe("effectiveSnoozed", () => {
     expect(asked("not-a-date")).toBe(false);
   });
 
-  it("wakes early on a failure that happened after the snooze", () => {
-    // makeShell stamps session.updatedAt at 11:00, after SNOOZED_AT (9:00).
-    expect(
-      effectiveSnoozed(makeShell({ snoozedUntil: FUTURE_WAKE, sessionStatus: "error" }), {
-        now: NOW,
+  it("wakes on an approval that waits beside a question snoozed over", () => {
+    const row = {
+      ...makeShell({
+        snoozedUntil: FUTURE_WAKE,
+        pending: "user-input",
+        askedAt: "2026-04-10T08:59:00.000Z",
       }),
-    ).toBe(false);
-  });
-
-  it("stays snoozed when the failure predates the snooze — the user saw it", () => {
-    expect(
-      effectiveSnoozed(
-        makeShell({
-          snoozedUntil: FUTURE_WAKE,
-          sessionStatus: "error",
-          // Snoozed AFTER the error's status edge.
-          snoozedAt: "2026-04-10T11:30:00.000Z",
-        }),
-        { now: NOW },
-      ),
-    ).toBe(true);
+      hasPendingApprovals: true,
+    };
+    expect(threadRaisedHandWhileSnoozed(row)).toBe(true);
+    expect(effectiveSnoozed(row, { now: NOW })).toBe(false);
   });
 
   it("stays snoozed while the session keeps working — snooze never pauses the agent", () => {
@@ -147,24 +139,182 @@ describe("effectiveSnoozed", () => {
       }),
     ).toBe(true);
   });
+});
 
-  it("wakes early when a run completes after the snooze was set", () => {
-    expect(
-      effectiveSnoozed(
-        makeShell({ snoozedUntil: FUTURE_WAKE, turnCompletedAt: "2026-04-10T10:30:00.000Z" }),
-        { now: NOW },
-      ),
-    ).toBe(false);
-  });
+const BEFORE_SNOOZE = "2026-04-10T08:30:00.000Z";
+const BEGAN = "2026-04-10T09:10:00.000Z";
+const AFTER_SNOOZE = "2026-04-10T09:30:00.000Z";
+/** Every run in the table puts its session's status edge here. */
+const UPDATED = "2026-04-10T11:00:00.000Z";
 
-  it("ignores runs that completed before the snooze — the user saw that result", () => {
-    expect(
-      effectiveSnoozed(
-        makeShell({ snoozedUntil: FUTURE_WAKE, turnCompletedAt: "2026-04-10T08:00:00.000Z" }),
-        { now: NOW },
-      ),
-    ).toBe(true);
-  });
+interface WakeCase {
+  readonly name: string;
+  readonly run?: {
+    readonly state: "completed" | "error" | "running";
+    readonly startedAt?: string;
+    readonly completedAt?: string;
+  };
+  readonly request?: {
+    readonly kind: "approval" | "user-input" | "auth-refresh";
+    readonly askedAt?: string;
+  };
+  readonly snoozedAt?: string | null;
+  readonly wakes: boolean;
+  readonly wokeAt: string | null;
+}
+
+function wakeShell(wake: WakeCase): ThreadSnoozeShell {
+  const run = wake.run;
+  return {
+    snoozedUntil: FUTURE_WAKE,
+    snoozedAt: wake.snoozedAt === undefined ? SNOOZED_AT : wake.snoozedAt,
+    // An auth_refresh is the runtime's own errand: the shell drops it from
+    // both flags, as the MC's rule drops it from what needs the user.
+    hasPendingApprovals: wake.request?.kind === "approval",
+    hasPendingUserInput: wake.request?.kind === "user-input",
+    ...(wake.request?.askedAt === undefined ? {} : { pendingUserInputAt: wake.request.askedAt }),
+    session:
+      run === undefined
+        ? null
+        : {
+            threadId: ThreadId.make("thread-1"),
+            status: run.state === "error" ? "error" : run.state === "running" ? "running" : "ready",
+            providerName: "Codex",
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: UPDATED,
+          },
+    latestTurn:
+      run === undefined
+        ? null
+        : {
+            turnId: TurnId.make("turn-1"),
+            state:
+              run.state === "error" ? "error" : run.state === "running" ? "running" : "completed",
+            requestedAt: run.startedAt ?? null,
+            startedAt: run.startedAt ?? null,
+            completedAt: run.completedAt ?? null,
+            assistantMessageId: null,
+          },
+  };
+}
+
+/**
+ * What wakes a snoozed thread early, row by row. The client has to answer
+ * what the MC's `HalC2.Orchestration.Settlement.snoozed?/2` answers for the
+ * same row: where the two differ the thread reads active in the client
+ * while the MC keeps it shelved. The same table runs over the desktop's
+ * copy of the rule in apps/desktop/shell/src/sidebar_model/tests.rs.
+ *
+ * Upstream #22202: a run that finished is not news the snooze has to end
+ * for. Upstream #30063: the row's updatedAt moves with every rename and
+ * sync, so only the run's own times say when it failed.
+ */
+const WAKE_TABLE: ReadonlyArray<WakeCase> = [
+  { name: "a quiet snooze", wakes: false, wokeAt: null },
+  {
+    name: "a run that finished after it",
+    run: { state: "completed", startedAt: BEGAN, completedAt: AFTER_SNOOZE },
+    wakes: false,
+    wokeAt: null,
+  },
+  {
+    name: "a run that finished before it",
+    run: { state: "completed", startedAt: BEFORE_SNOOZE, completedAt: BEFORE_SNOOZE },
+    wakes: false,
+    wokeAt: null,
+  },
+  {
+    name: "a run that began after it and failed",
+    run: { state: "error", startedAt: BEGAN, completedAt: AFTER_SNOOZE },
+    wakes: true,
+    wokeAt: AFTER_SNOOZE,
+  },
+  {
+    name: "a failure from a run that was already going",
+    run: { state: "error", startedAt: BEFORE_SNOOZE, completedAt: AFTER_SNOOZE },
+    wakes: false,
+    wokeAt: null,
+  },
+  {
+    name: "a failure the run never stamped an end on",
+    run: { state: "error", startedAt: BEGAN },
+    wakes: false,
+    wokeAt: null,
+  },
+  {
+    name: "a failure with no times of its own",
+    run: { state: "error" },
+    wakes: false,
+    wokeAt: null,
+  },
+  {
+    name: "a failure with nothing snoozed over it",
+    run: { state: "error", startedAt: BEGAN, completedAt: AFTER_SNOOZE },
+    snoozedAt: null,
+    wakes: true,
+    wokeAt: AFTER_SNOOZE,
+  },
+  {
+    name: "an approval",
+    run: { state: "running", startedAt: BEGAN },
+    request: { kind: "approval", askedAt: AFTER_SNOOZE },
+    wakes: true,
+    wokeAt: UPDATED,
+  },
+  {
+    name: "a question asked after it",
+    run: { state: "running", startedAt: BEGAN },
+    request: { kind: "user-input", askedAt: AFTER_SNOOZE },
+    wakes: true,
+    wokeAt: AFTER_SNOOZE,
+  },
+  {
+    name: "a question the user snoozed over",
+    run: { state: "running", startedAt: BEGAN },
+    request: { kind: "user-input", askedAt: BEFORE_SNOOZE },
+    wakes: false,
+    wokeAt: null,
+  },
+  {
+    name: "a question with no time",
+    run: { state: "running", startedAt: BEGAN },
+    request: { kind: "user-input" },
+    wakes: true,
+    wokeAt: UPDATED,
+  },
+  {
+    name: "a refresh of the provider's credentials",
+    run: { state: "running", startedAt: BEGAN },
+    request: { kind: "auth-refresh", askedAt: AFTER_SNOOZE },
+    wakes: false,
+    wokeAt: null,
+  },
+  {
+    name: "a failure under a question snoozed over",
+    run: { state: "error", startedAt: BEGAN, completedAt: AFTER_SNOOZE },
+    request: { kind: "user-input", askedAt: BEFORE_SNOOZE },
+    wakes: true,
+    wokeAt: AFTER_SNOOZE,
+  },
+  {
+    name: "a run still going",
+    run: { state: "running", startedAt: BEGAN },
+    wakes: false,
+    wokeAt: null,
+  },
+];
+
+describe("what wakes a snoozed thread", () => {
+  for (const wake of WAKE_TABLE) {
+    it(`${wake.name}: ${wake.wakes ? "wakes it" : "leaves it snoozed"}`, () => {
+      const shell = wakeShell(wake);
+      expect(threadRaisedHandWhileSnoozed(shell)).toBe(wake.wakes);
+      expect(effectiveSnoozed(shell, { now: NOW })).toBe(!wake.wakes);
+      expect(threadWokeAt(shell, { now: NOW })).toBe(wake.wokeAt);
+    });
+  }
 });
 
 describe("threadRaisedHandWhileSnoozed", () => {
@@ -181,7 +331,13 @@ describe("threadRaisedHandWhileSnoozed", () => {
     ).toBe(true);
     expect(
       threadRaisedHandWhileSnoozed(
-        makeShell({ snoozedUntil: FUTURE_WAKE, sessionStatus: "error" }),
+        makeShell({
+          snoozedUntil: FUTURE_WAKE,
+          sessionStatus: "error",
+          turnState: "error",
+          turnStartedAt: "2026-04-10T09:10:00.000Z",
+          turnCompletedAt: "2026-04-10T10:30:00.000Z",
+        }),
       ),
     ).toBe(true);
   });
@@ -287,20 +443,35 @@ describe("threadWokeAt", () => {
     expect(threadWokeAt(makeShell({ snoozedUntil: PAST_WAKE }), { now: NOW })).toBe(PAST_WAKE);
   });
 
-  it("reports the completion time for an early run-completed wake", () => {
+  it("reports the end of the run an early failure wake came from", () => {
     expect(
       threadWokeAt(
-        makeShell({ snoozedUntil: FUTURE_WAKE, turnCompletedAt: "2026-04-10T10:30:00.000Z" }),
+        makeShell({
+          snoozedUntil: FUTURE_WAKE,
+          sessionStatus: "error",
+          turnState: "error",
+          turnStartedAt: "2026-04-10T09:10:00.000Z",
+          turnCompletedAt: "2026-04-10T10:30:00.000Z",
+        }),
         { now: NOW },
       ),
     ).toBe("2026-04-10T10:30:00.000Z");
   });
 
-  it("falls back to session activity for blocked/failed early wakes", () => {
+  it("falls back to session activity for a wake with no time of its own", () => {
+    // Nothing but the snooze itself to go by.
     expect(
-      threadWokeAt(makeShell({ snoozedUntil: FUTURE_WAKE, sessionStatus: "error" }), {
+      threadWokeAt(makeShell({ snoozedUntil: FUTURE_WAKE, pending: "approval" }), {
         now: NOW,
       }),
+    ).toBe(SNOOZED_AT);
+    expect(
+      threadWokeAt(
+        makeShell({ snoozedUntil: FUTURE_WAKE, pending: "approval", sessionStatus: "running" }),
+        {
+          now: NOW,
+        },
+      ),
     ).toBe("2026-04-10T11:00:00.000Z");
   });
 
@@ -311,7 +482,12 @@ describe("threadWokeAt", () => {
     // by visiting between the early wake and now.
     expect(
       threadWokeAt(
-        makeShell({ snoozedUntil: PAST_WAKE, turnCompletedAt: "2026-04-10T09:30:00.000Z" }),
+        makeShell({
+          snoozedUntil: PAST_WAKE,
+          turnState: "error",
+          turnStartedAt: "2026-04-10T09:10:00.000Z",
+          turnCompletedAt: "2026-04-10T09:30:00.000Z",
+        }),
         { now: NOW },
       ),
     ).toBe("2026-04-10T09:30:00.000Z");
@@ -339,6 +515,15 @@ describe("resolveSnoozePresets", () => {
   // 2026-04-08 is a Wednesday, 2026-08-30 a Sunday.
   const labels = (presets: ReadonlyArray<{ readonly label: string }>) =>
     presets.map((preset) => preset.label);
+
+  it("writes the wake times in the time format the caller names", () => {
+    const evening = [{ kind: "at", day: "today", time: "18:00" }] as const;
+    const when = (format: "12-hour" | "24-hour") =>
+      resolveSnoozePresets(localDate(2026, 4, 8, 10), evening, format)[0]?.whenLabel;
+
+    expect(when("24-hour")).toBe("18:00");
+    expect(when("12-hour")).toMatch(/^6:00\sPM$/);
+  });
 
   it("offers the five default choices, soonest first", () => {
     const presets = resolveSnoozePresets(localDate(2026, 4, 8, 10));

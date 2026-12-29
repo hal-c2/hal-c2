@@ -12,6 +12,7 @@ defmodule HalC2.Space.Visualize do
   Anything else is refused. The source a chart names is written here, not by the model.
   """
 
+  alias HalC2.Orchestration.SideChat
   alias HalC2.Space.Chart
   alias HalC2.{Search, Store, TextGeneration}
 
@@ -171,6 +172,7 @@ defmodule HalC2.Space.Visualize do
     for {{_mc, id}, {"thread", row}} <- HalC2.Shell.query(mc: :local, kind: "thread"),
         row["deletedAt"] == nil and row["movedTo"] == nil,
         get_in(row, ["lineage", "relationshipToParent"]) != "subagent",
+        not SideChat.side_chat?(row),
         into: %{},
         do: {id, row}
   end

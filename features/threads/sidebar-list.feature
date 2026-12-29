@@ -186,7 +186,7 @@ Feature: The thread list
     And it is told how many settled threads of "shop" were left out
 
   # Upstream #24723: the settled shelf's label counts the threads a connect left out, and they load a page at a time.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: The settled section counts and pages the threads a connect left out
     Given a client was sent 25 of the 900 settled threads of "shop"
     Then the settled section counts 900 threads
@@ -194,14 +194,14 @@ Feature: The thread list
     Then the next 25 older settled threads are read from the MC and listed below the others
 
   # Upstream #24723: a search that matches an older settled thread brings it in with its family.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Search finds settled threads a connect left out
     Given a client was not sent the older settled thread "Old billing fix"
     When the user searches threads for "billing"
     Then "Old billing fix" is among the results
 
   # Upstream #24723: opening an old thread (link, notification, search) brings in that thread's family.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A link to a settled thread a connect left out opens it
     Given a client was not sent the older settled thread "Old billing fix"
     When the user opens a link to "Old billing fix"
@@ -1087,7 +1087,7 @@ Feature: The thread list
     Then the mark is refused as unsupported
     And only the thread's subagents keep it Working
 
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Project order is a setting
     When the user picks a Project order in General settings
     Then the sidebar sorts projects that way
@@ -1150,7 +1150,7 @@ Feature: The thread list
   # Upstream #21039: an opt-in "Boring sidebar (group by project)" setting puts active threads in a
   # folder per project, between the pinned threads and the snoozed and settled shelves. It replaced
   # the legacy per-project tree upstream; users who had that on land in this mode.
-  @backlog @desktop
+  @desktop @tui @backlog-desktop
   Scenario: The user can group active threads into a folder per project
     Given "shop" and "docs" each have active threads and "shop" has a pinned thread
     When the user turns on "Boring sidebar (group by project)"
@@ -1161,7 +1161,7 @@ Feature: The thread list
     Then the thread list is grouped by attention again
 
   # Upstream #21039: a closed folder counts its threads and says when a hidden one needs the user.
-  @backlog @desktop
+  @desktop @tui @backlog-desktop
   Scenario: A closed project folder says what it hides
     Given the user groups the thread list by project
     And a thread in "shop" is waiting for an approval
@@ -1173,7 +1173,7 @@ Feature: The thread list
 
   # Upstream #21039: each folder starts a thread in its project and has a menu of New thread,
   # Copy path and Project settings.
-  @backlog @desktop
+  @desktop @tui @backlog-desktop
   Scenario Outline: A project folder acts on its project
     Given the user groups the thread list by project
     When the user chooses "<action>" from the folder for "docs"
@@ -1186,7 +1186,7 @@ Feature: The thread list
       | Project settings | the settings for "docs" open                   |
 
   # Upstream #21039: folders are part of the keyboard tree.
-  @backlog @desktop
+  @desktop @tui @backlog-desktop
   Scenario Outline: Moving through project folders with the keyboard
     Given the user groups the thread list by project
     And the thread list has keyboard focus on <start>
@@ -1201,7 +1201,7 @@ Feature: The thread list
       | the first thread of "shop"    | Left  | the folder for "shop" is focused             |
 
   # Upstream #21039: a filter of several projects shows one folder for each.
-  @backlog @desktop
+  @desktop @tui @backlog-desktop
   Scenario: A filter of several projects shows a folder for each
     Given the user groups the thread list by project
     When the user scopes the thread list to "shop" and "docs"
@@ -1217,7 +1217,7 @@ Feature: The thread list
 
   # Upstream #26387: a project gets a folder only while it has active threads, unless the user
   # filtered to it, so a thread can still be started there.
-  @backlog @desktop
+  @desktop @tui @backlog-desktop
   Scenario: A project without active threads has no folder unless the user filtered to it
     Given the user groups the thread list by project
     And "docs" has only settled threads
@@ -1227,7 +1227,7 @@ Feature: The thread list
     Then the list shows an empty folder for "docs"
 
   # Upstream #26387: settling a project's last active thread takes its folder away.
-  @backlog @desktop
+  @desktop @tui @backlog-desktop
   Scenario: Settling a project's last active thread removes its folder
     Given the user groups the thread list by project
     And "Fix docs" is the only active thread in "docs"
@@ -1236,7 +1236,7 @@ Feature: The thread list
 
   # Upstream #26391: inside a folder, threads follow the user's latest message; agent turns and
   # wakes do not move them.
-  @backlog @desktop
+  @desktop @tui @backlog-desktop
   Scenario: A project folder lists the thread the user last wrote to first
     Given the user groups the thread list by project
     And "Alpha", "Bravo" and "Charlie" in "shop" were started in that order
@@ -1268,7 +1268,7 @@ Feature: The thread list
 
   # Upstream #33783: a new thread was listed as a draft, then idle, then Working, because it is
   # created a moment before its first run; the phone also listed it under "Unsent" while sending.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A new thread moves from draft to Working in one step
     Given the user is connected to the environment
     When the user sends the first message of a new thread
@@ -1277,7 +1277,7 @@ Feature: The thread list
   # Upstream #34878: after a thread's worktree folder was deleted, its sidebar row still displayed
   # its saved branch name and worktree icon; missing worktrees now clear branch and icon while a
   # real detached-HEAD repository keeps its worktree status.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A thread whose worktree folder was deleted drops its branch label and worktree icon
     Given a thread points at a worktree folder that has been deleted from disk
     When the sidebar refreshes the thread's branch status
@@ -1326,14 +1326,14 @@ Feature: The thread list
     Then the older thread keeps its place
 
   # Upstream #33873: last user message sort ignores agent-posted messages.
-  @mc @shared @backlog-mc @backlog-mobile @backlog-tui
+  @mc @shared @backlog-mobile
   Scenario: A thread with only agent notices sorts by creation time
     Given the user has never written in a thread that received agent notices
     When the user orders threads by last user message
     Then that thread sorts by when it was created
 
   # Upstream #35614: grouped projects no longer take one folder's name as their label.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A repository group takes its name from the repository when project names differ
     Given a group includes the repository root and its "design" folder under different spellings of "App" and "app"
     When the user reads the group's threads
@@ -1346,7 +1346,7 @@ Feature: The thread list
     Then the highlight follows the visible title text
 
   # Upstream #33435: opening a thread from a draft only renders its sidebar row.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Opening a thread from a draft redraws only that thread in the list
     Given a draft is open beside four listed threads
     When the user opens a listed thread
@@ -1354,7 +1354,7 @@ Feature: The thread list
 
   # Upstream #33042: imported threads that had never run a turn sat in the Working shelf
   # labelled Waiting instead of staying settled.
-  @shared @backlog-mobile @backlog-tui
+  @shared @backlog-mobile
   Scenario: Imported threads that never ran do not sit in the Working shelf as Waiting
     Given a thread was imported from an external session and has never run a turn in HAL-C2
     When the user views the sidebar thread list

@@ -578,6 +578,7 @@ defmodule HalC2.ShellProjectionPropTest do
       {"status", oneof(@run_statuses)},
       {"ordinal", integer(1, 3)},
       {"rootNodeId", oneof(["n1", "n2"])},
+      {"userMessageId", oneof(["m1", "m2"])},
       {"requestedAt", iso()},
       {"startedAt", iso()},
       {"completedAt", iso()}
@@ -660,8 +661,21 @@ defmodule HalC2.ShellProjectionPropTest do
 
   defp iso0, do: "2026-09-10T09:13:16.387Z"
 
-  defp message_fields,
-    do: some([{"role", oneof(["user", "assistant"])}, {"updatedAt", iso()}])
+  # What a wake's message carries: the row says what started the run that answers it.
+  defp message_fields do
+    some([
+      {"role", oneof(["user", "assistant"])},
+      {"updatedAt", iso()},
+      {"notification",
+       oneof([
+         nil
+         | for(k <- ~w(background_command pull_request system), do: %{"source" => %{"kind" => k}})
+       ])},
+      {"delegatedCompletion", maybe(%{"taskId" => "task"})},
+      {"scheduledTaskId", maybe("schedule")},
+      {"resumedRunId", maybe("r1")}
+    ])
+  end
 
   defp request_fields do
     some([

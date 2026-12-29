@@ -67,6 +67,18 @@ should use in the prompt itself. The marking does not stop the agent from
 following what the request says, so give a task that anyone can call only the
 access it needs.
 
+In the terminal, a webhook task's editor also takes filters, such as
+`body.action equals opened`: the task runs only for requests that match all of
+them. Put a value in quotes when spaces around it count, as in
+`body.text startsWith "deploy "`. Its **Duplicate request key**, such as `{{headers.x-github-delivery}}`,
+drops a request a sender repeats within seven days.
+
+To run once for a burst of requests about the same item, such as several edits to one pull
+request, set **Group requests by** to what names the item, such as `{{body.pull_request.number}}`,
+and **Wait (seconds)** to 10 to 3600. The first request starts the wait; when it is over, one run
+starts with the newest request. The task's recent runs show which requests are waiting and which
+were grouped.
+
 You can edit, pause, resume, run immediately, or delete a task from the list.
 Leaving an edited form asks before discarding unsaved changes. Each task is
 stored once on its environment, so every surface that shows it edits the
@@ -86,6 +98,9 @@ access. Source Control contains automatic pull, the default pull request merge m
 generation. The same rows edit environment defaults or project overrides depending on the
 project crumb.
 
+If you hide the model a project starts new threads on, the project uses the environment's default
+model until you show it again.
+
 The Project category, shown while a project is selected, holds the project's name, icon, workspace
 trust, actions, checkouts and removal. Actions belong to a project: editing them creates the
 project's own list
@@ -96,6 +111,16 @@ In a trusted project, a new worktree runs the saved action marked to run on work
 `hal-c2.json` marks a setup action, HAL-C2 still creates the worktree and starts the agent, but
 skips the script and explains why in the setup details. Import or save the setup action under
 **Settings › Project › Actions** to run it in later worktrees.
+
+An action marked `"runOnSettle": true` in `hal-c2.json` runs in a thread's worktree each time the
+thread settles, for a teardown such as `docker compose down`. One action of a project can have the
+mark, and it needs the same trust and import as a setup action. It runs only in a worktree no other
+open thread uses, never in the main checkout, and is stopped after 30 minutes. In the terminal
+app you can also set it on the action's own page; the action that had the mark gives it up.
+
+An action marked `"stopOnSettle": true`, such as a dev server, is stopped when its thread settles.
+Its output is kept, and terminals you opened yourself keep running. In the terminal app this too is
+set on the action's page, and it counts from the action's next run.
 
 ### Workspace trust
 
@@ -181,6 +206,14 @@ Enable **Delete worktrees with deleted threads** to remove safe worktrees after 
 thread is deleted, including archived threads and worktrees left by earlier deletions. The
 server waits for sessions and terminals to stop and retries skipped worktrees after restart.
 Existing prompts for deleting a worktree manually remain available when this policy is off.
+
+An agent can register a directory outside its worktree, such as a build folder, to its thread. In the
+terminal client, **Delete registered directories of merged threads** deletes such a directory with
+everything in it once every pull request linked to the thread is merged or closed and the thread has
+no work left. Turning it on also removes those of threads already done. It takes no account of other
+threads or programs using the same directory. **Registered directories** on the same page says which
+will go and why the others stay. To see what one thread takes on disk in the terminal client, open
+the thread's menu and choose **Thread details…**.
 
 Browser captures and rotated logs have separate retention periods. Expired capture links stop
 working. Current logs, message attachments, and browser profiles are kept.

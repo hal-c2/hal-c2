@@ -38,18 +38,18 @@ defmodule HalC2.Plugins.Bundled do
   # A checkout's bundled packages, when the release's priv/ has none staged.
   @checkout Path.expand("../../../../../plugins", __DIR__)
 
-  @doc "The bundled plugin modules."
+  @doc "The bundled plugin modules, in the order clients list the providers."
   def modules,
     do:
       Application.get_env(:hal_c2, :bundled_plugins, [
         __MODULE__.Codex,
         __MODULE__.Claude,
-        __MODULE__.Grok,
         __MODULE__.Cursor,
+        __MODULE__.Grok,
+        __MODULE__.OpenCode,
         __MODULE__.Antigravity,
         __MODULE__.Pi,
         __MODULE__.Muse,
-        __MODULE__.OpenCode,
         __MODULE__.AcpRegistry
       ])
 
@@ -326,11 +326,11 @@ defmodule HalC2.Plugins.Bundled.AcpAgent do
   configured instance is listed as unavailable, and its threads refuse a new
   turn naming it.
 
-  It does not implement `await_background/3` (`hal_c2_background_wait` answers
-  unsupported for every ACP agent), so their background commands and monitors
-  never hold a thread Working or block settlement; only their subagents do.
-  The work still counts in `runningBackgroundTasks` for idle release and
-  recovery.
+  Only OpenCode 2's commands can be marked with `await_background/3`
+  (`hal_c2_background_wait` answers unsupported for every other ACP agent), so
+  the background commands and monitors of the rest never hold a thread Working
+  or block settlement; only their subagents do. The work still counts in
+  `runningBackgroundTasks` for idle release and recovery.
 
       use HalC2.Plugins.Bundled.AcpAgent, id: "cursor", runtime: HalC2.Acp.ThreadRuntime
   """

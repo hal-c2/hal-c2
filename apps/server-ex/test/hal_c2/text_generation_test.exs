@@ -450,6 +450,41 @@ defmodule HalC2.TextGenerationTest do
     end
   end
 
+  describe "the project's name in a title" do
+    setup do
+      install([:codex])
+      :ok
+    end
+
+    defp titled(repo, answer, opts) do
+      TestEnv.put_system("FAKE_TEXT_ANSWER", JSON.encode!(%{"title" => answer}))
+      assert {:ok, %{"title" => title}} = TextGeneration.thread_title(repo, "Fix it", opts)
+      title
+    end
+
+    test "is asked to be left out, and taken out of an answer that has it", %{
+      repo: repo,
+      log: log
+    } do
+      assert titled(repo, "Fix FireForge source mode", project: "FireForge") == "Fix source mode"
+      assert [%{"prompt" => prompt}] = calls(log)
+      assert prompt =~ ~s(The project is called "FireForge")
+      assert prompt =~ "Leave that name out of the title"
+    end
+
+    test "is not mentioned to the writer when the thread has no project", %{repo: repo, log: log} do
+      assert titled(repo, "Fix FireForge source mode", []) == "Fix FireForge source mode"
+      assert [%{"prompt" => prompt}] = calls(log)
+      refute prompt =~ "The project is called"
+    end
+
+    test "stays when the user has title rules of their own", %{repo: repo} do
+      settings!(%{"threadTitleInstructions" => "Start with the project's name"})
+      title = "FireForge: source mode patches"
+      assert titled(repo, title, project: "FireForge") == title
+    end
+  end
+
   describe "model routing" do
     test "commits use the source control writer and titles the text generation model", %{
       repo: repo,
@@ -1468,6 +1503,17 @@ defmodule HalC2.TextGenerationTest do
     assert String.ends_with?(rest, "USER:\nAlso cover logout\n[Attachments: shot.png]")
     refute text =~ "hidden"
     assert [%{"id" => "i1"}] = attachments
+  end
+
+  test "a regenerated title doesn't read what the MC asks for an image without words" do
+    files = [%{"id" => "i1", "name" => "shot.png"}]
+    # A thread imported from T3 Code has it as the message's text.
+    asked = HalC2.ComposerContext.for_provider("", nil, files)
+
+    assert {"USER:\n[Attachments: shot.png]", ^files} =
+             Prompts.thread_context([
+               %{"role" => "user", "text" => asked, "attachments" => files}
+             ])
   end
 
   test "a fork's title prompt bounds the inherited history, and a source without history adds none" do

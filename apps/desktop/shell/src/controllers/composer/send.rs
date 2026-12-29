@@ -605,6 +605,9 @@ impl Composer {
         } else {
             self.interaction_mode_of(engine, target)
         };
+        // The message names the mode it is sent in, which is its own however long it
+        // waits and whatever the thread's becomes (#4315).
+        let sent_in = interaction_mode.clone();
         // A thread the MC has no mode for keeps the MC's default.
         if interaction_mode == held_interaction
             || (held_interaction.is_empty() && interaction_mode == "default")
@@ -689,6 +692,9 @@ impl Composer {
             "attachments": [],
             "titleSeed": title_seed,
         }));
+        if !sent_in.is_empty() {
+            message.insert("interactionMode".into(), json!(sent_in));
+        }
         if !model_selection.is_empty() {
             message.insert(
                 "modelSelection".into(),

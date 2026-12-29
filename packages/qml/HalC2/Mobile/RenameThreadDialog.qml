@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import HalC2.Bricks
 import HalC2.Shell
 
 // Renames the open thread when the thread menu's Rename asks for it: the
@@ -45,9 +46,10 @@ Dialog {
     onAccepted: Shell.dispatch("workspace.rename", { threadKey: threadKey, title: field.text.trim() })
 
     background: MobileSurface {}
-    Overlay.modal: Rectangle {
-        color: Qt.rgba(0, 0, 0, 0.5)
-    }
+    // The house scrim, not a plain rectangle: it is what tells the window a
+    // popup holds its keys (ShellWindow.popupHoldsKeys), and so what keeps the
+    // system's back from stepping out of the thread behind this dialog.
+    Overlay.modal: ShellScrim {}
     header: Label {
         text: dialog.title
         padding: 20

@@ -2308,6 +2308,26 @@
                       }
                     ]
                   },
+                  "runOnSettle": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "stopOnSettle": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "previewUrl": {
                     "anyOf": [
                       {
@@ -2686,6 +2706,26 @@
                       }
                     ]
                   },
+                  "runOnSettle": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "stopOnSettle": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "previewUrl": {
                     "anyOf": [
                       {
@@ -2925,7 +2965,7 @@
   },
   {
     "name": "hal_c2_queue_resume",
-    "description": "Resume a thread's held queue, as the user's Resume does: queued messages wait held after an MC restart, a usage limit or a stop, and nothing else starts them. Needs a thread you may write.",
+    "description": "Resume a thread's held queue, as the user's Resume does: queued messages wait held after an MC restart, a usage limit or a stop, and nothing else starts them. In a thread whose worktree could not be set up (worktreeMissing) it retries that setup, and the messages run once the worktree is there. Needs a thread you may write.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3121,7 +3161,7 @@
   },
   {
     "name": "hal_c2_background_wait",
-    "description": "Mark background work you started (a background command or monitor) as something you wait on before you are done, so this thread stays Working until it ends. Unmarked background commands and monitors do not keep the thread Working: mark tests or builds whose result you need, not dev servers or watchers. Pass the background task ids your tools reported; waiting: false clears the mark. Returns which ids matched running background work. Only providers that track their background tasks (Claude) support it; others return invalid_request.",
+    "description": "Mark background work you started (a background command or monitor) as something you wait on before you are done, so this thread stays Working until it ends. Unmarked background commands and monitors do not keep the thread Working: mark tests or builds whose result you need, not dev servers or watchers. Pass the background task ids your tools reported; waiting: false clears the mark. Returns which ids matched running background work. Only providers that track their background tasks support it (Claude, and OpenCode 2, where the id is the shell ID of a command moved to the background); others return invalid_request.",
     "annotations": { "readOnlyHint": true, "destructiveHint": false },
     "inputSchema": {
       "type": "object",
@@ -3658,7 +3698,7 @@
   },
   {
     "name": "hal_c2_thread_read",
-    "description": "Read durable state and a paginated timeline from any HAL-C2 thread on this MC, of any project. The default messages view returns user messages, assistant messages, and proposed plans; activity returns all summarized timeline items. An item the thread no longer shows has hidden: rolled_back, cancelled (a queued message) or superseded (an interrupt result). Reading an untruncated terminal assistant result from this parent thread's direct app-owned child acknowledges that child's automatic completion delivery. Without a position it returns the newest items, oldest first: 10 unless limit asks for more (up to 100), each cut to maxCharsPerItem (2,000 characters unless asked for more, up to 50,000), and the whole answer kept within 30,000 UTF-8 bytes, dropping older items (always keeping one, cut further if it must be) to fit. Page backwards with beforePosition=earliestPosition while hasEarlier is true, and forwards with afterPosition=nextPosition while hasMore is true. Recover long item text with itemId and textOffset, counted in UTF-16 code units, while the item is truncated. The first page (no position, no textOffset) previews at most 5 open linked pull requests with their watch state; every page carries pullRequestCount and openPullRequestCount, and list_thread_pull_requests lists them all. It takes no arguments other than its own: there is no cursor, and any other argument fails with invalid_request.",
+    "description": "Read durable state and a paginated timeline from any HAL-C2 thread of any project, on this MC or on another machine of its cluster; a hal-c2://thread/<environment>/<threadId> link names its threadId. A thread on another machine is read there, and the answer's thread has that machine and its environmentId: its paths are on that machine. thread_unreachable means a machine could not be asked, not that the thread doesn't exist. The default messages view returns user messages, assistant messages, and proposed plans; activity returns all summarized timeline items. An item the thread no longer shows has hidden: rolled_back, cancelled (a queued message) or superseded (an interrupt result). Reading an untruncated terminal assistant result from this parent thread's direct app-owned child acknowledges that child's automatic completion delivery. Without a position it returns the newest items, oldest first: 10 unless limit asks for more (up to 100), each cut to maxCharsPerItem (2,000 characters unless asked for more, up to 50,000), and the whole answer kept within 30,000 UTF-8 bytes, dropping older items (always keeping one, cut further if it must be) to fit. Page backwards with beforePosition=earliestPosition while hasEarlier is true, and forwards with afterPosition=nextPosition while hasMore is true. Recover long item text with itemId and textOffset, counted in UTF-16 code units, while the item is truncated. The first page (no position, no textOffset) previews at most 5 open linked pull requests with their watch state; every page carries pullRequestCount and openPullRequestCount, and list_thread_pull_requests lists them all. It takes no arguments other than its own: there is no cursor, and any other argument fails with invalid_request.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3778,7 +3818,7 @@
   },
   {
     "name": "hal_c2_thread_send",
-    "description": "Send a message to a HAL-C2 thread of any project on this MC. mode='auto' (the default) starts an idle thread, or joins a working turn at its next safe point (a tool boundary) without cutting short what it is doing, or queues behind a turn that cannot take it yet. queue waits for the turn to end, however long that is: use it only for a separate follow-up turn. steer is auto for a working turn only (refused when the thread is idle); restart interrupts the turn and runs the message first, for what cannot wait. The result says where the message went: its queue position, whether the queue is held (resume it with hal_c2_queue_resume) and any request the thread is blocked on. Sent from your turn to a subagent whose tasks for you have all ended, it is a follow-up task: the result carries its taskId, and it wakes you as delegate_task does. freshSession=true starts a new conversation in the thread with this message alone: the agent there is given nothing said before it, then or later, and the thread keeps its history for readers. It waits for a working turn to end, ahead of messages already queued, or interrupts it with restart; it cannot steer. It is refused while a fork or merge-back waits for the thread's next message. clientRequestId makes retries idempotent.",
+    "description": "Send a message to a HAL-C2 thread of any project on this MC. mode='auto' (the default) starts an idle thread, or joins a working turn at its next safe point (a tool boundary) without cutting short what it is doing, or queues behind a turn that cannot take it yet. queue waits for the turn to end, however long that is: use it only for a separate follow-up turn. steer is auto for a working turn only (refused when the thread is idle); restart interrupts the turn and runs the message first, for what cannot wait. The result says where the message went: its queue position, whether the queue is held (resume it with hal_c2_queue_resume), whether the thread's worktree could not be set up (worktreeMissing) and any request the thread is blocked on. Sent from your turn to a subagent whose tasks for you have all ended, it is a follow-up task: the result carries its taskId, and it wakes you as delegate_task does. freshSession=true starts a new conversation in the thread with this message alone: the agent there is given nothing said before it, then or later, and the thread keeps its history for readers. It waits for a working turn to end, ahead of messages already queued, or interrupts it with restart; it cannot steer. It is refused while a fork or merge-back waits for the thread's next message. clientRequestId makes retries idempotent.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4714,7 +4754,7 @@
   },
   {
     "name": "hal_c2_page_list",
-    "description": "List the Spaces of this environment and the pages in each, outside the trash. Pages are shared documents the user and agents write together.",
+    "description": "List the Spaces of this environment and the pages and slide decks in each, outside the trash. They are shared documents the user and agents write together.",
     "inputSchema": {
       "type": "object",
       "properties": { "spaceId": { "type": "string", "description": "Only this Space." } },
@@ -4921,8 +4961,127 @@
     }
   },
   {
+    "name": "hal_c2_page_comment_reply",
+    "description": "Answer a comment on a page in its thread, written as this thread. A page in the trash takes no answer.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spaceId": { "type": "string", "description": "The Space's id, from hal_c2_page_list." },
+        "commentId": { "type": "string", "description": "A comment's id, from hal_c2_page_read." },
+        "body": { "type": "string" }
+      },
+      "required": ["spaceId", "commentId", "body"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "hal_c2_deck_read",
+    "description": "Read a slide deck of a Space: the deck, its slides in order, each with its title, text and the imageId of the image it shows, and the images of the Space a slide can show.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spaceId": { "type": "string", "description": "The Space's id, from hal_c2_page_list." },
+        "deckId": { "type": "string", "description": "The deck's id, from hal_c2_page_list." }
+      },
+      "required": ["spaceId", "deckId"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "hal_c2_deck_create",
+    "description": "Make a slide deck in a Space, written as this thread. Give a title for a deck with one blank slide, or fromPageId for a copy of a page with a slide for each of its headings. Returns the deck and its slides.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spaceId": { "type": "string", "description": "The Space's id, from hal_c2_page_list." },
+        "title": { "type": "string" },
+        "fromPageId": { "type": "string" }
+      },
+      "required": ["spaceId"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "hal_c2_deck_slide_insert",
+    "description": "Add a slide to a deck, written as this thread. Placed at the end unless afterSlideId is given. A deck in the trash cannot be written.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spaceId": { "type": "string", "description": "The Space's id, from hal_c2_page_list." },
+        "deckId": { "type": "string" },
+        "title": { "type": "string", "description": "The slide's title." },
+        "body": {
+          "type": "string",
+          "description": "The slide's text: plain text, a line for each point."
+        },
+        "imageId": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "description": "An image of this Space to show beside the text, from the images hal_c2_deck_read gives."
+        },
+        "afterSlideId": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "description": "The slide to place it after; null puts it first."
+        }
+      },
+      "required": ["spaceId", "deckId"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "hal_c2_deck_slide_update",
+    "description": "Change a slide's title, its text or the image it shows, written as this thread. What is given replaces what the slide has, so read the deck right before.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spaceId": { "type": "string", "description": "The Space's id, from hal_c2_page_list." },
+        "slideId": { "type": "string" },
+        "title": { "type": "string", "description": "The slide's title." },
+        "body": {
+          "type": "string",
+          "description": "The slide's text: plain text, a line for each point."
+        },
+        "imageId": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "description": "An image of this Space to show beside the text, from the images hal_c2_deck_read gives; null takes the image off."
+        }
+      },
+      "required": ["spaceId", "slideId"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "hal_c2_deck_slide_move",
+    "description": "Move a slide within its deck, written as this thread.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spaceId": { "type": "string", "description": "The Space's id, from hal_c2_page_list." },
+        "slideId": { "type": "string" },
+        "afterSlideId": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "description": "The slide to place it after; null puts it first."
+        }
+      },
+      "required": ["spaceId", "slideId", "afterSlideId"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "hal_c2_deck_slide_delete",
+    "description": "Delete a slide of a deck. It cannot be undone, and the deck names this thread as the last to change it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spaceId": { "type": "string", "description": "The Space's id, from hal_c2_page_list." },
+        "slideId": { "type": "string" }
+      },
+      "required": ["spaceId", "slideId"],
+      "additionalProperties": true
+    }
+  },
+  {
     "name": "hal_c2_page_open_file",
-    "description": "Open a Markdown file of a project to edit as a page. The page is the file: edits to the page are written to it, and changes to the file show on the page. It is a page of the project's own Space, the spaceId in the reply, which hal_c2_page_list does not list; a file that is a page already is that page. Only files the project's hal-c2.json spaces section counts can be opened (see hal_c2_space_files_scan).",
+    "description": "Open a file of a project in the project's own Space, the spaceId in the reply, which hal_c2_page_list does not list. The project's hal-c2.json says which kind the file is, the kind in the reply: a Markdown file is a page, or a deck with a slide for each part between its --- lines, and an image file is an image. A page or deck is the file: edits to it are written to the file, and changes to the file show on it. An image shows what the file holds now. A file that is open already is the same page, deck or image. Only files the project's hal-c2.json spaces section counts can be opened (see hal_c2_space_files_scan).",
     "inputSchema": {
       "type": "object",
       "properties": {
