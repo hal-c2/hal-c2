@@ -310,6 +310,50 @@ plugins/turn-hooks.feature
 plugins/token-economizer-*.feature
 plugins/cliproxyapi.feature
 plugins/theme-editor.feature
+plugins/office.feature:Every person looks like someone of their own, the same each time
+plugins/office.feature:Workers sit near the thread that delegated to them
+plugins/office.feature:A person asking the user something does not slack off
+plugins/office.feature:A person whose agent asks something shows a question mark
+plugins/office.feature:Hovering a person says who it is and what it does
+plugins/office.feature:The office grows by pods when people outnumber its desks
+plugins/office.feature:The office grows into the grid of pods that shows it biggest
+plugins/office.feature:An office of six pods is two rows of three in an ordinary window *
+plugins/office.feature:A tall, narrow view stacks the pods in one column
+plugins/office.feature:An office emptied before its new desks arrive shrinks at once
+plugins/office.feature:The office grows for reviewers only once the review corner is full
+plugins/office.feature:A reviewer at an ordinary desk counts as one of those
+plugins/office.feature:The office is never smaller than six pods
+plugins/office.feature:People coming and going within the office's size do not redraw it
+plugins/office.feature:The people there when the office opens are already at their desks
+plugins/office.feature:An office that has not arrived yet is not being set up
+plugins/office.feature:Another machine's office is set up afresh, with its people already at their desks
+plugins/office.feature:People keep their desks as others come and go
+plugins/office.feature:Reviewers sit in the review corner
+plugins/office.feature:A reviewer's workers sit with it in the review corner
+plugins/office.feature:Movers carry a new reviewer's desk into the review corner
+plugins/office.feature:Reviewers past the corner's desks sit at the nearest desks on the floor
+plugins/office.feature:A reviewer team out of a full corner seats its newcomers by its own desks
+plugins/office.feature:A team that turns out to be reviewers keeps its seats on the floor
+plugins/office.feature:A reviewer delegated to by a thread that is no reviewer sits in the review corner
+plugins/office.feature:A reviewer delegated to by a thread that is no reviewer sits next to a full corner
+plugins/office.feature:Nobody but reviewers sits in the review corner
+plugins/office.feature:Someone in the review corner who is no reviewer leaves it
+plugins/office.feature:Reviewers past the corner sit on the floor, and every other thread keeps a desk
+plugins/office.feature:A reviewer on a floor desk keeps it when threads fill the floor
+plugins/office.feature:Someone reading who leaves the review corner on a full floor gets a floor desk
+plugins/office.feature:The review whiteboard shows a checklist beside a diff
+plugins/office.feature:A desk shows its project's monogram in its colour
+plugins/office.feature:A desk shows its project's emoji
+plugins/office.feature:A desk for a project the sidebar has no icon for shows its first letter
+plugins/office.feature:A project's new icon reaches its desks
+plugins/office.feature:A desk nobody has shows no project
+plugins/office.feature:A reviewer's desk shows no project
+plugins/office.feature:Hovering a person shows its project's icon and that it is reviewing
+plugins/office.feature:Some workers are cats and dogs
+plugins/office.feature:The wall between the office and the break room has no hole
+plugins/office.feature:A full office says it is being set up until everyone in it is drawn
+plugins/office.feature:A planner that turns out to be a reviewer goes to the review whiteboard
+plugins/office.feature:A desk shows its project's logo in pixels, over its monogram while it loads
 navigation/qt-shell-backlog.feature:A device tab streams a device screen
 navigation/qt-shell-backlog.feature:Opening a folder*
 desktop/shell-host.feature:A picture *
