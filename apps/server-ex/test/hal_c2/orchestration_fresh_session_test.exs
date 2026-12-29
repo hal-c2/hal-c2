@@ -117,6 +117,9 @@ defmodule HalC2.OrchestrationFreshSessionTest do
       command(context, "queued-run.reorder", "repeat fresh", %{"beforeRunId" => nil})
       assert queued(context) == ["repeat a", "repeat b", "repeat fresh"]
 
+      # Claude answers the stop only once released, so the send goes on with it held.
+      HalC2.Test.Env.put_app(:runtime_stop_budget_ms, 50)
+
       assert {:ok, _} =
                dispatch(context, "queued-message.promote-to-steer", %{
                  "queuedRunId" => run(context, "repeat fresh")["id"],
