@@ -12,8 +12,9 @@ import {
   moveContextMenuIndex,
   resolveContextMenuLayout,
 } from "../contextMenu.logic.ts";
-import { printable } from "../controlCharacters.ts";
+import { pathLine, printable } from "../controlCharacters.ts";
 import { clip } from "../format.ts";
+import { machineGlyph } from "../icons.ts";
 import { limitedRun } from "../limitedThread.ts";
 import type { Row } from "../sidebar.logic.ts";
 import { mayBeSnoozed, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
@@ -357,20 +358,42 @@ export function createThreadActions(ctx: ThreadActionsContext) {
 
   /** The machine a thread is on; undefined on this one. */
   const machineIdOf = (thread: TuiThreadShell) => threadMachineId(store.getState().shell, thread);
-  const hasDetails = (thread: TuiThreadShell) =>
+  const tellsDirectories = (thread: TuiThreadShell) =>
     ctx.facts !== undefined && saysDirectories(ctx.facts, machineIdOf(thread));
+  /** The icon and name of the machine a thread is on; null on this one. */
+  const remoteMachine = (thread: TuiThreadShell): string | null => {
+    const id = machineIdOf(thread);
+    const here = store.getState().shell?.machines?.[0]?.id;
+    if (id === undefined || id === here || !thread.machine || !ctx.facts) return null;
+    const icon = machineGlyph(ctx.facts.kind(ctx.facts.machine(id)));
+    return `${icon} ${pathLine(printable(thread.machine))}`;
+  };
+  const hasDetails = (thread: TuiThreadShell) =>
+    tellsDirectories(thread) || remoteMachine(thread) !== null;
 
   const reads = new Set<Promise<void>>();
 
-  /** What `thread` keeps on disk, as a submenu whose items copy the paths; it follows the sizes. */
+  /**
+   * The machine `thread` runs on and what it keeps on disk, as a submenu whose items copy the
+   * paths; it follows the sizes.
+   */
   const openDetails = (thread: TuiThreadShell) => {
     if (!hasDetails(thread)) return;
     const items = (answer: ThreadDirectoriesResult | null, failure: string | null) =>
-      detailItems(thread.title, answer, failure);
+      detailItems(
+        {
+          title: thread.title,
+          machine: remoteMachine(thread),
+          saysDirectories: tellsDirectories(thread),
+        },
+        answer,
+        failure,
+      );
     openSubmenu(thread, {
       items: items(null, null),
       choose: (id) => copy(id.slice(id.indexOf(":") + 1), "Path"),
     });
+    if (!tellsDirectories(thread)) return;
     const at = { x: menu!.x, y: menu!.y };
     const { requestId } = menu!;
     const read = followDirectories({
@@ -742,7 +765,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         list.push({
           id: "thread-details",
           title: "Thread details",
-          keywords: "size disk directories worktree space",
+          keywords: "size disk directories worktree space machine",
           action: "thread.details",
           payload,
         });

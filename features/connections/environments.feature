@@ -482,7 +482,7 @@ Feature: Managing environments on a client
     Then the saved environment is not connected with a credential the system could not unlock
     And the user is asked to pair it again
 
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: The thread panel names the remote machine a thread runs on
     Given a thread's project lives on one remote machine
     When the user opens the thread details

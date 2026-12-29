@@ -122,12 +122,23 @@ describe("a thread's directories", () => {
 
   it("gives every directory an id of its own, and no control character", () => {
     const items = detailItems(
-      "Bu\u001b[31mild",
+      { title: "Bu\u001b[31mild", machine: null, saysDirectories: true },
       answer({ directories: [directory("/a\u001b[2J"), directory("/a", { kind: "worktree" })] }),
       null,
     );
     expect(new Set(items.map(({ id }) => id)).size).toBe(items.length);
     expect(items.map(({ label }) => label).join()).not.toContain("\u001b");
+  });
+
+  it("names the machine of a thread that runs on another, whether or not it tells its directories", () => {
+    const labels = (machine: string | null, saysDirectories: boolean) =>
+      detailItems({ title: "Build", machine, saysDirectories }, null, null).map(
+        ({ label }) => label,
+      );
+    const [title, reading] = ["Details of Build", "Reading its directories…"];
+    expect(labels("▱ studio", true)).toEqual([title, "Runs on ▱ studio", reading]);
+    expect(labels("▱ studio", false)).toEqual([title, "Runs on ▱ studio"]);
+    expect(labels(null, true)).toEqual([title, reading]);
   });
 
   it("shows nothing of an answer that lands after its details were closed", async () => {
