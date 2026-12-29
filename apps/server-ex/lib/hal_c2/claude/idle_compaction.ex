@@ -33,7 +33,7 @@ defmodule HalC2.Claude.IdleCompaction do
 
   require Logger
 
-  alias HalC2.Orchestration.{Compact, SideChat}
+  alias HalC2.Orchestration.{Compact, GoalCommand, SideChat}
   alias HalC2.Projection.{BackgroundWork, Shell}
   alias HalC2.StreamState
 
@@ -216,14 +216,17 @@ defmodule HalC2.Claude.IdleCompaction do
 
   @doc """
   The `/compact` to run before the user's message `command`, which goes to Claude
-  instance `instance`, or nil: they left the offer on, the message is an ordinary one, and
-  the thread in `state` is still long and idle at `now_ms` on that instance, which may
-  compact idle threads.
+  instance `instance`, or nil: they left the offer on, the message is an ordinary one or
+  sets a goal, and the thread in `state` is still long and idle at `now_ms` on that
+  instance, which may compact idle threads. Any other `/goal` (to see or clear one) has
+  Claude read nothing of the history, so it is answered at once. The clients say the same
+  (`waitsForCompaction`, packages/client-runtime/src/state/compactOffer.ts).
   """
   def before_message(state, command, instance, now_ms) do
     with %{"compactFirst" => true, "messageId" => id} when is_binary(id) <- command,
          true <- command["freshSession"] != true,
          false <- Regex.match?(~r{^\s*/(compact|logout)(\s|$)}i, command["text"] || ""),
+         false <- GoalCommand.of(command, "claudeAgent") in [:show, :clear, :pause, :resume],
          %{from: from, instance: ^instance} when now_ms >= from <- offer(state),
          true <- mode(HalC2.Settings.settings(), instance) != "off" do
       compact(Compact.on_return_id(id), "onReturn")
