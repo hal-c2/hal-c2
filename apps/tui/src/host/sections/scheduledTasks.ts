@@ -15,6 +15,7 @@ import { projectDefaultModel } from "@hal-c2/shared/projectSettings";
 import { printable } from "../../controlCharacters.ts";
 import { RUNTIME_MODE_META } from "../../controls.ts";
 import type { ModelOption } from "../../models.ts";
+import { isSideChat } from "../../orchestrationV2Adapter.ts";
 import { modelsInProject, providerSwitches } from "../../projectProviders.ts";
 import { organizeProjects } from "../projectCheckouts.ts";
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
@@ -1310,7 +1311,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
     // that machine's threads under them; the task's project is its own MC's id.
     const projectKey = shellProjectKey(open.machineId, draft.projectId);
     for (const thread of host.store.getState().shell?.threads ?? []) {
-      if (thread.projectId !== projectKey || thread.archivedAt) continue;
+      if (thread.projectId !== projectKey || thread.archivedAt || isSideChat(thread)) continue;
       if (!thread.title.toLowerCase().includes(needle)) continue;
       options.push({
         label: `Thread: ${thread.title}`,

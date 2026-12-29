@@ -76,6 +76,10 @@ function machine(name: string, status?: () => ClusterStatus) {
       if (signal?.aborted) return Promise.reject(signal.reason);
       return Promise.resolve("open");
     },
+    startSideChat: (threadId: string) => {
+      calls.push(`startSideChat ${threadId}`);
+      return Promise.resolve(`side-of-${threadId}`);
+    },
     readSettledThreads: (ask: unknown) => {
       calls.push(`readSettled ${JSON.stringify(ask)}`);
       return local.answers;
@@ -682,6 +686,17 @@ describe("makeClusterClient", () => {
     // One that names no machine asks this one.
     await client.findThread("other" as typeof made, "");
     expect(laptop.calls).toEqual(["find other"]);
+  });
+
+  it("Given a thread on another machine, when a side chat of it starts, then that machine makes it and is asked about it before its list has it", async () => {
+    const { laptop, desktop, client } = await clustered();
+    laptop.pushShell(shell([], [{ id: "alpha" }]));
+    desktop.pushShell(shell([], [{ id: "beta" }]));
+    const on = (id: string) => id as Parameters<TuiClient["interrupt"]>[0];
+    await client.interrupt(await client.startSideChat(on("beta"), {}));
+    expect(desktop.calls).toEqual(["startSideChat beta", "interrupt side-of-beta"]);
+    await client.interrupt(await client.startSideChat(on("alpha"), {}));
+    expect(laptop.calls).toEqual(["startSideChat alpha", "interrupt side-of-alpha"]);
   });
 
   it("Given a link's thread is looked for on another machine, when the caller stops looking, then that machine is told", async () => {

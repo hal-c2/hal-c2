@@ -17,6 +17,8 @@ export const LEADER_ACTIONS: ReadonlyArray<{
   { key: "/", short: "find", title: "Find in thread", action: "thread.find.open" },
   { key: "l", short: "panel", title: "Source-control panel", action: "rightPanel.toggle" },
   { key: "a", short: "agents", title: "Agents panel", action: "agents.toggle" },
+  { key: "t", short: "side chat", title: "Side chat", action: "sideChat.new" },
+  { key: "z", short: "close it", title: "Close the side chat", action: "sideChat.close" },
   { key: "e", short: "terminal", title: "Terminal", action: "terminal.toggle" },
   { key: "s", short: "settings", title: "Settings", action: "settings.open" },
   { key: "b", short: "files", title: "Browse files", action: "files.open" },
@@ -294,6 +296,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
     title: "Agents",
     bindings: [
       { keys: "^X a", description: "Show / hide the agents panel", chords: ["ctrl+x", "a"] },
+      { keys: "F6", description: "Between a thread and its side chat", chords: ["f6"] },
       {
         keys: "panel",
         description: "! needs you (an approval or a question) · ● working · ✓ done · ✗ failed",
@@ -556,7 +559,11 @@ const COMPOSE: KeymapLayer = {
   return: "composer.submit",
 };
 /** An open thread's prompt: what acts on the thread itself is not a new thread's. */
-const CONVERSATION: KeymapLayer = { ...COMPOSE, "alt+c": "thread.copyReference" };
+const CONVERSATION: KeymapLayer = {
+  ...COMPOSE,
+  "alt+c": "thread.copyReference",
+  f6: "sideChat.switch",
+};
 
 /**
  * The chords each mode binds: the one source of the client's keys (no brick
@@ -600,6 +607,7 @@ export const KEYMAP_LAYERS = {
     "ctrl+r": "userInput.reference",
     return: "userInput.submit",
     escape: "userInput.defer",
+    f6: "sideChat.switch",
   },
   revert: {
     up: "checkpoint.revert.previous",
