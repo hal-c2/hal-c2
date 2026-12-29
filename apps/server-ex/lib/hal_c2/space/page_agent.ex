@@ -653,7 +653,7 @@ defmodule HalC2.Space.PageAgent do
      "#{Space.name_of(space_id)}" (spaceId #{space_id}). Read it with hal_c2_deck_read and \
      change it with hal_c2_deck_slide_insert, hal_c2_deck_slide_update, \
      hal_c2_deck_slide_move and hal_c2_deck_slide_delete. A slide's body is plain text, a \
-     line for each point. Your edits appear on the deck as you make them and name this \
+     line for each point, and it can show one image of the Space. Your edits appear on the deck as you make them and name this \
      thread. #{@no_tools}
      """}
   end
