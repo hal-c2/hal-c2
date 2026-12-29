@@ -2025,13 +2025,19 @@ defmodule HalC2.OrchestrationPropTest do
     do: if(running(state.threads[tid]), do: {:error, :busy}, else: :ok)
 
   # Answers are refused before they reach a provider when the request cannot be
-  # resumed or the answers are not text; a closed question refuses the rest, except an
-  # answer by message sent again. A file that was never uploaded refuses the answer, and
-  # leaves the question as it was.
+  # resumed, which says why, or the answers are not text; a closed question refuses the
+  # rest, except an answer by message sent again. A file that was never uploaded refuses
+  # the answer, and leaves the question as it was.
   defp expected_reply(state, :answer, [tid, rid, how]) do
     request = state.threads[tid].requests[rid]
 
     cond do
+      request[:with_session] ->
+        {:error, "Provider session failed before this runtime request was resolved."}
+
+      request.status == "expired" ->
+        {:error, "The server restarted before this runtime request was resolved."}
+
       how in [:with_file, :lost_file] and request.kind != :message and
           request.status != "pending" ->
         {:error, "This question is no longer pending."}
@@ -2040,12 +2046,6 @@ defmodule HalC2.OrchestrationPropTest do
         {:error,
          "Attachment 'a.txt' was not uploaded." <>
            if(request.kind == :message, do: "", else: " Attach it again.")}
-
-      request[:with_session] ->
-        {:error, "Provider session failed before this runtime request was resolved."}
-
-      request.status == "expired" ->
-        {:error, "The server restarted before this runtime request was resolved."}
 
       how == :number ->
         {:error, "Each answer must be text or a list of chosen options."}
@@ -4964,14 +4964,24 @@ defmodule HalC2.OrchestrationPropTest do
     |> Enum.sort()
   end
 
-  # What Codex is sent for a message: its text with the context it links to (#3089).
-  defp for_provider(message),
-    do:
-      HalC2.ComposerContext.for_provider(
-        message["text"],
-        message["context"],
-        message["attachments"] || []
-      )
+  # What Codex is sent for a message: its text with the context it links to (#3089), then
+  # where each of its files is saved.
+  defp for_provider(message) do
+    files = message["attachments"] || []
+
+    message["text"]
+    |> HalC2.ComposerContext.for_provider(message["context"], files)
+    |> HalC2.Attachments.prompt_text(
+      for file <- files do
+        %{
+          type: file["type"],
+          name: file["name"],
+          source: file["source"],
+          path: HalC2.Attachments.path(file)
+        }
+      end
+    )
+  end
 
   # The texts of every `turn/steer` Codex was sent, in order.
   defp steer_requests,
