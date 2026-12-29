@@ -2258,6 +2258,8 @@ defmodule HalC2.Steps.Providers.Claude do
     context =
       context
       |> World.fake_providers()
+      # So the user's message is what resumes the subagent, not HAL-C2's own.
+      |> World.update_settings(%{"continueThreadsAfterServerUpdate" => false})
       |> World.launch_on(@thread, "claudeAgent", "survey in the background")
 
     World.await_runs(context, @thread, ["completed"])
