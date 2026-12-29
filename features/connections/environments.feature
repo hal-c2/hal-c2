@@ -555,7 +555,8 @@ Feature: Managing environments on a client
     Then the reported error retains the stdout and stderr captured before the deadline
 
   # Upstream #23934: SSH startup ran sh -l even when the remote account used Bash or Zsh, breaking Bash/Zsh-specific login profiles.
-  @backlog @mc
+  # The desktop starts an MC over SSH; an MC never does.
+  @backlog @desktop
   Scenario: SSH startup loads remote profiles with the account's login shell
     Given a remote host account uses Bash or Zsh with a shell-specific login profile
     When HAL-C2 bootstraps an SSH connection to that host

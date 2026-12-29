@@ -802,7 +802,7 @@ Feature: Usage
     Then the usage report still includes the original home's history
 
   # Upstream #33725: refetch cached rates early for a model they do not list.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc
   Scenario: A missing model rate prompts an early price refresh
     Given the cached daily rates omit a model that now has a published price
     When the MC scans usage of that model

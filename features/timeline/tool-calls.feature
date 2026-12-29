@@ -1526,7 +1526,7 @@ Feature: Tool calls and file changes
   # a chat. Tool calls are commands, file edits, file and web searches, and MCP tools.
   @backlog @shared @priority-low
   Scenario Outline: The tool calls setting decides what a finished turn shows
-    Given "Tool calls in chat" is set to "<level>" in Labs
+    Given "Tool calls in chat" is set to "<level>"
     When a turn that ran a command, edited a file and wrote two messages finishes
     Then the turn shows <shown>
 

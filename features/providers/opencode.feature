@@ -1550,7 +1550,8 @@ Feature: OpenCode
     And a failed to-do update is shown as a failed tool call
   # Upstream #34089: OpenCode's image tool returns once it starts a job, so the call looked
   # finished before the image existed, and the outcome was lost on a reconnect.
-  @backlog
+  # Waits for OpenCode: its ACP agent never says when an image job ends.
+  @backlog @blocked
   Scenario: An OpenCode image job stays running until its image is ready
     Given an OpenCode turn starts generating an image
     When the image tool call returns having only started the job
@@ -1560,7 +1561,8 @@ Feature: OpenCode
 
   # Upstream ed52af3a478652c55aeaaf5a64bbf6584dd6a0b4: an OpenCode shell tool can return once a
   # background command launches; the command is now followed until it exits or is stopped.
-  @backlog
+  # Waits for OpenCode: its ACP agent sends no exit code or output for a background command.
+  @backlog @blocked
   Scenario: A background command an OpenCode turn starts is followed until it exits
     Given an OpenCode turn starts a shell command in the background
     When the turn ends while the command still runs
@@ -1603,7 +1605,9 @@ Feature: OpenCode
     When the user updates OpenCode from HAL-C2
     Then OpenCode's upgrade is run saying it was installed by its curl installer
   # Upstream #27839: prompts sent into a shared OpenCode 2 session from another OpenCode client did not show in HAL-C2.
-  @backlog @mc @plugin-opencode
+  # Waits for OpenCode: its ACP agent tells of another client's prompts only when a session is
+  # loaded again.
+  @backlog @blocked @mc @plugin-opencode
   Scenario: Prompts sent from another OpenCode 2 client appear in the HAL-C2 thread
     Given an OpenCode 2 thread is open in HAL-C2
     When another OpenCode client sends a prompt into that same OpenCode session
@@ -1779,7 +1783,7 @@ Feature: OpenCode
   # Backlog: OpenCode's ACP agent streams the follow-up but never says when it ended (it keeps
   # the parent session's idle to itself). The MC hears that from the server of an OpenCode 1.x
   # (below); one of OpenCode 2 has none, so its new run has no end yet (hal-c2#3324).
-  @backlog @shared @priority-high
+  @backlog @blocked @shared @priority-high
   Scenario: An OpenCode background reply appears after the foreground turn settles
     Given an OpenCode background agent finishes after the foreground run has settled
     When OpenCode follows up in the parent session

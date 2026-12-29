@@ -1994,7 +1994,9 @@ Feature: Delegating tasks to subagents
 
   # Upstream #30334: subagents spawned by a remotely delegated thread inherited delegatedFrom and
   # falsely displayed the remote parent as their own parent.
-  @backlog @mc
+  # Dropped: HAL-C2 has no linked environments (connections/links.feature), so no thread carries
+  # a "delegatedFrom" reference to inherit.
+  @dropped @mc
   Scenario: Subagent threads do not inherit the remote parent their parent thread was delegated from
     Given a linked environment delegated a thread to this environment with a "delegatedFrom" reference
     When that delegated thread spawns a local subagent child thread

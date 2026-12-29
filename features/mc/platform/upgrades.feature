@@ -636,7 +636,9 @@ Feature: MC self-update and release upgrades
 
   # Upstream #34854: stopping the background service during a pre-update SQLite backup let the
   # copy keep running until completion instead of aborting cleanly and leaving the update pending.
-  @backlog @mc
+  # Dropped: the MC upgrades in place through release upgrades and copies no database first, so
+  # there is no backup to cancel.
+  @dropped @mc
   Scenario: Stopping the service during a pre-update backup cancels the copy and keeps the update pending
     Given the MC is applying an update and copying its database for the pre-update backup
     When the service receives a stop signal before the backup finishes
