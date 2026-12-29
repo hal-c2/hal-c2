@@ -33,6 +33,7 @@ import {
   type ProjectReadFileResult,
   type ProviderApprovalDecision,
   PositiveInt,
+  ProviderInstanceId,
   type ProviderInteractionMode,
   type RuntimeMode,
   RuntimeRequestId,
@@ -1095,6 +1096,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
       readonly maxHistoryBytes?: number;
       /** What a shell started by this attach finds in its environment. */
       readonly env?: Readonly<Record<string, string>>;
+      /** The provider instance whose own environment that shell gets too. */
+      readonly providerInstanceId?: ProviderInstanceId;
     },
     onEvent: (event: TerminalAttachStreamEvent, ack?: (sequence: number) => void) => void,
     /** The MC refused the attach; it is asked again when the connection comes back. */
@@ -1109,6 +1112,7 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     readonly cols: number;
     readonly rows: number;
     readonly env?: Readonly<Record<string, string>>;
+    readonly providerInstanceId?: ProviderInstanceId;
   }) => Promise<void>;
   readonly sendReply: (
     thread: Pick<OrchestrationThread, "id" | "runtimeMode" | "interactionMode">,
@@ -2328,6 +2332,7 @@ export function makeTuiClient(
           cols: input.cols,
           rows: input.rows,
           ...(input.env ? { env: input.env } : {}),
+          ...(input.providerInstanceId ? { providerInstanceId: input.providerInstanceId } : {}),
         }).pipe(Effect.asVoid),
       ),
 

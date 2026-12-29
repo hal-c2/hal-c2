@@ -1,5 +1,10 @@
 import { RGBA, StyledText, TextAttributes, type TextChunk } from "@opentui/core";
-import type { ProjectScript, TerminalAttachStreamEvent, ThreadId } from "@hal-c2/contracts";
+import type {
+  ProjectScript,
+  ProviderInstanceId,
+  TerminalAttachStreamEvent,
+  ThreadId,
+} from "@hal-c2/contracts";
 import * as XtermHeadless from "@xterm/headless";
 
 import { MIN_TERMINAL_DRAWER_ROWS } from "../layout.ts";
@@ -99,6 +104,8 @@ export interface TerminalThread {
   readonly worktreePath: string | null;
   /** What a shell of the thread finds in its environment, in that worktree or the checkout. */
   readonly env?: (worktreePath: string | null) => Readonly<Record<string, string>>;
+  /** The provider instance its shells are for: they get what that one is given to run with. */
+  readonly providerInstanceId?: ProviderInstanceId;
 }
 
 export interface TerminalControllerOptions {
@@ -267,6 +274,7 @@ interface TerminalFolder {
   readonly cwd: string;
   readonly worktreePath: string | null;
   readonly env?: Readonly<Record<string, string>>;
+  readonly providerInstanceId?: ProviderInstanceId;
 }
 
 interface PaneOptions {
@@ -680,7 +688,13 @@ export function createTerminalController(options: TerminalControllerOptions): Te
   const folderOf = (thread: TerminalThread, key: string): TerminalFolder => {
     const { cwd, worktreePath } = folders.get(key) ?? thread;
     const env = thread.env?.(worktreePath);
-    return { cwd, worktreePath, ...(env ? { env } : {}) };
+    const { providerInstanceId } = thread;
+    return {
+      cwd,
+      worktreePath,
+      ...(env ? { env } : {}),
+      ...(providerInstanceId ? { providerInstanceId } : {}),
+    };
   };
 
   /** Mount a pane per open tab of the selected thread; drop the rest. */
@@ -1007,6 +1021,7 @@ export function createTerminalController(options: TerminalControllerOptions): Te
           cols: size.cols,
           rows: size.rows,
           ...(env ? { env } : {}),
+          ...(thread.providerInstanceId ? { providerInstanceId: thread.providerInstanceId } : {}),
         })
         .then(() =>
           client.terminalWrite(thread.threadId as ThreadId, terminalId, `${action.command}\r`),

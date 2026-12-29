@@ -53,6 +53,8 @@ interface Run {
   title: string;
   /** Threads the import made, sessions that were threads already, and ones it could not read. */
   created: number;
+  /** How many of the projects those threads came from. */
+  createdIn: number;
   existing: number;
   /** Threads an MC that does not say which of them it created answered with. */
   uncounted: number;
@@ -66,6 +68,8 @@ interface MachineState {
   candidates: ReadonlyArray<AgentSessionProjectCandidate> | null;
   truncated: boolean;
   readonly selected: Set<string>;
+  /** Settles with the scan under way, and at once when there is none. */
+  scanned: Promise<unknown>;
   run: Run | null;
   /** What a retried run has left, kept until the scan it needs first gets through. */
   unfinished: ReadonlyArray<Project> | null;
@@ -85,15 +89,19 @@ export function selectedByDefault(candidate: AgentSessionProjectCandidate, now: 
   return last <= now && now - last <= RECENT_MS;
 }
 
-/** How an import went, in the page's words. */
-export function runSummary(run: {
-  readonly created: number;
-  readonly existing: number;
-  readonly uncounted: number;
-  readonly skipped: number;
-}): string[] {
+/** How an import went, in the page's words; `projects` says how many it came from too. */
+export function runSummary(
+  run: {
+    readonly created: number;
+    readonly existing: number;
+    readonly uncounted: number;
+    readonly skipped: number;
+  },
+  projects?: number,
+): string[] {
   const words: string[] = [];
-  if (run.created > 0) words.push(`Imported ${plural(run.created, "new thread")}.`);
+  const from = projects === undefined ? "" : ` from ${plural(projects, "project")}`;
+  if (run.created > 0) words.push(`Imported ${plural(run.created, "new thread")}${from}.`);
   if (run.existing > 0) {
     words.push(
       run.created === 0 && run.uncounted === 0 && run.skipped === 0
@@ -113,8 +121,50 @@ export function runSummary(run: {
   return words;
 }
 
-export function agentImportSection(host: SectionHost): SettingsSection {
+/** How a run went where it is told in one line: what came in, and what did not. */
+function runInOneLine(run: Run, on: Machine): { readonly text: string; readonly ok: boolean } {
+  if (run.status === "lost") {
+    return {
+      text: `Importing from ${on.label} did not finish; open Import agent sessions.`,
+      ok: false,
+    };
+  }
+  const words = runSummary(run, run.createdIn);
+  const left = run.failures.length + run.missing.length;
+  if (left > 0) {
+    words.push(`${plural(left, "project")} could not be imported; open Import agent sessions.`);
+  } else if (words.length === 0) words.push("There were no sessions to import.");
+  return { text: words.join(" "), ok: left === 0 };
+}
+
+/**
+ * The import of a machine's recent projects, for a page that offers it whole. It is the
+ * section's own: one scan, one selection and one run, wherever the user looks at them.
+ */
+export interface RecentImport {
+  /** Reads what this computer has, unless that is known; a run that is over is put away. */
+  readonly look: () => void;
+  /** Where it stands, in one line. */
+  readonly state: () => { readonly text: string; readonly tone: "dim" | "success" | "error" };
+  /** Imports what is selected, once the scan has said what that is. A run is never repeated. */
+  readonly start: () => void;
+  /** Hears of every change; the last one to ask does. */
+  readonly follow: (changed: () => void) => void;
+}
+
+export const agentImportSection = (host: SectionHost): SettingsSection =>
+  createAgentImport(host).section;
+
+export function createAgentImport(host: SectionHost): {
+  readonly section: SettingsSection;
+  readonly recent: RecentImport;
+} {
   const { client } = host;
+  let changed = () => {};
+  const refresh = () => {
+    host.refresh();
+    changed();
+  };
   let machines: Machine[] = [];
   let machineId: string | null = null;
   // Why this session may not import, and whether it may add projects; null when not known.
@@ -137,6 +187,7 @@ export function agentImportSection(host: SectionHost): SettingsSection {
         candidates: null,
         truncated: false,
         selected: new Set(),
+        scanned: Promise.resolve(),
         run: null,
         unfinished: null,
       };
@@ -153,11 +204,16 @@ export function agentImportSection(host: SectionHost): SettingsSection {
   const call = <T>(on: Machine, method: string, payload: unknown) =>
     client.mcCall<T>(method, payload, environmentOf(on));
 
-  const scan = async (on: Machine): Promise<boolean> => {
+  const scan = (on: Machine): Promise<boolean> => {
+    const read = readSessions(on);
+    stateOf(on.id).scanned = read;
+    return read;
+  };
+  const readSessions = async (on: Machine): Promise<boolean> => {
     const state = stateOf(on.id);
     state.scanning = true;
     state.scanError = null;
-    host.refresh();
+    refresh();
     try {
       const result = await call<AgentSessionScanResult>(on, "agentSessions.scan", {});
       state.candidates = result.candidates;
@@ -174,7 +230,7 @@ export function agentImportSection(host: SectionHost): SettingsSection {
       return false;
     } finally {
       state.scanning = false;
-      host.refresh();
+      refresh();
     }
   };
 
@@ -206,6 +262,7 @@ export function agentImportSection(host: SectionHost): SettingsSection {
       done: 0,
       title: "",
       created: 0,
+      createdIn: 0,
       existing: 0,
       uncounted: 0,
       skipped: 0,
@@ -214,7 +271,7 @@ export function agentImportSection(host: SectionHost): SettingsSection {
     state.run = run;
     for (const candidate of candidates) {
       run.title = candidate.title;
-      host.refresh();
+      refresh();
       try {
         const projectId = await projectFor(on, candidate);
         const result = await call<AgentSessionImportResult>(on, "agentSessions.import", {
@@ -225,6 +282,7 @@ export function agentImportSection(host: SectionHost): SettingsSection {
         if (created === undefined) run.uncounted += result.importedCount;
         else {
           run.created += created;
+          if (created > 0) run.createdIn += 1;
           run.existing += result.importedCount - created;
         }
         run.skipped += result.skippedCount;
@@ -239,14 +297,9 @@ export function agentImportSection(host: SectionHost): SettingsSection {
       run.done += 1;
     }
     if (run.status === "running") run.status = "done";
-    const clean = run.status === "done" && run.failures.length === 0 && run.missing.length === 0;
-    host.status(
-      clean
-        ? runSummary(run).join(" ") || "There were no sessions to import."
-        : `Importing from ${on.label} did not finish; open Import agent sessions.`,
-      clean ? "success" : "error",
-    );
-    host.refresh();
+    const { text, ok } = runInOneLine(run, on);
+    host.status(text, ok ? "success" : "error");
+    refresh();
   };
 
   const start = (on: Machine, projects: ReadonlyArray<Project>) => {
@@ -299,11 +352,11 @@ export function agentImportSection(host: SectionHost): SettingsSection {
    */
   const look = () => {
     const on = machine();
-    if (!on || !on.online) return host.refresh();
+    if (!on || !on.online) return refresh();
     const state = stateOf(on.id);
     const shown = state.candidates !== null && state.scanError === null;
     if (state.scanning || state.run !== null || state.unfinished !== null || shown) {
-      return host.refresh();
+      return refresh();
     }
     void host.track(scan(on));
   };
@@ -314,7 +367,7 @@ export function agentImportSection(host: SectionHost): SettingsSection {
     let taken = 0;
     return () => {
       const at = ++asked;
-      void host.track(
+      return host.track(
         read().then((value) => {
           if (at <= taken) return;
           taken = at;
@@ -343,7 +396,7 @@ export function agentImportSection(host: SectionHost): SettingsSection {
           if (!importable(candidate)) state.selected.delete(candidate.path);
         }
       }
-      host.refresh();
+      refresh();
     },
   );
 
@@ -471,11 +524,11 @@ export function agentImportSection(host: SectionHost): SettingsSection {
         ),
         row("all", "Select all", () => {
           for (const each of candidates) if (importable(each)) state.selected.add(each.path);
-          host.refresh();
+          refresh();
         }),
         row("none", "Select none", () => {
           state.selected.clear();
-          host.refresh();
+          refresh();
         }),
       );
     }
@@ -500,7 +553,7 @@ export function agentImportSection(host: SectionHost): SettingsSection {
           ? {
               run: () => {
                 if (!state.selected.delete(candidate.path)) state.selected.add(candidate.path);
-                host.refresh();
+                refresh();
               },
             }
           : {}),
@@ -553,14 +606,80 @@ export function agentImportSection(host: SectionHost): SettingsSection {
     },
   ];
 
-  return {
+  let looked: Promise<unknown> = Promise.resolve();
+  const here = () => machines.find((candidate) => candidate.local) ?? null;
+  const recent: RecentImport = {
+    follow: (next) => {
+      changed = next;
+    },
+    look: () => {
+      machineId = null;
+      const known = here();
+      const run = known && stateOf(known.id).run;
+      if (known && run && run.status !== "running") {
+        scanAgain(known);
+        looked = readScopes();
+      } else looked = Promise.all([readScopes(), readMachines()]);
+    },
+    state: () => {
+      const on = here();
+      const state = on && stateOf(on.id);
+      if (on && state?.run) {
+        const { run } = state;
+        if (run.status === "running") {
+          return { text: `Importing ${run.done + 1} of ${run.projects.length}…`, tone: "dim" };
+        }
+        const { text, ok } = runInOneLine(run, on);
+        return { text, tone: ok ? "success" : "error" };
+      }
+      if (state && state.scanError !== null) {
+        return { text: `Could not look for them: ${state.scanError}`, tone: "error" };
+      }
+      if (!mayImport()) return { text: "This session may not import threads", tone: "error" };
+      if (!state?.candidates || state.scanning) return { text: "Looking for them…", tone: "dim" };
+      const chosen = state.candidates.filter((each) => state.selected.has(each.path));
+      if (chosen.length === 0) return { text: "None found that are recent", tone: "dim" };
+      const sessions = chosen.reduce((sum, each) => sum + each.threadCount, 0);
+      return {
+        text: `${plural(chosen.length, "project")} · ${plural(sessions, "session")}`,
+        tone: "dim",
+      };
+    },
+    start: () => {
+      const begin = async () => {
+        await looked;
+        const on = here();
+        if (!on || stateOf(on.id).run !== null) return;
+        const state = stateOf(on.id);
+        await state.scanned;
+        // Started from its own page while the scan ran.
+        if (state.run !== null) return;
+        const wanted = (state.candidates ?? []).filter((each) => state.selected.has(each.path));
+        if (state.scanError !== null) {
+          host.status(
+            `Could not look for projects to import: ${state.scanError}. Open Import agent sessions to try again.`,
+            "error",
+          );
+        } else if (!mayImport()) host.status("This session may not import threads.", "error");
+        else if (wanted.length === 0) host.status("There were no recent projects to import.");
+        else {
+          host.status(`Importing ${plural(wanted.length, "project")}…`, "busy");
+          await importAll(on, wanted);
+        }
+      };
+      void host.track(begin());
+    },
+  };
+
+  const section: SettingsSection = {
     id: "agentImport",
     commands,
     open: () => {
-      readScopes();
-      readMachines();
+      void readScopes();
+      void readMachines();
     },
     page,
-    machinesChanged: readMachines,
+    machinesChanged: () => void readMachines(),
   };
+  return { section, recent };
 }
