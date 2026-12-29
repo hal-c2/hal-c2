@@ -126,6 +126,7 @@ import { inferProjectTitleFromPath } from "@hal-c2/client-runtime/state/projects
 import {
   mcMembers,
   mcRequest,
+  peerShell,
   readSettledThreads,
   type SettledAsk,
   remoteHttpClientLayer,
@@ -995,6 +996,14 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   /** Told when a machine of this machine's cluster joins, leaves, goes offline or comes back. */
   readonly subscribeCluster: (onChange: () => void) => () => void;
   /**
+   * The projects and threads of another machine of the cluster as this machine's MC last heard
+   * them, also while that machine is away.
+   */
+  readonly subscribePeerShell: (
+    environmentId: string,
+    onSnapshot: (snapshot: OrchestrationShellSnapshot) => void,
+  ) => () => void;
+  /**
    * Says which project the draft on screen is in, null once it closes. In a
    * cluster a checkout path several machines have is then read on that
    * project's machine (clusterClient.ts).
@@ -1769,6 +1778,12 @@ export function makeTuiClient(
     },
     subscribeCluster: (onChange) =>
       drainStreamUntilUnsubscribe(mcMembers.pipe(Stream.tap(() => Effect.sync(onChange)))),
+    subscribePeerShell: (environmentId, onSnapshot) =>
+      drainStreamUntilUnsubscribe(
+        peerShell(environmentId).pipe(
+          Stream.tap((snapshot) => Effect.sync(() => onSnapshot(presentTuiShell(snapshot)))),
+        ),
+      ),
     // One machine: every path is its own.
     viewProject: () => {},
     subscribeShell: (onSnapshot) => {

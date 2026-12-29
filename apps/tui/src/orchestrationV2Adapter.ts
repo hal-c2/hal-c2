@@ -110,6 +110,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly moving?: OrchestrationV2ThreadMoveTarget | null;
     /** Set on the row a machine keeps for a thread that left (clusterClient.ts: `movedAway`). */
     readonly movedTo?: OrchestrationV2ThreadMoveTarget | null;
+    /** Its machine is away: the row is what that machine last said, and nothing can be asked of it. */
+    readonly offline?: boolean;
     /** Only awaited background work is left: the thread reads Waiting, not Working. */
     readonly waitingOnBackground?: boolean;
     /** Why its goal stopped; absent while there is nothing to say, and from an older MC. */

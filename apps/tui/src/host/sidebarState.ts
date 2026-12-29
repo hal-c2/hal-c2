@@ -294,8 +294,8 @@ function toSidebarThread(
         ? snoozeWakeLabel(thread.snoozedUntil, { now })
         : null,
     wokeAt: visibleWokeAt(thread, now),
-    canSettle,
-    canSnooze: mayBeSnoozed(thread, now),
+    canSettle: canSettle && !thread.offline,
+    canSnooze: !thread.offline && mayBeSnoozed(thread, now),
     section: row.section,
     ...(row.folder === undefined ? {} : { folder: projectKey(row.folder) }),
     projectName: row.projectTitle,
@@ -385,16 +385,17 @@ function rowLines(
   // The status word is the marker's spoken name: a terminal screen reader reads text, not glyphs.
   const trailing = idle ? time : threadStatusText(status, workNowMs);
   const trailingFg = idle ? palette.dim : ansi(status.color);
+  const titleFg = row.thread.offline ? palette.dim : palette.text;
   const threadTitle = (room: number) => padClip(drawnLabel(row.thread.title, room), room);
   const pullRequest = pullRequestMark(row.thread.pullRequests, palette);
   /** The title in `room` cells, with the pull request at the end of what a short one leaves. */
   const titleLine = (room: number) => {
     const ending = pullRequest === null ? "" : ` ${pullRequest.text}`;
     if (!pullRequest || Bun.stringWidth(row.thread.title) + ending.length > room) {
-      return [chunk(threadTitle(room), { fg: palette.text })];
+      return [chunk(threadTitle(room), { fg: titleFg })];
     }
     return [
-      chunk(threadTitle(room - ending.length), { fg: palette.text }),
+      chunk(threadTitle(room - ending.length), { fg: titleFg }),
       chunk(ending, { fg: pullRequest.fg }),
     ];
   };
@@ -425,14 +426,15 @@ function rowLines(
     ];
   }
   if (!cardSection(row.section)) {
-    const titleBudget = Math.max(1, innerWidth - 4 - time.length - 1 - markText.length);
+    const ending = row.thread.offline ? trailing : time;
+    const titleBudget = Math.max(1, innerWidth - 4 - ending.length - 1 - markText.length);
     return [
       styled(
         marker,
         dot,
         chunk(` ${markText}`, { fg: palette.dim }),
         ...titleLine(titleBudget),
-        chunk(` ${time}`, { fg: palette.dim }),
+        chunk(` ${ending}`, { fg: palette.dim }),
       ),
       ...heavyLines(4),
     ];
@@ -458,7 +460,7 @@ function rowLines(
       marker,
       dot,
       chunk(` ${markText}`, { fg: palette.dim }),
-      chunk(threadTitle(textBudget), { fg: palette.text, bold: true }),
+      chunk(threadTitle(textBudget), { fg: titleFg, bold: true }),
       chunk(` ${trailing}`, { fg: trailingFg }),
     ),
     styled(

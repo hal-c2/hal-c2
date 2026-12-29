@@ -1552,6 +1552,12 @@ export function createComposer(options: ComposerOptions): Composer {
   const projects = () => store.getState().shell?.projects ?? [];
   const rowOf = (threadId: string) =>
     store.getState().shell?.threads.find((thread) => thread.id === threadId);
+  /** The machine of the selected thread while it is away; null when it can be reached. */
+  const awayMachine = (): string | null => {
+    const { selection } = store.getState();
+    const row = selection?.kind === "thread" ? rowOf(selection.id) : undefined;
+    return row?.offline ? printable(row.machine ?? "Its machine") : null;
+  };
   const selectedDetail = (): OrchestrationThread | null => {
     const current = store.getState();
     const selection = current.selection;
@@ -2012,6 +2018,7 @@ export function createComposer(options: ComposerOptions): Composer {
         ? pageRuntime(page)
         : (detail?.runtimeMode ?? "full-access");
     const project = newProject();
+    const away = awayMachine();
     const placeholder = newDraft
       ? project
         ? `What should we build in ${project.title}?`
@@ -2026,9 +2033,11 @@ export function createComposer(options: ComposerOptions): Composer {
             ? threadKeys()
               ? `Enter to expand · ${threadKeys()} to pick a thread`
               : "Enter to expand, then pick a thread"
-            : threadKeys()
-              ? `Select a thread with ${threadKeys()} or click`
-              : "Click a thread to select it";
+            : away
+              ? `${away} is offline`
+              : threadKeys()
+                ? `Select a thread with ${threadKeys()} or click`
+                : "Click a thread to select it";
     const surfaceWidth = composerSurfaceWidth(options.chatWidth());
     const compact = surfaceWidth < COMPACT_SURFACE_WIDTH;
     // A page's agent asks its questions in its thread.
@@ -4600,8 +4609,12 @@ export function createComposer(options: ComposerOptions): Composer {
     const typed = draft.text.trim();
     if (!holdsAnything(draft)) return;
     if (!detail || !key) {
+      const away = awayMachine();
       store.setStatus(
-        `Select a thread (${threadKeys() ? `${threadKeys()} or ` : ""}click) to send a message.`,
+        away
+          ? `${away} is offline.`
+          : `Select a thread (${threadKeys() ? `${threadKeys()} or ` : ""}click) to send a message.`,
+        away ? "warning" : "info",
       );
       return;
     }

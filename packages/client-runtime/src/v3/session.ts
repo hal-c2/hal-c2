@@ -91,6 +91,7 @@ import {
   ProviderUploadFeedbackError,
   type PreviewAutomationHost,
   type McSettingsDocument,
+  type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
   type PluginEntry,
   type AwsStatus,
@@ -539,6 +540,27 @@ export function makeV3Session(input: {
       ),
     );
 
+    // What this MC last heard of another machine's shell, which it has while that machine
+    // is away too. It is read out of the rows held only while someone asks for it.
+    const peerListeners = new Set<(mc: string | null) => void>();
+    const peerShell = (environmentId: string) =>
+      Stream.callback<OrchestrationV2ShellSnapshot>((queue) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            const tell = (changed: string | null) => {
+              const peer = shellRows.peer(environmentId);
+              if (peer === null || (changed !== null && changed !== peer.mc)) return;
+              const [item] = new ShellShapeFold(peer.mc).shell(peer.rows);
+              if (item?.kind === "snapshot") Queue.offerAllUnsafe(queue, [item.snapshot]);
+            };
+            peerListeners.add(tell);
+            tell(null);
+            return tell;
+          }),
+          (tell) => Effect.sync(() => peerListeners.delete(tell)),
+        ),
+      );
+
     // Asks an MC that can read them out to leave the older settled threads out of the
     // shell. What it left out is asked for one request at a time, each going on from the
     // last, and the threads read reach every open shell as if the MC had sent them.
@@ -585,6 +607,8 @@ export function makeV3Session(input: {
       const onFrame = (frame: ShapeFrame): ReadonlyArray<OrchestrationV2ShellStreamItem> => {
         if (frame.t === "shell.mc" || frame.t === "shell.environment") {
           if (frame.t === "shell.mc" && frame.removed === true) shellRows.forget(String(frame.mc));
+          if (frame.t === "shell.environment")
+            shellRows.serves(String(frame.mc), frame.environment);
           for (const listener of memberListeners) listener();
           return [];
         }
@@ -619,6 +643,8 @@ export function makeV3Session(input: {
             const unsubscribe = socket.subscribeShell(
               (frame) => {
                 Queue.offerAllUnsafe(queue, onFrame(frame));
+                for (const tell of peerListeners)
+                  tell(frame.t === "shell" ? null : String(frame.mc));
                 if (shellRows.unsure(mc).size > 0) void checkUnsure();
               },
               () => shellRows.have(),
@@ -1915,6 +1941,7 @@ export function makeV3Session(input: {
               : new ClusterRpcError(String(cause), undefined, { cause }),
         }),
       mcMembers,
+      peerShell,
       subscribeStream,
       subscribeStoreSpace,
       subscribeAws,

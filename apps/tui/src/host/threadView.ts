@@ -714,6 +714,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   };
 
   const openRow = () => (detail ? shellThread(detail.id) : null);
+  /** Why a selected thread has no conversation to show: the machine that has it is away. */
+  const awayHint = (): string | null => {
+    const { selection } = store.getState();
+    const row = detail === null && selection?.kind === "thread" ? shellThread(selection.id) : null;
+    if (!row?.offline) return null;
+    return `${printable(row.machine ?? "Its machine")} is offline. The conversation shows once it is back.`;
+  };
   const waitingOnBackground = () => openRow()?.waitingOnBackground === true;
   /** The row's word, which the header follows. */
   const rowWord = () => {
@@ -732,6 +739,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     JSON.stringify([
       handsOff(),
       threadError(),
+      awayHint(),
       waitingOnBackground(),
       rowWord(),
       childRequest(),
@@ -842,7 +850,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       palette,
       emptyHint: projectHint
         ? `${projectHint} — Enter to expand, then ${threadKeys ? `${threadKeys} to pick a thread` : "pick a thread"}.`
-        : "Select a thread to view its conversation.",
+        : (awayHint() ?? "Select a thread to view its conversation."),
       error: threadError(),
       attachments: attachments.get,
       cellPixels: cellPixels(),
