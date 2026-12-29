@@ -217,7 +217,7 @@ function parseMarkdown(markdown: string): { title: string | null; blocks: Entity
     linkedPageId: null,
   });
   const paragraphLine = (line: string) =>
-    line.trim() !== "" && !/^(#{1,6}\s|>|```|\s*[-*]\s+\[[ xX]\])/.test(line);
+    line.trim() !== "" && !/^(#{1,6}\s|>|```|!\[[^\]]*\]\(\S+\)$|\s*[-*]\s+\[[ xX]\])/.test(line);
   let index = 0;
   while (index < lines.length) {
     const line = lines[index]!;
@@ -228,6 +228,9 @@ function parseMarkdown(markdown: string): { title: string | null; blocks: Entity
       index += 1;
     } else if ((match = /^#{2,6}\s+(.*)$/.exec(line))) {
       out.push(block("heading", match[1]!.trim()));
+      index += 1;
+    } else if ((match = /^!\[([^\]]*)\]\((\S+)\)$/.exec(line))) {
+      out.push({ ...block("image", match[1]!), url: match[2]! });
       index += 1;
     } else if ((match = /^\s*[-*]\s+\[([ xX])\]\s?(.*)$/.exec(line))) {
       out.push(block("checklist", match[2]!, match[1] !== " "));
@@ -355,6 +358,7 @@ export function fakeSpaceMc(options: {
         ["block", new Map()],
         ["comment", new Map()],
         ["pageAgent", new Map()],
+        ["deckAgent", new Map()],
         ["deck", new Map()],
         ["slide", new Map()],
         ["site", new Map()],
@@ -521,7 +525,7 @@ export function fakeSpaceMc(options: {
     return out.map((section) => ({ title: section.title, body: section.lines.join("\n") }));
   };
   /** A new deck and its slides, in one transaction. */
-  const newDeck = (spaceId: string, title: string, specs: Entity[]) => {
+  const newDeck = (spaceId: string, title: string, specs: Entity[], by: Entity) => {
     const at = now();
     const entry = {
       id: nextId("deck"),
@@ -543,6 +547,8 @@ export function fakeSpaceMc(options: {
         order,
         createdAt: at,
         updatedAt: at,
+        createdBy: by,
+        updatedBy: by,
       };
       changes.push(["slide", slide.id, { s: slide }]);
     }
@@ -820,18 +826,22 @@ export function fakeSpaceMc(options: {
     return [["space", personal.id, { s: personal }]];
   };
 
-  /** Ends the page's agent; like the MC, edited says whether its thread wrote to the page. */
-  const endAgent = (spaceId: string, pageId: string, status: string, error: string | null) => {
-    const threadId = table(spaceId, "pageAgent").get(pageId)!.threadId;
-    const edited = blocksOf(spaceId, pageId).some(
-      (entry) => entry.createdBy.type === "agent" && entry.createdBy.threadId === threadId,
+  /** Ends the agent of a page or a deck; like the MC, edited says whether its thread wrote to it. */
+  const endAgent = (
+    kind: "pageAgent" | "deckAgent",
+    spaceId: string,
+    id: string,
+    status: string,
+    error: string | null,
+  ) => {
+    const { threadId } = table(spaceId, kind).get(id)!;
+    const parts = kind === "pageAgent" ? blocksOf(spaceId, id) : slidesOf(spaceId, id);
+    const edited = parts.some((entry) =>
+      [entry.createdBy, entry.updatedBy].some((by) => by?.threadId === threadId),
     );
-    commit(`space:${spaceId}`, [
-      ["pageAgent", pageId, { s: { status, edited, error, endedAt: now() } }],
-    ]);
-    return { agent: table(spaceId, "pageAgent").get(pageId) };
+    commit(`space:${spaceId}`, [[kind, id, { s: { status, edited, error, endedAt: now() } }]]);
+    return { agent: table(spaceId, kind).get(id) };
   };
-  // --- project files (lib/hal_c2/space/files.ex) ---
 
   const hashOf = (text: string) => {
     let hash = 0;
@@ -897,62 +907,78 @@ export function fakeSpaceMc(options: {
   let ignoringStops = false;
   let stops = 0;
   const isRunning = (agent: Entity | undefined) => agent !== undefined && agent.endedAt === null;
+  const nameOf = (kind: string) => (kind === "pageAgent" ? "page" : "deck");
+
+  /** Asks an agent on a page or a deck, writing `also` with it, or refuses and writes nothing. */
+  const askOn = (
+    kind: "pageAgent" | "deckAgent",
+    input: Entity,
+    id: string,
+    fields: Entity,
+    also: Change[] = [],
+  ) => {
+    const working = `An agent is already working on this ${nameOf(kind)}.`;
+    if (refusingAsk) {
+      refusingAsk = false;
+      refuse("invalid", working);
+    }
+    const request = String(input.request)
+      .replace(/^@agent\b/i, "")
+      .trim();
+    if (request === "") refuse("invalid", "Say what the agent should do.");
+    if (isRunning(table(input.spaceId, kind).get(id))) refuse("invalid", working);
+    const agent = {
+      id,
+      ...fields,
+      threadId: options.agentThreadId(),
+      request,
+      status: "running",
+      edited: false,
+      error: null,
+      startedAt: now(),
+      endedAt: null,
+    };
+    commit(`space:${input.spaceId}`, [...also, [kind, id, { s: agent }]]);
+    asks.push(structuredClone(input));
+    return { agent: table(input.spaceId, kind).get(id) };
+  };
+
+  const stopOn = (kind: "pageAgent" | "deckAgent", spaceId: string, id: string) => {
+    if (!isRunning(table(spaceId, kind).get(id))) {
+      refuse("invalid", `No agent is working on this ${nameOf(kind)}.`);
+    }
+    stops += 1;
+    if (!ignoringStops) return endAgent(kind, spaceId, id, "stopped", null);
+    commit(`space:${spaceId}`, [[kind, id, { s: { status: "stopping" } }]]);
+    return { agent: table(spaceId, kind).get(id) };
+  };
+
+  const dismissOn = (kind: "pageAgent" | "deckAgent", spaceId: string, id: string) => {
+    if (isRunning(table(spaceId, kind).get(id))) {
+      refuse("invalid", `The agent is still working on this ${nameOf(kind)}.`);
+    }
+    commit(`space:${spaceId}`, [[kind, id, { d: true }]]);
+  };
 
   const methods: Record<string, (input: Entity, by: SpaceAuthor) => unknown> = {
     "space.page.askAgent": (input) => {
-      if (refusingAsk) {
-        refusingAsk = false;
-        refuse("invalid", "An agent is already working on this page.");
-      }
       const found = livePage(input.spaceId, input.pageId);
-      const request = String(input.request)
-        .replace(/^@agent\b/i, "")
-        .trim();
-      if (request === "") refuse("invalid", "Say what the agent should do.");
-      if (isRunning(table(input.spaceId, "pageAgent").get(found.id))) {
-        refuse("invalid", "An agent is already working on this page.");
-      }
-      commit(`space:${input.spaceId}`, [
-        [
-          "pageAgent",
-          found.id,
-          {
-            s: {
-              id: found.id,
-              pageId: found.id,
-              threadId: options.agentThreadId(),
-              request,
-              status: "running",
-              edited: false,
-              error: null,
-              startedAt: now(),
-              endedAt: null,
-            },
-          },
-        ],
-      ]);
-      asks.push(structuredClone(input));
-      return { agent: table(input.spaceId, "pageAgent").get(found.id) };
+      // Asked of the page, it answers no comment: the one its last agent answered goes.
+      return askOn("pageAgent", input, found.id, { pageId: found.id, commentId: undefined });
+    },
+    "space.deck.askAgent": (input) => {
+      const found = liveDeck(input.spaceId, input.deckId);
+      return askOn("deckAgent", input, found.id, { deckId: found.id });
+    },
+    "space.deck.stopAgent": (input) => stopOn("deckAgent", input.spaceId, input.deckId),
+    "space.deck.dismissAgent": (input) => {
+      dismissOn("deckAgent", input.spaceId, input.deckId);
+      return { deckId: input.deckId };
     },
     "space.page.agentTarget": () => ({ projectId: options.agentProjectId?.() ?? null }),
-    "space.page.stopAgent": (input) => {
-      if (!isRunning(table(input.spaceId, "pageAgent").get(input.pageId))) {
-        refuse("invalid", "No agent is working on this page.");
-      }
-      stops += 1;
-      if (ignoringStops) {
-        commit(`space:${input.spaceId}`, [
-          ["pageAgent", input.pageId, { s: { status: "stopping" } }],
-        ]);
-        return { agent: table(input.spaceId, "pageAgent").get(input.pageId) };
-      }
-      return endAgent(input.spaceId, input.pageId, "stopped", null);
-    },
+    "space.page.stopAgent": (input) => stopOn("pageAgent", input.spaceId, input.pageId),
     "space.page.dismissAgent": (input) => {
-      if (isRunning(table(input.spaceId, "pageAgent").get(input.pageId))) {
-        refuse("invalid", "The agent is still working on this page.");
-      }
-      commit(`space:${input.spaceId}`, [["pageAgent", input.pageId, { d: true }]]);
+      dismissOn("pageAgent", input.spaceId, input.pageId);
       return { pageId: input.pageId };
     },
     "space.files.list": (input) => {
@@ -970,6 +996,18 @@ export function fakeSpaceMc(options: {
               page: entry ? { spaceId: entry.spaceId, pageId: entry.id, title: entry.title } : null,
             };
           }),
+        missing: all("page")
+          .filter(
+            (entry) =>
+              entry.file?.projectId === input.projectId &&
+              entry.trashedAt === null &&
+              !files.has(entry.file.path),
+          )
+          .map((entry) => ({
+            relativePath: entry.file.path,
+            kind: "page",
+            page: { spaceId: entry.spaceId, pageId: entry.id, title: entry.title },
+          })),
         spaceId:
           [...projectSpaces.values()].find((entry) => entry.projectId === input.projectId)?.id ??
           null,
@@ -990,6 +1028,25 @@ export function fakeSpaceMc(options: {
       }
       spacesSections.set(input.projectId, entries);
       return { status: "written", entries };
+    },
+    // An image beside a page's file: only an image of the project, the same words for all else.
+    "assets.createUrl": ({ resource }) => {
+      const page = table(resource.spaceId, "page").get(resource.pageId);
+      const folder = page?.file?.path.split("/").slice(0, -1) ?? [];
+      const path: string[] = [];
+      for (const part of [...folder, ...String(resource.url).split("/")]) {
+        if (part === "..") path.pop();
+        else if (part !== ".") path.push(part);
+      }
+      const found = page?.file && filesOf(page.file.projectId).has(path.join("/"));
+      if (!found || !/\.(png|jpe?g|gif|webp)$/i.test(path.at(-1)!)) {
+        throw new FakeSpaceRefusal(
+          "AssetWorkspaceAssetNotFoundError",
+          "",
+          "There is no image to show there.",
+        );
+      }
+      return { relativeUrl: `/api/assets/signed/${path.join("/")}`, expiresAt: 0 };
     },
     "space.page.openFile": (input) => {
       const files = filesOf(input.projectId);
@@ -1064,6 +1121,17 @@ export function fakeSpaceMc(options: {
       space(input.spaceId);
       const { entry, change } = newPage(input.spaceId, input.title, input.parentPageId);
       commit(`space:${input.spaceId}`, [change]);
+      return { page: entry };
+    },
+    "space.page.copy": (input, by) => {
+      const found = livePage(input.spaceId, input.pageId);
+      space(input.toSpaceId);
+      const { entry, change } = newPage(input.toSpaceId, found.title, null);
+      const blocks = blocksOf(input.spaceId, found.id).map((block): Change => {
+        const copy = newBlock(input.toSpaceId, entry.id, block, block.order, by);
+        return ["block", copy.id, { s: copy }];
+      });
+      commit(`space:${input.toSpaceId}`, [change, ...blocks]);
       return { page: entry };
     },
     "space.page.rename": (input) => {
@@ -1448,17 +1516,40 @@ export function fakeSpaceMc(options: {
         createdAt: at,
         updatedAt: at,
       };
+      const change: Change = ["comment", entry.id, { s: entry }];
+      // Like the MC's: the comment and its agent are written together, or neither is.
+      if (by.type === "user" && /^\s*@agent\b/i.test(entry.body)) {
+        const ask = { spaceId: input.spaceId, request: entry.body };
+        const on = { pageId: target.id, commentId: entry.id };
+        askOn("pageAgent", ask, target.id, on, [change]);
+      } else commit(`space:${input.spaceId}`, [change]);
+      return { comment: entry };
+    },
+    // An agent's tool, not an RPC: what answers a comment is in the thread of the first one.
+    "comment.reply": (input, by) => {
+      const found = table(input.spaceId, "comment").get(input.commentId)!;
+      const first = table(input.spaceId, "comment").get(found.replyTo) ?? found;
+      const at = now();
+      const entry = {
+        ...first,
+        id: nextId("comment"),
+        author: by,
+        body: input.body,
+        replyTo: first.id,
+        createdAt: at,
+        updatedAt: at,
+      };
       commit(`space:${input.spaceId}`, [["comment", entry.id, { s: entry }]]);
       return { comment: entry };
     },
-    "space.deck.create": (input) => {
+    "space.deck.create": (input, by) => {
       space(input.spaceId);
       const title = name(input.title, "A deck needs a title.");
-      return newDeck(input.spaceId, title, [{ title: "", body: "" }]);
+      return newDeck(input.spaceId, title, [{ title: "", body: "" }], by);
     },
-    "space.deck.createFromPage": (input) => {
+    "space.deck.createFromPage": (input, by) => {
       const from = livePage(input.spaceId, input.pageId);
-      return newDeck(input.spaceId, from.title, sections(input.spaceId, from));
+      return newDeck(input.spaceId, from.title, sections(input.spaceId, from), by);
     },
     "space.deck.rename": (input) => {
       const found = liveDeck(input.spaceId, input.deckId);
@@ -1495,7 +1586,7 @@ export function fakeSpaceMc(options: {
       ]);
       return { deckId: found.id };
     },
-    "space.slide.insert": (input) => {
+    "space.slide.insert": (input, by) => {
       const target = liveDeck(input.spaceId, input.deckId);
       const at = now();
       const slide = {
@@ -1506,16 +1597,19 @@ export function fakeSpaceMc(options: {
         order: slideOrderAt(input.spaceId, target.id, input.afterSlideId),
         createdAt: at,
         updatedAt: at,
+        createdBy: by,
+        updatedBy: by,
       };
       commit(`space:${input.spaceId}`, [["slide", slide.id, { s: slide }]]);
       return { slide };
     },
-    "space.slide.update": (input) => {
+    "space.slide.update": (input, by) => {
       const found = liveSlide(input.spaceId, input.slideId);
       const patch = {
         ...(input.title === undefined ? {} : { title: input.title }),
         ...(input.body === undefined ? {} : { body: input.body }),
         updatedAt: now(),
+        updatedBy: by,
       };
       commit(`space:${input.spaceId}`, [["slide", found.id, { s: patch }]]);
       return { slide: table(input.spaceId, "slide").get(found.id) };
@@ -1937,9 +2031,14 @@ export function fakeSpaceMc(options: {
     const found =
       table(input.spaceId, "comment").get(input.commentId) ??
       refuse("not_found", `There is no comment ${input.commentId} in this Space.`);
-    commit(`space:${input.spaceId}`, [
-      ["comment", found.id, { s: { resolvedAt, updatedAt: now() } }],
-    ]);
+    const thread = [...table(input.spaceId, "comment").values()].filter(
+      (entry) => entry === found || entry.replyTo === found.id,
+    );
+    const updatedAt = now();
+    commit(
+      `space:${input.spaceId}`,
+      thread.map((entry): Change => ["comment", entry.id, { s: { resolvedAt, updatedAt } }]),
+    );
     return { comment: table(input.spaceId, "comment").get(found.id) };
   };
 
@@ -2052,8 +2151,9 @@ export function fakeSpaceMc(options: {
     },
     stopsAsked: () => stops,
     agentEnds: (pageId, status, error) => {
-      const { spaceId } = all("page").find((candidate) => candidate.id === pageId)!;
-      endAgent(spaceId, pageId, status, error ?? null);
+      const page = all("page").find((candidate) => candidate.id === pageId);
+      const { spaceId } = page ?? all("deck").find((candidate) => candidate.id === pageId)!;
+      endAgent(page ? "pageAgent" : "deckAgent", spaceId, pageId, status, error ?? null);
     },
     agentThreadGone: (pageId) => {
       const { spaceId } = all("page").find((candidate) => candidate.id === pageId)!;

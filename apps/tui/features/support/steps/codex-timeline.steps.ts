@@ -5,7 +5,7 @@ import { expect } from "bun:test";
 import * as DateTime from "effect/DateTime";
 
 import { step } from "../../steps.ts";
-import { clickText } from "../threadUi.ts";
+import { chooseCommand, clickText } from "../threadUi.ts";
 import { settle } from "../threadWorld.ts";
 import {
   addItem,
@@ -20,7 +20,8 @@ import {
   turns,
   type TurnWorld,
 } from "../turnWorld.ts";
-import { snapshot } from "../world.ts";
+import { findObject, geometry, pressKey, settle as settled, snapshot } from "../world.ts";
+import { PNG } from "./appearance.steps.ts";
 
 interface CodexTimelineWorld extends TurnWorld {
   childCommand?: string;
@@ -170,3 +171,76 @@ step(
     expect(await snapshot(ctx)).not.toContain(command);
   },
 );
+
+// --- An image saved on a Windows MC -----------------------------------------------------------
+
+const WINDOWS_SHOP = String.raw`C:\work\shop`;
+
+/**
+ * How the MC writes a saved image into the reply (server-ex codex/generated_images.ex embed/1):
+ * a drive path with forward slashes, one on a share as a `file:` address.
+ */
+const embed = (path: string) => {
+  const portable = path.replaceAll("\\", "/");
+  return `![](<${portable.startsWith("//") ? `file:${portable}` : portable}>)`;
+};
+
+step("the MC runs on Windows", async (ctx: TurnWorld) => {
+  ctx.hostOptions = { ...ctx.hostOptions, inlineImages: "direct", imageProtocol: "kitty" };
+});
+
+step("Codex saved a generated image at {string}", async (ctx: TurnWorld, written: string) => {
+  // A table's cell reads the ledger's `\\` as one `\`, and a share's path starts with two.
+  const path = written.startsWith("\\") ? `\\${written}` : written;
+  const share = /^\\\\[^\\]+\\[^\\]+/.exec(path)?.[0];
+  await turns(ctx);
+  // The MC reads a share only for a project that is on it.
+  const cwd = share ?? WINDOWS_SHOP;
+  const shell = ctx.fake!.latestShell()!;
+  ctx.fake!.emitShell({
+    ...shell,
+    projects: shell.projects.map((project) => ({ ...project, workspaceRoot: cwd })),
+  });
+  ctx.fake!.override("readFileBase64", async (from, asked) =>
+    // Windows takes either slash; anything else names no file there.
+    from === cwd && asked.replaceAll("/", "\\") === path
+      ? { contents: Buffer.from(PNG).toString("base64"), byteLength: PNG.length, truncated: false }
+      : null,
+  );
+  await startRun(ctx, 30);
+  await addItem(ctx, "assistant_message", {
+    id: "reply",
+    text: `Here is your fox.\n\n${embed(path)}`,
+  });
+  await settleRun(ctx, "completed", 5);
+});
+
+step(
+  "the user reads the reply on the desktop, the phone or the terminal",
+  async (ctx: TurnWorld) => {
+    // The reply names the picture by its file, which nothing has asked the MC for yet.
+    const screen = await snapshot(ctx);
+    expect(screen).toContain("fox.png");
+    expect(screen).not.toContain("![](");
+    expect(ctx.fake!.calls.filter((call) => call.method === "readFileBase64")).toEqual([]);
+  },
+);
+
+step("the image loads", async (ctx: TurnWorld) => {
+  const drawn = async () => {
+    await settled(ctx);
+    const { visible, width, height } = geometry(findObject(ctx, "fileViewerImage"));
+    expect(visible).toBe(true);
+    expect(Math.min(width, height)).toBeGreaterThan(1);
+  };
+  await clickText(ctx, "fox.png");
+  await drawn();
+  await pressKey(ctx, "Esc");
+  await pressKey(ctx, "Esc");
+  expect(ctx.host!.state.get("mode")).toBe("compose");
+  // The same from the keyboard.
+  await chooseCommand(ctx, "Open a file reference in $EDITOR…");
+  await settled(ctx);
+  await pressKey(ctx, "Enter");
+  await drawn();
+});

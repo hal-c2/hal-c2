@@ -283,7 +283,7 @@ Feature: Slide decks in a Space
       Then nothing is being presented
       And the user is told the deck has no slides
 
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Rule: Agents write decks too
 
     Background:

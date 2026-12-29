@@ -1607,6 +1607,7 @@ export function createHost(options: HostOptions): Host {
     ask: (spec) => ask.ask(spec),
     onUploads: () => threadView.uploadsChanged(),
     onModels: () => threadView.modelsChanged(),
+    openProvider: (instanceId) => dispatch("section.open", { id: "providers", instanceId }),
     startsFresh,
     inlineImages: (options.inlineImages ?? null) !== null,
     env: options.env ?? { VISUAL: process.env.VISUAL, EDITOR: process.env.EDITOR },

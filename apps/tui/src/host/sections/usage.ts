@@ -72,8 +72,11 @@ interface ProviderTotal {
   readonly inTotals: boolean;
   /** What each account the source pools used, most tokens first, as the MC sums them. */
   readonly accounts: readonly UsageSourceAccount[];
-  /** What each model used. */
-  readonly models: Map<string, { tokens: number; costUsd: number; unpriced: boolean }>;
+  /** What each model used; `costUsd` is what its tokens but the `unpricedTokens` cost. */
+  readonly models: Map<
+    string,
+    { tokens: number; costUsd: number; unpriced: boolean; unpricedTokens: number }
+  >;
   /** Whether a source of it is still being read again: its figures are the last saved ones. */
   readonly refreshing: boolean;
   readonly sessions: number;
@@ -229,10 +232,16 @@ export function mergeUsage(
         unpricedTokens: 0,
       };
       added.push(bucket);
-      const model = total.models.get(bucket.model) ?? { tokens: 0, costUsd: 0, unpriced: true };
+      const model = total.models.get(bucket.model) ?? {
+        tokens: 0,
+        costUsd: 0,
+        unpriced: true,
+        unpricedTokens: 0,
+      };
       model.tokens += tokensIn(bucket) + bucket.totals.outputTokens;
       model.costUsd += bucket.costUsd;
       model.unpriced &&= bucket.unpricedRecords >= bucket.records;
+      model.unpricedTokens += unpricedTokensOf(bucket);
       total.models.set(bucket.model, model);
       total.inputTokens += tokensIn(bucket);
       // Reasoning is part of output already.
@@ -307,6 +316,26 @@ const fit = (summary: UsageSummary): "older" | "newer" | "ok" => {
 /** A share in percent; one too small to show as a figure is not shown as none. */
 const shareText = (share: number): string =>
   share < 0.0005 ? "less than 0.1%" : formatPercent(share);
+
+/** What a model cost, and per million tokens over those that have a price, with how many do not. */
+function modelCost(model: {
+  readonly tokens: number;
+  readonly costUsd: number;
+  readonly unpriced: boolean;
+  readonly unpricedTokens: number;
+}): string {
+  if (model.unpriced) return "no known price";
+  const priced = model.tokens - model.unpricedTokens;
+  return [
+    formatUsd(model.costUsd),
+    priced > 0 ? `${formatUsd((model.costUsd / priced) * 1_000_000)} per 1M` : null,
+    model.unpricedTokens > 0
+      ? `${formatTokens(model.unpricedTokens)} tokens without a known price`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 
 const next = <T>(choices: ReadonlyArray<T>, current: T): T =>
   choices[(choices.indexOf(current) + 1) % choices.length]!;
@@ -546,7 +575,7 @@ export function usageSection(
           kind: "note",
           indent: 2,
           tone: tone([total]),
-          text: `${name} · ${formatTokens(model.tokens)} tokens · ${model.unpriced ? "no known price" : formatUsd(model.costUsd)}`,
+          text: `${name} · ${formatTokens(model.tokens)} tokens · ${modelCost(model)}`,
         });
       for (const account of total.accounts)
         items.push({

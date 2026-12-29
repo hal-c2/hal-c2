@@ -476,6 +476,10 @@ defmodule HalC2.AcpReadsPropTest do
       when cmd in [:forget, :put_models, :put_commands, :put_unauthenticated],
       do: result == view(next_state(state, nil, call))
 
+  # Cursor's listing offers the MC's own compact command, whatever was read.
+  def postcondition(%{driver: "cursor"} = state, {:call, _, :list, _}, result),
+    do: result == %{view(state) | commands: ["compact"]}
+
   def postcondition(state, {:call, _, :list, _}, result), do: result == view(state)
   def postcondition(_state, _call, result), do: result == :ok
 
