@@ -159,6 +159,40 @@ defmodule HalC2.ClaudeCompactFirstTest do
     refute Enum.any?(World.runs(context, @thread), &Compact.idle?(&1["userMessageId"]))
   end
 
+  # Stands in for the plugin host with one notification channel, which tells the test.
+  defmodule Channel do
+    use GenServer
+
+    def start_link(test), do: GenServer.start_link(__MODULE__, test, name: HalC2.Plugins)
+    def init(test), do: {:ok, test}
+
+    def handle_call({:running, "notificationChannel"}, _from, test),
+      do: {:reply, [{"channel", __MODULE__, %{test: test}, nil}], test}
+
+    def handle_call(_other, _from, test), do: {:reply, [], test}
+    def notify(notification, %{test: test}), do: send(test, {:told, notification}) && :ok
+  end
+
+  test "a notification channel is told of the message's turn alone, and of a compaction that failed",
+       %{context: context, how: how} do
+    for {first, statuses, told} <- [
+          {"", ["completed"], ["completed"]},
+          {"fail", ["failed"], ["completed", "failed"]}
+        ] do
+      context = idle(context, 2 * @hour)
+      before = Enum.map(World.runs(context, @thread), & &1["status"])
+      File.write!(how, first)
+      host = start_supervised!({Channel, self()}, id: first)
+      send_message(context, "Carry on, cache 1h")
+      World.await_runs(context, @thread, before ++ statuses ++ ["completed"])
+      turn_told(context)
+      assert Enum.sort(heard()) == told
+      ref = Process.monitor(host)
+      stop_supervised!(first)
+      assert_receive {:DOWN, ^ref, :process, _, _}
+    end
+  end
+
   test "a client cannot send a compaction as the MC's own", %{context: context} do
     command = fn fields ->
       Map.merge(
@@ -248,6 +282,39 @@ defmodule HalC2.ClaudeCompactFirstTest do
     :ok = HalC2.Streams.flush_shell(World.thread_id(context, @thread))
     :ok = HalC2.Shell.sync()
     World.row(context, @thread)
+  end
+
+  # What follows a turn's end runs in tasks the runtime starts once the end is recorded,
+  # each of which may start another.
+  defp turn_told(context) do
+    [{runtime, _}] =
+      Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
+
+    :sys.get_state(runtime)
+    tasks_done()
+  end
+
+  defp tasks_done do
+    case Task.Supervisor.children(HalC2.Streams.Tasks) do
+      [] ->
+        :ok
+
+      pids ->
+        for pid <- pids do
+          ref = Process.monitor(pid)
+          assert_receive {:DOWN, ^ref, :process, _, _}, HalC2.Test.Wait.ms()
+        end
+
+        tasks_done()
+    end
+  end
+
+  defp heard do
+    receive do
+      {:told, %{"type" => "turn.finished", "status" => status}} -> [status | heard()]
+    after
+      0 -> []
+    end
   end
 
   # What Claude got after the thread's first message.

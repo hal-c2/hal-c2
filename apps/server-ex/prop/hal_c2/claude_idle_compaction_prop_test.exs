@@ -43,7 +43,7 @@ defmodule HalC2.ClaudeIdleCompactionPropTest do
   property "an idle Claude thread is compacted once, only just before its cache expires",
     numtests: HalC2.Prop.numtests(30),
     max_size: 14 do
-    forall cmds <- commands(__MODULE__) do
+    forall cmds <- more_commands(3, commands(__MODULE__)) do
       trap_exit do
         HalC2.Prop.explain(
           fn ->
@@ -56,6 +56,7 @@ defmodule HalC2.ClaudeIdleCompactionPropTest do
             (result == :ok)
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
             |> aggregate(command_names(cmds))
+            |> aggregate(compacted_first(cmds))
           end,
           fn -> %{cmds: cmds} end
         )
@@ -125,20 +126,24 @@ defmodule HalC2.ClaudeIdleCompactionPropTest do
   # Claude once. rested: two hours passed since that turn.
   def initial_state, do: %{mode: "onReturn", due: false, rested: false, compactions: 0}
 
-  # Weighted toward a compaction coming due (set to compact before expiry, a cached
-  # turn, a sweep in the window), which a uniform pick rarely puts in order.
-  def command(_state) do
+  # Weighted by where the thread stands, toward a compaction coming due and then a sweep in
+  # the window or a message on the user's return, which a uniform pick rarely puts in order.
+  def command(state) do
+    returning = state.due and state.rested
+
     frequency([
-      {3, {:call, __MODULE__, :turn, [frequency([{3, true}, {1, false}])]}},
+      {if(state.due, do: 1, else: 6),
+       {:call, __MODULE__, :turn, [frequency([{4, true}, {1, false}])]}},
       {2,
        {:call, __MODULE__, :set_mode,
-        [frequency([{3, "beforeCacheExpires"}, {1, "onReturn"}, {1, "off"}])]}},
-      {5, {:call, __MODULE__, :sweep, [frequency([{3, :due}, {1, :early}, {1, :expired}])]}},
-      {4, {:call, __MODULE__, :rest, []}},
-      {5,
+        [frequency([{3, "beforeCacheExpires"}, {2, "onReturn"}, {1, "off"}])]}},
+      {if(state.due, do: 3, else: 1),
+       {:call, __MODULE__, :sweep, [frequency([{3, :due}, {1, :early}, {1, :expired}])]}},
+      {if(state.due and not state.rested, do: 6, else: 1), {:call, __MODULE__, :rest, []}},
+      {if(returning, do: 12, else: 2),
        {:call, __MODULE__, :return,
         [
-          frequency([{3, true}, {1, false}]),
+          frequency([{4, true}, {1, false}]),
           frequency([{2, :compacts}, {1, :fails}, {1, :cut}]),
           boolean()
         ]}},
@@ -167,6 +172,26 @@ defmodule HalC2.ClaudeIdleCompactionPropTest do
   end
 
   def next_state(state, _result, {:call, _, :restart, []}), do: state
+
+  # What became of each compaction before a message in `cmds`, for the distribution.
+  defp compacted_first(cmds) do
+    {_, seen} =
+      Enum.reduce(cmds, {initial_state(), []}, fn
+        {:set, _, call}, {state, seen} ->
+          first =
+            case call do
+              {:call, _, :return, [first, how, _]} -> if compacts_first?(state, first), do: [how]
+              _ -> nil
+            end
+
+          {next_state(state, nil, call), List.wrap(first) ++ seen}
+
+        _, acc ->
+          acc
+      end)
+
+    for how <- seen, do: {:compacted_first, how}
+  end
 
   defp compacts_first?(state, first),
     do: first and state.due and state.rested and state.mode != "off"
