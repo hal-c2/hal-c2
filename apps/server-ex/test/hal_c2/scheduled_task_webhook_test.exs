@@ -264,8 +264,20 @@ defmodule HalC2.ScheduledTasks.WebhookTest do
 
       assert Webhook.refused(%{"dedupe" => %{"replayKey" => "fixed"}}) =~ "needs a placeholder"
 
-      assert Webhook.refused(%{"dedupe" => %{"coalesceWindowSeconds" => 60}}) =~
-               "not supported yet"
+      group = fn key, seconds ->
+        Webhook.refused(%{
+          "dedupe" => %{"coalesceKey" => key, "coalesceWindowSeconds" => seconds}
+        })
+      end
+
+      assert group.("{{body.id}}", 60) == nil
+      assert group.(nil, nil) == nil
+      assert group.(nil, 60) =~ "both a key and a window"
+      assert group.("{{body.id}}", nil) =~ "both a key and a window"
+      assert group.("fixed", 60) =~ "needs a placeholder"
+      assert group.("{{body.id}}", 9) =~ "10 to 3600"
+      assert group.("{{body.id}}", 3601) =~ "10 to 3600"
+      assert group.("{{body.id}}", 60.5) =~ "10 to 3600"
     end
   end
 end

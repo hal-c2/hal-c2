@@ -135,6 +135,34 @@ defmodule HalC2.Secrets do
     :ok
   end
 
+  @doc "The names of the secrets that start with `prefix`."
+  def names(prefix) do
+    for file <- files(), String.starts_with?(file, prefix), Path.extname(file) == ".bin" do
+      Path.basename(file, ".bin")
+    end
+  end
+
+  @doc """
+  Deletes what a stop left of secrets half written, for names that start with `prefix`:
+  for a caller that is their one writer, before it writes any.
+  """
+  # `file` is a name the folder of secrets lists, never input.
+  # sobelow_skip ["Traversal.FileModule"]
+  def delete_unfinished(prefix) do
+    for file <- files(), String.starts_with?(file, "." <> prefix), Path.extname(file) == ".tmp" do
+      File.rm(Path.join(dir(), file))
+    end
+
+    :ok
+  end
+
+  defp files do
+    case File.ls(dir()) do
+      {:ok, files} -> files
+      {:error, _} -> []
+    end
+  end
+
   defp dir, do: Path.join(HalC2.Paths.data_dir(), "secrets")
   defp path(name), do: Path.join(dir(), name <> ".bin")
 end
