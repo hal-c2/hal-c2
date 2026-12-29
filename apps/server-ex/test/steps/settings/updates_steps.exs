@@ -21,9 +21,12 @@ defmodule HalC2.Steps.Settings.Updates do
 
   alias HalC2.Steps.Providers.ModelsManifest
   alias HalC2.Steps.Settings.HotCodeUpgrade
+  alias HalC2.Test.HeldCommand
+  alias HalC2.Test.Machines
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
   alias HalC2.Test.ReleaseHost
+  alias HalC2.Test.WsClient
   alias HalC2.Upgrade.Source
 
   @latest "9.9.9"
@@ -1124,6 +1127,173 @@ defmodule HalC2.Steps.Settings.Updates do
     if frame["t"] in ["end", "error"], do: {frames, client}, else: collect(client, id, frames)
   end
 
+  # --- checking every machine for provider updates ----------------------------------------
+
+  step "{string} and {string} last looked up Claude's newest version before its new release",
+       %{args: [local, other]} = context do
+    World.reset_provider_caches()
+    context = Machines.cluster(context, local, [other])
+
+    context =
+      Map.put(
+        context,
+        :npm_dirs,
+        for(label <- [local, other], do: {label, old_npm(context, label)})
+      )
+
+    for label <- [local, other], reduce: context do
+      context ->
+        {advisory, context} = shown_advisory(context, label, "0.1.0")
+        assert advisory["status"] == "current"
+        # A client sends the check only to an MC that says it knows it.
+        descriptor = Machines.on(context, label, HalC2.Environment, :descriptor, [])
+        assert descriptor["capabilities"]["providerVersionCheck"] == true
+        context
+    end
+  end
+
+  # The second machine's npm is slow: it answers once the first machine has.
+  step "the user checks for updates", context do
+    [{quick, _}, {slow, slow_npm}] = context.npm_dirs
+    gate = Path.join(slow_npm, "gate")
+    {_, 0} = System.cmd("mkfifo", [gate])
+    [quick_id, slow_id] = ids = for _ <- 1..2, do: System.unique_integer([:positive])
+
+    client =
+      for {label, id} <- Enum.zip([quick, slow], ids), reduce: World.client(context) do
+        client ->
+          Mc.rpc(client, environment(context, label), id, "server.refreshProviders", %{
+            "latestVersionsOnly" => true
+          })
+      end
+
+    held = HeldCommand.await_held(gate)
+    {quick_reply, client} = Mc.await(client, &(&1["id"] == quick_id))
+
+    # The slow machine answers what is asked of it after the check, and not the check.
+    ping = System.unique_integer([:positive])
+    client = Mc.rpc(client, environment(context, slow), ping, "server.probe", %{})
+    {_, before, client} = WsClient.recv_until(client, &(&1["id"] == ping))
+    refute Enum.any?(before, &(&1["id"] == slow_id)), "#{slow} answered before its lookup did"
+
+    HeldCommand.let_go(held)
+    {slow_reply, client} = Mc.await(client, &(&1["id"] == slow_id))
+
+    context
+    |> World.put_client(client)
+    |> Map.put(:check_replies, [{quick, quick_reply}, {slow, slow_reply}])
+  end
+
+  step "{string} and {string} look up provider versions again", %{args: labels} = context do
+    for label <- labels do
+      {_, npm} = List.keyfind(context.npm_dirs, label, 0)
+      asked = npm |> Path.join("npm.log") |> File.read!() |> String.split("\n", trim: true)
+      assert [_once] = Enum.filter(asked, &(&1 =~ ~r/^outdated .*claude-code$/))
+    end
+
+    context
+  end
+
+  step "the Claude update is offered for both", context do
+    for {label, _} <- context.npm_dirs, reduce: context do
+      context ->
+        {advisory, context} = shown_advisory(context, label, @latest)
+        assert %{"status" => "behind_latest", "canUpdate" => true} = advisory
+        context
+    end
+  end
+
+  # Each machine's answer comes with its lookup done (the slow one's was waited for above),
+  # so a client is busy until it has them all.
+  step "the check stays busy until both have answered", context do
+    for {_, reply} <- context.check_replies do
+      assert %{"t" => "rpc.result", "result" => %{"providers" => providers}} = reply
+      assert advisory(%{providers: providers}, "Claude")["latestVersion"] == @latest
+    end
+
+    context
+  end
+
+  # Claude 0.1.0 as `label`'s npm installed it, with 0.1.0 read as the newest and 9.9.9 out
+  # since. The npm logs what it is asked, and waits at `gate` when there is one.
+  defp old_npm(context, label) do
+    package = "@anthropic-ai/claude-code"
+    home = Machines.home(context, label)
+
+    claude =
+      cli(
+        home,
+        "npm/lib/node_modules/#{package}/bin/claude",
+        "npm/bin/claude",
+        "%s (Claude Code)"
+      )
+
+    dir = Path.dirname(claude)
+    npm = Path.join(dir, "npm")
+
+    File.write!(npm, """
+    #!/bin/sh
+    dir=#{sh(dir)}
+    echo "$@" >> "$dir/npm.log"
+    case "$*" in
+      outdated*claude-code)
+        [ -p "$dir/gate" ] && read _ < "$dir/gate"
+        echo '{"#{package}":{"latest":"9.9.9"}}'; exit 1 ;;
+      *) echo '"0.0.1"' ;;
+    esac
+    """)
+
+    File.chmod!(npm, 0o755)
+
+    known =
+      {{HalC2.ProviderUpdates, "claudeAgent"}, {"0.1.0", System.monotonic_time(:millisecond)}}
+
+    path = dir <> ":" <> System.get_env("PATH")
+
+    {put_env, put_app_env} =
+      if Machines.machine(context, label) == :local,
+        do: {{World, :put_env, []}, {World, :put_app_env, []}},
+        else: {{System, :put_env, []}, {Application, :put_env, [:hal_c2]}}
+
+    run = fn {module, function, first}, args ->
+      Machines.on(context, label, module, function, first ++ args)
+    end
+
+    run.(put_env, ["PATH", path])
+    run.(put_app_env, [:claude_command, [claude]])
+    run.({HalC2.PersistentTerm, :put, []}, Tuple.to_list(known))
+    run.(put_app_env, [:provider_update_checks, true])
+    dir
+  end
+
+  defp environment(context, label) do
+    case Machines.machine(context, label) do
+      :local -> context.mc.environment
+      %{environment: environment} -> environment
+    end
+  end
+
+  # Claude's advisory in the config a client of `label` is shown, once it names `latest`:
+  # the CLI's own version is read as the config is first asked for.
+  defp shown_advisory(context, label, latest) do
+    id = System.unique_integer([:positive])
+    mc = context |> Machines.mc_of(label) |> Atom.to_string()
+    client = Mc.sub(World.client(context), id, %{"type" => "config", "mc" => mc})
+
+    shown = fn frame ->
+      providers = frame["providers"] || frame["config"]["providers"]
+      if frame["id"] == id and providers, do: advisory(%{providers: providers}, "Claude")
+    end
+
+    {frame, client} =
+      Mc.await(
+        client,
+        &match?(%{"latestVersion" => ^latest, "currentVersion" => "0.1.0"}, shown.(&1))
+      )
+
+    {shown.(frame), World.put_client(context, Mc.unsub(client, id))}
+  end
+
   # A fresh provider state: no cached versions, the latest release already read.
   defp setup_providers(context) do
     Mc.ensure(HalC2.Settings)
@@ -1193,10 +1363,12 @@ defmodule HalC2.Steps.Settings.Updates do
     context
   end
 
-  # A CLI at `real` under the MC's home, found through a link at `link`.
-  defp cli(context, real, link, format) do
-    real = Path.join(context.mc.home, real)
-    link = Path.join(context.mc.home, link)
+  # A CLI at `real` under the MC's home (or a machine's), found through a link at `link`.
+  defp cli(%{mc: mc}, real, link, format), do: cli(mc.home, real, link, format)
+
+  defp cli(home, real, link, format) do
+    real = Path.join(home, real)
+    link = Path.join(home, link)
     File.mkdir_p!(Path.dirname(real))
     File.mkdir_p!(Path.dirname(link))
     File.write!(real, @cli)

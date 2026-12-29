@@ -4,7 +4,8 @@ defmodule HalC2.SkillScans do
   with a `cwd`), one at a time per instance and folder (upstream #24899): everyone who
   asks while one runs gets its answer. A scan runs apart from its callers, so it
   finishes when the client that started it leaves, and its answer is not kept: the
-  next caller scans again.
+  next caller scans again. A check for provider updates is shared the same way
+  (`HalC2.Environment.refresh_providers/1`), under a key of its own.
 
   Without this server running (a test that starts only part of an MC) each caller
   scans for itself.

@@ -891,6 +891,10 @@ const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProviders, 
      * providers again only when it changed. Answers no providers (a changed list arrives
      * as any other change does), so send it only to servers with `modelCatalogRefresh`. */
     modelCatalogOnly: Schema.optional(Schema.Boolean),
+    /** The user checked for updates: read every provider's newest release again, past the
+     * MC's hour of cache, without probing the providers. Answers once they are read, so
+     * send it only to servers with `providerVersionCheck`. */
+    latestVersionsOnly: Schema.optional(Schema.Boolean),
     /** Read secret references again; unlocking a vault can prompt on the host, so only
      * explicit user refreshes ask. */
     reloadSecrets: Schema.optional(Schema.Boolean),

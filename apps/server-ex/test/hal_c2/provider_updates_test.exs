@@ -998,4 +998,73 @@ defmodule HalC2.ProviderUpdatesTest do
     assert %{"canUpdate" => true, "updateCommand" => "npm install -g" <> _} =
              HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")
   end
+
+  describe "a check for updates a client asks for" do
+    setup %{tmp_dir: dir} do
+      gate = Path.join(dir, "gate")
+      {_, 0} = System.cmd("mkfifo", [gate])
+
+      # npm's answer about Codex waits at the gate.
+      installer(dir, "npm", """
+      case "$*" in
+        *@openai/codex*) [ -p '#{gate}' ] && read _ < '#{gate}'; echo '"9.9.10"';;
+        *) exit 1;;
+      esac
+      """)
+
+      codex = install(dir, "opt/codex/run", "own/codex")
+      File.chmod!(codex, 0o755)
+      HalC2.Test.Env.put_app(:codex_command, [codex])
+      HalC2.PersistentTerm.put({HalC2.Codex.Provider, :version}, %{codex => "0.1.0"})
+      on_exit(fn -> :persistent_term.erase({HalC2.Codex.Provider, :version}) end)
+      checks_on(dir)
+      start_supervised!(HalC2.SkillScans)
+      %{gate: gate}
+    end
+
+    defp check(count) do
+      checks =
+        for _ <- 1..count do
+          Task.async(fn ->
+            HalC2.Environment.refresh_providers(%{"latestVersionsOnly" => true})
+          end)
+        end
+
+      HalC2.Test.StateWait.until(
+        HalC2.SkillScans,
+        &match?(%{latest_versions: %{waiters: waiters}} when length(waiters) == count, &1),
+        HalC2.Test.Wait.ms()
+      )
+
+      checks
+    end
+
+    # Each asked npm on its own.
+    test "shares one read with those asked for meanwhile, and all answer with what it found",
+         %{tmp_dir: dir, gate: gate} do
+      checks = check(3)
+      HalC2.Test.HeldCommand.let_go(HalC2.Test.HeldCommand.await_held(gate))
+
+      for {:ok, %{"providers" => providers}} <- Task.await_many(checks, HalC2.Test.Wait.ms()) do
+        codex = Enum.find(providers, &(&1["instanceId"] == "codex"))
+        assert codex["versionAdvisory"]["latestVersion"] == "9.9.10"
+      end
+
+      assert [_once] = Enum.filter(asked(dir, "npm"), &(&1 =~ "@openai/codex"))
+      # Other clients hear of it too.
+      assert_receive {:hal_c2_providers_changed, _}, HalC2.Test.Wait.ms()
+    end
+
+    test "says so when it stopped, instead of answering as done", %{gate: gate} do
+      [check] = check(1)
+      held = HalC2.Test.HeldCommand.await_held(gate)
+      {:monitors, [process: read]} = Process.info(Process.whereis(HalC2.SkillScans), :monitors)
+      Process.exit(read, :kill)
+
+      assert Task.await(check, HalC2.Test.Wait.ms()) ==
+               {:error, "Could not check for provider updates."}
+
+      HalC2.Test.HeldCommand.let_go(held)
+    end
+  end
 end

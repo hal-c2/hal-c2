@@ -102,7 +102,9 @@ defmodule HalC2.Environment do
         # (`HalC2.SourceControl.HostTokens`).
         "sourceControlHostTokens" => true,
         # `server.refreshProviders` knows `modelCatalogOnly`.
-        "modelCatalogRefresh" => true
+        "modelCatalogRefresh" => true,
+        # `server.refreshProviders` knows `latestVersionsOnly`.
+        "providerVersionCheck" => true
       }
     }
 
@@ -136,7 +138,24 @@ defmodule HalC2.Environment do
   checked (`HalC2.ModelManifest.check/1`), and providers are read again only when it
   changed, as they are on a schedule. It answers no providers: a changed list reaches
   every client as any other change does.
+
+  `latestVersionsOnly` is a client's check for updates: the newest release of every
+  provider is read again, whatever was read within the hour, and no provider is probed.
+  It answers once they are read. Checks asked for while one runs share it, and its answer.
   """
+  def refresh_providers(%{"latestVersionsOnly" => true}) do
+    read = fn ->
+      HalC2.ProviderUpdates.reread_latest()
+      HalC2.Settings.notify_providers()
+      {:ok, %{"providers" => providers()}}
+    end
+
+    case HalC2.SkillScans.run(:latest_versions, read) do
+      {:stopped, _detail} -> {:error, "Could not check for provider updates."}
+      answer -> answer
+    end
+  end
+
   def refresh_providers(%{"modelCatalogOnly" => true}) do
     read_changed(HalC2.ModelManifest.check(&HalC2.ProviderUpdates.reread_latest/0))
     {:ok, %{"providers" => []}}
