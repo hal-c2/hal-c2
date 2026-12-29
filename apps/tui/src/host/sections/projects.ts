@@ -7,12 +7,14 @@ import type {
 
 import { projectLabel, type TuiProjectShell } from "../../orchestrationV2Adapter.ts";
 import {
+  actionTimes,
   importableProjectActions,
   nextProjectActionId,
   PROJECT_ACTION_ICONS,
   projectActionFromFile,
   readProjectFile,
   validateProjectAction,
+  withSettleAction,
 } from "../../projectActions.ts";
 import {
   checkoutsOf,
@@ -517,6 +519,7 @@ export function projectsSection(
     const chosen = names === null ? offered : offered.filter((entry) => names.includes(entry.name));
     if (chosen.length === 0) return;
     const scripts = [...scriptsOf(target)];
+    const had = scripts.length;
     for (const entry of chosen) {
       scripts.push(
         projectActionFromFile(
@@ -528,9 +531,11 @@ export function projectsSection(
         ),
       );
     }
+    // As the MC does: the first that comes with the mark takes it.
+    const onSettle = scripts.slice(had).find((script) => script.runOnSettle);
     saveScripts(
       target,
-      scripts,
+      onSettle ? withSettleAction(scripts, onSettle.id, true) : scripts,
       chosen.length === 1
         ? `Imported ${chosen[0]!.name}.`
         : `Imported ${plural(chosen.length, "action")}.`,
@@ -675,7 +680,7 @@ export function projectsSection(
         kind: "row",
         id: `action-${script.id}`,
         label: script.name,
-        value: script.runOnWorktreeCreate ? `${script.command} · setup script` : script.command,
+        value: `${script.command}${actionTimes(script)}`,
         run: () => {
           view = { kind: "action", projectId: target.id, actionId: script.id };
           host.refresh();
@@ -741,6 +746,9 @@ export function projectsSection(
         scriptsOf(target).map((entry) => (entry.id === script.id ? { ...entry, ...patch } : entry)),
         done,
       );
+    const settler = scriptsOf(target).find(
+      (entry) => entry.runOnSettle && entry.id !== script.id,
+    )?.name;
     const edit = (field: "name" | "command", label: string) =>
       host.ask({ label, value: script[field] }, (text) => {
         const problem = validateProjectAction({ ...script, [field]: text });
@@ -789,6 +797,39 @@ export function projectsSection(
                 ]!,
               },
               "Action saved.",
+            ),
+        },
+        {
+          kind: "row",
+          id: "run-on-settle",
+          label: "Run when a thread settles",
+          value: script.runOnSettle
+            ? "On · in the thread's worktree"
+            : settler
+              ? `Off · ${printable(settler)} runs then`
+              : "Off",
+          run: () => {
+            const runs = !script.runOnSettle;
+            saveScripts(
+              target,
+              withSettleAction(scriptsOf(target), script.id, runs),
+              !runs
+                ? `${script.name} no longer runs when a thread settles.`
+                : `${script.name} runs when a thread settles${settler ? `; ${settler} no longer does` : ""}.`,
+            );
+          },
+        },
+        {
+          kind: "row",
+          id: "stop-on-settle",
+          label: "Stop when its thread settles",
+          value: script.stopOnSettle ? "On · in a terminal of its own" : "Off",
+          run: () =>
+            change(
+              { stopOnSettle: !script.stopOnSettle },
+              script.stopOnSettle
+                ? `${script.name} keeps running when its thread settles.`
+                : `${script.name} stops when its thread settles, from its next run.`,
             ),
         },
         { kind: "blank" },

@@ -86,6 +86,31 @@ export function projectActionFromFile(id: string, fileScript: HalC2ProjectFileSc
   } as ProjectScript;
 }
 
+/** `scripts` with `id` the one action that runs when a thread settles, or no longer that. */
+export const withSettleAction = (
+  scripts: ReadonlyArray<ProjectScript>,
+  id: string,
+  runs: boolean,
+): ReadonlyArray<ProjectScript> =>
+  scripts.map((script) =>
+    script.id === id
+      ? { ...script, runOnSettle: runs }
+      : runs && script.runOnSettle
+        ? { ...script, runOnSettle: false }
+        : script,
+  );
+
+/** When an action runs or stops by itself, as its row says after the command. */
+export const actionTimes = (script: ProjectScript): string =>
+  [
+    script.runOnWorktreeCreate && "setup script",
+    script.runOnSettle && "runs when a thread settles",
+    script.stopOnSettle && "stops when its thread settles",
+  ]
+    .filter(Boolean)
+    .map((time) => ` · ${time}`)
+    .join("");
+
 /**
  * Read a checkout's project file (`hal-c2.json`, else the legacy `t3.json`).
  * Null when there is none or it does not match the format.

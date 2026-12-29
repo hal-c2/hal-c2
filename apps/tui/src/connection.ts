@@ -919,6 +919,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
       readonly maxHistoryBytes?: number;
       /** What a shell started by this attach finds in its environment. */
       readonly env?: Readonly<Record<string, string>>;
+      /** Asked at every attach: a shell it starts is stopped when the thread settles. */
+      readonly stopsOnSettle?: () => boolean;
     },
     onEvent: (event: TerminalAttachStreamEvent, ack?: (sequence: number) => void) => void,
     /** The MC refused the attach; it is asked again when the connection comes back. */
@@ -933,6 +935,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     readonly cols: number;
     readonly rows: number;
     readonly env?: Readonly<Record<string, string>>;
+    /** Whether what runs in it is stopped when the thread settles. */
+    readonly stopOnSettle?: boolean;
   }) => Promise<void>;
   readonly sendReply: (
     thread: Pick<OrchestrationThread, "id" | "runtimeMode" | "interactionMode">,
@@ -1615,7 +1619,11 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
 
     peekThread: (threadId) => latestThreads.get(threadId as string) ?? null,
 
-    subscribeTerminal: ({ size, maxHistoryBytes, env, ...input }, onEvent, onRefused) => {
+    subscribeTerminal: (
+      { size, maxHistoryBytes, env, stopsOnSettle, ...input },
+      onEvent,
+      onRefused,
+    ) => {
       const stream = subscribeDynamicWithSession(
         WS_METHODS.terminalAttach,
         () =>
@@ -1624,6 +1632,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
             ...size(),
             ...(maxHistoryBytes ? { maxHistoryBytes: PositiveInt.make(maxHistoryBytes) } : {}),
             ...(env ? { env } : {}),
+            ...(stopsOnSettle?.() ? { stopOnSettle: true } : {}),
             restartIfNotRunning: true,
             acks: true,
           })),
@@ -2145,6 +2154,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           cols: input.cols,
           rows: input.rows,
           ...(input.env ? { env: input.env } : {}),
+          ...(input.stopOnSettle === undefined ? {} : { stopOnSettle: input.stopOnSettle }),
         }).pipe(Effect.asVoid),
       ),
 
