@@ -551,11 +551,11 @@ defmodule HalC2.Environment do
       with {:error, detail} <- HalC2.Acp.Antigravity.refresh_models(id),
            do: Logger.warning("refreshing Antigravity models (#{id}) failed: #{detail}")
     else
-      HalC2.Acp.reload(id)
+      HalC2.Acp.refresh(id)
     end
   end
 
-  defp read_agent(id, false), do: HalC2.Acp.reload(id)
+  defp read_agent(id, false), do: HalC2.Acp.refresh(id)
 
   defp antigravity_account?(id) do
     HalC2.Acp.driver(id) == "antigravity" and HalC2.Acp.enabled?(id) and
