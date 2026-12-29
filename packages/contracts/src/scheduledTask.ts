@@ -127,6 +127,13 @@ const ScheduledTaskWebhookSchedule = Schema.Struct({
     Schema.Struct({
       /** A template over the request; a delivery whose key was seen in 7 days is dropped. */
       replayKey: Schema.optional(Schema.NullOr(Schema.String)),
+      /**
+       * A template over the request; deliveries whose key comes out the same run once, with
+       * the newest one's request, `coalesceWindowSeconds` (10 to 3600) after the first. Both
+       * are set or neither; omitted keeps the stored value, null clears it.
+       */
+      coalesceKey: Schema.optional(Schema.NullOr(Schema.String)),
+      coalesceWindowSeconds: Schema.optional(Schema.NullOr(Schema.Number)),
     }),
   ),
 }).annotate({
@@ -245,6 +252,13 @@ export const ScheduledTask = Schema.Struct({
    * (it could not read or write the saved ones); cleared once it can.
    */
   triggerError: Schema.optional(Schema.String),
+  /** Which schedule this is, for `baseScheduleRevision`; an older MC sends none. */
+  scheduleRevision: Schema.optional(Schema.String),
+  /**
+   * A `fixed_time` task's: the short name of the time zone its time is in, the MC's own, as
+   * it is called at the next run ("PDT"). Absent when the MC cannot tell.
+   */
+  timeZone: Schema.optional(Schema.String),
   /** A webhook task's: whether its signature has a secret. Its URL is `scheduledTasks.webhookUrl`'s. */
   webhook: Schema.optional(Schema.Struct({ hasSecret: Schema.Boolean })),
 });
@@ -262,6 +276,10 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   id: Schema.optional(ScheduledTaskId),
   requireExisting: Schema.optional(Schema.Boolean).annotate({
     description: "Reject the save if the task no longer exists, for edits from a client form.",
+  }),
+  baseScheduleRevision: Schema.optional(Schema.String).annotate({
+    description:
+      "The task's scheduleRevision this edit was made on. The save is refused if the schedule changed or the task was deleted since.",
   }),
   replaceWebhook: Schema.optional(Schema.Boolean).annotate({
     description:
@@ -369,6 +387,7 @@ export type ScheduledTaskWebhookUrlResult = typeof ScheduledTaskWebhookUrlResult
  * One entry of a task's run log (`scheduledTasks.listWebhookDeliveries`). `accepted` started a
  * run, whose `status` follows it and whose `trigger` says what started it (an older MC logged only
  * webhook requests, without one); the rest were skipped or turned away, `detail` saying why.
+ * An `accepted` one with no `status` waits for its grouping window to close.
  */
 export const ScheduledTaskWebhookDelivery = Schema.Struct({
   id: Schema.String,
@@ -384,6 +403,10 @@ export const ScheduledTaskWebhookDelivery = Schema.Struct({
   ]),
   trigger: Schema.optional(Schema.Literals(["scheduled", "manual", "webhook"])),
   detail: Schema.NullOr(Schema.String),
+  /** A `duplicate` one's that joined an open grouping window: that window's entry. */
+  coalescedInto: Schema.optional(Schema.String),
+  /** A grouping window's: the start of the task's prompt its run was filled in from. */
+  prompt: Schema.optional(Schema.String),
   status: Schema.NullOr(Schema.Literals(["running", "succeeded", "failed"])),
   error: Schema.NullOr(Schema.String),
 });

@@ -5,7 +5,8 @@ defmodule HalC2.ScheduledTasks.Webhook do
   signature, its filters, its duplicate key and the prompt it fills in.
 
   A webhook schedule is `%{"type" => "webhook", "signature" => nil | %{"header",
-  "encoding", "prefix"}, "filters" => [...], "dedupe" => %{"replayKey" => ...}}`
+  "encoding", "prefix"}, "filters" => [...], "dedupe" => %{"replayKey" => ...,
+  "coalesceKey" => ..., "coalesceWindowSeconds" => ...}}`
   (`packages/contracts/src/scheduledTask.ts`). The URL's token and the signature's
   secret are not in it: they are the MC's secrets (`HalC2.ScheduledTasks`), so neither
   the task's flow nor an agent reading the task holds them.
@@ -49,15 +50,23 @@ defmodule HalC2.ScheduledTasks.Webhook do
       dedupe["replayKey"] != nil and not key_template?(dedupe["replayKey"]) ->
         "The duplicate request key needs a placeholder from the request, such as {{headers.x-github-delivery}}."
 
-      Map.has_key?(dedupe, "coalesceWindowSeconds") ->
-        window = dedupe["coalesceWindowSeconds"]
+      true ->
+        grouping_refused(dedupe["coalesceKey"], dedupe["coalesceWindowSeconds"])
+    end
+  end
 
-        if is_integer(window) and window in 10..3600,
-          do: "Grouping deliveries into one run is not supported yet.",
-          else: "The grouping window is 10 to 3600 seconds."
+  defp grouping_refused(nil, nil), do: nil
 
-      dedupe["coalesceKey"] != nil ->
-        "Grouping deliveries into one run is not supported yet."
+  defp grouping_refused(key, seconds) do
+    cond do
+      key == nil or seconds == nil ->
+        "Grouping deliveries needs both a key and a window: set both, or neither."
+
+      not key_template?(key) ->
+        "The grouping key needs a placeholder from the request, such as {{body.pull_request.number}}."
+
+      not (is_integer(seconds) and seconds in 10..3600) ->
+        "The grouping window is 10 to 3600 seconds."
 
       true ->
         nil
@@ -104,7 +113,7 @@ defmodule HalC2.ScheduledTasks.Webhook do
   defp in_value?(value),
     do: is_binary(value) and value != "" and value == String.trim(value) and value =~ ~r/^[^,]+$/
 
-  @doc "Whether a duplicate key template reads something from the request."
+  @doc "Whether a duplicate or grouping key template reads something from the request."
   def key_template?(template) when is_binary(template) do
     matches = Regex.scan(@placeholder, template, capture: :all_but_first)
 
@@ -123,18 +132,19 @@ defmodule HalC2.ScheduledTasks.Webhook do
   `headers` (lowercased names), `query`, and the raw `text` a signature is made over.
   """
   def request(headers, query, raw) do
-    body =
-      case JSON.decode(raw) do
-        {:ok, decoded} -> decoded
-        _ -> raw
-      end
-
-    %{
+    with_body(%{
       "headers" => Map.new(headers, fn {k, v} -> {String.downcase(k), v} end),
       "query" => URI.decode_query(query || ""),
-      "body" => body,
       "text" => raw
-    }
+    })
+  end
+
+  @doc "A request with the `body` its raw `text` reads as."
+  def with_body(%{"text" => raw} = request) do
+    case JSON.decode(raw) do
+      {:ok, decoded} -> Map.put(request, "body", decoded)
+      _ -> Map.put(request, "body", raw)
+    end
   end
 
   @doc """
@@ -298,7 +308,7 @@ defmodule HalC2.ScheduledTasks.Webhook do
   end
 
   @doc """
-  The duplicate key a request fills in: nil when the request filled none of it, and
+  The duplicate or grouping key a request fills in: nil when the request filled none of it, and
   `:too_large` past `budget` bytes.
   """
   def key(template, request, budget \\ @max_prompt)
