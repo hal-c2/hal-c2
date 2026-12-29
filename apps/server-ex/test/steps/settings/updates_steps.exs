@@ -1264,6 +1264,7 @@ defmodule HalC2.Steps.Settings.Updates do
 
     dir = Path.dirname(claude)
     npm = Path.join(dir, "npm")
+    outdated = ~s({"#{package}":{"latest":"9.9.9"}})
 
     File.write!(npm, """
     #!/bin/sh
@@ -1272,7 +1273,7 @@ defmodule HalC2.Steps.Settings.Updates do
     case "$*" in
       outdated*claude-code)
         [ -p "$dir/gate" ] && read _ < "$dir/gate"
-        echo '{"#{package}":{"latest":"9.9.9"}}'; exit 1 ;;
+        echo #{sh(outdated)}; exit 1 ;;
       *) echo '"0.0.1"' ;;
     esac
     """)
