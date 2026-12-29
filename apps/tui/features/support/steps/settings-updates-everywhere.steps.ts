@@ -96,6 +96,84 @@ async function openedOn(fake: ReturnType<typeof fakeClient>, press: string): Pro
   }
 }
 
+// --- Checking for provider releases ---------------------------------------------------------------
+
+interface CheckWorld extends EverywhereWorld {
+  checks?: Array<{ arrived: Promise<void>; release: (error?: Error) => void }>;
+}
+
+const asksOf = (ctx: SettingsWorld) =>
+  mc(ctx)
+    .callsTo("server.refreshProviders")
+    .map(({ payload, environmentId }) => [environmentId, payload]);
+
+step(
+  "{string} and {string} last looked up Claude's newest version before its new release",
+  async (ctx: CheckWorld, one: string, two: string) => {
+    const before = [upToDate("claudeAgent")];
+    fixture(ctx).local.providers = before;
+    fixture(ctx).local.capabilities = { providerVersionCheck: true };
+    // One more is on an MC from before it could be asked.
+    for (const label of [one, two, "attic"]) {
+      const { id } = linkMachine(ctx, label);
+      mc(ctx).memberProviders.set(id, before);
+      const capabilities = label === "attic" ? {} : { providerVersionCheck: true };
+      mc(ctx).configs.set(id, { environment: { environmentId: id, label, capabilities } } as never);
+    }
+    mc(ctx).configs.set("", {
+      environment: { environmentId: "env-local", capabilities: { providerVersionCheck: true } },
+    } as never);
+    // Only a check looks past what each MC read within the hour.
+    mc(ctx).on("server.refreshProviders", ({ latestVersionsOnly }) => ({
+      providers: latestVersionsOnly === true ? [listed("claudeAgent")] : before,
+    }));
+    await connected(ctx);
+    ctx.fake!.emitCluster();
+    await openSection(ctx, "updates");
+    expect(words(pageText(ctx))).toContain("Every provider is on its latest release.");
+    mc(ctx).calls.length = 0;
+  },
+);
+
+step("the user checks for updates", async (ctx: CheckWorld) => {
+  const held = () => mc(ctx).hold("server.refreshProviders");
+  ctx.checks = [held(), held(), held()];
+  ctx.host!.dispatch("section.activate", { id: "check-providers" });
+  await Promise.all(ctx.checks.map(({ arrived }) => arrived));
+});
+
+step(
+  "{string} and {string} look up provider versions again",
+  (ctx: CheckWorld, one: string, two: string) => {
+    const ask = { latestVersionsOnly: true };
+    expect(asksOf(ctx)).toEqual([
+      [undefined, ask],
+      [`env-${one}`, ask],
+      [`env-${two}`, ask],
+    ]);
+  },
+);
+
+step("the Claude update is offered for both", async (ctx: CheckWorld) => {
+  // The first answers while the second is still looking.
+  ctx.checks![0]!.release();
+  ctx.checks![1]!.release();
+  while (!words(pageText(ctx)).includes("Checking desk…")) await Promise.resolve();
+  expect(words(pageText(ctx))).toContain("Claude on laptop 0.50.0 → 0.51.0 · Update");
+  expect(words(pageText(ctx))).not.toContain("Claude on desk");
+  // Pressed again meanwhile, it asks nobody twice.
+  ctx.host!.dispatch("section.activate", { id: "check-providers" });
+  expect(asksOf(ctx)).toHaveLength(3);
+});
+
+step("the check stays busy until both have answered", async (ctx: CheckWorld) => {
+  ctx.checks![2]!.release();
+  await ctx.host!.settled();
+  expect(words(pageText(ctx))).toContain("Claude on desk 0.50.0 → 0.51.0 · Update");
+  expect(words(pageText(ctx))).not.toContain("Checking");
+  expect(statusText(ctx)).toMatch(/^Checked for provider updates on .*laptop, desk\.$/);
+});
+
 // --- Update all ---------------------------------------------------------------------------------
 
 const REFUSAL = "This machine's npm prefix is read-only.";

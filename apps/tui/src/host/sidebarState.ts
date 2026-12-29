@@ -149,7 +149,7 @@ export interface TuiSidebarLine {
   readonly key: string;
   /** The shelf a section header toggles. */
   readonly section: string | null;
-  /** Which line of its row this is (an active card has three, four while it uses a lot). */
+  /** Which line of its row this is (an active card has three, and one for each note under its title). */
   readonly part: number;
   readonly text: StyledText;
   /** Inside an active thread's card: padded one cell each side. */
@@ -421,17 +421,20 @@ function rowLines(
       chunk(ending, { fg: pullRequest.fg }),
     ];
   };
-  // Under the title, in words: a mark alone would not say what the machine is short of.
-  const heavy = heavyUseWords(row.thread.heavyUse);
-  const heavyLines = (indent: number, width = innerWidth) =>
-    heavy === null
-      ? []
-      : [
-          styled(
-            chunk(" ".repeat(indent)),
-            chunk(padClip(heavy, Math.max(1, width - indent)), { fg: palette.warning }),
-          ),
-        ];
+  // Under the title, in words: a mark alone would not say what the machine is short of, or that
+  // it is a side chat that waits and not the thread.
+  const asks = row.thread.sideChatRequest;
+  const notes = [
+    heavyUseWords(row.thread.heavyUse),
+    asks ? `Side chat needs ${asks.kind === "approval" ? "approval" : "an answer"}` : null,
+  ].filter((note) => note !== null);
+  const noteLines = (indent: number, width = innerWidth) =>
+    notes.map((note) =>
+      styled(
+        chunk(" ".repeat(indent)),
+        chunk(padClip(note, Math.max(1, width - indent)), { fg: palette.warning }),
+      ),
+    );
   if (row.folder !== undefined) {
     // One line under its folder, two cells in; the folder names the project.
     const room = innerWidth - 7 - markText.length - Bun.stringWidth(trailing);
@@ -444,7 +447,7 @@ function rowLines(
         ...titleLine(Math.max(1, room)),
         chunk(` ${trailing}`, { fg: trailingFg }),
       ),
-      ...heavyLines(6),
+      ...noteLines(6),
     ];
   }
   if (!cardSection(row.section)) {
@@ -462,7 +465,7 @@ function rowLines(
       ...(row.said === undefined
         ? []
         : [styled(chunk(`    ${saidAround(row.said, query, room)}`, { fg: palette.dim }))]),
-      ...heavyLines(4),
+      ...noteLines(4),
     ];
   }
   const contentWidth = Math.max(6, innerWidth - 2);
@@ -493,7 +496,7 @@ function rowLines(
       chunk(`    ${padClip(detail, detailWidth)}`, { fg: palette.dim }),
       ...(pullRequest ? [chunk(ending, { fg: pullRequest.fg })] : []),
     ),
-    ...heavyLines(4, contentWidth),
+    ...noteLines(4, contentWidth),
     styled(),
   ];
 }

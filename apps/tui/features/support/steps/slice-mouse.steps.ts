@@ -71,6 +71,7 @@ const KEY: Record<string, string> = {
   "palette.run": "palette.run",
   "project.add.action": "project.add.action",
   "sidebar.filter.focus": "sidebar.filter.focus",
+  "sideChat.switch": "sideChat.switch",
   "section.activate": "section.activate",
   // Dragging a Gantt bar: Enter on it opens its week earlier, week later and Due rows
   // (plannerDrag.test.ts drives them from the keyboard).

@@ -46,6 +46,12 @@ export function resolveChatColumnLayout(
   };
 }
 
+/** The width a thread's side chat (or the thread itself) gets beside the one with the prompt; null without room. */
+export function sideChatPaneWidth(mainWidth: number): number | null {
+  const width = Math.min(Math.floor(mainWidth * 0.45), mainWidth - MIN_CHAT_PANE_WIDTH);
+  return width >= RIGHT_PANEL_WIDTH ? width : null;
+}
+
 /**
  * Rows available to the thread scrollbox after full-height sidebar chrome.
  * Must match the Sidebar's actual chrome exactly: an oversized scrollbox makes

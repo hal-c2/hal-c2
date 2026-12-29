@@ -112,6 +112,7 @@ import {
   settleThread as settleThreadOp,
   snoozeThread as snoozeThreadOp,
   unsnoozeThread as unsnoozeThreadOp,
+  startSideChat as startSideChatOp,
   startThreadTurn,
   revertThreadCheckpoint,
   stopThreadSession,
@@ -997,7 +998,13 @@ export type ProjectAdder = Pick<
 
 /** The threads with a message that has the words searched for, each with the words around them. */
 export interface MessageSearch {
-  readonly matches: ReadonlyArray<{ readonly threadId: string; readonly snippet: string }>;
+  readonly matches: ReadonlyArray<{
+    readonly threadId: string;
+    readonly snippet: string;
+    /** Whose message it is and when it was written, which is all the MC says of which one. */
+    readonly source?: string;
+    readonly messageCreatedAt?: string | null;
+  }>;
   /** The machines that could not be searched, by name. */
   readonly unasked: ReadonlyArray<string>;
 }
@@ -1287,6 +1294,14 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
    * `requestId` in `titleRegeneration` until the title is made, or kept.
    */
   readonly regenerateThreadTitle: (threadId: ThreadId, requestId: string) => Promise<void>;
+  /** Fork a side chat off a thread, on what is named here instead of what the thread runs on. */
+  readonly startSideChat: (
+    threadId: ThreadId,
+    runs: {
+      readonly modelSelection?: ModelSelection;
+      readonly interactionMode?: ProviderInteractionMode;
+    },
+  ) => Promise<ThreadId>;
   /** Hand what a fork did up to `runId` to the thread it was forked from. */
   readonly mergeThreadBack: (forkId: ThreadId, sourceId: ThreadId, runId: RunId) => Promise<void>;
   /** Have the thread work in another checkout: a worktree, or (null) the project's own folder. */
@@ -2180,6 +2195,15 @@ export function makeTuiClient(
           commandId: CommandId.make(requestId),
           regenerateTitle: true,
         }).pipe(Effect.asVoid),
+      ),
+
+    startSideChat: (threadId, runs) =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const targetThreadId = ThreadIdSchema.make(yield* randomUuid);
+          yield* startSideChatOp({ sourceThreadId: threadId, targetThreadId, ...runs });
+          return targetThreadId;
+        }),
       ),
 
     mergeThreadBack: (forkId, sourceId, runId) =>

@@ -11,10 +11,11 @@ ShellWindow {
     property alias palette: paletteView
     property alias select: selectView
 
-    // The detail panel fills `layout.rightPanel` by its kind: source control.
+    // The detail panel fills `layout.rightPanel` by its kind.
     rightPanelComponent: Shell.state.layout.rightPanel.kind === "sourceControl"
         ? sourceControlPanel
-        : Shell.state.layout.rightPanel.kind === "agents" ? agentsPanel : null
+        : Shell.state.layout.rightPanel.kind === "agents" ? agentsPanel
+        : Shell.state.layout.rightPanel.kind === "sideChat" ? sideChatPane : null
     Component {
         id: sourceControlPanel
         RightPanel {
@@ -32,6 +33,10 @@ ShellWindow {
                 ? Shell.state.layout.mainWidth
                 : Shell.state.layout.rightPanel.width
         }
+    }
+    Component {
+        id: sideChatPane
+        SideChatPane { flexGrow: 1; width: Shell.state.layout.rightPanel.width }
     }
     // The thread's terminal fills `layout.drawer` under the conversation.
     drawerComponent: terminalDrawer

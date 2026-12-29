@@ -18,6 +18,24 @@ const ALERTS: Partial<Record<AlertKind, Pick<ShellNotification, "type" | "title"
   error: { type: "error", title: "Thread failed" },
 };
 
+/** What started a run the user did not, by the MC's kind (`latestRunWokenBy`), as an alert says it. */
+const STARTED_BY: Readonly<Record<string, string>> = {
+  monitor: "monitor",
+  background_command: "background command",
+  background_task: "background work",
+  delegated_task: "delegated task",
+  pull_request: "pull request",
+  scheduled_task: "scheduled task",
+  usage_limit: "after a usage limit",
+  restart: "after a restart",
+};
+
+/** What started the latest run when the user did not; null where the MC names nothing. */
+export function startedBy({ latestRunWokenBy: kind }: ShellThread): string | null {
+  if (kind === undefined) return null;
+  return Object.hasOwn(STARTED_BY, kind) ? STARTED_BY[kind]! : "automatic";
+}
+
 export interface ThreadAlert extends ShellNotification {
   readonly threadId: string;
 }
@@ -106,11 +124,15 @@ export function nextThreadAlerts(
   for (const { thread, kind } of transitions) {
     const alert = ALERTS[kind];
     if (!alert || thread.id === viewedThreadId) continue;
+    // Only the end of a run is news of it: what it asks for is the same whoever started it.
+    const why = kind === "completed" || kind === "error" ? startedBy(thread) : null;
     next = [
       {
         id: nextId(),
         threadId: thread.id,
         ...alert,
+        // Before the thread's name, whose end a narrow pane cuts.
+        title: why === null ? alert.title : `${alert.title} (${why})`,
         description: thread.title,
         updateKey: 0,
         actions: [{ id: OPEN_THREAD_ACTION, label: "Open", primary: true }],

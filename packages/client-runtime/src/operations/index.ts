@@ -27,6 +27,7 @@ export {
   setThreadRuntimeMode,
   settleThread,
   snoozeThread,
+  startSideChat,
   startThreadTurn,
   stopThreadSession,
   stopSubagent,
@@ -39,4 +40,5 @@ export {
   visitThread,
   watchThreadPullRequest,
 } from "./commands.ts";
+export { refusalExplanation, type ExplainedRefusal } from "./refusalExplanation.ts";
 export { selectionStaleRefusal, type SelectionStale } from "./selectionStale.ts";

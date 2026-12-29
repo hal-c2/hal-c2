@@ -124,6 +124,38 @@ describe("status log", () => {
     expect(state.get("statusError")).toBeNull();
   });
 
+  it("keeps what the MC explains of a refusal once, under the line that shows its message", () => {
+    const { log, picks, state, copied } = setup();
+    const full = {
+      message: "The disk is full.",
+      explanation: "The disk is full.\n\nSQLite: full.",
+    };
+    const listed = () => {
+      log.dispatch("status.history");
+      return picks.at(-1)!.options.map(({ label, detail }) => [label, detail]);
+    };
+    log.explain(full);
+    // Shown elsewhere than on the status line, it is listed all the same, and pins nothing.
+    expect(state.get("statusError")).toBeNull();
+    expect(listed()).toEqual([["The disk is full.", full.explanation]]);
+
+    log.explain(full);
+    log.note(error("Snooze failed: The disk is full."));
+    expect(state.get("statusError")).toEqual({ text: "Snooze failed: The disk is full." });
+    const snooze = ["Snooze failed: The disk is full.", `Snooze failed: ${full.explanation}`];
+    expect(listed()[0]).toEqual(snooze);
+    picks.at(-1)!.onChoose("0");
+    expect(copied).toEqual([snooze[1]!]);
+
+    // The same command refused again is no new entry; another error is not explained by it.
+    log.explain(full);
+    log.note(error("Snooze failed: The disk is full."));
+    expect(listed()).toHaveLength(2);
+    log.explain(full);
+    log.note(error("Pull failed"));
+    expect(listed()[0]).toEqual(["Pull failed", "Pull failed"]);
+  });
+
   it("copies the whole error when the user chooses it from the history", () => {
     const { log, picks, copied, said, clipboard } = setup();
     const long = `Push failed: ${"x".repeat(300)}`;

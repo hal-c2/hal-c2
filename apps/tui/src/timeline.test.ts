@@ -386,6 +386,13 @@ describe("an interrupted turn's fold label", () => {
     );
   });
 
+  it("says the provider stopped a run nobody asked it to stop", () => {
+    expect(foldLabel({ stoppedBy: "provider" })).toBe("Stopped by the provider after 30s");
+    expect(foldLabel({ stoppedBy: "provider", stopReason: "Turn limit reached" })).toBe(
+      "Stopped by the provider after 30s: Turn limit reached",
+    );
+  });
+
   it("names the restart that cut a run off, not the user", () => {
     expect(foldLabel({ cutOffBy: "restart" })).toBe("Server restarted");
   });

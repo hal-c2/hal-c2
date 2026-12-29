@@ -2,7 +2,7 @@ import * as NodeCrypto from "node:crypto";
 
 import type { ThreadId } from "@hal-c2/contracts";
 
-import { isSubagentThread, type TuiThreadShell } from "../../orchestrationV2Adapter.ts";
+import { isSideChat, isSubagentThread, type TuiThreadShell } from "../../orchestrationV2Adapter.ts";
 import type { MachineFacts } from "../machineFacts.ts";
 import { threadMachineId } from "../projectCheckouts.ts";
 import { idFromKey, threadKey } from "../sidebarState.ts";
@@ -37,8 +37,9 @@ interface Followed {
 /**
  * Making the title of a thread anew, or of several picked from a list, and saying what came
  * of it. The MC answers a request at once and makes the title later: its row carries the
- * request (`titleRegeneration`) until then, so the row is what tells. It does not say why it
- * made none, so a title that is the same afterwards is reported as unchanged, no more.
+ * request (`titleRegeneration`) until then, so the row is what tells, also that none could be
+ * made (`titleFailed`, though not why). An older MC does not tell that from a title that came
+ * out the same: both are then reported as unchanged.
  */
 export function createThreadTitlesFeature(kit: FeatureKit): Feature {
   /** The requests on their way, each with how to say that it failed. */
@@ -54,6 +55,7 @@ export function createThreadTitlesFeature(kit: FeatureKit): Feature {
     thread.titleRegeneration == null &&
     thread.archivedAt == null &&
     !isSubagentThread(thread) &&
+    !isSideChat(thread) &&
     supported(thread);
 
   /** One line for the whole request, once every thread of it is done. */
@@ -103,7 +105,9 @@ export function createThreadTitlesFeature(kit: FeatureKit): Feature {
       item.marked ||= thread.titleRegeneration.requestId === item.requestId;
       return;
     }
-    if (thread.title !== item.before) finish(request, item, { kind: "renamed" });
+    if (thread.titleFailed?.requestId === item.requestId) {
+      finish(request, item, { kind: "failed", reason: "the MC could not make one" });
+    } else if (thread.title !== item.before) finish(request, item, { kind: "renamed" });
     else if (item.marked || last) finish(request, item, { kind: "kept" });
   };
 

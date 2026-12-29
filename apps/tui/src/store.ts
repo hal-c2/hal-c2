@@ -32,7 +32,13 @@ import {
 import { memoryProjectFolders, type ProjectFoldersStore } from "./host/projectFoldersSetting.ts";
 import { memoryProjectFilter, type ProjectFilterStore } from "./host/projectFilterSetting.ts";
 import { sigil } from "./linkNames.ts";
-import { continueWorkingSince, isOwnThread } from "./orchestrationV2Adapter.ts";
+import {
+  asRead,
+  continueWorkingSince,
+  isOwnThread,
+  isSideChat,
+  listedAs,
+} from "./orchestrationV2Adapter.ts";
 
 // The TUI's source of truth lives in this external store, read by the QML shell
 // host, at a scale that fits a single-environment terminal client.
@@ -52,6 +58,13 @@ interface Checkout {
   readonly key: string;
   readonly cwd: string;
   readonly projectId: OrchestrationThread["projectId"];
+}
+
+/** A message a search found: whose it is, when it was written, and the words searched for. */
+export interface SaidPlace {
+  readonly role: string;
+  readonly createdAt: string;
+  readonly query: string;
 }
 
 export interface StoreState {
@@ -84,7 +97,12 @@ export interface StoreState {
   /** Sidebar filter text; empty = unfiltered. */
   readonly filter: string;
   /** The threads with the words of the filter `query` in a message, each with what it says there. */
-  readonly messageMatches: { readonly query: string; readonly said: ReadonlyMap<string, string> };
+  readonly messageMatches: {
+    readonly query: string;
+    readonly said: ReadonlyMap<string, string>;
+    /** Which message of the thread it is, where the MC says. */
+    readonly places: ReadonlyMap<string, SaidPlace>;
+  };
   /** The projects the thread list is filtered to; none shows every project. */
   readonly projectScopeIds: ReadonlyArray<string>;
   /** Live git status for the selected thread's worktree, or null. */
@@ -229,7 +247,7 @@ export interface StoreOptions {
 
 /** The lengths of a query the MC takes (`OrchestrationSearchThreadsInput`). */
 const MESSAGE_QUERY = { min: 2, max: 200 };
-const NO_MATCHES: StoreState["messageMatches"] = { query: "", said: new Map() };
+const NO_MATCHES: StoreState["messageMatches"] = { query: "", said: new Map(), places: new Map() };
 
 /** What the messages the filter finds say, by thread: none while they are another filter's. */
 export const saidFor = ({
@@ -296,7 +314,16 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
   let vcsKey: string | null = null;
 
   const selectedThreadId = () => (state.selection?.kind === "thread" ? state.selection.id : null);
-  const rowsNow = (filter = state.filter, selectedId = selectedThreadId()) =>
+  /** The selection as the list has it: a side chat is its thread's row. */
+  const listedSelection = (): Selection | null =>
+    state.selection?.kind === "thread"
+      ? { kind: "thread", id: listedAs(state.shell?.threads, state.selection.id) }
+      : state.selection;
+  const listedThreadId = () => {
+    const listed = listedSelection();
+    return listed?.kind === "thread" ? listed.id : null;
+  };
+  const rowsNow = (filter = state.filter, selectedId = listedThreadId()) =>
     buildRows(
       state.shell,
       state.expanded,
@@ -385,13 +412,26 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     );
   };
 
+  /** `shell` with the open side chat's row as its thread reads: its MC sends no row for one. */
+  const withRead = (
+    shell: OrchestrationShellSnapshot | null,
+    thread: OrchestrationThread | null,
+  ) => {
+    const at = shell?.threads.findIndex(({ id }) => id === thread?.id) ?? -1;
+    const row = shell?.threads[at];
+    if (!shell || !thread || !row || !isSideChat(row)) return shell;
+    const read = asRead(row, thread);
+    return read === row ? shell : { ...shell, threads: shell.threads.with(at, read) };
+  };
+
   const subscribeDetail = (threadId: string | null) => {
     unsubThread?.();
     unsubThread = null;
     if (!threadId) return;
     unsubThread = client.subscribeThread(threadId as never, (thread, page) => {
       if (state.selection?.kind === "thread" && state.selection.id === thread.id) {
-        set({ detail: thread, threadPage: page });
+        const shell = withRead(state.shell, thread);
+        set({ ...(shell === state.shell ? {} : { shell }), detail: thread, threadPage: page });
         syncVcs();
       }
     });
@@ -434,7 +474,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     if (
       state.selection?.kind === "thread" &&
       state.shell?.threads.some(
-        (thread) => thread.id === selectedThreadId() && thread.archivedAt != null,
+        (thread) => thread.id === listedThreadId() && thread.archivedAt != null,
       )
     ) {
       return;
@@ -454,7 +494,8 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       );
       return;
     }
-    if (state.selection && rows.some((row) => selectionEquals(state.selection, row))) {
+    const listing = listedSelection();
+    if (listing && rows.some((row) => selectionEquals(listing, row))) {
       return;
     }
     const threads = rows.filter((row) => row.kind === "thread");
@@ -505,7 +546,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
   const moveThreadSelection = (delta: 1 | -1) => {
     const threads = rowsNow().filter((row) => row.kind === "thread");
     if (threads.length === 0) return;
-    const currentId = selectedThreadId();
+    const currentId = listedThreadId();
     let index = threads.findIndex((row) => row.id === currentId);
     // Not on a thread yet: step into the first (next) or last (prev) one.
     if (index < 0) index = delta > 0 ? -1 : threads.length;
@@ -554,7 +595,12 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     const said = new Map(
       matches.map(({ threadId, snippet }) => [threadId, oneLine(plainLines(snippet))]),
     );
-    state = { ...state, messageMatches: { query, said } };
+    const places = new Map(
+      matches.flatMap(({ threadId, source, messageCreatedAt: at }) =>
+        source && at ? [[threadId, { role: source, createdAt: at, query }] as const] : [],
+      ),
+    );
+    state = { ...state, messageMatches: { query, said, places } };
     ensureValidSelection(rowsNow(), true);
     if (unasked.length > 0) {
       const status = `The messages on ${unasked.join(", ")} could not be searched.`;
@@ -575,7 +621,10 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     start: () => {
       unsubShell = client.subscribeShell((shell) => {
         const open = state.shell?.threads.find((thread) => thread.id === selectedThreadId());
-        const nextShell = continueWorkingSince(state.shell, shell);
+        // A side chat that is gone leaves the user in its thread.
+        if (open && isSideChat(open) && !shell.threads.some(({ id }) => id === open.id))
+          applySelection({ kind: "thread", id: open.lineage.parentThreadId! });
+        const nextShell = withRead(continueWorkingSince(state.shell, shell), state.detail)!;
         const projectScopeIds = listedScope(nextShell);
         state = {
           ...state,
@@ -596,7 +645,8 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     moveSelection: (delta) => {
       const rows = selectable(rowsNow());
       if (rows.length === 0) return;
-      let index = rows.findIndex((row) => selectionEquals(state.selection, row));
+      const listing = listedSelection();
+      let index = rows.findIndex((row) => selectionEquals(listing, row));
       if (index < 0) index = 0;
       const nextIndex = Math.min(rows.length - 1, Math.max(0, index + delta));
       const next = rows[nextIndex];
@@ -610,7 +660,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
         (row) => row.kind === "folder" && row.id === state.focusedFolder,
       );
       const at =
-        focused >= 0 ? focused : rows.findIndex((row) => selectionEquals(state.selection, row));
+        focused >= 0 ? focused : rows.findIndex((row) => selectionEquals(listedSelection(), row));
       const next = rows[at < 0 ? (delta > 0 ? 0 : rows.length - 1) : at + delta];
       if (next?.kind === "folder") set({ focusedFolder: next.id });
       else if (next?.kind === "thread") applySelection(selectionFromRow(next));
@@ -620,7 +670,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       const folder = folderRow(state.focusedFolder);
       const rows = rowsNow();
       if (!folder) {
-        const open = rows.find((row) => selectionEquals(state.selection, row));
+        const open = rows.find((row) => selectionEquals(listedSelection(), row));
         const inside = open?.kind === "thread" ? open.folder : undefined;
         if (way === "in" || inside === undefined) return false;
         set({ focusedFolder: inside });

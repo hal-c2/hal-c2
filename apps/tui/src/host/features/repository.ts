@@ -24,6 +24,7 @@ import {
   type FeatureKit,
   type FeatureWorkspace,
 } from "./kit.ts";
+import { behindReviewMenu, offersCommits, pickCommit } from "./commits.ts";
 import { printable } from "../../controlCharacters.ts";
 import { sigil } from "../../linkNames.ts";
 import { isWorking } from "../../timeline.ts";
@@ -243,6 +244,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     void refsMenu(where, "branches", (listed) => ({
       title: "compare against",
       searchable: true,
+      returnMode: behindReviewMenu(kit),
       options: listed.refs
         .filter((ref) => !ref.current)
         .map((ref) => ({
@@ -257,6 +259,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
       onChoose: (base) =>
         kit.menu({
           title: `changes since ${base}`,
+          returnMode: behindReviewMenu(kit),
           options: [
             { label: "Every change", description: "Whitespace included.", value: "all" },
             {
@@ -280,6 +283,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     if (!where) return;
     kit.menu({
       title: "uncommitted changes",
+      returnMode: behindReviewMenu(kit),
       options: [
         { label: "Every change", description: "Whitespace included.", value: "all" },
         {
@@ -1090,6 +1094,16 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                 keywords: "diff working tree dirty untracked whitespace",
                 action: "repo.reviewWorkingTree",
               },
+              ...(offersCommits(kit)
+                ? [
+                    {
+                      id: "repo.reviewCommit",
+                      title: "Review one commit…",
+                      keywords: "diff branch commits hash sha history log",
+                      action: "repo.reviewCommit",
+                    },
+                  ]
+                : []),
             ]
           : [
               {
@@ -1135,6 +1149,9 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
           return true;
         case "repo.reviewWorkingTree":
           reviewWorkingTree();
+          return true;
+        case "repo.reviewCommit":
+          void kit.track(pickCommit(kit));
           return true;
         case "repo.switch":
           switchRef();

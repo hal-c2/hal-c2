@@ -15,6 +15,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { refusedFolderOwner } from "../operations/projects.ts";
+import { refusalExplanation } from "../operations/refusalExplanation.ts";
 import { v2Projection, v2ThreadId, v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
 import {
   ClusterDisconnectedError,
@@ -126,6 +127,93 @@ describe("makeV3Session", () => {
 
       expect(error.message).toBe("already a project's folder");
       expect(refusedFolderOwner(error)).toBe("p1");
+    }),
+  );
+
+  it.effect("keeps the MC's full explanation of a command or launch it refused", () =>
+    Effect.gen(function* () {
+      const told = {
+        message: "The disk is full.",
+        explanation: "The disk is full. SQLite said so.",
+      };
+      const { socket } = socketAnswering(() =>
+        Promise.reject(new ClusterRpcError(told.message, told)),
+      );
+      const { client } = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      const input = { commandId: "c1", type: "thread.settle", projectId: "p1" } as never;
+      const command = yield* Effect.flip(
+        client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](input),
+      );
+      const launch = yield* Effect.flip(client[ORCHESTRATION_V2_WS_METHODS.launchThread](input));
+
+      expect(refusalExplanation(command)).toEqual(told);
+      expect(refusalExplanation(launch)).toEqual(told);
+    }),
+  );
+
+  it.effect("asks the MC for a method it has nothing of its own to do for", () =>
+    Effect.gen(function* () {
+      const commit = {
+        sha: "a1b2c3d",
+        subject: "Round the tax",
+        authorName: "Sam",
+        committedAt: "2026-01-02T03:04:05+00:00",
+      };
+      const listed = { commits: [commit], truncated: false, baseRef: "main" };
+      const { socket, calls } = socketAnswering(() => Promise.resolve(listed));
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      const input = { cwd: "/work/shop" };
+
+      const commits = yield* session.client[WS_METHODS.reviewGetBranchCommits](input as never);
+
+      expect(commits).toEqual(listed);
+      const [method, payload] = [WS_METHODS.reviewGetBranchCommits, input];
+      expect(calls).toEqual([{ environment: ENVIRONMENT, method, payload }]);
+    }),
+  );
+
+  it.effect("sends the MC what the terminal asks of a call, a project and a setup", () =>
+    Effect.gen(function* () {
+      const { socket, calls } = socketAnswering(() => Promise.resolve(null));
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      const methods = [
+        ORCHESTRATION_V2_WS_METHODS.getCommandOutput,
+        ORCHESTRATION_V2_WS_METHODS.getFileChangeDiff,
+        WS_METHODS.projectsCreateNew,
+        WS_METHODS.worktreeSetupRetry,
+      ] as const;
+
+      for (const method of methods)
+        yield* Effect.exit(session.client[method]({} as never) as Effect.Effect<unknown, Error>);
+
+      expect(calls.map(({ method }) => method)).toEqual([...methods]);
+    }),
+  );
+
+  it.effect("keeps the contract's own error of such a method, else the MC's words", () =>
+    Effect.gen(function* () {
+      const detail = {
+        _tag: "ReviewCommitUnavailableError",
+        operation: "review.getCommitDiff",
+        cwd: "/work/shop",
+        reason: "parent-missing",
+        detail: "The clone ends at a1b2c3d.",
+      };
+      let failure: Error = new ClusterRpcError("refused", detail);
+      const { socket } = socketAnswering(() => Promise.reject(failure));
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      const ask = session.client[WS_METHODS.reviewGetCommitDiff]({} as never);
+
+      expect(yield* Effect.flip(ask)).toMatchObject({
+        _tag: "ReviewCommitUnavailableError",
+        reason: "parent-missing",
+        message: "The clone ends at a1b2c3d.",
+      });
+      for (failure of [
+        new ClusterRpcError("the MC's words", undefined),
+        new ClusterDisconnectedError("disconnected", true),
+      ])
+        expect(yield* Effect.flip(ask)).toBe(failure as never);
     }),
   );
 

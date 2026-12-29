@@ -458,10 +458,12 @@ Feature: The MC's event store and projections
     Then incremental auto-vacuum is enabled so reclaimed freelist pages can be returned to disk
 
   # Upstream #30818: if a SQLite read-only worker failed to start once, the reader pool stayed off
-  # permanently for the lifetime of the server.
-  @backlog @mc @priority-high
-  Scenario: The SQLite reader pool recovers after a transient startup failure
-    Given starting the SQLite read-only worker pool fails transiently on a WAL-mode database
-    When the MC continues serving reads through the writer and runs background retries with backoff
-    Then the reader pool comes back online once workers start successfully
-    And if the database is not in WAL mode, the reader pool stays disabled without retrying
+  # permanently for the lifetime of the server. The MC keeps no pool: every read opens a connection
+  # of its own, so nothing can stay off, and no retry has to bring it back.
+  @mc @priority-high
+  Scenario: Reads work again once the database can be opened after a failure
+    Given a thread whose messages a search finds
+    When the database cannot be opened for reading for a moment
+    Then a search meanwhile fails, and the thread's changes are still stored
+    When the database can be opened again
+    Then the same search finds the messages from before and from meanwhile, with nothing restarted

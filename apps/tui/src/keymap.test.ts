@@ -201,4 +201,12 @@ describe("liveGroups", () => {
       .find((binding) => binding.description === "Settings: load balancing");
     expect(entry?.keys).toBe("Z");
   });
+
+  it("names the diff's commit key once it is moved, not the Space's history key", () => {
+    const layers = rebindLayers(KEYMAP_LAYERS, "repo.reviewCommit", "z");
+    const entry = liveGroups(layers, undefined)
+      .flatMap((group) => group.bindings)
+      .find((binding) => binding.actions?.includes("repo.reviewCommit"));
+    expect(entry?.keys).toBe("Z");
+  });
 });

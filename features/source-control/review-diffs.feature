@@ -271,7 +271,7 @@ Feature: Reviewing working tree and branch changes
     And choosing Automatic or another branch shows the diff again
 
   # Upstream #19941: the diff pane could not show one local commit, and a code host's commit link left the app
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Reviewing one local commit in the diff
     Given "feature/tax" has 3 commits on top of "main"
     When the user picks the second of those commits in the diff
@@ -279,7 +279,7 @@ Feature: Reviewing working tree and branch changes
     And the commit's hash is shown in the diff's header
 
   # Upstream #19941: a code-host commit link in the thread opens that commit in the Diff pane, using that host's URL rules.
-  @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @mc @backlog-desktop @backlog-mobile
   Scenario Outline: A <host> commit link in the thread opens that commit in the diff
     Given the thread's checkout has the commit "a1b2c3d" and its remote is on <host>
     When the user clicks a <host> link to commit "a1b2c3d" of that repository
@@ -297,7 +297,7 @@ Feature: Reviewing working tree and branch changes
       | Azure DevOps     |
 
   # Upstream #19941: a commit link the checkout cannot show follows the browser setting.
-  @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @mc @backlog-desktop @backlog-mobile
   Scenario: A commit link the checkout cannot show follows the link setting
     Given the thread's checkout does not have the commit a link points at
     When the user clicks the link

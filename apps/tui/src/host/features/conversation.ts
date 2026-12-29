@@ -20,6 +20,7 @@ import { linkedFile, type FileLink } from "../styledText.ts";
 import type { Selection } from "../../sidebar.logic.ts";
 import { shellSummary } from "../../store.ts";
 import type { TuiConnectionState, TuiPageState } from "../host.ts";
+import { createCommitLinks } from "./commits.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
 import { openMergeRequestChanges } from "./mergeRequestChanges.ts";
 
@@ -337,13 +338,26 @@ export function createConversationFeature(kit: FeatureKit): Feature {
       },
     });
 
-  const openLink = (url: string) => {
+  /** What this client does with a link of the web, after what kept it from opening here. */
+  const openElsewhere = (url: string, reason = "") => {
+    const said = (text: string) => [reason, text].filter(Boolean).join(" ");
+    if (kit.copy(url)) {
+      const copied = said("Link copied: open it in your browser.");
+      kit.status(copied, reason ? "warning" : "success");
+    }
+    // No clipboard either: the status line shows the link to copy by hand.
+    else kit.status(said(url), reason ? "warning" : "info");
+  };
+  const commitLinks = createCommitLinks(kit, openElsewhere);
+
+  /** `browser`: asked for there, so a commit is not shown here. */
+  const openLink = (url: string, browser: boolean) => {
     // The user is going elsewhere: a quote still waiting for its reply is dropped.
     kit.dispatch("citation.cancel");
+    commitLinks.leave();
     if (openThreadLink(url) || openChangesLink(url)) return;
-    if (kit.copy(url)) kit.status("Link copied: open it in your browser.", "success");
-    // No clipboard either: the status line shows the link to copy by hand.
-    else kit.status(url, "info");
+    if (!browser && commitLinks.follow(url)) return stopLooking();
+    openElsewhere(url);
   };
 
   /** The quotes the user's sent messages carry, newest first. */
@@ -576,7 +590,7 @@ export function createConversationFeature(kit: FeatureKit): Feature {
           return true;
         case "link.open": {
           const url = payloadField(payload, "url");
-          if (typeof url === "string") openLink(url);
+          if (typeof url === "string") openLink(url, payloadField(payload, "browser") === true);
           return true;
         }
         default:
@@ -585,7 +599,11 @@ export function createConversationFeature(kit: FeatureKit): Feature {
     },
     sync: () => {
       if (look && here() !== look.from) stopLooking();
+      commitLinks.sync();
     },
-    dispose: () => look?.end(),
+    dispose: () => {
+      look?.end();
+      commitLinks.leave();
+    },
   };
 }

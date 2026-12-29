@@ -9,6 +9,7 @@ interface Row {
   title: string;
   projectId: string;
   titleRegeneration: { requestId: string } | null;
+  titleFailed?: { requestId: string };
   [field: string]: unknown;
 }
 
@@ -119,6 +120,21 @@ it("says what a title became, that it stayed, or why it was not made", async () 
   await titles.settle();
   expect(titles.statuses.at(-1)).toMatch(/^Failed to regenerate thread title: No.* messages\.$/);
   expect(titles.statuses.at(-1)).not.toContain("\u001b");
+});
+
+it("tells a title that could not be made from one that was kept, by its own request", async () => {
+  const titles = setup([row("a"), row("b")]);
+  titles.several("a", "b", "__regenerate__");
+  await titles.settle();
+  const [[, first], [, second]] = titles.asked as [[string, string], [string, string]];
+  titles.change({ id: "a", titleRegeneration: { requestId: first } });
+  titles.change({ id: "b", titleRegeneration: { requestId: second } });
+  titles.change({ id: "a", titleRegeneration: null, titleFailed: { requestId: first } });
+  // What is left of somebody else's request says nothing of this one.
+  titles.change({ id: "b", titleRegeneration: null, titleFailed: { requestId: "theirs" } });
+  expect(titles.statuses.at(-1)).toBe(
+    "Failed to regenerate 1 of 2 thread titles, 1 unchanged: the MC could not make one",
+  );
 });
 
 it("waits while the title is being made, and gives up on one that never said so", async () => {
