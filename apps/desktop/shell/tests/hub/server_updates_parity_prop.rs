@@ -376,9 +376,10 @@ fn check(model: &Model, sut: &Sut) -> Result<(), TestCaseError> {
     for n in 0..MACHINES {
         // A command only for a server started by hand, and one that fits it.
         prop_assert_eq!(state["machines"][n]["path"].as_str(), Some(Model::path(n)));
+        let command = command_of(n).unwrap_or_default();
         prop_assert_eq!(
             state["machines"][n]["command"].as_str(),
-            Some(command_of(n).unwrap_or_default().as_str())
+            Some(command.as_str())
         );
         let reason = state["machines"][n]["blockedReason"]
             .as_str()
