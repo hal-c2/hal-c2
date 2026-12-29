@@ -132,6 +132,13 @@ import {
   VcsStatusStreamEvent,
 } from "./git.ts";
 import {
+  ReviewBranchCommitsInput,
+  ReviewBranchCommitsResult,
+  ReviewCommitDiffInput,
+  ReviewCommitDiffResult,
+  ReviewCommitError,
+  ReviewCommitLinkInput,
+  ReviewCommitLinkResult,
   ReviewDiffFileContentsInput,
   ReviewDiffFileContentsResult,
   ReviewDiffPreviewError,
@@ -588,6 +595,9 @@ export const WS_METHODS = {
   // Review methods
   reviewGetDiffPreview: "review.getDiffPreview",
   reviewGetDiffFileContents: "review.getDiffFileContents",
+  reviewGetBranchCommits: "review.getBranchCommits",
+  reviewGetCommitDiff: "review.getCommitDiff",
+  reviewGetCommitLink: "review.getCommitLink",
 
   // Terminal methods
   terminalOpen: "terminal.open",
@@ -1809,6 +1819,25 @@ const WsReviewGetDiffPreviewRpc = Rpc.make(WS_METHODS.reviewGetDiffPreview, {
 const WsReviewGetDiffFileContentsRpc = Rpc.make(WS_METHODS.reviewGetDiffFileContents, {
   payload: ReviewDiffFileContentsInput,
   success: ReviewDiffFileContentsResult,
+  // A `commit` file is refused as `review.getCommitDiff` is.
+  error: Schema.Union([ReviewCommitError, EnvironmentAuthorizationError]),
+});
+
+const WsReviewGetBranchCommitsRpc = Rpc.make(WS_METHODS.reviewGetBranchCommits, {
+  payload: ReviewBranchCommitsInput,
+  success: ReviewBranchCommitsResult,
+  error: Schema.Union([ReviewDiffPreviewError, EnvironmentAuthorizationError]),
+});
+
+const WsReviewGetCommitDiffRpc = Rpc.make(WS_METHODS.reviewGetCommitDiff, {
+  payload: ReviewCommitDiffInput,
+  success: ReviewCommitDiffResult,
+  error: Schema.Union([ReviewCommitError, EnvironmentAuthorizationError]),
+});
+
+const WsReviewGetCommitLinkRpc = Rpc.make(WS_METHODS.reviewGetCommitLink, {
+  payload: ReviewCommitLinkInput,
+  success: ReviewCommitLinkResult,
   error: Schema.Union([ReviewDiffPreviewError, EnvironmentAuthorizationError]),
 });
 
@@ -3050,6 +3079,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsVcsInitRpc,
   WsReviewGetDiffPreviewRpc,
   WsReviewGetDiffFileContentsRpc,
+  WsReviewGetBranchCommitsRpc,
+  WsReviewGetCommitDiffRpc,
+  WsReviewGetCommitLinkRpc,
   WsTerminalOpenRpc,
   WsTerminalAttachRpc,
   WsTerminalWriteRpc,

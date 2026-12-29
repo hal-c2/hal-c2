@@ -102,7 +102,9 @@ defmodule HalC2.Environment do
         # (`HalC2.SourceControl.HostTokens`).
         "sourceControlHostTokens" => true,
         # `server.refreshProviders` knows `modelCatalogOnly`.
-        "modelCatalogRefresh" => true
+        "modelCatalogRefresh" => true,
+        # `review.getBranchCommits`, `getCommitDiff` and `getCommitLink` (`HalC2.Review`).
+        "commitDiffs" => true
       }
     }
 
