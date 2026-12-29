@@ -38,6 +38,7 @@ defmodule HalC2.Terminal.History do
   # A CSI or escape sequence is held up to this size, far over what any terminal takes;
   # one that reaches it is left out.
   @max_held 1_024
+  @lines_window 64 * 1024
 
   # A chunk is text that starts in `:ground`, or `{state, text}` when it starts inside a
   # kept string.
@@ -138,7 +139,45 @@ defmodule HalC2.Terminal.History do
 
   defp push(history, _chunk, ""), do: history
 
+  # Text with more lines than are kept replaces everything before it, and costs what is
+  # kept of it: a command can print far more than that at once.
   defp push(history, chunk, text) do
+    case last_lines(text, history.max_lines, @lines_window) do
+      nil ->
+        add(history, chunk, text)
+
+      cut ->
+        history = %{history | chunks: :queue.new(), bytes: 0, lines: 0}
+
+        case boundary(state(chunk), text, 0, cut) do
+          at when at in [nil, byte_size(text)] ->
+            %{history | pending: without_opener(history.pending)}
+
+          at ->
+            kept = binary_part(text, at, byte_size(text) - at)
+            add(history, kept, kept)
+        end
+    end
+  end
+
+  # Where the last `max` lines of `text` start, a trailing partial one counted, or nil when
+  # it has no more than that. Looks from the end, in a window twice as large each time.
+  defp last_lines(text, max, window) do
+    size = byte_size(text)
+    window = min(window, size)
+    newlines = :binary.matches(text, "\n", scope: {size - window, window})
+    # The newline before those lines, counted from the end.
+    nth = if :binary.last(text) == ?\n, do: max + 1, else: max
+    extra = length(newlines) - nth
+
+    cond do
+      extra >= 0 -> elem(Enum.at(newlines, extra), 0) + 1
+      window == size -> nil
+      true -> last_lines(text, max, window * 2)
+    end
+  end
+
+  defp add(history, chunk, text) do
     history = %{
       history
       | chunks: :queue.in(chunk, history.chunks),

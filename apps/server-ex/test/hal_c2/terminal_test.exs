@@ -104,6 +104,24 @@ defmodule HalC2.TerminalTest do
       assert History.value(history) == "cdefgh"
     end
 
+    test "output longer than the history keeps its last lines, as when it came in pieces" do
+      # Wider than the part of the output that is looked at first.
+      lines = for n <- 1..5_000, do: "#{n} #{String.duplicate("x", 40)}\n"
+      output = "\e[31m" <> Enum.join(lines) <> "partial"
+      history = History.new(max_lines: 3_000) |> History.append("before\n")
+      whole = History.append(history, output)
+
+      assert History.value(whole) == Enum.join(Enum.drop(lines, 2_001)) <> "partial"
+      assert whole.lines == 2_999
+      assert whole.bytes == byte_size(History.value(whole))
+      assert Enum.reduce(lines, history, &History.append(&2, &1)).lines == 3_000
+
+      # A line limit inside a title starts after it.
+      title = "\e]0;" <> String.duplicate("a\n", 10) <> "\a"
+      history = History.new(max_lines: 3) |> History.append(title <> "OK")
+      assert History.value(history) == "OK"
+    end
+
     test "a limit that cuts through a sequence starts after it" do
       title = "\e]0;" <> String.duplicate("long title ", 20) <> "\a"
 

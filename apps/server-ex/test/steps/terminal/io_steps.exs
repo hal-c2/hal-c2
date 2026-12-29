@@ -408,6 +408,55 @@ defmodule HalC2.Steps.Terminal.Io do
     context
   end
 
+  # --- clearing while a command prints ---------------------------------------------------------
+
+  # Far more small pieces of output than can be stored one by one. `timeout` bounds it
+  # should the scenario never get to stop it.
+  step "a command prints continuously", context do
+    {_, context} = Terminal.open!(context)
+    {_, context} = Terminal.attach!(context, "default", Map.delete(context.terminal, "cwd"))
+    context = Terminal.write(context, "default", "timeout 60 yes\n")
+    {_, _, context} = await_printed(context, 4 * 1024 * 1024)
+    context
+  end
+
+  step "the user clears the terminal", context do
+    {took, {reply, context}} =
+      :timer.tc(fn -> World.call(context, "terminal.clear", session(context), "ctl") end)
+
+    Map.merge(context, %{reply: reply, clear_ms: div(took, 1000)})
+  end
+
+  step "the clear finishes and the user can resize the terminal while the command still prints",
+       context do
+    assert context.reply == {:ok, nil}
+    assert context.clear_ms < 1_000
+
+    size = %{"cols" => 91, "rows" => 27}
+
+    {took, {reply, context}} =
+      :timer.tc(fn ->
+        World.call(context, "terminal.resize", Map.merge(session(context), size), "ctl")
+      end)
+
+    assert reply == {:ok, nil}
+    assert div(took, 1000) < 1_000
+
+    # The output goes on after both, in the new size.
+    {_, context} = Terminal.await_event(context, "default", &(&1["type"] == "cleared"))
+    {_, context} = Terminal.await_event(context, "default", &match?(%{"cols" => 91}, &1))
+
+    {_, context} =
+      Terminal.await_event(context, "default", fn event ->
+        event["type"] == "output" and event["data"] =~ "y\r\ny\r\n"
+      end)
+
+    # Ctrl-C ends the command, and the shell is back at its prompt.
+    context = Terminal.write(context, "default", "\x03")
+    {_, _, context} = Terminal.await_output(context, "default", ~r/\^C/)
+    context
+  end
+
   # --- stopping a shell -----------------------------------------------------------------------
 
   step(

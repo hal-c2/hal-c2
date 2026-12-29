@@ -272,7 +272,7 @@ Feature: Terminal input and output
       And the list is not asked for again sooner than four times as long as it took, at most a minute
 
     # Upstream #31752: clearing a terminal that keeps printing no longer hangs.
-    @backlog-mc @backlog-desktop @backlog-mobile @mc @shared
+    @backlog-desktop @backlog-mobile @mc @shared
     Scenario: Clearing a busy terminal finishes while output continues
       Given a command prints continuously
       When the user clears the terminal
