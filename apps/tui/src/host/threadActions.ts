@@ -33,6 +33,7 @@ import {
   type ThreadContextMenuAction,
 } from "../threadMenu.logic.ts";
 import { forkSource, MERGE_BACK_ACTION } from "./features/mergeBack.ts";
+import { hasRelatives, RELATIVES_ACTION } from "./features/relatives.ts";
 import { REGENERATE_TITLE_ACTION, regeneratesTitles } from "./features/threadTitles.ts";
 import { HEAVY_STOP_ACTION } from "./heavyRuns.ts";
 import type { TuiMode, TuiSize } from "./layoutState.ts";
@@ -314,6 +315,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
             : "making"
           : null,
       isFork: forkSource(thread) !== null,
+      hasRelatives: hasRelatives(store.getState().shell, thread),
     });
     menuAt = { x, y, threadId: thread.id };
     showMenu(thread, items, menuAt, null);
@@ -507,6 +509,8 @@ export function createThreadActions(ctx: ThreadActionsContext) {
         return ctx.dispatch(REGENERATE_TITLE_ACTION, { key: threadKey(thread.id) });
       case "merge-back":
         return ctx.dispatch(MERGE_BACK_ACTION, { key: threadKey(thread.id) });
+      case "relatives":
+        return ctx.dispatch(RELATIVES_ACTION, { key: threadKey(thread.id) });
       case "details":
         return openDetails(thread);
       case "copy-path": {

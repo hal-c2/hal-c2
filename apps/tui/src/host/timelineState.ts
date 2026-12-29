@@ -440,8 +440,12 @@ export interface TimelineInput {
   readonly cannotResume?: (instanceId: string) => boolean;
   /** The next message goes to another provider than the one the thread last ran on. */
   readonly handoffPending?: boolean;
-  /** The thread this one is a subagent of. */
-  readonly parent?: { readonly threadId: string; readonly title: string } | null;
+  /** The thread this one is a subagent or a fork of. */
+  readonly parent?: {
+    readonly threadId: string;
+    readonly title: string;
+    readonly fork: boolean;
+  } | null;
   /** Width of the conversation pane (border and padding included). */
   readonly paneWidth: number;
   readonly nowMs: number;
@@ -738,7 +742,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
         [
           line(
             styled(
-              chunk("↳ Subagent of ", { fg: palette.dim }),
+              chunk(input.parent.fork ? "↳ Fork of " : "↳ Subagent of ", { fg: palette.dim }),
               chunk(input.parent.title, { fg: palette.accent }),
             ),
             "thread.open",

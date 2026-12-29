@@ -34,3 +34,9 @@ test("only a fork can be merged back into its source", () => {
   expect(ids(true)).toContain("merge-back");
   expect(ids(false)).not.toContain("merge-back");
 });
+
+test("the linked threads are offered only to a thread that has any", () => {
+  const ids = (hasRelatives: boolean) => items(null, { hasRelatives }).map((item) => item.id);
+  expect(ids(true)).toContain("relatives");
+  expect(ids(false)).not.toContain("relatives");
+});

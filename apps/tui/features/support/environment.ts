@@ -142,6 +142,8 @@ export interface Environment {
   machines: EnvMachine[];
   /** Threads that moved to a machine with no client here, and where each went (clusterClient.ts). */
   movedAway: Array<{ id: string; movedTo: { label: string; environmentId: string } }>;
+  /** Settled threads the shell leaves out until they are asked for (`readSettledThreads`). */
+  leftOut?: EnvThread[];
   /** How each machine is doing, by label; one not named is idle. */
   loads: Record<string, EnvLoad>;
   /** The home MC's settings document and its version (`hal-c2.readSettings`). */
@@ -288,6 +290,13 @@ function snapshotOf(environment: Environment): OrchestrationShellSnapshot {
       ? { machines: environment.machines.map((machine) => ({ ...machine })) }
       : {}),
     ...(environment.movedAway.length > 0 ? { movedAway: [...environment.movedAway] } : {}),
+    ...(environment.leftOut?.length
+      ? {
+          settledLeftOut: [...Map.groupBy(environment.leftOut, (thread) => thread.projectId)].map(
+            ([projectId, threads]) => ({ projectId, plugin: false, count: threads.length }),
+          ),
+        }
+      : {}),
     updatedAt: new Date().toISOString(),
   } as unknown as OrchestrationShellSnapshot;
 }

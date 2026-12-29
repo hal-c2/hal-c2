@@ -1363,7 +1363,7 @@ Feature: Plans and subagents
 
   # Upstream #26762: opening a thread no longer loads its whole family, and a link to a child
   # the sidebar does not list was disabled.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A child thread the sidebar does not list still opens from its parent
     Given "Fix checkout" has the idle fork "Try coupons", which the sidebar does not list
     When the user opens "Try coupons" from the threads linked to "Fix checkout"

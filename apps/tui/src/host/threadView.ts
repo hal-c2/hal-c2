@@ -38,7 +38,7 @@ import { type CommandOutput, parseCommandOutput, parseToolResult } from "../comm
 import { clip, oneLine } from "../format.ts";
 import { relativeTime, resolveThreadStatus, THEME, visibleWokeAt, type Palette } from "../theme.ts";
 import { rewindableMessages, rewindPoint, whyNoRewind, whyNoRoom } from "../rewind.ts";
-import { drawnMessageText, type TuiThreadExtras } from "../orchestrationV2Adapter.ts";
+import { drawnMessageText, isSideChat, type TuiThreadExtras } from "../orchestrationV2Adapter.ts";
 import { otherLabel, sentByOther } from "../sentByOthers.ts";
 import { revertableCheckpoints } from "../timeline.ts";
 import {
@@ -656,14 +656,18 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     return labelled.label(url);
   };
   const threadEffort = (threadId: string) => effortName(shellThread(threadId)?.modelSelection);
-  /** The thread the open one is a subagent of, from the thread list's lineage. */
+  /**
+   * The thread the open one is a subagent or a fork of, from the thread list's lineage. A
+   * fork outlives its source, so it names one that can still be opened.
+   */
   const parentThread = () => {
     const lineage = detail ? shellThread(detail.id)?.lineage : null;
-    if (lineage?.relationshipToParent !== "subagent" || !lineage.parentThreadId) return null;
-    return {
-      threadId: lineage.parentThreadId,
-      title: threadTitle(lineage.parentThreadId) ?? "its parent thread",
-    };
+    const threadId = lineage?.parentThreadId;
+    if (!lineage?.relationshipToParent || !threadId || isSideChat({ lineage })) return null;
+    const fork = lineage.relationshipToParent === "fork";
+    namedThreads.add(threadId);
+    const title = fork ? openableTitle(threadId) : (threadTitle(threadId) ?? "its parent thread");
+    return title === null ? null : { threadId, title, fork };
   };
 
   /** The error the thread's shell row reports for its latest run. */
