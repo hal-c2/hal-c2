@@ -149,6 +149,8 @@ export function createSideChats(deps: {
     if (row?.offline) return `${printable(row.machine ?? "Its machine")} is offline.`;
     if (row?.moving || row?.movedTo)
       return `${title} is moving to another machine. Start the side chat there.`;
+    if (row && !has(threadId))
+      return `The server of ${title} needs an update before it can have side chats.`;
     const read = readOf(threadId);
     if (!read) return `${title} is still loading.`;
     if (read.awaitsWorktree)

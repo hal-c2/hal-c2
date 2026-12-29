@@ -1364,11 +1364,19 @@ export function createComposer(options: ComposerOptions): Composer {
       options.startsFresh?.(selection.id) === true
     );
   };
-  /** What the draft asks in a side chat; null when it is an ordinary message. */
+  /**
+   * What the draft asks in a side chat; null when it is an ordinary message. On an MC that has no
+   * side chats the command is the provider's where it has one of the name, else it is refused.
+   */
   const askedBeside = (draft: Draft): string | null => {
     const { selection } = store.getState();
     if (newDraft || openPage() || draft.editing || selection?.kind !== "thread") return null;
-    return options.sideChats?.has(selection.id) === true ? sideQuestion(draft.text) : null;
+    const question = options.sideChats ? sideQuestion(draft.text) : null;
+    if (question === null || options.sideChats?.has(selection.id) === true) return question;
+    const name = /^\/(\S+)/.exec(draft.text.trim())?.[1]?.toLowerCase();
+    const active = activeProvider();
+    const own = active ? providerInFolder(active, skillsCwd()).slashCommands : [];
+    return own?.some((command) => command.name.toLowerCase() === name) ? null : question;
   };
   const startsFresh = (key: string | null) => key !== null && fresh.has(key) && canStartFresh();
   /** Answer "/clear": nothing is sent, and the thread's next message starts over. */
@@ -6260,8 +6268,7 @@ export function createComposer(options: ComposerOptions): Composer {
       }
       case START_SIDE_CHAT: {
         const detail = newDraft || openPage() ? null : selectedDetail();
-        if (!detail || options.sideChats?.has(detail.id) !== true)
-          store.setStatus("Open a thread to start a side chat beside it.", "info");
+        if (!detail) store.setStatus("Open a thread to start a side chat beside it.", "info");
         else if (options.offline?.()) store.setStatus("Not started: not connected.", "error");
         else askBeside(detail, EMPTY_DRAFT, null);
         return true;
