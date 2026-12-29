@@ -232,8 +232,24 @@ defmodule HalC2.Test.AcpFixtures do
         do: Map.update(launch, "cwd", nil, &HalC2.Test.Mc.World.logical/1)
   end
 
+  @doc """
+  The launches of the fake agent `name` for a thread's session, in the thread's folder.
+  The MC also starts an agent to read what it offers, in a scratch folder of its own and
+  whenever it has to, so a count of all `launches/2` says nothing about a session.
+  """
+  def session_launches(ctx, name) do
+    scratch = "x" |> HalC2.Scratch.path() |> Path.dirname() |> HalC2.Test.Mc.World.logical()
+    Enum.reject(launches(ctx, name), &(Path.dirname(&1["cwd"]) == scratch))
+  end
+
   def requests(ctx, name, method),
     do: Enum.filter(log(ctx, name), &(&1["event"] == "request" and &1["method"] == method))
+
+  @doc "What the agents of `session_launches/2` were asked: a look opens a session too."
+  def session_requests(ctx, name, method) do
+    pids = for launch <- session_launches(ctx, name), do: launch["pid"]
+    Enum.filter(requests(ctx, name, method), &(&1["pid"] in pids))
+  end
 
   @doc "Waits until the fake agent `name` was asked `method`; returns those requests."
   def await_request(ctx, name, method) do

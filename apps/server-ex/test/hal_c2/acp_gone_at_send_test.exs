@@ -69,12 +69,12 @@ defmodule HalC2.Acp.GoneAtSendTest do
 
     dying = %{"die" => ["initialize"], "stderr" => "the disk is full\n", "exitCode" => 3}
     Acp.control(ctx, "acme", dying)
-    before = length(Acp.launches(ctx, "acme"))
+    before = length(Acp.session_launches(ctx, "acme"))
     end_agent(ctx, "acme", thread, :writing)
     Acp.follow_up(ctx, "Work", "never sent")
     assert [_, %{"status" => "failed", "failure" => failure}] = Acp.await_runs(thread, 2)
     assert failure =~ "the disk is full"
-    assert length(Acp.launches(ctx, "acme")) == before + 1
+    assert length(Acp.session_launches(ctx, "acme")) == before + 1
     assert [_] = prompts(ctx, "acme")
 
     Acp.control(ctx, "acme", %{"die" => []})
