@@ -6514,8 +6514,13 @@ defmodule HalC2.Orchestration do
         # The run is no change from itself: a later turn of it marks what its first did.
         others = state |> StreamState.list("run") |> Enum.reject(&(&1["id"] == run_id))
 
+        # A run marked as handed the thread's history names its models there.
+        change =
+          unless Handoff.marked?(state, run_id),
+            do: SelectionChange.since(others, run["modelSelection"])
+
         written_over(state, StreamState.fetch(state, "message", id)) ++
-          mark_change(state, id, SelectionChange.since(others, run["modelSelection"]))
+          mark_change(state, id, change)
 
       _ ->
         []

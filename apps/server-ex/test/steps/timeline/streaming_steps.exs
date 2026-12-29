@@ -47,6 +47,53 @@ defmodule HalC2.Steps.Timeline.Streaming do
     context
   end
 
+  # --- a pause --------------------------------------------------------------------------
+
+  # Codex writes a paragraph, says nothing more of it, and waits at the gate "go-1".
+  step "the agent has written a paragraph and stopped writing mid-turn", context do
+    # Until the next step the pause is not over, however slow this machine is.
+    World.put_app_env(:paragraph_pause_ms, :timer.hours(1))
+    title = World.current(context)
+    {{:ok, _}, context} = World.send_message(context, title, "stream and pause")
+    World.await_state(context, title, &(reply(&1) == "First.\n\n"))
+
+    {_pid, runtime} = World.codex_runtime(context, title)
+    assert Map.values(runtime.buffer) == ["The second one."]
+    context
+  end
+
+  # The clock is moved, not waited for: the runtime last heard text 800 ms ago as its
+  # flush timer goes off.
+  step "about 800 milliseconds pass with nothing new", context do
+    Application.delete_env(:hal_c2, :paragraph_pause_ms)
+    {pid, _runtime} = World.codex_runtime(context, World.current(context))
+
+    :sys.replace_state(pid, fn state ->
+      %{state | heard_at: Map.new(state.heard_at, fn {key, at} -> {key, at - 800} end)}
+    end)
+
+    send(pid, :flush)
+    :sys.get_state(pid)
+    context
+  end
+
+  step "the paragraph is shown while the turn is still running", context do
+    title = World.current(context)
+    state = World.state(context, title)
+    assert reply(state) == "First.\n\nThe second one."
+    assert [%{"status" => "running"}] = StreamState.list(state, "run")
+
+    # Nothing is held, so the thread has no timer; what follows goes on where it stopped.
+    {_pid, runtime} = World.codex_runtime(context, title)
+    assert %{buffer: held, flush_timer: nil} = runtime
+    assert held == %{}
+    World.open_gate(context, "go-1")
+    done? = &match?([%{"status" => "completed"}], StreamState.list(&1, "run"))
+    state = World.await_state(context, title, done?)
+    assert reply(state) == "First.\n\nThe second one. It goes on.\n\nThird."
+    context
+  end
+
   # --- the MC's clock --------------------------------------------------------------------
   # The client's half (reading the clock, painting the time) is each client's own; here a
   # client an hour behind counts with nothing but what the MC sent it.
@@ -174,7 +221,10 @@ defmodule HalC2.Steps.Timeline.Streaming do
     context
   end
 
+  # What a pause shows is `the agent has written a paragraph…`'s; here the agent waits at
+  # its gates, which on a slow machine must not count as one.
   defp stream_responses_by(context, mode) do
+    World.put_app_env(:paragraph_pause_ms, :timer.hours(1))
     HalC2.Test.Mc.ensure(HalC2.Settings)
     {settings, version} = HalC2.Settings.get()
     project = World.project(context).id

@@ -32,6 +32,9 @@ defmodule HalC2.HandoffDeltaPropTest do
   with the next run that starts, which says so, and nobody is handed the work. What an agent
   got before that stays part of its run.
 
+  The timeline marks a run handed what another conversation did, or the whole thread for a
+  new one, once; it marks no run handed only its own unread messages (Upstream #28195).
+
   What each conversation holds is kept beside the stream, from what each run was handed.
   The stream is kept in memory (`HalC2.StreamState`); the plan is a read of it and of the
   forks' own streams.
@@ -88,8 +91,9 @@ defmodule HalC2.HandoffDeltaPropTest do
 
   # runs: `{ordinal, outcome}` newest first; fresh: the latest run that started a fresh
   # session, 0 for none; merges: by fork, the run that got its work to an agent, `:waiting`
-  # while none has, `:over` once it ended without; rewound: the forks taken back.
-  def initial_state, do: %{runs: [], fresh: 0, merges: %{}, rewound: []}
+  # while none has, `:over` once it ended without; rewound: the forks taken back; on: the
+  # provider each run was sent to.
+  def initial_state, do: %{runs: [], fresh: 0, merges: %{}, rewound: [], on: %{}}
 
   def command(state) do
     run =
@@ -125,7 +129,7 @@ defmodule HalC2.HandoffDeltaPropTest do
 
   defp waiting(state), do: for({k, :waiting} <- state.merges, do: k)
 
-  def next_state(state, _result, {:call, _, :run, [n, _provider, outcome, fresh?]}) do
+  def next_state(state, _result, {:call, _, :run, [n, provider, outcome, fresh?]}) do
     fresh = if fresh? and outcome != :unqueued, do: n, else: state.fresh
 
     merges =
@@ -141,7 +145,13 @@ defmodule HalC2.HandoffDeltaPropTest do
           ended
       end)
 
-    %{state | runs: [{n, outcome} | state.runs], fresh: fresh, merges: merges}
+    %{
+      state
+      | runs: [{n, outcome} | state.runs],
+        fresh: fresh,
+        merges: merges,
+        on: Map.put(state.on, n, provider)
+    }
   end
 
   def next_state(state, _result, {:call, _, :merge, [k]}),
@@ -155,10 +165,12 @@ defmodule HalC2.HandoffDeltaPropTest do
   def postcondition(_state, {:call, _, :merge, [_k]}, refusal), do: is_binary(refusal)
 
   # A provider thread without a conversation starts one without having to leave any.
-  def postcondition(_state, {:call, _, :run, [_n, _, _, true]}, {plan, found}),
-    do: plan.context == nil and plan.refusal == nil and (plan.new_conversation or found == nil)
+  def postcondition(_state, {:call, _, :run, [_n, _, _, true]}, {plan, found, _sharing}),
+    do:
+      plan.context == nil and plan.refusal == nil and marks(plan) == 0 and
+        (plan.new_conversation or found == nil)
 
-  def postcondition(state, {:call, _, :run, [_n, _, _, false]}, {plan, found}) do
+  def postcondition(state, {:call, _, :run, [_n, _, _, false]}, {plan, found, sharing}) do
     told = for {m, outcome} <- state.runs, m >= state.fresh, outcome != :unqueued, do: m
     handed = for {m, _} <- state.runs, String.contains?(plan.context || "", text(m)), do: m
     whole? = Enum.sort(handed) == Enum.sort(told)
@@ -171,7 +183,13 @@ defmodule HalC2.HandoffDeltaPropTest do
 
     over = for k <- waiting(state), k in state.rewound, do: "merge-#{k}"
 
-    merges? and Enum.sort(said_over(plan)) == Enum.sort(over) and
+    marked? =
+      handed != [] and
+        (found == nil or plan.new_conversation or
+           Enum.any?(handed, &(state.on[&1] not in sharing)))
+
+    merges? and marks(plan) == if(marked?, do: 1, else: 0) and
+      Enum.sort(said_over(plan)) == Enum.sort(over) and
       cond do
         found == nil -> whole?
         found.since < state.fresh -> plan.new_conversation and whole?
@@ -185,13 +203,21 @@ defmodule HalC2.HandoffDeltaPropTest do
 
   # Run `n` starts on `provider`, sent as a fresh session when `fresh?`: its plan is read,
   # then the run finishes as `outcome`. Returns the plan, and what the conversation it found
-  # surely held, nil when it found none.
+  # surely held, nil when it found none, and the providers that are in that conversation.
   def run(n, provider, outcome, fresh?) do
     stream = Process.get(:stream)
     {driver, thread} = @providers[provider]
     record = StreamState.get(stream, "provider-thread")[thread]
     native = record["nativeThreadRef"]["nativeId"]
     found = if native, do: Map.get(Process.get(:held), native, @empty)
+
+    sharing =
+      for {other, {_, id}} <- @providers,
+          other == provider or
+            (native != nil and
+               StreamState.get(stream, "provider-thread")[id]["nativeThreadRef"]["nativeId"] ==
+                 native),
+          do: other
 
     ids = %{
       driver: driver,
@@ -311,7 +337,7 @@ defmodule HalC2.HandoffDeltaPropTest do
       do: hold(native, %{found | left?: true})
 
     Process.put(:stream, put(stream, [{"run", run}, {"message", message}] ++ taken ++ seen))
-    {plan, found}
+    {plan, found, sharing}
   end
 
   # Fork `k` is merged back. Returns why a fresh session would now be refused.
@@ -368,6 +394,12 @@ defmodule HalC2.HandoffDeltaPropTest do
   defp said_over(plan) do
     for {"turn-item", "turn-item:merge-back-withdrawn:" <> merge, _patch} <- plan.changes,
         do: merge
+  end
+
+  defp marks(plan) do
+    Enum.count(plan.changes, fn {kind, _id, patch} ->
+      kind == "turn-item" and patch["s"]["type"] == "handoff"
+    end)
   end
 
   defp fork_run(id, n, answer) do

@@ -2209,8 +2209,12 @@ export function createComposer(options: ComposerOptions): Composer {
       surfaceWidth,
       inputFocused,
       answering,
-      caption: answering
-        ? styled(chunk("pick an option above, then Enter to submit", { fg: palette.dim }))
+      caption: question
+        ? styled(
+            question.visibleOptions > 0
+              ? chunk("pick an option above, then Enter to submit", { fg: palette.dim })
+              : null,
+          )
         : styled(
             chunk(promptKey(), { fg: palette.accent }),
             draft.text.length > 0

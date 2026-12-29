@@ -692,6 +692,8 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
        %{args: [thread]} = context do
     context = context |> durable() |> World.fake_providers()
     World.put_os_env("FAKE_CODEX_GATE", HalC2.Test.Mc.tmp_dir(context.mc, "gate"))
+    # What is held stays held: a slow machine's wait must not count as the agent's pause.
+    World.put_app_env(:paragraph_pause_ms, :timer.hours(1))
     context = World.launch_on(context, thread, "codex", "stream paragraphs")
     run = World.await_running(context, thread)
     context = context |> Map.put(:thread, thread) |> Map.put(:running, run["id"])

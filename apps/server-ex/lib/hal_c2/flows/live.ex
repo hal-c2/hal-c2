@@ -803,6 +803,7 @@ defmodule HalC2.Flows.Live do
     put_receipt(receipt, run_id)
     # `take/2`'s caller learns the run is taken before it can start.
     if ref = trigger[:taken], do: send(elem(from, 0), {:taken, ref})
+    with {pid, message} <- trigger[:tell], do: send(pid, message)
     state = next(state)
 
     case wait? do

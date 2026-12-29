@@ -18,6 +18,7 @@ import { createPlansFeature, type PlansOptions } from "./plans.ts";
 import { createReachFeature } from "./reach.ts";
 import { createRepositoryFeature } from "./repository.ts";
 import { createScriptPreviewsFeature } from "./scriptPreviews.ts";
+import { createSecretCardFeature } from "./secretCard.ts";
 import { createServerFeature } from "./server.ts";
 import { createTokenEconomizerFeature } from "./tokenEconomizer.ts";
 import type { Feature, FeatureKit } from "./kit.ts";
@@ -74,6 +75,7 @@ export function createFeatures(
     createAppearanceFeature(kit, options.colourTheme ?? memoryColourTheme()),
     createContextFeature(kit),
     createReachFeature(kit),
+    createSecretCardFeature(kit),
     createEditorFeature(kit, {
       env: options.env ?? {},
       runEditor: options.runEditor ?? (() => Promise.reject(new Error("no editor runner"))),

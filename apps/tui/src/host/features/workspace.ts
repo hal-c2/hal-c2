@@ -8,6 +8,7 @@ import {
   removeCheckouts,
   renameCheckouts,
 } from "../projectCheckouts.ts";
+import { actionTimes } from "../../projectActions.ts";
 import { plainText, type StyledText } from "../styledText.ts";
 import { previewAddressProblem } from "./previewAddress.ts";
 import { settledLeftOut } from "../../sidebar.logic.ts";
@@ -182,7 +183,7 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
       searchable: true,
       options: all.map((script) => ({
         label: script.name,
-        description: script.command,
+        description: `${script.command}${actionTimes(script)}`,
         value: script.id,
       })),
       index: Math.max(
