@@ -393,6 +393,14 @@ defmodule HalC2.KeybindingsTest do
              ) == @laid_out
 
       assert HalC2.Keybindings.written(seen, HalC2.Keybindings.place(entries, [])) == "[\n]\n"
+
+      # A member's rule ahead of the file's first, which then stands behind a comma.
+      seen = {:ok, ~s([{"key":"mod+j", "command":"terminal.toggle"}])}
+      {:ok, entries} = HalC2.Keybindings.parse(seen)
+      rules = [@palette, @toggle]
+      text = HalC2.Keybindings.written(seen, HalC2.Keybindings.place(entries, rules))
+      assert JSON.decode!(text) == rules
+      assert text =~ ~s({"key":"mod+j", "command":"terminal.toggle"})
     end
   end
 

@@ -26,6 +26,10 @@ defmodule HalC2.Keybindings.ListText do
         rest -> rest |> List.last() |> elem(1)
       end
 
+    # Only what stands first goes without a comma, and the first entry can come to stand later.
+    items =
+      with [{value, _gap, raw} | rest] <- items, do: [{value, apart, raw} | rest]
+
     {pieces, _left} =
       Enum.map_reduce(entries, items, fn entry, left ->
         case Enum.drop_while(left, fn {value, _gap, _raw} -> value !== entry end) do
