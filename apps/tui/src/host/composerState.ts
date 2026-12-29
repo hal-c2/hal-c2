@@ -316,6 +316,8 @@ export interface ComposerOptions {
  * project for each page; the page decides what the words become (a block, a chart, an ask).
  */
 export interface ComposerPage {
+  /** A slide deck's prompt only asks an agent; a page's writes on it too. */
+  readonly on: "page" | "deck";
   /** Its draft's key, never a thread's. */
   readonly key: string;
   readonly title: string;
@@ -1976,7 +1978,9 @@ export function createComposer(options: ComposerOptions): Composer {
         ? `What should we build in ${project.title}?`
         : "What should we build?"
       : page
-        ? `Write on ${page.title}, / for a kind of block, or @agent to ask an agent`
+        ? page.on === "deck"
+          ? `Ask an agent about the deck ${page.title}`
+          : `Write on ${page.title}, / for a kind of block, or @agent to ask an agent`
         : detail
           ? "Ask anything, @tag files/folders, $use skills, or / for commands"
           : store.getState().selection?.kind === "project"
@@ -5548,14 +5552,21 @@ export function createComposer(options: ComposerOptions): Composer {
     const entry = providers.find((candidate) => candidate.instanceId === model?.instanceId);
     if (trigger === "@") {
       // On a page, "@agent" leads the list: an ask, not a file.
-      const asking = openPage() !== null && draftFor(target()).text === "@";
+      const page = openPage();
+      const asking = page !== null && draftFor(target()).text === "@";
       const cwd = composerCwd();
       openMentionMenu({
         pick,
         search: (query, limit) => track(client.searchEntries(cwd, query, limit)),
         above: (query) => [
           ...(asking && "@agent".includes(query.toLowerCase())
-            ? [{ label: "@agent", description: "Ask an agent about this page", value: "@agent" }]
+            ? [
+                {
+                  label: "@agent",
+                  description: `Ask an agent about this ${page?.on}`,
+                  value: "@agent",
+                },
+              ]
             : []),
           ...matchModels(mentionable(), query).map((model) => ({
             label: modelChip(model),
