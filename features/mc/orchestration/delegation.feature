@@ -134,6 +134,7 @@ Feature: Delegating tasks to subagents
     Then the subagent thread works in a new worktree other than "/work/p"
     And that worktree has the caller's commit
     And the task's status reports that worktreePath and branch
+    And the task in "parent" says the subagent works there
     And the subagent's first turn starts in it, after it was prepared
 
   @mc

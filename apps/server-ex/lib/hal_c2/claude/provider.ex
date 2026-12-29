@@ -1230,6 +1230,8 @@ defmodule HalC2.Claude.Provider do
     end
   end
 
+  defp probe_timeout, do: Application.get_env(:hal_c2, :claude_probe_timeout_ms, @probe_timeout)
+
   # Without the user's hooks or MCP servers, as the usage probe runs it. One that ends
   # before it answers gives way to another installed `claude`. The reply comes with the one
   # that gave it, nil for a `claude` that is not chosen (`HalC2.ProviderCli.starting/2`).
@@ -1275,7 +1277,7 @@ defmodule HalC2.Claude.Provider do
             {:EXIT, ^session, reason} ->
               HalC2.ProviderCli.failover(started, reason)
           after
-            HalC2.ProbeTimeout.ms("claudeAgent", id, @probe_timeout) -> :error
+            HalC2.ProbeTimeout.ms("claudeAgent", id, probe_timeout()) -> :error
           end
 
         if match?({:ok, _, _}, result),
