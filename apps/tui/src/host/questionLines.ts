@@ -12,10 +12,12 @@ export interface QuestionLines {
   readonly lines: ReadonlyArray<TimelineLine>;
   /** The cells the lines are drawn in. */
   readonly width: number;
+  /** The rows they take at that width. */
+  readonly rows: number;
 }
 
 /**
- * A question on at most `QUESTION_ROWS` rows of `width` cells, its line breaks kept; one with more
+ * A question on at most `most` rows of `width` cells, its line breaks kept; one with more
  * to say ends in an ellipsis. On a card that reads right to left (`rtl`) it takes no more cells
  * than its widest row, so it stands on the right whichever way it reads itself.
  */
@@ -24,10 +26,11 @@ export function questionLines(
   width: number,
   rtl: boolean,
   palette: Palette,
+  most = QUESTION_ROWS,
 ): QuestionLines {
   const lines: TimelineLine[] = [];
   let widest = 1;
-  let left = QUESTION_ROWS;
+  let left = most;
   let cut = false;
   const blocks = markdownBlockLines(linkifyTimelineUrls(question.trimEnd()), palette, width);
   for (const [at, block] of blocks.entries()) {
@@ -41,10 +44,15 @@ export function questionLines(
       const [last = []] = wrapChunks(rows[left - 1]!, width - 2);
       const shown = [...rows.slice(0, left - 1), [...last, chunk(" …", { fg: palette.dim })]];
       lines.push(...shown.map((chunks) => textLine({ ...block, text: { chunks: [...chunks] } })));
+      left = 0;
       break;
     }
     lines.push(textLine(block));
     left -= rows.length;
   }
-  return { lines, width: rtl ? Math.min(width, widest + (cut ? 2 : 0)) : width };
+  return {
+    lines,
+    width: rtl ? Math.min(width, widest + (cut ? 2 : 0)) : width,
+    rows: most - left,
+  };
 }

@@ -17,6 +17,23 @@ Item {
     marginBottom: 1
     alignItems: input.rtl ? "flex-end" : "stretch"
 
+    // The requests that wait together, one card shown at a time: a click goes to another.
+    Item {
+        visible: (panel.input.cards ?? []).length > 0
+        flexDirection: "row"
+        flexWrap: "wrap"
+        Repeater {
+            model: panel.input.cards
+            delegate: Text {
+                objectName: "questionCard-" + modelData.key
+                marginRight: 2
+                flexShrink: 0
+                wrapMode: "none"
+                text: modelData.text
+                onMouseDown: Shell.dispatch("userInput.card.show", { key: modelData.key })
+            }
+        }
+    }
     Text { text: panel.input.headerLine ?? "" }
     // Drawn as a message is, so its links open; a press on one is no answer.
     TimelineLine {
@@ -24,6 +41,23 @@ Item {
         visible: drawn !== null
         width: drawn ? drawn.width : 0
         run: drawn ? TimelineText.runs(drawn.lines, drawn.width)[0] : null
+    }
+    // Where a secret comes from: the page to sign in on, and a secret provider that keeps it.
+    Text {
+        objectName: "secretSignIn"
+        visible: !!panel.input.signIn
+        height: 1
+        wrapMode: "none"
+        text: panel.input.signIn ? panel.input.signIn.text : ""
+        onMouseDown: Shell.dispatch("userInput.signIn.open")
+    }
+    Text {
+        objectName: "secretReference"
+        visible: !!panel.input.reference
+        height: 1
+        wrapMode: "none"
+        text: panel.input.reference ? panel.input.reference.text : ""
+        onMouseDown: Shell.dispatch("userInput.reference")
     }
     Repeater {
         model: panel.input.options
@@ -60,6 +94,12 @@ Item {
             onMouseDown: modelData.failed ? Shell.dispatch("composer.attachment.retry", { id: modelData.id }) : Shell.dispatch("composer.attachment.remove", { id: modelData.id })
             Text { text: modelData.text; color: modelData.failed ? Theme.colors.warning : Theme.colors.dim }
         }
+    }
+    Text {
+        objectName: "answerProblem"
+        visible: !!panel.input.problem
+        text: panel.input.problem ?? ""
+        color: Theme.colors.error
     }
     Text { text: panel.input.hint ?? ""; color: Theme.colors.dim }
 }

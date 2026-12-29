@@ -186,7 +186,8 @@ step("{string} starts a new thread", async (ctx: World, key: string) => {
   expect(ctx.host!.state.get("newThread")).toBeNull();
 });
 
-step("{string} no longer does", async (ctx: World, key: string) => {
+// A chord; an action's name is files-projects.steps.ts's.
+step(/^"([^"]*\+[^"]*)" no longer does$/, async (ctx: World, key: string) => {
   ctx.dispatched!.length = 0;
   await pressKey(ctx, key);
   await settle(ctx);
