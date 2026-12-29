@@ -286,7 +286,7 @@ defmodule HalC2.Projection.Shell do
     source = get(get(message, "notification") || %{}, "source") || %{}
 
     cond do
-      String.starts_with?(get(message, "id") || "", "message:restart-continuation:") -> "restart"
+      match?("message:restart-continuation:" <> _, get(message, "id")) -> "restart"
       get(message, "resumedRunId") != nil -> nil
       get(message, "usageLimitContinuationOfRunId") != nil -> "usage_limit"
       get(message, "scheduledTaskId") != nil -> "scheduled_task"

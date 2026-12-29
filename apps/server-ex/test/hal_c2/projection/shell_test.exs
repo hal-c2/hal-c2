@@ -190,6 +190,10 @@ defmodule HalC2.Projection.ShellTest do
 
     assert woken.("m", Map.put(resumed, "scheduledTaskId", "s-1")) ==
              %{"latestRunAutomatic" => true}
+
+    # A damaged row can leave an id that is not text; the row is still made.
+    assert woken.(3, notification.("monitor")) ==
+             %{"latestRunAutomatic" => true, "latestRunWokenBy" => "monitor"}
   end
 
   test "the activity run is the newest active one, and waiting counts only as activity" do
