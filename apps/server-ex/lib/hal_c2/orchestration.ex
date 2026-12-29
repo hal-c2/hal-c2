@@ -2358,23 +2358,12 @@ defmodule HalC2.Orchestration do
              busy?.(state) do
           {[], :busy}
         else
-          at = Entities.now()
-
           changes =
-            for session <- StreamState.list(state, "provider-session"),
-                session["status"] != "stopped",
-                registries == @session_registries or session_in?(session, registries),
-                do:
-                  upsert(
-                    state,
-                    "provider-session",
-                    session["id"],
-                    &Map.merge(&1, %{
-                      "status" => "stopped",
-                      "updatedAt" => at,
-                      "stopReason" => reason
-                    })
-                  )
+            stopped_sessions(
+              state,
+              reason,
+              &(registries == @session_registries or session_in?(&1, registries))
+            )
 
           worked? =
             Enum.any?(
@@ -2392,6 +2381,22 @@ defmodule HalC2.Orchestration do
       if worked?, do: HalC2.Orchestration.Delegation.work_ended(thread_id)
       :ok
     end
+  end
+
+  # The thread's live session records that `stopped?` picks, marked stopped.
+  defp stopped_sessions(state, reason, stopped?) do
+    at = Entities.now()
+
+    for session <- StreamState.list(state, "provider-session"),
+        session["status"] != "stopped",
+        stopped?.(session),
+        do:
+          upsert(
+            state,
+            "provider-session",
+            session["id"],
+            &Map.merge(&1, %{"status" => "stopped", "updatedAt" => at, "stopReason" => reason})
+          )
   end
 
   # Settled means done with the thread: its live session stops, ending the background
@@ -3275,12 +3280,30 @@ defmodule HalC2.Orchestration do
   # released it (`release_marked/1`, run off the finishing runtime): a message sent
   # straight to the thread, a queued one sent now, a delegated result. A provider's wake
   # is that session's own turn, already under way in it; its end releases the session.
-  # Only its runtimes stop: the run taking the thread readied its session record as it
-  # was accepted (`new_run/5`). A thread with no mark costs one ETS lookup.
+  # The run taking the thread readied its own session record as it was accepted
+  # (`new_run/5`), so that one stays; those of the thread's other sessions whose runtime
+  # stopped here say so. A thread with no mark costs one ETS lookup.
   defp leave_marked(_thread_id, %{wake: true}), do: :ok
 
-  defp leave_marked(thread_id, _turn),
-    do: _ = release_mark(thread_id, fn thread_id, pids, _reason -> stop_only(thread_id, pids) end)
+  defp leave_marked(thread_id, turn) do
+    release_mark(thread_id, fn thread_id, pids, reason ->
+      registries = registries_of(thread_id, pids)
+      stopped = stop_only(thread_id, pids)
+
+      HalC2.Streams.transact(thread_id, :thread, fn state ->
+        left? =
+          &(&1["providerInstanceId"] != turn.ids.instance and session_in?(&1, registries) and
+              not session_running?(
+                thread_id,
+                [session_registry(instance_runtime(&1["providerInstanceId"]))]
+              ))
+
+        {stopped_sessions(state, reason, left?), :ok}
+      end)
+
+      stopped
+    end)
+  end
 
   # A run on another provider leaves the one the thread ran on: its idle runtime stops,
   # unless work it started still runs in the background, which it is left to finish.
