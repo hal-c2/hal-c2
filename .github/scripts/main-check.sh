@@ -7,13 +7,10 @@
 #   (GH_TOKEN, GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_SERVER_URL, RUN_ID, RUN_ATTEMPT)
 set -euo pipefail
 
+# shellcheck source=.github/scripts/check-issue.sh
+source "$(dirname "${BASH_SOURCE[0]}")/check-issue.sh"
 result=${1:?}
-repo=${GITHUB_REPOSITORY:?} sha=${GITHUB_SHA:?}
-server=${GITHUB_SERVER_URL:-https://github.com}
-run_url="$server/$repo/actions/runs/${RUN_ID:?}"
-short=${sha:0:10}
 
-open_issue=$(gh issue list --repo "$repo" --label main-check --state open --limit 1 --json number --jq '.[0].number // empty')
 # Empty when there is no `verified` yet. Not `gh api …/git/ref || true`: on a 404 gh prints
 # the error body to stdout, which then reads as a commit.
 verified=$(git ls-remote origin refs/heads/verified | cut -f1)
@@ -31,16 +28,15 @@ if [ "$result" = success ]; then
     gh api -X PATCH "repos/$repo/git/refs/heads/verified" -f sha="$sha" >/dev/null
   fi
   echo "verified is now $sha"
-  if [ -n "$open_issue" ]; then
-    gh issue close "$open_issue" --repo "$repo" --comment "The main check passes at $sha ([run]($run_url)); \`verified\` is there now."
+  number=$(open_issue main-check)
+  if [ -n "$number" ]; then
+    gh issue close "$number" --repo "$repo" --comment "The main check passes at $sha ([run]($run_url)); \`verified\` is there now."
   fi
   exit 0
 fi
 
-failed=$(gh api --paginate "repos/$repo/actions/runs/$RUN_ID/attempts/${RUN_ATTEMPT:-1}/jobs" \
-  --jq '.jobs[] | select(.name != "CI result" and .name != "Main check report")
-        | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
-        | "- [\(.name)](\(.html_url)): \(.conclusion)"')
+failed=$(failed_jobs | jq -r 'select(.name != "CI result" and .name != "Main check report")
+  | "- [\(.name)](\(.html_url)): \(.conclusion)"')
 if [ -n "$verified" ]; then
   range="Commits since \`verified\` ([compare]($server/$repo/compare/$verified...$sha)):"$'\n'
   range+=$(gh api "repos/$repo/compare/$verified...$sha" \
@@ -55,11 +51,6 @@ ${failed:-"- none failed, the result job itself did ($result)"}
 
 $range"
 
-gh label create main-check --repo "$repo" --color B60205 \
-  --description "The main check fails; the issue says which jobs and commits" 2>/dev/null || true
-if [ -n "$open_issue" ]; then
-  gh issue comment "$open_issue" --repo "$repo" --body "$body"
-else
-  gh issue create --repo "$repo" --label main-check --title "Main check fails at $short" --body "$body"
-fi
+file_issue main-check "The main check fails; the issue says which jobs and commits" \
+  "Main check fails at $short" "$body"
 exit 1

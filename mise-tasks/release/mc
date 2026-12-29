@@ -2,9 +2,13 @@
 #MISE description="Build the MC release for this machine into release/: the upgrade bundle and the single-file MC whose `install` registers the background service"
 #MISE dir="{{config_root}}/apps/server-ex"
 #MISE depends=["install:js"]
+#MISE wait_for=["release:runtimes"]
 set -euo pipefail
-# install:js: the release bundles the Cursor sidecar with packages/cursor-acp's esbuild.
+# release:runtimes: a desktop release it refuses stops before this build. The MC alone runs without it.
+# install:js: the release bundles the Cursor sidecar with packages/cursor-acp's esbuild,
+# after an `npm ci` of what the sidecar runs with.
 # On Linux it also builds native/machine-files with cargo into priv/bin.
+source ../../mise-tasks/_lib/pinned-node.sh
 
 # A local build is versioned by its commit (scripts/local-version). A single-file MC
 # unpacks only a version it has not installed yet. A published release sets HAL_C2_MC_VERSION.
