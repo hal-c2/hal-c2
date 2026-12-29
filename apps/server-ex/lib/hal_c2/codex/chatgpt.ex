@@ -617,13 +617,15 @@ defmodule HalC2.Codex.ChatGpt do
   end
 
   defp take(instance, login, record) do
-    {:ok, _} = make_managed(instance)
-    put_login!(instance, login)
-    login_changed(instance)
-    put_record(instance, Map.put(record, "signedIn", true))
-    Limits.remember_account(instance, Usage.account(Map.put(record, "type", "chatgpt")))
-    # As a sign-in here does (`signed_in/2`).
-    stop_sessions(instance)
+    with :ok <- may_manage(instance) do
+      {:ok, _} = make_managed(instance)
+      put_login!(instance, login)
+      login_changed(instance)
+      put_record(instance, Map.put(record, "signedIn", true))
+      Limits.remember_account(instance, Usage.account(Map.put(record, "type", "chatgpt")))
+      # As a sign-in here does (`signed_in/2`).
+      stop_sessions(instance)
+    end
   rescue
     error in [File.Error, File.RenameError] ->
       {:error, "The account could not be saved there: " <> Exception.message(error)}
@@ -641,6 +643,16 @@ defmodule HalC2.Codex.ChatGpt do
 
   defp busy(:failed, where),
     do: "The ChatGPT account could not be moved #{where}. Try again."
+
+  # A policy that says how Codex starts leaves no instance for HAL-C2's own Codex.
+  defp may_manage(instance) do
+    if not managed?(instance) and HalC2.ManagedPolicy.Providers.locks?("codex", "setupMode"),
+      do:
+        {:error,
+         "#{HalC2.ManagedPolicy.current().organization}'s policy on that environment does not " <>
+           "allow a ChatGPT account connected through HAL-C2."},
+      else: :ok
+  end
 
   defp make_managed(instance) do
     if managed?(instance) do

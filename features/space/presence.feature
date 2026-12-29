@@ -282,7 +282,7 @@ Feature: Who else is on a page
 
   # A client says it of itself, over the connection that has the page open. Typing lapses
   # by itself when the client stops saying it.
-  @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile
   Rule: The page says where on it others are
 
     Scenario: The user sees where others are on the page

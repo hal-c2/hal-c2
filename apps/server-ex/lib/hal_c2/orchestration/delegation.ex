@@ -256,7 +256,7 @@ defmodule HalC2.Orchestration.Delegation do
           text,
           "always",
           first["workspace"],
-          %{"followUpMessageId" => message_id}
+          Map.merge(%{"followUpMessageId" => message_id}, checkout(thread, first["workspace"]))
         )
 
       # A caller on its way to another machine hears of no task started here.
@@ -1127,6 +1127,14 @@ defmodule HalC2.Orchestration.Delegation do
     # Starting the caller's turn is an automatic action.
     wake? = not boot? and Application.get_env(:hal_c2, :auto_actions, true)
 
+    # A stop between a worktree and its caller hearing of it.
+    if boot? do
+      for %{"workspace" => "worktree", "childThreadId" => child_id} = task <-
+            StreamState.list(stream(parent_id), "subagent"),
+          task["checkout"] == nil and task["status"] not in @terminal and is_binary(child_id),
+          do: checkout_changed(child_id)
+    end
+
     for %{"origin" => "app_owned", "childThreadId" => child_id, "status" => status} = task <-
           StreamState.list(stream(parent_id), "subagent"),
         status not in @terminal and is_binary(child_id),
@@ -1633,7 +1641,7 @@ defmodule HalC2.Orchestration.Delegation do
         spec["task"],
         spec["completionWake"],
         elem(workspace, 0),
-        %{}
+        checkout(elem(workspace, 1), elem(workspace, 0))
       )
 
     case claimed do
@@ -1711,6 +1719,57 @@ defmodule HalC2.Orchestration.Delegation do
     Task:
     """
   end
+
+  @doc """
+  Has the caller's open tasks of the thread `child_id` say where it works now
+  (`checkout`), after its worktree was made, or it or its branch changed. Does nothing
+  for a thread that is no delegated task's. An ended task keeps what it ended with: its
+  worktree may be cleaned up since.
+  """
+  def checkout_changed(child_id) do
+    child = StreamState.get(stream(child_id), "thread")[child_id]
+
+    with %{"lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => parent_id}}
+         when is_binary(parent_id) <- child,
+         [_ | _] <- open_tasks_of(stream(parent_id), child_id) do
+      HalC2.Streams.transact(parent_id, :thread, fn state ->
+        changes =
+          for task <- open_tasks_of(state, child_id) do
+            Orchestration.upsert(state, "subagent", task["id"], fn task ->
+              task |> Map.delete("checkout") |> Map.merge(checkout(child, task["workspace"]))
+            end)
+          end
+
+        {Enum.reject(changes, &is_nil/1), :ok}
+      end)
+
+      # Another change of the child, between the read and the write above, may have been
+      # told already and undone by it.
+      now = StreamState.get(stream(child_id), "thread")[child_id]
+      place = &Map.take(&1 || %{}, ~w(worktreePath branch))
+      if place.(now) != place.(child), do: checkout_changed(child_id)
+    end
+
+    :ok
+  end
+
+  defp open_tasks_of(state, child_id) do
+    for %{"origin" => "app_owned", "childThreadId" => ^child_id} = task <-
+          StreamState.list(state, "subagent"),
+        task["status"] not in @terminal,
+        do: task
+  end
+
+  # Where a task's child works, from its thread or its launch strategy: a nil
+  # `worktreePath` is the project's own checkout. Nothing for a worktree of its own that
+  # is not there (yet).
+  defp checkout(%{"worktreePath" => path} = place, _kind) when is_binary(path),
+    do: %{"checkout" => %{"worktreePath" => path, "branch" => place["branch"]}}
+
+  defp checkout(_place, kind) when kind in ["worktree", "existing_worktree"], do: %{}
+
+  defp checkout(place, _kind),
+    do: %{"checkout" => %{"worktreePath" => nil, "branch" => place["branch"]}}
 
   defp update(parent_id, task_id, fields) do
     HalC2.Streams.transact(parent_id, :thread, fn state ->

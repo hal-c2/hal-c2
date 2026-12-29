@@ -26,7 +26,7 @@ import {
 } from "@hal-c2/contracts";
 import { selectionStaleRefusal, type SelectionStale } from "@hal-c2/client-runtime/operations";
 import { createModelSelection, modelSelectionsEqual } from "@hal-c2/shared/model";
-import { resolveProjectSettings } from "@hal-c2/shared/projectSettings";
+import { projectDefaultModel, resolveProjectSettings } from "@hal-c2/shared/projectSettings";
 import {
   collectLimitAccounts,
   collectLimitNotices,
@@ -227,6 +227,8 @@ export interface ComposerOptions {
   readonly mode: () => TuiMode;
   readonly setMode: (mode: TuiMode) => void;
   readonly chatWidth: () => number;
+  /** Whether the plugin that serves a project's pull requests is off: "#" lists none then. */
+  readonly pullRequestsOff?: (projectId: string) => boolean;
   /** "Add project" in the new thread's project picker. */
   readonly addProject?: () => void;
   /** `VISUAL` / `EDITOR` for Ctrl+G. */
@@ -1787,14 +1789,12 @@ export function createComposer(options: ComposerOptions): Composer {
   /**
    * The model new threads in a project start on: what the MC that owns the project
    * says, else the project's own, even on an account that is off (`runnable` falls
-   * back from it, keeping its options, upstream #23957), else the environment's.
+   * back from it, keeping its options, upstream #23957) but not one the user hid, else
+   * the environment's.
    */
   const newThreadModel = (projectId: string | null, project: ProjectRow | null | undefined) => {
     if (project?.newThreadModelSelection) return project.newThreadModelSelection;
-    const resolved = resolveProjectSettings(settings, projectId as never, project);
-    return (
-      resolved.overrides.defaultModelSelection ?? resolved.settings.defaultModelSelection ?? null
-    );
+    return projectDefaultModel(settings, projectId as never, project);
   };
   /** The access new threads in a project start with: the owning MC's word, else the settings here. */
   const newThreadRuntime = (
@@ -4323,13 +4323,13 @@ export function createComposer(options: ComposerOptions): Composer {
     return (named && oneLine(plainLines(named.label)).trim()) || "another machine";
   };
 
-  /** What the agent gets of the referenced threads its MC cannot read. */
+  /** What the agent gets of the referenced threads on other machines, which it reads there. */
   const elsewhereNotice = (threads: ReturnType<typeof threadsElsewhere>): string | null => {
     const [first, ...more] = threads;
     if (!first) return null;
     return more.length === 0
-      ? `“${first.label}” is on ${machineLabel(first.environmentId)}: the agent gets its title and link, not its history.`
-      : `${threads.length} threads are on other machines: the agent gets their titles and links, not their history.`;
+      ? `“${first.label}” is on ${machineLabel(first.environmentId)}: the agent gets its title and link, and reads its history there.`
+      : `${threads.length} threads are on other machines: the agent gets their titles and links, and reads their history there.`;
   };
 
   /** The machine, unless it is this environment. */
@@ -5676,7 +5676,7 @@ export function createComposer(options: ComposerOptions): Composer {
   const openTriggerPicker = (trigger: Trigger, answer?: AnswerField) => {
     if (trigger === "#") {
       const projectId = promptProjectId();
-      if (projectId === null) return;
+      if (projectId === null || options.pullRequestsOff?.(projectId)) return;
       openPullRequestMenu({
         pick,
         list: () => track(client.listPullRequests(ProjectId.make(projectId))),

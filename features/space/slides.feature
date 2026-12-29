@@ -294,7 +294,7 @@ Feature: Slide decks in a Space
       When the agent in "Work" makes the deck "Agent pitch"
       Then the decks of "Research" are "Pitch, Agent pitch"
 
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Rule: An image on a slide
 
     Background:

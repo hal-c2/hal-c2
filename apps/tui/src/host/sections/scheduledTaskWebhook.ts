@@ -2,9 +2,10 @@ import type { ScheduledTask, ScheduledTaskWebhookFilter } from "@hal-c2/contract
 
 import { printable } from "../../controlCharacters.ts";
 
-// What a webhook task's editor changes of its trigger: which requests it runs for, and the
-// key that drops a repeated one. The editor keeps the changes, not the trigger it read, so a
-// save leaves what another client changed meanwhile as it is.
+// What a webhook task's editor changes of its trigger: which requests it runs for, the key that
+// drops a repeated one, and the key and window that group requests into one run. The editor
+// keeps the changes, not the trigger it read, so a save leaves what another client changed
+// meanwhile as it is.
 
 /**
  * A filter as one line, as the editor shows and takes it: "body.action equals opened". A value
@@ -79,14 +80,25 @@ export interface FilterEdit {
   readonly to: ScheduledTaskWebhookFilter | null;
 }
 
+/**
+ * What groups requests into one run, as typed: requests with the same `key` within `window`
+ * seconds of the first run the task once. Neither works without the other.
+ */
+export interface Grouping {
+  readonly key: string;
+  readonly window: string;
+}
+
 /** The user's changes to a webhook trigger. */
 export interface WebhookEdits {
   readonly filters: ReadonlyArray<FilterEdit>;
   /** The key typed; "" clears it, null leaves the task's own. */
   readonly replayKey: string | null;
+  /** The pair as the user left it; an empty key clears both, null leaves the task's own. */
+  readonly grouping: Grouping | null;
 }
 
-export const NO_WEBHOOK_EDITS: WebhookEdits = { filters: [], replayKey: null };
+export const NO_WEBHOOK_EDITS: WebhookEdits = { filters: [], replayKey: null, grouping: null };
 
 type Schedule = ScheduledTask["schedule"] | null | undefined;
 
@@ -115,6 +127,54 @@ export function editedFilters(
 export const editedReplayKey = (schedule: Schedule, edits: WebhookEdits): string =>
   edits.replayKey ?? (schedule?.type === "webhook" ? (schedule.dedupe?.replayKey ?? "") : "");
 
+/** What groups the task's requests, with the user's change; an empty key groups none. */
+export function editedGrouping(schedule: Schedule, edits: WebhookEdits): Grouping {
+  if (edits.grouping !== null) return edits.grouping;
+  const dedupe = schedule?.type === "webhook" ? schedule.dedupe : undefined;
+  return {
+    key: dedupe?.coalesceKey ?? "",
+    window: dedupe?.coalesceWindowSeconds == null ? "" : String(dedupe.coalesceWindowSeconds),
+  };
+}
+
+const MIN_WINDOW_SECONDS = 10;
+const MAX_WINDOW_SECONDS = 3600;
+
+/** What is wrong with the grouping the user typed, or null: the MC refuses the same. */
+export function groupingProblem(edits: WebhookEdits): string | null {
+  if (edits.grouping === null) return null;
+  const { key, window } = edits.grouping;
+  if (key === "" && window === "") return null;
+  if (key === "")
+    return "A grouping window needs the key that says which requests belong together.";
+  if (window === "")
+    return "Requests are grouped for a time: give the window in seconds, such as 300.";
+  const seconds = /^\d+$/.test(window) ? Number(window) : Number.NaN;
+  return seconds >= MIN_WINDOW_SECONDS && seconds <= MAX_WINDOW_SECONDS
+    ? null
+    : `The grouping window is a whole number of seconds, ${MIN_WINDOW_SECONDS} to ${MAX_WINDOW_SECONDS}.`;
+}
+
+/**
+ * The keys to save. The MC keeps a grouping left out but not a duplicate request key, so a
+ * save of the grouping names both.
+ */
+function dedupeUpsert(schedule: Schedule, edits: WebhookEdits): Record<string, unknown> {
+  if (edits.replayKey === null && edits.grouping === null) return {};
+  const { grouping } = edits;
+  return {
+    dedupe: {
+      replayKey: editedReplayKey(schedule, edits) || null,
+      ...(grouping === null
+        ? {}
+        : {
+            coalesceKey: grouping.key || null,
+            coalesceWindowSeconds: grouping.key === "" ? null : Number(grouping.window),
+          }),
+    },
+  };
+}
+
 /**
  * The trigger to save for a webhook task: only the fields the user changed, on top of the
  * trigger the task has now. The MC keeps the ones left out (the signature among them).
@@ -123,9 +183,9 @@ export function webhookUpsert(schedule: Schedule, edits: WebhookEdits): Record<s
   return {
     type: "webhook",
     ...(edits.filters.length === 0 ? {} : { filters: editedFilters(schedule, edits) }),
-    ...(edits.replayKey === null ? {} : { dedupe: { replayKey: edits.replayKey || null } }),
+    ...dedupeUpsert(schedule, edits),
   };
 }
 
 export const webhookEdited = (edits: WebhookEdits): boolean =>
-  edits.filters.length > 0 || edits.replayKey !== null;
+  edits.filters.length > 0 || edits.replayKey !== null || edits.grouping !== null;

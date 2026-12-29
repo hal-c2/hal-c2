@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import type { LowDrive, ThreadDirectoriesResult } from "@hal-c2/contracts";
 
 import { fakeClient } from "../../features/support/fakeClient.ts";
+import { hostPluginOff } from "./hostPlugins.ts";
 import { createMachineFacts } from "./machineFacts.ts";
 import type { Machine, MachineList } from "./sections/shared.ts";
 import { detailItems, directoriesTotal, followDirectories } from "./threadDirectories.ts";
@@ -87,6 +88,44 @@ describe("what machines say of themselves", () => {
     say("server", [drive("/")]);
     say("server", [drive("/home"), drive("/")]);
     expect(titles()).toHaveLength(2);
+  });
+
+  it("knows a plugin is off only from the machine that lists it so", () => {
+    const { settings, made, machines } = facts();
+    const lists = new Map<string, unknown[]>([["server", [{ id: "github", status: "failed" }]]]);
+    settings.pluginsOf = (id) => lists.get(id) ?? null;
+    let told = 0;
+    made.follow(() => (told += 1));
+    const both = [machine("here", true, true), machine("server")];
+    machines(...both);
+    const off = (machineId?: string, canonicalKey = "github.com/acme/shop", kind?: string) =>
+      hostPluginOff(
+        made,
+        { machineId, repositoryIdentity: { canonicalKey } } as never,
+        kind ? ({ sourceControlProvider: { kind } } as never) : null,
+      );
+    // This machine has not said (an older MC never does), nor has one that is not listed.
+    expect(off()).toBeNull();
+    expect(off("attic")).toBeNull();
+    expect(off("server")).toBe("github");
+    expect(off("server", "codeberg.org/acme/shop")).toBeNull();
+    // A host the name does not tell is on until the checkout says what it is.
+    expect(off("server", "git.acme.dev/acme/shop")).toBeNull();
+    expect(off("server", "git.acme.dev/acme/shop", "github")).toBe("github");
+    expect(off("server", "github.com/acme/shop", "gitlab")).toBeNull();
+
+    const before = told;
+    settings.emitPlugins("server");
+    expect(told).toBe(before);
+    lists.set("server", [{ id: "github", status: "running" }]);
+    settings.emitPlugins("server");
+    expect(told).toBe(before + 1);
+    expect(off("server")).toBeNull();
+
+    lists.set("server", [{ id: "github", status: "disabled" }]);
+    settings.emitPlugins("server");
+    machines(both[0]!, machine("server", false));
+    expect(off("server")).toBeNull();
   });
 
   it("draws no control character a machine sent", () => {

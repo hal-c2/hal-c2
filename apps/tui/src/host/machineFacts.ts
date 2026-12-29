@@ -23,6 +23,8 @@ export interface MachineFacts {
   readonly kind: (machine: Machine | null) => EnvironmentMachineKind;
   /** Whether a machine's server can do `capability`; false while it has not said. */
   readonly can: (machine: Machine, capability: string) => boolean;
+  /** Whether a machine lists the plugin and does not run it; false while it has not said. */
+  readonly pluginOff: (machine: Machine, id: string) => boolean;
   /** The machine by its environment id, this one for none; null for one not in reach. */
   readonly machine: (id: string | undefined) => Machine | null;
   /** Hears whenever what a machine says changed, until the returned stop. */
@@ -55,6 +57,8 @@ export function createMachineFacts(options: {
   let machines: ReadonlyArray<Machine> = [];
   const said = new Map<string, Pick<ServerConfig, "lowDrives" | "environment" | "settings">>();
   const following = new Map<string, () => void>();
+  /** The plugins each machine has and does not run, by machine. */
+  const pluginsOff = new Map<string, ReadonlySet<string>>();
   const dismissed = new Set<string>();
 
   const lowDrives: MachineFacts["lowDrives"] = () =>
@@ -67,6 +71,7 @@ export function createMachineFacts(options: {
     following.get(id)?.();
     following.delete(id);
     said.delete(id);
+    pluginsOff.delete(id);
   };
   const unfollow = options.machines.follow((next) => {
     machines = next;
@@ -76,6 +81,13 @@ export function createMachineFacts(options: {
       if (!reachable.has(machine.id) || following.has(machine.id)) continue;
       // Taken before it is followed: a stream may answer at once.
       following.set(machine.id, () => {});
+      const stopPlugins = client.subscribePlugins((plugins) => {
+        const off = plugins.filter(({ status }) => status !== "running").map(({ id }) => id);
+        const known = pluginsOff.get(machine.id);
+        if (off.length === (known?.size ?? 0) && off.every((id) => known?.has(id))) return;
+        pluginsOff.set(machine.id, new Set(off));
+        changed();
+      }, environmentOf(machine));
       const stopConfig = client.subscribeConfig?.((config) => {
         said.set(machine.id, config);
         const low = new Set((config.lowDrives ?? []).map(({ mount }) => alertId(machine, mount)));
@@ -83,7 +95,10 @@ export function createMachineFacts(options: {
           if (id.startsWith(alertId(machine, "")) && !low.has(id)) dismissed.delete(id);
         changed();
       }, environmentOf(machine));
-      if (stopConfig) following.set(machine.id, stopConfig);
+      following.set(machine.id, () => {
+        stopPlugins();
+        stopConfig?.();
+      });
     }
     changed();
   });
@@ -111,6 +126,7 @@ export function createMachineFacts(options: {
       (said.get(machine.id)?.environment?.capabilities as Record<string, unknown> | undefined)?.[
         capability
       ] === true,
+    pluginOff: (machine, id) => pluginsOff.get(machine.id)?.has(id) === true,
     machine: (id) =>
       machines.find((machine) => (id === undefined ? machine.local : machine.id === id)) ?? null,
     follow: (follower) => {

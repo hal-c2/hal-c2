@@ -92,6 +92,7 @@ import { memoryWelcome, type WelcomeStore } from "./welcomeSetting.ts";
 import { TIMESTAMP_FORMAT_LABELS, TIMESTAMP_FORMATS } from "../timestampFormat.ts";
 import { createFilesController, type TuiFilesState } from "./filesState.ts";
 import { createCodeColours } from "./codeColours.ts";
+import { hostPluginOff } from "./hostPlugins.ts";
 import { createMachineFacts } from "./machineFacts.ts";
 import { createWorktreeStates } from "./worktreeStates.ts";
 import { createMermaidDiagrams } from "./mermaidDiagrams.ts";
@@ -1113,7 +1114,23 @@ export function createHost(given: HostOptions): Host {
     if (focusMode) setMode(focusMode);
     else if (mode === "panel" || mode === "commit" || mode === "agents") setMode(restingMode());
   };
+  /** The plugin that serves a project's pull requests, when the project's machine has it off. */
+  const hostPluginOffFor = (projectId: string | null) => {
+    const { shell, selection, detail, vcsStatus } = store.getState();
+    const project = shell?.projects.find(({ id }) => id === projectId);
+    const open = selection?.kind === "thread" && detail?.projectId === projectId;
+    return hostPluginOff(machineFacts, project, open ? vcsStatus : null);
+  };
+  const openHostPluginOff = () => {
+    const { shell, selection, detail } = store.getState();
+    if (selection?.kind !== "thread") return null;
+    const thread = shell?.threads.find(({ id }) => id === selection.id);
+    return hostPluginOffFor(
+      (detail?.id === selection.id ? detail.projectId : thread?.projectId) ?? null,
+    );
+  };
   const sourceControl = createSourceControl({
+    pullRequestsOff: () => openHostPluginOff() !== null,
     store,
     state,
     setMode: (next) => setMode(next),
@@ -1505,6 +1522,7 @@ export function createHost(given: HostOptions): Host {
     setMode: (next) => setMode(next),
     restingMode,
     copyToClipboard: options.copyToClipboard,
+    removed: space.machineRemoved,
     publish: (next) => {
       state.set("cluster", next);
       if (settingsOpen) publishSettings();
@@ -1676,6 +1694,7 @@ export function createHost(given: HostOptions): Host {
     setMode,
     chatWidth: () => layout.chatWidth,
     addProject: () => void addProject.dispatch("project.add", {}),
+    pullRequestsOff: (projectId) => hostPluginOffFor(projectId) !== null,
     popover: () => popoverViewport(),
     selectKey: (action) => {
       const layers = (state.get("keybindings") as { layers: Record<string, KeymapLayer> }).layers;
@@ -2536,6 +2555,7 @@ export function createHost(given: HostOptions): Host {
       store,
       machines,
       facts: machineFacts,
+      hostPluginOff: openHostPluginOff,
       offline: () => offline(),
       keepsOrganization,
       state,
@@ -2589,6 +2609,8 @@ export function createHost(given: HostOptions): Host {
   // What a machine says of itself shows in the alerts and in what a thread's menu offers.
   machineFacts.follow(() => {
     threadView.alertsChanged();
+    sourceControl.publish(store.getState(), store.getState());
+    features.sync();
     palette.sync();
   });
 

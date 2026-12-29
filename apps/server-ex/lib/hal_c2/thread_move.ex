@@ -176,22 +176,29 @@ defmodule HalC2.ThreadMove do
     {_, row} = Enum.max_by(rows, fn {_, row} -> row["movedTo"]["at"] || "" end)
     mc = String.to_atom(row["movedTo"]["mc"])
 
-    case remote(mc, :holds?, [id]) do
-      true ->
-        {:ok, where(mc)}
-
-      :deleted ->
+    case row_on(mc, id) do
+      {:ok, {"thread", %{"deletedAt" => deleted}}} when deleted != nil ->
         {:error, "#{row["title"]} was deleted on #{row["movedTo"]["label"]}."}
 
-      false ->
+      {:ok, {"thread", held}}
+      when not is_map_key(held, "movedTo") or :erlang.map_get("movedTo", held) == nil ->
+        {:ok, where(mc)}
+
+      {:ok, _} ->
         {:error, "#{row["title"]} is not on #{row["movedTo"]["label"]} any more."}
 
-      {:error, _} ->
+      :unreachable ->
         {:ok, where(mc) |> Map.put("online", false)}
     end
   end
 
   defp follow(id, []), do: {:error, "There is no thread #{id} in the cluster."}
+
+  defp row_on(mc, id) do
+    {:ok, :erpc.call(mc, Shell, :row, [mc, id], 30_000)}
+  catch
+    _, _ -> :unreachable
+  end
 
   defp where(mc) do
     descriptor = Enum.find_value(Shell.environments(), %{}, fn {n, d} -> if n == mc, do: d end)

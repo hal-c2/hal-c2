@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { SectionHost, SectionItem } from "../settingsSections.ts";
+import { type CodeReviewFacts, NO_FACTS, sandboxWarnings } from "./codeReviewSettings.ts";
 import { mcPlugins } from "./mcPlugins.ts";
 import type { Machine } from "./shared.ts";
 
@@ -138,6 +139,37 @@ describe("what the code-review settings say beyond the schema", () => {
     h.topic({ trustedWarnings: [{ message: "Newer warning." }] });
     await h.answer("plugins.call", { providers: [], sandboxMachines: {}, trustedWarnings: [] });
     expect(h.texts()).toContain("Newer warning.");
+  });
+
+  test("an agent only a sandbox runs is asked for its model by name", () => {
+    const facts: CodeReviewFacts = {
+      ...NO_FACTS,
+      providers: [
+        { instanceId: "codex", name: "Codex", models: [{}] },
+        { instanceId: "claudeAgent", name: "Claude", models: [] },
+        { instanceId: "grok", name: "Grok", models: [], sandboxable: false },
+        { instanceId: "older", name: "Older" },
+      ],
+    };
+    const said = (values: Record<string, unknown>, known = facts) =>
+      sandboxWarnings({ sandbox: "openshell", ...values }, known).map((note) =>
+        note.kind === "note" ? note.text : "",
+      );
+    expect(said({ provider: "claudeAgent" })).toEqual([
+      "Claude is not installed on this machine, so its reviews fail until you type the model to review with in Model.",
+    ]);
+    expect(said({ provider: "claudeAgent", reviewTrustedOnThisMachine: true })).toEqual([
+      "Claude is not installed on this machine, so reviews that need a sandbox fail until you type the model to review with in Model.",
+    ]);
+    // Not listed at all: called what the user typed.
+    expect(said({ provider: "gone", model: " " })[0]).toStartWith("gone is not installed");
+    expect(said({ provider: "claudeAgent", model: "claude-haiku-4-5" })).toEqual([]);
+    expect(said({ provider: "codex" })).toEqual([]);
+    // One that no sandbox runs is said to be that, and nothing is claimed without the facts.
+    expect(said({ provider: "grok" })).toHaveLength(1);
+    expect(said({ provider: "grok" })[0]).toContain("cannot run in yet");
+    expect(said({ provider: "older" })).toEqual([]);
+    expect(said({ provider: "claudeAgent" }, NO_FACTS)).toEqual([]);
   });
 
   test("they are read once the plugin is turned on", async () => {

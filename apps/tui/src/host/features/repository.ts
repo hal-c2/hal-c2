@@ -29,6 +29,7 @@ import { sigil } from "../../linkNames.ts";
 import { isWorking } from "../../timeline.ts";
 import type { DraftCheckout, PickRequest } from "../composerState.ts";
 import { checkoutsOf, type CheckoutRow } from "../projectCheckouts.ts";
+import { hostPluginOffText } from "../hostPlugins.ts";
 import { projectKey } from "../sidebarState.ts";
 import { linkedPullRequests, stateOf } from "./linkedPullRequests.ts";
 import { pullRequestList, refOf } from "./pullRequestList.ts";
@@ -38,6 +39,26 @@ import { hasReviewThreads, reviewThreadsMenu } from "./reviewThreads.ts";
 import { threadPullRequests } from "./threadPullRequests.ts";
 
 const NEW = "__new__";
+
+/** What a project offers of its host's pull requests, while the plugin that serves them runs. */
+const pullRequestCommands = [
+  {
+    id: "repo.pullRequest",
+    title: "Check out a pull request…",
+    keywords: "pr review url",
+    action: "repo.pullRequest",
+  },
+  {
+    id: "repo.pullRequestActions",
+    title: "Pull request actions…",
+    keywords: "pr merge close draft ready reopen revert auto-merge maintainer edits",
+    action: "repo.pullRequestActions",
+  },
+];
+const PULL_REQUEST_ACTIONS = new Set([
+  "repo.threadPullRequests",
+  ...pullRequestCommands.map(({ action }) => action),
+]);
 
 /** A worktree of one of a project's checkouts, or, with no path, a checkout that was not read. */
 interface WorktreeRow {
@@ -1044,8 +1065,9 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     commands: () => {
       if (cwd() === null) return [];
       const repo = isRepo();
+      const offered = kit.hostPluginOff() === null;
       return [
-        ...ofThread.commands(),
+        ...(offered ? ofThread.commands() : []),
         ...(repo
           ? [
               {
@@ -1055,18 +1077,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                 action: "repo.switch",
               },
               { id: "repo.worktrees", title: "Worktrees…", action: "repo.worktrees" },
-              {
-                id: "repo.pullRequest",
-                title: "Check out a pull request…",
-                keywords: "pr review url",
-                action: "repo.pullRequest",
-              },
-              {
-                id: "repo.pullRequestActions",
-                title: "Pull request actions…",
-                keywords: "pr merge close draft ready reopen revert auto-merge maintainer edits",
-                action: "repo.pullRequestActions",
-              },
+              ...(offered ? pullRequestCommands : []),
               {
                 id: "repo.review",
                 title: "Review changes against a base…",
@@ -1107,6 +1118,12 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
       ];
     },
     dispatch: (action, payload) => {
+      // The palette may have been open since before the plugin was turned off.
+      const off = PULL_REQUEST_ACTIONS.has(action) ? kit.hostPluginOff() : null;
+      if (off) {
+        kit.status(hostPluginOffText(off), "info");
+        return true;
+      }
       switch (action) {
         case "repo.threadPullRequests": {
           const key = payloadField(payload, "key");

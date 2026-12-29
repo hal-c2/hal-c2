@@ -3,7 +3,9 @@ import type { ScheduledTask, ScheduledTaskWebhookFilter } from "@hal-c2/contract
 
 import {
   editedFilters,
+  editedGrouping,
   filterText,
+  groupingProblem,
   NO_WEBHOOK_EDITS,
   parseFilter,
   webhookUpsert,
@@ -104,9 +106,58 @@ describe("the user's filter changes", () => {
 
   test("a save sends the changed fields alone, and an emptied key as none", () => {
     expect(webhookUpsert(hook(opened), NO_WEBHOOK_EDITS)).toEqual({ type: "webhook" });
-    expect(webhookUpsert(hook(opened), { filters: [], replayKey: "" })).toEqual({
+    expect(webhookUpsert(hook(opened), { ...NO_WEBHOOK_EDITS, replayKey: "" })).toEqual({
       type: "webhook",
       dedupe: { replayKey: null },
     });
+  });
+});
+
+describe("the user's grouping of requests", () => {
+  const stored = {
+    type: "webhook",
+    dedupe: {
+      replayKey: "{{headers.x-id}}",
+      coalesceKey: "{{body.id}}",
+      coalesceWindowSeconds: 60,
+    },
+  } as never;
+  const grouping = (key: string, window: string) => ({
+    ...NO_WEBHOOK_EDITS,
+    grouping: { key, window },
+  });
+
+  test("the pair is saved together, beside the duplicate request key the task has", () => {
+    expect(editedGrouping(stored, NO_WEBHOOK_EDITS)).toEqual({ key: "{{body.id}}", window: "60" });
+    expect(webhookUpsert(stored, grouping("{{body.id}}", "300"))).toEqual({
+      type: "webhook",
+      dedupe: {
+        replayKey: "{{headers.x-id}}",
+        coalesceKey: "{{body.id}}",
+        coalesceWindowSeconds: 300,
+      },
+    });
+  });
+
+  test("a changed duplicate request key alone leaves the grouping to the MC", () => {
+    expect(webhookUpsert(stored, { ...NO_WEBHOOK_EDITS, replayKey: "{{body.n}}" })).toEqual({
+      type: "webhook",
+      dedupe: { replayKey: "{{body.n}}" },
+    });
+  });
+
+  test.each([
+    ["", "", true],
+    ["{{body.id}}", "10", true],
+    ["{{body.id}}", "3600", true],
+    ["{{body.id}}", "", false],
+    ["", "300", false],
+    ["{{body.id}}", "9", false],
+    ["{{body.id}}", "3601", false],
+    ["{{body.id}}", "60.5", false],
+    ["{{body.id}}", "1e2", false],
+    ["{{body.id}}", "a minute", false],
+  ])("key %j with window %j: may be saved %p", (key, window, fine) => {
+    expect(groupingProblem(grouping(key, window)) === null).toBe(fine);
   });
 });

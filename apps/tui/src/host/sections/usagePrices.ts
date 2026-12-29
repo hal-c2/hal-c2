@@ -46,6 +46,8 @@ export function createPriceEditor(
   let open = false;
   /** The model whose rates are on the page; null is the list. */
   let editing: string | null = null;
+  /** Whether the page opened at that model: Esc leaves from it, past no list. */
+  let direct = false;
   let machines: ReadonlyArray<Machine> = [];
   /** The environments a save goes to; null is all of them, those still to come included. */
   let picked: ReadonlySet<string> | null = null;
@@ -91,6 +93,7 @@ export function createPriceEditor(
 
   const forget = () => {
     editing = null;
+    direct = false;
     drafts.clear();
     results.clear();
   };
@@ -214,6 +217,7 @@ export function createPriceEditor(
       host.refresh();
     };
     editing = null;
+    direct = false;
     for (const id of ids) land(id, null);
     const reasons: string[] = [];
     const write = async (id: string, machine: Machine | undefined): Promise<void> => {
@@ -414,14 +418,21 @@ export function createPriceEditor(
 
   return {
     isOpen: () => open,
-    /** Shows the page over the environments the usage page is reading (`scope`; null is all). */
-    open: (scope: string | null) => {
+    /**
+     * Shows the page over the environments the usage page is reading (`scope`; null is all),
+     * at the list or at `model`'s own rates.
+     */
+    open: (scope: string | null, model?: string) => {
       open = true;
       visit += 1;
       forget();
       held.clear();
       machines = [];
       picked = scope === null ? null : new Set([scope]);
+      if (model !== undefined) {
+        edit(model);
+        direct = true;
+      }
       load();
     },
     close: () => {
@@ -431,9 +442,12 @@ export function createPriceEditor(
       forget();
     },
     machinesChanged: load,
-    /** Esc: from a model to the list, and from the list out, asking first when prices are staged. */
+    /**
+     * Esc: from a model to the list, and from the list (or the model it opened at) out,
+     * asking first when prices are staged.
+     */
     back: (left: () => void) => {
-      if (editing !== null) {
+      if (editing !== null && !direct) {
         const model = editing;
         editing = null;
         host.select(`model:${model}`);

@@ -43,6 +43,9 @@ describe("fenceFiletype", () => {
     expect(fenceFiletype("qml")).toBe("qml");
     expect(fenceFiletype("sh")).toBe("bash");
     expect(fenceFiletype("rs")).toBe("rust");
+    expect(fenceFiletype("luau")).toBe("lua");
+    expect(fenceFiletype("nasm")).toBe("asm");
+    expect(fenceFiletype("xslt")).toBe("xml");
     expect(fenceFiletype("")).toBeNull();
     expect(fenceFiletype("mermaid")).toBeNull();
   });
@@ -63,6 +66,17 @@ describe("the grammars the terminal client carries", () => {
     expect(words.get("true")).toEqual(THEME.number);
     expect(words.get("nil")).toEqual(THEME.number);
     expect(words.get("?a")).toEqual(THEME.string);
+  });
+
+  it("colours an assembly instruction, a Luau keyword and an XSL tag with its attribute", async () => {
+    const assembly = await wordColours("nasm", "mov eax, 60");
+    expect(assembly.get("mov")).toEqual(THEME.function);
+    expect(assembly.get("60")).toEqual(THEME.number);
+    expect((await wordColours("luau", "local a = nil")).get("local")).toEqual(THEME.keyword);
+    const tag = await wordColours("xsl", '<xsl:template match="cart"/>');
+    expect(tag.get("xsl:template")).toEqual(THEME.keyword);
+    expect(tag.get("match")).toEqual(THEME.type);
+    expect(tag.get('"cart"')).toEqual(THEME.string);
   });
 
   it("colours a lowercase Python annotation as a type", async () => {

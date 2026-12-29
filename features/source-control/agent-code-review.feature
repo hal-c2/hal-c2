@@ -1246,7 +1246,7 @@ Feature: Agent code review
       When the user starts a review of #12
       Then the review of #12 is failed saying "Install it here, or name the model to review with in the settings."
 
-    @desktop @mobile @tui @backlog
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile
     Scenario: The settings name a model for an agent that only runs in a sandbox
       Given pull requests are not trusted and OpenShell is installed
       And Claude is not installed on this machine

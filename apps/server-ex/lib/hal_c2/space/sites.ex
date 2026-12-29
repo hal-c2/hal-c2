@@ -13,12 +13,18 @@ defmodule HalC2.Space.Sites do
   about is `{:page, id}` or `{:deck, id}`.
   """
 
+  require Logger
+
   alias HalC2.Orchestration.Entities
-  alias HalC2.{Patch, StreamState}
+  alias HalC2.{Patch, Store, Streams, StreamState, WorkspaceLease}
   alias HalC2.Space
   alias HalC2.Space.{Blocks, Decks, Files, ImageFile, Images, Markdown, Pages}
 
   @lists ~w(bullet numbered checklist)
+
+  # A picture no site names is left for this long (seconds): one an MC on a release from
+  # before `publishing/1` copied may be named yet, across an upgrade in place.
+  @leftover_after 3600
 
   # The entity of each kind of site, and its field naming what is published.
   @kinds [page: {"site", "pageId"}, deck: {"deckSite", "deckId"}]
@@ -72,6 +78,50 @@ defmodule HalC2.Space.Sites do
 
   @doc "Removes the copies `take/2` made, and none the site had already."
   def drop(taken), do: remove_pictures(taken.copied)
+
+  @doc """
+  Runs `fun`, which takes and publishes, with no other publish and no `remove_leftovers/0`
+  in between: the copies `take/2` makes are named by no site until `publish/5` is in.
+  """
+  def publishing(fun), do: WorkspaceLease.with_lease(:site_pictures, fun)
+
+  @doc """
+  Removes the pictures an MC that stopped between `take/2` and `publish/5` left on disk:
+  ours by their names, and in no site of any Space in the store. Run as the MC starts.
+  With a Space whose log lost rows, or that can't be read, which are named is not known,
+  so all stay.
+  """
+  def remove_leftovers do
+    publishing(fn ->
+      with [_ | _] = ids <- ImageFile.kept_ids(@leftover_after),
+           {:ok, named} <- named() do
+        remove_pictures(Enum.reject(ids, &MapSet.member?(named, &1)))
+      end
+    end)
+
+    :ok
+  end
+
+  defp named do
+    states = for {id, _seq} <- Store.stream_ends(Store.path(), "space"), do: Streams.state(id)
+
+    if Enum.all?(states, &(&1.damaged == [])) do
+      {:ok,
+       for state <- states,
+           {_what, {kind, _key}} <- @kinds,
+           site <- StreamState.list(state, kind),
+           id <- ids(pictures(site)),
+           into: MapSet.new() do
+         id
+       end}
+    end
+  catch
+    kind, reason ->
+      Logger.warning(
+        "pictures no site may name are kept, as a Space could not be read: " <>
+          Exception.format_banner(kind, reason)
+      )
+  end
 
   @doc "Removes the files of these pictures of sites."
   def remove_pictures(ids), do: Enum.each(ids, &ImageFile.drop/1)

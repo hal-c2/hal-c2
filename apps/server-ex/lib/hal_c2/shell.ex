@@ -910,13 +910,15 @@ defmodule HalC2.Shell do
 
   defp with_defaults(_id, kind_row, _providers, _sandbox_machines), do: kind_row
 
-  # Kept only while its provider is still on for the project: settings can have turned
-  # it off since, while this MC was down or before the provider list was read.
+  # Kept only while its provider is still on for the project and the user has not hidden the
+  # model: settings can have changed since, while this MC was down or before the provider
+  # list was read.
   defp kept_selection(id) do
     with [{_, {"project", row}}] <- :ets.lookup(@table, {node(), id}),
-         {:ok, %{"instanceId" => instance}} = kept when is_binary(instance) <-
+         {:ok, %{"instanceId" => instance} = selection} = kept when is_binary(instance) <-
            HalC2.Orchestration.NewThread.row_default(row) do
-      if HalC2.Settings.provider_on?(id, instance), do: kept, else: :error
+      hidden? = HalC2.Settings.ModelPreferences.hidden?(HalC2.Settings.settings(), selection)
+      if HalC2.Settings.provider_on?(id, instance) and not hidden?, do: kept, else: :error
     else
       {:ok, nil} -> {:ok, nil}
       _ -> :error

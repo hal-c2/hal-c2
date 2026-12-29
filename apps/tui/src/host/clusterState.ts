@@ -67,6 +67,8 @@ export function createClusterController(ctx: {
   readonly restingMode: () => TuiMode;
   readonly copyToClipboard: ((text: string) => boolean) | undefined;
   readonly publish: (state: TuiClusterState) => void;
+  /** The user took the machine `id` out of the cluster: it is gone, not only out of reach. */
+  readonly removed?: (id: string) => void;
 }) {
   const { client, store } = ctx;
   let current = NO_CLUSTER_STATE;
@@ -117,13 +119,19 @@ export function createClusterController(ctx: {
     );
   };
 
-  const change = (promise: Promise<ClusterStatus>, success: string, failure: string) => {
+  const change = (
+    promise: Promise<ClusterStatus>,
+    success: string,
+    failure: string,
+    done?: () => void,
+  ) => {
     generation += 1;
     void track(
       promise.then(
         (status) => {
           set({ status, error: null });
           store.setStatus(success, "success");
+          done?.();
         },
         (error: unknown) => {
           store.setStatus(`${failure}: ${errorText(error)}`, "error");
@@ -242,7 +250,12 @@ export function createClusterController(ctx: {
           const id = field("id");
           if (typeof id !== "string") return true;
           const label = members().find((member) => member.id === id)?.label ?? id;
-          change(client.clusterRemove(id), `Removed ${label} from the cluster.`, "Remove failed");
+          change(
+            client.clusterRemove(id),
+            `Removed ${label} from the cluster.`,
+            "Remove failed",
+            () => ctx.removed?.(id),
+          );
           return true;
         }
         default:

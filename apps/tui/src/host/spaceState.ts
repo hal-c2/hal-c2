@@ -32,7 +32,6 @@ import {
   type SpaceDeck,
   type SpaceFilesListResult,
   type SpaceFilesScanResult,
-  type SpaceId,
   type SpaceImage,
   type SpaceImageProvidersResult,
   type SpaceListResult,
@@ -41,7 +40,6 @@ import {
   type SpacePageAgentTarget,
   type SpacePageFile,
   type SpacePageHistoryResult,
-  type SpacePageId,
   type SpacePageOpenFileResult,
   type SpacePageSchedule,
   type SpacePageVersion,
@@ -49,7 +47,6 @@ import {
   type SpaceDeadLinksResult,
   type SpacePageLinksResult,
   type SpaceSearchResult,
-  type SpaceSite,
   type SpaceSlide,
   spaceStreamId,
   WS_METHODS,
@@ -73,7 +70,6 @@ import type { AskSpec } from "./askState.ts";
 import type { ComposerPage, PagePrompt, PickRequest } from "./composerState.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import { scheduleLabel } from "./sections/scheduledTasks.ts";
-import { loopbackHost } from "../thisMachine.ts";
 import { wrapWords } from "./settingsSections.ts";
 import { agentLine, agentWait, type SpaceThread } from "./spaceAgentLine.ts";
 import { type AskedOn, createSpaceAgents } from "./spaceAgents.ts";
@@ -96,6 +92,9 @@ import { createSpaceImageView, pageImageAddress, type TuiSpaceImage } from "./sp
 import { indentSteps } from "./spaceListIndent.ts";
 import { createSpaceMachines, type SpaceClient } from "./spaceMachines.ts";
 import { createSpacePageCopy } from "./spacePageCopy.ts";
+import { createSpaceSites } from "./spaceSites.ts";
+import { createSpaceSlideImages } from "./spaceSlideImage.ts";
+import { createSpacePresence } from "./spacePresence.ts";
 import { pageSections, type SpaceSection } from "./spaceSections.ts";
 import type { CellPixels } from "./timelineState.ts";
 import {
@@ -284,6 +283,8 @@ export interface SpaceController {
   readonly threadsChanged: () => void;
   /** The connection is down: who is on the page is unknown until the MC's next frame. */
   readonly connectionLost: () => void;
+  /** The user took the machine out of the cluster: what is remembered of its projects goes. */
+  readonly machineRemoved: (environmentId: string) => void;
   readonly commands: () => ReadonlyArray<SpaceCommand>;
   /**
    * Whether the MC counts a project's file as Space content, as it last said. The
@@ -312,9 +313,9 @@ const CLOSED: TuiSpaceState = {
 const HINTS: Record<TuiSpaceView, string> = {
   spaces: "  ⏎ open · n new · e rename · d delete · esc close",
   pages:
-    "  ⏎ open, expand a project · / search · b links · K dead links · n new · s new deck · S deck from page · a subpage · e rename · m move · d trash · r restore · D delete · p present a deck, publish a page · i import · t from thread · h history · C copy into a Space · v images · esc back",
+    "  ⏎ open, expand a project · / search · b links · K dead links · n new · s new deck · S deck from page · a subpage · e rename · m move · d trash · r restore · D delete · p present a deck, publish a page · L publish either · i import · t from thread · h history · C copy into a Space · v images · esc back",
   page: "  ⏎ edit, open a section, see an image · . block menu · tab indent · w copy a block · / search · b links · K dead links · n add · g chart · c comment · x tick/resolve · m move · d delete · l link · u update · y copy · C copy into a Space · S deck · p publish · h history · v images · A ask an agent · f its file · esc back",
-  deck: "  ⏎ edit · n add · w copy unsaved text · m move · d delete · p present · r restore · v images · A ask an agent · esc back",
+  deck: "  ⏎ edit · n add · w copy unsaved text · m move · d delete · i its image · p present · L publish · r restore · v images · A ask an agent · esc back",
   present: "  → next · ← back · pgup/pgdn scroll · esc leave",
   images: "  ⏎ see it · n generate · i add a file · d trash · r restore · D delete · esc back",
   image: "  esc or a click back",
@@ -358,10 +359,6 @@ const bodyToField = (body: string) => body.replaceAll("\\", "\\\\").replaceAll("
 /** What `bodyToField` wrote, or typed: a backslash before anything else stays a backslash. */
 const bodyFromField = (text: string) =>
   text.replace(/\\([\\n])/g, (_, escaped) => (escaped === "n" ? "\n" : "\\"));
-
-export const SITE_BEHIND_HINT = "Edited since it was published · p publishes again";
-export const SITE_LOCAL_ONLY_HINT =
-  "Only this machine can open this link · P publishes over Tailscale";
 
 /** Code in a fence longer than any fence inside it, as the desktop draws a code block. */
 const fenced = (code: string, language: string) => {
@@ -527,9 +524,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     chosenIn.set(spaceId, chosen);
     return chosen;
   };
-  let viewersOf: string | null = null;
-  let viewers = "";
-  let unsubscribeViewers: (() => void) | null = null;
+  const presence = createSpacePresence({
+    nowMs: options.nowMs ?? Date.now,
+    changed: () => publish(),
+  });
   // The rows the last publish had room for, which a move or a page up or down steps within.
   let rowsOnShow = 1;
   /** The body line as last published. */
@@ -541,7 +539,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   // The level the images were opened from, where Esc goes back to.
   let imagesFrom: "pages" | "page" | "deck" = "pages";
   // The level an image was asked for on, where Esc goes back to.
-  let imageFrom: "page" | "version" | "images" = "page";
+  let imageFrom: "page" | "version" | "images" | "deck" | "present" = "page";
   const imageView = createSpaceImageView({
     load: (url) => machines.of(spaceId ?? "").client.getAttachmentImage(url, url),
     explain: (error) => oneLine(refusalText(error)),
@@ -692,8 +690,6 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       .filter((block) => block.pageId === id)
       .toSorted(byOrder);
   /** The site a page is published as, if it is. */
-  const siteOf = (id: string | null): SpaceSite | undefined =>
-    (entitiesOf(space, "site") as unknown as SpaceSite[]).find((site) => site.pageId === id);
   const commentsOf = (id: string): SpaceComment[] =>
     (entitiesOf(space, "comment") as unknown as SpaceComment[]).filter(
       (comment) => comment.pageId === id,
@@ -1054,6 +1050,23 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     return rows;
   };
 
+  /** A block's rows with who else is there after its last one, or below when that is full. */
+  const markedRows = (rows: TuiSpaceRow[], others: string | undefined): TuiSpaceRow[] => {
+    const last = rows.at(-1);
+    if (!others || !last) return rows;
+    const bg = last.selected ? { bg: palette.selectedBg } : {};
+    const beside = `  ◂ ${others}`;
+    const fits = Bun.stringWidth(last.text) + Bun.stringWidth(beside) <= width();
+    const said = fits ? beside : clip(`  ${beside}`, width());
+    const mark = chunk(said, { fg: palette.accent, ...bg });
+    return fits
+      ? [
+          ...rows.slice(0, -1),
+          { ...last, text: `${last.text}${said}`, line: { chunks: [...last.line.chunks, mark] } },
+        ]
+      : [...rows, { ...last, text: said, line: styled(mark), first: false, above: false }];
+  };
+
   /**
    * A block's rows. `item` is where the block sits in its list, from `listItems` over the
    * page's blocks, and `section` the collapsed section it opens or ends (`pageSections`).
@@ -1357,6 +1370,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       slide.body === ""
         ? []
         : slide.body.split("\n").flatMap((line) => wrapWords(line === "" ? " " : line, room));
+    const image = slideImages.text(slide);
+    if (image !== null) body.push(...wrapWords(image, room));
     return [
       {
         key,
@@ -1393,23 +1408,18 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       first: true,
     });
     const lines = slide.body === "" ? [] : slide.body.split("\n");
+    const image = slideImages.text(slide);
     return [
       row(slide.title || UNTITLED, { fg: palette.accent, bold: true }),
       row(" ", { fg: palette.text }),
       ...lines
         .flatMap((line) => wrapWords(line === "" ? " " : line, width()))
         .map((line) => row(line, { fg: palette.text })),
-    ];
-  };
-
-  /** What the open page says about its site: the link, and what the reader would miss. */
-  const siteRows = (id: string): TuiSpaceRow[] => {
-    const site = siteOf(id);
-    if (!site) return [];
-    return [
-      label(`Site: ${site.url}`),
-      ...(site.behind ? [label(SITE_BEHIND_HINT)] : []),
-      ...(site.localOnly ? [label(SITE_LOCAL_ONLY_HINT)] : []),
+      ...(image === null
+        ? []
+        : wrapWords(`${image} · v shows it`, width()).map((line) =>
+            row(line, { fg: palette.dim }),
+          )),
     ];
   };
 
@@ -1558,6 +1568,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       const slides = slidesOf(deckId);
       const unsaved = draftRows(deckId ?? "", new Set(slides.map((slide) => slide.id)));
       return [
+        ...sites.lines("deck", deckId).map(label),
         ...slides.flatMap((slide, index) => [
           ...slideRows(slide, index),
           ...(unsaved.get(slide.id) ?? []).map(draftRow),
@@ -1590,7 +1601,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const rows: TuiSpaceRow[] = [
       ...(open ? fileRows(open) : []),
       ...(open ? updateRows(open) : []),
-      ...siteRows(id),
+      ...sites.lines("page", id).map(label),
     ];
     const decorateHighlighted = (blockRowList: TuiSpaceRow[], blockId: string): TuiSpaceRow[] => {
       if (highlightedBlockId !== blockId) return blockRowList;
@@ -1614,9 +1625,13 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       new Set(blocks.flatMap((block) => (sections.hidden.has(block.id) ? [] : [block.id]))),
     );
     const agent = agentOfPage(pageId);
+    const others = presence.marks(blocks, sections.hidden);
     for (const [index, block] of blocks.entries()) {
       if (sections.hidden.has(block.id)) continue;
-      const drawn = blockRows(block, items[index], sections.at.get(block.id));
+      const drawn = markedRows(
+        blockRows(block, items[index], sections.at.get(block.id)),
+        others.get(block.id),
+      );
       rows.push(...decorateHighlighted(drawn, block.id));
       for (const draft of unsaved.get(block.id) ?? []) rows.push(draftRow(draft));
       rows.push(...commentRows(said.get(block.id) ?? [], agent));
@@ -1674,7 +1689,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         const position = `${shownIndex + 1} / ${slidesOf(deckId).length}`;
         return `present · ${deck?.title ?? ""} · ${position}`;
       }
-      return `deck · ${deck?.title ?? ""}${deck?.trashedAt ? " · in the trash" : ""}${on}`;
+      return `deck · ${deck?.title ?? ""}${deck?.trashedAt ? " · in the trash" : ""}${sites.titled("deck", deckId)}${on}`;
     }
     if (view === "images") return `images · ${name}`;
     if (view === "image") return `image · ${oneLine(imageView.name())}`;
@@ -1688,9 +1703,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     }
     const from = page?.sourceThreadId ? ` · from ${threadTitle(page.sourceThreadId)}` : "";
     const bin = page && !isLive(page) ? " · in the trash" : "";
-    const site = siteOf(pageId);
-    const published = site ? (site.behind ? " · published, behind" : " · published") : "";
-    return `page · ${page?.title ?? ""}${from}${bin}${published}${on}`;
+    return `page · ${page?.title ?? ""}${from}${bin}${sites.titled("page", pageId)}${on}`;
   };
 
   const feedState = (): { status: TuiSpaceState["status"]; message: string } => {
@@ -1760,7 +1773,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     }
     settlePendingReveal();
     settleSelection();
+    if (view === "page" && space.ready) presence.at(anchorBlock());
     const rows = allRows();
+    const viewers = presence.viewers();
     let { status, message } = feedState();
     if (status === "ready" && view === "search") {
       if (searchState?.failed) {
@@ -1866,27 +1881,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   // Being subscribed is being on the page, so only while the page shows.
   const followViewers = () => {
     const page = open && view === "page" && spaceId !== null && !spaceAway ? pageId : null;
-    const wanted = page === null ? null : JSON.stringify([spaceId, page]);
-    if (wanted === viewersOf) return;
-    unsubscribeViewers?.();
-    unsubscribeViewers = null;
-    viewersOf = wanted;
-    viewers = "";
-    if (page === null) return;
-    let live = true;
-    const at = machines.of(spaceId ?? "");
-    const stop = at.client.subscribeSpacePresence(at.id as SpaceId, page as SpacePageId, (next) => {
-      if (!live) return;
-      const names = next.flatMap((viewer) =>
-        viewer.type === "user" ? viewer.devices : [`the agent of “${viewer.title}”`],
-      );
-      viewers = names.length === 0 ? "" : `Also here: ${names.join(", ")}`;
-      publish();
+    presence.follow(page === null ? null : JSON.stringify([spaceId, page]), () => {
+      const at = machines.of(spaceId ?? "");
+      return { client: at.client, spaceId: at.id, pageId: page ?? "" };
     });
-    unsubscribeViewers = () => {
-      live = false;
-      stop();
-    };
   };
 
   const followSpaces = () => {
@@ -1964,7 +1962,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       view === "page" ||
       view === "history" ||
       view === "version" ||
-      (view === "image" && imageFrom !== "images") ||
+      (view === "image" && (imageFrom === "page" || imageFrom === "version")) ||
       showingPageLinks;
     const watchedPageId = showingPageLinks ? (linksState?.pageId ?? null) : pageId;
     if (onPage && space.ready && !pageById(watchedPageId)) {
@@ -1999,13 +1997,13 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         }, linksRefreshMs);
       }
     }
-    if ((view === "deck" || view === "present") && space.ready && !deckById(deckId)) {
+    const deckLevel = view === "image" ? imageFrom : view;
+    if ((deckLevel === "deck" || deckLevel === "present") && space.ready && !deckById(deckId)) {
       deckId = null;
       generation += 1;
       view = "pages";
       top = 0;
-    }
-    if (view === "present") followShownSlide();
+    } else if (deckLevel === "present") followShownSlide();
     publish();
   };
 
@@ -2095,14 +2093,15 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   };
 
   /** Shows a deck's first slide, or says why it cannot. */
-  const present = () => {
+  /** The open deck, or the one selected in the tree. */
+  const deckInView = (): string | null => {
+    if (view === "deck") return deckId;
     const entry = selectedEntry();
-    const id =
-      view === "deck"
-        ? deckId
-        : entry?.kind === "deck" || entry?.kind === "decktrash"
-          ? entry.id
-          : null;
+    return entry?.kind === "deck" || entry?.kind === "decktrash" ? entry.id : null;
+  };
+
+  const present = () => {
+    const id = deckInView();
     if (id === null) {
       options.status("Select a deck to present it.", "info");
       return;
@@ -2141,7 +2140,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
 
   /** Shows an image, asked for by the user: nothing on a page is fetched before that. */
   const showImage = (name: string, url: () => Promise<string>) => {
-    if (view !== "page" && view !== "version" && view !== "images") return;
+    if (!["page", "version", "images", "deck", "present"].includes(view)) return;
     if (!options.drawsImages) {
       options.status(
         "This terminal cannot draw images; the desktop and the phone show them.",
@@ -2149,7 +2148,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       );
       return;
     }
-    imageFrom = view;
+    imageFrom = view as typeof imageFrom;
     view = "image";
     imageView.show(name, url);
     publish();
@@ -2806,6 +2805,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     selectKey(key);
     if (selected[view] !== key) return;
     if (view === "images" && before === key) activate();
+    if (view === "deck" && before === key && selectedSlide()?.imageId) {
+      slideImages.see(selectedSlide());
+    }
     if (view !== "page" && view !== "version") return;
     const block = selectedBlock();
     if (!block || toggleBlockSection(block)) return;
@@ -3126,6 +3128,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       value: escaped ? bodyToField(typed.text) : typed.text,
       // As written, spaces and all: a source line's indent is part of its Markdown.
       untrimmed: escaped,
+      onEdit: () => {
+        if (typed.blockId !== null && typed.pageId === pageId) presence.typed(typed.blockId);
+      },
+      onClose: presence.typedLast,
       onSubmit: (answer) => {
         saveField({ ...typed, text: escaped ? bodyFromField(answer) : answer }, shown);
         then?.();
@@ -3874,71 +3880,49 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     pageCopy.copy({ spaceId, pageId: page.id, title: page.title || UNTITLED });
   };
 
-  const publishSite = (tailscale: boolean) => {
-    const page = pageInView();
-    if (page === null) {
-      options.status("Open or select a page to publish it as a site.", "info");
-      return;
-    }
-    const title = pageById(page)?.title ?? "the page";
-    // A link made on loopback is no use to anyone else, so the address that reached
-    // this MC goes along, as for a pairing link. Tailscale names its own, and so does another
-    // machine, which is not at this one's address.
-    const origin = elsewhere() === null ? (options.origin ?? "") : "";
-    const reachable = origin !== "" && !loopbackHost(new URL(origin).hostname);
-    void send<{ site: SpaceSite }>(WS_METHODS.spacePagePublish, {
-      spaceId,
-      pageId: page,
-      ...(tailscale ? { tailscale: true } : reachable ? { baseUrl: origin } : {}),
-    }).then((result) => {
-      if (result) options.status(`Published “${title}” at ${result.site.url}`, "info");
-    });
+  const selectedSlide = (): SpaceSlide | undefined => {
+    const entry = selectedEntry();
+    return entry?.kind === "slide"
+      ? slidesOf(deckId).find((slide) => slide.id === entry.id)
+      : undefined;
   };
 
-  const copySiteLink = () => {
-    const site = siteOf(pageInView());
-    if (!site) {
-      options.status("This page is not published.", "info");
-      return;
-    }
-    if (options.copy?.(site.url) === true) options.status("Site link copied.", "info");
-    else options.status("This terminal cannot reach the clipboard.", "warning");
-  };
+  const slideImages = createSpaceSlideImages({
+    images,
+    show: showSpaceImage,
+    now: (slide) => slidesOf(slide.deckId).find((candidate) => candidate.id === slide.id),
+    spaceId: () => spaceId,
+    send,
+    status: (text, kind) => options.status(text, kind),
+    menu: options.menu,
+  });
 
-  const unpublishSite = () => {
-    const page = pageInView();
-    if (!siteOf(page)) {
-      options.status("This page is not published.", "info");
-      return;
-    }
-    void send(WS_METHODS.spacePageUnpublish, { spaceId, pageId: page }).then((result) => {
-      if (result) options.status("Unpublished: the link no longer opens.", "info");
-    });
-  };
+  const sites = createSpaceSites({
+    spaceId: () => spaceId,
+    entities: (kind) => entitiesOf(space, kind),
+    inView: () => {
+      const page = pageInView();
+      if (page !== null)
+        return { kind: "page", id: page, title: pageById(page)?.title ?? "the page" };
+      const deck = deckInView();
+      return deck === null
+        ? null
+        : { kind: "deck", id: deck, title: deckById(deck)?.title ?? "the deck" };
+    },
+    origin: () => (elsewhere() === null ? (options.origin ?? "") : ""),
+    send,
+    status: (text, kind) => options.status(text, kind),
+    copy: (text) => options.copy?.(text) === true,
+  });
 
   /** `p`: presents the deck in view or selected, and publishes a page. */
   const presentOrPublish = () => {
     const kind = selectedEntry()?.kind;
     if (view === "page" || (view === "pages" && kind !== "deck" && kind !== "decktrash")) {
-      publishSite(false);
+      sites.publish(false);
     } else {
       present();
     }
-  };
-
-  /** The palette's way to what p, P, Y and u do on the page in view. */
-  const siteCommands = (): Array<{ title: string; action: string }> => {
-    const site = siteOf(pageInView());
-    return [
-      { title: site ? "Publish again" : "Publish as a site", action: "space.publish" },
-      { title: "Publish over Tailscale", action: "space.publishTailscale" },
-      ...(site
-        ? [
-            { title: "Copy site link", action: "space.copySiteLink" },
-            { title: "Unpublish", action: "space.unpublish" },
-          ]
-        : []),
-    ];
   };
 
   const addImageFile = () => {
@@ -4087,6 +4071,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const id = spaceId;
     if (view === "images") {
       addImageFile();
+      return;
+    }
+    if (view === "deck") {
+      slideImages.choose(selectedSlide());
       return;
     }
     if (view !== "pages" || id === null) return;
@@ -4364,6 +4352,16 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     publish();
   };
 
+  const machineRemoved = (environmentId: string) => {
+    // "" is this machine, which has none taken out.
+    const gone = [...expandedSections].filter(
+      (id) => environmentId !== "" && machineOfProject(id) === environmentId,
+    );
+    if (gone.length === 0) return;
+    for (const id of gone) expandedSections.delete(id);
+    rememberSections();
+  };
+
   /** Expands or collapses a project's section, or a folder in it (`<projectId>|<path>`). */
   const toggleSection = (id: string) => {
     if (!expandedSections.delete(id)) expandedSections.add(id);
@@ -4553,6 +4551,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     "space.back": () => stepSlide(-1),
     "space.pageUp": () => scrollSlide(-1),
     "space.pageDown": () => scrollSlide(1),
+    "space.images": () => slideImages.see(slidesOf(deckId)[shownIndex]),
     "space.leave": leavePresenter,
   };
 
@@ -4747,10 +4746,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     "space.export": onPages(exportMarkdown),
     "space.copyPage": onPages(copyPage),
     "space.openMadePage": onPages(pageCopy.openMade),
-    "space.publish": onPages(() => publishSite(false)),
-    "space.publishTailscale": onPages(() => publishSite(true)),
-    "space.copySiteLink": onPages(copySiteLink),
-    "space.unpublish": onPages(unpublishSite),
+    "space.publish": onPages(() => sites.publish(false)),
+    "space.publishTailscale": onPages(() => sites.publish(true)),
+    "space.copySiteLink": onPages(sites.copyLink),
+    "space.unpublish": onPages(sites.unpublish),
     "space.import": onPages(importMarkdown),
     "space.fromThread": onPages(fromThread),
     "space.update": onPages(pageUpdate),
@@ -4822,10 +4821,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       if (agent && agentLine(agent, options.threads()) !== messageShown) publish();
     },
     connectionLost: () => {
-      if (viewers === "") return;
-      viewers = "";
-      publish();
+      const known = presence.viewers() !== "";
+      presence.lost();
+      if (known) publish();
     },
+    machineRemoved,
     commands: () => {
       const entries: SpaceCommand[] = [
         {
@@ -4877,7 +4877,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           { title: "New deck", action: "space.newDeck" },
           { title: "Make a deck from page", action: "space.deckFromPage" },
           { title: "Present deck", action: "space.present" },
-          ...siteCommands(),
+          ...sites.commands(),
           { title: "Images in this Space", action: "space.images" },
         );
       } else if (view === "deck") {
@@ -4886,8 +4886,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           { title: "Edit slide", action: "space.edit" },
           { title: "Move slide", action: "space.move" },
           { title: "Delete slide", action: "space.delete" },
+          { title: "Slide's image", keywords: "picture put see", action: "space.import" },
           { title: "Present deck", action: "space.present" },
           { title: "Restore deck from the trash", action: "space.restore" },
+          ...sites.commands(),
           { title: "Images in this Space", action: "space.images" },
           ...agents.commands(),
         );
@@ -4895,6 +4897,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         entries.push(
           { title: "Next slide", action: "space.next" },
           { title: "Previous slide", action: "space.previous" },
+          { title: "See the slide's image", action: "space.images" },
           { title: "Leave the presenter", action: "space.leave" },
         );
       } else if (view === "images") {
@@ -4960,7 +4963,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           { title: "Search Space", action: "space.search" },
           { title: "Page links & backlinks", action: "space.links" },
           { title: "Dead links in Space", action: "space.deadLinks" },
-          ...siteCommands(),
+          ...sites.commands(),
           { title: "Images in this Space", action: "space.images" },
         );
         if (pageById(pageId)?.file) {
@@ -4984,8 +4987,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     dispose: () => {
       stopDiagrams();
       stopCodeColours();
-      unsubscribeViewers?.();
-      unsubscribeViewers = null;
+      presence.follow(null, () => ({ client, spaceId: "", pageId: "" }));
       unsubscribeSpaces?.();
       unsubscribeSpaces = null;
       clearHighlight();
