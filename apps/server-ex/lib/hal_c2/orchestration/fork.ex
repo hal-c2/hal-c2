@@ -496,7 +496,7 @@ defmodule HalC2.Orchestration.Fork do
       for {kind, id, entity} <- StreamState.rows(state),
           (kind == "run" and Map.has_key?(runs, id)) or
             (kind in @history and Map.has_key?(runs, entity["runId"])) or
-            merged_into?(runs, kind, entity) or
+            told?(runs, kind, entity) or
             imported?(origin, kind, entity) or
             (kind == "checkpoint-scope" and MapSet.member?(scopes, id)) do
         entity =
@@ -535,11 +535,13 @@ defmodule HalC2.Orchestration.Fork do
   end
 
   # What was merged back into a copied run is part of what that run was told, for
-  # `HalC2.Orchestration.Handoff` to hand on with it. How it was merged stays in the source.
-  defp merged_into?(runs, "context-handoff", %{"strategy" => "fork_delta_summary"} = handoff),
-    do: Map.has_key?(runs, handoff["targetRunId"])
+  # `HalC2.Orchestration.Handoff` to hand on with it, as what a side chat heard of its parent
+  # is. How it was merged stays in the source.
+  defp told?(runs, "context-handoff", %{"strategy" => strategy} = handoff)
+       when strategy in ["fork_delta_summary", "manual_context"],
+       do: Map.has_key?(runs, handoff["targetRunId"])
 
-  defp merged_into?(_runs, _kind, _entity), do: false
+  defp told?(_runs, _kind, _entity), do: false
 
   # The copied run with the driver that ran it (`Handoff` tells a native `/clear` by it): its
   # provider thread, which says so, stays in the source. A copy of a copy keeps what the

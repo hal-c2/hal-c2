@@ -42,7 +42,7 @@ defmodule HalC2.Orchestration.Handoff do
   """
 
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{ContinuationRetry, Entities, LiveSession, SelectionChange}
+  alias HalC2.Orchestration.{ContinuationRetry, Entities, LiveSession, SelectionChange, SideChat}
   alias HalC2.Projection.BackgroundWork
   alias HalC2.StreamState
 
@@ -145,6 +145,8 @@ defmodule HalC2.Orchestration.Handoff do
       provider_thread == nil or get_in(provider_thread, ["nativeThreadRef", "nativeId"]) == nil
 
     {moved, moved_changes} = moved(state)
+    {beside, beside_changes} = beside(state, ids, ordinal, at)
+    moved = if beside, do: {:side_chat, moved, beside}, else: moved
     {restart, restart_changes} = restart_note(state, ids)
 
     marked? = (shared || %{})["unconfirmedRunId"] != nil
@@ -349,7 +351,7 @@ defmodule HalC2.Orchestration.Handoff do
               do: goes_on(state, provider_thread),
               else: []
             ) ++
-            moved_changes ++ restart_changes ++ legacy_changes ++ [mark],
+            moved_changes ++ beside_changes ++ restart_changes ++ legacy_changes ++ [mark],
           &is_nil/1
         )
     }
@@ -910,6 +912,44 @@ defmodule HalC2.Orchestration.Handoff do
       _ ->
         {nil, []}
     end
+  end
+
+  # The first message of a side chat that reaches its agent brings what its parent did
+  # since (`SideChat.digest/1`), read now; the run's `manual_context` handoff records it, for
+  # the conversations that come after (`given_with/2`), and makes no mark in the timeline.
+  # With every such run rewound, the next is told what the last was: the parent is not read
+  # again then, as its own next run may be reading this thread's work (`fork_work/2`).
+  defp beside(state, ids, ordinal, at) do
+    thread = state |> StreamState.list("thread") |> List.first()
+
+    if SideChat.side_chat?(thread) do
+      told =
+        state
+        |> SideChat.own_runs()
+        |> Enum.filter(&(&1["id"] != ids.run and sent?(&1) and not unread?(state, &1)))
+
+      if Enum.all?(told, &(&1["status"] == "rolled_back")) do
+        text = told_beside(state, told) || SideChat.digest(thread)
+        id = "context-handoff:side-chat:#{ids.run}"
+        none = %{"id" => nil, "targetThreadId" => ids.thread}
+        {text, [handoff(id, none, ids, {1, ordinal - 1}, "manual_context", text, at)]}
+      else
+        {nil, []}
+      end
+    else
+      {nil, []}
+    end
+  end
+
+  defp told_beside(state, runs) do
+    told = Map.new(runs, &{&1["id"], &1["ordinal"]})
+
+    for(
+      {run, {:beside, text}} <- given_with(state, runs),
+      do: {told[run], text}
+    )
+    |> Enum.max(fn -> {0, nil} end)
+    |> elem(1)
   end
 
   # The first run after a restart, or the end of a session whose process had died, ended
@@ -2021,7 +2061,8 @@ defmodule HalC2.Orchestration.Handoff do
       last = runs[transfer["sourcePoint"]["runId"]]
       to = last["ordinal"] || 0
       from = get_in(runs, [get_in(transfer, ["basePoint", "runId"]), "ordinal"]) || 0
-      text = transcript(fork, to + 1, from, max_chars)
+      # What a side chat was told of its parent, the parent knows.
+      text = transcript(fork, to + 1, from, max_chars, beside: false)
       title = get_in(StreamState.get(fork, "thread"), [fork_id, "title"]) || fork_id
 
       cond do
@@ -2100,15 +2141,18 @@ defmodule HalC2.Orchestration.Handoff do
     end
   end
 
-  # What was merged back into each of `runs`, by its id, as its agent was given it. One
-  # whose agent never got it is no part of the run: the merge waits (`merges_waiting/2`).
-  defp merged_into(state, runs) do
+  # What each of `runs` was given with its message, by its id, as its agent got it: what was
+  # merged back into it (`:merged`), and what a side chat was told of its parent (`:beside`).
+  # One whose agent never got it is no part of the run: the merge waits (`merges_waiting/2`).
+  defp given_with(state, runs) do
     runs = for run <- runs, not unread?(state, run), into: MapSet.new(), do: run["id"]
+    kinds = %{"fork_delta_summary" => :merged, "manual_context" => :beside}
 
-    for %{"strategy" => "fork_delta_summary", "targetRunId" => run, "summaryText" => text} <-
+    for %{"strategy" => strategy, "targetRunId" => run, "summaryText" => text} <-
           StreamState.list(state, "context-handoff"),
+        kind = kinds[strategy],
         run in runs and text not in [nil, ""],
-        do: {run, text}
+        do: {run, {kind, text}}
   end
 
   # The whole thread before run `ordinal`, as a new conversation takes it, from the
@@ -2263,7 +2307,12 @@ defmodule HalC2.Orchestration.Handoff do
   def transcript(state, ordinal, after_ordinal \\ 0, max_chars \\ @max_chars, opts \\ []) do
     running? = opts[:running] == true
     captured? = Keyword.get(opts, :captured, true)
-    keep = %{captured?: captured?, cleared?: Keyword.get(opts, :cleared, false)}
+
+    keep = %{
+      captured?: captured?,
+      cleared?: Keyword.get(opts, :cleared, false),
+      given: if(Keyword.get(opts, :beside, true), do: [:merged, :beside], else: [:merged])
+    }
 
     transcript_of(state, ordinal, after_ordinal, max_chars, keep, fn run ->
       finished?(run) or (running? and run["status"] == "running")
@@ -2276,7 +2325,7 @@ defmodule HalC2.Orchestration.Handoff do
   defp missed(state, provider_thread, ordinal, after_ordinal) do
     own = provider_thread["id"]
 
-    keep = %{captured?: true, cleared?: false}
+    keep = %{captured?: true, cleared?: false, given: [:merged, :beside]}
 
     transcript_of(state, ordinal, after_ordinal, max_chars(), keep, fn run ->
       finished?(run) and
@@ -2329,9 +2378,15 @@ defmodule HalC2.Orchestration.Handoff do
       |> Enum.group_by(&elem(&1, 0), fn {_run, _at, kind, value} -> {kind, value} end)
 
     # What was published says nothing of where the work was done (`keep.captured?`).
-    merged =
+    given =
       if keep.captured?,
-        do: state |> merged_into(runs) |> Enum.group_by(&elem(&1, 0), &elem(&1, 1)),
+        do:
+          for(
+            {run, {kind, _text} = text} <- given_with(state, runs),
+            kind in keep.given,
+            do: {run, text}
+          )
+          |> Enum.group_by(&elem(&1, 0), &elem(&1, 1)),
         else: %{}
 
     since =
@@ -2354,7 +2409,7 @@ defmodule HalC2.Orchestration.Handoff do
         ordinal: run["ordinal"],
         provider: run["providerInstanceId"],
         status: unread(state, run) || run["status"],
-        entries: with_merged(entries, merged[run["id"]]),
+        entries: with_given(entries, given[run["id"]]),
         files: files |> Enum.flat_map(&elem(&1, 1)) |> changed(folders)
       }
     end)
@@ -2362,12 +2417,16 @@ defmodule HalC2.Orchestration.Handoff do
     |> history(max_chars)
   end
 
-  # The work merged into a run came with the message that opened it.
-  defp with_merged(entries, nil), do: entries
+  # The work merged into a run came with the message that opened it, as what a side chat is
+  # told of its parent did.
+  defp with_given(entries, nil), do: entries
 
-  defp with_merged(entries, texts) do
+  defp with_given(entries, texts) do
     {opener, rest} = Enum.split(entries, 1)
-    opener ++ [{:merged, merged_work(Enum.join(texts, "\n\n"))} | rest]
+    merged = for {:merged, text} <- texts, do: text
+    merged = if merged == [], do: [], else: [merged_work(Enum.join(merged, "\n\n"))]
+    beside = for {:beside, text} <- texts, do: text
+    opener ++ [{:merged, Enum.join(beside ++ merged, "\n\n")} | rest]
   end
 
   # A row's part of the history as `{run, at, kind, value}`, if it has one. A bare
@@ -3124,6 +3183,13 @@ defmodule HalC2.Orchestration.Handoff do
   defp wrap(nil, "", nil, nil, nil, _order), do: nil
 
   defp wrap(history, merged, moved, legacy, restart, order) do
+    # A side chat hears what its parent did after the history it starts with.
+    {moved, beside} =
+      case moved do
+        {:side_chat, moved, beside} -> {moved, beside}
+        moved -> {moved, nil}
+      end
+
     history =
       history &&
         "<conversation_history>\n#{@history_note}\n\n#{history}\n</conversation_history>"
@@ -3136,6 +3202,7 @@ defmodule HalC2.Orchestration.Handoff do
       legacy && "<imported_history>\n#{legacy}\n</imported_history>"
     ]
     |> Kernel.++(if order == :merged_first, do: [merged, history], else: [history, merged])
+    |> Kernel.++([beside])
     |> Enum.filter(&is_binary/1)
     |> Enum.join("\n\n")
   end

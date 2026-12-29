@@ -5,8 +5,8 @@ defmodule HalC2.Orchestration.SideChat do
   One is made by `thread.fork` with `sideChat: true` (`HalC2.Orchestration.Fork`) and is
   a thread like any other from there, working in its parent's checkout. What sets it
   apart is asked here: it is in no list of its own, its parent's row names it
-  (`rows/2`), its first message brings its agent what the parent did since the point it
-  was forked at (`digest/2`), and it goes with its parent.
+  (`HalC2.Shell`), its first message brings its agent what the parent did since the point it
+  was forked at (`digest/1`), and it goes with its parent.
   """
 
   alias HalC2.{Shell, StreamState}
@@ -114,12 +114,14 @@ defmodule HalC2.Orchestration.SideChat do
   end
 
   @doc """
-  What the agent of a side chat is told with its first message: that it is beside
-  `parent_id`, and what that thread did since run `forked_run` (nil for all it did), newest
-  kept, with the message of the run in progress whatever is cut.
+  What the agent of side chat `thread` is told with its first message: that it is beside its
+  parent, and what that thread did since the run it was forked from (all it did, when it
+  was forked from none), newest kept, with the message of the run in progress whatever is
+  cut.
   """
-  @spec digest(String.t(), String.t() | nil) :: String.t()
-  def digest(parent_id, forked_run) do
+  @spec digest(map) :: String.t()
+  def digest(thread) do
+    {parent_id, forked_run} = {parent(thread), get_in(thread, ["forkedFrom", "runId"])}
     {request, lines} = HalC2.Streams.read(parent_id, &activity(&1, forked_run))
 
     head =
