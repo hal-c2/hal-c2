@@ -307,6 +307,7 @@ export interface TuiCreateThreadInput {
   readonly title: string;
   readonly modelSelection: ModelSelection;
   readonly firstMessage: string;
+  readonly context?: OrchestrationMessageContext | undefined;
   readonly attachments: ReadonlyArray<ChatAttachment | UploadChatImageAttachment>;
   /** Set (with `threadId`) by a caller that asks again after a lost connection. */
   readonly ids?: TuiSendIds | undefined;
@@ -1699,6 +1700,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
               role: "user",
               text: input.firstMessage,
               attachments: [...input.attachments],
+              ...(input.context ? { context: input.context } : {}),
             },
             modelSelection: input.modelSelection,
             titleSeed: TrimmedNonEmptyString.make(input.title),

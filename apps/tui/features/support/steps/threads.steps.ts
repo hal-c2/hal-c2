@@ -4,7 +4,11 @@ import { expect } from "bun:test";
 import { TextAttributes } from "@opentui/core";
 
 import type { TuiAddProjectState } from "../../../src/host/addProjectState.ts";
-import type { TuiNewThreadState, TuiSelectState } from "../../../src/host/composerState.ts";
+import type {
+  TuiComposerState,
+  TuiNewThreadState,
+  TuiSelectState,
+} from "../../../src/host/composerState.ts";
 import type { TuiOverlayState } from "../../../src/host/threadActions.ts";
 import { ansi, THEME } from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
@@ -21,6 +25,7 @@ import {
   type Rect,
 } from "../design.ts";
 import { focusPanel } from "../gitWorld.ts";
+import { thread } from "../fakeClient.ts";
 import { deferred } from "../threadWorld.ts";
 import { hasMcPlugins, republish, turnedOff } from "../mcPluginWorld.ts";
 import { listProjects, mark } from "../projectsWorld.ts";
@@ -67,6 +72,7 @@ import {
   advance,
   findObject,
   geometry,
+  paste,
   pressKey,
   resize,
   settle,
@@ -861,10 +867,11 @@ const COPY_ITEMS: Record<string, string> = {
   path: "Copy path",
   branch: "Copy branch",
   "thread id": "Copy thread ID",
+  "thread ID": "Copy thread ID",
 };
 
 step(
-  /^the user copies the (path|branch|thread id) of "([^"]*)"$/,
+  /^the user copies the (path|branch|thread id|thread ID) of "([^"]*)"$/,
   async (ctx: ThreadsWorld, detail, title) => {
     ctx.subject = title;
     await fromMenu(ctx, title, COPY_ITEMS[detail]!);
@@ -913,6 +920,92 @@ step("the clipboard holds the id of {string}", (ctx: World, title: string) =>
 );
 
 step("the clipboard holds {string}", (ctx: World, value: string) => expectClipboard(ctx, value));
+
+// --- Copying a thread as a reference ------------------------------------------
+
+const PR_URL = "https://github.com/acme/shop/pull/42";
+const referenceTo = (ctx: World, title: string) =>
+  `[${title}](hal-c2://thread/${ENVIRONMENT_ID}/${threadNamed(ctx, title).id})`;
+
+step("the user copies the thread {string} from its menu", async (ctx: World, title: string) => {
+  await fromMenu(ctx, title, "Copy thread");
+  await expectClipboard(ctx, referenceTo(ctx, title));
+});
+
+step("the user pastes into a draft", async (ctx: World) => {
+  await pressKey(ctx, "Ctrl+N");
+  await settle(ctx);
+  await typeText(ctx, "Do the same here");
+  await paste(ctx, ctx.clipboard!.at(-1)!);
+  await settle(ctx);
+});
+
+step("the draft references {string}", async (ctx: World, title: string) => {
+  const { id } = threadNamed(ctx, title);
+  const record = { kind: "thread", environmentId: ENVIRONMENT_ID, threadId: id, title };
+  const chips = () =>
+    (ctx.host!.state.get("composer") as TuiComposerState).contexts.map(({ label }) => label);
+  // It is the message's context, not text, and the agent gets it with the message.
+  expect(chips()).toEqual([title]);
+  expect(await snapshot(ctx)).toContain(title);
+  expect(findObject(ctx, "composerInput").get("text")).toBe("Do the same here");
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+  expect(callsTo(ctx, "createThread").at(-1)?.args[0]).toMatchObject({
+    title: "Do the same here",
+    firstMessage: expect.stringMatching(/^Do the same here\n\n\[.*Tidy logs.*\]\(/),
+    context: { version: 1, records: [record] },
+  });
+
+  // A reply takes one the same way, once however often it is pasted.
+  addThread(ctx, "Fix checkout");
+  change(ctx, () => {});
+  await flush(ctx);
+  await selectThread(ctx, "Fix checkout");
+  const { id: open, projectId } = threadNamed(ctx, "Fix checkout");
+  ctx.fake!.emitThread({ ...thread(), id: open, projectId, title: "Fix checkout" } as never);
+  await settle(ctx);
+  for (let i = 0; i < 2; i += 1) await paste(ctx, referenceTo(ctx, title));
+  await settle(ctx);
+  expect(chips()).toEqual([title]);
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+  expect(JSON.stringify(callsTo(ctx, "sendReply").at(-1)?.args)).toContain(`"threadId":"${id}"`);
+});
+
+step("the user is looking at {string}, which has no pull request", async (ctx: World, title) => {
+  await selectThread(ctx, title);
+  await settle(ctx);
+});
+
+step("the user is looking at {string}, which links a pull request", async (ctx: World, title) => {
+  const link = (url: string, source: string) => ({
+    ...{ host: "github.com", repository: "acme/shop", number: 42, url, source },
+    ...{ linkedAt: "2026-01-01T00:00:00.000Z", stack: null, snapshot: null, notify: [] },
+  });
+  // One the user dismissed is not the thread's any more.
+  Object.assign(threadNamed(ctx, title), {
+    pullRequests: [link(PR_URL, "agent"), link(`${PR_URL}3`, "stack-dismissed")],
+  });
+  change(ctx, () => {});
+  await selectThread(ctx, title);
+  await settle(ctx);
+});
+
+step("the user presses the copy-thread key", async (ctx: World) => {
+  await pressKey(ctx, "Alt+c");
+  await settle(ctx);
+});
+
+step('the user runs "Copy thread" from the palette', (ctx: World) =>
+  chooseCommand(ctx, "Copy thread"),
+);
+
+step("the clipboard holds a reference to {string}", (ctx: World, title: string) =>
+  expectClipboard(ctx, referenceTo(ctx, title)),
+);
+
+step("the clipboard holds the pull request's link", (ctx: World) => expectClipboard(ctx, PR_URL));
 
 // --- Rename -----------------------------------------------------------------
 

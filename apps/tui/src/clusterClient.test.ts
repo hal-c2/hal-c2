@@ -129,6 +129,10 @@ function machine(name: string, status?: () => ClusterStatus) {
       calls.push(`linkPullRequest ${threadId} ${link.number}`);
       return Promise.resolve();
     },
+    unlinkPullRequest: (threadId: string, link: { readonly number: number }) => {
+      calls.push(`unlinkPullRequest ${threadId} ${link.number}`);
+      return Promise.resolve();
+    },
     watchPullRequest: (threadId: string, link: { readonly number: number }, watching: boolean) => {
       calls.push(`watchPullRequest ${threadId} ${link.number} ${watching}`);
       return Promise.resolve();
@@ -923,12 +927,14 @@ describe("makeClusterClient", () => {
       expect(threads.map((thread) => thread.projectId as string)).toEqual([THEIRS]);
       await client.linkPullRequest(beta, link);
       await client.watchPullRequest(beta, link, false);
+      await client.unlinkPullRequest(beta, link);
 
       expect(desktop.calls).toEqual([
         "listPullRequests p1 all tax",
         "linkedThreads p1 42",
         "linkPullRequest beta 42",
         "watchPullRequest beta 42 false",
+        "unlinkPullRequest beta 42",
       ]);
       expect(laptop.calls).toEqual([]);
     });

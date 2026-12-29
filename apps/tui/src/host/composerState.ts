@@ -4,6 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
+  COMPOSER_CONTEXT_LABEL_MAX_CHARS,
   DEFAULT_SERVER_SETTINGS,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   type AssistantCitation,
@@ -60,7 +61,7 @@ import {
 } from "../layout.ts";
 import type { TuiClient, TuiCreateThreadInput, TuiSendIds } from "../connection.ts";
 import { pathLine, printable } from "../controlCharacters.ts";
-import { clip, wrapCells } from "../format.ts";
+import { clip, oneLine, plainLines, wrapCells } from "../format.ts";
 import { CONTINUE_PROMPT, limitedRun } from "../limitedThread.ts";
 import {
   drawnMessageText,
@@ -116,6 +117,7 @@ import {
   type ModelOptionState,
 } from "../models.ts";
 import { withoutFileLinks } from "../fileMentions.ts";
+import { parseThreadReference } from "../threadLinks.ts";
 import {
   matchModels,
   modelChip,
@@ -181,6 +183,7 @@ import { openMentionMenu } from "./mentionMenu.ts";
 import { openPullRequestMenu } from "./pullRequestMenu.ts";
 import { createFallbackDismissals, spentDefaultKey } from "./fallbackDismissals.ts";
 import { composerSurfaceWidth, type TuiMode } from "./layoutState.ts";
+import { linkedThreads } from "./linkedThread.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import { liftItem, nestItem, newLineInList, type EditPrompt } from "./promptLists.ts";
 import { createPromptStash, type PromptStashStore, type StashPrompt } from "./promptStash.ts";
@@ -3941,7 +3944,11 @@ export function createComposer(options: ComposerOptions): Composer {
     const sent = draftFor(NEW_TARGET);
     const { text, images, files = [] } = sent;
     const typed = text.trim();
-    const message = typed;
+    const { context, ...referencing } = messageOf({
+      ...EMPTY_DRAFT,
+      contexts: sent.contexts ?? [],
+    });
+    const message = [typed, referencing.text].filter(Boolean).join("\n\n");
     const modelSelection = newModel();
     const invalid = validateNewThread({
       hasProject: !!project,
@@ -3956,6 +3963,11 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     if (!project || !modelSelection) return;
+    const away = referencedAway(sent, machineOf(project));
+    if (away) {
+      store.setStatus(`Not sent: ${away}`, "error");
+      return;
+    }
     // Everything the request says is settled now: while the thread is placed, the
     // user may open another draft or change a setting.
     const atSubmit = settings;
@@ -3967,10 +3979,11 @@ export function createComposer(options: ComposerOptions): Composer {
     store.setStatus("Creating thread and starting its first turn…", "busy");
     publish();
     const createWorktree = draft.workspaceMode === "new-worktree";
-    // A draft the user tied to this machine, or that inherited a worktree here, starts here.
+    // A draft the user tied to this machine, or that inherited a worktree or references a
+    // thread here, starts here.
     // Its files are uploaded to the MC of the project it was written for.
     const placing =
-      draft.tied || draft.worktreePath !== null || files.length > 0
+      draft.tied || draft.worktreePath !== null || context || files.length > 0
         ? Promise.resolve(project)
         : placeNewThread({
             projects: projects(),
@@ -3995,9 +4008,13 @@ export function createComposer(options: ComposerOptions): Composer {
         ids,
         projectId: placed.id,
         projectCwd: placed.workspaceRoot,
-        title: typed.length > 0 ? truncate(typed) : (files[0]?.name ?? "Image attachment"),
+        title:
+          typed.length > 0
+            ? truncate(typed)
+            : (files[0]?.name ?? sent.contexts?.[0]?.label ?? "Image attachment"),
         modelSelection,
         firstMessage: message,
+        ...(context ? { context } : {}),
         runtimeMode:
           RUNTIME_MODES.indexOf(there) < RUNTIME_MODES.indexOf(runtimeMode) ? there : runtimeMode,
         interactionMode: draft.interactionMode,
@@ -4147,6 +4164,16 @@ export function createComposer(options: ComposerOptions): Composer {
     return !machine || machine === home ? null : machine;
   };
 
+  /** Why a thread the draft references cannot go with it to `machine`, whose agent reads it; or null. */
+  const referencedAway = (draft: DraftContent, machine: string | null): string | null => {
+    const away = (draft.contexts ?? []).find(
+      (record) => record.kind === "thread" && record.environmentId !== machine,
+    );
+    return away
+      ? `${away.label} is a thread on another machine. Remove it from the prompt, then send.`
+      : null;
+  };
+
   /**
    * Why a recovered file cannot go with the message, or null: the thread moved to another
    * machine since, and no message took the file along.
@@ -4156,6 +4183,8 @@ export function createComposer(options: ComposerOptions): Composer {
     const travelled = new Set(
       detail.messages.flatMap((message) => (message.attachments ?? []).map((file) => file.id)),
     );
+    const away = referencedAway(draft, here);
+    if (away) return away;
     const left = (draft.stored ?? []).filter(
       ({ attachment, heldBy }) =>
         heldBy !== null && heldBy !== here && !travelled.has(attachment.id),
@@ -5247,6 +5276,46 @@ export function createComposer(options: ComposerOptions): Composer {
   };
 
   /**
+   * A pasted reference to a thread the prompt's agent can read becomes the message's context.
+   * Any other stays the link it is.
+   */
+  const pasteThread = (text: string): boolean => {
+    const link = parseThreadReference(text);
+    const key = target();
+    if (!link || !key || openPage() || (!newDraft && (options.question?.() ?? null) !== null))
+      return false;
+    const { shell } = store.getState();
+    const found = linkedThreads(shell, options.environmentId?.() ?? null)(link);
+    if (found.kind !== "listed") return false;
+    const project = newProject();
+    const machine = newDraft
+      ? project && machineOf(project)
+      : threadMachine(store.getState().selection?.id ?? "");
+    const contextId = `thread_${link.threadId}`;
+    if (machine !== threadMachine(link.threadId) || !/^[\w-]{1,128}$/.test(contextId)) return false;
+    const label =
+      truncate(oneLine(plainLines(found.thread.title)), COMPOSER_CONTEXT_LABEL_MAX_CHARS - 3) ||
+      "Untitled thread";
+    const record = {
+      version: 1,
+      contextId,
+      kind: "thread",
+      label,
+      environmentId: machine,
+      threadId: link.threadId,
+      title: label,
+    } as KnownComposerContextRecord;
+    setDraft(key, (draft) => ({
+      ...draft,
+      contexts: [
+        ...(draft.contexts ?? []).filter((held) => held.contextId !== record.contextId),
+        record,
+      ],
+    }));
+    return true;
+  };
+
+  /**
    * A paste that names an image: the rest of its text goes in the prompt at once, ahead of what
    * is typed while the image is read, and so does the whole of it when it cannot be attached.
    */
@@ -5874,7 +5943,7 @@ export function createComposer(options: ComposerOptions): Composer {
           return true;
         }
         const text = field(payload, "text");
-        return typeof text === "string" && pastePath(text);
+        return typeof text === "string" && (pasteThread(text) || pastePath(text));
       }
       case "composer.attach": {
         const path = field(payload, "path");

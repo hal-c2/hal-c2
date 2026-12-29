@@ -493,6 +493,8 @@ export function makeClusterClient(
       return { threads: (await client.linkedThreads({ ...ref, projectId })).threads.map(named) };
     },
     linkPullRequest: (threadId, link) => clientForThread(threadId).linkPullRequest(threadId, link),
+    unlinkPullRequest: (threadId, link) =>
+      clientForThread(threadId).unlinkPullRequest(threadId, link),
     watchPullRequest: (threadId, ...rest) =>
       clientForThread(threadId).watchPullRequest(threadId, ...rest),
     pullRequestDetail: async (ref) => {
