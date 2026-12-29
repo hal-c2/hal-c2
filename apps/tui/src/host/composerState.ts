@@ -161,7 +161,13 @@ import {
   WAIT_FOR_UPLOADS,
 } from "./uploads.ts";
 import { formatUpcomingTimestamp, type TimestampFormat } from "../timestampFormat.ts";
-import { fitHint, DEFAULT_KEY_NAMES, keyPair, type KeyNameOf } from "../keymap.ts";
+import {
+  fitHint,
+  DEFAULT_KEY_NAMES,
+  keyPair,
+  type KeyNameOf,
+  SEND_AND_START_NEW,
+} from "../keymap.ts";
 import { THEME, type Palette } from "../theme.ts";
 import { isWorking } from "../timeline.ts";
 import { derivePendingUserInputs } from "../userInput.ts";
@@ -4762,9 +4768,10 @@ export function createComposer(options: ComposerOptions): Composer {
     );
   };
 
-  const sendReply = (dispatchMode?: "queue") => {
+  /** Sends the prompt to the open thread; true once the message is on its way. */
+  const sendReply = (dispatchMode?: "queue"): boolean | undefined => {
     const ahead = uploads.outgoing();
-    if (replyPending) return stillSending();
+    if (replyPending) return void stillSending();
     const detail = selectedDetail();
     const key = target();
     const draft = draftFor(key);
@@ -4862,7 +4869,7 @@ export function createComposer(options: ComposerOptions): Composer {
     const ids = before && Bun.deepEquals(before.message, message) ? before.ids : sendIds();
     if (files.length > 0 || ahead.length > 0) {
       sendLater(detail, key, contentOf(draft), redirects, dispatchMode, startsOver, ids);
-      return;
+      return true;
     }
     replyPending = true;
     replyKey = key;
@@ -4915,6 +4922,7 @@ export function createComposer(options: ComposerOptions): Composer {
         },
       ),
     );
+    return true;
   };
 
   /** Sends to the page; a refusal keeps all the prompt holds, and says why in it. */
@@ -6284,6 +6292,16 @@ export function createComposer(options: ComposerOptions): Composer {
         const detail = selectedDetail();
         if (newDraft || openPage() || !detail || !isWorking(detail)) return true;
         if (!waitsForImage()) sendReply("queue");
+        return true;
+      }
+      case SEND_AND_START_NEW: {
+        // What was sent goes on behind a fresh draft in the same project, and comes back to its
+        // own prompt if it fails. What is no message to the thread ("/usage-limits") stays here.
+        if (openPage() || waitsForImage()) return true;
+        const projectId = newDraft?.projectId ?? selectedDetail()?.projectId;
+        if (newDraft) submitNewThread();
+        const sent = newDraft ? newDraft.sending : sendReply();
+        if (sent && projectId) openNewThread({ projectKey: projectKey(projectId) }, EMPTY_DRAFT);
         return true;
       }
       case "composer.page.ask": {

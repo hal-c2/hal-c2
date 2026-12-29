@@ -5,7 +5,7 @@ import { clip } from "../format.ts";
 import { THEME } from "../theme.ts";
 import type { TuiMode } from "./layoutState.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
-import { DEFAULT_KEY_NAMES, keyed, type KeyNameOf } from "../keymap.ts";
+import { DEFAULT_KEY_NAMES, keyed, type KeyNameOf, SEND_AND_START_NEW } from "../keymap.ts";
 import type { ProjectPinning } from "./projectCheckouts.ts";
 import { idFromKey } from "./sidebarState.ts";
 
@@ -285,6 +285,15 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       keyOf: "composer.interrupt",
       keywords: "interrupt cancel agent",
       action: "composer.interrupt",
+    });
+  }
+  if ((context.threadId !== null || context.newDraft) && !context.editingQueued) {
+    list.push({
+      id: "send-and-start-new",
+      title: "Send and start a new thread",
+      keyOf: SEND_AND_START_NEW,
+      keywords: "send background message next compose",
+      action: SEND_AND_START_NEW,
     });
   }
   // As the desktop's send menu: a message that waits for the running turn.
