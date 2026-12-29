@@ -330,6 +330,119 @@ defmodule HalC2.KeybindingsTest do
     end
   end
 
+  # The file is the user's: an edit writes only the rule it is about.
+  describe "a file laid out by hand" do
+    @laid_out """
+    [
+      { "key" : "mod+shift+9", "command": "hologram.open", "size": 1.0 },
+
+      {"key": "mod+j",  "command": "terminal.toggle"},
+      {"key":"mod+k","command":"commandPalette.toggle"}
+    ]
+    """
+
+    setup %{path: path} do
+      File.write!(path, @laid_out)
+      check()
+    end
+
+    test "keeps every other byte through a change", %{path: path} do
+      other = %{"key" => "mod+p", "command" => "diff.toggle"}
+      added = JSON.encode!(other)
+
+      assert {:ok, _} = HalC2.Keybindings.upsert(other)
+
+      assert File.read!(path) ==
+               String.replace(@laid_out, "toggle\"}\n]", "toggle\"},\n  #{added}\n]")
+
+      assert {:ok, _} = HalC2.Keybindings.remove(other)
+      assert File.read!(path) == @laid_out
+
+      # The one in the middle goes with the space before it.
+      assert {:ok, _} = HalC2.Keybindings.remove(@toggle)
+
+      assert File.read!(path) ==
+               String.replace(
+                 @laid_out,
+                 ~s(\n\n  {"key": "mod+j",  "command": "terminal.toggle"},),
+                 ""
+               )
+    end
+
+    test "is left as it is by a change that changes nothing", %{path: path} do
+      assert {:ok, _} = HalC2.Keybindings.remove(%{@toggle | "key" => "mod+x"})
+      assert File.read!(path) == @laid_out
+      assert {:ok, _} = HalC2.Keybindings.upsert(@palette)
+      assert File.read!(path) == @laid_out
+    end
+
+    test "keeps a rule's own text where a change moves it last", %{path: path} do
+      assert {:ok, %{"rules" => rules}} = HalC2.Keybindings.upsert(@toggle)
+      assert List.last(rules) == @toggle
+      assert File.read!(path) =~ ~s(,\n  {"key": "mod+j",  "command": "terminal.toggle"}\n])
+    end
+
+    test "keeps its own text where a member's rules are placed in it", %{path: path} do
+      seen = File.read(path)
+      {:ok, entries} = HalC2.Keybindings.parse(seen)
+      unknown = %{"key" => "mod+shift+9", "command" => "hologram.open"}
+
+      assert HalC2.Keybindings.written(
+               seen,
+               HalC2.Keybindings.place(entries, [unknown, @toggle, @palette])
+             ) == @laid_out
+
+      assert HalC2.Keybindings.written(seen, HalC2.Keybindings.place(entries, [])) == "[\n]\n"
+    end
+  end
+
+  # A client names a rule as its page shows it, which need not be how the file has it.
+  describe "a rule spelled another way" do
+    for {written, named} <- [
+          {%{"key" => "Shift+Cmd+R"}, %{"key" => "meta+shift+r"}},
+          {%{"key" => "Control + Option + Esc"}, %{"key" => "alt+ctrl+escape"}},
+          {%{"key" => "mod+Space"}, %{"key" => "Mod+space"}},
+          {%{"key" => "MOD++"}, %{"key" => "mod++"}},
+          {%{"key" => "a", "when" => "terminalFocus&&!previewFocus"},
+           %{"key" => "a", "when" => "terminalFocus && !(previewFocus)"}},
+          {%{"key" => "a", "when" => "a||b && c"}, %{"key" => "a", "when" => "a || (b&&c)"}}
+        ] do
+      @written Map.put(written, "command", "chat.new")
+      @named Map.put(named, "command", "chat.new")
+
+      test "(#{inspect(written)}) is the one removed and replaced", %{path: path} do
+        for change <- [
+              fn -> HalC2.Keybindings.remove(@named) end,
+              fn -> HalC2.Keybindings.upsert(Map.put(@toggle, "replace", @named)) end,
+              fn -> HalC2.Keybindings.upsert(@named) end
+            ] do
+          File.write!(path, JSON.encode!([@written, @palette]))
+          assert {:ok, %{"rules" => rules}} = change.()
+          refute @written in rules
+          assert @palette in rules
+        end
+      end
+    end
+
+    for {written, named} <- [
+          {%{"key" => "mod+r"}, %{"key" => "ctrl+r"}},
+          {%{"key" => "shift+r"}, %{"key" => "r"}},
+          {%{"key" => "a+b"}, %{"key" => "b+a"}},
+          {%{"key" => "a", "when" => "x"}, %{"key" => "a"}},
+          {%{"key" => "a", "when" => "X"}, %{"key" => "a", "when" => "x"}},
+          {%{"key" => "a", "when" => "(x||y)&&z"}, %{"key" => "a", "when" => "x||y&&z"}},
+          {%{"key" => "a", "when" => "x &&"}, %{"key" => "a", "when" => "x&&"}}
+        ] do
+      @written Map.put(written, "command", "chat.new")
+      @named Map.put(named, "command", "chat.new")
+
+      test "(#{inspect(written)}) is not taken for #{inspect(named)}", %{path: path} do
+        File.write!(path, JSON.encode!([@written]))
+        assert {:ok, %{"rules" => [@written]}} = HalC2.Keybindings.remove(@named)
+      end
+    end
+  end
+
   describe "the file edited by hand" do
     setup do
       :ok = HalC2.Settings.watch(self())

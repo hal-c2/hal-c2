@@ -1,6 +1,7 @@
 defmodule HalC2.Steps.Navigation.KeybindingCustomisation do
   @moduledoc """
-  Steps for `features/navigation/keybinding-customisation.feature`. Clients add and
+  Steps for `features/navigation/keybinding-customisation.feature` and the MC's rows of
+  `features/navigation/keybinding-settings.feature`. Clients add and
   remove rules with `server.upsertKeybinding` and `server.removeKeybinding`; the
   MC's rules are `HalC2.Keybindings.rules/0` and `<home>/keybindings.json`.
   """
@@ -472,6 +473,112 @@ defmodule HalC2.Steps.Navigation.KeybindingCustomisation do
     context
   end
 
+  # --- Settings › Keybindings, over a file written by hand -------------------------------
+
+  # The page holds the MC's config, and hears of every change to the rules. Its saves go
+  # over another connection here: waiting for a reply lets go of what came before it.
+  step "the user is in Settings › Keybindings", context do
+    Mc.ensure(HalC2.Settings)
+    World.put_client(context, "page", Mc.config(World.client(context, "page")))
+  end
+
+  step "the keybindings file binds {string} with the key {string} and the condition {string}",
+       %{args: [command, key, condition]} = context do
+    rule = spelled(command, key, condition)
+    edit_file(context, "[\n  " <> JSON.encode!(rule) <> "\n]\n")
+    assert HalC2.Keybindings.rules() == [rule]
+    Map.put(context, :rule, rule)
+  end
+
+  # The page names the rule as it shows it, not as the file has it.
+  step ~r/^the user (?<action>removes|rebinds to (?<key>\S+)) that binding in Settings$/,
+       %{args: [action | key]} = context do
+    %{"key" => written, "command" => command} = context.rule
+
+    shown =
+      case {written, context.rule["when"]} do
+        {"Shift+Cmd+R", nil} ->
+          rule("shift+meta+r", command)
+
+        {"escape", "terminalFocus&&!previewFocus"} ->
+          Map.put(rule("escape", command), "when", "terminalFocus && !previewFocus")
+      end
+
+    {reply, context} =
+      case {action, key} do
+        {"removes", _} ->
+          World.call(context, "server.removeKeybinding", shown)
+
+        {_, [key]} ->
+          input = Map.put(rule(key, command), "replace", shown)
+          World.call(context, "server.upsertKeybinding", input)
+      end
+
+    assert {:ok, _} = reply
+    context
+  end
+
+  step "the keybindings file no longer holds the rule as it was written", context do
+    refute context.rule in JSON.decode!(File.read!(file(context)))
+    refute File.read!(file(context)) =~ JSON.encode!(context.rule["key"])
+    context
+  end
+
+  step ~r/^"(?<command>[^"]+)" is bound to (?:(?<key>\S+) alone|nothing)$/,
+       %{args: [command | key]} = context do
+    bound = for rule <- HalC2.Keybindings.rules(), rule["command"] == command, do: rule["key"]
+    assert bound == Enum.reject(key, &(&1 in [nil, ""]))
+    context
+  end
+
+  step "the keybindings file holds a rule for a command this version does not know", context do
+    unknown = ~s({ "key" : "Mod+Shift+9",   "command": "hologram.open", "note": "later" })
+    known = ~s({"key": "mod+shift+d", "command": "diff.toggle"})
+    last = ~s({"key": "mod+j", "command": "terminal.toggle"})
+    edit_file(context, "[\n\t#{unknown},\n\n\t#{known},\n\t#{last}\n]\n")
+    Map.merge(context, %{unknown: unknown, rule: JSON.decode!(known), last: last})
+  end
+
+  step "the user rebinds {string} to mod+shift+y in Settings", %{args: [command]} = context do
+    input = Map.put(rule("mod+shift+y", command), "replace", context.rule)
+    {reply, context} = World.call(context, "server.upsertKeybinding", input)
+    assert {:ok, _} = reply
+    Map.put(context, :rebound, rule("mod+shift+y", command))
+  end
+
+  # The whole file: the rule that changed is the only thing in it that did.
+  step "the keybindings file still holds that rule, as it was written and where it was",
+       context do
+    assert File.read!(file(context)) ==
+             "[\n\t#{context.unknown},\n\t#{context.last},\n\t#{JSON.encode!(context.rebound)}\n]\n"
+
+    context
+  end
+
+  # The MC's half: which commands there are is the client's to know, so the MC keeps giving
+  # it the rule, to those connected and to one that connects now, for it to say so.
+  step "the user is still told the rule cannot be read", context do
+    unknown = context.unknown |> JSON.decode!() |> Map.delete("note")
+
+    {frame, client} =
+      Mc.await(
+        World.client(context, "page"),
+        &(&1["t"] == "config.keybindings" and context.rebound in &1["rules"])
+      )
+
+    assert hd(frame["rules"]) == unknown
+
+    late =
+      Mc.sub(World.client(context, "late"), 1, %{
+        "type" => "config",
+        "mc" => Atom.to_string(node())
+      })
+
+    {%{"config" => config}, late} = Mc.await(late, &(&1["t"] == "config"))
+    assert hd(config["keybindingRules"]) == unknown
+    context |> World.put_client("page", client) |> World.put_client("late", late)
+  end
+
   # --- limits ----------------------------------------------------------------------------
 
   step ~r/^a client adds a rule whose (?<part>key|condition|script id) is (?<size>.+)$/,
@@ -515,6 +622,9 @@ defmodule HalC2.Steps.Navigation.KeybindingCustomisation do
   defp file(context), do: Path.join(context.mc.home, "keybindings.json")
 
   defp rule(key, command), do: %{"key" => key, "command" => command}
+
+  defp spelled(command, key, ""), do: rule(key, command)
+  defp spelled(command, key, condition), do: Map.put(rule(key, command), "when", condition)
 
   # The rename of a save, held for `count` tries. `during` runs on the first.
   defp holder(count, during \\ fn -> :ok end) do
