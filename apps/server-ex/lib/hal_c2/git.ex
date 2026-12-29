@@ -862,19 +862,40 @@ defmodule HalC2.Git do
   @doc """
   The branch this one merges into: its gh-merge-base, the branch it tracks when
   that is another branch (it was cut from it), the remote's default branch,
-  then main or master; remote-tracking refs preferred.
+  then main or master; remote-tracking refs preferred. An unqualified name is the primary
+  remote's branch, which a pull request is opened against (`compared_base/2` otherwise).
   """
-  def base_branch(root, branch) do
+  def base_branch(root, branch), do: base_branch(root, branch, fn _candidate -> nil end)
+
+  @doc """
+  The base to show a branch's changes against. As `base_branch/2`, but the default branch
+  is taken from where the local one tracks it: beside a fork that lags behind, that is the
+  repository the work is based on, and its commits are not the branch's (upstream #15393).
+  A base named with its remote stays that one.
+  """
+  def compared_base(root, branch) do
+    base_branch(root, branch, fn default ->
+      with %{remote: remote, ref: ref} when is_binary(remote) <- upstream(root, default),
+           true <- ref?(root, "refs/remotes/#{ref}") do
+        ref
+      else
+        _ -> nil
+      end
+    end)
+  end
+
+  # `followed` answers the ref to take for the default branch, or nil.
+  defp base_branch(root, branch, followed) do
     configured = git_line(root, ["config", "--get", "branch.#{branch}.gh-merge-base"])
     remote = primary_remote(root)
 
     # A base named on any remote ("upstream/main") is that remote's branch, not origin's.
     if configured not in [nil, ""] and ref?(root, "refs/remotes/#{configured}"),
       do: configured,
-      else: base_branch(root, branch, configured, remote)
+      else: base_branch(root, branch, configured, remote, followed)
   end
 
-  defp base_branch(root, branch, configured, remote) do
+  defp base_branch(root, branch, configured, remote, followed) do
     default =
       remote &&
         case git_line(root, ["symbolic-ref", "refs/remotes/#{remote}/HEAD"]) do
@@ -900,10 +921,12 @@ defmodule HalC2.Git do
           nil
       end
 
+    defaults = if default in [nil, ""], do: ["main", "master"], else: [default]
+
     [configured, tracked, default, "main", "master"]
     |> Enum.reject(&(&1 in [nil, ""]))
-    |> Enum.map(fn candidate ->
-      candidate
+    |> Enum.map(fn named ->
+      named
       |> String.replace_prefix("origin/", "")
       |> then(
         &if(remote && remote != "origin",
@@ -911,10 +934,14 @@ defmodule HalC2.Git do
           else: &1
         )
       )
+      |> then(&{&1, &1 == named and &1 in defaults})
     end)
-    |> Enum.reject(&(&1 == "" or &1 == branch))
-    |> Enum.find_value(fn candidate ->
+    |> Enum.reject(fn {candidate, _default?} -> candidate == "" or candidate == branch end)
+    |> Enum.find_value(fn {candidate, default?} ->
+      ref = if default?, do: followed.(candidate)
+
       cond do
+        ref -> ref
         # A candidate that already names its remote ("upstream/develop") is that ref.
         ref?(root, "refs/remotes/#{candidate}") -> candidate
         remote && ref?(root, "refs/remotes/#{remote}/#{candidate}") -> "#{remote}/#{candidate}"

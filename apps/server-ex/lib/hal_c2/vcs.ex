@@ -358,13 +358,13 @@ defmodule HalC2.Vcs do
   end
 
   # The Changes totals: the branch's own work, from where it left its base (the merge
-  # base of `Git.base_branch/2` and HEAD) to the working tree, untracked files included.
+  # base of `Git.compared_base/2` and HEAD) to the working tree, untracked files included.
   # Without a base (no branch, unrelated history) they are the working tree's, against no
   # base. So are they when the branch is gone by the time its base is known: renamed
   # under the read (a new thread's temporary branch), its base would be a guess, the
   # remote's default branch (upstream #26125).
   defp branch_changes(cwd, {scope, unchanged}, head, untracked, working_tree) do
-    base = head && Git.base_branch(cwd, head)
+    base = head && Git.compared_base(cwd, head)
 
     with base when is_binary(base) <- base,
          true <- branch?(cwd, head),
@@ -541,6 +541,7 @@ defmodule HalC2.Vcs do
       # What is left of the budget, at most `@host_default_wait`, for asking the host.
       left = @status_budget - (System.monotonic_time(:millisecond) - started)
       default = default_branch(cwd, left |> min(@host_default_wait) |> max(0))
+      # The commits a pull request would have, so against the branch it would merge into.
       base = branch.head && Git.base_branch(cwd, branch.head)
       default? = default_ref?(branch.head, default)
       pr = status_pull_request(cwd, branch.head, default?, opts)

@@ -37,6 +37,8 @@ defmodule HalC2.ModelManifestCheckTest do
 
     on_exit(fn ->
       ModelManifest.forget()
+      # A manifest that reaches the clients has Codex checked, and here there is none.
+      HalC2.Codex.Provider.record_check("codex", nil)
 
       for {key, value} <- prior do
         case value do

@@ -197,6 +197,43 @@ defmodule HalC2.ThreadMoveTest do
              World.mcp_tool(context, "Plan", "hal_c2_thread_move", to)
   end
 
+  test "neither a side chat nor a thread that has one moves, and both say why", %{
+    context: context
+  } do
+    {context, id} = plan(context, ["desktop"])
+    side = "aside"
+
+    World.put_entity(context, "Plan", "thread", id, %{"s" => %{"title" => "Plan"}})
+
+    {:ok, _} =
+      HalC2.Streams.commit(side, :thread, [
+        {"thread", side,
+         %{
+           "s" => %{
+             "id" => side,
+             "projectId" => World.thread(context, "Plan")["projectId"],
+             "title" => "Aside",
+             "createdAt" => World.iso_from_now(0),
+             "lineage" => %{"parentThreadId" => id, "sideChat" => true}
+           }
+         }}
+      ])
+
+    :ok = HalC2.Streams.flush_shell(side)
+    :ok = GenServer.call(HalC2.Shell, :sync)
+
+    assert {:error, %{"code" => "thread_not_movable", "message" => message}} =
+             HalC2.ThreadMove.move(side, "desktop", [])
+
+    assert message =~ "Aside is a side chat and stays with its thread."
+
+    assert {:error, %{"code" => "thread_not_movable", "message" => message}} =
+             HalC2.ThreadMove.move(id, "desktop", [])
+
+    assert message =~ "Plan has side chats, which would stay on this machine."
+    assert holders(context, id) == ["laptop"]
+  end
+
   test "a thread does not move before it heard the result of a task it delegated", %{
     context: context
   } do

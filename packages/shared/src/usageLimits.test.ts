@@ -965,6 +965,110 @@ describe("an account whose weekly allowance is spent", () => {
   });
 });
 
+describe("pooled limits of plans of different sizes", () => {
+  type Kind = "session" | "weekly" | "monthly";
+  const account = (
+    key: string,
+    driver: string,
+    plan: string | undefined,
+    usedPercent: number,
+    hoursLeft: number | null,
+    kind: Kind,
+  ): LimitAccount => ({
+    key,
+    driver: ProviderDriverKind.make(driver),
+    displayName: key,
+    email: undefined,
+    plan,
+    accentColor: undefined,
+    environments: [],
+    sourceLabel: null,
+    redeem: null,
+    resets: [],
+    limits: {
+      checkedAt: iso(now),
+      windows: [
+        {
+          id: kind,
+          kind,
+          label: kind,
+          usedPercent,
+          windowDurationMins: 600,
+          ...(hoursLeft === null ? {} : { resetsAt: iso(now + hoursLeft * 3_600_000) }),
+        },
+      ],
+    },
+  });
+  const pooled = (accounts: LimitAccount[]) => {
+    const [found] = collectLimitPools(accounts, now)[0]!.windows;
+    return {
+      left: found!.remainingPercent,
+      pace: found!.pace,
+      restores: Object.fromEntries(
+        found!.resets.map((reset) => [reset.member.account.key, reset.restoresPercent]),
+      ),
+    };
+  };
+  const pair = (driver: string, big: string | undefined, small: string, kind: Kind = "session") =>
+    pooled([
+      account("big", driver, big, 100, 9, kind),
+      account("small", driver, small, 0, 1, kind),
+    ]);
+  const PLUS = "ChatGPT Plus Subscription";
+
+  it("counts each Codex account by its plan's capacity, session and week", () => {
+    for (const kind of ["session", "weekly"] as const)
+      expect(pair("codex", "ChatGPT Pro 200 Subscription", PLUS, kind)).toEqual({
+        left: 5,
+        // The big plan's clock counts as its quota does: 95% spent, a seventh elapsed.
+        pace: "ahead",
+        restores: { big: 95, small: 0 },
+      });
+    expect(pair("codex", "ChatGPT Pro 100 Subscription", PLUS).left).toBe(17);
+  });
+
+  it("weighs the clock by the same shares as the spend", () => {
+    // Evenly, 50% used and 50% elapsed would read as on pace.
+    expect(
+      pooled([
+        account("big", "codex", "ChatGPT Pro 200 Subscription", 50, 1, "session"),
+        account("small", "codex", PLUS, 50, 9, "session"),
+      ]).pace,
+    ).toBe("under");
+    // An account with no clock has no say in the pace, whatever its size.
+    expect(
+      pooled([
+        account("big", "codex", "ChatGPT Pro 200 Subscription", 100, null, "session"),
+        account("small", "codex", PLUS, 50, 5, "session"),
+      ]).pace,
+    ).toBe("on");
+  });
+
+  it("counts Claude accounts by their plan in the session alone", () => {
+    const [ultra, max, pro] = ["Ultra", "Max", "Pro"].map((plan) => `Claude ${plan} Subscription`);
+    expect(pair("claudeAgent", ultra, pro!).left).toBe(5);
+    expect(pair("claudeAgent", ultra, max!).left).toBe(20);
+    expect(pair("claudeAgent", ultra, pro!, "weekly").left).toBe(50);
+  });
+
+  it("counts every account the same once one plan's capacity is unknown", () => {
+    const even = { left: 50, restores: { big: 50, small: 0 } };
+    expect(pair("codex", undefined, PLUS)).toMatchObject(even);
+    expect(pair("codex", "ChatGPT Business Subscription", PLUS)).toMatchObject(even);
+    expect(pair("codex", "ChatGPT Pro 200 Subscription", PLUS, "monthly")).toMatchObject(even);
+    expect(
+      pair("claudeAgent", "Claude Team Subscription", "Claude Pro Subscription"),
+    ).toMatchObject(even);
+    expect(pair("grok", "ChatGPT Pro 200 Subscription", PLUS)).toMatchObject(even);
+    const three = pooled([
+      account("big", "codex", "ChatGPT Pro 200 Subscription", 100, 9, "session"),
+      account("small", "codex", PLUS, 0, 1, "session"),
+      account("unknown", "codex", undefined, 0, 1, "session"),
+    ]);
+    expect(three).toMatchObject({ left: 67, restores: { big: 33 } });
+  });
+});
+
 describe("the plan of an account several environments report", () => {
   const read = (label: string, minutesAgo: number, plan: string | undefined) => ({
     entry: { target: { label } },

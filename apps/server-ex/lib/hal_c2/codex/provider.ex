@@ -862,9 +862,12 @@ defmodule HalC2.Codex.Provider do
   @spec launch_args(String.t() | nil) :: {:ok, [String.t()]} | {:error, String.t()}
   def launch_args(instance) do
     # The MC's own environment can pin the arguments (`codexLaunchArgs.ts`): it wins
-    # over the instance's, so a deployment fixes them without touching settings.
+    # over the instance's, so a deployment fixes them without touching settings. Where the
+    # machine's policy says what they are, only the policy does.
+    policy? = HalC2.ManagedPolicy.Providers.locks?("codex", "launchArgs")
+
     configured =
-      case System.get_env("HAL_C2_CODEX_LAUNCH_ARGS") do
+      case not policy? && System.get_env("HAL_C2_CODEX_LAUNCH_ARGS") do
         args when is_binary(args) and args != "" ->
           args
 

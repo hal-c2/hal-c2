@@ -21,7 +21,12 @@ import type { ImageDecoder } from "../composerAttachments.ts";
 import type { Environments } from "../environments.ts";
 import { resolveSidebarListViewport } from "../layout.ts";
 import { limitedRun } from "../limitedThread.ts";
-import { buildRows, nextSidebarRefreshAt, SIDEBAR_SETTLED_SECTION_ID } from "../sidebar.logic.ts";
+import {
+  buildRows,
+  isCard,
+  nextSidebarRefreshAt,
+  SIDEBAR_SETTLED_SECTION_ID,
+} from "../sidebar.logic.ts";
 import {
   chordHint,
   effectiveChord,
@@ -87,9 +92,12 @@ import { memoryWelcome, type WelcomeStore } from "./welcomeSetting.ts";
 import { TIMESTAMP_FORMAT_LABELS, TIMESTAMP_FORMATS } from "../timestampFormat.ts";
 import { createFilesController, type TuiFilesState } from "./filesState.ts";
 import { createCodeColours } from "./codeColours.ts";
+import { hostPluginOff } from "./hostPlugins.ts";
 import { createMachineFacts } from "./machineFacts.ts";
+import { createWorktreeStates } from "./worktreeStates.ts";
 import { createMermaidDiagrams } from "./mermaidDiagrams.ts";
 import { threadWait } from "./spaceAgentLine.ts";
+import { openFileTitle } from "./spaceFileKinds.ts";
 import { createSpaceController } from "./spaceState.ts";
 import {
   buildTuiLayoutState,
@@ -580,6 +588,7 @@ export function createHost(given: HostOptions): Host {
     machines,
     openStorage: () => dispatch("section.open", { id: "storage" }),
   });
+  const worktreeStates = createWorktreeStates(client, () => publishSidebar(false));
   const machineReads = new Set<Promise<unknown>>();
   const followMachines = () => {
     const read = machines.read().catch(() => undefined);
@@ -851,6 +860,7 @@ export function createHost(given: HostOptions): Host {
       scrollTop,
       followSelection: follow,
       markOf: pluginParts.markOf,
+      worktreeState: worktreeStates.stateOf,
       ...(box.width > 0 ? { width: box.width } : {}),
     });
     scrollTop = sidebar.scrollTop;
@@ -865,6 +875,14 @@ export function createHost(given: HostOptions): Host {
       refreshInMs:
         due === null ? 0 : Math.max(1, Math.ceil(Math.min(due - Date.parse(at), ...rowsDue))),
     } satisfies TuiClockState);
+    // Last: one that is known already publishes the list again at once.
+    worktreeStates.follow(
+      onScreen.flatMap((row) =>
+        row.kind === "thread" && isCard(row.thread) && row.thread.worktree
+          ? [row.thread.worktree]
+          : [],
+      ),
+    );
   };
   const publishPage = () => {
     const next = store.getState();
@@ -1097,7 +1115,23 @@ export function createHost(given: HostOptions): Host {
     if (focusMode) setMode(focusMode);
     else if (mode === "panel" || mode === "commit" || mode === "agents") setMode(restingMode());
   };
+  /** The plugin that serves a project's pull requests, when the project's machine has it off. */
+  const hostPluginOffFor = (projectId: string | null) => {
+    const { shell, selection, detail, vcsStatus } = store.getState();
+    const project = shell?.projects.find(({ id }) => id === projectId);
+    const open = selection?.kind === "thread" && detail?.projectId === projectId;
+    return hostPluginOff(machineFacts, project, open ? vcsStatus : null);
+  };
+  const openHostPluginOff = () => {
+    const { shell, selection, detail } = store.getState();
+    if (selection?.kind !== "thread") return null;
+    const thread = shell?.threads.find(({ id }) => id === selection.id);
+    return hostPluginOffFor(
+      (detail?.id === selection.id ? detail.projectId : thread?.projectId) ?? null,
+    );
+  };
   const sourceControl = createSourceControl({
+    pullRequestsOff: () => openHostPluginOff() !== null,
     store,
     state,
     setMode: (next) => setMode(next),
@@ -1609,7 +1643,7 @@ export function createHost(given: HostOptions): Host {
       return dispatch("files.view", { path, line });
     },
   });
-  /** The file in the browser or viewer as a page, when the MC counts it Space content. */
+  /** The file in the browser or viewer as what it is in a Space, when the MC counts it so. */
   const fileInSpace = () => {
     const path = files.target();
     const projectId = filesProject;
@@ -1617,12 +1651,13 @@ export function createHost(given: HostOptions): Host {
     const project = store.getState().shell?.projects.find((entry) => entry.id === projectId);
     // Offered for what the MC lists in the project's own folder, which is what opens:
     // a page follows the project's copy, never a thread's worktree.
-    if (!project || !space.isSpaceFile(projectId, path)) return [];
+    const kind = project ? space.spaceFileKind(projectId, path) : null;
+    if (!project || kind === null) return [];
     const browsing = (state.get("files") as TuiFilesState | undefined)?.cwd ?? null;
     const worktree = browsing !== null && browsing !== project.workspaceRoot;
     return [
       {
-        title: worktree ? "Edit the project's copy as a page" : "Edit as a page",
+        title: openFileTitle(kind, worktree),
         action: "space.openProjectFile",
         payload: { projectId, path },
       },
@@ -1661,6 +1696,7 @@ export function createHost(given: HostOptions): Host {
     setMode,
     chatWidth: () => layout.chatWidth,
     addProject: () => void addProject.dispatch("project.add", {}),
+    pullRequestsOff: (projectId) => hostPluginOffFor(projectId) !== null,
     popover: () => popoverViewport(),
     selectKey: (action) => {
       const layers = (state.get("keybindings") as { layers: Record<string, KeymapLayer> }).layers;
@@ -2521,6 +2557,7 @@ export function createHost(given: HostOptions): Host {
       store,
       machines,
       facts: machineFacts,
+      hostPluginOff: openHostPluginOff,
       offline: () => offline(),
       keepsOrganization,
       state,
@@ -2574,6 +2611,8 @@ export function createHost(given: HostOptions): Host {
   // What a machine says of itself shows in the alerts and in what a thread's menu offers.
   machineFacts.follow(() => {
     threadView.alertsChanged();
+    sourceControl.publish(store.getState(), store.getState());
+    features.sync();
     palette.sync();
   });
 
@@ -2827,6 +2866,7 @@ export function createHost(given: HostOptions): Host {
       cancelDropNotice?.();
       unsubscribeCluster();
       machineFacts.dispose();
+      worktreeStates.follow([]);
       unsubscribe();
       terminal.dispose();
       space.dispose();

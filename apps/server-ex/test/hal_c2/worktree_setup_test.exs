@@ -1156,8 +1156,10 @@ defmodule HalC2.WorktreeSetupTest do
     # A terminal that does not answer makes closing it exit.
     [{terminal, _}] = Registry.lookup(HalC2.Terminal.Registry, {thread_id, "setup"})
     :sys.suspend(terminal)
+    HalC2.Test.Env.put_app(:terminal_call_ms, 100)
     assert {:ok, %{"cancelled" => true}} = HalC2.WorktreeSetup.cancel(%{"threadId" => thread_id})
     await_phase(thread_id, "cancelled")
+    assert Process.alive?(terminal)
     refute File.exists?(path)
 
     state = current(thread_id)

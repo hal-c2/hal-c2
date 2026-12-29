@@ -1712,7 +1712,7 @@ Feature: OpenCode
     Then the resume is refused, asking for a message to continue
 
   # Upstream #23120: a native OpenCode fork counts shared usage once.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A native OpenCode fork counts shared usage once
     Given an OpenCode fork copied earlier replies under new message IDs
     When the user checks usage across both threads

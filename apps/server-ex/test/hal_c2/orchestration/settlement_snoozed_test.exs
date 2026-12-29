@@ -39,6 +39,12 @@ defmodule HalC2.Orchestration.SettlementSnoozedTest do
     assert Settlement.blocker(snoozed(), @now) == "snoozed"
   end
 
+  test "a side chat is never settled for the user, whatever it waits on" do
+    aside = %{"lineage" => %{"parentThreadId" => "a", "sideChat" => true}}
+    row = Map.merge(run("completed", @now - 2_000), aside)
+    assert Settlement.blocker(row, @now) == "a side chat, which goes with its thread"
+  end
+
   for kind <- ~w(command_execution_approval file_change_approval user_input) do
     test "the agent waiting on the user (#{kind}) wakes it" do
       row = snoozed(%{"pendingRuntimeRequest" => request(unquote(kind))})

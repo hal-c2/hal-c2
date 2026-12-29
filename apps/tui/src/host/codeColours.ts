@@ -12,6 +12,7 @@ import {
   type TextChunk,
 } from "@opentui/core";
 
+import { filetypeForExtension } from "../diffSplit.ts";
 import { powershellScopes, readShell } from "../shellScript.ts";
 import type { Palette } from "../theme.ts";
 
@@ -22,8 +23,8 @@ import type { Palette } from "../theme.ts";
 // the new palette. A block still being written is read up to its last finished line; the
 // line being written waits, and while a longer read is under way the lines read before
 // keep their colours. Languages without a grammar, and code past `MAX_CHARS`, stay plain.
-// OpenTUI ships none for Python, Elixir or QML; `apps/tui/grammars` holds them, and JSON,
-// shell and PowerShell are read here (`LOCAL`). Replies, pages and the file viewer share one of these.
+// OpenTUI ships none for Python, Elixir, QML, Lua, XML or assembly; `apps/tui/grammars` holds
+// them, and JSON, shell and PowerShell are read here (`LOCAL`). Replies, pages and the file viewer share one of these.
 
 /**
  * The grammars OpenTUI ships none of. They sit next to the bundle (`dist/grammars`, copied
@@ -39,7 +40,7 @@ function grammarsDir(): string {
 // is given then.
 const grammars = grammarsDir();
 addDefaultParsers(
-  (["python", "elixir", "qml"] as const).map((filetype) => ({
+  (["python", "elixir", "qml", "lua", "xml", "asm"] as const).map((filetype) => ({
     filetype,
     queries: { highlights: [NodePath.join(grammars, filetype, "highlights.scm")] },
     wasm: NodePath.join(
@@ -117,7 +118,7 @@ export const readWithTreeSitter: ReadCode = async (text, filetype) => {
 export function fenceFiletype(info: string): string | null {
   const token = info.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
   if (token === "" || token === "mermaid") return null;
-  return infoStringToFiletype(token) ?? null;
+  return filetypeForExtension(token) ?? infoStringToFiletype(token) ?? null;
 }
 
 interface Reading {

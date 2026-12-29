@@ -8,6 +8,7 @@ defmodule HalC2.ScheduledTaskWindowsTest do
 
   alias HalC2.{ScheduledTasks, Secrets}
   alias HalC2.ScheduledTasks.{Webhook, Windows, Zone}
+  alias HalC2.Test.Policy
 
   @moduletag :tmp_dir
   @moduletag :capture_log
@@ -321,6 +322,53 @@ defmodule HalC2.ScheduledTaskWindowsTest do
         advance(120)
         refute_received {:fired, _, _}
       end
+    end
+
+    test "from before a policy that turns webhook tasks off runs nothing, and says why", ctx do
+      dedupe = %{"replayKey" => "{{headers.x-id}}"}
+      hook(grouping(60, dedupe))
+      {:accepted, id} = deliver("a", "one", [{"x-id", "1"}])
+      why = "Acme's policy does not allow webhook tasks."
+
+      restart(fn ->
+        Policy.deploy(
+          ctx.tmp_dir,
+          Policy.document(%{}, %{"limits" => %{"webhookTasks" => false}})
+        )
+
+        :ok = HalC2.ManagedPolicy.load()
+      end)
+
+      assert deliver("a", "two") == {:refused, 403, why}
+      advance(60)
+      assert [%{"id" => ^id, "outcome" => "paused", "detail" => ^why}] = log()
+      assert stored() == []
+
+      # The task is there to edit while it is off, and only then.
+      assert {:error, %{"message" => ^why}} = save(%{"title" => "Renamed"})
+      assert {:ok, _} = ScheduledTasks.set_enabled(%{"id" => "hook", "enabled" => false})
+      assert {:ok, _} = save(%{"title" => "Renamed", "enabled" => false})
+      assert {:error, %{"message" => ^why}} = save(%{"enabled" => true})
+
+      assert %{"title" => "Renamed", "enabled" => false, "schedule" => %{"type" => "webhook"}} =
+               task()
+
+      # A task with no webhook is not in its way.
+      timed = %{"schedule" => %{"type" => "interval", "everyMs" => 86_400_000}}
+      assert {:ok, _} = save(Map.put(timed, "id", "timed"))
+      refute_received {:fired, _, _}
+
+      restart(fn ->
+        Policy.remove()
+        :ok = HalC2.ManagedPolicy.load()
+      end)
+
+      assert {:ok, _} = ScheduledTasks.set_enabled(%{"id" => "hook", "enabled" => true})
+      # The dropped request ran nothing, so its retry is no duplicate.
+      assert {:accepted, _} = deliver("a", "one", [{"x-id", "1"}])
+      advance(60)
+      ran(1)
+      assert_received {:fired, _, _}
     end
 
     test "waits for the task's last run to end" do

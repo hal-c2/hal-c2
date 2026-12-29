@@ -320,7 +320,7 @@ defmodule HalC2.Terminal do
     receive do
       {:DOWN, ^ref, :process, _, _} -> :ok
     after
-      @call_timeout -> Process.demonitor(ref, [:flush])
+      call_timeout() -> Process.demonitor(ref, [:flush])
     end
   end
 
@@ -385,11 +385,11 @@ defmodule HalC2.Terminal do
   defp via(thread_id, terminal_id), do: {:via, Registry, {@registry, {thread_id, terminal_id}}}
 
   @doc "How long a call to a terminal waits for its reply, in milliseconds."
-  def call_timeout, do: @call_timeout
+  def call_timeout, do: Application.get_env(:hal_c2, :terminal_call_ms, @call_timeout)
 
   # A terminal that just closed is not an error to a caller that raced it.
   defp call(pid, message) do
-    GenServer.call(pid, message, @call_timeout)
+    GenServer.call(pid, message, call_timeout())
   catch
     :exit, {:noproc, _} ->
       {:error, %{"_tag" => "TerminalSessionLookupError", "message" => "terminal closed"}}
@@ -400,7 +400,7 @@ defmodule HalC2.Terminal do
 
   # For a caller that goes on with the next terminal: `:closed` when this one was gone
   # already, or closed before it answered.
-  defp ask(pid, message, timeout \\ @call_timeout) do
+  defp ask(pid, message, timeout \\ call_timeout()) do
     GenServer.call(pid, message, timeout)
   catch
     :exit, {reason, _} when reason in [:noproc, :normal] -> :closed
@@ -1163,13 +1163,13 @@ defmodule HalC2.Terminal do
 
   defp put_size(state, _pid, _cols, _rows), do: state
 
-  # A client that left no longer holds the terminal small.
   # A client left: its size no longer counts, and another answers the program.
   defp gone(state, pid) do
     answers = state |> Map.get(:answers, %{}) |> Answers.leave(pid)
     state |> Map.put(:answers, answers) |> drop_size(pid)
   end
 
+  # A client that left no longer holds the terminal small.
   defp drop_size(state, pid) do
     sizes = Map.get(state, :sizes, %{})
 

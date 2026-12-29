@@ -242,3 +242,22 @@ describe("featureBranchUnavailableReason", () => {
     expect(reason("create_pr", true)).toStartWith("This action doesn't commit your changes");
   });
 });
+
+describe("a checkout whose host's plugin is off", () => {
+  const labels = (over: Partial<VcsStatusResult>) =>
+    buildGitPanelActions(status(over), false, false).map(({ label }) => label);
+
+  it("commits, pushes and pulls, and offers no pull request", () => {
+    const changed = { hasWorkingTreeChanges: true };
+    for (const over of [{}, changed, { pr: openPr }, { aheadCount: 1 }, { aheadOfDefaultCount: 2 }])
+      expect(labels(over as Partial<VcsStatusResult>).join()).not.toMatch(/PR/);
+    expect(resolveGitQuickAction(status(changed), false, false)).toMatchObject({
+      label: "Commit & push",
+      action: "commit_push",
+    });
+    expect(resolveGitQuickAction(status({ aheadCount: 1 }), false, false)).toMatchObject({
+      label: "Push",
+    });
+    expect(resolveGitQuickAction(status({ behindCount: 1 }), false, false).kind).toBe("run_pull");
+  });
+});

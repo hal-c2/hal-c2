@@ -36,6 +36,16 @@ export const MERGE_BACK_LABEL = "Merge back into its source…";
 export const RELATIVES_LABEL = "Linked threads…";
 export const AUTO_SETTLE_MENU_LABEL = "Auto-settle behavior…";
 
+/** What the menu does without asking the thread's machine. */
+export const NEEDS_NO_MACHINE: ReadonlySet<ThreadContextMenuAction> = new Set([
+  "find",
+  "copy-path",
+  "copy-branch",
+  "copy-thread",
+  "copy-thread-id",
+  "copy-thread-link",
+]);
+
 export function buildThreadContextMenuItems(input: {
   readonly row: Pick<Extract<Row, { kind: "thread" }>, "section" | "thread">;
   readonly settlementSupported: boolean;
@@ -64,6 +74,8 @@ export function buildThreadContextMenuItems(input: {
   readonly hasRelatives?: boolean;
   /** The menu is the open thread's title's, so it can find text in the thread. */
   readonly canFind?: boolean;
+  /** The thread's machine is away, so only what needs no machine is offered. */
+  readonly offline?: boolean;
 }): ReadonlyArray<ContextMenuItem<ThreadContextMenuAction>> {
   const { row } = input;
   const settled = row.section === "settled";
@@ -135,8 +147,13 @@ export function buildThreadContextMenuItems(input: {
       : []),
     { id: "delete", label: "Delete", destructive: true },
   ];
-  if (!input.canFind) return items;
-  const [first, ...rest] = items;
+  const offered = input.offline
+    ? items
+        .filter(({ id }) => NEEDS_NO_MACHINE.has(id))
+        .map((item) => ({ ...item, separatorBefore: false }))
+    : items;
+  if (!input.canFind) return offered;
+  const [first, ...rest] = offered;
   return [
     { id: "find", label: FIND_IN_THREAD_LABEL },
     { ...first!, separatorBefore: true },

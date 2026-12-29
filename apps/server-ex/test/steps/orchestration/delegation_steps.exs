@@ -791,6 +791,18 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  step "the task in {string} says the subagent works there", %{args: [parent]} = context do
+    child = World.thread(context, "subagent")
+    assert is_binary(child["worktreePath"])
+
+    World.await_state(context, parent, fn state ->
+      [task] = StreamState.list(state, "subagent")
+      task["checkout"] == Map.take(child, ~w(worktreePath branch))
+    end)
+
+    context
+  end
+
   step "the subagent's first turn starts in it, after it was prepared", context do
     World.await_runs(context, "subagent", ["running"])
     child = World.thread(context, "subagent")

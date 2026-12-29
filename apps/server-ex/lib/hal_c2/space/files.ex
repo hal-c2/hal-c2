@@ -225,6 +225,9 @@ defmodule HalC2.Space.Files do
   files taken where they changed first. A page whose `file` the changes themselves set
   (opened, synced, moved or unlinked) is left as they have it. Refuses the changes when
   an edited page's file can't be read or written.
+
+  Replies with what follows, and whether a file won over what `changes` say: the page or
+  deck then reads as the file, and none of the edit is left on it.
   """
   def follow(state, changes) do
     next = Space.with_changes(state, changes)
@@ -232,10 +235,11 @@ defmodule HalC2.Space.Files do
     changes
     |> Enum.flat_map(&page_of(state, &1))
     |> Enum.uniq()
-    |> Enum.reduce_while([], fn {type, id}, acc ->
+    |> Enum.reduce_while({[], false}, fn {type, id}, {acc, won?} ->
       case follow(state, next, type, id) do
         {:error, _, _} = refused -> {:halt, refused}
-        more -> {:cont, acc ++ more}
+        {:won, more} -> {:cont, {acc ++ more, true}}
+        more -> {:cont, {acc ++ more, won?}}
       end
     end)
   end
@@ -274,9 +278,11 @@ defmodule HalC2.Space.Files do
         settled = settle(state, next, type, page)
         next = Space.with_changes(next, settled)
 
-        with more when is_list(more) <-
-               follow_file(state, type, before, next, get(next, type, id), true),
-             do: settled ++ more
+        case follow_file(state, type, before, next, get(next, type, id), true) do
+          {:won, more} -> {:won, settled ++ more}
+          more when is_list(more) -> settled ++ more
+          refused -> refused
+        end
     end
   end
 
@@ -296,15 +302,18 @@ defmodule HalC2.Space.Files do
   defp fetch_live(state, "deck", id), do: Decks.fetch_live(state, id)
 
   # `state` and `before` are the Space and the page before the changes, `next` and
-  # `page` after them.
+  # `page` after them. `{:won, changes}` when the file wins over the edit.
   defp follow_file(state, type, before, next, page, edited) do
     file = page["file"]
 
     case read(page) do
       {:ok, text} ->
         cond do
+          file["missing"] and edited ->
+            won(next, type, page, text)
+
           file["missing"] ->
-            {changes, _} = take(next, type, page, page, text, if(edited, do: now()))
+            {changes, _} = take(next, type, page, page, text, nil)
             changes
 
           hash(text) != file["hash"] and edited ->
@@ -351,9 +360,13 @@ defmodule HalC2.Space.Files do
         unavailable(type, page["file"], "written", reason)
 
       _ ->
-        {changes, _} = take(next, type, page, page, text, now())
-        changes
+        won(next, type, page, text)
     end
+  end
+
+  defp won(state, type, page, text) do
+    {changes, _} = take(state, type, page, page, text, now())
+    {:won, changes}
   end
 
   # What the page holds, as it is compared with the file.

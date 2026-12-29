@@ -12,6 +12,7 @@ import {
   SpaceDeckAgentRef,
   SpaceDeckAskAgentInput,
   SpaceDeckCreateInput,
+  SpaceSlideDeleteResult,
   SpaceDeckSite,
   SpaceFileKind,
   SpaceFileOpenResult,
@@ -47,6 +48,15 @@ const decodePlace = Schema.decodeUnknownSync(SpacePresenceUpdateInput);
 const decodeScheduleSet = Schema.decodeUnknownSync(SpacePageScheduleSetInput);
 
 describe("Space contracts", () => {
+  it("tells of a deck's edit its file won over, and nothing of one that was made", () => {
+    const decode = Schema.decodeUnknownSync(SpaceSlideDeleteResult);
+    expect(decode({ slideId: "slide-1", fileWon: true })).toEqual({
+      slideId: "slide-1",
+      fileWon: true,
+    } as never);
+    expect(decode({ slideId: "slide-1" })).toEqual({ slideId: "slide-1" } as never);
+  });
+
   it("updates a live page on a timed cadence, never on a webhook", () => {
     const page = { spaceId: "s", pageId: "p", instruction: "Refresh the numbers" };
     expect(

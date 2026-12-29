@@ -19,7 +19,8 @@ defmodule HalC2.Orchestration do
   alias HalC2.Orchestration.{AwaitedWorktree, ContinuationRetry, Entities, FileDiff}
   alias HalC2.Orchestration.{Handoff, IdleSessions}
   alias HalC2.Orchestration.{LiveSession, NativeSubagent, Recovery, SecretRequests, Selection}
-  alias HalC2.Orchestration.SelectionChange
+  alias HalC2.Orchestration.{SelectionChange, SideChat}
+  alias HalC2.ManagedPolicy.Limits
   alias HalC2.{Patch, StreamState}
   alias HalC2.Projection.{JS, PullRequests}
 
@@ -146,7 +147,7 @@ defmodule HalC2.Orchestration do
     threads =
       for {{_mc, _id}, {"thread", row}} <-
             HalC2.Shell.query(mc: :local, kind: "thread", present: "archivedAt"),
-          row["deletedAt"] == nil,
+          row["deletedAt"] == nil and not SideChat.side_chat?(row),
           do: row
 
     {:ok,
@@ -307,8 +308,12 @@ defmodule HalC2.Orchestration do
       {:error, %{"code" => code} = error} when code in @coded ->
         {:error, Map.put(error, "message", HalC2.Orchestration.UserFacingErrors.message(error))}
 
-      {:error, %{"explanation" => _}} = told ->
-        told
+      {:error, %{"explanation" => _} = told} ->
+        {:error,
+         store_refusal(told, "OrchestrationV2DispatchCommandError", %{
+           "commandId" => command["commandId"],
+           "commandType" => command["type"]
+         })}
 
       {:error, error} ->
         {:error, HalC2.Orchestration.UserFacingErrors.message(error)}
@@ -330,9 +335,19 @@ defmodule HalC2.Orchestration do
         told ->
           require Logger
           Logger.error(Exception.format(kind, reason, __STACKTRACE__))
-          {:error, told}
+
+          {:error,
+           store_refusal(told, "OrchestrationV2ThreadLaunchError", %{
+             "commandId" => input["commandId"],
+             "projectId" => input["projectId"]
+           })}
       end
   end
+
+  # What the user is `told` of a failure of the MC's storage, as the contract error `tag`
+  # with its `fields`, which is how a client finds the explanation.
+  defp store_refusal(told, tag, fields),
+    do: fields |> Map.put("_tag", tag) |> Map.merge(told)
 
   # The id of a `message.dispatch` a client sends when it is one only the MC mints,
   # else nil.
@@ -554,12 +569,21 @@ defmodule HalC2.Orchestration do
       |> Entities.thread(Entities.now())
       |> Map.merge(Map.take(command, ~w(branch worktreePath)))
 
+    over = Limits.mode_refusal(thread["runtimeMode"])
+
     with :ok <- HalC2.ProjectClones.thread_block(command["projectId"]),
          :ok <-
            HalC2.Streams.transact(thread_id, :thread, fn state ->
-             if StreamState.get(state, "thread")[thread_id],
-               do: {[], {:error, "Thread #{thread_id} already exists."}},
-               else: {[create("thread", thread_id, thread)], :ok}
+             cond do
+               StreamState.get(state, "thread")[thread_id] ->
+                 {[], {:error, "Thread #{thread_id} already exists."}}
+
+               over ->
+                 {[], {:error, over}}
+
+               true ->
+                 {[create("thread", thread_id, thread)], :ok}
+             end
            end),
          do: {:ok, %{"sequence" => sequence(thread_id)}}
   end
@@ -1182,6 +1206,10 @@ defmodule HalC2.Orchestration do
       if type == "thread.metadata.update" and command["regenerateTitle"] == true,
         do: regenerate_title(thread_id)
 
+      if type == "thread.metadata.update" and
+           (is_map_key(command, "worktreePath") or is_map_key(command, "branch")),
+         do: HalC2.Orchestration.Delegation.checkout_changed(thread_id)
+
       if type == "thread.delete" do
         HalC2.WorktreeSetup.superseded(thread_id)
         stop_runtimes(thread_id)
@@ -1198,6 +1226,12 @@ defmodule HalC2.Orchestration do
         HalC2.Orchestration.Effects.enqueue(thread_id, "device.cleanup", %{}, "device")
         # On its own lane: ending a task's run waits on that run's thread.
         HalC2.Orchestration.Effects.enqueue(thread_id, "scheduled-tasks.cleanup", %{}, "tasks")
+
+        # Its side chats go with it, on a lane of their own: each is a thread to stop.
+        if SideChat.of(thread_id) != [] do
+          HalC2.Orchestration.Effects.enqueue(thread_id, "side-chats.cleanup", %{}, "side-chats")
+        end
+
         # A page that asked this thread to work says it no longer is.
         HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
         Enum.each(heard, &notify_again/1)
@@ -1251,8 +1285,11 @@ defmodule HalC2.Orchestration do
 
       if type == "thread.settle", do: thread_settled(thread_id)
 
-      if type == "thread.runtime-mode.set",
-        do: runtime_mode_changed(thread_id, command["runtimeMode"])
+      if type == "thread.runtime-mode.set" do
+        runtime_mode_changed(thread_id, command["runtimeMode"])
+        # What waited for a mode the machine's policy allows goes on.
+        if Limits.max_mode(), do: start_next(thread_id)
+      end
 
       if type == "thread.model-selection.set",
         do: selection_changed(thread_id, command["modelSelection"])
@@ -1300,6 +1337,10 @@ defmodule HalC2.Orchestration do
       # It keeps its place, and its hold.
       Enum.any?(Map.values(runs), &stopping?(state, &1)) ->
         {:error, @stopping}
+
+      # Steered in or started next, it would run with more than the policy allows.
+      refusal = Limits.turn_refusal(thread["runtimeMode"]) ->
+        {:error, refusal}
 
       # Steered in or started next, it would run on a provider the project turned off.
       reason =
@@ -1354,7 +1395,9 @@ defmodule HalC2.Orchestration do
     with :ok <- unarchived(thread_id),
          {:ok, result} <-
            queue_change(thread_id, fn state ->
-             if refusal = continuation_refusal(state, command) || awaited(state, thread_id) do
+             if refusal =
+                  continuation_refusal(state, command) || awaited(state, thread_id) ||
+                    over_limit(state, thread_id) do
                {:error, refusal}
              else
                for {run, index} <- Enum.with_index(queued_runs(state)),
@@ -2784,6 +2827,9 @@ defmodule HalC2.Orchestration do
         {:error, message} when is_binary(message) ->
           if message =~ ~r/^no pending /i, do: {:cont, refused}, else: {:halt, {:error, message}}
 
+        {:error, %{"explanation" => _}} = told ->
+          {:halt, told}
+
         _ ->
           {:cont, refused}
       end
@@ -2851,7 +2897,9 @@ defmodule HalC2.Orchestration do
 
   # Every turn starts here, whatever set it going (a message, the queue, a prepared
   # workspace, a restart), so a provider turned off after its message was accepted
-  # starts no turn: the run fails and says why. So does a run the handoff refused.
+  # starts no turn: the run fails and says why. So does a run the handoff refused, and
+  # one with more permission than the machine's policy allows, which is held to it here
+  # for every caller; what is refused before this only spares a run that would fail.
   # Files a restore is putting back in this checkout (or one overlapping it) would
   # change under the provider's work, so the turn first waits for it, and what it
   # checks next holds for after the wait (a provider turned off meanwhile). An update
@@ -2873,6 +2921,14 @@ defmodule HalC2.Orchestration do
     cond do
       failure = provider_unavailable(Map.get(turn, :project_id), turn.ids.instance) ->
         not_asked(thread_id, turn, failure)
+
+      message = Limits.turn_refusal(turn.runtime_mode) ->
+        not_asked(thread_id, turn, %{
+          "class" => "provider_error",
+          "code" => "blocked_by_policy",
+          "message" => message,
+          "retryable" => false
+        })
 
       # A bare `/compact` with nothing to compact, or a goal command the provider
       # cannot run (`new_run/5`), never reaches the provider.
@@ -3137,9 +3193,11 @@ defmodule HalC2.Orchestration do
     case restore_worktree(thread_id) do
       :ok ->
         # A sandboxed agent changes its sandbox's copy, never this folder, and git here
-        # would run the filters the folder's own attributes pick (`TurnWriter`).
-        unless Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
-          do: :ok = HalC2.Checkpoint.baseline(turn.cwd, turn.scope_id, turn.run_ordinal - 1)
+        # would run the filters the folder's own attributes pick (`TurnWriter`). A side
+        # chat's folder is its parent's to checkpoint.
+        unless Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true or
+                 Map.get(turn, :side_chat) == true,
+               do: :ok = HalC2.Checkpoint.baseline(turn.cwd, turn.scope_id, turn.run_ordinal - 1)
 
         # A run that starts a new conversation first stops the provider's idle session,
         # which would go on in the conversation it holds. A session that does not stop
@@ -3923,7 +3981,8 @@ defmodule HalC2.Orchestration do
 
     # A new thread whose first message no turn could take is not made: it would sit
     # empty. A launch repeated after its thread was made is answered as it was.
-    off = command && provider_refusal(thread, command)
+    off =
+      Limits.mode_refusal(thread["runtimeMode"]) || (command && provider_refusal(thread, command))
 
     transacted =
       HalC2.Streams.transact(thread_id, :thread, fn state ->
@@ -3945,7 +4004,7 @@ defmodule HalC2.Orchestration do
                 workspace_fields(strategy)
                 |> then(&if(titling, do: Map.put(&1, "titleRegeneration", titling), else: &1))
 
-              change = upsert(state, "thread", thread_id, &Map.merge(&1, fields))
+              change = upsert(state, "thread", thread_id, &Entities.with_title(&1, fields))
               with_first_run(state, thread_id, change, :reused, in_worktree)
             else
               {[],
@@ -3955,7 +4014,12 @@ defmodule HalC2.Orchestration do
 
           _ when titling != nil ->
             change =
-              upsert(state, "thread", thread_id, &Map.put(&1, "titleRegeneration", titling))
+              upsert(
+                state,
+                "thread",
+                thread_id,
+                &Entities.with_title(&1, %{"titleRegeneration" => titling})
+              )
 
             {[change], {:ok, :resumed, nil}}
 
@@ -4170,8 +4234,9 @@ defmodule HalC2.Orchestration do
   # `attachments`, or, regenerating, from its user and assistant messages and
   # its `previous` title. The thread keeps its title until a new one arrives;
   # generation that fails or keeps the title clears the thread's in-flight
-  # mark (`titleRegeneration`). Both land only while `request` is still the
-  # mark's, so a rename or a newer request made meanwhile wins. It is an effect
+  # mark (`titleRegeneration`), and one that failed names its request in
+  # `titleFailed` until the next title or request for one. All land only while
+  # `request` is still the mark's, so a rename or a newer request made meanwhile wins. It is an effect
   # on its own lane, so it neither waits for nor delays the thread's provider
   # work; a first title that fails is retried by the effect worker, a
   # regeneration is tried once.
@@ -4225,12 +4290,13 @@ defmodule HalC2.Orchestration do
       {:ok, %{"title" => title}} when title != "New thread" ->
         if previous != nil and String.trim(title) == String.trim(previous),
           do: title_settled(thread_id, args),
-          else: title_settled(thread_id, args, title)
+          else: title_settled(thread_id, args, %{"title" => title})
 
         :ok
 
+      # The writer answered, with nothing that can be a title.
       {:ok, _} ->
-        title_settled(thread_id, args)
+        title_settled(thread_id, args, %{"failed" => true})
         :ok
 
       failure ->
@@ -4241,37 +4307,38 @@ defmodule HalC2.Orchestration do
         else
           require Logger
           Logger.warning(message)
-          title_settled(thread_id, args)
+          title_settled(thread_id, args, %{"failed" => true})
           {:error, message}
         end
     end
   end
 
-  # Lands `title`, or with none clears the mark, only while the effect's request
-  # is the thread's in-flight one. An effect enqueued by a release that did not
-  # carry its request lands as it did then, unguarded.
-  defp title_settled(thread_id, args, title \\ nil)
+  # Clears the mark, only while the effect's request is the thread's in-flight one, and
+  # lands what came of it: a `title`, that it `failed`, or nothing when the title was
+  # kept. An effect enqueued by a release that did not carry its request lands as it
+  # did then, unguarded, with no request to say failed.
+  defp title_settled(thread_id, args, outcome \\ %{})
 
-  defp title_settled(thread_id, %{"requestId" => request}, title),
+  defp title_settled(thread_id, %{"requestId" => request}, outcome),
     do:
       dispatch(
-        %{
+        Map.merge(outcome, %{
           "type" => "thread.title.regeneration.complete",
           "threadId" => thread_id,
           "requestId" => request
-        }
-        |> then(&if(title, do: Map.put(&1, "title", title), else: &1))
+        })
       )
 
-  defp title_settled(thread_id, _args, title),
+  defp title_settled(thread_id, _args, outcome),
     do:
       dispatch(
-        %{
+        outcome
+        |> Map.take(["title"])
+        |> Map.merge(%{
           "type" => "thread.metadata.update",
           "threadId" => thread_id,
           "regenerateTitle" => false
-        }
-        |> then(&if(title, do: Map.put(&1, "title", title), else: &1))
+        })
       )
 
   defp regenerate_title(thread_id) do
@@ -4386,7 +4453,8 @@ defmodule HalC2.Orchestration do
         started(
           thread_id,
           run_id,
-          HalC2.Settings.provider_off(Map.get(turn, :project_id), turn.ids.instance)
+          HalC2.Settings.provider_off(Map.get(turn, :project_id), turn.ids.instance) ||
+            Limits.turn_refusal(turn.runtime_mode)
         )
 
       {:error, _} = error ->
@@ -4619,7 +4687,9 @@ defmodule HalC2.Orchestration do
 
       with %{} = run <- StreamState.get(state, "run")[run_id],
            true <- retries?(state, thread, run),
-           # A run whose provider was turned off meanwhile would only fail once ready.
+           # A run whose provider was turned off meanwhile would only fail once ready, as
+           # one above what the machine's policy allows.
+           nil <- Limits.turn_refusal(thread["runtimeMode"]),
            nil <-
              HalC2.Settings.provider_off(
                thread["projectId"],
@@ -5148,7 +5218,9 @@ defmodule HalC2.Orchestration do
   the runtime looked it up, however it stopped (released as idle, crashed), answers
   `gone`, as one the lookup did not find would; one that is only slow still exits the
   caller. Only the exit of a `GenServer.call` reads as a stopped session, which covers
-  every built-in runtime; a runtime that exits any other way still exits the caller.
+  every built-in runtime; a runtime that exits any other way still exits the caller. One
+  that stopped because the MC's storage failed it answers `{:error, told}`, what the user
+  is told of that (`HalC2.StoreFailure`), since `gone` would hide what they can clear up.
 
   "Stopped" is not an explicit refusal: a session that took the call's work (an
   answer sent to the provider) and then died before replying reads the same as one
@@ -5167,8 +5239,14 @@ defmodule HalC2.Orchestration do
     call.()
   catch
     :exit, {why, {GenServer, :call, _}} when why != :timeout ->
-      log_unexpected_stop(why)
-      gone
+      case HalC2.StoreFailure.told(why) do
+        nil ->
+          log_unexpected_stop(why)
+          gone
+
+        told ->
+          {:error, told}
+      end
   end
 
   # An exit outside the ways a session stops is some other server's failure read as
@@ -5357,7 +5435,12 @@ defmodule HalC2.Orchestration do
         "startedAt" => Entities.now()
       }
 
-      upsert(state, "thread", thread_id, &Map.put(&1, "titleRegeneration", mark))
+      upsert(
+        state,
+        "thread",
+        thread_id,
+        &Entities.with_title(&1, %{"titleRegeneration" => mark})
+      )
     end
   end
 
@@ -5517,6 +5600,9 @@ defmodule HalC2.Orchestration do
         if Process.whereis(HalC2.ScheduledTasks),
           do: HalC2.ScheduledTasks.delete_bound(thread_id),
           else: :ok
+
+      "side-chats.cleanup" ->
+        SideChat.delete_all(thread_id)
 
       "thread-title.generate" ->
         title_effect(effect, will_retry)
@@ -6512,7 +6598,15 @@ defmodule HalC2.Orchestration do
     case StreamState.fetch(state, "run", run_id) do
       %{"userMessageId" => id} = run when is_binary(id) ->
         # The run is no change from itself: a later turn of it marks what its first did.
-        others = state |> StreamState.list("run") |> Enum.reject(&(&1["id"] == run_id))
+        # Nor is a side chat's first from its parent's, whose runs it was made with.
+        [thread | _] = StreamState.list(state, "thread")
+
+        others =
+          if(SideChat.side_chat?(thread),
+            do: SideChat.own_runs(state),
+            else: StreamState.list(state, "run")
+          )
+          |> Enum.reject(&(&1["id"] == run_id))
 
         # A run marked as handed the thread's history names its models there.
         change =
@@ -7071,7 +7165,13 @@ defmodule HalC2.Orchestration do
        do:
          command
          |> Map.take(~w(title))
-         |> Map.merge(%{"titleRegeneration" => nil, "updatedAt" => at}),
+         |> Map.merge(%{"titleRegeneration" => nil, "updatedAt" => at})
+         |> Map.merge(
+           if(command["failed"] == true,
+             do: %{"titleFailed" => Map.take(command, ["requestId"])},
+             else: %{}
+           )
+         ),
        else: %{}
   end
 
@@ -7354,6 +7454,12 @@ defmodule HalC2.Orchestration do
   # Switching a thread with a conversation to another provider hands the
   # conversation over as context; a provider that cannot receive one refuses
   # the switch in its name, and one turned off for the project refuses any switch.
+  # A mode a thread is in already is left to the user, whatever the machine's policy allows.
+  defp refusal("thread.runtime-mode.set", %{"runtimeMode" => mode}, thread, _state) do
+    message = mode != thread["runtimeMode"] && Limits.mode_refusal(mode)
+    if message, do: {:error, message}
+  end
+
   defp refusal(type, command, thread, state)
        when type in ["provider.switch", "thread.model-selection.set"] do
     target = get_in(command, ["modelSelection", "instanceId"])
@@ -7508,7 +7614,7 @@ defmodule HalC2.Orchestration do
           fields ->
             change =
               state
-              |> upsert("thread", thread_id, &Map.merge(&1, fields))
+              |> upsert("thread", thread_id, &Entities.with_title(&1, fields))
               |> quiet_read_state(type)
 
             # A deleted thread's sessions stop before the thread goes.
@@ -8356,6 +8462,11 @@ defmodule HalC2.Orchestration do
       do: @no_worktree
   end
 
+  # Why nothing in the thread's queue may start: its mode is above what the machine's policy
+  # allows. The queue waits for the user to lower it.
+  defp over_limit(state, thread_id),
+    do: Limits.turn_refusal(StreamState.get(state, "thread")[thread_id]["runtimeMode"])
+
   # Why `queued-run.start` did not start `run_id` (`decide_next/3` said idle). The
   # named run is checked before any active turn: it may itself be that turn (the
   # queue started it, or a double click), and then it is not queued at all.
@@ -8389,6 +8500,9 @@ defmodule HalC2.Orchestration do
 
       AwaitedWorktree.missing?(state, thread) ->
         @no_worktree
+
+      over = over_limit(state, thread_id) ->
+        over
 
       true ->
         "Queued run #{run_id} is not queued."
@@ -8508,8 +8622,10 @@ defmodule HalC2.Orchestration do
     # thread starts nothing here either: this is the transaction that starts a
     # run, so the guard cannot be raced by a move marked after an earlier
     # caller's check (a refused promote's interrupt, say). Nor does one whose worktree
-    # could not be made: the run would work in the project's own checkout.
+    # could not be made: the run would work in the project's own checkout. The queue of one
+    # in a mode the machine's policy no longer allows waits until the user lowers it.
     with true <- runnable?(thread) and not AwaitedWorktree.missing?(state, thread),
+         nil <- over_limit(state, thread_id),
          false <- Enum.any?(runs, &(&1["status"] in @active_statuses)),
          %{} = next <- Enum.find(queued_runs(state), pick),
          %{} = message <- StreamState.get(state, "message")[next["userMessageId"]] do
@@ -8606,7 +8722,7 @@ defmodule HalC2.Orchestration do
       error = instance_refusal(thread, command) ->
         {[], {:error, error}}
 
-      reason = provider_refusal(thread, command) ->
+      reason = provider_refusal(thread, command) || mode_refusal(thread, command) ->
         {[], {:error, reason}}
 
       reason = model_locked(thread, command) ->
@@ -8794,7 +8910,7 @@ defmodule HalC2.Orchestration do
     with true <- is_map_key(fields, "interactionMode"),
          %{"interactionMode" => _, "status" => status, "id" => id} <- newest_begun(state),
          true <- status not in @active_statuses,
-         do: [upsert(state, "run", id, &Map.delete(&1, "interactionMode"))],
+         do: [upsert(state, "run", id, &Entities.modeless/1)],
          else: (_ -> [])
   end
 
@@ -9125,6 +9241,13 @@ defmodule HalC2.Orchestration do
       do: HalC2.Settings.provider_off(thread["projectId"], message_instance(thread, command))
   end
 
+  # Nor does a thread in a mode the machine's policy no longer allows, with the same
+  # exception for a delegated result.
+  defp mode_refusal(thread, command) do
+    if command["delegatedCompletion"] == nil or command["resent"] == true,
+      do: Limits.turn_refusal(thread["runtimeMode"])
+  end
+
   # A message naming another provider instance hands the conversation over as
   # context at its turn; one that cannot receive a handoff refuses the message. One
   # that waits behind an active run is judged when it starts (`unhanded/3`): the
@@ -9318,6 +9441,20 @@ defmodule HalC2.Orchestration do
     do: %{"interactionMode" => mode}
 
   defp sent_in(_command), do: %{}
+
+  # The mode a run begins in, for it to keep whatever the thread is switched to: the one its
+  # message was sent in (`sent`, the run in the queue or `sent_in/1`), else the thread's.
+  # `interactionModeFromThread` tells the second, for a run that has to begin again
+  # (`HalC2.Orchestration.Recovery`).
+  defp begun_in(%{"interactionMode" => mode}, _thread) when is_binary(mode),
+    do: %{"interactionMode" => mode}
+
+  defp begun_in(_sent, thread) do
+    %{
+      "interactionMode" => thread["interactionMode"] || "default",
+      "interactionModeFromThread" => true
+    }
+  end
 
   # A message for later: its run waits in the queue, with the message itself. A
   # restart puts it first and asks for the active run to be interrupted.
@@ -9915,6 +10052,7 @@ defmodule HalC2.Orchestration do
                   |> Map.drop(["requestedAt"])
                   |> Map.put("queueHeld", false)
                   |> Map.merge(sent_tokens)
+                  |> Map.merge(begun_in(queued, thread))
                 )
               ),
             else:
@@ -9923,7 +10061,7 @@ defmodule HalC2.Orchestration do
                 ids.run,
                 Entities.run(ids, ordinal, selection, at)
                 |> Map.merge(sent_tokens)
-                |> Map.merge(sent_in(command))
+                |> Map.merge(begun_in(sent_in(command), thread))
               )
           ),
           create("run-attempt", ids.attempt, Entities.attempt(ids)),
@@ -9990,6 +10128,8 @@ defmodule HalC2.Orchestration do
       review_sandbox:
         get_in(thread, ["plugin", "sandboxed"]) == true and
           get_in(thread, ["plugin", "sandboxBackend"]) == "agent",
+      # A side chat's checkpoints hold no files (`TurnWriter`).
+      side_chat: SideChat.side_chat?(thread),
       run_ordinal: ordinal,
       started_ms: System.system_time(:millisecond),
       text: provider_text,

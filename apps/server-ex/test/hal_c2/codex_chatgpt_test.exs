@@ -516,6 +516,31 @@ defmodule HalC2.Codex.ChatGptTest do
       assert %{"email" => "moved@example.com", "signedIn" => true} = ChatGpt.record("codex")
     end
 
+    test "a login moved here is refused where the policy says how Codex starts", %{tmp_dir: dir} do
+      moved = ~s({"fake_account":{"email":"moved@example.com"}})
+      set_mode(%{"setupMode" => "existing"})
+      settings = HalC2.Settings.saved()
+      pin = %{"codex" => %{"locked" => true, "binaryPath" => "/c"}}
+      pinned = %{"providers" => %{"instances" => pin}}
+
+      for limits <- [pinned, Map.put(pinned, "maxRuntimeMode", "auto")] do
+        HalC2.Test.Policy.deploy(dir, HalC2.Test.Policy.document(%{}, %{"limits" => limits}))
+        :ok = HalC2.ManagedPolicy.load()
+
+        assert {:error, "Acme's policy on that environment does not allow" <> _} =
+                 ChatGpt.adopt("codex", moved, %{"email" => "moved@example.com"})
+
+        refute File.exists?(login_file())
+        assert HalC2.Settings.saved() == settings
+      end
+
+      # A cap that pins nothing leaves HAL-C2's own Codex, which starts as HAL-C2 does it.
+      capped = HalC2.Test.Policy.document(%{}, %{"limits" => %{"maxRuntimeMode" => "auto"}})
+      HalC2.Test.Policy.deploy(dir, capped)
+      :ok = HalC2.ManagedPolicy.load()
+      assert :ok = ChatGpt.adopt("codex", moved, %{"email" => "moved@example.com"})
+    end
+
     # The login was in place, but the environment it came from was told the move failed and
     # kept its own copy, when this one's limits were busy (a reset credit being used).
     test "a login moved here is reported as taken while the limits are busy" do

@@ -82,6 +82,8 @@ export function buildTuiGitState(input: {
   readonly status: VcsStatusResult | null;
   readonly busy: boolean;
   readonly selectedIndex: number;
+  /** False where the plugin that serves the checkout's host is off: no pull request shows. */
+  readonly pullRequests?: boolean;
   readonly commitPrompt: TuiGitState["commitPrompt"];
   /** The panel's width; RightPanel clips its rows to the room inside border and padding. */
   readonly width: number;
@@ -90,12 +92,12 @@ export function buildTuiGitState(input: {
   /** What the MC offers to fix the last failure: listed first until the log is dismissed. */
   readonly remedy?: GitActionFailureCta | null;
 }): TuiGitState {
-  const { status, busy } = input;
+  const { status, busy, pullRequests = true } = input;
   const room = Math.max(6, input.width - 4);
-  const quick = resolveGitQuickAction(status, busy);
+  const quick = resolveGitQuickAction(status, busy, pullRequests);
   const remedy = input.remedy ? [remedyAction(input.remedy, room)] : [];
   const actions = remedy.concat(
-    buildGitPanelActions(status, busy).map((action): TuiGitAction => ({
+    buildGitPanelActions(status, busy, pullRequests).map((action): TuiGitAction => ({
       id: action.id,
       label: action.label,
       primary: action.primary,
@@ -109,8 +111,8 @@ export function buildTuiGitState(input: {
     })),
   );
   const selectedIndex = clampIndex(input.selectedIndex, actions.length);
-  const menuItems = buildGitMenuItems(status, busy);
-  const pr = status?.pr ?? null;
+  const menuItems = buildGitMenuItems(status, busy, pullRequests);
+  const pr = (pullRequests && status?.pr) || null;
   const fileCount = status?.workingTree.files.length ?? 0;
   return {
     available: status !== null,

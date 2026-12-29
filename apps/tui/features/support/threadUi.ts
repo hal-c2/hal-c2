@@ -166,8 +166,12 @@ export async function chooseCommand(ctx: World, name: string): Promise<void> {
   if (ctx.host!.state.get("mode") === "terminal") await pressKey(ctx, "Ctrl+P");
   if (!palette(ctx).open) await pressKey(ctx, "Ctrl+K");
   await typeText(ctx, name);
-  const index = palette(ctx).commands.findIndex((item) => item.title === name);
-  expect(index, `no "${name}" in the palette`).toBeGreaterThanOrEqual(0);
+  const { open, query, commands } = palette(ctx);
+  const index = commands.findIndex((item) => item.title === name);
+  const seen = open
+    ? `it was asked for "${query}" and lists ${JSON.stringify(commands.slice(0, 5).map((item) => item.title))}`
+    : `it is closed, in mode "${String(ctx.host!.state.get("mode"))}"`;
+  expect(index, `no "${name}" in the palette: ${seen}`).toBeGreaterThanOrEqual(0);
   for (let i = 0; i < index; i += 1) await pressKey(ctx, "Down");
   await pressKey(ctx, "Enter");
   await flush(ctx);

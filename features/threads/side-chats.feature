@@ -50,7 +50,7 @@ Feature: Side chats beside a thread
       | a thread on an MC that does not support side chats        |
 
   # Upstream #26901
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A side chat of a running thread knows what the run is doing
     Given the agent is still working in "Plan billing" after an earlier run finished
     When the user opens a side chat and asks a question
@@ -59,7 +59,7 @@ Feature: Side chats beside a thread
     And it is told how to read the thread for its live state
 
   # Upstream #26901
-  @backlog @mc
+  @mc
   Scenario: A side chat of a thread in its first run gets that run as its whole context
     Given "Plan billing" is in its first run and has nothing finished
     When the user opens a side chat and asks a question
@@ -67,7 +67,7 @@ Feature: Side chats beside a thread
 
   # Upstream #31114: side chats forced Supervised at creation, on the first message and at
   # provider start; they now copy the thread's permission mode (this replaces #26901's rule).
-  @backlog @mc @shared @priority-high
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @priority-high
   Scenario Outline: A side chat starts with its thread's permission mode
     Given "Plan billing" runs in <mode>
     When the user asks a side chat of it a question
@@ -98,7 +98,7 @@ Feature: Side chats beside a thread
 
   # Upstream #29752: a side chat's first message compared its model with the parent's latest turn,
   # so it opened with a model change from a run it never showed.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
   Scenario: A side chat's first message shows no model change from its thread
     Given the latest turn of "Plan billing" ran on "GPT-5.5"
     When the user asks a side chat of it a question on "Haiku"
@@ -106,13 +106,13 @@ Feature: Side chats beside a thread
     But a later side chat message on another model shows the change from the side chat's own turn
 
   # Upstream #26901
-  @backlog @mc
+  @mc
   Scenario: A side chat records no checkpoints of the files it shares with its thread
     When the user asks a side chat of "Plan billing" a question
     Then the side chat records no checkpoints of the files it shares with "Plan billing"
 
   # Upstream #26901
-  @backlog @mc
+  @mc
   Scenario: Rewinding files waits while a side chat may have touched them
     Given a side chat of "Plan billing" is running, or has run a command, changed a file or called a tool
     Then rewinding "Plan billing" with its files is unavailable
@@ -129,7 +129,7 @@ Feature: Side chats beside a thread
     And while "Plan billing" runs, "Bring back" is unavailable and the MC refuses it
 
   # Upstream #26901
-  @backlog @mc
+  @mc
   Scenario: Side chats stay out of every list
     Given "Plan billing" has a side chat
     Then the side chat is not in the thread list, search, the command palette, pull request links, the activity feed or an agent's thread list
@@ -144,7 +144,7 @@ Feature: Side chats beside a thread
     And reopening the last closed tab reopens it too
 
   # Upstream #26901
-  @backlog @shared @mc
+  @backlog-desktop @backlog-mobile @backlog-tui @shared @mc
   Scenario Outline: A side chat is deleted when <when>
     Given "Plan billing" has a side chat
     When <when>
@@ -217,7 +217,7 @@ Feature: Side chats beside a thread
 
   # Upstream #34845: forking a side chat while the parent thread was busy failed to recover parent
   # history or showed a misleading same-model context handoff row.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
   Scenario: A side chat forked while its parent is busy recovers parent history cleanly
     Given a parent thread has prior turns and is currently running a turn
     When the user starts a side chat on the same model

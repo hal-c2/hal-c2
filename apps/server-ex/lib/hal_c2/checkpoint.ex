@@ -300,12 +300,12 @@ defmodule HalC2.Checkpoint do
   def failure_message(reason) when is_binary(reason), do: reason
   def failure_message(reason), do: inspect(reason)
 
-  # What `cwd` is to git: `:repo`, `:none` (not there, or in no repository), or
+  # What `cwd` is to git: `:repo`, `:none` (nil, not there, or in no repository), or
   # `{:error, err}` when git fails otherwise (a config it cannot read, a repository
   # it does not trust), which must not read as having no repository: the turn's
   # changes would go unrecorded without a word.
   defp workspace(cwd) do
-    if File.dir?(cwd) do
+    if cwd != nil and File.dir?(cwd) do
       case HalC2.Git.run(cwd, ~w(rev-parse --is-inside-work-tree)) do
         {:ok, %{status: 0, out: "true\n"}} -> :repo
         {:ok, %{status: 0}} -> :none

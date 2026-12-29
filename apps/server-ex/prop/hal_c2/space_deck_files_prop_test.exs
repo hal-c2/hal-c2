@@ -19,6 +19,7 @@ defmodule HalC2.SpaceDeckFilesPropTest do
     its line ends and front matter;
   - an edit of a deck whose file changed since merges with it when the two changed other
     slides; either both are there after it, or the file won, as it was, and the deck says so;
+  - the answer to an edit says that the file won over it when it did, and never else;
   - an edit while the file is gone stays on the deck and makes no file; the file wins over
     it when it is back, and the deck says so;
   - a file that can't be written refuses the edit, and nothing changes;
@@ -245,7 +246,7 @@ defmodule HalC2.SpaceDeckFilesPropTest do
       cond do
         # Nobody's words change: at most a change of the file is taken.
         not changes? ->
-          (result == :ok and now.text == was.text and
+          ((result == :ok or (result == :file_won and lost(now))) and now.text == was.text and
              (now.deck == was.deck or deck_follows(was, now))) or
             swapped?(was, result, now, edit)
 
@@ -254,13 +255,13 @@ defmodule HalC2.SpaceDeckFilesPropTest do
             now.deck.missing and now.deck.unwritten
 
         was.deck.missing ->
-          result == :ok and now.text == was.text and lost(now)
+          result == :file_won and now.text == was.text and lost(now)
 
         result == :unavailable ->
           was.locked and now == was
 
         unread? ->
-          result == :ok and reads_as_file(now) and
+          result == told(now) and reads_as_file(now) and
             if(now.deck.conflict,
               do: now.text == was.text and not apart?(was, edit),
               else: not was.locked or now.text == was.text
@@ -288,7 +289,8 @@ defmodule HalC2.SpaceDeckFilesPropTest do
         now.text == nil and same? and now.deck.missing and now.deck.unwritten
 
       was.deck.missing or hash(was.text) != was.deck.hash ->
-        reads_as_file(now) and (not (was.locked or now.deck.conflict) or now.text == was.text)
+        result == told(now) and reads_as_file(now) and
+          (not (was.locked or now.deck.conflict) or now.text == was.text)
 
       true ->
         not was.locked and reads_as_file(now) and same? and not now.deck.conflict and
@@ -326,6 +328,9 @@ defmodule HalC2.SpaceDeckFilesPropTest do
     said(deck.slides) == said(slides) and deck.title == title(slides) and
       deck.hash == hash(text) and not deck.missing and not deck.unwritten
   end
+
+  # What an edit made on a file that had changed is answered, by what became of it.
+  defp told(now), do: if(now.deck.conflict, do: :file_won, else: :ok)
 
   # The file won over the edit, and the deck says so.
   defp lost(now), do: reads_as_file(now) and now.deck.conflict
@@ -778,5 +783,6 @@ defmodule HalC2.SpaceDeckFilesPropTest do
 
   defp done(:ok), do: :ok
   defp done({:ok, _}), do: :ok
+  defp done({:ok, _, :file_won}), do: :file_won
   defp done({:error, reason, _message}), do: reason
 end

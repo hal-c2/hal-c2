@@ -176,7 +176,10 @@ defmodule HalC2.Space.DeckFilesTest do
       id = deck!(root, "slides/launch.md", @text)
       changed = String.replace(@text, "We ship.", "They ship.")
       File.write!(Path.join(root, "slides/launch.md"), changed)
-      edit!(id, "Launch", %{"body" => "You ship."})
+      [launch | _] = slides(id)
+
+      assert {:ok, %{"body" => "You ship."}, :file_won} =
+               Space.update_slide(space(), launch["id"], %{"body" => "You ship."})
 
       assert disk(root, "slides/launch.md") == changed
       assert [{_, "They ship."} | _] = said(id)
@@ -186,6 +189,84 @@ defmodule HalC2.Space.DeckFilesTest do
       edit!(id, "Launch", %{"body" => "You ship."})
       assert deck(id)["file"]["conflictAt"] == nil
       assert disk(root, "slides/launch.md") == @text |> String.replace("We ship", "You ship")
+    end
+
+    test "each edit the file won over says so, to a client and to an agent", %{root: root} do
+      id = deck!(root, "slides/launch.md", "# A\n\none\n\n---\n\n# B\n\ntwo\n")
+      ref = %{"spaceId" => space(), "deckId" => id}
+
+      # The file is another since the deck last read it, and ends otherwise, which leaves
+      # nothing to merge from.
+      lose = fn n, method, input ->
+        text = "# A\n\n#{n}\n\n---\n\n# B #{n}\n\n#{n}" <> String.duplicate("\n", n + 1)
+        [_, b] = slides(id)
+        File.write!(Path.join(root, "slides/launch.md"), text)
+        reply = Space.Rpc.handle(method, ref |> Map.put("slideId", b["id"]) |> Map.merge(input))
+        assert disk(root, "slides/launch.md") == text
+        assert [_, _] = said(id)
+        reply
+      end
+
+      assert {:ok, %{"fileWon" => true, "slide" => %{"body" => "mine"}}} =
+               lose.(1, "slide.update", %{"body" => "mine"})
+
+      assert {:ok, %{"fileWon" => true, "slide" => %{"title" => "C"}}} =
+               lose.(2, "slide.insert", %{"title" => "C"})
+
+      assert {:ok, %{"fileWon" => true, "slide" => _}} =
+               lose.(3, "slide.move", %{"afterSlideId" => nil})
+
+      assert {:ok, %{"fileWon" => true, "slideId" => _}} = lose.(4, "slide.delete", %{})
+
+      assert {:ok, %{"fileWon" => true, "deck" => _}} =
+               lose.(5, "deck.rename", %{"title" => "Mine"})
+
+      [_, b] = slides(id)
+      File.write!(Path.join(root, "slides/launch.md"), "# A\n\n6\n\n---\n\n# B 6\n\n6")
+      args = %{"spaceId" => space(), "slideId" => b["id"], "body" => "mine"}
+      caller = %{thread_id: "agent"}
+
+      assert {:ok, %{"fileWon" => true, "note" => note}} =
+               HalC2.Mcp.Tools.Pages.run("hal_c2_deck_slide_update", args, caller)
+
+      assert note =~ "Read the deck again"
+    end
+
+    test "an edit that reached the file says nothing of it, merged or not", %{root: root} do
+      id = deck!(root, "slides/launch.md", @text)
+      [launch, why | _] = slides(id)
+
+      update =
+        &Space.Rpc.handle("slide.update", %{
+          "spaceId" => space(),
+          "slideId" => &1["id"],
+          "body" => &2
+        })
+
+      assert {:ok, reply} = update.(launch, "We ship today.")
+      assert Map.keys(reply) == ["slide"]
+
+      File.write!(
+        Path.join(root, "slides/launch.md"),
+        String.replace(disk(root, "slides/launch.md"), "* faster", "* faster still")
+      )
+
+      assert {:ok, reply} = update.(launch, "We shipped.")
+      assert Map.keys(reply) == ["slide"]
+
+      assert said(id) |> Enum.take(2) == [
+               {"Launch", "We shipped."},
+               {"Why", "* faster still\n* smaller"}
+             ]
+
+      # A file that is back wins over the edit that finds it, as the reply says.
+      File.rm!(Path.join(root, "slides/launch.md"))
+      Files.changed(root)
+      Files.drain()
+      assert {:ok, reply} = update.(why, "kept on the deck")
+      assert Map.keys(reply) == ["slide"]
+      File.write!(Path.join(root, "slides/launch.md"), @text)
+      assert {:ok, %{"fileWon" => true}} = update.(launch, "mine")
     end
 
     test "its name and its first heading are one", %{root: root} do

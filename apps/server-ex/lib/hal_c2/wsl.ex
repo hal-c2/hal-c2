@@ -136,9 +136,12 @@ defmodule HalC2.Wsl do
     end
   end
 
-  # A port this distro can bind on every address, which is how the MC may be asked to listen.
+  # A port this distro can bind on every address, which is how the MC may be asked to listen
+  # where the machine's policy lets other devices connect.
   defp free?(port) do
-    case :gen_tcp.listen(port, ip: {0, 0, 0, 0}) do
+    ip = if HalC2.ManagedPolicy.Limits.remote_refusal(), do: {127, 0, 0, 1}, else: {0, 0, 0, 0}
+
+    case :gen_tcp.listen(port, ip: ip) do
       {:ok, socket} ->
         :gen_tcp.close(socket)
         true

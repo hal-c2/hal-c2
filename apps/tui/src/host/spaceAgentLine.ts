@@ -2,8 +2,9 @@
 // agent names its thread, and that thread's sidebar row knows what it asks of the user.
 
 import type { SpaceDeckAgent, SpacePageAgent } from "@hal-c2/contracts";
+import { replaceComposerContextReferences } from "@hal-c2/shared/composerContextReferences";
 
-import { clip } from "../format.ts";
+import { clip, oneLine, plainLines } from "../format.ts";
 import type { ChildRequestKind, TuiThreadShell } from "../orchestrationV2Adapter.ts";
 
 /** The most of an agent's request and error the page repeats; its thread has them whole. */
@@ -53,6 +54,13 @@ const WAITS: Record<ChildRequestKind, string> = {
 const errorText = (error: string | null | undefined): string =>
   clip((error ?? "").replace(/[.\s]+$/, ""), ERROR_MOST);
 
+/** What was asked, on one line: a thread it mentions is named, without its link. */
+const requestText = (request: string): string => {
+  const named = replaceComposerContextReferences(request, ({ label }) => `“${label}”`);
+  // Made plain first: a carriage return is a line break too.
+  return clip(oneLine(plainLines(named)), REQUEST_MOST);
+};
+
 /** Whether the agent has not ended yet, so that nobody else can be asked. */
 export const isActive = (agent: Pick<SpaceAgent, "status">): boolean =>
   agent.status === "running" || agent.status === "stopping";
@@ -78,7 +86,7 @@ export const agentLine = (agent: SpaceAgent, threads: ReadonlyArray<SpaceThread>
       const wait = agentWait(agent, threads);
       return wait
         ? `The agent ${WAITS[wait.kind]} · o opens the question in ${named} · s stops`
-        : `An agent is working on “${clip(agent.request, REQUEST_MOST)}” · s stops · ${open}`;
+        : `An agent is working on “${requestText(agent.request)}” · s stops · ${open}`;
     }
     case "stopping":
       return `Stopping the agent… · s stops · ${open}`;

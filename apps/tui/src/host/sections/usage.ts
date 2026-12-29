@@ -9,7 +9,13 @@ import {
 } from "@hal-c2/contracts";
 import { formatPercent, formatTokens, formatUsd } from "@hal-c2/shared/usageFormat";
 
-import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
+import { printable } from "../../controlCharacters.ts";
+import type {
+  SectionHost,
+  SectionItem,
+  SectionPage,
+  SettingsSection,
+} from "../settingsSections.ts";
 import {
   USAGE_METRICS,
   USAGE_WINDOWS,
@@ -65,6 +71,16 @@ export const toggleProvider = (view: UsageView, provider: string): UsageView => 
 const day = (ms: number, timeZone: string): string =>
   new Intl.DateTimeFormat("en-CA", { timeZone, dateStyle: "short" }).format(new Date(ms));
 
+/** What a model used; `costUsd` is what its tokens but the `unpricedTokens` cost. */
+interface ModelTotal {
+  tokens: number;
+  costUsd: number;
+  unpriced: boolean;
+  unpricedTokens: number;
+  /** What it is added up from. */
+  readonly buckets: UsageBucket[];
+}
+
 interface ProviderTotal {
   readonly provider: string;
   readonly label: string;
@@ -72,11 +88,7 @@ interface ProviderTotal {
   readonly inTotals: boolean;
   /** What each account the source pools used, most tokens first, as the MC sums them. */
   readonly accounts: readonly UsageSourceAccount[];
-  /** What each model used; `costUsd` is what its tokens but the `unpricedTokens` cost. */
-  readonly models: Map<
-    string,
-    { tokens: number; costUsd: number; unpriced: boolean; unpricedTokens: number }
-  >;
+  readonly models: Map<string, ModelTotal>;
   /** Whether a source of it is still being read again: its figures are the last saved ones. */
   readonly refreshing: boolean;
   readonly sessions: number;
@@ -237,7 +249,9 @@ export function mergeUsage(
         costUsd: 0,
         unpriced: true,
         unpricedTokens: 0,
+        buckets: [],
       };
+      model.buckets.push(bucket);
       model.tokens += tokensIn(bucket) + bucket.totals.outputTokens;
       model.costUsd += bucket.costUsd;
       model.unpriced &&= bucket.unpricedRecords >= bucket.records;
@@ -318,12 +332,7 @@ const shareText = (share: number): string =>
   share < 0.0005 ? "less than 0.1%" : formatPercent(share);
 
 /** What a model cost, and per million tokens over those that have a price, with how many do not. */
-function modelCost(model: {
-  readonly tokens: number;
-  readonly costUsd: number;
-  readonly unpriced: boolean;
-  readonly unpricedTokens: number;
-}): string {
+function modelCost(model: ModelTotal): string {
   if (model.unpriced) return "no known price";
   const priced = model.tokens - model.unpricedTokens;
   return [
@@ -336,6 +345,55 @@ function modelCost(model: {
     .filter(Boolean)
     .join(" · ");
 }
+
+/** The tokens of a model by type, those it used, and how much of its input the cache answered. */
+function tokenTypes({ buckets }: ModelTotal): SectionItem[] {
+  const sum = (of: (totals: UsageBucket["totals"]) => number) =>
+    buckets.reduce((all, bucket) => all + of(bucket.totals), 0);
+  const cached = sum((totals) => totals.cachedInputTokens);
+  const output = sum((totals) => totals.outputTokens);
+  const input = buckets.reduce((all, bucket) => all + tokensIn(bucket), 0);
+  const whole = input + output;
+  const types: ReadonlyArray<readonly [string, number]> = [
+    ["Input", sum((totals) => totals.uncachedInputTokens)],
+    ["Cached input", cached],
+    ["Cache writes", sum((totals) => totals.cacheCreationTokens)],
+    ["Output", output],
+  ];
+  const reasoning = sum((totals) => totals.reasoningTokens);
+  const items = types.flatMap(([label, tokens]): SectionItem[] =>
+    tokens > 0
+      ? [
+          {
+            kind: "note",
+            indent: 2,
+            text: [
+              `${label} ${formatTokens(tokens)}`,
+              shareText(tokens / whole),
+              label === "Output" && reasoning > 0 ? `${formatTokens(reasoning)} reasoning` : null,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+          },
+        ]
+      : [],
+  );
+  if (input > 0)
+    items.push({
+      kind: "note",
+      tone: "text",
+      text: `Cache hit rate ${cached > 0 ? shareText(cached / input) : "0%"} of input tokens`,
+    });
+  return items;
+}
+
+/** A model as the page opens it: two providers may use one of the same name. */
+interface OpenModel {
+  readonly provider: string;
+  readonly name: string;
+}
+
+const modelRow = ({ provider, name }: OpenModel) => `model:${provider}:${name}`;
 
 const next = <T>(choices: ReadonlyArray<T>, current: T): T =>
   choices[(choices.indexOf(current) + 1) % choices.length]!;
@@ -368,6 +426,8 @@ export function usageSection(
   /** A window asked for that has no figures yet, while `shown` still has some. */
   let coming: Period | null = null;
   let generation = 0;
+  /** The model whose own figures are on the page. */
+  let opened: OpenModel | null = null;
 
   const targets = () =>
     scope === null ? machines : machines.filter((machine) => machine.id === scope);
@@ -460,13 +520,81 @@ export function usageSection(
     );
   };
 
+  /** The answers whose figures this client can add up. */
+  const contributions = (): UsageContribution[] =>
+    targets().flatMap((machine) => {
+      const answer = shown?.answers.get(machine.id);
+      return answer?.status === "ready" && fit(answer.summary) === "ok"
+        ? [{ id: machine.id, label: machine.label, summary: answer.summary }]
+        : [];
+    });
+
+  /** The window's dates, as every page of its figures names them. */
+  const datesOf = (period: Period): string =>
+    `${period.input.sinceDay} to ${period.input.untilDay} · ${WINDOW_LABELS[period.days]} · estimated at API prices`;
+
+  const written = (amount: number) =>
+    view.metric === "tokens" ? `${formatTokens(amount)} tokens` : formatUsd(amount);
+
+  /** The line of bars over the window of what `buckets` used, by the metric chosen; none without any. */
+  const trend = (
+    period: Period,
+    buckets: readonly UsageBucket[],
+    tone: "dim" | "text",
+  ): SectionItem[] => {
+    const steps = usageSteps(
+      { ...period.input, days: period.days },
+      buckets,
+      buckets.map((bucket) =>
+        view.metric === "tokens" ? tokensIn(bucket) + bucket.totals.outputTokens : bucket.costUsd,
+      ),
+    );
+    if (steps === null || !steps.values.some((value) => value > 0)) return [];
+    const text = `${steps.label} ${bars(steps.values)} most ${written(Math.max(...steps.values))}`;
+    return [{ kind: "note", tone, text }];
+  };
+
+  /** One model's figures over the window on the page. */
+  const modelPage = ({ provider, name }: OpenModel): SectionPage => {
+    const title = `usage · ${printable(name)}`;
+    const total = mergeUsage(contributions(), view.hidden).totals.find(
+      (each) => each.provider === provider,
+    );
+    const model = total?.models.get(name);
+    if (total === undefined || model === undefined || shown === null)
+      return {
+        title,
+        items: [{ kind: "note", text: "This model has no usage in this window any more." }],
+      };
+    const tone = coming !== null || total.refreshing ? "dim" : "text";
+    const items: SectionItem[] = [
+      { kind: "heading", text: `${total.label}${total.refreshing ? " · refreshing" : ""}` },
+      { kind: "note", text: datesOf(shown) },
+      { kind: "note", tone, text: `Cost ${modelCost(model)}` },
+      { kind: "note", tone, text: `Tokens ${formatTokens(model.tokens)}` },
+      ...tokenTypes(model),
+      ...trend(shown, model.buckets, tone),
+      { kind: "note", text: "The cost of each token type and speed is not counted." },
+    ];
+    if (model.unpriced || model.unpricedTokens > 0)
+      items.push(
+        { kind: "blank" },
+        {
+          kind: "row",
+          id: "set-price",
+          label: "Set price",
+          run: () => prices.open(scope, name),
+        },
+      );
+    return { title, items };
+  };
+
   /** The merged figures of a window: its label and bars, each provider, then the total. */
   const figures = (merged: MergedUsage, period: Period, narrowed: boolean): SectionItem[] => {
     const items: SectionItem[] = [];
     const by = view.metric === "tokens";
     const tokensOf = (total: ProviderTotal) => total.inputTokens + total.outputTokens;
     const amountOf = (total: ProviderTotal) => (by ? tokensOf(total) : total.costUsd);
-    const written = (amount: number) => (by ? `${formatTokens(amount)} tokens` : formatUsd(amount));
     const sum = (list: readonly ProviderTotal[], of: (total: ProviderTotal) => number) =>
       list.reduce((all, total) => all + of(total), 0);
     const all = merged.totals.toSorted(
@@ -497,7 +625,7 @@ export function usageSection(
       });
     items.push({
       kind: "note",
-      text: `${period.input.sinceDay} to ${period.input.untilDay} · ${WINDOW_LABELS[period.days]} · estimated at API prices`,
+      text: datesOf(period),
     });
     const unpriced = sum(totals, (total) => total.unpricedTokens);
     if (unpriced > 0)
@@ -506,19 +634,7 @@ export function usageSection(
         tone: "warning",
         text: `The cost leaves out ${shareText(unpriced / sum(totals, tokensOf))} of the tokens: their models have no known price.`,
       });
-    const steps = usageSteps(
-      { ...period.input, days: period.days },
-      merged.counted,
-      merged.counted.map((bucket) =>
-        by ? tokensIn(bucket) + bucket.totals.outputTokens : bucket.costUsd,
-      ),
-    );
-    if (steps !== null && steps.values.some((value) => value > 0))
-      items.push({
-        kind: "note",
-        tone: tone(totals),
-        text: `${steps.label} ${bars(steps.values)} most ${written(Math.max(...steps.values))}`,
-      });
+    items.push(...trend(period, merged.counted, tone(totals)));
     if (all.length === 0)
       items.push({
         kind: "note",
@@ -572,10 +688,15 @@ export function usageSection(
         by ? b.tokens - a.tokens : b.costUsd - a.costUsd || b.tokens - a.tokens,
       ))
         items.push({
-          kind: "note",
-          indent: 2,
+          kind: "row",
+          id: modelRow({ provider: total.provider, name }),
+          label: printable(name),
           tone: tone([total]),
-          text: `${name} · ${formatTokens(model.tokens)} tokens · ${modelCost(model)}`,
+          value: `${formatTokens(model.tokens)} tokens · ${modelCost(model)}`,
+          run: () => {
+            opened = { provider: total.provider, name };
+            host.refresh();
+          },
         });
       for (const account of total.accounts)
         items.push({
@@ -604,10 +725,8 @@ export function usageSection(
   /** The models of the window on the page that have no price for any of their responses. */
   const unpricedModels = (): string[] => {
     const priced = new Map<string, boolean>();
-    for (const machine of targets()) {
-      const answer = shown?.answers.get(machine.id);
-      if (answer?.status !== "ready" || fit(answer.summary) !== "ok") continue;
-      for (const bucket of answer.summary.buckets)
+    for (const { summary } of contributions()) {
+      for (const bucket of summary.buckets)
         if (bucket.records > 0 && !view.hidden?.includes(bucket.provider))
           priced.set(
             bucket.model,
@@ -650,6 +769,7 @@ export function usageSection(
       // Asked for again from its own page: what is staged there stays.
       if (asksPrices && prices.isOpen()) return;
       prices.close();
+      opened = null;
       view = views.load();
       machines = [];
       scope = null;
@@ -663,15 +783,22 @@ export function usageSection(
       prices.close();
     },
     back: () => {
-      if (!prices.isOpen()) return false;
-      prices.back(() => {
-        prices.close();
-        host.select("prices");
-      });
+      if (prices.isOpen()) {
+        prices.back(() => {
+          prices.close();
+          host.select(opened === null ? "prices" : "set-price");
+        });
+        return true;
+      }
+      if (opened === null) return false;
+      const row = modelRow(opened);
+      opened = null;
+      host.select(row);
       return true;
     },
     page: () => {
       if (prices.isOpen()) return prices.page();
+      if (opened !== null) return modelPage(opened);
       const items: SectionItem[] = [];
       const several = machines.length > 1;
       items.push({
@@ -710,7 +837,6 @@ export function usageSection(
       const spread = chosen.length > 1;
       const labelOf = (machine: Machine) => machine.label;
       const notes: SectionItem[] = [];
-      const ready: UsageContribution[] = [];
       for (const machine of chosen) {
         const answer = answerOf(machine);
         if (answer === undefined) continue;
@@ -736,11 +862,10 @@ export function usageSection(
             tone: "warning",
             text: `${labelOf(machine)} runs an older server version and is excluded from totals.`,
           });
-        } else {
-          ready.push({ id: machine.id, label: labelOf(machine), summary: answer.summary });
         }
       }
       const hidden = view.hidden ?? [];
+      const ready = contributions();
       const merged = mergeUsage(ready, hidden);
       const listed = [
         ...merged.providers,

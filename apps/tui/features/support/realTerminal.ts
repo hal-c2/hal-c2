@@ -129,6 +129,7 @@ export async function startTerminals(ctx: StepContext): Promise<Terminals> {
     const controller = createTerminalController({
       client,
       store: {
+        getState: () => ({ shell: null }),
         setStatus: (text: string) => {
           statuses.push(text);
           happened();

@@ -722,7 +722,7 @@ Feature: Subscription limits
     And only after three failed reads is it reported as unconfirmed
   # Upstream #35427: pooled usage limits averaged every account equally instead of weighting
   # each account by its plan capacity (e.g. ChatGPT Pro 20x vs Plus 1x, or Claude Max/Ultra vs Pro).
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Pooled usage limits weight remaining quota and reset recovery by plan capacity
     Given a usage pool combines an exhausted ChatGPT Pro 200 (20x) account and an unused Plus (1x) account
     When the user views the pooled limits

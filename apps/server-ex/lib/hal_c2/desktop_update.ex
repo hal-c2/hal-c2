@@ -43,6 +43,13 @@ defmodule HalC2.DesktopUpdate do
   @doc "Whether the desktop app started this MC and so drives its updates."
   def available?, do: System.get_env("HAL_C2_DESKTOP_HOST") == "1"
 
+  @doc """
+  Whether that app can install an update, as its latest report says, so clients offer one
+  (`desktopAppUpdate`). An app that cannot, such as one run from an unpacked archive, reports
+  its updater as off; one that has not reported yet is not known to.
+  """
+  def installs?, do: available?() and :persistent_term.get({__MODULE__, :installs}, false)
+
   @doc "How long a run may take before it times out (`:desktop_update_timeout`)."
   def update_timeout, do: Application.get_env(:hal_c2, :desktop_update_timeout, @update_timeout)
 
@@ -98,7 +105,10 @@ defmodule HalC2.DesktopUpdate do
   def latest, do: GenServer.call(__MODULE__, :latest)
 
   @impl true
-  def init(nil), do: {:ok, %{host: nil, latest: nil, run: nil, install: restored_install()}}
+  def init(nil) do
+    HalC2.PersistentTerm.put({__MODULE__, :installs}, false)
+    {:ok, %{host: nil, latest: nil, run: nil, install: restored_install()}}
+  end
 
   @impl true
   def handle_call({:update, progress, owner}, from, state) do
@@ -149,6 +159,7 @@ defmodule HalC2.DesktopUpdate do
 
   def handle_cast({:report, report}, state) do
     state = %{state | latest: report}
+    keep_installs(match?(%{"state" => %{"enabled" => true}}, report))
     id = report["requestId"]
 
     cond do
@@ -189,6 +200,16 @@ defmodule HalC2.DesktopUpdate do
 
   def handle_info(_message, state), do: {:noreply, state}
 
+  # Read by `installs?/0`. Clients and members hold the descriptor that says it, so a change
+  # is told.
+  defp keep_installs(installs) do
+    if :persistent_term.get({__MODULE__, :installs}, false) != installs do
+      HalC2.PersistentTerm.put({__MODULE__, :installs}, installs)
+      HalC2.Shell.announce()
+      HalC2.Settings.notify_discovered()
+    end
+  end
+
   # --- a run -------------------------------------------------------------------------
 
   defp run_report(state, %{"state" => desktop} = report) do
@@ -209,9 +230,12 @@ defmodule HalC2.DesktopUpdate do
           timer: nil
         }
 
+        # The app picks the version, so what the machine's policy says of it is known here.
+        refusal = HalC2.ManagedPolicy.Limits.update_refusal(target)
+
         # On disk before anything is promised: the app stops this MC as soon as it
         # is told, and nothing could then hear how the install went.
-        case keep_install(install) do
+        case refusal || keep_install(install) do
           :ok ->
             result = %{
               "targetVersion" => target,
@@ -222,6 +246,10 @@ defmodule HalC2.DesktopUpdate do
             state = finish(state, {:ok, result})
             control(state, "commitDesktopUpdate", run.id)
             %{state | install: %{install | timer: deadline(install_timeout(), run.id, :install)}}
+
+          refusal when is_binary(refusal) ->
+            control(state, "cancelDesktopUpdate", run.id)
+            finish(state, failure(refusal))
 
           {:error, reason} ->
             control(state, "cancelDesktopUpdate", run.id)

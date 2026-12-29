@@ -10,6 +10,7 @@ defmodule HalC2.EffectsRestartStartTest do
   alias HalC2.StreamState
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
+  alias HalC2.Test.StateWait
 
   @moduletag :tmp_dir
 
@@ -60,6 +61,20 @@ defmodule HalC2.EffectsRestartStartTest do
     |> Enum.find(&(&1["userMessageId"] == "msg-#{text}"))
   end
 
+  # A turn reads "starting" before its start reaches the worker. A worker that goes in
+  # between loses nothing: the next one runs the start.
+  defp await_waiting_start do
+    StateWait.until(
+      Effects,
+      fn %{effects: effects} ->
+        Enum.any?(effects, fn {_id, effect} ->
+          effect.record["type"] == "provider-turn.start" and effect.record["status"] == "pending"
+        end)
+      end,
+      HalC2.Test.Wait.ms()
+    )
+  end
+
   defp crash_worker do
     worker = Process.whereis(Effects)
     ref = Process.monitor(worker)
@@ -89,6 +104,7 @@ defmodule HalC2.EffectsRestartStartTest do
     assert_receive {:held, "thread-title.generate", _, _}, 30_000
     send_message(thread, "second")
     World.await_runs(context, "t1", ["completed", "starting"])
+    await_waiting_start()
 
     Application.delete_env(:hal_c2, :effects_hook)
     crash_worker()
