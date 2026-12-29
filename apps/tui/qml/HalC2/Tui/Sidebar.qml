@@ -132,7 +132,8 @@ Rectangle {
             else if (mouse.scroll && mouse.scroll.direction === "down") Shell.dispatch("sidebar.scroll", { by: 1 })
         }
 
-        Repeater {
+        // Only the lines that changed are drawn again, not the whole list with each.
+        KeyedRepeater {
             model: bar.sidebar.lines
             delegate: SidebarThreadRow { line: modelData }
         }

@@ -336,7 +336,7 @@ Feature: Command palette
 
     # Upstream #35430: thread search stripped the "t3/" temporary-branch prefix but not the
     # flat "t3-" prefix (e.g. "t3-abcd1234"), causing "t3" searches to match unrelated threads.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @shared
     Scenario: Thread search ignores the generated prefix of flat temporary worktree branches
       Given a thread "Add search" in project "connect" runs on the flat temporary branch "t3-abcd1234"
       When the user searches threads for "t3" or "t3 connect"

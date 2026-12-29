@@ -113,6 +113,8 @@ export interface EnvThread {
     relationshipToParent: "subagent" | "fork" | null;
     sideChat?: boolean;
   };
+  /** The request its MC is making a new title for (`thread.title.regenerate`). */
+  titleRegeneration?: { requestId: string } | null;
 }
 
 /** The id the fake environment's server config reports for itself. */
@@ -129,6 +131,8 @@ export interface Environment {
   autoSettleOptOut: boolean;
   /** The server keeps what the user has seen (`capabilities.threadVisitedTracking`). */
   visitedTracking: boolean;
+  /** The server makes titles anew (`capabilities.threadTitleRegeneration`), as its config says. */
+  makesTitles?: boolean;
   /** The server keeps project pins and archives (`capabilities.projectOrganization`). */
   projectOrganization: boolean;
   defaultThreadEnvMode: ThreadEnvMode | null;
@@ -469,6 +473,12 @@ function installClient(ctx: World): void {
       change(ctx, () => {});
       return thread.id as never;
     },
+  });
+  fake.override("subscribeConfig", (onConfig) => {
+    const capabilities = { threadTitleRegeneration: true };
+    if (environment.makesTitles)
+      onConfig({ environment: { environmentId: ENVIRONMENT_ID, capabilities } } as never);
+    return () => {};
   });
   fake.override("interrupt", async (id) => {
     await update(id, (thread) => {
