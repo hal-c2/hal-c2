@@ -658,3 +658,42 @@ step(
     expect(last.payload).not.toHaveProperty("provisional");
   },
 );
+
+// providers/usage.feature, the same for a scan that is already running when the page opens.
+
+step("the MC has saved usage records and prices", (ctx: SettingsWorld) => {
+  fixture(ctx);
+  const machine = thisMachine(ctx);
+  machine.saved = { costUsd: 0.88, refreshing: ["codex"] };
+});
+
+step("the user opens Usage during a history scan", async (ctx: SettingsWorld) => {
+  hold(ctx, thisMachine(ctx));
+  await openUsage(ctx);
+  await settle(ctx);
+});
+
+step("the saved totals appear marked as refreshing", async (ctx: SettingsWorld) => {
+  const words = pageWords(ctx);
+  expect(words).toContain("Codex · refreshing 1.50K tokens · 1K in · 500 out");
+  expect(words).toContain("$0.88 estimated");
+  expect(words).not.toContain("$1.11");
+  await expectTexts(ctx, "dim", ["Codex · refreshing", "$0.88 estimated"]);
+});
+
+step("current totals replace them when the scan finishes", async (ctx: SettingsWorld) => {
+  thisMachine(ctx).release();
+  await settle(ctx);
+  const words = pageWords(ctx);
+  expect(words).toContain("$1.11 estimated");
+  expect(words).not.toContain("$0.88");
+  expect(words).not.toContain("refreshing");
+  await expectTexts(ctx, "accent", ["Codex"]);
+  await expectTexts(ctx, "text", ["$1.11 estimated"]);
+  // The saved ones first, then the exact ones: never the saved ones again.
+  expect(
+    mc(ctx)
+      .callsTo("server.getUsageSummary")
+      .map(({ payload }) => (payload as { provisional?: boolean }).provisional ?? false),
+  ).toEqual([true, false]);
+});

@@ -68,6 +68,7 @@ import { locateCitation, renderedReply } from "../citation.ts";
 import { workspaceRelative } from "../toolSummary.ts";
 import { deriveTimelineEntries, type FoldableRow, type TimelineRow } from "../timeline.ts";
 import type { WorkLogEntry } from "../worklog.ts";
+import { isLaunchOf } from "../subagents.ts";
 import { parseThreadLink } from "../threadLinks.ts";
 import { threadLinkLabels } from "./linkedThread.ts";
 import {
@@ -1348,7 +1349,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     // A question has its row among the turn's work; a plan is drawn at the end, and only the one
     // that waits for the user. The turn of one that has no row says where it was.
     const asked = (entry: WorkLogEntry) => entry.item?.id === match.entryId;
-    if (showRow((row) => row.kind === "work" && row.groupedEntries.some(asked), null)) return true;
+    if (showCall(asked)) return true;
     const turnId = match.runId as string | null;
     if (turnId === null) return false;
     const plan = detail?.proposedPlans.find((held) => held.id === timeline?.plan?.id);
@@ -1363,6 +1364,22 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           : row.groupedEntries.some((entry) => entry.turnId === turnId),
       null,
     );
+  };
+
+  const showCall = (is: (entry: WorkLogEntry) => boolean) =>
+    showRow((row) => row.kind === "work" && row.groupedEntries.some(is), null, is);
+
+  /** Goes to the call that launched background work, however far back its turn is. */
+  const showLaunch = (taskId: string) => {
+    if (!detail) return;
+    found = null;
+    follow({
+      threadId: detail.id,
+      limit: Infinity,
+      failed: "Could not load the turn this was started in",
+      missing: "The call that started this is not in the thread",
+      show: () => showCall(({ item }) => item !== undefined && isLaunchOf(taskId, item)),
+    });
   };
 
   const timelineRows = (): ReadonlyArray<TimelineRow> =>
@@ -1382,9 +1399,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   /**
    * Mounts the rows around the last one `holds` accepts, opens what folds it away, draws `mark`
-   * and scrolls to it. False when no turn held has such a row.
+   * and scrolls to it, or to the call `is` accepts in it. False when no turn held has such a row.
    */
-  const showRow = (holds: (row: FoldableRow) => boolean, mark: TimelineMark | null): boolean => {
+  const showRow = (
+    holds: (row: FoldableRow) => boolean,
+    mark: TimelineMark | null,
+    is?: (entry: WorkLogEntry) => boolean,
+  ): boolean => {
     if (!detail || !timeline) return false;
     const rows = timelineRows();
     const inside = (row: TimelineRow): ReadonlyArray<FoldableRow> => {
@@ -1413,7 +1434,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         : { expandedMessages: new Set(view.expandedMessages).add(held.message.id) }),
       windowEnd: mounted ? view.windowEnd : end === rows.length ? null : end,
     });
-    const line = timeline.items.find((entry) => entry.key === held.id)?.marked ?? 0;
+    const shown = timeline.items.find((entry) => entry.key === held.id);
+    const call = is && held.kind === "work" ? held.groupedEntries.findLast(is)?.id : undefined;
+    const above = shown?.lines.findIndex((row) => call !== undefined && row.call === call) ?? 0;
+    const line =
+      shown?.marked ??
+      shown?.lines.slice(0, Math.max(0, above)).reduce((n, row) => n + (row.image?.rows ?? 1), 0) ??
+      0;
     requestScroll(null, 0, 0, { key: held.id, line });
     return true;
   };
@@ -2940,6 +2967,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       }
       case "timeline.workGroup.toggle":
         setView({ expandedGroups: toggled(view.expandedGroups, String(field(payload, "id"))) });
+        return true;
+      case "timeline.launch.show":
+        showLaunch(String(field(payload, "taskId")));
         return true;
       case "command.toggle":
         toggleCommand(String(field(payload, "id")));

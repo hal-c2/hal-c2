@@ -21,6 +21,8 @@ import {
 
 import * as DateTime from "effect/DateTime";
 
+import { isLoopbackHost } from "./preview.ts";
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -56,6 +58,27 @@ export type LimitPresentations = ReadonlyMap<
 function accountKey(driver: ServerProvider["driver"], email: string | undefined): string | null {
   const normalizedEmail = email?.trim().toLowerCase();
   return normalizedEmail ? `${driver}:${normalizedEmail}` : null;
+}
+
+/**
+ * What tells a hub's account without an email from every other: the hub it is on, and its id
+ * there. A remote hub is one hub from every environment that reads it, and one at a loopback
+ * address is its environment's own. An older server does not say where its hub is, so the
+ * source's id has to do.
+ */
+function hubAccountKey(
+  environmentId: EnvironmentId,
+  source: UsageLimitSourceSnapshots[number],
+  accountId: string,
+): string {
+  const host = source.endpoint && URL.parse(source.endpoint)?.hostname;
+  const hub =
+    host === undefined || host === null || host === ""
+      ? source.id
+      : isLoopbackHost(host)
+        ? `${environmentId}:${source.id}`
+        : source.endpoint;
+  return `${hub}:${accountId}`;
 }
 
 /** One kind of banked reset the account offers, used on its own. */
@@ -246,8 +269,9 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
         : source.label;
       for (const account of source.accounts) {
         if (limitsNotice(account.usageLimits) !== null) continue;
-        merge(accountKey(account.driver, account.email) ?? `${source.id}:${account.id}`, {
-          key: `${source.id}:${account.id}`,
+        const key = hubAccountKey(environmentId, source, account.id);
+        merge(accountKey(account.driver, account.email) ?? key, {
+          key,
           driver: account.driver,
           displayName: account.email ? null : account.id.replace(/\.json$/i, ""),
           email: account.email,

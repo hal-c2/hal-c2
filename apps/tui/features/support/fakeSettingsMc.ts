@@ -391,10 +391,15 @@ export function fakeSettingsMc(): FakeSettingsMc {
         };
       },
       // Nothing at once: the host reads the settings with `getServerConfig`, which steps fake.
-      subscribeServerSettings: (onSettings) => {
+      subscribeServerSettings: (onSettings, onProviders) => {
         settingsWatchers.add(onSettings);
+        // The config stream decodes its providers, so each one has a list of models.
+        const heard = (providers: ReadonlyArray<any>) =>
+          onProviders?.(providers.map((provider) => ({ models: [], ...provider })));
+        providerWatchers.set(heard, undefined);
         return () => {
           settingsWatchers.delete(onSettings);
+          providerWatchers.delete(heard);
         };
       },
       // Nothing at once either: the page reads its first list with `getServerConfig`.

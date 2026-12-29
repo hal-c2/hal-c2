@@ -2,23 +2,28 @@
 // to-do list, as the MC projects them (apps/server-ex/test/steps/providers/opencode_steps.exs),
 // through the client's own adapter.
 import { expect } from "bun:test";
+import { ProviderInstanceId } from "@hal-c2/contracts";
 
 import type { TuiPlanStatusState } from "../../../src/host/features/plans.ts";
 import { step } from "../../steps.ts";
 import { objectRows } from "../design.ts";
-import { hostState, recorded, settle } from "../threadWorld.ts";
+import { hostState, plain, recorded, settle, updateThread } from "../threadWorld.ts";
 import {
   NOW_MS,
   addItem,
   setItem,
+  linesOf,
   setRequest,
   settleRun,
+  shownItems,
   startRun,
+  sync,
   time,
   turns,
   type TurnWorld,
 } from "../turnWorld.ts";
 import { findObject, pressKey, snapshot, typeText } from "../world.ts";
+import { goalRow, sendCommand } from "./claude-rest.steps.ts";
 
 interface OpenCodeWorld extends TurnWorld {
   /** How "the user answers it" goes in this scenario (timeline-subagents.steps.ts). */
@@ -158,10 +163,10 @@ step("the question is shown and can be answered", async (ctx: OpenCodeWorld) => 
 type Todo = readonly [text: string, status: "pending" | "running" | "completed"];
 
 /** The run's list, as `TurnWriter.write_todo/4` keeps it: a newer one replaces the unfinished. */
-async function writeTodos(ctx: OpenCodeWorld, todos: ReadonlyArray<Todo>) {
+export async function writeTodos(ctx: TurnWorld, todos: ReadonlyArray<Todo>, driver = "opencode") {
   const fixture = await turns(ctx);
   const runId = fixture.runs.at(-1)!.id;
-  const planId = `plan:opencode:acp-plan:${String(runId)}`;
+  const planId = `plan:${driver}:acp-plan:${String(runId)}`;
   const steps = todos.map(([text, status], index) => ({ id: `step-${index}`, text, status }));
   for (const plan of fixture.plans) if (plan.status === "active") plan.status = "superseded";
   fixture.plans.push({
@@ -176,7 +181,7 @@ async function writeTodos(ctx: OpenCodeWorld, todos: ReadonlyArray<Todo>) {
   await addItem(ctx, "todo_list", { planId, steps });
 }
 
-const planRows = async (ctx: OpenCodeWorld) =>
+export const planRows = async (ctx: TurnWorld) =>
   (await objectRows(ctx, "planStatus")).map((row) => row.trim());
 
 step("OpenCode's to-do list is shown in the thread", async (ctx: OpenCodeWorld) => {
@@ -207,7 +212,7 @@ step("the list shows OpenCode's latest to-dos", async (ctx: OpenCodeWorld) => {
   await settleRun(ctx, "completed", 10);
 });
 
-const noList = async (ctx: OpenCodeWorld) => {
+export const noList = async (ctx: TurnWorld) => {
   expect(ctx.host!.state.get("planStatus") as TuiPlanStatusState | null).toBeNull();
   expect(findObject(ctx, "planStatus").get("visible")).toBe(false);
   const screen = await snapshot(ctx);
@@ -234,4 +239,95 @@ step("a failed to-do update is shown as a failed tool call", async (ctx: OpenCod
   const row = (await snapshot(ctx)).split("\n").find((line) => line.includes("todowrite"));
   expect(row).toContain("✗");
   await noList(ctx);
+});
+
+// --- /goal with no goal set -----------------------------------------------------------------------
+
+interface GoalWorld extends TurnWorld {
+  goalSent?: string;
+}
+
+/** The open thread on OpenCode, on a model with no variant chosen. */
+const openCodeThread = async (ctx: TurnWorld) => {
+  await turns(ctx);
+  await updateThread(ctx, () => ({
+    modelSelection: { instanceId: ProviderInstanceId.make("opencode"), model: "opencode/step-5" },
+  }));
+};
+
+/** The conversation OpenCode holds for the thread, as the MC keeps it. */
+async function setConversation(ctx: TurnWorld, fields: Record<string, unknown>) {
+  const fixture = await turns(ctx);
+  fixture.thread = { ...fixture.thread, activeProviderThreadId: "opencode-thread" };
+  fixture.providerThreads = [
+    {
+      id: "opencode-thread",
+      driver: "opencode",
+      providerInstanceId: "opencode",
+      providerSessionId: null,
+      nativeThreadRef: null,
+      status: "idle",
+      createdAt: time(NOW_MS - 3_600_000),
+      updatedAt: time(NOW_MS),
+      ...fields,
+    },
+  ];
+  await sync(ctx);
+}
+
+step("OpenCode has no goal set", async (ctx: GoalWorld) => {
+  await openCodeThread(ctx);
+  await setConversation(ctx, {});
+  expect(goalRow(ctx)).toEqual([]);
+});
+
+step('the user sends "/goal clear" or "/goal pause"', async (ctx: GoalWorld) => {
+  for (const command of ["/goal clear", "/goal pause"]) {
+    await sendCommand(ctx, command, async () => {
+      // OpenCode answers it with nothing: a run that ends with no goal on the conversation.
+      await startRun(ctx, 1);
+      Object.assign((await turns(ctx)).messages.at(-1)!, { text: command });
+      await settleRun(ctx, "completed", 1);
+    });
+    expect(ctx.goalSent).toContain(`"${command}"`);
+  }
+});
+
+step("the turn completes with no change", async (ctx: GoalWorld) => {
+  expect(goalRow(ctx)).toEqual([]);
+  // The two commands are all there is: no answer, no refusal, no notice.
+  expect(
+    shownItems(ctx)
+      .flatMap(linesOf)
+      .filter((line) => line && !/^\d+:\d\d/.test(line)),
+  ).toEqual(["/goal clear", "/goal pause"]);
+  const screen = await snapshot(ctx);
+  expect(screen).toMatch(/Thread one +Idle/);
+  expect(screen).toContain("/goal clear");
+  expect(screen).toContain("/goal pause");
+});
+
+// --- how full the context is -----------------------------------------------------------------------
+
+const contextMeter = (ctx: TurnWorld) => plain(hostState(ctx, "timeline").context);
+
+step(
+  "the model catalog lists a context limit and the thread uses the default variant",
+  async (ctx: TurnWorld) => {
+    await openCodeThread(ctx);
+    await setConversation(ctx, {});
+    expect(contextMeter(ctx)).not.toContain("200k");
+  },
+);
+
+step("an OpenCode 1.x turn reports its usage", async (ctx: TurnWorld) => {
+  await startRun(ctx, 5);
+  // OpenCode sends the model's limit with what it used, and the MC keeps both.
+  await setConversation(ctx, { contextUsage: { usedTokens: 11_000, maxTokens: 200_000 } });
+  await settleRun(ctx, "completed", 5);
+});
+
+step("the thread shows used tokens against the model's limit", async (ctx: TurnWorld) => {
+  expect(contextMeter(ctx)).toBe("context  ░░░░░░░░ 6% · 11k/200k");
+  expect(await snapshot(ctx)).toContain("6% · 11k/200k");
 });

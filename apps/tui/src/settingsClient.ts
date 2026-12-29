@@ -148,9 +148,12 @@ export interface TuiSettingsClient {
   ) => () => void;
   /**
    * This machine's server settings: as they are on each (re)connection, then
-   * whenever any client changes them.
+   * whenever any client changes them. The same stream carries its provider entries.
    */
-  readonly subscribeServerSettings: (onSettings: (settings: ServerSettings) => void) => () => void;
+  readonly subscribeServerSettings: (
+    onSettings: (settings: ServerSettings) => void,
+    onProviders?: (providers: ReadonlyArray<ServerProvider>) => void,
+  ) => () => void;
   /**
    * The themes this machine publishes (its `themes` folder): the whole set on
    * each (re)connection, then whenever a file is added, changed or removed.
@@ -438,14 +441,18 @@ export function makeTuiSettingsClient(
             )
         ).pipe(Stream.tap((result) => Effect.sync(() => onTasks(result.tasks)))),
       ),
-    subscribeServerSettings: (onSettings) =>
+    subscribeServerSettings: (onSettings, onProviders) =>
       drain(
         // `subscribe` follows the supervisor's session, so a new connection starts on its snapshot.
         subscribe(WS_METHODS.subscribeServerConfig, {}).pipe(
           Stream.tap((event) =>
             Effect.sync(() => {
-              if (event.type === "snapshot") onSettings(event.config.settings);
+              if (event.type === "snapshot") {
+                onSettings(event.config.settings);
+                onProviders?.(event.config.providers);
+              }
               if (event.type === "settingsUpdated") onSettings(event.payload.settings);
+              if (event.type === "providerStatuses") onProviders?.(event.payload.providers);
             }),
           ),
         ),

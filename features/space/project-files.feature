@@ -633,8 +633,8 @@ Feature: Project files edited as pages
       Then the pages of the Space of "shop" are "Guide"
       And the page "Guide" is backed by "docs/guide.md" of "shop"
 
-    # No client offers the MC's `space.page.copy` yet (#899).
-    @shared @backlog-desktop @backlog-mobile @backlog-tui
+    # The desktop and the phone do not offer the MC's `space.page.copy` yet (#899).
+    @shared @backlog-desktop @backlog-mobile
     Scenario: The user makes an ordinary page of a file in a Space
       When the user makes an ordinary page of "Guide" in "Research"
       Then the pages of "Research" are "Guide"
@@ -1037,8 +1037,6 @@ Feature: Project files edited as pages
       When the user shows the file of the page "Guide"
       Then the file viewer shows the project's own "docs/guide.md" of "shop"
 
-    # space.files.list names it apart from the files, which the TUI does not show yet (#929).
-    @backlog-tui
     Scenario: A page whose file is gone says so
       Given the user has opened "docs/guide.md" of "shop"
       And an agent in "shop" deleted "docs/guide.md"
