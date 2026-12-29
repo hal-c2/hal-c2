@@ -29,6 +29,28 @@ defmodule HalC2.Steps.Terminal.Errors do
     context
   end
 
+  step "the user opens a terminal after the project folder was moved", context do
+    dir = Terminal.mkdir(context, "/work/project")
+    File.rename!(dir, Terminal.folder(context, "/work/moved"))
+    {reply, context} = Terminal.open(context, %{"cwd" => dir})
+    # A client that attaches is told the same as one that opens.
+    {frame, context} = Terminal.attach(context, "attached")
+    Map.merge(context, %{reply: reply, attach_frame: frame, missing: dir})
+  end
+
+  step "the error names the missing path and suggests restoring the folder there before retrying",
+       %{missing: dir} = context do
+    message = "Terminal cwd does not exist: #{dir}"
+    advice = "Restore the folder #{dir}, then open the terminal again."
+
+    assert {:error, ^message, %{"cwd" => ^dir, "advice" => ^advice}} = context.reply
+
+    assert %{"t" => "error", "reason" => ^message, "detail" => %{"advice" => ^advice}} =
+             context.attach_frame
+
+    context
+  end
+
   step "no shell starts", context do
     %{"threadId" => thread, "terminalId" => terminal} = context.terminal
     assert Registry.lookup(HalC2.Terminal.Registry, {thread, terminal}) == []

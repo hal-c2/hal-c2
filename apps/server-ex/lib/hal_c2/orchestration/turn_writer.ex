@@ -2772,8 +2772,10 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   @doc "Buffers streamed `delta` for an item's `field`; written as an append on flush."
   def buffer(state, native, field, delta) do
-    buffer = Map.update(state.buffer, {native, field}, delta, &(&1 <> delta))
-    flush_soon(%{state | buffer: buffer})
+    key = {native, field}
+    buffer = Map.update(state.buffer, key, delta, &(&1 <> delta))
+    heard = state |> Map.get(:heard_at, %{}) |> Map.put(key, monotonic())
+    state |> Map.merge(%{buffer: buffer, heard_at: heard}) |> flush_soon()
   end
 
   @doc """
@@ -2789,7 +2791,8 @@ defmodule HalC2.Orchestration.TurnWriter do
   Writes buffered text. `:all` (item ends, prompts, the turn's end) writes
   everything; `:timer` holds assistant and reasoning text back by the project's
   `responseStreamingMode`: "paragraph" writes finished
-  paragraphs and closed code blocks at most every 400 ms, "turn" writes nothing
+  paragraphs and closed code blocks at most every 400 ms, and the paragraph being
+  written once the agent has added nothing to it for 800 ms; "turn" writes nothing
   until a boundary. Tool output and plans stream as they come.
   """
   def flush(state, how \\ :all)
@@ -2797,9 +2800,13 @@ defmodule HalC2.Orchestration.TurnWriter do
   def flush(%{buffer: buffer} = state, _how) when map_size(buffer) == 0, do: state
 
   def flush(state, how) do
-    now = System.monotonic_time(:millisecond)
+    now = monotonic()
     mode = Map.get(state.turn || %{}, :streaming_mode, "paragraph")
     streamed = Map.get(state, :streamed, %{})
+    # When each buffered text last grew. One an earlier MC left counts from its first look.
+    heard = Map.merge(Map.new(state.buffer, &{elem(&1, 0), now}), Map.get(state, :heard_at, %{}))
+    pause = Application.get_env(:hal_c2, :paragraph_pause_ms, 800)
+    paused? = &(now - heard[&1] >= pause)
 
     {writes, held, streamed} =
       Enum.reduce(state.buffer, {[], %{}, streamed}, fn {key, pending},
@@ -2811,11 +2818,12 @@ defmodule HalC2.Orchestration.TurnWriter do
           how == :all or not prose?(state, native, field) ->
             {[{key, pending} | writes], held, Map.put(streamed, key, committed <> pending)}
 
-          mode == "turn" or recent?(state, now) ->
+          mode == "turn" or (recent?(state, now) and not paused?.(key)) ->
             {writes, Map.put(held, key, pending), streamed}
 
           true ->
-            {ready, _rest} = split_ready(committed <> pending)
+            text = committed <> pending
+            {ready, _rest} = if paused?.(key), do: split_paused(text), else: split_ready(text)
 
             if byte_size(ready) > byte_size(committed) do
               out =
@@ -2853,15 +2861,29 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     wrote_prose = Enum.any?(writes, fn {{native, field}, _} -> prose?(state, native, field) end)
 
-    # Held paragraphs get another look once the throttle allows one.
+    # Held text gets another look once the throttle allows one or its pause is over. What
+    # a pause leaves held (a title, an open code block) waits for more text, not a timer.
+    waits =
+      for {key, _} <- held,
+          mode == "paragraph",
+          not paused?.(key),
+          do: heard[key] + pause - now
+
     timer =
-      if held != %{} and mode == "paragraph",
-        do: Process.send_after(self(), :flush, @text_ms)
+      if waits != [],
+        do: Process.send_after(self(), :flush, min(@text_ms, Enum.min(waits)))
 
     state
-    |> Map.merge(%{buffer: held, flush_timer: timer, streamed: streamed})
+    |> Map.merge(%{
+      buffer: held,
+      flush_timer: timer,
+      streamed: streamed,
+      heard_at: Map.take(heard, Map.keys(held))
+    })
     |> then(&if(wrote_prose and how == :timer, do: Map.put(&1, :text_at, now), else: &1))
   end
+
+  defp monotonic, do: System.monotonic_time(:millisecond)
 
   defp recent?(state, now) do
     case Map.get(state, :text_at) do
@@ -2900,8 +2922,9 @@ defmodule HalC2.Orchestration.TurnWriter do
 
         # A backtick later in the line makes the leading ones inline code, not a fence.
         case Regex.run(~r/^( *)(`{3,}(?!.*`)|~{3,})/, line) do
+          # A block ends the paragraph right above it.
           [_, indent, marker] when fence == nil ->
-            {boundary, {marker, byte_size(indent)}, next, false, title}
+            {title || offset, {marker, byte_size(indent)}, next, false, title}
 
           [_, indent, marker] ->
             {open, open_indent} = fence
@@ -2925,6 +2948,14 @@ defmodule HalC2.Orchestration.TurnWriter do
       end)
 
     {binary_part(text, 0, boundary), binary_part(text, boundary, byte_size(text) - boundary)}
+  end
+
+  # What is ready of `text` when the agent has paused after it: the paragraph it stopped
+  # in counts as finished. A title or an open code block is still held.
+  defp split_paused(text) do
+    {ready, _rest} = split_ready(text <> "\n\n")
+    size = min(byte_size(ready), byte_size(text))
+    {binary_part(text, 0, size), binary_part(text, size, byte_size(text) - size)}
   end
 
   defp blank?(line), do: Regex.match?(~r/^[ \t]*$/, line)
