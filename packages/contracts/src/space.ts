@@ -26,8 +26,8 @@ import { ScheduledTaskRunStatus, ScheduledTaskTimedUpsertSchedule } from "./sche
  * read them from streams, the same subscribe/resume path as projects and threads:
  * `SPACES_STREAM_ID` holds one `space` entity per Space and one `projectSpace` per project
  * whose files were opened as pages (`SpaceProjectSpace`), and `spaceStreamId(id)` holds that
- * Space's `page`, `block`, `comment`, `image`, `site`, `deck`, `slide`, `pageAgent`
- * and `deckAgent` entities. The RPCs below change them. An image's bytes are never on a stream: fetch them on
+ * Space's `page`, `block`, `comment`, `image`, `site`, `deck`, `slide`, `deckSite`,
+ * `pageAgent` and `deckAgent` entities. The RPCs below change them. An image's bytes are never on a stream: fetch them on
  * demand from the address `assets.createUrl` signs for a `space-image`.
  */
 export const SPACES_STREAM_ID = "spaces";
@@ -415,6 +415,8 @@ export const SpaceSlide = Schema.Struct({
   title: Schema.String,
   /** Plain text, its lines apart by line breaks. */
   body: Schema.String,
+  /** The Space's image it shows, null or left out for none. It may be in the trash or gone. */
+  imageId: Schema.optional(Schema.NullOr(SpaceImageId)),
   /** Sorts the deck's slides as `SpaceBlock.order` sorts a page's blocks. */
   order: Schema.String,
   createdBy: Schema.optional(SpaceAuthor),
@@ -515,6 +517,13 @@ export type SpacePageMoveInput = typeof SpacePageMoveInput.Type;
 export const SpacePageRef = Schema.Struct({ spaceId: SpaceId, pageId: SpacePageId });
 export type SpacePageRef = typeof SpacePageRef.Type;
 
+/** Where a block or slide of a site has its picture from, when it has one. */
+const SpaceSitePictureSource = {
+  imageId: Schema.optional(SpaceImageId),
+  /** An address in the page's own project. */
+  url: Schema.optional(Schema.String),
+};
+
 /** A block as a published site shows it. A link to another page is only that page's title. */
 export const SpaceSiteBlock = Schema.Struct({
   kind: SpaceBlockKind,
@@ -529,14 +538,29 @@ export const SpaceSiteBlock = Schema.Struct({
   number: Schema.optional(Schema.Int),
   alert: Schema.optional(SpaceCalloutAlert),
   label: Schema.optional(SpaceFootnoteLabel),
+  ...SpaceSitePictureSource,
 });
 export type SpaceSiteBlock = typeof SpaceSiteBlock.Type;
 
 /**
+ * A picture a site shows, for the blocks and slides naming the same `imageId` or `url`.
+ * It is the site's own copy from when it was published, at `<url of the site>/<id>`, so
+ * changing or deleting the image does not reach the site.
+ */
+export const SpaceSitePicture = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  ...SpaceSitePictureSource,
+  mimeType: Schema.String,
+  width: Schema.Int,
+  height: Schema.Int,
+});
+export type SpaceSitePicture = typeof SpaceSitePicture.Type;
+
+/**
  * A page published as a site, one per page, in the Space's stream. `id` is the secret in
  * `url`: anyone holding the link reads `snapshot`, the page as it was at `publishedAt`,
- * and nothing else. `behind` says the page has changed since. `localOnly` says only the
- * MC's own machine can open `url`.
+ * its `pictures`, left out when it has none, and nothing else. `behind` says the page has
+ * changed since. `localOnly` says only the MC's own machine can open `url`.
  */
 export const SpaceSite = Schema.Struct({
   id: TrimmedNonEmptyString,
@@ -550,8 +574,32 @@ export const SpaceSite = Schema.Struct({
     title: TrimmedNonEmptyString,
     blocks: Schema.Array(SpaceSiteBlock),
   }),
+  pictures: Schema.optional(Schema.Array(SpaceSitePicture)),
 });
 export type SpaceSite = typeof SpaceSite.Type;
+
+/** A deck published as a site, as `SpaceSite` is a page: a `deckSite`, one per deck. */
+export const SpaceDeckSite = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  spaceId: SpaceId,
+  deckId: SpaceDeckId,
+  url: TrimmedNonEmptyString,
+  localOnly: Schema.Boolean,
+  publishedAt: IsoDateTime,
+  behind: Schema.Boolean,
+  snapshot: Schema.Struct({
+    title: TrimmedNonEmptyString,
+    slides: Schema.Array(
+      Schema.Struct({
+        title: Schema.String,
+        body: Schema.String,
+        imageId: Schema.optional(SpaceImageId),
+      }),
+    ),
+  }),
+  pictures: Schema.optional(Schema.Array(SpaceSitePicture)),
+});
+export type SpaceDeckSite = typeof SpaceDeckSite.Type;
 
 /**
  * Publishes a live page, or brings its site up to date under the same link. The link is
@@ -1175,7 +1223,7 @@ export type SpaceDeckRenameInput = typeof SpaceDeckRenameInput.Type;
 
 /**
  * Names one deck for `space.deck.trash`, `space.deck.restore`, `space.deck.delete`,
- * `space.deck.stopAgent` and `space.deck.dismissAgent`. Only a deck in the trash can be
+ * `space.deck.unpublish`, `space.deck.stopAgent` and `space.deck.dismissAgent`. Only a deck in the trash can be
  * deleted; its slides go with it.
  */
 export const SpaceDeckRef = Schema.Struct({ spaceId: SpaceId, deckId: SpaceDeckId });
@@ -1187,6 +1235,22 @@ export type SpaceDeckResult = typeof SpaceDeckResult.Type;
 export const SpaceDeckDeleteResult = Schema.Struct({ deckId: SpaceDeckId });
 export type SpaceDeckDeleteResult = typeof SpaceDeckDeleteResult.Type;
 
+/** Publishes a live deck, or brings its site up to date, as `space.page.publish` does a page. */
+export const SpaceDeckPublishInput = Schema.Struct({
+  spaceId: SpaceId,
+  deckId: SpaceDeckId,
+  baseUrl: Schema.optional(TrimmedNonEmptyString),
+  tailscale: Schema.optional(Schema.Boolean),
+});
+export type SpaceDeckPublishInput = typeof SpaceDeckPublishInput.Type;
+
+export const SpaceDeckPublishResult = Schema.Struct({ site: SpaceDeckSite });
+export type SpaceDeckPublishResult = typeof SpaceDeckPublishResult.Type;
+
+/** Takes the deck's site down for good: publishing later makes a new link. */
+export const SpaceDeckUnpublishResult = Schema.Struct({ deckId: SpaceDeckId });
+export type SpaceDeckUnpublishResult = typeof SpaceDeckUnpublishResult.Type;
+
 // Slides
 
 /**
@@ -1195,21 +1259,26 @@ export type SpaceDeckDeleteResult = typeof SpaceDeckDeleteResult.Type;
  */
 const AfterSlideId = Schema.optional(Schema.NullOr(SpaceSlideId));
 
+/** The live image of the Space a slide shows, or null for none. */
+const SlideImageId = Schema.optional(Schema.NullOr(SpaceImageId));
+
 export const SpaceSlideInsertInput = Schema.Struct({
   spaceId: SpaceId,
   deckId: SpaceDeckId,
   title: Schema.optional(Schema.String),
   body: Schema.optional(Schema.String),
+  imageId: SlideImageId,
   afterSlideId: AfterSlideId,
 });
 export type SpaceSlideInsertInput = typeof SpaceSlideInsertInput.Type;
 
-/** Changes what is given of a slide's title and body. */
+/** Changes what is given of a slide's title, body and image. */
 export const SpaceSlideUpdateInput = Schema.Struct({
   spaceId: SpaceId,
   slideId: SpaceSlideId,
   title: Schema.optional(Schema.String),
   body: Schema.optional(Schema.String),
+  imageId: SlideImageId,
 });
 export type SpaceSlideUpdateInput = typeof SpaceSlideUpdateInput.Type;
 

@@ -392,9 +392,12 @@ import {
   SpaceDeckCreateFromPageInput,
   SpaceDeckCreateInput,
   SpaceDeckDeleteResult,
+  SpaceDeckPublishInput,
+  SpaceDeckPublishResult,
   SpaceDeckRef,
   SpaceDeckRenameInput,
   SpaceDeckResult,
+  SpaceDeckUnpublishResult,
   SpaceDeleteInput,
   SpaceDeleteResult,
   SpaceDeadLinksInput,
@@ -727,6 +730,8 @@ export const WS_METHODS = {
   spaceDeckTrash: "space.deck.trash",
   spaceDeckRestore: "space.deck.restore",
   spaceDeckDelete: "space.deck.delete",
+  spaceDeckPublish: "space.deck.publish",
+  spaceDeckUnpublish: "space.deck.unpublish",
   spaceDeckAskAgent: "space.deck.askAgent",
   spaceDeckStopAgent: "space.deck.stopAgent",
   spaceDeckDismissAgent: "space.deck.dismissAgent",
@@ -2502,6 +2507,18 @@ const WsSpaceDeckRenameRpc = Rpc.make(WS_METHODS.spaceDeckRename, {
   error: SpaceRpcError,
 });
 
+const WsSpaceDeckPublishRpc = Rpc.make(WS_METHODS.spaceDeckPublish, {
+  payload: SpaceDeckPublishInput,
+  success: SpaceDeckPublishResult,
+  error: SpaceRpcError,
+});
+
+const WsSpaceDeckUnpublishRpc = Rpc.make(WS_METHODS.spaceDeckUnpublish, {
+  payload: SpaceDeckRef,
+  success: SpaceDeckUnpublishResult,
+  error: SpaceRpcError,
+});
+
 const WsSpaceDeckTrashRpc = Rpc.make(WS_METHODS.spaceDeckTrash, {
   payload: SpaceDeckRef,
   success: SpaceDeckResult,
@@ -2886,6 +2903,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsSpaceDeckCreateRpc,
   WsSpaceDeckCreateFromPageRpc,
   WsSpaceDeckRenameRpc,
+  WsSpaceDeckPublishRpc,
+  WsSpaceDeckUnpublishRpc,
   WsSpaceDeckTrashRpc,
   WsSpaceDeckRestoreRpc,
   WsSpaceDeckDeleteRpc,

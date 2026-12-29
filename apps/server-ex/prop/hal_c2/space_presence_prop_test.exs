@@ -1,3 +1,17 @@
+defmodule HalC2.SpacePresencePropTest.Viewer do
+  @moduledoc "A client's process: it keeps what it is sent until asked for it."
+  use GenServer
+
+  @impl true
+  def init(seen), do: {:ok, seen}
+
+  @impl true
+  def handle_call(:drain, _from, seen), do: {:reply, seen, []}
+
+  @impl true
+  def handle_info({:hal_c2_watched, _refs, message}, seen), do: {:noreply, [message | seen]}
+end
+
 defmodule HalC2.SpacePresencePropTest do
   @moduledoc """
   A state machine over who is on the pages of a Space (`HalC2.Space.Presence`): sockets
@@ -291,25 +305,11 @@ defmodule HalC2.SpacePresencePropTest do
     %{views: views, inbox: Map.new(@viewers, &{&1, drain(pid(&1))})}
   end
 
-  defp drain(viewer) do
-    send(viewer, {:drain, self()})
+  defp drain(viewer), do: viewer |> GenServer.call(:drain) |> Enum.sort()
 
-    receive do
-      {:drained, ^viewer, messages} -> Enum.sort(messages)
-    end
-  end
-
-  defp spawn_viewer(name), do: Process.put({:viewer, name}, spawn(fn -> viewer([]) end))
-
-  defp viewer(seen) do
-    receive do
-      {:drain, from} ->
-        send(from, {:drained, self(), seen})
-        viewer([])
-
-      {:hal_c2_watched, _refs, message} ->
-        viewer([message | seen])
-    end
+  defp spawn_viewer(name) do
+    {:ok, pid} = GenServer.start(__MODULE__.Viewer, [])
+    Process.put({:viewer, name}, pid)
   end
 
   # A Space with the pages and blocks of the model; `id/1` is what the MC calls each.

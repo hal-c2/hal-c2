@@ -904,7 +904,9 @@ defmodule HalC2.Rpc do
   end
 
   # Publishing over Tailscale opens the whole MC to the tailnet, as a pairing link there does.
-  def required_scope("space.page.publish", %{"tailscale" => true}), do: "access:write"
+  def required_scope(method, %{"tailscale" => true})
+      when method in ~w(space.page.publish space.deck.publish),
+      do: "access:write"
 
   def required_scope(method, _payload), do: required_scope(method)
 

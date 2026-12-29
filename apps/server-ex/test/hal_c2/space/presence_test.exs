@@ -92,7 +92,7 @@ defmodule HalC2.Space.PresenceTest do
 
   # A process with the page open on `device`.
   defp client(at, device) do
-    pid = start_supervised!({Task, fn -> Process.sleep(:infinity) end}, id: device)
+    pid = start_supervised!({Agent, fn -> nil end}, id: device)
     Presence.subscribe(pid, at.space, at.page, %{key: device, label: device})
     pid
   end

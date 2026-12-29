@@ -11,11 +11,13 @@ import {
   SpaceDeckAgent,
   SpaceDeckAskAgentInput,
   SpaceDeckCreateInput,
+  SpaceDeckSite,
   SpaceFilesListResult,
   SpacePageAskAgentInput,
   SpacePageScheduleSetInput,
   SpacePresenceStreamEvent,
   SpacePresenceUpdateInput,
+  SpaceSite,
   SpaceSlide,
   SpaceSlideMoveInput,
 } from "./space.ts";
@@ -104,6 +106,31 @@ describe("Space contracts", () => {
     expect(decodeSlide({ ...slide, createdBy: author, updatedBy: by }).updatedBy).toEqual(
       by as never,
     );
+  });
+
+  it("reads a site with pictures, and one from an MC that keeps none", () => {
+    const at = "2026-12-28T00:00:00.000Z";
+    const site = {
+      id: "t",
+      spaceId: "s",
+      url: "http://mc.test/sites/s/t",
+      localOnly: false,
+      publishedAt: at,
+      behind: false,
+    };
+    const block = { kind: "image", text: "The plan" };
+    const page = { ...site, pageId: "p", snapshot: { title: "Roadmap", blocks: [block] } };
+    expect(Schema.decodeUnknownSync(SpaceSite)(page)).not.toHaveProperty("pictures");
+
+    const picture = { id: "x", imageId: "i", mimeType: "image/png", width: 2, height: 2 };
+    const slide = { title: "One", body: "", imageId: "i" };
+    const deck = {
+      ...site,
+      deckId: "d",
+      snapshot: { title: "Pitch", slides: [slide] },
+      pictures: [picture],
+    };
+    expect(Schema.decodeUnknownSync(SpaceDeckSite)(deck)).toEqual(deck as never);
   });
 
   it("asks an agent on a deck as on a page, and names the deck in what it says", () => {

@@ -535,6 +535,9 @@ defmodule HalC2.Space.Files do
          do: locate(%{file | "path" => Path.join(Path.dirname(file["path"]), relative)})
   end
 
+  @doc "Whether an image's address in `page` can lead into its project, by how it is written."
+  def beside?(page, url), do: is_map(page["file"]) and match?({:ok, _}, address(url))
+
   # The path an address writes: percent-encoded, less its query and fragment.
   defp address(url) do
     path = url |> String.split(["?", "#"], parts: 2) |> hd() |> URI.decode()

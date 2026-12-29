@@ -373,5 +373,46 @@ defmodule HalC2.Space.FilesTest do
       {:ok, _} = Space.trash_page(space(), page)
       assert {:error, :trashed, _} = Files.beside(space(), page, "100%.png")
     end
+
+    test "is on its site as it was when published, if it is an image in the project", ctx do
+      %{root: root, tmp_dir: dir} = ctx
+      File.write!(Path.join(root, "docs/x.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>")
+      File.write!(Path.join(root, "docs/notes.png"), "not an image")
+      File.ln_s!(Path.join(dir, "secret.png"), Path.join(root, "docs/link.png"))
+
+      text = """
+      # All
+
+      ![In](img/a%20cat.png)
+
+      ![Up](../media/logo.png)
+
+      ![Out](../../secret.png)
+
+      ![Link](link.png)
+
+      ![Drawn](x.svg)
+
+      ![Notes](notes.png)
+
+      ![Gone](gone.png)
+
+      ![Far](https://example.test/a.png)
+      """
+
+      page = open!(root, "docs/all.md", text)
+      {:ok, site} = Space.publish_page(space(), page, %{"baseUrl" => "http://mc.test:1"})
+      assert Enum.map(site["pictures"], & &1["url"]) == ["img/a%20cat.png", "../media/logo.png"]
+      [%{"id" => id} | _] = site["pictures"]
+
+      File.write!(Path.join(root, "docs/img/a cat.png"), "changed")
+      assert {:ok, kept, "image/png"} = Space.site_picture(space(), site["id"], id)
+      assert File.read!(kept) == @png
+
+      html = site |> HalC2.Space.Sites.html() |> IO.iodata_to_binary()
+      assert length(String.split(html, "<img")) == 3
+      for caption <- ~w(Out Link Drawn Notes Gone Far), do: assert(html =~ "<p>#{caption}</p>")
+      assert File.read!(Path.join(root, "docs/all.md")) == text
+    end
   end
 end

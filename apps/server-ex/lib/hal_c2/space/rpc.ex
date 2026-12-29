@@ -207,13 +207,21 @@ defmodule HalC2.Space.Rpc do
   defp call("deck.delete", %{"spaceId" => s, "deckId" => d}),
     do: with({:ok, id} <- Space.delete_deck(s, d), do: {:ok, %{"deckId" => id}})
 
+  defp call("deck.publish", %{"spaceId" => s, "deckId" => d} = i) do
+    with {:ok, site} <- Space.publish_deck(s, d, Map.take(i, ~w(baseUrl tailscale))),
+         do: {:ok, %{"site" => site}}
+  end
+
+  defp call("deck.unpublish", %{"spaceId" => s, "deckId" => d}),
+    do: with({:ok, id} <- Space.unpublish_deck(s, d), do: {:ok, %{"deckId" => id}})
+
   defp call("slide.insert", %{"spaceId" => s, "deckId" => d} = i) do
-    spec = Map.take(i, ~w(title body))
+    spec = Map.take(i, ~w(title body imageId))
     slide(Space.insert_slide(s, d, spec, Map.get(i, "afterSlideId", :last)))
   end
 
   defp call("slide.update", %{"spaceId" => s, "slideId" => id} = i),
-    do: slide(Space.update_slide(s, id, Map.take(i, ~w(title body))))
+    do: slide(Space.update_slide(s, id, Map.take(i, ~w(title body imageId))))
 
   defp call("slide.move", %{"spaceId" => s, "slideId" => id} = i),
     do: slide(Space.move_slide(s, id, Map.get(i, "afterSlideId", :last)))
@@ -258,6 +266,7 @@ defmodule HalC2.Space.Rpc do
     page.askAgent page.agentTarget page.stopAgent page.dismissAgent block.insert block.update block.setChecked
     block.resolveConflict block.editTable block.move block.delete block.visualize comment.add comment.resolve comment.reopen
     deck.create deck.createFromPage deck.rename deck.trash deck.restore deck.delete
+    deck.publish deck.unpublish
     deck.askAgent deck.stopAgent deck.dismissAgent
     slide.insert slide.update slide.move slide.delete image.add image.generate image.trash
     image.restore image.delete image.providers presence.update)

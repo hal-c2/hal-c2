@@ -92,16 +92,49 @@ defmodule HalC2.Space.ImageFile do
   defp not_uploaded, do: {:error, :invalid, "That image was not uploaded."}
 
   @doc """
+  Copies the image at `source`, a Space's or a project's, as a picture of a published site
+  (`HalC2.Space.Sites`): `{:ok, id, file}`, or a refusal. What was checked is what is kept.
+  """
+  # `kept/1` is a uuid the MC made; `source` is a file its caller found in the project.
+  # sobelow_skip ["Traversal.FileModule"]
+  def keep(source) do
+    id = HalC2.Environment.uuid4()
+
+    with {:ok, bytes, file} <- read(source) do
+      with :ok <- File.mkdir_p(Attachments.dir()), :ok <- File.write(kept(id), bytes) do
+        {:ok, id, file}
+      else
+        _ ->
+          drop(id)
+          {:error, :invalid, "That image could not be kept."}
+      end
+    end
+  end
+
+  @doc "Where the picture `id` of a published site is kept."
+  def kept(id), do: Path.join(Attachments.dir(), "space_site_#{id}.image")
+
+  @doc "Removes the picture `id` of a published site."
+  # `kept/1` is a uuid the MC made, from the site's own list.
+  # sobelow_skip ["Traversal.FileModule"]
+  def drop(id) do
+    File.rm(kept(id))
+    :ok
+  end
+
+  @doc """
   Checks a file on disk: `{:ok, %{mime_type, size_bytes, width, height}}` or a refusal.
   Only a regular file within the upload limit is opened.
   """
-  def check(file) do
+  def check(file), do: with({:ok, _bytes, info} <- read(file), do: {:ok, info})
+
+  defp read(file) do
     with {:ok, %File.Stat{type: :regular, size: size}} <- File.lstat(file),
          true <- size <= Attachments.max_image_bytes() || :too_big,
          {:ok, bytes} <- File.read(file),
          {:ok, mime_type, width, height} <- sniff(bytes),
          true <- width * height <= @max_pixels || :too_many_pixels do
-      {:ok, %{mime_type: mime_type, size_bytes: size, width: width, height: height}}
+      {:ok, bytes, %{mime_type: mime_type, size_bytes: size, width: width, height: height}}
     else
       :too_big ->
         {:error, :invalid,
