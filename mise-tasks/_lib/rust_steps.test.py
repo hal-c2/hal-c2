@@ -165,6 +165,16 @@ Feature: Cart
         found = "\n".join(self.run_check('fn r() { steps.step("a cart", f); }'))
         self.assertIn('step ""Tea" is shown" matches no definition', found)
 
+    def test_a_doc_strings_lines_are_not_steps(self):
+        for mark, other, media in (('"""', "```", ""), ('"""', "```", "json"), ("```", '"""', ""), ("```", '"""', "md")):
+            doc = f"    Given a cart\n      {mark}{media}\n      * a list item\n      {other}\n      Then more\n      {mark}\n"
+            feature = self.FEATURE.replace("    Given a cart\n", doc)
+            with self.subTest(mark=mark, media=media):
+                self.assertEqual(self.run_check(self.CART + "}", feature=feature), [])
+                # The steps after it are still read.
+                found = "\n".join(self.run_check('fn r() { steps.step("a cart", f); }', feature=feature))
+                self.assertIn('step ""Tea" is shown" matches no definition', found)
+
     def test_the_phone_has_the_desktops_steps_beside_its_own(self):
         phone = self.FEATURE.replace("@desktop", "@mobile")
         self.assertEqual(self.run_check(self.CART + "}", "", phone), [])
