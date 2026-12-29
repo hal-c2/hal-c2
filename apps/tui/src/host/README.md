@@ -319,7 +319,8 @@ Their requests are in `src/featureClient.ts`, next to the client's core in
 (`link.open`) reach it first: `features.dispatch` runs ahead of the thread view.
 
 Keys they publish: `planStatus` (the agent's step list and the thread an
-implemented plan went to), `keybindings` (the live layers, which a rebind
+implemented plan went to), `extensionStatus` (what a Pi extension says of itself, as
+rows above the prompt), `keybindings` (the live layers, which a rebind
 rewrites), and groups appended to `settings` (`settingsGroups`: provider
 instances, defaults, diagnostics; the host adds `Problems`).
 

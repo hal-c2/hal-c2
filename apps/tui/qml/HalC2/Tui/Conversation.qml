@@ -200,6 +200,7 @@ Rectangle {
         }
         PlanStatus { visible: !conversation.draft && Shell.state.planStatus !== null }
         Approvals { visible: !conversation.draft && Shell.state.approvals.panel }
+        ExtensionStatus { visible: !conversation.draft && Shell.state.extensionStatus.length > 0 }
     }
     FilesPanel {}
     FileViewer {}

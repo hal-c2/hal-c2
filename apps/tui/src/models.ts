@@ -137,6 +137,8 @@ export interface ReasoningChoice {
 
 export interface ReasoningChoices {
   readonly descriptorId: string;
+  /** What the provider calls the choice ("Thinking"). */
+  readonly label: string;
   readonly choices: ReadonlyArray<ReasoningChoice>;
   readonly selectedId: string | null;
 }
@@ -155,6 +157,7 @@ function reasoningChoicesFromDescriptors(
   const injected = reasoning.promptInjectedValues ?? [];
   return {
     descriptorId: reasoning.id,
+    label: printable(reasoning.label),
     choices: reasoning.options
       .filter((option) => !injected.includes(option.id))
       .map((option) => ({

@@ -108,6 +108,22 @@ export function callInputRows(
   return rows;
 }
 
+/** A call's structured results as an input of their own, so their rows are kept as an input's are. */
+const details = new WeakMap<object, Readonly<Record<string, unknown>>>();
+
+/** The structured results a tool gave beside its text (`details`), as its input is drawn. */
+export function callDetailRows(
+  item: Readonly<Record<string, unknown>>,
+  width: number,
+  colours: CodeColouring | undefined,
+  palette: Palette,
+): ReadonlyArray<StyledText> {
+  if (item.type !== "dynamic_tool" || item.details == null) return [];
+  let given = details.get(item);
+  if (!given) details.set(item, (given = { type: item.type, input: item.details }));
+  return callInputRows(given, width, colours, palette, "");
+}
+
 /** The code's text in its colours, each script inside it in its own. What has none is plain. */
 function runsOf(code: Code, read: ReadonlyMap<Code, ReturnType<CodeColouring>>): OutputRun[] {
   const runs: OutputRun[] = [];

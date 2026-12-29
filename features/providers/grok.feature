@@ -842,7 +842,7 @@ Feature: Grok
 
   # Upstream #19938: a Grok command that finishes before its prompt settles keeps its result;
   # a sparse duplicate update does not turn a failure into success.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Grok background command that finished early reads as finished
     Given Grok finishes a background command with a failure before its turn ends
     And Grok then sends an update for the command without a result
@@ -872,7 +872,7 @@ Feature: Grok
   # Upstream #35502: Grok's ACP adapter now normalizes Grok's use_tool wrapper and OkayOutput/Error
   # results into standard MCP tool calls and results for every MCP server, replacing #35434's
   # shared OkayOutput parser branch.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Grok MCP tool calls are stored with their real server, tool, arguments and result
     Given a Grok thread calls an MCP tool on any connected MCP server through Grok's "use_tool" wrapper
     When the tool call succeeds or returns an error
