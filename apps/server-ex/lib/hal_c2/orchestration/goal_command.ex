@@ -53,8 +53,8 @@ defmodule HalC2.Orchestration.GoalCommand do
   it is active and the provider works toward it in this run. Codex works toward an active
   goal in any turn. Claude checks one as a turn ends, so a turn the user started is its
   own until a check sends Claude back to the goal: its runtime names the run it last
-  worked toward the goal in (`goalRunId`). A turn of the MC's own (a delegated result, a
-  wake) goes on with the goal.
+  worked toward the goal in (`goalRunId`), which a goal set before it did so lacks until
+  the next check. A turn of the MC's own (a delegated result, a wake) goes on with the goal.
   """
   def drives?(state, run) do
     id = run["userMessageId"]
@@ -71,7 +71,7 @@ defmodule HalC2.Orchestration.GoalCommand do
 
       _ ->
         match?(%{"status" => "active"}, provider["goal"]) and
-          (Map.get(provider, "goalRunId", run["id"]) == run["id"] or not sender?(message))
+          (driver == "codex" or provider["goalRunId"] == run["id"] or not sender?(message))
     end
   end
 end

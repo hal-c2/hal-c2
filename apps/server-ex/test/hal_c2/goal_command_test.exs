@@ -147,6 +147,100 @@ defmodule HalC2.GoalCommandTest do
     await_runs(tid, ["interrupted", "running", "queued", "queued"])
   end
 
+  # Codex would refuse it only once the turn was stopped and its goal paused.
+  test "a goal Codex would refuse as too long stops nothing, on every way in", context do
+    tid = thread(context)
+    send_message(tid, "/goal wait to ship")
+    await(tid, fn _ -> goal(tid)["status"] == "active" end)
+    long = "/goal " <> String.duplicate("é", 4_001)
+
+    assert {:error, "The goal objective has 4,001 characters" <> _} = dispatch(tid, long)
+    send_message(tid, long, queued())
+    assert {:error, "The goal objective has 4,001 characters" <> _} = promote(tid, long)
+
+    assert [{_, %{"status" => "running"} = run}, {^long, _}] = runs(tid)
+    refute Map.has_key?(run, "steeredByRunId")
+    assert %{"objective" => "wait to ship", "status" => "active"} = goal(tid)
+
+    send_message(tid, "/goal wait" <> String.duplicate("é", 3_996))
+    await_runs(tid, ["interrupted", "running", "queued"])
+  end
+
+  describe "goal commands waiting for a turn that has not started" do
+    setup context do
+      tid = thread(context)
+      run_id = preparing(tid, "wait for it")
+      send_message(tid, "later", queued())
+      for n <- 1..3, do: send_message(tid, "/goal wait #{n}")
+      assert queue(tid) == ["/goal wait 1", "/goal wait 2", "/goal wait 3", "later"]
+      %{tid: tid, run_id: run_id}
+    end
+
+    test "act in the order sent when one is removed", %{tid: tid, run_id: run_id} do
+      for n <- 1..2, do: change(tid, "queued-run.cancel", "/goal wait #{n}")
+      send_message(tid, "/goal wait 4")
+      assert queue(tid) == ["/goal wait 3", "/goal wait 4", "later"]
+      assert_last_stands(tid, run_id, "/goal wait 4")
+    end
+
+    test "act in the order sent when one becomes an ordinary message",
+         %{tid: tid, run_id: run_id} do
+      change(tid, "queued-run.edit", "/goal wait 1", %{"text" => "tidy up"})
+      send_message(tid, "/goal wait 4")
+
+      assert queue(tid) == ["/goal wait 2", "/goal wait 3", "/goal wait 4", "tidy up", "later"]
+      assert_last_stands(tid, run_id, "/goal wait 4")
+    end
+
+    test "act in the order the user puts them in", %{tid: tid, run_id: run_id} do
+      change(tid, "queued-run.reorder", "/goal wait 3", %{
+        "beforeRunId" => queued_run(tid, "/goal wait 1")["id"]
+      })
+
+      send_message(tid, "/goal wait 4")
+
+      assert queue(tid) ==
+               ["/goal wait 3", "/goal wait 1", "/goal wait 2", "/goal wait 4", "later"]
+
+      assert_last_stands(tid, run_id, "/goal wait 4")
+    end
+
+    test "act in the order sent when one is sent now from the queue",
+         %{tid: tid, run_id: run_id} do
+      assert {:ok, _} = promote(tid, "/goal wait 2", run_id)
+      send_message(tid, "/goal wait 4")
+      assert ["/goal wait 1", "/goal wait 2", "/goal wait 3", "/goal wait 4", _] = queue(tid)
+      assert_last_stands(tid, run_id, "/goal wait 4")
+    end
+  end
+
+  # The next one is asked for in its own right, so it too fails if nothing answers.
+  test "removing the goal a turn is being stopped for stops it for the next", context do
+    tid = thread(context)
+    send_message(tid, "wait for it")
+    [run] = await_runs(tid, ["running"])
+    File.touch!(context.hold)
+    for n <- 1..2, do: send_message(tid, "/goal wait #{n}")
+    change(tid, "queued-run.cancel", "/goal wait 1")
+    second = queued_run(tid, "/goal wait 2")["id"]
+    assert StreamState.get(state(tid), "run")[run["id"]]["steeredByRunId"] == second
+    send_message(tid, "/goal wait 3")
+    assert queue(tid) == ["/goal wait 2", "/goal wait 3"]
+    File.rm!(context.hold)
+    await(tid, fn state -> provider(state)["goal"]["objective"] == "wait 3" end)
+    assert {"/goal wait 3", %{"status" => "running"}} = List.last(runs(tid))
+  end
+
+  test "goals behind one whose stop is never answered fail in turn", context do
+    HalC2.Test.Env.put_app(:restart_end_ms, 200)
+    File.touch!(Path.join(context.work, "interrupt-unanswered"))
+    tid = thread(context)
+    send_message(tid, "wait for it")
+    await_runs(tid, ["running"])
+    for n <- 1..2, do: send_message(tid, "/goal wait #{n}")
+    await_runs(tid, ["running", "failed", "failed"])
+  end
+
   # As any message does (upstream #20184, #25837): one sent waits, one sent now from the queue
   # stops the compaction.
   test "a goal waits for a compaction unless it is sent now from the queue", context do
@@ -247,6 +341,26 @@ defmodule HalC2.GoalCommandTest do
       assert goal(tid) == nil
     end
 
+    # Set before the runtime recorded the run it works toward a goal in.
+    test "a goal without that record leaves the user's turn its own", context do
+      tid = thread(context, "claudeAgent")
+      send_message(tid, "/goal make the tests pass")
+      await(tid, fn state -> provider(state)["goal"]["checks"] == 1 end)
+      {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => tid})
+      await_runs(tid, ["interrupted"])
+
+      HalC2.Streams.transact(tid, :thread, fn state ->
+        id = provider(state)["id"]
+        {[Orchestration.upsert(state, "provider-thread", id, &Map.delete(&1, "goalRunId"))], :ok}
+      end)
+
+      send_message(tid, "wait for me")
+      await_runs(tid, ["interrupted", "running"])
+      send_message(tid, "/goal clear")
+      assert [_, {_, mine}, {"/goal clear", %{"status" => "queued"}}] = runs(tid)
+      refute Map.has_key?(mine, "steeredByRunId")
+    end
+
     test "a pause or a resume is refused and the turn keeps working", context do
       tid = thread(context, "claudeAgent")
       send_message(tid, "wait for it")
@@ -308,9 +422,31 @@ defmodule HalC2.GoalCommandTest do
 
   defp send_message(tid, text, fields \\ %{}), do: assert({:ok, _} = dispatch(tid, text, fields))
 
-  defp promote(tid, text) do
+  defp queued_run(tid, text) do
     {_, run} = Enum.find(runs(tid), &(elem(&1, 0) == text and elem(&1, 1)["status"] == "queued"))
-    active = Enum.find_value(runs(tid), fn {_, r} -> r["status"] == "running" && r["id"] end)
+    run
+  end
+
+  defp change(tid, type, text, fields \\ %{}) do
+    run = queued_run(tid, text)
+    command = Map.merge(%{"type" => type, "threadId" => tid, "runId" => run["id"]}, fields)
+    assert {:ok, _} = Orchestration.dispatch(command)
+  end
+
+  # Once the prepared turn starts, each goal takes over from the one before it.
+  defp assert_last_stands(tid, run_id, text) do
+    :ok = Orchestration.release_prepared(tid, run_id)
+    "/goal " <> objective = text
+    await(tid, fn state -> provider(state)["goal"]["objective"] == objective end)
+    await(tid, fn _ -> Enum.any?(runs(tid), &match?({^text, %{"status" => "running"}}, &1)) end)
+    refute Enum.any?(queue(tid), &String.starts_with?(&1, "/goal"))
+  end
+
+  defp promote(tid, text, target \\ nil) do
+    run = queued_run(tid, text)
+
+    active =
+      target || Enum.find_value(runs(tid), fn {_, r} -> r["status"] == "running" && r["id"] end)
 
     Orchestration.dispatch(%{
       "type" => "queued-message.promote-to-steer",

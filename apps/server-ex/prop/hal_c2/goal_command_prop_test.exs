@@ -5,14 +5,16 @@ defmodule HalC2.GoalCommandPropTest do
   `HalC2.Orchestration`): the user sends ordinary messages to wait their turn, and sets,
   resumes, pauses, clears and looks at a goal, from the composer, queued on purpose, or by
   steering with a queued one; an agent's tool and a scheduled task send them too. A turn ends
-  on its own, the user stops it or resumes the queue, Codex is slow to act on a stop while
+  on its own, the user stops it or resumes the queue, takes a queued goal command out, moves
+  it or edits it into an ordinary message, Codex is slow to act on a stop while
   more is sent, and the MC restarts at any point of that.
 
   The promise (upstream #25426): a goal command never joins a turn, and at most one turn
   runs. A new goal or a resume stops the running turn and runs next, ahead of the queue,
   held or not; a pause or a clear does so only in a turn the goal drives, and else waits, as
   any goal command queued on purpose or sent by a scheduled task does. Commands sent while
-  the stop is on its way act one after the other in the order sent, so the last one stands.
+  the stop is on its way act one after the other in the order sent, so the last one stands,
+  also once one of them is taken out, edited or moved: the rest go on in the queue's order.
   A restart in between leaves them first in the held queue, in that order, and the resumed
   queue goes on as it would have. The thread shows the goal that results.
 
@@ -155,6 +157,16 @@ defmodule HalC2.GoalCommandPropTest do
         if(state.slow, do: [{4, {:call, __MODULE__, :quick, []}}], else: []) ++
         if(run && not state.slow, do: [{2, {:call, __MODULE__, :stop, []}}], else: []) ++
         if(ends?(state), do: [{4, {:call, __MODULE__, :finish, []}}], else: []) ++
+        if(goals == [],
+          do: [],
+          else: [
+            {4, {:call, __MODULE__, :cancel, [oneof(goals)]}},
+            {2, {:call, __MODULE__, :edit, [oneof(goals)]}},
+            {4,
+             {:call, __MODULE__, :move,
+              [oneof(goals), oneof([nil | Enum.map(state.queue, & &1.n)])]}}
+          ]
+        ) ++
         if(run == nil and state.queue != [],
           do: [{6, {:call, __MODULE__, :resume_queue, []}}],
           else: []
@@ -164,6 +176,9 @@ defmodule HalC2.GoalCommandPropTest do
 
   def precondition(state, {:call, _, :steer, [n]}),
     do: running(state) != nil and Enum.any?(state.queue, &(&1.n == n and &1.kind != :turn))
+
+  def precondition(state, {:call, _, fun, [n | _]}) when fun in [:cancel, :edit, :move],
+    do: Enum.any?(state.queue, &(&1.n == n and &1.kind != :turn))
 
   def precondition(state, {:call, _, :slow, []}), do: running(state) != nil and not state.slow
   def precondition(state, {:call, _, :quick, []}), do: state.slow
@@ -216,6 +231,30 @@ defmodule HalC2.GoalCommandPropTest do
     item = Enum.find(state.queue, &(&1.n == n))
     state = %{state | queue: List.delete(state.queue, item)}
     takes_over(state, %{item | held: false, after: nil}, &first/2)
+  end
+
+  defp step(state, :cancel, [n]),
+    do: relinked(state, Enum.reject(state.queue, &(&1.n == n)), [n])
+
+  # An ordinary message goes behind the goals it was one of.
+  defp step(state, :edit, [n]) do
+    {[item], rest} = Enum.split_with(state.queue, &(&1.n == n))
+    edited = %{item | kind: :turn}
+
+    case chain(state, n) -- [n] do
+      [] ->
+        %{state | queue: Enum.map(state.queue, &if(&1.n == n, do: edited, else: &1))}
+
+      goals ->
+        last = rest |> Enum.reverse() |> Enum.find_index(&(&1.n in goals))
+        relinked(state, List.insert_at(rest, -last - 1, %{edited | after: nil}), [n])
+    end
+  end
+
+  defp step(state, :move, [n, before]) do
+    {[item], rest} = Enum.split_with(state.queue, &(&1.n == n))
+    at = Enum.find_index(rest, &(&1.n == before)) || length(rest)
+    relinked(state, List.insert_at(rest, at, item), [n, before])
   end
 
   defp step(state, :slow, []), do: %{state | slow: true}
@@ -285,15 +324,48 @@ defmodule HalC2.GoalCommandPropTest do
   # The last of the goal commands that wait for the stop that is on its way.
   defp last_goal(%{stopping: nil}), do: nil
 
-  defp last_goal(%{stopping: n, queue: queue}),
-    do: queue |> Enum.find(&(&1.n == n)) |> follow(queue)
+  defp last_goal(state) do
+    last = state |> chain(state.stopping) |> List.last()
+    Enum.find(state.queue, &(&1.n == last))
+  end
 
-  defp follow(nil, _queue), do: nil
+  # The goal commands that act one after the other, `n` among them.
+  defp chain(state, n) do
+    case Enum.find(state.queue, &(&1.n == n and &1.kind != :turn)) do
+      nil ->
+        []
 
-  defp follow(item, queue) do
-    case Enum.find(queue, &(&1.after == item.n)) do
-      nil -> item
-      next -> follow(next, queue)
+      item ->
+        case chain(state, item.after) do
+          [] -> [n | behind(state.queue, n)]
+          chain -> chain
+        end
+    end
+  end
+
+  defp behind(queue, n) do
+    case Enum.find(queue, &(&1.after == n and &1.kind != :turn)) do
+      nil -> []
+      next -> [next.n | behind(queue, next.n)]
+    end
+  end
+
+  # The thread with `queue`, in which the goal commands linked to any of `ns` changed: those
+  # still next to each other act in that order, the first in place of the first there was.
+  defp relinked(state, queue, ns) do
+    chains = Enum.map(ns, &chain(state, &1))
+    chain = Enum.find(chains, [], &match?([_, _ | _], &1))
+    goal? = &(&1.n in chain and &1.kind != :turn)
+
+    case queue |> Enum.drop_while(&(not goal?.(&1))) |> Enum.take_while(goal?) do
+      [] ->
+        %{state | queue: queue}
+
+      [first | _] = together ->
+        links = together |> Enum.map(& &1.n) |> then(&Enum.zip(tl(&1), &1)) |> Map.new()
+        queue = Enum.map(queue, &if(&1.n in chain, do: %{&1 | after: links[&1.n]}, else: &1))
+        stopping = if state.stopping == hd(chain), do: first.n, else: state.stopping
+        %{state | queue: queue, stopping: stopping}
     end
   end
 
@@ -428,6 +500,17 @@ defmodule HalC2.GoalCommandPropTest do
     )
   end
 
+  def cancel(n), do: change("queued-run.cancel", n, %{})
+  def edit(n), do: change("queued-run.edit", n, %{"text" => "wait #{n}"})
+  def move(n, before), do: change("queued-run.reorder", n, %{"beforeRunId" => run_id(before)})
+
+  defp change(type, n, fields) do
+    command = %{"type" => type, "threadId" => @tid, "runId" => run_id(n)}
+    seen(Orchestration.dispatch(Map.merge(command, fields)))
+  end
+
+  defp run_id(n), do: Enum.find(runs(), &(&1["userMessageId"] == "message-#{n}"))["id"]
+
   def slow, do: seen(File.touch(Process.get(:hold)))
   def quick, do: seen(File.rm(Process.get(:hold)))
 
@@ -515,7 +598,7 @@ defmodule HalC2.GoalCommandPropTest do
         begun:
           for(
             run <- Enum.sort_by(runs(), & &1["ordinal"]),
-            run["status"] != "queued",
+            run["status"] not in ["queued", "cancelled"],
             do: {number(run), String.to_existing_atom(run["status"])}
           ),
         queue:

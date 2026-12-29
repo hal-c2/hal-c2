@@ -937,7 +937,7 @@ defmodule HalC2.Orchestration do
         |> then(&if(command["context"], do: Map.put(&1, "context", command["context"]), else: &1))
 
       result =
-        queue_change(thread_id, fn state ->
+        goal_queue_change(thread_id, [run_id], fn state ->
           case StreamState.get(state, "run")[run_id] do
             %{"status" => "queued", "userMessageId" => message_id} ->
               [upsert(state, "message", message_id, &Map.merge(&1, edited))]
@@ -1678,7 +1678,7 @@ defmodule HalC2.Orchestration do
         # As it is now: a queued message can be edited until it leaves the queue.
         message = StreamState.fetch(state, "message", run["userMessageId"])
         instance = run["providerInstanceId"] || "codex"
-        refusal = goal_refusal(message, driver_for(instance))
+        refusal = take_over_refusal(message, driver_for(instance))
 
         cond do
           run["status"] != "queued" ->
@@ -3234,6 +3234,20 @@ defmodule HalC2.Orchestration do
   end
 
   defp goal_refusal(_command, _driver), do: nil
+
+  # Why a goal command stops no turn: its provider would refuse it once the turn was
+  # stopped, and a goal the turn worked toward paused. One that starts by itself is refused
+  # as it starts, Codex's by its runtime (`HalC2.Codex.Goals.check/1`).
+  defp take_over_refusal(message, "codex") do
+    with {:set, objective} <- GoalCommand.of(message, "codex"),
+         {:error, why} <- HalC2.Codex.Goals.check(objective) do
+      %{"message" => why}
+    else
+      _ -> nil
+    end
+  end
+
+  defp take_over_refusal(message, driver), do: goal_refusal(message, driver)
 
   # Why a turn for `instance` cannot start, as the run's failure, or nil: the instance
   # is turned off in settings, its configuration is invalid, or a turn queued while its
@@ -5821,9 +5835,11 @@ defmodule HalC2.Orchestration do
       "retryable" => true
     }
 
-    HalC2.Streams.transact(thread_id, :thread, fn state ->
-      {fail_queued(state, run_id, "Restart failed", failure), :ok}
-    end)
+    goal_queue_change(
+      thread_id,
+      [run_id],
+      &fail_queued(&1, run_id, "Restart failed", failure)
+    )
   end
 
   @doc """
@@ -8217,7 +8233,7 @@ defmodule HalC2.Orchestration do
   end
 
   defp reorder(thread_id, run_id, command) do
-    queue_change(thread_id, fn state ->
+    goal_queue_change(thread_id, [run_id, command["beforeRunId"]], fn state ->
       queued = queued_runs(state) |> Enum.map(& &1["id"])
 
       # A run that already started, or never existed, has no place in the queue.
@@ -8455,7 +8471,7 @@ defmodule HalC2.Orchestration do
   end
 
   defp cancel_queued(thread_id, run_id) do
-    queue_change(thread_id, fn state ->
+    goal_queue_change(thread_id, [run_id], fn state ->
       at = Entities.now()
       run = StreamState.get(state, "run")[run_id]
 
@@ -8957,7 +8973,7 @@ defmodule HalC2.Orchestration do
         (get_in(command, ["dispatchMode", "type"]) == "queue_after_active" and not explicit)
 
     if active != nil and goal != nil and not queued? and not stopping?(state, active) do
-      refusal = goal_refusal(command, driver_for(instance))
+      refusal = take_over_refusal(command, driver_for(instance))
       stops = if GoalCommand.sender?(command), do: goal_stops(state, active, goal, nil)
 
       cond do
@@ -9012,21 +9028,135 @@ defmodule HalC2.Orchestration do
 
   # The last of the queued goal commands that take over from `run`, one after the other,
   # or `run` when none does. `seen` are the runs not to look at.
-  defp last_goal(state, run, seen) do
+  defp last_goal(state, run, seen),
+    do: state |> goals_after(run, seen) |> List.last() || run
+
+  # Those commands, in the order they act.
+  defp goals_after(state, run, seen) do
     state
     |> queued_runs()
     |> Enum.find(fn queued ->
       queued["id"] not in seen and
         (run["steeredByRunId"] == queued["id"] or queued["steersRunId"] == run["id"]) and
-        GoalCommand.of(
-          StreamState.fetch(state, "message", queued["userMessageId"]) || %{},
-          driver_for(queued["providerInstanceId"] || "codex")
-        ) != nil
+        queued_goal?(state, queued)
     end)
     |> case do
-      nil -> run
-      next -> last_goal(state, next, [next["id"] | seen])
+      nil -> []
+      next -> [next | goals_after(state, next, [next["id"] | seen])]
     end
+  end
+
+  defp queued_goal?(state, run) do
+    message = StreamState.fetch(state, "message", run["userMessageId"]) || %{}
+
+    run["status"] == "queued" and
+      GoalCommand.of(message, driver_for(run["providerInstanceId"] || "codex")) != nil
+  end
+
+  # The queued goal commands that act one after the other with `run_id` among them, or []
+  # when it is none.
+  defp goal_chain(state, run_id, seen \\ []) do
+    run = StreamState.get(state, "run")[run_id]
+
+    if run != nil and run_id not in seen and queued_goal?(state, run) do
+      case goal_chain(state, run["steersRunId"], [run_id | seen]) do
+        [] -> [run_id | state |> goals_after(run, [run_id]) |> Enum.map(& &1["id"])]
+        chain -> chain
+      end
+    else
+      []
+    end
+  end
+
+  # `queue_change/2` for a change that may take one of the queued runs `ids` out of the
+  # goal commands that act one after the other, or move it among them: the others go on
+  # in the queue's order (`keep_chain/3`). The turn being stopped for one that left is
+  # stopped for the next, which is asked again so that it has its own time to be answered.
+  defp goal_queue_change(thread_id, ids, fun) do
+    was = stopped_for(HalC2.Streams.state(thread_id))
+
+    changed =
+      queue_change(thread_id, fn state ->
+        case fun.(state) do
+          {:error, _} = refused -> refused
+          changes -> keep_chain(state, Enum.reject(changes, &is_nil/1), ids)
+        end
+      end)
+
+    with {:ok, _} <- changed,
+         {active_id, run_id} = now when now != was <-
+           stopped_for(HalC2.Streams.state(thread_id)),
+         do: dispatched(thread_id, %{}, {:ok, {:restart, active_id, run_id}})
+
+    changed
+  end
+
+  # The active run and the queued run it is being stopped for, or nil.
+  defp stopped_for(state) do
+    runs = StreamState.get(state, "run")
+
+    with %{"id" => id, "steeredByRunId" => by} <-
+           Enum.find(Map.values(runs), &(&1["status"] in @active_statuses)),
+         %{"status" => "queued"} <- runs[by],
+         do: {id, by},
+         else: (_ -> nil)
+  end
+
+  # `changes` with the goal commands linked to any of `ids` linked anew: each to the one
+  # before it in the queue, the first to the turn the first was to take over. One moved
+  # behind another message waits its turn there, linked to none, and one edited into an
+  # ordinary message waits behind the goals.
+  defp keep_chain(state, changes, ids) do
+    case ids |> Enum.map(&goal_chain(state, &1)) |> Enum.find(&match?([_, _ | _], &1)) do
+      nil ->
+        changes
+
+      [head | _] = chain ->
+        changed = applied(state, changes)
+
+        {goals, others} =
+          changed
+          |> queued_runs()
+          |> Enum.split_with(&(&1["id"] in chain and queued_goal?(changed, &1)))
+
+        changes ++ Enum.reject(linked(changed, head, chain, goals, others), &is_nil/1)
+    end
+  end
+
+  defp linked(_state, _head, _chain, [], _others), do: []
+
+  defp linked(state, head, chain, goals, others) do
+    goals = Enum.map(goals, & &1["id"])
+    left = for %{"id" => id} <- others, id in chain, do: id
+    queue = Enum.map(queued_runs(state), & &1["id"]) -- left
+    {behind, ahead} = queue |> Enum.reverse() |> Enum.split_while(&(&1 not in goals))
+    order = Enum.reverse(ahead) ++ left ++ Enum.reverse(behind)
+
+    [first | _] =
+      together =
+      order |> Enum.drop_while(&(&1 not in goals)) |> Enum.take_while(&(&1 in goals))
+
+    runs = StreamState.get(state, "run")
+    active = Enum.find(Map.values(runs), &(&1["status"] in @active_statuses))
+    prepared = if active && runs[head]["steersRunId"] == active["id"], do: active["id"]
+    links = Map.new(Enum.zip(Enum.drop(together, 1), together)) |> Map.put(first, prepared)
+
+    places =
+      for {id, position} <- Enum.with_index(order, 1) do
+        upsert(state, "run", id, fn run ->
+          run = Map.put(run, "queuePosition", position)
+
+          cond do
+            id not in chain -> run
+            links[id] -> Map.put(run, "steersRunId", links[id])
+            true -> Map.delete(run, "steersRunId")
+          end
+        end)
+      end
+
+    if active["steeredByRunId"] == head,
+      do: [steered_by(state, active["id"], first) | places],
+      else: places
   end
 
   # The changes that put queued goal command `run_id` first (`first_in_queue/2`), behind
