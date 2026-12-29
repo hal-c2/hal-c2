@@ -79,6 +79,7 @@ async function openActions(
     },
     state: { get: () => null, set: () => {} },
     status: (text: string) => statuses.push(text),
+    hostPluginOff: () => null,
     track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
     ...over,
   } as unknown as FeatureKit;
@@ -93,6 +94,20 @@ async function openActions(
 }
 
 describe("pull request actions", () => {
+  it("reads no pull request and says why while the host's plugin is off", () => {
+    const statuses: string[] = [];
+    // A kit without a client: reading anything would throw.
+    const kit = {
+      hostPluginOff: () => "github",
+      state: { get: () => null, set: () => {} },
+      status: (text: string) => statuses.push(text),
+    } as unknown as FeatureKit;
+    createRepositoryFeature(kit).dispatch("repo.pullRequestActions", null);
+    expect(statuses).toEqual([
+      "The github plugin isn't running. Turn it on in Settings › Plugins for pull requests.",
+    ]);
+  });
+
   it("approves workflows for the commit the user was shown, and names it for nothing else", async () => {
     const { menus, ran, settle } = await openActions({ actions: ["close", "approve-workflows"] });
     menus.at(-1)!.onChoose("approve-workflows");
