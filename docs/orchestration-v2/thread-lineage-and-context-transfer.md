@@ -26,6 +26,15 @@ source AppThread
 
 If the first run on the fork uses the same provider as the source and the provider supports native fork, use the provider-native fork path. If it uses a different provider, materialize portable context at first dispatch.
 
+### Ask Beside A Running Thread
+
+A side chat is a fork the user asks about a thread in, while it goes on without them. It is a fork in every respect (a transfer, its own provider conversation, a merge-back) but it is not a thread of its own to the user:
+
+- **It is known by its parent.** Clients are never sent its row, because one that does not know side chats would list it as a thread. The parent's row names each in `sideChats`, with what it waits on the user for. Those requests are kept apart from the parent's own `pendingRuntimeRequests`: settling, idle stops, keep-awake and older clients all read those as the parent itself being blocked.
+- **It hears what it missed once.** The parent may be mid-run, so nothing newer than its last finished run can be forked. The first run of the side chat to reach its agent carries a digest of what the parent did since, read as the message is sent, not as the side chat is opened. A parent with no finished run can have one for the same reason.
+- **It shares its parent's checkout.** Its turns take no file checkpoints: one would hold the parent's half-done work, and restoring it would undo that. So only its conversation can be rewound. The parent's own file restore asks first when a side chat may have touched the files, and not for one that only talked.
+- **It goes with its parent.** Deleting the parent deletes its side chats, as recorded work. Settling or archiving the parent leaves them. A thread that has any does not move to another machine, nor does a side chat: they share a checkout and each other's history.
+
 ### Continue Same Thread With A Different Agent
 
 A user continues the same app thread with another provider. This is not a new app thread, but it is still a context transfer.
@@ -79,7 +88,11 @@ Thread relationship describes why a target thread or run exists relative to anot
 
 ```ts
 type ThreadRelationshipKind =
-  "fork" | "provider_handoff" | "merge_back" | "subagent_spawn" | "subagent_result";
+  | "fork"
+  | "provider_handoff"
+  | "merge_back"
+  | "subagent_spawn"
+  | "subagent_result";
 ```
 
 Relationships are product-level and provider-neutral. A fork is not the same thing as a provider-native fork. A provider-native fork is one possible resolution strategy for a fork relationship.
@@ -116,7 +129,12 @@ type ContextTransfer = {
   sourceProvider?: ProviderKind;
   targetProvider?: ProviderKind;
   status:
-    "pending" | "resolved_native" | "resolved_portable" | "failed" | "consumed" | "superseded";
+    | "pending"
+    | "resolved_native"
+    | "resolved_portable"
+    | "failed"
+    | "consumed"
+    | "superseded";
   resolution?: ContextTransferResolution;
   createdBy: "user" | "agent" | "system";
   createdAt: string;
