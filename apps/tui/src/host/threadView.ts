@@ -106,7 +106,8 @@ import {
   type TimelineView,
   planLimitRecovery,
 } from "./timelineState.ts";
-import { effortName } from "../controls.ts";
+import { effortName, speedMarker } from "../controls.ts";
+import { statedFor } from "../models.ts";
 import { latestPromptNotice } from "../timelineMarks.ts";
 import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
 
@@ -663,7 +664,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
     return labelled.label(url);
   };
-  const threadEffort = (threadId: string) => effortName(shellThread(threadId)?.modelSelection);
+  /** The effort and speed stated for a subagent's thread, when they go with the model it runs. */
+  const threadEffort = (threadId: string, model: string | null) => {
+    const selection = shellThread(threadId)?.modelSelection;
+    if (!selection || !statedFor(selection.model, model)) return null;
+    const effort = effortName(selection);
+    return [effort && `${effort} effort`, speedMarker(selection)].filter(Boolean).join(" ") || null;
+  };
   /**
    * The thread the open one is a subagent or a fork of, from the thread list's lineage. A
    * fork outlives its source, so it names one that can still be opened.
@@ -745,6 +752,11 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     return row ? visibleWokeAt(row, new Date(options.nowMs()).toISOString()) !== null : false;
   };
   const handsOff = () => detail !== null && (options.handsOff?.(detail) ?? false);
+  /** What the cards say each subagent's own thread runs at, which that thread's row holds. */
+  const cardEfforts = () =>
+    ((detail as TuiThreadExtras | null)?.subagents ?? []).map(({ childThreadId, model }) =>
+      childThreadId === null ? null : threadEffort(childThreadId, model),
+    );
   /** What the timeline shows from the shell row and the composer, to tell when it changed. */
   const rowFacts = () =>
     JSON.stringify([
@@ -756,6 +768,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       childRequest(),
       woke(),
       options.commitDiffs?.(),
+      cardEfforts(),
       [...linkedUrls].map(linkLabel),
       [...namedThreads].map((id) => [threadTitle(id), openableTitle(id)]),
     ]);

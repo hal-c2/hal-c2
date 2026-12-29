@@ -9,6 +9,7 @@ import {
   type OrchestrationV2IdleCompaction,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2SideChatSummary,
+  type OrchestrationV2Subagent,
   type OrchestrationV2SubagentWorkflow,
   type OrchestrationV2ThreadMoveTarget,
   type OrchestrationV2ThreadProjection,
@@ -50,6 +51,7 @@ import {
   namedBackgroundTasks,
   onePerWorker,
   resumedNotification,
+  subagentPreview,
   subagentStop,
   type SubagentStop,
   type TuiBackgroundTask,
@@ -730,8 +732,14 @@ function itemSummary(item: OrchestrationV2TurnItem): string {
   }
 }
 
-/** The MC's result for a subagent that ended without one (desktop TimelineSummary's subagentDetail). */
-const SUBAGENT_PLACEHOLDER = /^Child task ended with status\b/i;
+/** How a task's report marks what became of the task, in the words of the subagent's own row. */
+const NOTICE_OUTCOMES: Partial<Record<OrchestrationV2Notification["outcome"], object>> = {
+  completed: { status: "completed", statusLabel: subagentStateWord("done") },
+  failed: { status: "failed", statusLabel: subagentStateWord("failed") },
+  cancelled: { status: "stopped", statusLabel: subagentStateWord("stopped") },
+  // It goes on: the news is what it asks or says, not that it ended.
+  updated: { status: "stopped", statusLabel: "Updated" },
+};
 
 /** The run states in which a notice's `interrupt` still stops something. */
 const NOTICE_RUN_WORKING = new Set(["preparing", "starting", "running", "waiting"]);
@@ -852,14 +860,9 @@ function itemPayload(
       const model = projection.subagents.find((entry) => entry.id === item.subagentId)?.model;
       // A subagent that ended shows its answer; one at work, its latest word.
       const settled = !["pending", "running", "waiting"].includes(item.status);
-      // The MC's "Child task ended with status …" stands in for no answer at all.
-      const words = (text: string | null | undefined) => {
-        const trimmed = text?.trim() ?? "";
-        return SUBAGENT_PLACEHOLDER.test(trimmed) ? "" : trimmed;
-      };
       const said = settled
-        ? words(item.result) || words(item.progress)
-        : words(item.progress) || words(item.result);
+        ? subagentPreview(item.result) || subagentPreview(item.progress)
+        : subagentPreview(item.progress) || subagentPreview(item.result);
       const state = subagentStateKey(item.status, item.waitingOn);
       const detail = [model, said || item.prompt]
         .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
@@ -939,20 +942,27 @@ function itemPayload(
         return { ...row, icon: "subagent", status: moving ? "inProgress" : "stopped" };
       }
       // A delegated task's report names its worker: the row links to the worker's
-      // thread and previews the result, as the subagent row does. Older ones, and
-      // other notifications, keep the plain row.
-      return item.workerThreadId
+      // thread and previews the result, as the subagent row does, with how the task
+      // ended then, whatever the worker does now. Other notifications keep the plain row.
+      const { source } = item;
+      const told =
+        source.kind === "delegated_task" && source.taskIds.length === 1
+          ? projection.subagents.find((task) => task.id === source.taskIds[0])
+          : undefined;
+      // Older ones name only the task.
+      const workerThreadId = item.workerThreadId ?? told?.childThreadId;
+      return workerThreadId
         ? {
             title: itemSummary(item),
-            detail: [item.selectionChange, item.detail].filter(Boolean).join(" · ") || undefined,
+            detail:
+              // What it reported leads: it is the news, and the row clips its tail.
+              [item.selectionChange, subagentPreview(item.detail), told?.model]
+                .filter(Boolean)
+                .join(" · ") || undefined,
             icon: "subagent",
-            status:
-              item.outcome === "failed"
-                ? "failed"
-                : item.outcome === "cancelled"
-                  ? "stopped"
-                  : status,
-            childThreadId: item.workerThreadId,
+            ...(NOTICE_OUTCOMES[item.outcome] ?? { status }),
+            childThreadId: workerThreadId,
+            ...(told?.model ? { model: told.model } : {}),
           }
         : {
             title: itemSummary(item),
@@ -1331,7 +1341,11 @@ export interface TuiSubagent {
   readonly title: string | null;
   readonly prompt: string;
   readonly driver: string;
+  /** The provider instance it runs on, the user's account. */
+  readonly instanceId?: string;
   readonly model: string | null;
+  /** Where it works; absent while that is not known. A null path is the project's own folder. */
+  readonly checkout?: OrchestrationV2Subagent["checkout"];
   readonly status: OrchestrationV2ThreadProjection["subagents"][number]["status"];
   readonly progress: string | null;
   readonly result: string | null;
@@ -1990,7 +2004,9 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
               title: entry.title,
               prompt: entry.prompt,
               driver: entry.driver,
+              instanceId: entry.providerInstanceId,
               model: entry.model,
+              ...(entry.checkout ? { checkout: entry.checkout } : {}),
               status: entry.status,
               progress: entry.progress ?? null,
               result: entry.result,

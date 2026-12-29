@@ -1226,6 +1226,7 @@ export function createHost(given: HostOptions): Host {
     interruptibleRun: (threadId) => client.interruptibleRun(ThreadId.make(threadId)),
     stopWithoutRun: (threadId) => client.stopWithoutRun(ThreadId.make(threadId)),
     stopSubagent: (threadId, ...rest) => client.stopSubagent(ThreadId.make(threadId), ...rest),
+    accountName: (instanceId) => composer?.accountName(instanceId) ?? null,
     mayOperate,
     track,
   });
@@ -2065,7 +2066,10 @@ export function createHost(given: HostOptions): Host {
       threadView.dispatch(action, payload)
     )
       return true;
-    if (composer!.dispatch(action, payload)) return true;
+    if (composer!.dispatch(action, payload)) {
+      if (action === "composer.providers.changed") agents.accountsChanged();
+      return true;
+    }
     if (threadActions.dispatch(action, payload)) return true;
     // ↑/↓ walk the approvals only while the prompt is empty (then they edit it).
     if (
