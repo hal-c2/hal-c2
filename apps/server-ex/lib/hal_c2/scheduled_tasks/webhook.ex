@@ -66,7 +66,7 @@ defmodule HalC2.ScheduledTasks.Webhook do
         "The grouping key needs a placeholder from the request, such as {{body.pull_request.number}}."
 
       not (is_integer(seconds) and seconds in 10..3600) ->
-        "The grouping window is 10 to 3600 seconds."
+        "The grouping window is a whole number of seconds, 10 to 3600."
 
       true ->
         nil

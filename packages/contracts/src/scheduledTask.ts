@@ -129,11 +129,11 @@ const ScheduledTaskWebhookSchedule = Schema.Struct({
       replayKey: Schema.optional(Schema.NullOr(Schema.String)),
       /**
        * A template over the request; deliveries whose key comes out the same run once, with
-       * the newest one's request, `coalesceWindowSeconds` (10 to 3600) after the first. Both
+       * the newest one's request, `coalesceWindowSeconds` (whole, 10 to 3600) after the first. Both
        * are set or neither; omitted keeps the stored value, null clears it.
        */
       coalesceKey: Schema.optional(Schema.NullOr(Schema.String)),
-      coalesceWindowSeconds: Schema.optional(Schema.NullOr(Schema.Number)),
+      coalesceWindowSeconds: Schema.optional(Schema.NullOr(Schema.Int)),
     }),
   ),
 }).annotate({
