@@ -14,8 +14,13 @@
 # with "hold ..." writes "steer.held" and waits for the gate file "steer" before it answers.
 # A steer the turn takes in is recorded first as a userMessage item, as Codex does; while
 # the gate file "queue-steer" exists, one is accepted and left pending, never taken in.
-# FAKE_CODEX_HOLD_REVERT holds thread/revert (see its handler).
+# FAKE_CODEX_HOLD_REVERT holds thread/revert (see its handler). `--version` answers
+# FAKE_CODEX_VERSION and ends, as Codex's does.
 import glob, json, os, re, signal, string, subprocess, sys, threading, time, uuid, stat
+VERSION = os.environ.get("FAKE_CODEX_VERSION", "0.160.0")
+if sys.argv[1:] == ["--version"]:
+    print(f"codex-cli {VERSION}")
+    sys.exit(0)
 sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tree
 import fake_codex_goals as goals  # thread/goal/*: Codex's own goal
 import fake_codex_chatgpt  # the ChatGPT sign-in, while FAKE_CODEX_CHATGPT is set
@@ -367,7 +372,6 @@ def say(ctx, text):
 # As Codex does, the fake holds the open thread's rollout open (`rollout`): one deleted
 # meanwhile stays gone, whatever turns the thread still takes.
 SESSIONS = os.environ.get("CODEX_HOME") if os.environ.get("FAKE_SESSIONS") else None
-VERSION = os.environ.get("FAKE_CODEX_VERSION", "0.130.0")
 rollout = None
 
 def version(text):
