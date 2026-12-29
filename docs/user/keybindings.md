@@ -77,6 +77,8 @@ HAL-C2 creates the file with its defaults and adds new defaults on later startup
 New defaults do not replace commands you customized. If a new default overlaps one
 of your shortcuts, [rule order](#precedence) decides which runs.
 Changes you save to the file apply within a few seconds, without a restart.
+A change made in Settings writes only the rule it is about; the rest of the file stays as
+you wrote it.
 Invalid rules are ignored and stay in the file. If the file cannot be parsed, HAL-C2 uses
 defaults and leaves the file alone: changes made in Settings are refused until you
 fix or remove it.
