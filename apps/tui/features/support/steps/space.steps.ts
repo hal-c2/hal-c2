@@ -69,6 +69,8 @@ interface SpaceWorld extends World, MermaidWorld {
   /** Page ids by title, kept so a Then can name pages deleted for good. */
   pageIds?: Map<string, string>;
   second?: Host;
+  /** The deck an agent was last asked on. */
+  askedDeck?: string;
   /** The page whose history the scenario last opened. */
   historyPage?: string;
 }
@@ -857,7 +859,14 @@ step(
   },
 );
 
-step("the comment {string} on the block {string}", (ctx: SpaceWorld, body: string, text) => {
+step("the comment {string} on the block {string}", async (ctx: SpaceWorld, body: string, text) => {
+  // An ask is the user's own comment, typed here; the others were there before.
+  if (body.startsWith("@agent")) {
+    await selectBlock(ctx, text);
+    await press(ctx, "c");
+    await answer(ctx, body);
+    return;
+  }
   const block = mc(ctx).blockNamed(text);
   mc(ctx).run("space.comment.add", {
     spaceId: currentSpaceId(ctx),
@@ -1849,6 +1858,135 @@ step("the user dismisses the agent of {string}", async (ctx: SpaceWorld, page: s
   await press(ctx, "z");
 });
 
+step("an agent answers in the comment's thread and edits the block", async (ctx: SpaceWorld) => {
+  const asked = "@agent reword this";
+  const reply = "Reworded:\nthe draft is final now.";
+  const { id, blockId, pageId: page } = mc(ctx).commentNamed(asked);
+  const title = pageTitle(ctx, page);
+  let text = "Draft";
+  const said = () => commentsUnder(ctx, text).map(words);
+  expect(await agentSays(ctx, title)).toStartWith("An agent is working on “reword this”");
+  expect(said()).toEqual([`┊ ${asked} · an agent is on it`]);
+
+  // A second ask is refused while it works: the reason shows and the words are kept.
+  const second = "@agent shorten it";
+  await selectBlock(ctx, text);
+  await press(ctx, "c");
+  await answer(ctx, second);
+  expect(status(ctx)).toMatchObject({
+    kind: "error",
+    text: expect.stringContaining("An agent is already working on this page."),
+  });
+  const kept = pane(ctx).rows.find((row) => row.key.startsWith("draft:"));
+  expect(kept?.text).toContain(second);
+  await selectRow(ctx, kept!.key);
+  await press(ctx, "d");
+
+  text = "The draft is final";
+  const edit = { blockId, text };
+  await asAgent(ctx, AGENT_THREAD, title, "space.block.update", edit);
+  await asAgent(ctx, AGENT_THREAD, title, "comment.reply", { commentId: id, body: reply });
+  mc(ctx).agentEnds(page, "completed");
+  expect(await agentSays(ctx, title)).toStartWith("The agent finished and changed this page.");
+  const block = pane(ctx).rows.filter((row) => row.key === `block:${blockId}`);
+  expect(block.at(-1)!.text.endsWith(`${text}  · ${AGENT_THREAD}`)).toBe(true);
+  expect(said()).toEqual([`┊ ${asked}`, `↳ ${AGENT_THREAD}: Reworded:`, "the draft is final now."]);
+
+  // Copied in whole, and resolved and reopened with its thread.
+  await selectRow(ctx, commentKey(ctx, reply));
+  await press(ctx, "w");
+  expect(ctx.clipboard?.at(-1)).toBe(reply);
+  for (const resolved of [true, false]) {
+    await press(ctx, "x");
+    await settle(ctx);
+    const thread = commentsUnder(ctx, text);
+    expect(thread.map((row) => row.resolved)).toEqual([resolved, resolved, resolved]);
+  }
+});
+
+// --- an agent on a deck ---
+
+step(
+  "the user asks {string} on the slide deck {string}",
+  async (ctx: SpaceWorld, ask: string, title: string) => {
+    ctx.askedDeck = title;
+    seedDeck(ctx, title);
+    await askOnDeck(ctx, title, ask);
+  },
+);
+
+async function askOnDeck(ctx: SpaceWorld, title: string, ask: string) {
+  await openDeck(ctx, title);
+  await press(ctx, "A");
+  expect(mode(ctx)).toBe("pagePrompt");
+  await typeText(ctx, ask);
+  await press(ctx, "Enter");
+}
+
+step("an agent edits the deck and its edits name its thread", async (ctx: SpaceWorld) => {
+  const title = ctx.askedDeck!;
+  const deckId = mc(ctx).deckNamed(title).id;
+  const spaceId = currentSpaceId(ctx);
+  const says = async () => {
+    await openDeck(ctx, title);
+    await settle(ctx);
+    return pane(ctx).message;
+  };
+  const waits = (hasPendingApprovals: boolean) => {
+    change(ctx, () => {
+      threadNamed(ctx, AGENT_THREAD).hasPendingApprovals = hasPendingApprovals;
+    });
+    return says();
+  };
+  expect(await says()).toStartWith("An agent is working on “tighten these slides”");
+  expect(await waits(true)).toStartWith("The agent waits for your approval");
+  expect(pane(ctx).status).toBe("waiting");
+  expect(await waits(false)).toStartWith("An agent is working on");
+
+  mc(ctx).run(
+    "space.slide.insert",
+    { spaceId, deckId, title: "Why now", body: "Short" },
+    agent(ctx, AGENT_THREAD),
+  );
+  mc(ctx).agentEnds(deckId, "completed");
+  expect(await says()).toStartWith("The agent finished and changed this deck.");
+  const heads = pane(ctx).rows.filter((row) => row.kind === "slide" && row.first);
+  expect(heads.map(words)).toEqual(["1. (untitled)", `2. Why now  · ${AGENT_THREAD}`]);
+
+  // Cleared, asked again and stopped, by the keys a page has.
+  await press(ctx, "z");
+  expect(await says()).not.toContain("agent finished");
+  await askOnDeck(ctx, title, "once more");
+  expect(await says()).toStartWith("An agent is working on “once more”");
+  await press(ctx, "s");
+  expect(await says()).toStartWith("The agent was stopped.");
+  await askOnDeck(ctx, title, "and again");
+  mc(ctx).agentEnds(deckId, "failed", "No credit left");
+  expect(await says()).toStartWith("The agent failed: No credit left.");
+  await press(ctx, "o");
+  expect(pane(ctx).open).toBe(false);
+  expect(ctx.host!.state.get("page")).toMatchObject({
+    kind: "thread",
+    threadId: threadNamed(ctx, AGENT_THREAD).id,
+  });
+});
+
+step(
+  "the agent in {string} makes the deck {string}",
+  async (ctx: SpaceWorld, thread: string, title: string) => {
+    if (!env(ctx).threads.some((entry) => entry.title === thread)) addThread(ctx, thread);
+    // The user watches the Space's list meanwhile.
+    await openSpace(ctx);
+    const by = agent(ctx, thread);
+    const spaceId = currentSpaceId(ctx);
+    const { deck } = mc(ctx).run("space.deck.create", { spaceId, title }, by);
+    mc(ctx).run("space.slide.insert", { spaceId, deckId: deck.id, title: "Opening" }, by);
+    await openDeck(ctx, title);
+    const heads = pane(ctx).rows.filter((row) => row.kind === "slide" && row.first);
+    expect(heads.map(words)).toEqual([`1. (untitled)  · ${thread}`, `2. Opening  · ${thread}`]);
+  },
+);
+
 step("{string} says nothing about an agent", async (ctx: SpaceWorld, page: string) => {
   expect(await agentSays(ctx, page)).toBe("");
 });
@@ -2183,6 +2321,7 @@ async function selectDeck(ctx: SpaceWorld, title: string) {
 
 async function openDeck(ctx: SpaceWorld, title: string) {
   await start(ctx);
+  if (mode(ctx) === "pagePrompt") await press(ctx, "Ctrl+P");
   const view = pane(ctx);
   if (view.open && view.view === "deck" && view.title.startsWith(`deck · ${title}`)) return;
   await selectDeck(ctx, title);

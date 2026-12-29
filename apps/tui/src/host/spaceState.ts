@@ -25,6 +25,7 @@ import {
   SPACES_STREAM_ID,
   type Space,
   type SpaceAuthor,
+  type SpaceDeckAgent,
   type SpaceBlock,
   type SpaceBlockKind,
   type SpaceComment,
@@ -73,6 +74,8 @@ import { scheduleLabel } from "./sections/scheduledTasks.ts";
 import { loopbackHost } from "../thisMachine.ts";
 import { wrapWords } from "./settingsSections.ts";
 import { agentLine, agentWait, type SpaceThread } from "./spaceAgentLine.ts";
+import { type AskedOn, createSpaceAgents } from "./spaceAgents.ts";
+import { askedNote, commentLines, commentThreads } from "./spaceComments.ts";
 import { chartData, chartLines } from "./spaceChart.ts";
 import { createCodeColours, type CodeColours } from "./codeColours.ts";
 import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.ts";
@@ -309,7 +312,7 @@ const HINTS: Record<TuiSpaceView, string> = {
   pages:
     "  ⏎ open, expand a project · / search · b links · K dead links · n new · s new deck · S deck from page · a subpage · e rename · m move · d trash · r restore · D delete · p present a deck, publish a page · i import · t from thread · h history · C copy into a Space · v images · esc back",
   page: "  ⏎ edit, open a section, see an image · . block menu · tab indent · w copy a block · / search · b links · K dead links · n add · g chart · c comment · x tick/resolve · m move · d delete · l link · u update · y copy · C copy into a Space · S deck · p publish · h history · v images · A ask an agent · f its file · esc back",
-  deck: "  ⏎ edit · n add · w copy unsaved text · m move · d delete · p present · r restore · v images · esc back",
+  deck: "  ⏎ edit · n add · w copy unsaved text · m move · d delete · p present · r restore · v images · A ask an agent · esc back",
   present: "  → next · ← back · pgup/pgdn scroll · esc leave",
   images: "  ⏎ see it · n generate · i add a file · d trash · r restore · D delete · esc back",
   image: "  esc or a click back",
@@ -725,6 +728,17 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       (agent) => agent.pageId === id,
     );
 
+  /** What an agent is asked about here: the open page, or the open deck. */
+  const askedOn = (): AskedOn | null => {
+    if (spaceId === null) return null;
+    if (view === "page" && pageId !== null) {
+      return { on: "page", spaceId, id: pageId, agent: agentOfPage(pageId) };
+    }
+    if (view !== "deck" || deckId === null) return null;
+    const asked = entitiesOf(space, "deckAgent") as unknown as SpaceDeckAgent[];
+    return { on: "deck", spaceId, id: deckId, agent: asked.find(({ id }) => id === deckId) };
+  };
+
   const images = (): SpaceImage[] => entitiesOf(space, "image") as unknown as SpaceImage[];
   const imageById = (id: string | undefined) => images().find((image) => image.id === id);
   const liveImages = () => images().filter((image) => image.trashedAt === null);
@@ -733,10 +747,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const threadTitle = (threadId: string) =>
     options.threads().find((thread) => thread.id === threadId)?.title ?? "an agent";
 
-  const agentOf = (block: SpaceBlock): string | null => {
-    const author: SpaceAuthor =
-      block.updatedBy.type === "agent" ? block.updatedBy : block.createdBy;
-    return author.type === "agent" ? threadTitle(author.threadId) : null;
+  /** The agent that wrote a block or a slide, by its thread's title. */
+  const agentOf = (part: SpaceBlock | SpaceSlide): string | null => {
+    const author: SpaceAuthor | undefined =
+      part.updatedBy?.type === "agent" ? part.updatedBy : part.createdBy;
+    return author?.type === "agent" ? threadTitle(author.threadId) : null;
   };
 
   // --- rows ---
@@ -1249,26 +1264,32 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     ];
   };
 
-  const commentRow = (comment: SpaceComment, note = ""): TuiSpaceRow => {
-    const key = `comment:${comment.id}`;
-    const active = selected.page === key;
-    const resolved = comment.resolvedAt !== null;
-    const author =
-      comment.author.type === "agent" ? `${threadTitle(comment.author.threadId)}: ` : "";
-    const text = clip(
-      `${marker(active)}  ┊ ${resolved ? "✓ " : ""}${author}${comment.body}${resolved ? " (resolved)" : ""}${note}`,
-      width(),
-    );
-    const bg = active ? { bg: palette.selectedBg } : {};
-    return {
-      key,
-      kind: "comment",
-      text,
-      line: styled(chunk(text, { fg: resolved ? palette.faint : palette.dim, ...bg })),
-      selected: active,
-      resolved,
-      first: true,
-    };
+  /** The comments' rows, each thread together; `where` is said of every comment that starts one. */
+  const commentRows = (comments: ReadonlyArray<SpaceComment>, where = ""): TuiSpaceRow[] => {
+    const agent = agentOfPage(pageId);
+    return commentThreads(comments).flatMap(({ comment, answer }) => {
+      const key = `comment:${comment.id}`;
+      const active = selected.page === key;
+      const resolved = comment.resolvedAt !== null;
+      const { author } = comment;
+      const bg = active ? { bg: palette.selectedBg } : {};
+      return commentLines({
+        comment,
+        answer,
+        author: author.type === "agent" ? threadTitle(author.threadId) : null,
+        note: `${answer ? "" : where}${askedNote(comment, agent, options.threads())}`,
+        marker: marker(active),
+        width: width(),
+      }).map((text, index): TuiSpaceRow => ({
+        key,
+        kind: "comment",
+        text,
+        line: styled(chunk(text, { fg: resolved ? palette.faint : palette.dim, ...bg })),
+        selected: active,
+        resolved,
+        first: index === 0,
+      }));
+    });
   };
 
   /** The path of the file the page in the history is, for its versions read from it. */
@@ -1300,7 +1321,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const key = `slide:${slide.id}`;
     const active = selected.deck === key;
     const bg = active ? { bg: palette.selectedBg } : {};
-    const head = clip(`${marker(active)}${index + 1}. ${slide.title || UNTITLED}`, width());
+    const agent = agentOf(slide);
+    const by = agent === null ? "" : clip(`  · ${agent}`, Math.floor(width() / 2));
+    const titled = `${marker(active)}${index + 1}. ${slide.title || UNTITLED}`;
+    const head = clip(titled, width() - Bun.stringWidth(by));
     const lead = "     ";
     const room = width() - lead.length;
     const body =
@@ -1311,9 +1335,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       {
         key,
         kind: "slide",
-        text: head,
+        text: `${head}${by}`,
         line: styled(
           chunk(head, { fg: slide.title === "" ? palette.dim : palette.text, bold: true, ...bg }),
+          by !== "" && chunk(by, { fg: palette.faint, ...bg }),
         ),
         selected: active,
         first: true,
@@ -1567,7 +1592,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       const drawn = blockRows(block, items[index], sections.at.get(block.id));
       rows.push(...decorateHighlighted(drawn, block.id));
       for (const draft of unsaved.get(block.id) ?? []) rows.push(draftRow(draft));
-      for (const comment of said.get(block.id) ?? []) rows.push(commentRow(comment));
+      rows.push(...commentRows(said.get(block.id) ?? []));
     }
     for (const draft of unsaved.get("") ?? []) rows.push(draftRow(draft));
     const onPage = comments.filter((comment) => comment.blockId === null);
@@ -1578,10 +1603,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     );
     if (onPage.length + orphaned.length > 0) {
       rows.push(label("Comments"));
-      for (const comment of onPage) rows.push(commentRow(comment));
-      for (const comment of orphaned) {
-        rows.push(commentRow(comment, " · on a block no longer on this page"));
-      }
+      rows.push(...commentRows(onPage));
+      rows.push(...commentRows(orphaned, " · on a block no longer on this page"));
     }
     return rows;
   };
@@ -1752,8 +1775,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
                   : "An empty page · n adds a block";
     }
     if (view === "image") message = imageView.message();
-    if (status === "ready" && view === "page") {
-      const agent = agentOfPage(pageId);
+    if (status === "ready") {
+      const agent = askedOn()?.agent;
       if (agent) {
         const threads = options.threads();
         message = agentLine(agent, threads);
@@ -2031,9 +2054,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     }
     deckId = id;
     selected.pages = key;
+    prompting = false;
     view = "deck";
     top = 0;
     publish();
+    askTarget();
   };
 
   /** Shows a deck's first slide, or says why it cannot. */
@@ -2683,11 +2708,23 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     return true;
   };
 
-  /** Copies the selected block's text: code without its fence. */
+  const selectedComment = (): SpaceComment | undefined => {
+    const entry = selectedEntry();
+    if (view !== "page" || entry?.kind !== "comment") return undefined;
+    return commentsOf(pageId ?? "").find((comment) => comment.id === entry.id);
+  };
+
+  /** Copies the selected block's or comment's text: code without its fence. */
   const copyBlock = () => {
     const draft = selectedDraft();
     if (draft) {
       if (options.copy?.(draft.text) === true) options.status("Copied what was typed.", "info");
+      else options.status("This terminal cannot reach the clipboard.", "warning");
+      return;
+    }
+    const said = selectedComment();
+    if (said) {
+      if (options.copy?.(said.body) === true) options.status("Copied the comment.", "info");
       else options.status("This terminal cannot reach the clipboard.", "warning");
       return;
     }
@@ -3177,7 +3214,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       ],
       onChoose: (value) => {
         if (value === "ask") {
-          askAgent();
+          agents.ask();
           return;
         }
         const kind = value as SpaceBlockKind;
@@ -3567,58 +3604,30 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         checked: !block.checked,
       });
     } else if (entry?.kind === "comment") {
-      const comment = commentsOf(pageId ?? "").find((candidate) => candidate.id === entry.id);
+      const said = selectedComment();
+      // A thread is resolved as one, from whichever of its comments is selected.
+      const first = commentsOf(pageId ?? "").find((candidate) => candidate.id === said?.replyTo);
+      const thread = first ?? said;
+      if (!thread) return;
       void send(
-        comment?.resolvedAt ? WS_METHODS.spaceCommentReopen : WS_METHODS.spaceCommentResolve,
-        { spaceId, commentId: entry.id },
+        thread.resolvedAt ? WS_METHODS.spaceCommentReopen : WS_METHODS.spaceCommentResolve,
+        { spaceId, commentId: thread.id },
       );
     }
   };
 
-  const isActive = (agent: SpacePageAgent) =>
-    agent.status === "running" || agent.status === "stopping";
-
-  /** A, the palette and the add menu: the page's prompt takes the keys, as an ask. */
-  const askAgent = () => {
-    const page = pageId;
-    if (view !== "page" || page === null) return;
-    const current = agentOfPage(page);
-    if (current && isActive(current)) {
-      options.status("An agent is already working on this page: s stops it.", "info");
-      return;
-    }
-    focusPrompt(true);
-    options.askInPrompt?.();
-  };
-
-  /** Runs `fn` on the open page's agent; a page without one says so. */
-  const withAgent = (fn: (agent: SpacePageAgent) => void) => () => {
-    if (view !== "page") return;
-    const agent = agentOfPage(pageId);
-    if (agent) fn(agent);
-    else options.status("No agent was asked on this page: A asks one.", "info");
-  };
-
-  const stopAgent = withAgent((agent) => {
-    void send(WS_METHODS.spacePageStopAgent, { spaceId, pageId: agent.pageId });
-  });
-
-  const dismissAgent = withAgent((agent) => {
-    void send(WS_METHODS.spacePageDismissAgent, { spaceId, pageId: agent.pageId });
-  });
-
-  const openAgentThread = withAgent((agent) => {
-    const wait = agentWait(agent, options.threads());
-    if (wait) {
-      options.openThread(wait.threadId);
-      return;
-    }
-    const listed = options.threads().some((thread) => thread.id === agent.threadId);
-    if (listed || options.moreThreads?.()) {
-      options.openThread(agent.threadId);
-    } else {
-      options.status("The agent's thread is not available.", "info");
-    }
+  const agents = createSpaceAgents({
+    here: askedOn,
+    call: (method, input) => call(method, input),
+    send: (method, input) => send(method, input),
+    status: options.status,
+    threads: options.threads,
+    moreThreads: () => options.moreThreads?.() ?? false,
+    openThread: options.openThread,
+    prompt: () => {
+      focusPrompt(true);
+      options.askInPrompt?.();
+    },
   });
 
   const comment = () => {
@@ -4484,23 +4493,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     if (id === null || pageId !== page) return "The page is no longer open.";
     try {
       const ask = ASK_PREFIX.exec(input.text);
-      if (ask) {
-        const current = agentOfPage(page);
-        if (current && isActive(current)) {
-          return "An agent is already working on this page: s stops it.";
-        }
-        await call(WS_METHODS.spacePageAskAgent, {
-          spaceId: id,
-          pageId: page,
-          request: input.text.slice(ask[0].length),
-          ...(input.projectId === null ? {} : { projectId: input.projectId }),
-          ...(input.modelSelection === null ? {} : { modelSelection: input.modelSelection }),
-          runtimeMode: input.runtimeMode,
-          interactionMode: input.interactionMode,
-          ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
-        });
-        return null;
-      }
+      if (ask) return await agents.submit(input.text.slice(ask[0].length), input);
       if (input.attachments.length > 0) {
         return "Images go with an ask: start the prompt with @agent.";
       }
@@ -4522,31 +4515,55 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     }
   };
 
+  /** A deck's prompt only asks: `@agent` may start it, as on a page, or be left out. */
+  const submitDeckPrompt = async (deck: string, input: PagePrompt): Promise<string | null> => {
+    if (view !== "deck" || deckId !== deck) return "The deck is no longer open.";
+    try {
+      return await agents.submit(input.text.replace(ASK_PREFIX, ""), input);
+    } catch (error) {
+      return refusalText(error);
+    }
+  };
+
   /** Rebuilds `pagePrompt`, telling the prompt when what it aims at changed. */
   const syncPrompt = () => {
-    const page = open && view === "page" && spaceId !== null ? pageById(pageId) : undefined;
-    const agent = page ? agentOfPage(page.id) : undefined;
-    const agentActive = agent ? isActive(agent) : false;
+    const on = open ? askedOn()?.on : undefined;
+    const page = on === "page" ? pageById(pageId) : on === "deck" ? deckById(deckId) : undefined;
+    const agentActive = agents.active();
     const signature = page
       ? [spaceId, page.id, page.title, nextKind, agentTarget, agentActive, prompting].join("\u0000")
       : "";
     if (signature === promptSignature) return;
     promptSignature = signature;
-    pagePrompt = page
-      ? {
-          key: `page:${spaceId}:${page.id}`,
-          title: page.title || UNTITLED,
-          writes: PROMPT_WRITES[nextKind] ?? "writes a paragraph",
-          agentActive,
-          defaultProjectId: agentTarget,
-          projects: () => options.projects?.() ?? [],
-          kinds: PROMPT_KINDS,
-          chooseKind,
-          submit: (input) => submitPrompt(page.id, input),
-          stop: stopAgent,
-          leave: () => focusPrompt(false),
-        }
-      : null;
+    const shared = {
+      title: page?.title || UNTITLED,
+      agentActive,
+      defaultProjectId: agentTarget,
+      projects: () => options.projects?.() ?? [],
+      stop: agents.stop,
+      leave: () => focusPrompt(false),
+    };
+    pagePrompt = !page
+      ? null
+      : on === "deck"
+        ? {
+            ...shared,
+            on,
+            key: `deck:${spaceId}:${page.id}`,
+            writes: "asks an agent",
+            kinds: [{ label: "Ask an agent", value: "agent" }],
+            chooseKind: () => "@agent ",
+            submit: (input) => submitDeckPrompt(page.id, input),
+          }
+        : {
+            ...shared,
+            on: "page",
+            key: `page:${spaceId}:${page.id}`,
+            writes: PROMPT_WRITES[nextKind] ?? "writes a paragraph",
+            kinds: PROMPT_KINDS,
+            chooseKind,
+            submit: (input) => submitPrompt(page.id, input),
+          };
     options.promptChanged?.();
   };
 
@@ -4598,14 +4615,14 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     "space.deadLinks": inView(showDeadLinks),
     "space.tick": onPages(toggle),
     "space.comment": onPages(comment),
-    "space.askAgent": onPages(askAgent),
-    "space.stopAgent": onPages(stopAgent),
-    "space.newDeckOrStopAgent": onPages(() => (view === "page" ? stopAgent() : newDeck())),
-    "space.dismissAgent": onPages(dismissAgent),
-    "space.openAgentThread": onPages(openAgentThread),
+    "space.askAgent": onPages(agents.ask),
+    "space.stopAgent": onPages(agents.stop),
+    "space.newDeckOrStopAgent": onPages(() => (askedOn() ? agents.stop() : newDeck())),
+    "space.dismissAgent": onPages(agents.dismiss),
+    "space.openAgentThread": onPages(agents.openThread),
     // A click on what the page says: its agent's line goes where `o` does.
     "space.pressMessage": onPages(() => {
-      if (view === "page" && agentOfPage(pageId)) openAgentThread();
+      if (askedOn()?.agent) agents.openThread();
     }),
     "space.move": onPages(moveEntry),
     "space.link": onPages(link),
@@ -4681,7 +4698,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       if (open) publish();
     },
     threadsChanged: () => {
-      const agent = open && view === "page" ? agentOfPage(pageId) : undefined;
+      const agent = open ? askedOn()?.agent : undefined;
       if (agent && agentLine(agent, options.threads()) !== messageShown) publish();
     },
     connectionLost: () => {
@@ -4752,6 +4769,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           { title: "Present deck", action: "space.present" },
           { title: "Restore deck from the trash", action: "space.restore" },
           { title: "Images in this Space", action: "space.images" },
+          ...agents.commands(),
         );
       } else if (view === "present") {
         entries.push(
@@ -4828,18 +4846,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         if (pageById(pageId)?.file) {
           entries.push({ title: "Show the page's file", action: "space.files" });
         }
-        const agent = agentOfPage(pageId);
-        if (!agent || !isActive(agent)) {
-          entries.push({ title: "Ask an agent about this page", action: "space.askAgent" });
-        }
-        if (agent) {
-          entries.push({ title: "Open the agent's thread", action: "space.openAgentThread" });
-          entries.push(
-            isActive(agent)
-              ? { title: "Stop the agent", action: "space.stopAgent" }
-              : { title: "Clear what the page says about its agent", action: "space.dismissAgent" },
-          );
-        }
+        entries.push(...agents.commands());
       }
       return entries;
     },

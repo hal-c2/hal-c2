@@ -400,12 +400,12 @@ Feature: An agent in a page
       Given the agent of "Roadmap" asks the user for an approval
       Then "Roadmap" says its agent is waiting for the user and links to the question
 
-    @backlog-desktop @backlog-mobile @backlog-tui
+    @backlog-desktop @backlog-mobile
     Scenario: The user asks an agent from a comment
       Given the comment "@agent reword this" on the block "Draft"
       Then an agent answers in the comment's thread and edits the block
 
-    @backlog-desktop @backlog-mobile @backlog-tui
+    @backlog-desktop @backlog-mobile
     Scenario: An agent edits a slide deck
       When the user asks "tighten these slides" on the slide deck "Launch"
       Then an agent edits the deck and its edits name its thread
