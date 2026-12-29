@@ -27,6 +27,35 @@ describe("the Settings working tree row", () => {
   });
 });
 
+describe("the Settings notice of machines on other versions", () => {
+  const notice = (version?: string) =>
+    buildTuiSettingsState({
+      active: true,
+      detail: null,
+      vcsStatus: null,
+      cluster: {
+        status: {
+          clustered: true,
+          label: "desk",
+          version,
+          members: [{ id: "laptop", label: "laptop", connected: true, version: "1.2.0" }],
+        },
+        error: null,
+        invite: null,
+      } as unknown as TuiClusterState,
+      loadBalancing: null,
+      width: 80,
+    })
+      .groups.flatMap((group) => group.rows)
+      .some((row) => row.label === "versions");
+
+  it("needs this machine's own version to compare with", () => {
+    expect(notice("1.3.0")).toBe(true);
+    expect(notice("1.2.0")).toBe(false);
+    expect(notice(undefined)).toBe(false);
+  });
+});
+
 describe("the Settings load balancing hint", () => {
   const hint = (keyName?: KeyNameOf) =>
     buildTuiSettingsState({

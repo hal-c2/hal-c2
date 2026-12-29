@@ -180,7 +180,7 @@ export async function connectRealMc(
       environmentId: descriptor.environmentId,
       orchestrationProtocolVersion: descriptor.orchestrationProtocolVersion,
     }),
-    mc.origin,
+    () => mc.origin,
   );
 }
 

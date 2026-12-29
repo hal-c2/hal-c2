@@ -78,11 +78,16 @@ export type RemoteEnvironmentRequestError =
   | RemoteEnvironmentAuthUndeclaredStatusError
   | RemoteEnvironmentAuthTimeoutError;
 
+/**
+ * An environment is asked at the address the credential was meant for: a redirect is an
+ * answer like any other and is not followed, as it would take the credential along.
+ */
 export const remoteHttpClientLayer = (
   fetchFn: typeof globalThis.fetch,
 ): Layer.Layer<HttpClient.HttpClient> =>
-  Layer.merge(
+  Layer.mergeAll(
     FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchFn))),
+    Layer.succeed(FetchHttpClient.RequestInit, { redirect: "manual" }),
     httpHeaderRedactionLayer,
   );
 

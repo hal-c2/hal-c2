@@ -5,7 +5,7 @@ import { expect } from "bun:test";
 
 import type { TuiClient } from "../../../src/connection.ts";
 import { step } from "../../steps.ts";
-import { addThread, change, ENVIRONMENT_ID, flush, threadNamed, ui } from "../environment.ts";
+import { addThread, change, env, ENVIRONMENT_ID, flush, threadNamed, ui } from "../environment.ts";
 import { startFakeThreadMc, type FakeThreadMc, type ThreadRow } from "../fakeThreadMc.ts";
 import { thread } from "../fakeClient.ts";
 import { connectTo, threadRows } from "../streamSyncWorld.ts";
@@ -235,3 +235,96 @@ step("a thread the MC said was deleted stays deleted", async (ctx: OpenWorld) =>
   expect(openThreadId(ctx)).not.toBe(id);
   expect(client.peekThread(id as never)).toBeNull();
 });
+
+// --- A link followed while the environment is away (mobile/navigation-and-deep-links.feature) -
+
+/** Out of reach: the list on screen is the one from before. */
+const goOffline = async (ctx: OpenWorld) => {
+  ctx.fake!.emitConnection("reconnecting");
+  await settle(ctx);
+};
+
+/** The environment is back, and the MC has said what it holds of the thread. */
+const comeBack = async (ctx: OpenWorld) => {
+  const { mc, client, id } = ctx.served!;
+  mc.reachable();
+  ctx.fake!.emitConnection("connected");
+  const found = await client.findThread(id as never, ENVIRONMENT_ID);
+  await flush(ctx);
+  await settle(ctx);
+  return found;
+};
+
+/** A link to `id`, which only an MC that is out of reach can speak for. */
+const followOffline = async (ctx: OpenWorld, id: string, rows: ReadonlyArray<ThreadRow>) => {
+  const { mc } = await serve(ctx, id, rows);
+  mc.drop(true);
+  await goOffline(ctx);
+  await follow(ctx, id);
+};
+
+/** Open and waiting: nothing said it is missing, and the list's own changes leave it be. */
+const expectWaiting = async (ctx: OpenWorld, listChanges: () => void) => {
+  change(ctx, listChanges);
+  await settle(ctx);
+  expect(openThreadId(ctx)).toBe(ctx.served!.id);
+  expect(statusText(ctx)).not.toContain("no longer available");
+};
+
+// The phone's pairing is this terminal's: the one environment it is a client of.
+step("the phone is paired with {string}", (ctx: OpenWorld, label: string) => {
+  env(ctx).machines = [{ id: ENVIRONMENT_ID, label, online: true }];
+});
+
+step("{string} has the thread {string}", (ctx: OpenWorld, _machine: string, title: string) => {
+  addThread(ctx, title);
+});
+
+step(
+  "the client still shows the thread list it saved before going offline",
+  async (ctx: OpenWorld) => {
+    addThread(ctx, "Current work");
+    addThread(ctx, "Other work");
+    await ui(ctx);
+    await selectThread(ctx, "Current work");
+    await goOffline(ctx);
+    expect(listedRow(ctx, "Current work")).toBeDefined();
+  },
+);
+
+step(
+  "the user follows a link to a thread created since on another device",
+  async (ctx: OpenWorld) =>
+    followOffline(ctx, "made-since", await rowsOf("made-since", "Made elsewhere")),
+);
+
+step("the link stays on that thread while the environment catches up", (ctx: OpenWorld) =>
+  expectWaiting(ctx, () => void addThread(ctx, "Listed first")),
+);
+
+step("the thread opens once it arrives, instead of a new thread", async (ctx: OpenWorld) => {
+  expect(await comeBack(ctx)).toBe("open");
+  expect(ctx.host!.state.get("page")).toMatchObject({ kind: "thread" });
+  await expectConversation(ctx);
+});
+
+step(
+  "only a thread still missing once the environment is up to date leaves the link",
+  async (ctx: OpenWorld) => {
+    // One the user left by themselves takes nobody anywhere.
+    await followOffline(ctx, "never-made-either", []);
+    await selectThread(ctx, "Current work");
+    const chosen = openThreadId(ctx);
+    expect(await comeBack(ctx)).toBe("missing");
+    expect(openThreadId(ctx)).toBe(chosen);
+    expect(statusText(ctx)).not.toContain("no longer available");
+    // One still open says so, and what was open before is back.
+    await selectThread(ctx, "Other work");
+    const from = openThreadId(ctx);
+    await followOffline(ctx, "never-made", []);
+    await expectWaiting(ctx, () => void addThread(ctx, "Listed second"));
+    expect(await comeBack(ctx)).toBe("missing");
+    expect(statusText(ctx)).toBe("Thread no longer available.");
+    expect(openThreadId(ctx)).toBe(from);
+  },
+);

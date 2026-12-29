@@ -162,6 +162,8 @@ export interface Store {
   readonly select: (selection: Selection) => void;
   /** Open a thread the MC just made, which the list may not hold yet. */
   readonly openMade: (threadId: string) => void;
+  /** Leave the open thread, which its MC does not have: for `back`, or the list's first without it. */
+  readonly leaveMissing: (back: Selection | null) => void;
   readonly loadMore: (id: string) => void;
   readonly toggleSection: (section: Exclude<SidebarSection, "active">) => void;
   /** Set whether busy threads fold into the Working section (per device, not synced to the MC). */
@@ -602,6 +604,11 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     openMade: (threadId) => {
       unlisted = threadId;
       applySelection({ kind: "thread", id: threadId });
+    },
+    leaveMissing: (back) => {
+      unlisted = null;
+      applySelection(back);
+      ensureValidSelection(rowsNow());
     },
     loadMore: (id) => {
       if (id !== SIDEBAR_SETTLED_SECTION_ID) return;

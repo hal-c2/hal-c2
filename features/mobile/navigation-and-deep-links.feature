@@ -197,7 +197,7 @@ Feature: Navigating the phone app and opening links into it
     And the user can return home
 
   # Upstream #14697: thread links stay open until the shell is live
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario: A link to a thread the client has not seen yet waits for the environment
     Given the client still shows the thread list it saved before going offline
     When the user follows a link to a thread created since on another device

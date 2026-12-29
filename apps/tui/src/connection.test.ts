@@ -122,7 +122,7 @@ describe("findThread", () => {
       environmentId: "env-home",
       orchestrationProtocolVersion: 3,
     });
-    const client = makeTuiClient(onClock(runtime, clock), mc.origin);
+    const client = makeTuiClient(onClock(runtime, clock), () => mc.origin);
     const close = async () => {
       await client.dispose();
       mc.stop();
