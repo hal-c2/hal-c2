@@ -2636,7 +2636,16 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   defp stopped_by(nil, reason) when is_binary(reason), do: reason
   defp stopped_by(nil, _reason), do: "Stopped by the provider"
-  defp stopped_by(%{"forcedAt" => at}, _reason) when is_binary(at), do: "Force stopped by user"
+
+  # A process other threads share stays while they work in it. Clients know a Force stop by
+  # how this begins.
+  defp stopped_by(%{"forcedAt" => at} = request, _reason) when is_binary(at) do
+    case request["stillServes"] do
+      nil -> "Force stopped by user"
+      1 -> "Force stopped by user. Its agent's process still serves 1 working thread."
+      n -> "Force stopped by user. Its agent's process still serves #{n} working threads."
+    end
+  end
 
   # The agent never confirmed the stop, so the MC stopped its process.
   defp stopped_by(request, :unacknowledged),

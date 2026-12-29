@@ -830,7 +830,16 @@ defmodule HalC2.Orchestration do
       # The run takes this end, whatever its killed runtime would read as (`TurnWatch`).
       HalC2.Orchestration.TurnWatch.ending(run_id, {"interrupted", nil, at})
       HalC2.Orchestration.Effects.cancel_pending(thread_id, "provider-turn.start", run_id)
-      plugin_runtime = plugin_runtime(thread_id, run_id)
+
+      plugin_runtime =
+        case plugin_runtime(thread_id, run_id) do
+          {:serves, others} ->
+            :ok = note_shared(thread_id, run_id, others)
+            nil
+
+          runtime ->
+            runtime
+        end
 
       programs =
         HalC2.Subprocess.with_started(
@@ -2600,21 +2609,31 @@ defmodule HalC2.Orchestration do
 
   # A provider plugin's own runtime for run `run_id` (`HalC2.Plugins.ProviderAdapter`):
   # the process under the plugin's sessions supervisor that the run's driver runs in
-  # (`HalC2.Plugins.Run.session_root/1`), the built-in runtimes' included. Nil for one
-  # that also drives another thread's running turn: a shared process stays.
+  # (`HalC2.Plugins.Run.session_root/1`), the built-in runtimes' included. One that also
+  # drives other threads' running turns stays: `{:serves, count}` of those threads.
   defp plugin_runtime(thread_id, run_id) do
     drivers = HalC2.Orchestration.TurnWatch.drivers()
 
     with {_, _, driver} <- List.keyfind(drivers, run_id, 0),
-         root when is_pid(root) <- HalC2.Plugins.Run.session_root(driver),
-         false <-
-           Enum.any?(drivers, fn {_, other, pid} ->
-             other != thread_id and HalC2.Plugins.Run.session_root(pid) == root
-           end) do
-      root
+         root when is_pid(root) <- HalC2.Plugins.Run.session_root(driver) do
+      others =
+        for {_, other, pid} <- drivers,
+            other != thread_id,
+            HalC2.Plugins.Run.session_root(pid) == root,
+            uniq: true,
+            do: other
+
+      if others == [], do: root, else: {:serves, length(others)}
     else
       _ -> nil
     end
+  end
+
+  # The run's end tells the user what a Force stop left running (`TurnWriter`).
+  defp note_shared(thread_id, run_id, others) do
+    HalC2.Streams.transact(thread_id, :thread, fn state ->
+      {Enum.reject([request_change(state, run_id, %{"stillServes" => others})], &is_nil/1), :ok}
+    end)
   end
 
   # Each runtime stops if it is idle. The thread was idle when its caller looked, but a
@@ -5923,10 +5942,12 @@ defmodule HalC2.Orchestration do
   end
 
   # A Force stop after a Stop marks the stop's request: its result says so.
-  defp force_mark(state, run_id, at) do
+  defp force_mark(state, run_id, at), do: request_change(state, run_id, %{"forcedAt" => at})
+
+  defp request_change(state, run_id, fields) do
     upsert(state, "turn-item", "turn-item:run:#{run_id}:signal:interrupt-request", fn
       nil -> nil
-      request -> Map.put(request, "forcedAt", at)
+      request -> Map.merge(request, fields)
     end)
   end
 
