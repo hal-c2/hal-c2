@@ -762,6 +762,14 @@ Feature: Queueing, steering and restarting
     And the running turn ends
     Then "Next" is sent to Codex in "plan" mode
 
+  # Such a turn changed with the thread: an agent that was planning could suddenly build.
+  @mc
+  Scenario: A running turn keeps the mode it began in though its message named none
+    Given "t1" is in "plan" mode with a running turn on "codex" whose message named no mode
+    When the user switches "t1" to "default" mode
+    Then the running turn still works in "plan" mode
+    And "t1" stays in "default" mode
+
   # Upstream #32899: a restarted message whose turn had already ended was lost.
   @mc
   Scenario: A restart that misses its turn starts a new turn

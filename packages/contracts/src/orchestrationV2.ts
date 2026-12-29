@@ -552,11 +552,13 @@ export const OrchestrationV2Run = Schema.Struct({
   selectionPicked: Schema.optional(Schema.Boolean),
   /**
    * The mode the run's message was sent in, which the run keeps from the queue to its
-   * end whatever the thread's mode becomes. Absent when its message named none: the run
-   * then takes the thread's mode as it starts. A mode the user picks once the run is over
+   * end whatever the thread's mode becomes. A run whose message named none has none until it
+   * starts, and then keeps the thread's as it did. A mode the user picks once the run is over
    * removes it, as that is what a Resume of the run works in.
    */
   interactionMode: Schema.optional(ProviderInteractionMode),
+  /** True when `interactionMode` is the thread's as the run started, its message having named none. */
+  interactionModeFromThread: Schema.optional(Schema.Boolean),
   /**
    * The run started a fresh session: its agent was given nothing from before it, and clients
    * draw a "New session" divider above it. A queued run says nothing yet; its message's

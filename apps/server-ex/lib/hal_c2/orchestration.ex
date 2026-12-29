@@ -8818,7 +8818,7 @@ defmodule HalC2.Orchestration do
     with true <- is_map_key(fields, "interactionMode"),
          %{"interactionMode" => _, "status" => status, "id" => id} <- newest_begun(state),
          true <- status not in @active_statuses,
-         do: [upsert(state, "run", id, &Map.delete(&1, "interactionMode"))],
+         do: [upsert(state, "run", id, &Entities.modeless/1)],
          else: (_ -> [])
   end
 
@@ -9342,6 +9342,20 @@ defmodule HalC2.Orchestration do
     do: %{"interactionMode" => mode}
 
   defp sent_in(_command), do: %{}
+
+  # The mode a run begins in, for it to keep whatever the thread is switched to: the one its
+  # message was sent in (`sent`, the run in the queue or `sent_in/1`), else the thread's.
+  # `interactionModeFromThread` tells the second, for a run that has to begin again
+  # (`HalC2.Orchestration.Recovery`).
+  defp begun_in(%{"interactionMode" => mode}, _thread) when is_binary(mode),
+    do: %{"interactionMode" => mode}
+
+  defp begun_in(_sent, thread) do
+    %{
+      "interactionMode" => thread["interactionMode"] || "default",
+      "interactionModeFromThread" => true
+    }
+  end
 
   # A message for later: its run waits in the queue, with the message itself. A
   # restart puts it first and asks for the active run to be interrupted.
@@ -9939,6 +9953,7 @@ defmodule HalC2.Orchestration do
                   |> Map.drop(["requestedAt"])
                   |> Map.put("queueHeld", false)
                   |> Map.merge(sent_tokens)
+                  |> Map.merge(begun_in(queued, thread))
                 )
               ),
             else:
@@ -9947,7 +9962,7 @@ defmodule HalC2.Orchestration do
                 ids.run,
                 Entities.run(ids, ordinal, selection, at)
                 |> Map.merge(sent_tokens)
-                |> Map.merge(sent_in(command))
+                |> Map.merge(begun_in(sent_in(command), thread))
               )
           ),
           create("run-attempt", ids.attempt, Entities.attempt(ids)),
