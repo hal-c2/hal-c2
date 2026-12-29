@@ -37,7 +37,7 @@ defmodule HalC2.Space.DeckFile do
 
     changes =
       slides
-      |> Merge.runs(keys(slides), specs, keys(specs))
+      |> Merge.runs(keys_of(slides), specs, specs |> under(slides) |> keys_of())
       |> Enum.flat_map(fn {gone, new, anchor} ->
         settle_run(state, deck["id"], gone, new, anchor)
       end)
@@ -45,6 +45,14 @@ defmodule HalC2.Space.DeckFile do
     file = deck["file"] |> Map.drop(@around) |> Map.merge(around)
     {%{deck | "title" => title(specs, file), "file" => file}, changes}
   end
+
+  # The first slide of the file has nothing said of the break above it, and the deck's may
+  # still have one from when it was further down: the two are alike whatever that is, and
+  # it counts where the file has the deck's first slide under another.
+  defp under([spec | specs], [%{"form" => %{"gap" => gap}} | _]),
+    do: [Map.update(spec, "form", %{"gap" => gap}, &Map.put(&1, "gap", gap)) | specs]
+
+  defp under(specs, _slides), do: specs
 
   defp settle_run(state, deck_id, gone, new, anchor) do
     paired = Enum.zip(gone, new)
@@ -133,10 +141,12 @@ defmodule HalC2.Space.DeckFile do
   # The lines above the first slide are the file's, whichever slide that is.
   defp keys([first | rest]) do
     first = Map.update(first, "form", %{}, &Map.delete(&1, "gap"))
-    Enum.map([first | rest], &Slides.key/1)
+    keys_of([first | rest])
   end
 
   defp keys([]), do: []
+
+  defp keys_of(slides), do: Enum.map(slides, &Slides.key/1)
 
   defp read(state, text) do
     {around, specs} = Slides.read(text, &(Images.get(state, &1) != nil))

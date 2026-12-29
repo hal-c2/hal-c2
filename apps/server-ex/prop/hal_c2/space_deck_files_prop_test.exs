@@ -245,8 +245,9 @@ defmodule HalC2.SpaceDeckFilesPropTest do
       cond do
         # Nobody's words change: at most a change of the file is taken.
         not changes? ->
-          result == :ok and now.text == was.text and
-            (now.deck == was.deck or deck_follows(was, now))
+          (result == :ok and now.text == was.text and
+             (now.deck == was.deck or deck_follows(was, now))) or
+            swapped?(was, result, now, edit)
 
         was.text == nil ->
           result == :ok and now.text == nil and said(now.deck.slides) == said(wanted) and
@@ -273,6 +274,29 @@ defmodule HalC2.SpaceDeckFilesPropTest do
             not now.deck.conflict and untouched(was, now, edit)
       end
   end
+
+  # Two slides that say the same changed places, each with the blank lines it has: an edit
+  # like any other, though nobody's words change.
+  defp swapped?(was, result, now, {:move, _, _} = edit) do
+    same? = said(now.deck.slides) == said(was.deck.slides)
+
+    cond do
+      result == :unavailable ->
+        was.locked and now == was
+
+      was.text == nil ->
+        now.text == nil and same? and now.deck.missing and now.deck.unwritten
+
+      was.deck.missing or hash(was.text) != was.deck.hash ->
+        reads_as_file(now) and (not (was.locked or now.deck.conflict) or now.text == was.text)
+
+      true ->
+        not was.locked and reads_as_file(now) and same? and not now.deck.conflict and
+          untouched(was, now, edit)
+    end
+  end
+
+  defp swapped?(_was, _result, _now, _edit), do: false
 
   # What the server following the files leaves: both as their files are, or as they were.
   defp followed(was, now, false), do: now.deck == was.deck and now.image == was.image
@@ -335,7 +359,11 @@ defmodule HalC2.SpaceDeckFilesPropTest do
     end
   end
 
-  defp named(slides), do: Enum.find_index(slides, &(&1["title"] != "")) || 0
+  # The slide a new name of the deck goes on: the one it is read from when that is a title.
+  defp named(slides) do
+    at = Enum.find_index(slides, &heading/1) || 0
+    if match?(%{"title" => title} when title != "", Enum.at(slides, at)), do: at, else: 0
+  end
 
   defp put([], _n, _key, _value), do: []
 
@@ -363,7 +391,9 @@ defmodule HalC2.SpaceDeckFilesPropTest do
   # The file but for the edited slide: what is above its words and below them for an edit
   # of one slide, and the words of every other slide as they are written for the others.
   defp untouched(was, now, edit) do
+    # Empty slides a client added at the end are the deck's alone.
     raw = Enum.map(parse(was.text), & &1.raw)
+    raw = raw ++ List.duplicate("", max(length(was.deck.slides) - length(raw), 0))
     now_raw = Enum.map(parse(now.text), & &1.raw)
     others = &(List.delete_at(&1, &2) |> Enum.reject(fn raw -> raw == "" end))
 
@@ -405,8 +435,15 @@ defmodule HalC2.SpaceDeckFilesPropTest do
       below = Enum.drop(lines, if(tight? and next, do: part.to + 1, else: part.to))
       below = Enum.map_join(below, &("\n" <> &1))
 
-      String.starts_with?(plain(now.text), above) and
-        (part.to >= length(lines) or String.ends_with?(plain(now.text), below))
+      # With no word left on any slide, the blank lines around them go too.
+      silent? = Enum.all?(parse(now.text), &(&1.raw == ""))
+      now_text = if silent?, do: String.trim(plain(now.text)), else: plain(now.text)
+
+      {above, below} =
+        if silent?, do: {String.trim(above), String.trim(below)}, else: {above, below}
+
+      String.starts_with?(now_text, above) and
+        (part.to >= length(lines) or String.ends_with?(now_text, below))
     end
   end
 
@@ -421,13 +458,17 @@ defmodule HalC2.SpaceDeckFilesPropTest do
     changed =
       for {{a, b}, at} <- Enum.with_index(Enum.zip(before, after_)), a.raw != b.raw, do: at
 
-    # Two slides alike, or an empty one, can be taken for one another.
-    length(before) == length(after_) and Enum.uniq(raw) == raw and "" not in raw and
+    # Two slides alike, or an empty one, can be taken for one another. How a file ends is
+    # not kept, so one that ends otherwise now has no known base, as with a page.
+    ending(base) == ending(was.text) and length(before) == length(after_) and
+      Enum.uniq(raw) == raw and "" not in raw and
       match?([_], changed) and hd(changed) != index(raw, n) and
       gaps(base) == gaps(was.text) and Enum.all?(gaps(base), &String.starts_with?(&1, "\n\n"))
   end
 
   defp apart?(_was, _edit), do: false
+
+  defp ending(text), do: {String.contains?(text, "\r\n"), hd(Regex.run(~r/\n*\z/, plain(text)))}
 
   # What is between the slides of a file, and around them.
   defp gaps(text) do
@@ -438,11 +479,12 @@ defmodule HalC2.SpaceDeckFilesPropTest do
         do: "\n" <> (lines |> Enum.slice(a.to, b.from - a.to) |> Enum.map_join(&(&1 <> "\n")))
   end
 
-  # The edit is there after a merge.
+  # The words of the edit are there after a merge, a title maybe under a heading the file
+  # has now.
   defp shows?(now, {kind, _, value}) when kind in [:title, :body],
-    do: Enum.any?(now.deck.slides, &String.contains?(&1[to_string(kind)], value))
+    do: Enum.any?(now.deck.slides, &String.contains?(&1["title"] <> "\n" <> &1["body"], value))
 
-  defp shows?(now, {:rename, name}), do: now.deck.title == name
+  defp shows?(now, {:rename, name}), do: shows?(now, {:title, 0, name})
   defp shows?(_now, _edit), do: true
 
   # --- a file's slides --------------------------------------------------------------
@@ -524,7 +566,28 @@ defmodule HalC2.SpaceDeckFilesPropTest do
   defp words?(line), do: line =~ ~r/^[^#\s>|*`-]/
 
   defp plain(text), do: String.replace(text, "\r\n", "\n")
-  defp title(slides), do: Enum.find_value(slides, "talk", &if(&1["title"] != "", do: &1["title"]))
+  defp title(slides), do: Enum.find_value(slides, "talk", &heading/1)
+
+  # A slide's title, or the first heading in its body: two parts can become one slide.
+  defp heading(%{"title" => "", "body" => body}) do
+    {_, found} =
+      (String.split(body, "\n") ++ [""])
+      |> Enum.chunk_every(2, 1, :discard)
+      |> Enum.reduce({false, nil}, fn [line, under], {fence?, found} ->
+        cond do
+          String.starts_with?(line, "```") -> {not fence?, found}
+          fence? or found != nil -> {fence?, found}
+          line =~ ~r/^\#{1,6} / -> {false, Regex.replace(~r/^\#+ +| +\#+ *$/, line, "")}
+          words?(line) and under =~ ~r/^(=+|-+)\s*$/ -> {false, line}
+          true -> {false, nil}
+        end
+      end)
+
+    found
+  end
+
+  defp heading(%{"title" => title}), do: title
+
   defp hash(text), do: :crypto.hash(:sha256, text) |> Base.encode16(case: :lower)
 
   # What slides say. One empty slide alone is a file with nothing in it.

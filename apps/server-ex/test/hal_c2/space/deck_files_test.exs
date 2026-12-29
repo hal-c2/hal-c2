@@ -218,6 +218,17 @@ defmodule HalC2.Space.DeckFilesTest do
       assert said(id) == [{"A", ""}, {"B", ""}, {"", ""}]
     end
 
+    test "a slide that was first takes the break its file has above it now", %{root: root} do
+      id = deck!(root, "slides/first.md", "# A\n\n-----\n# B\n")
+      [a, _b] = slides(id)
+      {:ok, _} = Space.delete_slide(space(), a["id"])
+      assert disk(root, "slides/first.md") == "# B\n"
+
+      write!(root, "slides/first.md", "# C\n\n---\n\n# B\n")
+      edit!(id, "C", %{"title" => "D"})
+      assert disk(root, "slides/first.md") == "# D\n\n---\n\n# B\n"
+    end
+
     test "a title that ends in a hash is read back with it", %{root: root} do
       id = deck!(root, "slides/hash.md", "# A\n")
       edit!(id, "A", %{"title" => "C #"})
