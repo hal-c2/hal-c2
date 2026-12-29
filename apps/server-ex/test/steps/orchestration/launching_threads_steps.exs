@@ -483,23 +483,46 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
     context
   end
 
+  # A thread whose interrupted run was settled answers its next message.
   step "the thread can take its next message", context do
-    if Map.has_key?(context[:threads] || %{}, "new") do
-      assert World.thread(context, "new")["worktreePath"] == nil
-
-      assert %{"status" => "completed", "ordinal" => 2} =
-               World.finish_turn(context, "new", "Next")
-
-      context
-    else
-      # A thread whose interrupted run was settled answers its next message.
-      title = World.current(context)
-      context = World.post_message(context, title, "hello")
-      World.await_runs(context, title, ["interrupted", "completed"], 10_000)
-      assert "Hello from claude" in World.replies(context, title)
-      context
-    end
+    title = World.current(context)
+    context = World.post_message(context, title, "hello")
+    World.await_runs(context, title, ["interrupted", "completed"], 10_000)
+    assert "Hello from claude" in World.replies(context, title)
+    context
   end
+
+  step "the thread's next message waits instead of running in the project's own checkout",
+       context do
+    context = World.post_message(context, "new", "Next")
+    assert [%{"status" => "failed"}, %{"status" => "queued"}] = World.runs(context, "new")
+    assert World.thread(context, "new")["worktreePath"] == nil
+    refute "turn/start" in World.codex_methods(context)
+    context
+  end
+
+  # The gates are the project's own, so the setup of the retry passes them too.
+  step "retrying the setup runs what the thread was sent, in its new worktree", context do
+    sent =
+      for %{"userMessageId" => id} <- World.runs(context, "new"), do: message_text(context, id)
+
+    for name <- [:checkout, :setup], do: open_gate(context, name, "0")
+
+    {reply, context} =
+      World.call(context, "worktreeSetup.retry", %{"threadId" => World.thread_id(context, "new")})
+
+    assert {:ok, %{"retried" => true}} = reply
+    runs_when(context, "new", Enum.map(sent, fn _ -> "completed" end))
+    assert World.provider_prompts(context, "codex") == sent
+
+    %{"worktreePath" => path} = World.thread(context, "new")
+    assert path in World.worktrees(World.project(context, nil).root)
+    assert [%{"params" => %{"cwd" => ^path}}] = World.codex_sessions(context)
+    context
+  end
+
+  defp message_text(context, id),
+    do: HalC2.StreamState.fetch(World.state(context, "new"), "message", id)["text"]
 
   step "the user cancels the setup before the agent starts", context do
     thread_id = World.thread_id(context, "new")
@@ -956,7 +979,8 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
 
   # --- after a restart ---------------------------------------------------------------
 
-  step "no setup progress is reported for that thread", context do
+  # Its first message still waits for the worktree nobody makes any more.
+  step "that thread's setup reads as failed, to be retried", context do
     shape = %{
       "type" => "worktreeSetup",
       "mc" => Atom.to_string(node()),
@@ -965,7 +989,8 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
 
     client = context.mc |> Mc.connect() |> Mc.sub(7, shape)
     {frame, _client} = Mc.await(client, &(&1["t"] == "worktreeSetup" and &1["id"] == 7))
-    assert frame["event"] == nil
+    assert %{"phase" => "failed", "error" => error} = frame["event"]
+    assert error =~ "Retry the setup to make the worktree"
     context
   end
 
