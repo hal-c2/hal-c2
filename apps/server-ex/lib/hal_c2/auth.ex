@@ -1359,7 +1359,7 @@ defmodule HalC2.Auth do
       gone = revoke_rows(db, "subject IS NULL OR NOT #{local}", [])
 
       if gone != [],
-        do: Logger.warning("The machine's managed policy unpaired #{length(gone)} clients.")
+        do: Logger.warning("The machine's managed policy unpaired every device: #{length(gone)}.")
 
       gone
     else

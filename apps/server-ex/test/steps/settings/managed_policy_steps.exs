@@ -17,6 +17,7 @@ defmodule HalC2.Steps.Settings.ManagedPolicy do
   @browser_access "enableAgentBrowserAccess"
   @update_checks "enableProviderUpdateChecks"
   @supervised "Acme limits threads to Supervised."
+  @elsewhere "Acme's policy does not allow connecting from other devices."
   @gateway "https://llm.acme.example"
 
   # --- a policy that stops the start --------------------------------------------------------
@@ -716,6 +717,179 @@ defmodule HalC2.Steps.Settings.ManagedPolicy do
   end
 
   defp work, do: %{"profileId" => "profile-work"}
+
+  # --- clients on this machine alone --------------------------------------------------------
+
+  # The MC was set to listen where others reach it: an address no machine has, so one that
+  # ignored the policy could not start rather than be reachable from a test. A phone is
+  # paired, a link waits, and the desktop app that started the MC is signed in.
+  step "the policy allows only clients on this machine", context do
+    World.put_app_env(:desktop_token, "the desktop app's")
+    World.put_app_env(:desktop_token_expires_at, HalC2.Auth.now() + 3_600_000)
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+
+    {%{"credential" => phone}, context} = World.call!(context, "hal-c2.createPairingLink")
+    {%{"credential" => waiting}, context} = World.call!(context, "hal-c2.createPairingLink")
+    {200, %{"access_token" => phone}} = Mc.exchange(context.mc, phone)
+    {200, %{"access_token" => desktop}} = Mc.exchange(context.mc, "the desktop app's")
+    for access <- [phone, desktop], do: assert(signed_in?(context, access))
+
+    World.put_app_env(:host, "192.0.2.1")
+    # Nothing asks this machine's Tailscale.
+    World.put_app_env(:tailscale_command, [Path.join(context.mc.home, "no-tailscale")])
+
+    context
+    |> Map.merge(%{phone: phone, desktop_session: desktop, waiting_link: waiting})
+    |> limited(%{"clients" => ["desktop"]})
+  end
+
+  step "the MC does not listen beyond this machine", context do
+    # Everything a whole MC listens on, started as a release is with its cluster's
+    # distribution, and as set to listen elsewhere.
+    dist = Path.join(Mc.tmp_dir(context.mc, "dist"), "ssl_dist.conf")
+    flags = ["-proto_dist", "inet_tls", "-ssl_dist_optfile", dist, "-setcookie", "hal_c2"]
+    elsewhere = [host: "192.0.2.1", cluster_listen: "192.0.2.1", cluster_port: 0]
+
+    listening = """
+    for port <- Port.list(), {:name, ~c"tcp_inet"} == Port.info(port, :name),
+        {:ok, states} = :prim_inet.getstatus(port), :listen in states,
+        {:ok, {ip, _}} = :inet.sockname(port),
+        do: IO.puts("listens on \#{:inet.ntoa(ip)}")
+    IO.puts("is \#{node()}")
+    """
+
+    home = Path.join(context.mc.home, "listening")
+
+    {output, 0} =
+      HalC2.Test.OwnVm.boot(home, Policy.app_env() ++ elsewhere, erl: flags, up: listening)
+
+    assert output =~ ~r/^is hal_c2@.+\.hal-c2$/m
+    heard = Regex.scan(~r/^listens on (.+)$/m, output, capture: :all_but_first)
+    # The clients' listener, and the distribution's.
+    assert length(heard) >= 2, output
+    assert Enum.uniq(heard) == [["127.0.0.1"]], output
+
+    # What a proxy on this machine passes on, as Tailscale does, is refused too.
+    path = "/.well-known/hal-c2/environment"
+    assert {200, _, _} = Mc.request(context.mc, :get, path)
+    passed_on = [headers: [{"x-forwarded-for", "192.0.2.9"}]]
+    assert {403, _, @elsewhere} = Mc.request(context.mc, :get, path, passed_on)
+    context
+  end
+
+  step "it gives out no pairing links", context do
+    {reply, context} = World.call(context, "hal-c2.createPairingLink")
+    assert {:error, @elsewhere, _} = reply
+
+    {reply, context} = World.call(context, "hal-c2.createPairingLink", %{"tailscale" => true})
+    assert {:error, @elsewhere, _} = reply
+
+    token = [bearer: HalC2.Web.token(), json: %{}]
+    asked = Mc.request(context.mc, :post, "/api/auth/pairing-token", token)
+    assert {403, _, %{"message" => @elsewhere}} = asked
+
+    assert {:error, @elsewhere} = HalC2.Pair.command([])
+    assert {:error, @elsewhere} = Mc.run_task(Mix.Tasks.HalC2.Auth, ["session", "issue", "ci"])
+    assert HalC2.Auth.pairing_links() == []
+    context
+  end
+
+  step "devices paired earlier are unpaired when it starts", context do
+    refute signed_in?(context, context.phone)
+    assert {400, _} = Mc.exchange(context.mc, context.waiting_link)
+
+    # The clients on this machine are in: by the MC's own token, and the desktop app.
+    assert signed_in?(context, HalC2.Web.token())
+    assert signed_in?(context, context.desktop_session)
+    assert [_the_desktop_app] = HalC2.Auth.clients()
+
+    # The phone pairs anew once the policy is gone.
+    World.put_app_env(:host, "127.0.0.1")
+    :ok = Policy.remove()
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    refute signed_in?(context, context.phone)
+    {%{"credential" => again}, context} = World.call!(context, "hal-c2.createPairingLink")
+    assert {200, _} = Mc.exchange(context.mc, again)
+    context
+  end
+
+  defp signed_in?(context, access) do
+    {200, _, answer} = Mc.request(context.mc, :get, "/api/auth/session", bearer: access)
+    answer["authenticated"]
+  end
+
+  # --- updates ------------------------------------------------------------------------------
+
+  defmodule Releases do
+    @moduledoc "Where the MC fetches versions, which it has none of: the test hears who asks."
+    def init(test), do: test
+
+    def call(conn, test) do
+      send(test, {:fetched, conn.request_path})
+      Plug.Conn.send_resp(conn, 404, "")
+    end
+  end
+
+  # The desktop's half of these rows is the desktop's: its own updates, and its channel.
+  step "the policy turns updates off", context do
+    context |> releases() |> limited(%{"updates" => %{"mode" => "off"}})
+  end
+
+  step "the app neither checks for nor offers updates", context do
+    {capabilities, context} = capabilities(context)
+    refute Map.has_key?(capabilities, "serverSelfUpdate")
+    assert capabilities["serverSelfUpdateProgress"] == false
+
+    {why, context} = update(context, "99.0.0")
+    assert why == "Acme manages HAL-C2 updates."
+
+    # Nor does the MC pass it on to the desktop app that started it.
+    World.put_env("HAL_C2_DESKTOP_HOST", "1")
+    {capabilities, context} = capabilities(context)
+    refute Map.has_key?(capabilities, "desktopAppUpdate")
+    {why, context} = update(context, "99.0.0")
+    assert why == "Acme manages HAL-C2 updates."
+    refute_received {:fetched, _}
+    context
+  end
+
+  step "the policy does not allow nightly builds", context do
+    context |> releases() |> limited(%{"updates" => %{"mode" => "auto", "allowNightly" => false}})
+  end
+
+  step "the nightly channel cannot be chosen", context do
+    {why, context} = update(context, "99.0.0-nightly.20261229.1")
+    assert why == "Acme manages HAL-C2 updates. Only stable releases can be installed."
+    refute_received {:fetched, _}
+
+    # A stable release is offered and looked for.
+    {capabilities, context} = capabilities(context)
+    assert capabilities["serverSelfUpdate"] == "hot-upgrade"
+    {why, context} = update(context, "99.0.0")
+    refute why =~ "Acme"
+    assert_received {:fetched, "/99.0.0" <> _}
+    context
+  end
+
+  defp releases(context) do
+    Mc.release(context.mc)
+    Mc.ensure(HalC2.Upgrade)
+    server = {Bandit, plug: {Releases, self()}, port: 0, ip: :loopback, startup_log: false}
+    {:ok, {_, port}} = ThousandIsland.listener_info(ExUnit.Callbacks.start_supervised!(server))
+    World.put_env("HAL_C2_UPGRADE_URL", "http://127.0.0.1:#{port}/{version}")
+    context
+  end
+
+  defp capabilities(context) do
+    {200, _, answer} = Mc.request(context.mc, :get, "/.well-known/hal-c2/environment")
+    {answer["capabilities"], context}
+  end
+
+  defp update(context, version) do
+    {reply, context} = World.call(context, "server.updateServer", %{"targetVersion" => version})
+    assert {:error, _, %{"_tag" => "ServerSelfUpdateError", "reason" => why}} = reply
+    {why, context}
+  end
 
   # --- helpers ------------------------------------------------------------------------------
 

@@ -154,14 +154,14 @@ Feature: Managed policy
       Then it uses the company gateway
       And the user cannot change that instance's base URL
 
-    @backlog @mc
+    @mc
     Scenario: Clients the policy does not allow cannot connect
       Given the policy allows only clients on this machine
       Then the MC does not listen beyond this machine
       And it gives out no pairing links
       And devices paired earlier are unpaired when it starts
 
-    @backlog @mc
+    @mc
     Scenario Outline: The policy turns off <what>
       Given the policy turns off <what>
       Then <result>
@@ -172,15 +172,20 @@ Feature: Managed policy
         | browser cookie import  | the preview cannot import cookies from a browser   |
         | telemetry              | no product events or traces are sent               |
 
-    @backlog @mc @desktop
+    @mc @desktop
     Scenario Outline: The policy controls updates
       Given the policy <limit>
       Then <result>
 
+      @backlog-desktop
       Examples:
         | limit                          | result                                           |
         | turns updates off              | the app neither checks for nor offers updates     |
         | does not allow nightly builds  | the nightly channel cannot be chosen              |
+
+      @backlog
+      Examples:
+        | limit                          | result                                           |
         | names the company's mirror     | the desktop looks for updates at that mirror      |
 
     # Upstream #29911: only the desktop app followed the policy's mirror; the CLI and remote server
