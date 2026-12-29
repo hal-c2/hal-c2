@@ -34,17 +34,41 @@ defmodule HalC2.Steps.Settings.General do
     World.update_settings(context, %{"sidebarAutoSettleAfterDays" => nil})
   end
 
+  # What a scenario sets, or, after a Given of what the settings hold, what they come to.
   step ~r/^"Continue threads after restarts" is (?<state>on|off) for the project$/,
        %{args: [state]} = context do
-    context = shop(context)
+    if context[:continuation_given] do
+      id = World.project(context, "shop").id
+      assert HalC2.Settings.continue_threads?(id) == (state == "on")
+      context
+    else
+      context |> shop() |> continue_in_shop(state == "on")
+    end
+  end
 
-    World.update_settings(context, %{
-      "projectSettingsOverrides" => %{
-        World.project(context, "shop").id => %{
-          "continueThreadsAfterServerUpdate" => state == "on"
-        }
-      }
-    })
+  # Another setting is saved, so the file is there and says nothing about this one.
+  step "the user never changed \"Continue threads after restarts\"", context do
+    context
+    |> continuation_given()
+    |> World.update_settings(%{"timestampFormat" => "24-hour"})
+  end
+
+  step "the user turned it off for the environment", context do
+    context
+    |> continuation_given()
+    |> World.update_settings(%{"continueThreadsAfterServerUpdate" => false})
+  end
+
+  step "the project turned it off", context do
+    context |> continuation_given() |> continue_in_shop(false)
+  end
+
+  step "the environment's settings file cannot be read", context do
+    context = continuation_given(context)
+    path = Path.join(HalC2.Paths.config_dir(), "settings.json")
+    mc = Mc.restart(context.mc, fn -> File.write!(path, "{\"continueThreads") end)
+    assert HalC2.Settings.unreadable?()
+    %{context | mc: mc, clients: %{}}
   end
 
   # --- auto-settle -----------------------------------------------------------------------
@@ -308,6 +332,19 @@ defmodule HalC2.Steps.Settings.General do
   end
 
   # --- helpers -------------------------------------------------------------------------
+
+  defp continuation_given(context) do
+    Mc.ensure(HalC2.Settings)
+    context |> shop() |> Map.put(:continuation_given, true)
+  end
+
+  defp continue_in_shop(context, on?) do
+    World.update_settings(context, %{
+      "projectSettingsOverrides" => %{
+        World.project(context, "shop").id => %{"continueThreadsAfterServerUpdate" => on?}
+      }
+    })
+  end
 
   defp shop(context),
     do: if(context.projects["shop"], do: context, else: World.create_project(context, "shop"))

@@ -104,6 +104,22 @@ defmodule HalC2.Settings do
   """
   def for_project(project_id), do: resolve(settings(), project_id)
 
+  @doc """
+  Whether a turn of the project's that a restart cut off is continued: yes, unless the
+  user turned "Continue threads after restarts" off. While the settings cannot say, no: a
+  turn is not started for a user who may have turned it off.
+  """
+  def continue_threads?(project_id) do
+    case try_get() do
+      {:ok, {settings, _version}} ->
+        not unreadable?() and
+          Map.get(resolve(settings, project_id), "continueThreadsAfterServerUpdate", true) == true
+
+      :unavailable ->
+        false
+    end
+  end
+
   @doc false
   def resolve(settings, project_id) do
     overrides = get_in(settings, ["projectSettingsOverrides", project_id]) || %{}

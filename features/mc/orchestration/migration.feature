@@ -202,7 +202,7 @@ Feature: Bringing history over from the Node server
   # Legacy: apps/server/src/persistence/Migrations/046_RepairAutomaticSettlementTimestamps.ts.
   # The Node server repaired only its projection, not the recorded events, so a snapshot
   # taken before that repair still carries the sweep time in its settle events.
-  @backlog @mc
+  @mc
   Scenario: A thread the Node server settled automatically is imported settled at its last activity
     Given the snapshot settled "t1" automatically at a sweep time long after its last activity
     When the operator imports the snapshot into an MC
@@ -210,7 +210,7 @@ Feature: Bringing history over from the Node server
     And it is not settled at the sweep time
 
   # Legacy: apps/server/src/persistence/Migrations/044_ClearAutomaticProjectModelDefaults.ts
-  @backlog @mc
+  @mc
   Scenario: A project default model the Node server chose by itself is not imported as the user's choice
     Given the snapshot holds a project whose default model was set only when it was created
     And the user never changed that default
@@ -220,7 +220,7 @@ Feature: Bringing history over from the Node server
 
   # Legacy: apps/server/src/persistence/Migrations/024_BackfillProjectionThreadShellSummary.ts,
   # 025_CleanupInvalidProjectionPendingApprovals.ts
-  @backlog @mc
+  @mc
   Scenario: An approval that can no longer be answered is not pending after the import
     Given the snapshot holds an approval request that was already answered or that the provider reported as stale
     And an approval answer with no request before it

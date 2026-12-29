@@ -3176,11 +3176,12 @@ defmodule HalC2.Acp do
   @doc """
   Reads one instance's agent again for a client's refresh, as `reload/1`, except that a
   Pi being read for the first time is left to finish: this returns at once, its entry
-  says it is still being checked, and the read's end tells the clients.
+  says it is still being checked, and the read's end tells the clients. One switched off
+  since is not: its read is forgotten, as `reload/1` does.
   """
   def refresh(id) do
     first_read? =
-      driver(id) == "pi" and loading?(id) and
+      driver(id) == "pi" and checked?(id) and loading?(id) and
         :persistent_term.get({__MODULE__, id, :models}, nil) == nil and
         :persistent_term.get({__MODULE__, id, :error}, nil) == nil
 
@@ -3196,7 +3197,7 @@ defmodule HalC2.Acp do
     # its own that would supersede this one (#459). A settings change that disables
     # the instance meanwhile forgets it after, which drops this read's generation.
     # A registry agent that cannot run yet is not started (`entry/1` says why).
-    enabled = (enabled?(id) or HalC2.Settings.provider_on_in_a_project?(id)) and ready?(id)
+    enabled = checked?(id)
 
     # A Grok refresh that finds no models keeps these (see the Grok read).
     if driver(id) == "grok" do
@@ -3222,6 +3223,10 @@ defmodule HalC2.Acp do
 
     :ok
   end
+
+  # Whether the instance is read at all: on, here or for some project, and able to run.
+  defp checked?(id),
+    do: (enabled?(id) or HalC2.Settings.provider_on_in_a_project?(id)) and ready?(id)
 
   defp ready?(id) do
     case instance(id) do

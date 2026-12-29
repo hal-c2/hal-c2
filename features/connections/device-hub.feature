@@ -127,7 +127,7 @@ Feature: Device hub on an MC
 
   # Upstream #18784: a missing ffmpeg left the emulator's stream blank without a word; it is
   # checked when an emulator is opened, and physical devices do not need it.
-  @mc @backlog
+  @mc
   Scenario Outline: An Android emulator that cannot be streamed says what is missing
     Given the device host has <ffmpeg>
     When a client opens an Android emulator in a thread
@@ -733,7 +733,7 @@ Feature: Device hub on an MC
     Then the warning is gone
 
   # Upstream #34175: archiving or deleting a thread or its project left its device sessions claimed.
-  @backlog @mc
+  @mc
   Scenario Outline: Ending a thread or its project releases its claimed devices
     Given thread "t1" has claimed devices on two hosts and one of those hosts is unreachable
     When <action>

@@ -159,6 +159,7 @@ defmodule HalC2.Devices do
          {:ok, hub} <- ready(),
          {:ok, view} <- refresh(hub),
          {:ok, device} <- find(view, id),
+         :ok <- streamable(device),
          {:ok, device} <- hub |> bring_up(device, thread, input["boot"] != false) |> opening() do
       session = %{
         "threadId" => thread,
@@ -706,20 +707,58 @@ defmodule HalC2.Devices do
 
   defp platform_available(platform) do
     case platform_reason(platform) do
-      nil ->
-        :ok
-
-      reason ->
-        {:error,
-         %{
-           "_tag" => "DevicePlatformUnavailableError",
-           "hostId" => @local,
-           "platform" => platform,
-           "reason" => reason,
-           "message" => "#{platform} devices are unavailable on host #{@local}: #{reason}"
-         }}
+      nil -> :ok
+      reason -> platform_unavailable(platform, reason)
     end
   end
+
+  defp platform_unavailable(platform, reason) do
+    {:error,
+     %{
+       "_tag" => "DevicePlatformUnavailableError",
+       "hostId" => @local,
+       "platform" => platform,
+       "reason" => reason,
+       "message" => "#{platform} devices are unavailable on host #{@local}: #{reason}"
+     }}
+  end
+
+  # The hub encodes an emulator's screen with ffmpeg's libx264 and shows nothing without it.
+  # A physical device encodes its own.
+  defp streamable(%{"platform" => "android", "physical" => true}), do: :ok
+
+  defp streamable(%{"platform" => "android"}) do
+    ffmpeg =
+      case String.trim(System.get_env("SERVE_EMU_FFMPEG", "")) do
+        "" -> "ffmpeg"
+        path -> path
+      end
+
+    result = run(ffmpeg, ["-hide_banner", "-encoders"], timeout: 10_000)
+
+    cond do
+      result.code != 0 ->
+        platform_unavailable(
+          "android",
+          "Showing an emulator's screen needs ffmpeg, which could not be run on this machine. " <>
+            "Install ffmpeg with the libx264 encoder on the PATH of the environment server, or " <>
+            "name its file in SERVE_EMU_FFMPEG, then open the emulator again."
+        )
+
+      not (result.stdout =~ ~r/^\s*V\S*[ \t]+libx264(?:\s|$)/m) ->
+        platform_unavailable(
+          "android",
+          "Showing an emulator's screen needs ffmpeg with libx264, an encoder this machine's " <>
+            "ffmpeg does not have. Install a build of ffmpeg that includes it, then open the " <>
+            "emulator again."
+        )
+
+      true ->
+        :ok
+    end
+  end
+
+  defp streamable(_device), do: :ok
 
   defp supported?, do: platform_reason("ios") == nil or platform_reason("android") == nil
 

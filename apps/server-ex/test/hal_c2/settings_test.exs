@@ -36,6 +36,27 @@ defmodule HalC2.SettingsTest do
     assert {^doc, _} = Settings.get()
   end
 
+  test "threads continue after restarts unless the user turned that off", %{path: path} do
+    off = %{"continueThreadsAfterServerUpdate" => false}
+    on = %{"continueThreadsAfterServerUpdate" => true}
+    assert Settings.continue_threads?("shop")
+
+    {:ok, _} = put(%{"projectSettingsOverrides" => %{"shop" => off}})
+    refute Settings.continue_threads?("shop")
+    assert Settings.continue_threads?("docs")
+
+    {:ok, _} = put(Map.put(off, "projectSettingsOverrides", %{"shop" => on}))
+    assert Settings.continue_threads?("shop")
+    refute Settings.continue_threads?("docs")
+
+    # A file that cannot be read may say off, and so may settings that are not there.
+    :ok = stop_supervised(Settings)
+    refute Settings.continue_threads?("shop")
+    File.write!(path, "{")
+    start_supervised!(Settings)
+    refute Settings.continue_threads?("shop")
+  end
+
   # A run that counts as far as the last one did must not take a write made on what that
   # one held: the server crashing alone (its heir keeps the table), and the MC restarting.
   for how <- [:crash, :restart] do

@@ -289,7 +289,7 @@ Feature: Settings scopes and inheritance
 
     # Review of hal-c2#1837: the step above can only show the newer default is not
     # pinned in the file; exercising a changed default takes a second version.
-    @backlog @mc
+    @mc
     Scenario: A setting the user never changed follows a newer version's default
       Given a setting whose default differs between the older and the newer version
       And the user changed other settings on the older version and the MC saved them

@@ -23,15 +23,13 @@ server by hand on its machine.
 Server updates restart the connection and can interrupt active agents and
 terminal commands. Saved threads, settings, and project files remain.
 
-**Settings › General › Continue threads after restarts** is off by default.
-Enable it to resume supported active threads after an update, crash, or machine
-restart. HAL-C2 must start again on that machine;
+Supported active threads resume after an update, crash, or machine restart. Turn
+this off, for a machine or a project, with **Settings › General › Continue
+threads after restarts**. HAL-C2 must start again on that machine;
 the setting does not enable automatic startup. Terminal commands may still be
 interrupted, and threads without saved provider resume state need a new message.
 An agent that had left a command running in the background is told the restart
 stopped it, so it can start the command again.
-If you previously enabled continuation for updates, enable this setting once
-to allow recovery without a connected client.
 
 Updates from the previous orchestration system preserve conversation transcripts but cannot carry
 every kind of runtime history forward. Read [Threads from older versions](./thread-migration.md)

@@ -34,14 +34,18 @@ defmodule HalC2.Test.FakeSimlock do
     url = "http://127.0.0.1:#{port}"
     Agent.update(agent, &%{&1 | url: url})
 
+    # `unreachable/1` may have stopped the server before.
     stop = fn ->
-      Supervisor.stop(server)
+      if Process.alive?(server), do: Supervisor.stop(server)
       Agent.stop(agent)
     end
 
     unless opts[:unsupervised], do: ExUnit.Callbacks.on_exit(stop)
-    %{url: url, agent: agent, stop: stop}
+    %{url: url, agent: agent, server: server, stop: stop}
   end
+
+  @doc "Refuses every connection from now on."
+  def unreachable(%{server: server}), do: Supervisor.stop(server)
 
   def requests(%{agent: agent}), do: Agent.get(agent, &Enum.reverse(&1.requests))
 

@@ -6,7 +6,9 @@ defmodule HalC2.ImportV1ThreadPropTest do
   The promises: the changes it returns rebuild exactly the thread and messages it
   holds; the thread always has what a client can read (a title, a known model, mode and
   permission, no blank branch, worktree or order key, a pull request link only when it
-  is whole, each pull request once); every message is a user or assistant one with a
+  is whole, each pull request once); its last activity (`V1Thread.active_at/1`) only moves
+  forward, never for an event that is no work on it, and is no earlier than any message
+  the user sent; every message is a user or assistant one with a
   list of attachments and only context records that can be read; and a deleted thread
   stays deleted until it is created again.
   """
@@ -29,12 +31,14 @@ defmodule HalC2.ImportV1ThreadPropTest do
   end
 
   defp check(events) do
-    {state, entities, deleted?} =
+    {state, entities, deleted?, activity?} =
       events
       |> Enum.with_index()
-      |> Enum.reduce({V1Thread.new(@id), %{}, false}, fn {{type, payload}, n},
-                                                         {state, entities, deleted?} ->
-        {state, changes} = V1Thread.apply(state, type, payload, at(n))
+      |> Enum.reduce({V1Thread.new(@id), %{}, false, true}, fn {{type, payload}, n},
+                                                               {before, entities, deleted?,
+                                                                activity?} ->
+        {state, changes} = V1Thread.apply(before, type, payload, at(n))
+        activity? = activity? and activity_kept?(before, state, type, payload)
 
         entities =
           Enum.reduce(changes, entities, fn
@@ -49,7 +53,7 @@ defmodule HalC2.ImportV1ThreadPropTest do
             _ -> deleted?
           end
 
-        {state, entities, deleted?}
+        {state, entities, deleted?, activity?}
       end)
 
     thread = state.thread
@@ -60,13 +64,29 @@ defmodule HalC2.ImportV1ThreadPropTest do
       messages: Enum.sort(Enum.map(messages, & &1["id"])) == Enum.sort(Map.keys(state.messages)),
       thread: readable_thread?(thread),
       message: Enum.all?(messages, &readable_message?/1),
-      deleted: not deleted? or thread["deletedAt"] != nil
+      deleted: not deleted? or thread["deletedAt"] != nil,
+      activity: activity?
     ]
 
     failed = for {name, false} <- checks, do: name
 
     (failed == [])
     |> when_fail(IO.inspect({failed, List.last(events), thread}, label: "fold"))
+  end
+
+  # `created` starts the thread again. The generators' times are all alike in form, so
+  # they compare as text.
+  @work ~w(thread.message-sent thread.turn-start-requested thread.turn-diff-completed
+    thread.session-set)
+  defp activity_kept?(_before, state, "thread.created", payload) when is_map(payload),
+    do: V1Thread.active_at(state) == payload["createdAt"]
+
+  defp activity_kept?(before, state, type, payload) do
+    {was, now} = {V1Thread.active_at(before), V1Thread.active_at(state)}
+
+    now >= was and (now == was or type in @work) and
+      (type != "thread.message-sent" or not is_map(payload) or payload["role"] != "user" or
+         now >= payload["createdAt"])
   end
 
   defp readable_thread?(t) do
@@ -129,11 +149,27 @@ defmodule HalC2.ImportV1ThreadPropTest do
             Map.merge(link, %{"snapshot" => %{"state" => state}, "stack" => nil})}
        )},
       {1, non_object()},
+      {2, session()},
+      {1, let(n <- integer(1, 9), do: {"thread.turn-start-requested", %{"createdAt" => at(n)}})},
       {1, exactly({"thread.deleted", %{"deletedAt" => "2026-09-01T00:00:00Z"}})},
       {1,
        exactly({"thread.pinned", %{"pinnedAt" => "2026-09-01T00:00:00Z", "pinOrderKey" => " "}})},
       {1, exactly({"thread.unsettled", %{"reason" => "user"}})}
     ])
+  end
+
+  defp session do
+    let [
+      status <- oneof(["starting", "running", "ready", "stopped", nil]),
+      turn <- oneof(["turn-1", "turn-2", nil]),
+      n <- integer(1, 9),
+      damaged <- frequency([{5, false}, {1, true}])
+    ] do
+      session = %{"status" => status, "activeTurnId" => turn, "updatedAt" => at(n)}
+
+      {"thread.session-set",
+       if(damaged, do: %{"session" => "gone"}, else: %{"session" => session})}
+    end
   end
 
   # hal-c2#2820: an event whose payload is not an object changes nothing.
@@ -148,7 +184,9 @@ defmodule HalC2.ImportV1ThreadPropTest do
   end
 
   defp created(fields),
-    do: {"thread.created", Map.merge(%{"threadId" => @id, "projectId" => "p"}, fields)}
+    do:
+      {"thread.created",
+       Map.merge(%{"threadId" => @id, "projectId" => "p", "createdAt" => at(0)}, fields)}
 
   defp thread_fields do
     let [
