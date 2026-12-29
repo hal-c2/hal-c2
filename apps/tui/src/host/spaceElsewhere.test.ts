@@ -408,4 +408,19 @@ describe("a page of a project on another machine", () => {
     expect(t.texts("project")).toEqual(["▸ docs", "▾ shop · desktop"]);
     expect(t.desktop.sent("space.files.list").length).toBeGreaterThan(1);
   });
+
+  test("the sections of a machine taken out of the cluster are forgotten, one out of reach keeps its own", () => {
+    const kept = ["p1", "p1|docs", "env3:p1", "env3:p1|docs"];
+    const sections = memoryMutedThreads([...kept, "env2:p1", "env2:p1|docs"]);
+    const t = setup({ projectSections: sections });
+    t.link.listed = false;
+    t.link.online = false;
+    t.controller.threadsChanged();
+    expect(sections.load()).toHaveLength(6);
+    // With the pane shut, as it is while the user removes a machine.
+    t.controller.machineRemoved("env2");
+    expect(sections.load()).toEqual(kept);
+    t.controller.machineRemoved("");
+    expect(sections.load()).toEqual(kept);
+  });
 });
