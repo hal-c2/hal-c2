@@ -27,7 +27,7 @@ defmodule HalC2.Projection.Shell do
   # `watchesStoppedAt` is when the user's Stop ended its watches (`HalC2.PullRequests.Wakes`).
   # `heavyUse` is what its agent keeps using a lot of (`HalC2.RunUse`).
   @optional_fields ~w(linkedPullRequest branchPullRequest activeOrderKey autoSettleDisabledAt historyOrigin
-                     lastSnoozeWakeAt moving movedTo plugin watchesStoppedAt heavyUse)
+                     lastSnoozeWakeAt moving movedTo plugin watchesStoppedAt heavyUse titleFailed)
 
   @spec thread_shell(StreamState.t(), StreamState.t() | Timeline.resolve() | nil) :: map
   def thread_shell(%StreamState{} = state, source \\ nil) do

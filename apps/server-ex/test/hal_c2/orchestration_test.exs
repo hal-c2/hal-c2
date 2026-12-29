@@ -1868,6 +1868,50 @@ defmodule HalC2.OrchestrationTest do
       await_thread(thread_id, &(&1["titleRegeneration"] == nil))
     end
 
+    test "a title that could not be made says so, until the next is asked for or set", %{
+      tmp_dir: dir
+    } do
+      thread_id = launch("list the files")
+      _ = await_run(thread_id, "completed")
+      previous = Application.fetch_env!(:hal_c2, :text_codex_command)
+      on_exit(fn -> Application.put_env(:hal_c2, :text_codex_command, previous) end)
+      {:ok, _} = rename(thread_id, "Mine")
+
+      # No text generator is installed in tests, so the attempt fails.
+      {:ok, _} = regenerate(thread_id, "cmd-fails")
+
+      await_thread(thread_id, &(&1["titleRegeneration"] == nil))
+
+      assert %{"title" => "Mine", "titleFailed" => %{"requestId" => "cmd-fails"}} =
+               thread(thread_id)
+
+      # Asking again takes it back at once, before the title is made.
+      hold_titles()
+      Application.put_env(:hal_c2, :text_codex_command, titling_codex(dir, "Mine"))
+      {:ok, _} = regenerate(thread_id, "cmd-keeps")
+      assert_receive {:title_held, held}, 5_000
+      refute Map.has_key?(thread(thread_id), "titleFailed")
+
+      # The same title again is one kept, not one that failed.
+      send(held, :release)
+      await_thread(thread_id, &(&1["titleRegeneration"] == nil))
+      assert %{"title" => "Mine"} = kept = thread(thread_id)
+      refute Map.has_key?(kept, "titleFailed")
+
+      # An answer with no title in it is none made.
+      Application.put_env(:hal_c2, :text_codex_command, titling_codex(dir, " "))
+      {:ok, _} = regenerate(thread_id, "cmd-blank")
+      assert_receive {:title_held, held}, 5_000
+      send(held, :release)
+      await_thread(thread_id, &(&1["titleRegeneration"] == nil))
+
+      assert %{"title" => "Mine", "titleFailed" => %{"requestId" => "cmd-blank"}} =
+               thread(thread_id)
+
+      {:ok, _} = rename(thread_id, "Chosen")
+      refute Map.has_key?(thread(thread_id), "titleFailed")
+    end
+
     test "codex in plan mode proposes a plan and keeps a todo list; implementing completes it" do
       thread_id = launch("make a plan", "codex", "full-access", "plan")
       state = await_run(thread_id, "completed")

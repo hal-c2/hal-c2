@@ -3927,7 +3927,7 @@ defmodule HalC2.Claude.ThreadRuntime do
               thread
 
             thread ->
-              Map.merge(thread, %{
+              Entities.with_title(thread, %{
                 "title" => title,
                 "titleRegeneration" => nil,
                 "updatedAt" => Entities.now()

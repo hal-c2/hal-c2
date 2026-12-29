@@ -456,6 +456,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
       }),
     ),
   ),
+  /** The request whose title could not be made; absent once a title is asked for or set again. */
+  titleFailed: Schema.optional(Schema.Struct({ requestId: CommandId })),
   /** Absent while its agent uses no resource a lot, and from older MCs. */
   heavyUse: Schema.optional(OrchestrationV2HeavyUse),
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -2025,6 +2027,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
       }),
     ),
   ),
+  /** As `OrchestrationV2AppThread.titleFailed`. */
+  titleFailed: Schema.optional(Schema.Struct({ requestId: CommandId })),
   /** An MC is moving the thread to this machine of its cluster (`HalC2.ThreadMove`). */
   moving: Schema.optional(Schema.NullOr(OrchestrationV2ThreadMoveTarget)),
   /**

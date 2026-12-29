@@ -3962,7 +3962,7 @@ defmodule HalC2.Orchestration do
                 workspace_fields(strategy)
                 |> then(&if(titling, do: Map.put(&1, "titleRegeneration", titling), else: &1))
 
-              change = upsert(state, "thread", thread_id, &Map.merge(&1, fields))
+              change = upsert(state, "thread", thread_id, &Entities.with_title(&1, fields))
               with_first_run(state, thread_id, change, :reused, in_worktree)
             else
               {[],
@@ -3972,7 +3972,12 @@ defmodule HalC2.Orchestration do
 
           _ when titling != nil ->
             change =
-              upsert(state, "thread", thread_id, &Map.put(&1, "titleRegeneration", titling))
+              upsert(
+                state,
+                "thread",
+                thread_id,
+                &Entities.with_title(&1, %{"titleRegeneration" => titling})
+              )
 
             {[change], {:ok, :resumed, nil}}
 
@@ -4187,8 +4192,9 @@ defmodule HalC2.Orchestration do
   # `attachments`, or, regenerating, from its user and assistant messages and
   # its `previous` title. The thread keeps its title until a new one arrives;
   # generation that fails or keeps the title clears the thread's in-flight
-  # mark (`titleRegeneration`). Both land only while `request` is still the
-  # mark's, so a rename or a newer request made meanwhile wins. It is an effect
+  # mark (`titleRegeneration`), and one that failed names its request in
+  # `titleFailed` until the next title or request for one. All land only while
+  # `request` is still the mark's, so a rename or a newer request made meanwhile wins. It is an effect
   # on its own lane, so it neither waits for nor delays the thread's provider
   # work; a first title that fails is retried by the effect worker, a
   # regeneration is tried once.
@@ -4242,12 +4248,13 @@ defmodule HalC2.Orchestration do
       {:ok, %{"title" => title}} when title != "New thread" ->
         if previous != nil and String.trim(title) == String.trim(previous),
           do: title_settled(thread_id, args),
-          else: title_settled(thread_id, args, title)
+          else: title_settled(thread_id, args, %{"title" => title})
 
         :ok
 
+      # The writer answered, with nothing that can be a title.
       {:ok, _} ->
-        title_settled(thread_id, args)
+        title_settled(thread_id, args, %{"failed" => true})
         :ok
 
       failure ->
@@ -4258,37 +4265,38 @@ defmodule HalC2.Orchestration do
         else
           require Logger
           Logger.warning(message)
-          title_settled(thread_id, args)
+          title_settled(thread_id, args, %{"failed" => true})
           {:error, message}
         end
     end
   end
 
-  # Lands `title`, or with none clears the mark, only while the effect's request
-  # is the thread's in-flight one. An effect enqueued by a release that did not
-  # carry its request lands as it did then, unguarded.
-  defp title_settled(thread_id, args, title \\ nil)
+  # Clears the mark, only while the effect's request is the thread's in-flight one, and
+  # lands what came of it: a `title`, that it `failed`, or nothing when the title was
+  # kept. An effect enqueued by a release that did not carry its request lands as it
+  # did then, unguarded, with no request to say failed.
+  defp title_settled(thread_id, args, outcome \\ %{})
 
-  defp title_settled(thread_id, %{"requestId" => request}, title),
+  defp title_settled(thread_id, %{"requestId" => request}, outcome),
     do:
       dispatch(
-        %{
+        Map.merge(outcome, %{
           "type" => "thread.title.regeneration.complete",
           "threadId" => thread_id,
           "requestId" => request
-        }
-        |> then(&if(title, do: Map.put(&1, "title", title), else: &1))
+        })
       )
 
-  defp title_settled(thread_id, _args, title),
+  defp title_settled(thread_id, _args, outcome),
     do:
       dispatch(
-        %{
+        outcome
+        |> Map.take(["title"])
+        |> Map.merge(%{
           "type" => "thread.metadata.update",
           "threadId" => thread_id,
           "regenerateTitle" => false
-        }
-        |> then(&if(title, do: Map.put(&1, "title", title), else: &1))
+        })
       )
 
   defp regenerate_title(thread_id) do
@@ -5382,7 +5390,12 @@ defmodule HalC2.Orchestration do
         "startedAt" => Entities.now()
       }
 
-      upsert(state, "thread", thread_id, &Map.put(&1, "titleRegeneration", mark))
+      upsert(
+        state,
+        "thread",
+        thread_id,
+        &Entities.with_title(&1, %{"titleRegeneration" => mark})
+      )
     end
   end
 
@@ -7096,7 +7109,13 @@ defmodule HalC2.Orchestration do
        do:
          command
          |> Map.take(~w(title))
-         |> Map.merge(%{"titleRegeneration" => nil, "updatedAt" => at}),
+         |> Map.merge(%{"titleRegeneration" => nil, "updatedAt" => at})
+         |> Map.merge(
+           if(command["failed"] == true,
+             do: %{"titleFailed" => Map.take(command, ["requestId"])},
+             else: %{}
+           )
+         ),
        else: %{}
   end
 
@@ -7533,7 +7552,7 @@ defmodule HalC2.Orchestration do
           fields ->
             change =
               state
-              |> upsert("thread", thread_id, &Map.merge(&1, fields))
+              |> upsert("thread", thread_id, &Entities.with_title(&1, fields))
               |> quiet_read_state(type)
 
             # A deleted thread's sessions stop before the thread goes.
