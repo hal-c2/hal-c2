@@ -1696,6 +1696,7 @@ export function createComposer(options: ComposerOptions): Composer {
       (config) => {
         switchesThere.set(project.id, providerSwitches(config.settings, idOnItsMachine(project)));
         relistModels();
+        refreshModelPicker();
       },
       // Unread, the last answer stands: the MC refuses a turn on one that is off.
       () => {},
@@ -2824,6 +2825,7 @@ export function createComposer(options: ComposerOptions): Composer {
   /** Rebuild the open model picker's rows, the highlight staying on the same row when it is still listed. */
   const refreshModelPicker = (focus?: string) => {
     updatePicker("model", (current) => {
+      if (current.status === "loading") return current;
       const at = focus ?? current.options[current.index]?.value;
       const options = modelPickerOptions(offeredModels());
       const row = options.findIndex((option) => option.value === at);
@@ -2898,8 +2900,10 @@ export function createComposer(options: ComposerOptions): Composer {
       index: 0,
     });
     // Reload on every open: the server's provider list may have changed, and so may what a
-    // project on another machine has turned off there.
-    void Promise.all([loadModels(), askSwitches(promptProjectId())]).then(
+    // project on another machine has turned off there. That machine may be slow to answer, so
+    // the list does not wait for it.
+    void track(askSwitches(promptProjectId()));
+    void loadModels().then(
       () => {
         const models = offeredModels();
         // An older model that is the selection opens with its provider's older models shown.
