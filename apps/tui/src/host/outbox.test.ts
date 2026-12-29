@@ -52,6 +52,13 @@ describe("the outbox", () => {
     expect(started.effects.some(({ type }) => type === "discard")).toBe(false);
   });
 
+  it("lets go of files the MC took without discarding them", () => {
+    const there = run([held({ pdf: "here", log: "here" }), uploaded("pdf", 1), uploaded("log", 2)]);
+    const taken = run([{ type: "taken", files: ["pdf"] }, held({})], there.outbox);
+    expect(taken.effects).toEqual([{ type: "discard", place: "here", attachmentId: "log@2" }]);
+    expect(taken.outbox.uploads.size).toBe(0);
+  });
+
   it("does not hold up another conversation", () => {
     const { effects } = run([held({ pdf: "here" }), send("m1", ["pdf"]), send("m2", [], "b")]);
     expect(dispatched(effects)).toEqual(["m2"]);

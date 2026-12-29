@@ -1138,7 +1138,9 @@ describe("a deck's agent", () => {
   test("s stops its agent, and with none asked says how to ask one", () => {
     const t = onPitch(asked());
     t.controller.dispatch("space.newDeckOrStopAgent", {});
-    expect(sent(t, "space.deck.stopAgent")).toEqual([{ spaceId: "s1", deckId: "d1" }]);
+    expect(sent(t, "space.deck.stopAgent")).toEqual([
+      { spaceId: "s1", deckId: "d1", threadId: "t1" },
+    ]);
     t.controller.dispatch("space.pressMessage", {});
     expect(t.opened).toEqual(["t1"]);
     t.controller.dispatch("space.open", {});
@@ -1146,6 +1148,35 @@ describe("a deck's agent", () => {
     t.controller.dispatch("space.newDeckOrStopAgent", {});
     expect(sent(t, "space.deck.stopAgent")).toHaveLength(1);
     expect(t.statuses).toEqual(["No agent was asked on this deck: A asks one."]);
+  });
+
+  test("a stop or a dismissal means the ask that was shown, not the one after it", async () => {
+    const [stopped, dismissed] = ["space.deck.stopAgent", "space.deck.dismissAgent"];
+    const over = "That agent's work was already over. Nothing was changed.";
+    for (const [method, status] of [
+      [stopped, "running"],
+      [dismissed, "completed"],
+    ] as const) {
+      const t = onPitch(asked({ status }));
+      const { action } = t.controller
+        .commands()
+        .find((command) => ["space.stopAgent", "space.dismissAgent"].includes(command.action))!;
+      const { payload } = t.controller.commands().find((command) => command.action === action)!;
+      // The palette stays open while that ask ends and another is made.
+      t.send("space:s1", events([11, "deckAgent", "d1", { d: true }]));
+      t.send("space:s1", events([12, "deckAgent", "d1", { s: asked({ threadId: "t2" })[2] }]));
+      t.controller.dispatch(action, payload);
+      expect(sent(t, method)).toEqual([{ spaceId: "s1", deckId: "d1", threadId: "t1" }]);
+      t.refuse(method, new Error(over));
+      await t.controller.settled();
+      expect(t.statuses.at(-1)).toBe(over);
+      expect(t.view().message).toContain("An agent is working on");
+      // The key means the one in view, which is the next ask by now.
+      if (method === stopped) {
+        t.controller.dispatch("space.stopAgent", {});
+        expect(sent(t, method).at(-1)).toMatchObject({ threadId: "t2" });
+      }
+    }
   });
 
   test("another deck says nothing about it", () => {
@@ -1229,12 +1260,17 @@ describe("a page's prompt", () => {
     ]);
   });
 
-  test("images go only with an ask", async () => {
+  test("files and mentions of threads go only with an ask", async () => {
     const t = onRoadmap();
     const upload = { type: "image", name: "a.png" } as never;
-    expect(await t.controller.prompt()!.submit(words("Plans", [upload]))).toBe(
-      "Images go with an ask: start the prompt with @agent.",
-    );
+    const { submit } = t.controller.prompt()!;
+    const refused = "Files and threads go with an ask: start the prompt with @agent.";
+    expect(await submit(words("Plans", [upload]))).toBe(refused);
+    expect(await submit({ ...words("Plans"), mentions: true })).toBe(refused);
+    expect(sent(t, "space.block.insert")).toEqual([]);
+    const context = { version: 1, records: [{ kind: "thread", threadId: "t1" }] } as never;
+    void submit({ ...words("@agent tidy this", [upload]), context, mentions: true });
+    expect(sent(t, "space.page.askAgent")).toMatchObject([{ attachments: [upload], context }]);
   });
 
   test("/visualize lets go of the prompt while the chart is drawn, and says why one was not", async () => {
@@ -1384,16 +1420,16 @@ describe("project files", () => {
   test("a list the MC failed to give is asked for again", async () => {
     const t = setup();
     t.projectFiles.byHand = true;
-    expect(t.controller.isSpaceFile("p1", "docs/guide.md")).toBe(false);
+    expect(t.controller.spaceFileKind("p1", "docs/guide.md")).toBeNull();
     t.refuse("space.files.list", new Error("lost the connection"));
     await t.controller.settled();
-    expect(t.controller.isSpaceFile("p1", "docs/guide.md")).toBe(false);
+    expect(t.controller.spaceFileKind("p1", "docs/guide.md")).toBeNull();
     t.reply("space.files.list", {
       config: "default",
       files: [{ relativePath: "docs/guide.md", kind: "page", page: null }],
     });
     await t.controller.settled();
-    expect(t.controller.isSpaceFile("p1", "docs/guide.md")).toBe(true);
+    expect(t.controller.spaceFileKind("p1", "docs/guide.md")).toBe("page");
     expect(t.calls.filter((call) => call.method === "space.files.list")).toHaveLength(2);
   });
 });

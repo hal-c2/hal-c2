@@ -1342,7 +1342,16 @@ export type SpaceDeckRenameInput = typeof SpaceDeckRenameInput.Type;
 export const SpaceDeckRef = Schema.Struct({ spaceId: SpaceId, deckId: SpaceDeckId });
 export type SpaceDeckRef = typeof SpaceDeckRef.Type;
 
-export const SpaceDeckResult = Schema.Struct({ deck: SpaceDeck });
+/**
+ * True when the deck is a project's file that had changed and won over this very edit: the
+ * deck reads as the file, what was sent is nowhere in it, and a deck keeps no versions. The
+ * result beside it is then what was asked for, not what is there. Left out for every edit
+ * that was made, and by an older MC, which does not tell.
+ */
+const wonOver = { fileWon: Schema.optional(Schema.Boolean) };
+
+/** `fileWon` is an answer to `space.deck.rename` alone. */
+export const SpaceDeckResult = Schema.Struct({ deck: SpaceDeck, ...wonOver });
 export type SpaceDeckResult = typeof SpaceDeckResult.Type;
 
 export const SpaceDeckDeleteResult = Schema.Struct({ deckId: SpaceDeckId });
@@ -1405,10 +1414,10 @@ export type SpaceSlideMoveInput = typeof SpaceSlideMoveInput.Type;
 export const SpaceSlideDeleteInput = Schema.Struct({ spaceId: SpaceId, slideId: SpaceSlideId });
 export type SpaceSlideDeleteInput = typeof SpaceSlideDeleteInput.Type;
 
-export const SpaceSlideResult = Schema.Struct({ slide: SpaceSlide });
+export const SpaceSlideResult = Schema.Struct({ slide: SpaceSlide, ...wonOver });
 export type SpaceSlideResult = typeof SpaceSlideResult.Type;
 
-export const SpaceSlideDeleteResult = Schema.Struct({ slideId: SpaceSlideId });
+export const SpaceSlideDeleteResult = Schema.Struct({ slideId: SpaceSlideId, ...wonOver });
 export type SpaceSlideDeleteResult = typeof SpaceSlideDeleteResult.Type;
 
 // Images

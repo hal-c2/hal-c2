@@ -78,7 +78,10 @@ export function clipMiddle(source: string, width: number): string {
 export const plainLines = (text: string): string => printable(text).replace(/\t/g, " ");
 
 /** `text` on one row: each run of line breaks becomes a space. */
-export const oneLine = (text: string): string => text.replace(/\s*\n\s*/g, " ");
+export const oneLine = (text: string): string =>
+  // Each run of whitespace is read once: a pattern that looks for the break in it starts over
+  // at every space of a run that has none.
+  text.replace(/\s+/g, (run) => (run.includes("\n") ? " " : run));
 
 /**
  * `text` broken into rows of at most `width` columns: at its own newlines, then at spaces,

@@ -407,7 +407,7 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       action: "composer.reference.remove",
     });
   }
-  if (composing && !context.page) {
+  if (composing) {
     list.push({
       id: "attach-file",
       title: "Attach a file…",

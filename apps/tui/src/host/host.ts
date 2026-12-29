@@ -91,6 +91,7 @@ import { hostPluginOff } from "./hostPlugins.ts";
 import { createMachineFacts } from "./machineFacts.ts";
 import { createMermaidDiagrams } from "./mermaidDiagrams.ts";
 import { threadWait } from "./spaceAgentLine.ts";
+import { openFileTitle } from "./spaceFileKinds.ts";
 import { createSpaceController } from "./spaceState.ts";
 import {
   buildTuiLayoutState,
@@ -1626,7 +1627,7 @@ export function createHost(given: HostOptions): Host {
       return dispatch("files.view", { path, line });
     },
   });
-  /** The file in the browser or viewer as a page, when the MC counts it Space content. */
+  /** The file in the browser or viewer as what it is in a Space, when the MC counts it so. */
   const fileInSpace = () => {
     const path = files.target();
     const projectId = filesProject;
@@ -1634,12 +1635,13 @@ export function createHost(given: HostOptions): Host {
     const project = store.getState().shell?.projects.find((entry) => entry.id === projectId);
     // Offered for what the MC lists in the project's own folder, which is what opens:
     // a page follows the project's copy, never a thread's worktree.
-    if (!project || !space.isSpaceFile(projectId, path)) return [];
+    const kind = project ? space.spaceFileKind(projectId, path) : null;
+    if (!project || kind === null) return [];
     const browsing = (state.get("files") as TuiFilesState | undefined)?.cwd ?? null;
     const worktree = browsing !== null && browsing !== project.workspaceRoot;
     return [
       {
-        title: worktree ? "Edit the project's copy as a page" : "Edit as a page",
+        title: openFileTitle(kind, worktree),
         action: "space.openProjectFile",
         payload: { projectId, path },
       },

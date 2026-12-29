@@ -337,6 +337,8 @@ export interface ComposerPage {
   readonly title: string;
   /** What plain words write, as "writes a paragraph" (or what "/" chose). */
   readonly writes: string;
+  /** The machine it is on, where an ask runs and its files go; null for this environment. */
+  readonly machineId: string | null;
   /** Its agent is running or stopping: Esc in an empty prompt stops it. */
   readonly agentActive: boolean;
   /** Where an ask runs unless the user picks another project (null: nowhere yet). */
@@ -361,7 +363,10 @@ export interface ComposerPage {
 /** What the page's prompt sends: its words, and what an ask runs with. */
 export interface PagePrompt {
   readonly text: string;
-  readonly attachments: ReadonlyArray<ComposerImageAttachment["upload"]>;
+  readonly attachments: DraftMessage["attachments"];
+  /** The threads it mentions, which `text` ends with links to; `mentions` when there are any. */
+  readonly context?: DraftMessage["context"];
+  readonly mentions?: boolean;
   readonly projectId: string | null;
   readonly modelSelection: ModelSelection | null;
   readonly runtimeMode: RuntimeMode;
@@ -1515,6 +1520,8 @@ export function createComposer(options: ComposerOptions): Composer {
 
   /** Edited queued messages being saved: their files stay until the MC has answered. */
   const savingEdits = new Set<DraftContent>();
+  /** Asks from pages on their way: they name their files, whatever the draft holds by now. */
+  const asking = new Set<{ readonly content: DraftContent; readonly place: string }>();
   /** Every file still wanted, and the machine whose MC is to have it (null: not known yet). */
   const heldFiles = () => {
     const held: Array<{ file: DraftFile; place: string | null }> = [];
@@ -1522,11 +1529,15 @@ export function createComposer(options: ComposerOptions): Composer {
       for (const file of content?.files ?? []) held.push({ file, place });
     };
     const project = newDraft ? newProject() : null;
+    const page = openPage();
+    if (page) pagePlaces.set(page.key, pagePlace(page));
     for (const [key, draft] of drafts) {
       const place =
         key === NEW_TARGET
           ? project && machineOf(project)
-          : (threadMachine(key.slice(threadTarget("").length)) ?? "");
+          : key.startsWith(threadTarget(""))
+            ? (threadMachine(key.slice(threadTarget("").length)) ?? "")
+            : (pagePlaces.get(key) ?? null);
       hold(draft, place);
       hold(draft.editing?.stashed, place);
       hold(draft.editing?.returned, place);
@@ -1536,6 +1547,7 @@ export function createComposer(options: ComposerOptions): Composer {
       hold(content, itsProject ? machineOf(itsProject) : null);
     }
     for (const edit of savingEdits) hold(edit, null);
+    for (const { content, place } of asking) hold(content, place);
     // A message that waits goes to the machine its thread is on by then.
     for (const { lane, content } of uploads.outgoing())
       hold(content, sentThread(lane) ? null : (threadMachine(lane) ?? ""));
@@ -1544,6 +1556,9 @@ export function createComposer(options: ComposerOptions): Composer {
         held.push({ file, place: threadMachine(threadId) ?? "" });
     return held;
   };
+  // Where the files of each page's draft go: a page that is not open says nothing of itself.
+  const pagePlaces = new Map<string, string>();
+  const pagePlace = (page: ComposerPage) => page.machineId ?? threadMachine("") ?? "";
   const uploads = createUploads({
     client,
     online: !options.offline?.(),
@@ -2111,7 +2126,7 @@ export function createComposer(options: ComposerOptions): Composer {
       token: model.token,
       label: modelChip(model),
     }));
-    const elsewhere = page ? [] : threadsElsewhere(draft, promptMachine());
+    const elsewhere = threadsElsewhere(draft, promptMachine());
     const contexts = (draft.contexts ?? []).map((record) => {
       const away = elsewhere.find((thread) => thread === record);
       return {
@@ -4301,6 +4316,8 @@ export function createComposer(options: ComposerOptions): Composer {
 
   /** The machine the prompt's message goes to. */
   const promptMachine = (): string | null => {
+    const page = openPage();
+    if (page) return pagePlace(page);
     if (!newDraft) return threadMachine(store.getState().selection?.id ?? "");
     const project = newProject();
     return project ? machineOf(project) : null;
@@ -4776,19 +4793,30 @@ export function createComposer(options: ComposerOptions): Composer {
     );
   };
 
-  /** Sends to the page; a refusal keeps the words and images, and says why in the prompt. */
+  /** Sends to the page; a refusal keeps all the prompt holds, and says why in it. */
   const submitPage = (page: ComposerPage) => {
     if (replyPending) return stillSending();
     const key = page.key;
     const submitted = draftFor(key);
-    const typed = submitted.text.trim();
-    if (typed.length === 0 && submitted.images.length === 0) return;
+    if (!holdsAnything(submitted)) return;
     if (options.offline?.()) {
       sendFailures.set(key, OFFLINE_REASON);
       store.setStatus("Not sent: not connected.", "error");
       publish();
       return;
     }
+    uploads.hold();
+    const uploaded = uploads.attachments(submitted.files ?? []);
+    if (uploaded === null) {
+      store.setStatus(WAIT_FOR_UPLOADS, "warning");
+      return;
+    }
+    // A file's `@path` goes as it was typed, for plain words are written on the page.
+    const sent = { ...contentOf(submitted), references: [] };
+    const place = pagePlace(page);
+    const { text, attachments, context } = messageOf(sent, uploaded, place);
+    const ask = { content: sent, place };
+    asking.add(ask);
     sendFailures.delete(key);
     resumeRefusals.delete(key);
     replyPending = true;
@@ -4797,8 +4825,10 @@ export function createComposer(options: ComposerOptions): Composer {
     void track(
       page
         .submit({
-          text: typed,
-          attachments: submitted.images.map((image) => image.upload),
+          text,
+          attachments,
+          context,
+          mentions: !!submitted.contexts?.length,
           projectId: pageProjectId(page),
           modelSelection: pageModel(page),
           runtimeMode: pageRuntime(page),
@@ -4811,10 +4841,15 @@ export function createComposer(options: ComposerOptions): Composer {
         .then((refused) => {
           replyPending = false;
           if (refused !== null) {
+            // The files are the draft's alone again: one taken off it meanwhile can go.
+            asking.delete(ask);
+            uploads.sync();
             sendFailures.set(key, refused);
             publish();
             return;
           }
+          uploads.taken(submitted.files ?? []);
+          asking.delete(ask);
           // Clear only what was sent; text typed while sending stays.
           setDraft(key, (current) => withoutSent(current, submitted));
         }),
@@ -5452,10 +5487,11 @@ export function createComposer(options: ComposerOptions): Composer {
     }
   };
 
-  /** The threads an "@" search names, latest first; none on a page, whose text is all it keeps. */
+  /** The threads an "@" search names, latest first. */
   const mentionableThreads = (query: string): ReadonlyArray<TuiThreadShell> => {
-    if (openPage()) return [];
     const { shell, selection } = store.getState();
+    // The thread behind a page is not the one its prompt writes to.
+    const own = newDraft || openPage() ? undefined : selection?.id;
     const names = namedBy(query);
     return (shell?.threads ?? [])
       .filter(
@@ -5463,7 +5499,7 @@ export function createComposer(options: ComposerOptions): Composer {
           names(thread.title) &&
           !thread.archivedAt &&
           thread.lineage?.relationshipToParent !== "subagent" &&
-          (newDraft !== null || thread.id !== selection?.id),
+          thread.id !== own,
       )
       .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, MOST_THREADS);
@@ -5501,8 +5537,8 @@ export function createComposer(options: ComposerOptions): Composer {
   const pasteThread = (text: string): boolean => {
     const link = parseThreadReference(text);
     const key = target();
-    if (!link || !key || openPage() || (!newDraft && (options.question?.() ?? null) !== null))
-      return false;
+    const answering = !newDraft && !openPage() && (options.question?.() ?? null) !== null;
+    if (!link || !key || answering) return false;
     const found = linkedThreads(store.getState().shell, options.environmentId?.() ?? null)(link);
     return found.kind === "listed" && referenceThread(key, found.thread);
   };
@@ -5550,16 +5586,12 @@ export function createComposer(options: ComposerOptions): Composer {
   const attachFile = async (path: string) => {
     const key = target();
     const name = NodePath.basename(path);
-    if (openPage()) {
-      store.setStatus("A page's prompt takes images only.", "warning");
-      return;
-    }
     if (!key) {
       store.setStatus("Select a thread before attaching a file.", "warning");
       return;
     }
     // With a question open the file belongs to its answer.
-    const answer = newDraft ? null : (options.answers?.open() ?? null);
+    const answer = newDraft || openPage() ? null : (options.answers?.open() ?? null);
     const draftId = newDraft?.draftId;
     if (!answer) {
       if (imageMimeTypeForPath(path)) {

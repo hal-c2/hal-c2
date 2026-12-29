@@ -2174,6 +2174,29 @@ const CHOICES: Record<string, (ctx: SpaceWorld) => Promise<void>> = {
     expect(prompt(ctx).context?.workspace).toBe("ask runs in docs ▾");
   },
   'the image "sketch.png"': (ctx) => attachImage(ctx, "sketch.png"),
+  // As a user does it: "Attach a file…", then the path of a file of this machine.
+  'the file "notes.pdf"': async (ctx) => {
+    await runPaletteCommand(ctx, "Attach a file…");
+    const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hal-c2-tui-file-"));
+    ctx.cleanups.push(() => NodeFS.rmSync(folder, { recursive: true, force: true }));
+    NodeFS.writeFileSync(NodePath.join(folder, "notes.pdf"), "%PDF-1.7");
+    await answer(ctx, NodePath.join(folder, "notes.pdf"));
+    expect(prompt(ctx).attachments.map(({ name, failed }) => [name, failed])).toEqual([
+      ["notes.pdf", false],
+    ]);
+  },
+  'a mention of the thread "Work"': async (ctx) => {
+    await typeText(ctx, "@");
+    await settle(ctx);
+    await typeText(ctx, "Work");
+    await chooseInPicker(ctx, "Work");
+    expect(prompt(ctx).text).toBe("@agent ");
+    expect(
+      prompt(ctx)
+        .contexts.map(({ label }) => label)
+        .join(),
+    ).toContain("Work");
+  },
   'a mention of "README.md"': async (ctx) => {
     await typeText(ctx, "@");
     await settle(ctx);
@@ -2221,6 +2244,19 @@ const ASKED: Record<string, (ctx: SpaceWorld, ask: Record<string, any>) => void>
     expect(ask.attachments).toEqual([
       expect.objectContaining({ type: "image", name: "sketch.png" }),
     ]),
+  'the file "notes.pdf"': (_ctx, ask) =>
+    expect(ask.attachments).toEqual([
+      expect.objectContaining({ type: "file", id: "pending-1", name: "notes.pdf" }),
+    ]),
+  'a mention of the thread "Work"': (ctx, ask) => {
+    const { id } = threadNamed(ctx, "Work");
+    expect(ask.context.records).toEqual([
+      expect.objectContaining({ kind: "thread", threadId: id, title: "Work" }),
+    ]);
+    expect(ask.request).toContain(
+      `(hal-c2-context://v1/thread/${ask.context.records[0].contextId})`,
+    );
+  },
   'a mention of "README.md"': (_ctx, ask) => expect(ask.request).toBe("@README.md tidy this"),
   'the skill "review"': (_ctx, ask) => expect(ask.request).toBe("$review tidy this"),
 };
@@ -2230,8 +2266,8 @@ step(/^the agent's thread of "([^"]*)" has (.+)$/, (ctx: SpaceWorld, page: strin
   if (!check) throw new Error(`no way to read ${choice} from an ask`);
   const ask = lastAsk(ctx, page);
   check(ctx, ask);
-  // The words after @agent are what is asked.
-  expect(ask.request).toEndWith("tidy this");
+  // The words after @agent are what is asked, with a link to each thread under them.
+  expect(ask.request.split("\n\n")[0]).toEndWith("tidy this");
 });
 
 const ENTRIES: Record<string, (ctx: SpaceWorld) => Promise<void>> = {
@@ -3979,12 +4015,17 @@ async function openFromSection(ctx: SpaceWorld, project: string, path: string) {
   const { title } =
     env(ctx).projects.find((candidate) => candidate.id === project) ?? ctx.theirs!.project;
   await toggleSection(ctx, title, true);
+  await openListedFile(ctx, project, path, title);
+  expect(pane(ctx).view).toBe("page");
+}
+
+/** Picks a file's row in its project's section, expanded already, its folders opened first. */
+async function openListedFile(ctx: SpaceWorld, project: string, path: string, title: string) {
   // A file that is gone is named by its whole path, for its folders may be gone too.
   const gone = pane(ctx).rows.find((row) => row.key.startsWith(`gone:${project}|`));
   if (gone && words(gone).startsWith(`${path} · gone`)) {
     await selectRow(ctx, gone.key);
     await press(ctx, "Enter");
-    expect(pane(ctx).view).toBe("page");
     return;
   }
   const parts = path.split("/");
@@ -3993,8 +4034,67 @@ async function openFromSection(ctx: SpaceWorld, project: string, path: string) {
   }
   await selectRow(ctx, `file:${project}|${path}`);
   await press(ctx, "Enter");
-  expect(pane(ctx).view).toBe("page");
 }
+
+// --- decks and images of a project's files ---
+
+step(
+  "the spaces section of {string} is set to {string}",
+  (ctx: SpaceWorld, project: string, entries: string) => {
+    mc(ctx).setSpacesSection(
+      projectId(ctx, project),
+      list(entries).map((entry) => {
+        const [path, kind] = entry.split(" ");
+        return { path: path!, kind: kind ?? "page" };
+      }),
+    );
+  },
+);
+
+step("{string} has the image file {string}", (ctx: SpaceWorld, project: string, path: string) => {
+  mc(ctx).writeProjectFile(projectId(ctx, project), path, "the first picture");
+});
+
+step("the user opens {string} of {string}", async (ctx: SpaceWorld, path: string, project) => {
+  await sidebar(ctx);
+  await toggleSection(ctx, project, true);
+  await openListedFile(ctx, projectId(ctx, project), path, project);
+  await settle(ctx);
+});
+
+/** Esc from what a file opened as lands on its row, in its project's section. */
+async function backToFile(ctx: SpaceWorld, project: string, path: string) {
+  await press(ctx, "Esc");
+  expect(pane(ctx).view).toBe("pages");
+  const selected = pane(ctx).rows.find((row) => row.selected);
+  expect(selected?.key).toBe(`file:${projectId(ctx, project)}|${path}`);
+}
+
+step("the deck {string} has the slides {string}", async (ctx: SpaceWorld, title: string, names) => {
+  expect(pane(ctx)).toMatchObject({ open: true, view: "deck" });
+  expect(pane(ctx).title).toStartWith(`deck · ${title}`);
+  expect(slideTable(pane(ctx).rows).map((row) => row[0])).toEqual(list(names));
+  // It says which file it is, and leads back to it.
+  const { path, projectId: of } = mc(ctx).deckNamed(title).file;
+  const project = env(ctx).projects.find((entry) => entry.id === of)!.title;
+  expect(listed(pane(ctx).rows, "label").join(" ")).toContain(`File: ${path} of ${project}`);
+  await backToFile(ctx, project, path);
+});
+
+step(
+  "the images of the Space of {string} are {string}",
+  async (ctx: SpaceWorld, project, names) => {
+    expect(pane(ctx).open).toBe(true);
+    if (pane(ctx).view === "image") await press(ctx, "Esc");
+    expect(pane(ctx).view).toBe("images");
+    expect(imageRows(pane(ctx).rows, "image")).toEqual(list(names));
+    const { path } = mc(ctx).imageNamed(list(names)[0]!).file;
+    const row = pane(ctx).rows.find((entry) => entry.selected)!;
+    expect(row.key).toBe(`image:${mc(ctx).imageNamed(list(names)[0]!).id}`);
+    expect(words(row)).toContain(`the file ${path} of ${project}`);
+    await backToFile(ctx, project, path);
+  },
+);
 
 step("the project {string} has no Space files", (ctx: SpaceWorld, project: string) => {
   change(ctx, () => addProject(ctx, project));

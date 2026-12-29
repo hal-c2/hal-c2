@@ -126,7 +126,7 @@ export interface StashPrompt {
   readonly set: (update: (draft: Draft) => Draft) => void;
   /** Keeps the draft from being sent or stashed until the returned call. */
   readonly hold: () => () => void;
-  /** A Space page's prompt, which takes words and images only. */
+  /** A Space page's prompt, which takes nothing of a thread's: no quotes, terminal or diff. */
   readonly page: boolean;
 }
 
@@ -153,8 +153,12 @@ export function createPromptStash(options: {
         "Stashed files belong to another environment: restore this prompt where its files are.",
         "error",
       );
-    if (prompt.page && [stored, files, contexts, citations].some((held) => held?.length))
-      return status("A page's prompt takes images only: restore this one in a thread.", "warning");
+    const threads = contexts?.every(({ kind }) => kind === "thread") ?? true;
+    if (prompt.page && (stored?.length || citations?.length || !threads))
+      return status(
+        "A page's prompt takes files and threads, not what is quoted from one: restore this one in a thread.",
+        "warning",
+      );
     const count = entry.images.length + (stored?.length ?? 0) + (files?.length ?? 0);
     if (attachmentCount(prompt.draft()) + count > PROVIDER_SEND_TURN_MAX_ATTACHMENTS)
       return status(
