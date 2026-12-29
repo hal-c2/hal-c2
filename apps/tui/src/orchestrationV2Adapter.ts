@@ -885,11 +885,15 @@ function itemActivityKind(
   return item.status === "running" || item.status === "waiting" ? "tool.updated" : "tool.completed";
 }
 
-/** HAL-C2's own notice (a restart) with the prompt the agent received, which its row opens into. */
+/** The notices the MC writes the agent itself: a restart, and what is new on a pull request. */
+const TOLD: ReadonlySet<string> = new Set(["system", "pull_request"]);
+
+/** The MC's own notice with the prompt the agent received, which its row opens into. */
 function withPrompt(item: OrchestrationV2TurnItem, projection: OrchestrationV2ThreadProjection) {
-  if (item.type !== "notification" || item.source.kind !== "system") return item;
+  if (item.type !== "notification" || !TOLD.has(item.source.kind)) return item;
+  const { kind } = item.source;
   const sent = projection.messages.find(
-    (message) => message.runId === item.runId && message.notification?.source.kind === "system",
+    (message) => message.runId === item.runId && message.notification?.source.kind === kind,
   );
   return sent?.text ? { ...item, prompt: printable(sent.text) } : item;
 }
