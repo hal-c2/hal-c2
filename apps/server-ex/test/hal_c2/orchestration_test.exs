@@ -3004,6 +3004,30 @@ defmodule HalC2.OrchestrationTest do
       assert Registry.lookup(HalC2.Codex.Registry, thread_id) == []
     end
 
+    # Upstream #34199: a session that failed can still hold a running provider, and its
+    # record stayed "error" on a thread that was gone.
+    test "deleting a thread whose session failed stops the session and its runtime" do
+      thread_id = launch("hello")
+      _ = await_run(thread_id, "completed")
+      [%{"id" => session_id}] = StreamState.list(current(thread_id), "provider-session")
+      [{runtime, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id)
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"provider-session", session_id,
+           %{"s" => %{"status" => "error", "lastError" => "It fell over."}}}
+        ])
+
+      assert {:ok, _} =
+               Orchestration.dispatch(%{"type" => "thread.delete", "threadId" => thread_id})
+
+      assert [%{"status" => "stopped", "lastError" => "It fell over."}] =
+               StreamState.list(current(thread_id), "provider-session")
+
+      refute Process.alive?(runtime)
+      assert Registry.lookup(HalC2.Codex.Registry, thread_id) == []
+    end
+
     # A thread is not archived while its agent runs, but a message sent to an archived
     # one still starts a turn.
     test "a turn ending in an archived thread stops its session, which the next turn starts again" do
