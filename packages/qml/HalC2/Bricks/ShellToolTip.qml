@@ -7,6 +7,9 @@ import HalC2.Shell
 // overlay fill (solid), a strong hairline, the meta type step and a small
 // radius. It shows and hides at once.
 //
+// A tip is plain text. A control whose tip is markup says so with a property
+// `richToolTip: true`, and escapes every name it puts in it.
+//
 // It also watches the window, catching nothing, to keep tips honest: a
 // press anywhere in the window puts the tip away, and a tip opens only for a
 // pointer that moved onto its control, never for a control that moved, loaded
@@ -107,8 +110,9 @@ Item {
     readonly property Item label: Text {
         objectName: "toolTipLabel"
         text: look.tip ? look.tip.text : ""
-        // What it says can be a branch, a title or a file's name.
-        textFormat: Text.PlainText
+        // Plain, as what it says can be a branch, a title or a file's name,
+        // unless the control it is for says its own is markup.
+        textFormat: look.tip?.parent?.richToolTip === true ? Text.StyledText : Text.PlainText
         color: Theme.palette.color("ink", "#e4e4e7")
         font.family: Theme.fontUi.length > 0 ? Theme.fontUi : Application.font.family
         font.pixelSize: Theme.type.meta.size
