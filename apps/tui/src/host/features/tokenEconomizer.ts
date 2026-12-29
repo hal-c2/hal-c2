@@ -1,5 +1,5 @@
 import { wrapWords } from "../settingsSections.ts";
-import { environmentOf, type Machine } from "../sections/shared.ts";
+import { environmentOf, LOCAL, type Machine } from "../sections/shared.ts";
 import { threadKey } from "../sidebarState.ts";
 import { errorText, type Feature, type FeatureKit } from "./kit.ts";
 
@@ -75,16 +75,6 @@ interface Guard {
   readonly aborts?: number;
   readonly recent?: ReadonlyArray<Recent>;
 }
-
-const LOCAL: Machine = {
-  id: "local",
-  label: "This machine",
-  local: true,
-  online: true,
-  version: null,
-  capabilities: null,
-  host: null,
-};
 
 /** A redirect as the page lists it: when, what the guard did, and why. */
 export function recentLine(recent: Recent): string {

@@ -12,6 +12,8 @@ const ROWS = 4;
 const ROOM = SOURCE_CONTROL_PANEL_WIDTH - 4;
 
 export interface LinkedPullRequestRow {
+  /** What names it to `repo.threadPullRequests` (`linkKey`). */
+  readonly key: string;
   readonly name: string;
   readonly state: string;
   readonly tone: "open" | "merged" | "pending" | "other";
@@ -38,19 +40,21 @@ const underWay: Partial<Record<PullRequestAction, string>> = {
   "disable-auto-merge": "turning auto-merge off…",
 };
 
-type Key = Pick<ThreadPullRequestLink, "host" | "repository" | "number">;
-export const linkKey = ({ host, repository, number }: Key) =>
+export type LinkKey = Pick<ThreadPullRequestLink, "host" | "repository" | "number">;
+export const linkKey = ({ host, repository, number }: LinkKey) =>
   `${host}/${repository}#${number}`.toLowerCase();
 
 type State = Pick<
   NonNullable<ThreadPullRequestLink["snapshot"]>,
   "state" | "isDraft" | "autoMergeEnabled"
->;
+> &
+  Partial<Pick<NonNullable<ThreadPullRequestLink["snapshot"]>, "mergeQueue">>;
 /** Where a pull request stands, in the words every place that lists one uses. */
 export const stateOf = (snapshot: State | null): string => {
   if (snapshot === null) return "";
   if (snapshot.state !== "open") return snapshot.state;
   if (snapshot.isDraft) return "draft";
+  if (snapshot.mergeQueue) return "in the merge queue";
   return snapshot.autoMergeEnabled ? "auto-merge on" : "open";
 };
 
@@ -63,6 +67,7 @@ function rowOf(link: ThreadPullRequestLink, pending: PullRequestAction | undefin
   const state = pending ? (underWay[pending] ?? "working…") : settled;
   const title = printable(link.snapshot?.title ?? "");
   return {
+    key: linkKey(link),
     name,
     state,
     tone: pending
@@ -85,7 +90,7 @@ function rowOf(link: ThreadPullRequestLink, pending: PullRequestAction | undefin
 export function linkedPullRequests(kit: Pick<FeatureKit, "store" | "state">): {
   readonly sync: () => void;
   /** Marks the action as under way; the returned function ends that. */
-  readonly begin: (on: Key, action: PullRequestAction) => () => void;
+  readonly begin: (on: LinkKey, action: PullRequestAction) => () => void;
 } {
   /** The actions under way on each pull request, the one started last at the end. */
   const pending = new Map<string, ReadonlyArray<{ readonly action: PullRequestAction }>>();
@@ -99,7 +104,8 @@ export function linkedPullRequests(kit: Pick<FeatureKit, "store" | "state">): {
       detail?.id === selection.id
         ? detail
         : shell?.threads.find((thread) => thread.id === selection.id);
-    return open?.pullRequests ?? [];
+    // A layer the user took off a stack is kept only so that it stays off.
+    return (open?.pullRequests ?? []).filter((link) => link.source !== "stack-dismissed");
   };
 
   const sync = () => {

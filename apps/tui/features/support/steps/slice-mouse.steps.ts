@@ -125,6 +125,7 @@ const PALETTE: Record<string, string> = {
   "composer.fallback.dismiss": "composer.fallback.dismiss",
   "citation.comment": "citation.comment",
   "project.add": "project.add",
+  "repo.threadPullRequests": "repo.threadPullRequests",
   "sidebar.scopePicker.toggle": "sidebar.scopePicker.toggle",
   "sidebar.section.toggle": "sidebar.section.toggle",
   "terminal.close": "terminal.close",

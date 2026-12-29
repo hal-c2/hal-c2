@@ -246,7 +246,7 @@ Feature: Linking pull requests to threads
 
   # Upstream #22832: a draft marked ready, or ready turned back to draft, changes nothing else
   # about the pull request, and the sidebar kept showing the old status.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: The sidebar shows a linked pull request leaving draft
     Given "Cart totals" is linked to pull request 42, a draft
     When pull request 42 is marked ready for review
