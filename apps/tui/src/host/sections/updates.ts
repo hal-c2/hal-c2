@@ -602,6 +602,37 @@ export function updatesSection(
     }
   };
 
+  /** Whether the machine's MC can read its providers' newest releases again without a probe. */
+  const checksVersions = (machine: Machine) => options.facts.can(machine, "providerVersionCheck");
+
+  /** Has every machine look for new provider releases, past what its MC read within the hour. */
+  const checkVersions = async () => {
+    const checked = await providers.checkVersions(checksVersions);
+    if (checked === null) return;
+    const { asked, failed } = checked;
+    if (failed.length > 0) {
+      host.status(`Could not check for provider updates on ${failed.join(", ")}.`, "error");
+    } else host.status(`Checked for provider updates on ${asked.join(", ")}.`, "success");
+  };
+
+  /** Offered while a machine can; it names the ones it waits for until all have answered. */
+  const checkRow = (): SectionItem[] => {
+    const waiting = providers.checking();
+    if (waiting.length === 0 && !machines.some((each) => each.online && checksVersions(each))) {
+      return [];
+    }
+    return [
+      {
+        kind: "row",
+        id: "check-providers",
+        label: "Check for updates",
+        ...(waiting.length > 0
+          ? { value: `Checking ${waiting.join(", ")}…`, tone: "warning" }
+          : { run: () => void host.track(checkVersions()) }),
+      },
+    ];
+  };
+
   const serverRow = (machine: Machine): SectionItem[] => {
     const outcome = serverOutcomes.get(machine.id);
     const version = machine.version ?? "unknown version";
@@ -778,7 +809,7 @@ export function updatesSection(
       }
       items.push({ kind: "blank" });
       items.push({ kind: "heading", text: "Providers" });
-      items.push(...providers.rows(), ...providers.byProvider());
+      items.push(...checkRow(), ...providers.rows(), ...providers.byProvider());
       items.push({ kind: "blank" });
       items.push({ kind: "heading", text: "About" });
       items.push({

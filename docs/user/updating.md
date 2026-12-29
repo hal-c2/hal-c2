@@ -130,6 +130,8 @@ returns when a newer release comes out.
 
 In the terminal client, **Settings › Providers** updates the providers of every connected machine:
 **Update all** runs the updates listed there, and **Refresh** checks for new versions first.
+**Check for updates** on the **Updates** page only looks for new releases, on every connected
+machine whose HAL-C2 is recent enough.
 
 While an update runs, and after it finishes, a notice at the bottom of the sidebar says how
 it went; choose it to open the provider settings. When the offer covers several connected

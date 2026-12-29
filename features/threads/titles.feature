@@ -151,6 +151,18 @@ Feature: Thread titles
     Then the thread keeps its title
     And the thread is no longer marked as regenerating
 
+  @shared @backlog-desktop @backlog-mobile
+  Scenario Outline: A title that could not be made is told from one that was kept
+    Given the user asked for a new title for "Fix login"
+    When the MC <outcome>
+    Then the user is told "<told>"
+    And the thread is still listed as "Fix login"
+
+    Examples:
+      | outcome                | told                                                         |
+      | could not make a title | Failed to regenerate thread title: the MC could not make one |
+      | made the same title    | Title unchanged: “Fix login”.                                |
+
   # Upstream #29606: the title writer was started in the removed worktree and failed as if
   # Codex were not installed, so the title never changed.
   @mc

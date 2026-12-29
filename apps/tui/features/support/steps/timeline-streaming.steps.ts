@@ -173,6 +173,17 @@ step("the user interrupted a turn before it did any work", async (ctx: StreamWor
   await addItem(ctx, "run_interrupt_result", { message: "Interrupted by the user" });
 });
 
+// Nobody asked for the stop, so the MC records its result alone, in the provider's words if any.
+step(
+  /^the provider stopped a turn by itself after (\d+) seconds, (?:giving no reason|saying "([^"]*)")$/,
+  async (ctx: StreamWorld, seconds: string, reason?: string) => {
+    ctx.ranFor = Number(seconds);
+    await startRun(ctx, ctx.ranFor);
+    await addCommand(ctx, 1);
+    await addItem(ctx, "run_interrupt_result", { message: reason ?? "Stopped by the provider" });
+  },
+);
+
 // The user stops the turn here, with the key the prompt gives it.
 step("the user interrupted the running turn a moment ago", async (ctx: StreamWorld) => {
   ctx.ranFor = 5;

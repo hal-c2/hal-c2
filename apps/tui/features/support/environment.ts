@@ -115,6 +115,10 @@ export interface EnvThread {
   };
   /** The request its MC is making a new title for (`thread.title.regenerate`). */
   titleRegeneration?: { requestId: string } | null;
+  /** The request its MC could not make a title for. */
+  titleFailed?: { requestId: string };
+  /** What started its latest run, when the user did not. */
+  latestRunWokenBy?: string;
 }
 
 /** The id the fake environment's server config reports for itself. */
@@ -133,6 +137,8 @@ export interface Environment {
   visitedTracking: boolean;
   /** The server makes titles anew (`capabilities.threadTitleRegeneration`), as its config says. */
   makesTitles?: boolean;
+  /** Tells a client that already runs that it does. */
+  sayTitles?: () => void;
   /** The server keeps project pins and archives (`capabilities.projectOrganization`). */
   projectOrganization: boolean;
   defaultThreadEnvMode: ThreadEnvMode | null;
@@ -485,8 +491,10 @@ export function installClient(ctx: World): void {
   fake.settings.resolvedKeybindings = environment.keybindings;
   fake.override("subscribeConfig", (onConfig) => {
     const capabilities = { threadTitleRegeneration: true };
-    if (environment.makesTitles)
+    const say = () =>
       onConfig({ environment: { environmentId: ENVIRONMENT_ID, capabilities } } as never);
+    environment.sayTitles = say;
+    if (environment.makesTitles) say();
     return () => {};
   });
   fake.override("interrupt", async (id) => {

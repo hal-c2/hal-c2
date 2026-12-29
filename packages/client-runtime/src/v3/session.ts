@@ -122,6 +122,7 @@ import {
   type ConnectionAttemptError,
   type PreparedConnection,
 } from "../connection/model.ts";
+import { refusalExplanation } from "../operations/refusalExplanation.ts";
 import { EarlierTurnsUnavailableError, type RpcSession } from "../rpc/session.ts";
 import type { EntityStreamFrame } from "../state/streamEntities.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
@@ -931,12 +932,15 @@ export function makeV3Session(input: {
 
     const launchThread = forward(
       ORCHESTRATION_V2_WS_METHODS.launchThread,
-      (request: { readonly commandId: string; readonly projectId: string }, message) =>
-        new OrchestrationV2ThreadLaunchError({
+      (request: { readonly commandId: string; readonly projectId: string }, message, cause) => {
+        const explanation = refusalExplanation(cause)?.explanation;
+        return new OrchestrationV2ThreadLaunchError({
           commandId: request.commandId as never,
           projectId: request.projectId as never,
           message,
-        }),
+          ...(explanation === undefined ? {} : { explanation }),
+        });
+      },
     );
 
     const mutateProject = forward(

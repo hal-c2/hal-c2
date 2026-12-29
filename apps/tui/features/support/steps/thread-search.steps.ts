@@ -4,6 +4,7 @@
 import { expect } from "bun:test";
 
 import { step } from "../../steps.ts";
+import { thread as baseThread } from "../fakeClient.ts";
 import { addThread, env, ui } from "../environment.ts";
 import { objectRows } from "../design.ts";
 import { findBar, findText, markedMatch, openSearchable, type FindWorld } from "../threadSearch.ts";
@@ -16,7 +17,7 @@ import {
   rowPosition,
   sidebar,
 } from "../threadUi.ts";
-import { hostState, message, numberedLines } from "../threadWorld.ts";
+import { at, hostState, message, numberedLines } from "../threadWorld.ts";
 import { clickObject, pressKey, settle, snapshot, type World } from "../world.ts";
 
 // --- A sidebar search result -----------------------------------------------------------------
@@ -112,6 +113,44 @@ step(
     await settle(ctx);
     expect(sidebar(ctx).activeThreadKey).toBe(listedRow(ctx, "Rollout")!.key);
     expect(sidebar(ctx).filter).toBe("");
+  },
+);
+
+/** The older message of "Add dark mode", before enough others that opening at the end hides it. */
+step("an older message of {string} says {string}", async (ctx: FindWorld, title, text) => {
+  const { id } = env(ctx).threads.find((thread) => thread.title === title)!;
+  await ui(ctx);
+  const messages = [
+    message("m-old", "assistant", text, 0),
+    ...Array.from({ length: 30 }, (_, n) =>
+      message(`m${n}`, n % 2 ? "assistant" : "user", `Reply ${n}`, 10 + n),
+    ),
+  ];
+  ctx.thread = { ...baseThread(), id, title, messages } as never;
+  ctx.fake!.override("searchMessages", async (query) => ({
+    // The MC names no message: only whose it is and when it was written.
+    matches: text.includes(query)
+      ? [{ threadId: id, snippet: text, source: "assistant", messageCreatedAt: at(0) }]
+      : [],
+    unasked: [],
+  }));
+});
+
+step("the user opens the thread found", async (ctx: FindWorld) => {
+  await settle(ctx);
+  await pressKey(ctx, "Enter");
+  ctx.fake!.emitThread(ctx.thread! as never);
+  await settle(ctx);
+});
+
+step(
+  "{string} is open at that message, with {string} marked",
+  async (ctx: FindWorld, title: string, text: string) => {
+    expect(sidebar(ctx).activeThreadKey).toBe(listedRow(ctx, title)!.key);
+    expect(markedMatch(ctx)).toMatchObject({ text });
+    const screen = await snapshot(ctx);
+    expect(screen).toContain("the palette reads");
+    expect(screen).not.toContain("Reply 29");
   },
 );
 

@@ -14,7 +14,8 @@ import { currentRun, mcThreadRow, settleRun, startRun, type TurnWorld } from "..
 import { findObject, geometry, pressKey, snapshot, typeText } from "../world.ts";
 import { objectRows } from "../design.ts";
 import { callsTo, typeIntoPrompt } from "./composer.steps.ts";
-import { chooseInPicker } from "./controls.steps.ts";
+import { chooseInPicker, runPaletteCommand } from "./controls.steps.ts";
+import { chooseRow, mc, pageText, sectionState } from "../settingsWorld.ts";
 
 interface HeavyWorld extends TurnWorld {
   heavy?: OrchestrationV2HeavyUse | undefined;
@@ -56,6 +57,64 @@ step("{string} is marked as using a lot of memory", async (ctx: HeavyWorld, id: 
   ctx.fake!.override("stopSession", mcEnds(ctx));
   await pushRow(ctx);
 });
+
+// --- the processes of each thread ---------------------------------------------------------------
+
+const processEntry = (pid: number, command: string, cpuPercent: number, threadId?: string) => ({
+  pid,
+  startTimeMs: 1_767_225_600_000 + pid,
+  cpuPercent,
+  rssBytes: 100 * 1024 ** 2,
+  elapsed: "00:42",
+  command,
+  ...(threadId === undefined ? {} : { threadId }),
+});
+
+step("the user opens the process diagnostics", async (ctx: HeavyWorld) => {
+  const processes = [
+    processEntry(4000, "beam.smp", 9),
+    processEntry(4102, "codex app-server", 5, "t1"),
+    processEntry(4103, "/bin/zsh -l", 4, "t2"),
+    processEntry(4104, "bun test --watch", 3, "t1"),
+  ];
+  mc(ctx).on("server.getProcessDiagnostics", () => ({
+    serverPid: 4000,
+    processCount: processes.length,
+    totalRssBytes: 400 * 1024 ** 2,
+    totalCpuPercent: 21,
+    processes,
+  }));
+  await runPaletteCommand(ctx, "Diagnostics");
+  expect(sectionState(ctx).id).toBe("diagnostics");
+});
+
+step(
+  "the agent of {string} and the processes it started are listed under {string}",
+  async (ctx: HeavyWorld) => {
+    const rows = sectionState(ctx).lines.map((line) => line.trimEnd());
+    const from = rows.findIndex((line) => line.includes("4000"));
+    expect(rows.slice(from, from + 6).map((line) => line.replace(/\s+/g, " ").trim())).toEqual([
+      expect.stringMatching(/4000 .*beam\.smp$/),
+      `${title(ctx)} 2 processes · 8.0% · 200 MB`,
+      expect.stringMatching(/^4102 .*codex app-server$/),
+      expect.stringMatching(/^4104 .*bun test --watch$/),
+      `${OTHER} 1 process · 4.0% · 100 MB`,
+      expect.stringMatching(/^4103 .*zsh -l$/),
+    ]);
+    // One that is no thread's says nothing of any.
+    await chooseRow(ctx, "beam.smp");
+    expect(pageText(ctx)).toContain("Process 4000");
+    expect(pageText(ctx)).not.toContain("Open ");
+    await pressKey(ctx, "Escape");
+    // And each opens its thread, from its own page too.
+    await selectThread(ctx, OTHER);
+    await runPaletteCommand(ctx, "Diagnostics");
+    await chooseRow(ctx, "codex app-server");
+    await chooseRow(ctx, `Open ${title(ctx)}`);
+    expect(hostState(ctx, "settingsSection").open).toBe(false);
+    expect(hostState(ctx, "sidebar").activeThreadKey).toBe(listedRow(ctx, title(ctx))!.key);
+  },
+);
 
 /** Click the Working shelf's header, which closes it when it is open. */
 const pressSection = (ctx: HeavyWorld) => clickText(ctx, "▾ Working");

@@ -315,3 +315,40 @@ step(
     expect(new Set(ctx.loaded)).toEqual(new Set([threadNamed(ctx, title).id]));
   },
 );
+
+// --- a new title that could not be made (`titleFailed`) ----------------------------------------
+
+interface AskedWorld extends World {
+  asked?: string;
+}
+
+step("the user asked for a new title for {string}", async (ctx: AskedWorld, title: string) => {
+  await ui(ctx);
+  env(ctx).sayTitles!();
+  ctx.fake!.override("regenerateThreadTitle", async (_id, requestId) => {
+    ctx.asked = requestId;
+    change(ctx, () => (threadNamed(ctx, title).titleRegeneration = { requestId }));
+  });
+  await fromMenu(ctx, title, "Regenerate title");
+  await flush(ctx);
+  expect(ctx.asked).toBeDefined();
+});
+
+step(/^the MC (could not make a title|made the same title)$/, async (ctx: AskedWorld, outcome) => {
+  const requestId = ctx.asked!;
+  const failed = outcome === "could not make a title";
+  change(ctx, () =>
+    Object.assign(
+      env(ctx).threads.find((thread) => thread.titleRegeneration != null)!,
+      {
+        titleRegeneration: null,
+        ...(failed ? { titleFailed: { requestId } } : {}),
+      },
+    ),
+  );
+  await flush(ctx);
+});
+
+step("the thread is still listed as {string}", (ctx: World, title: string) => {
+  expect(listedRow(ctx, title)).toBeDefined();
+});
