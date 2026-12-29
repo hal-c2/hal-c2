@@ -42,7 +42,10 @@ most used first, so you can see which account carried the load.
 
 In the terminal, press Enter on a model in **Usage** to see its tokens by type, what a million of
 them cost, how much of its input came from the cache, and its trend over the window. A model
-without a known price offers **Set price** there.
+without a known price offers **Set price** there. **Each day** compares the providers day by day.
+Shown by cost, the page also splits the total by token type, and by speed when you used Fast or
+Ultrafast. A cost known only as a total, such as one the agent reported itself, is listed as
+**Not split**.
 
 ## Set custom model prices
 
@@ -73,15 +76,17 @@ Machines in one cluster share their prices, so a price saved to one also reaches
 
 ## Count a model as another
 
-To count a preview model's usage under the model it became, map it in the environment's
+To count a preview model's usage under the model it became, open **Model prices** in the terminal,
+choose the model or **Add model**, and set **Count as**. You can also map it in the environment's
 `settings.json` (`~/.config/hal-c2/elixir/settings.json`):
 
 ```json
 { "usageModelAliases": { "example-preview": "claude-opus-5-5" } }
 ```
 
-Its tokens then show under that model, at that model's price. Remove the entry to list it on its
-own again. A mapping that leads back to itself is ignored.
+Its tokens then show under that model, at that model's price. Remove the entry, or empty
+**Count as**, to list it on its own again. A mapping that leads back to itself is ignored, and the
+terminal does not save one.
 
 ## Count only some models
 
@@ -115,7 +120,8 @@ The same account signed in on more than one environment, or reported by a hub as
 Filter with the environment dropdown to see what a single machine has.
 
 In the terminal, each account's bar has a `|` where spending evenly over the window would have
-left it. A bar that ends before the mark is being used up faster than it lasts.
+left it. A bar that ends before the mark is being used up faster than it lasts. Bars take the
+account's accent colour when it has one.
 
 Opening Limits checks the selected connected environments automatically. Each client waits at
 least five minutes between automatic checks of an environment, including after a failed check.

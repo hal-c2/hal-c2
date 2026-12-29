@@ -38,9 +38,8 @@ export function usageSteps(
   return { label: hourly ? "By hour" : every === 1 ? "By day" : `Every ${every} days`, values };
 }
 
-/** One character per value, its height against the largest; a dot is a step without any. */
-export function bars(values: ReadonlyArray<number>): string {
-  const most = Math.max(...values);
+/** One character per value, its height against `most`; a dot is a step without any. */
+export function bars(values: ReadonlyArray<number>, most = Math.max(...values)): string {
   return values
     .map((value) =>
       value > 0 ? HEIGHTS[Math.min(HEIGHTS.length - 1, Math.floor((value / most) * 8))]! : "·",

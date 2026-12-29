@@ -3,7 +3,7 @@ import { RGBA, SyntaxStyle } from "@opentui/core";
 import type { EnvironmentTheme } from "@hal-c2/contracts";
 
 import { AGENT_STATES } from "./agentStates.ts";
-import { environmentThemePalette } from "./environmentTheme.ts";
+import { canonicalColor, environmentThemePalette, readableOn } from "./environmentTheme.ts";
 import type { TuiThreadShell as OrchestrationThreadShell } from "./orchestrationV2Adapter.ts";
 import type { StatusKind } from "./store.ts";
 
@@ -559,6 +559,30 @@ function paintWith(id: string, palette: Palette): void {
 /** Switch the palette; the host repaints what it already drew (`theme.set`). */
 export function setColourTheme(id: ColourThemeId): void {
   paintWith(id, COLOUR_THEMES[id].palette());
+}
+
+const ints = (colour: RGBA) => {
+  const [r, g, b] = colour.toInts();
+  return [r, g, b] as const;
+};
+const BLACK = [0, 0, 0] as const;
+const WHITE = [255, 255, 255] as const;
+
+/**
+ * A colour that is not the theme's (an account's accent, a provider's own) as text: made
+ * lighter or darker until it reads on the theme's background. The terminal's own background
+ * is not known, so there it is a tone that reads on black and on white. Null when it is no
+ * colour, or the terminal shows none.
+ */
+export function readableColour(css: string | undefined): RGBA | null {
+  const hex = css === undefined || colourTheme === "none" ? null : canonicalColor(css);
+  if (hex === null) return null;
+  const known = THEME.bg.intent !== "default";
+  let colour = ints(rgb(hex.slice(0, 7)));
+  for (const behind of known ? [ints(THEME.bg)] : [BLACK, WHITE]) {
+    colour = readableOn(colour, behind) ?? colour;
+  }
+  return RGBA.fromInts(...colour);
 }
 
 /** Paint with a theme an environment publishes, grown from its seeds; the host repaints. */
