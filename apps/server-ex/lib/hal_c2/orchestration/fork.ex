@@ -538,9 +538,10 @@ defmodule HalC2.Orchestration.Fork do
   # What was merged back into a copied run is part of what that run was told, for
   # `HalC2.Orchestration.Handoff` to hand on with it, as what a side chat heard of its parent
   # is. How it was merged stays in the source.
-  defp told?(runs, "context-handoff", %{"strategy" => strategy} = handoff)
-       when strategy in ["fork_delta_summary", "manual_context"],
-       do: Map.has_key?(runs, handoff["targetRunId"])
+  defp told?(runs, "context-handoff", handoff) do
+    Map.has_key?(runs, handoff["targetRunId"]) and
+      (handoff["strategy"] == "fork_delta_summary" or SideChat.handoff?(handoff))
+  end
 
   defp told?(_runs, _kind, _entity), do: false
 

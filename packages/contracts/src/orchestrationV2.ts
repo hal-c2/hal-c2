@@ -3251,7 +3251,7 @@ export const OrchestrationV2Command = Schema.Union([
     title: Schema.optional(TrimmedNonEmptyString),
     /** Makes a side chat: a fork beside the thread, in no list. Needs the `sideChats` capability. */
     sideChat: Schema.optional(Schema.Boolean),
-    /** What the fork runs in and on, instead of what its source does. */
+    /** What a side chat runs in and on, instead of what its thread does; other forks take none. */
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
     modelSelection: Schema.optional(ModelSelection),

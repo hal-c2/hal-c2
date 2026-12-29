@@ -32,6 +32,16 @@ defmodule HalC2.Orchestration.SideChat do
   @spec parent(map | nil) :: String.t() | nil
   def parent(thread), do: if(side_chat?(thread), do: thread["lineage"]["parentThreadId"])
 
+  @handoff "context-handoff:side-chat:"
+
+  @doc "The id of the handoff recording what the side chat's run `run_id` was told of its parent."
+  @spec handoff_id(String.t()) :: String.t()
+  def handoff_id(run_id), do: @handoff <> run_id
+
+  @doc "Whether a recorded handoff is one of those, in a copy of the side chat too."
+  @spec handoff?(map) :: boolean
+  def handoff?(handoff), do: String.starts_with?(handoff["id"] || "", @handoff)
+
   @doc "Why no side chat can be started from `thread`, whose stream is at `state`, or nil."
   @spec refusal(StreamState.t(), map) :: String.t() | nil
   def refusal(state, thread) do

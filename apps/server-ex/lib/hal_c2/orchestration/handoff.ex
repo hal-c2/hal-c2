@@ -930,7 +930,7 @@ defmodule HalC2.Orchestration.Handoff do
 
       if Enum.all?(told, &(&1["status"] == "rolled_back")) do
         text = told_beside(state, told) || SideChat.digest(thread)
-        id = "context-handoff:side-chat:#{ids.run}"
+        id = SideChat.handoff_id(ids.run)
         none = %{"id" => nil, "targetThreadId" => ids.thread}
         {text, [handoff(id, none, ids, {1, ordinal - 1}, "manual_context", text, at)]}
       else
@@ -2146,14 +2146,17 @@ defmodule HalC2.Orchestration.Handoff do
   # One whose agent never got it is no part of the run: the merge waits (`merges_waiting/2`).
   defp given_with(state, runs) do
     runs = for run <- runs, not unread?(state, run), into: MapSet.new(), do: run["id"]
-    kinds = %{"fork_delta_summary" => :merged, "manual_context" => :beside}
 
-    for %{"strategy" => strategy, "targetRunId" => run, "summaryText" => text} <-
+    for %{"targetRunId" => run, "summaryText" => text} = handoff <-
           StreamState.list(state, "context-handoff"),
-        kind = kinds[strategy],
+        kind = given(handoff),
         run in runs and text not in [nil, ""],
         do: {run, {kind, text}}
   end
+
+  # Imported history is a `manual_context` too, and is told with the messages it came with.
+  defp given(%{"strategy" => "fork_delta_summary"}), do: :merged
+  defp given(handoff), do: if(SideChat.handoff?(handoff), do: :beside)
 
   # The whole thread before run `ordinal`, as a new conversation takes it, from the
   # provider threads that ran it.
