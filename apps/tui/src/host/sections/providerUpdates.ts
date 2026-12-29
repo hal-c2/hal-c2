@@ -86,6 +86,17 @@ export interface ProviderUpdates {
    * has a line for it and holds up no other; resolves with how many there were.
    */
   readonly read: (how: { readonly check: boolean }) => Promise<number>;
+  /**
+   * Has every machine online that `can` read its providers' newest releases again, probing no
+   * provider. Each is offered what it found as it answers; resolves, once all have, with the
+   * names of those asked and of those that could not. Null while an earlier check is out.
+   */
+  readonly checkVersions: (can: (machine: Machine) => boolean) => Promise<{
+    readonly asked: ReadonlyArray<string>;
+    readonly failed: ReadonlyArray<string>;
+  } | null>;
+  /** The machines whose check is still out, by name. */
+  readonly checking: () => ReadonlyArray<string>;
   readonly close: () => void;
   /** Each provider that is behind or being updated, and each machine that did not say. */
   readonly rows: () => SectionItem[];
@@ -112,6 +123,8 @@ export function providerUpdates(
   /** By entry id: the calls that are out, and what one came to that its machine has not told. */
   const asking = new Set<string>();
   const outcomes = new Map<string, Outcome>();
+  /** The machines asked for their newest releases that have not answered, by key. */
+  const checks = new Map<string, string>();
 
   const idOf = (key: string, instanceId: string) => `${key}\u0000${instanceId}`;
 
@@ -149,40 +162,67 @@ export function providerUpdates(
     }
   };
 
+  const online = () => machines.filter((machine) => machine.online);
+  const refreshed = async (machine: Machine, how: { readonly latestVersionsOnly?: true } = {}) =>
+    (
+      await client.mcCall<{ readonly providers?: unknown }>(
+        "server.refreshProviders",
+        how,
+        environmentOf(machine),
+      )
+    ).providers;
+
+  /** Takes the entries a machine answers with, or why it has none; false when it has none. */
+  const take = async (machine: Machine, answer: Promise<unknown>): Promise<boolean> => {
+    const key = keyOf(machine);
+    const before = tells.get(key);
+    // What the machine told meanwhile is newer than an answer asked for before it.
+    const overtaken = () =>
+      tells.get(key) !== before || !online().some(({ id }) => id === machine.id);
+    try {
+      const providers = await answer;
+      if (!overtaken()) tell(key, (providers ?? []) as ReadonlyArray<WireProviderUpdate>);
+      return true;
+    } catch (cause) {
+      if (!overtaken()) {
+        failures.set(key, errorText(cause));
+        host.refresh();
+      }
+      return false;
+    }
+  };
+
   const read = async ({ check }: { readonly check: boolean }) => {
-    const failed = await Promise.all(
-      machines
-        .filter((machine) => machine.online)
-        .map(async (machine) => {
-          const key = keyOf(machine);
-          const before = tells.get(key);
-          // What the machine told meanwhile is newer than an answer asked for before it.
-          const overtaken = () =>
-            tells.get(key) !== before ||
-            !machines.some(({ id, online }) => id === machine.id && online);
-          try {
-            const providers =
-              machine.local && !check
-                ? (await client.getServerConfig()).providers
-                : (
-                    await client.mcCall<{ readonly providers?: unknown }>(
-                      "server.refreshProviders",
-                      {},
-                      environmentOf(machine),
-                    )
-                  ).providers;
-            if (!overtaken()) tell(key, (providers ?? []) as ReadonlyArray<WireProviderUpdate>);
-            return false;
-          } catch (cause) {
-            if (!overtaken()) {
-              failures.set(key, errorText(cause));
-              host.refresh();
-            }
-            return true;
-          }
-        }),
+    const took = await Promise.all(
+      online().map((machine) =>
+        take(
+          machine,
+          machine.local && !check
+            ? client.getServerConfig().then(({ providers }) => providers)
+            : refreshed(machine),
+        ),
+      ),
     );
-    return failed.filter(Boolean).length;
+    return took.filter((told) => !told).length;
+  };
+
+  const checkVersions = async (can: (machine: Machine) => boolean) => {
+    if (checks.size > 0) return null;
+    const asked = online().filter(can);
+    for (const machine of asked) checks.set(keyOf(machine), machine.label);
+    host.refresh();
+    const took = await Promise.all(
+      asked.map(async (machine) => {
+        const told = await take(machine, refreshed(machine, { latestVersionsOnly: true }));
+        checks.delete(keyOf(machine));
+        host.refresh();
+        return told;
+      }),
+    );
+    return {
+      asked: asked.map(({ label }) => label),
+      failed: asked.filter((_, at) => !took[at]).map(({ label }) => label),
+    };
   };
 
   const entries = (): Entry[] =>
@@ -291,6 +331,8 @@ export function providerUpdates(
     cover,
     told: (providers) => tell("", providers),
     read,
+    checkVersions,
+    checking: () => [...checks.values()],
     close: () => {
       for (const stop of following.values()) stop();
       following.clear();

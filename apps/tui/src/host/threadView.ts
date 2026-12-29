@@ -31,7 +31,7 @@ import { type AnswerGuard, createAnswerGuard } from "./answerGuard.ts";
 import { createDiffSections } from "./diffSections.ts";
 import { limitedRun } from "../limitedThread.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
-import type { Store, StoreState } from "../store.ts";
+import type { SaidPlace, Store, StoreState } from "../store.ts";
 import { printable } from "../controlCharacters.ts";
 import { requestKey } from "../requestKey.ts";
 import { type CommandOutput, parseCommandOutput, parseToolResult } from "../commandOutput.ts";
@@ -217,6 +217,8 @@ export interface ThreadView {
    * Null takes the mark away.
    */
   readonly showFound: (match: FoundMatch | null, stay: boolean) => void;
+  /** Goes to a message a search of all threads found, in the thread just opened. */
+  readonly showSaid: (threadId: string, place: SaidPlace) => void;
   /** The conversation pane's width changed (layout). */
   readonly setPaneWidth: (width: number) => void;
   /** The connection was up and is lost: answers on their way may not have arrived. */
@@ -1403,6 +1405,28 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         const shown = showRow(isMessage(reply.id), { messageId: reply.id, place });
         if (shown && !place) store.setStatus("The quoted text has changed", "warning");
         return shown;
+      },
+    });
+  };
+
+  const showSaid = (threadId: string, { role, createdAt, query }: SaidPlace) => {
+    found = null;
+    const at = Date.parse(createdAt);
+    follow({
+      threadId,
+      limit: Infinity,
+      failed: "Could not load the message that was found",
+      missing: "The message that was found is not in the thread",
+      show: () => {
+        const message = detail!.messages.find(
+          (held) => held.role === role && Date.parse(held.createdAt) === at,
+        );
+        if (!message) return false;
+        // Found by its words in any order: the longest one says where, if they are apart.
+        const longest = query.split(/\s+/).toSorted((a, b) => b.length - a.length)[0]!;
+        const words = [query, longest].find((text) => findAll(message.text, text).count > 0);
+        const place = words === undefined ? null : { query: words, occurrence: 0 };
+        return showRow(isMessage(message.id), { messageId: message.id, place });
       },
     });
   };
@@ -3646,6 +3670,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   return {
     sync,
     showFound,
+    showSaid,
     alertsChanged: publishNotifications,
     keysChanged: () => {
       publishInteraction();

@@ -47,6 +47,14 @@ Feature: Searching threads
     When the user clears the filter
     Then "Fix OAuth loop" and "Add dark mode" are listed
 
+  # As the palette's "Choosing a message match opens the thread at that message" (upstream #24343).
+  @tui
+  Scenario: Choosing a thread found by a message opens it at that message
+    Given an older message of "Add dark mode" says "the palette reads prefers-color-scheme"
+    When the user filters the thread list by "prefers-color-scheme"
+    And the user opens the thread found
+    Then "Add dark mode" is open at that message, with "prefers-color-scheme" marked
+
   @desktop
   Scenario: Searching from the thread list opens the command palette
     When the user starts a search from the thread list

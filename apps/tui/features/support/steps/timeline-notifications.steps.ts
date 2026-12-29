@@ -78,6 +78,33 @@ step("the user unmutes {string}", (ctx: World, title: string) =>
 
 step("{string} finishes its turn", finish);
 
+/** Each cause as the MC says it, and as the alert does. */
+const CAUSES: Record<string, readonly [kind: string, said: string]> = {
+  "a pull request": ["pull_request", "pull request"],
+  "a delegated task": ["delegated_task", "delegated task"],
+  "a scheduled task": ["scheduled_task", "scheduled task"],
+  "a restart of the MC": ["restart", "after a restart"],
+  "something new": ["weather", "automatic"],
+  "something automatic": ["", "automatic"],
+};
+
+step(
+  /^the thread "([^"]+)" is working in the background on a run started by (.+)$/,
+  async (ctx: World, title: string, cause: string) => {
+    await workInBackground(ctx, title);
+    change(ctx, () => (threadNamed(ctx, title).latestRunWokenBy = CAUSES[cause]![0]));
+    await flush(ctx);
+  },
+);
+
+step(
+  /^the alert for "([^"]+)" says it was (.+)$/,
+  async (ctx: World, title: string, cause: string) => {
+    expect(alerts(ctx)).toHaveLength(1);
+    expect(await snapshot(ctx)).toContain(`Thread completed (${CAUSES[cause]![1]}) · ${title}`);
+  },
+);
+
 step("no alert is raised for {string}", async (ctx: World, title: string) => {
   expect(alertFor(ctx, title)).toBeUndefined();
   expect(await snapshot(ctx)).not.toContain(`Thread completed · ${title}`);

@@ -122,10 +122,11 @@ async function endTurn(ctx: CodexTurnWorld, ends: string) {
   await openFold(ctx);
 }
 
-/** A finished turn folds its work away; open it to read the calls. */
+/** A finished turn folds its work away; open it to read the calls. A stop's reason may wrap, so
+ * the click goes to the words before it. */
 async function openFold(ctx: TurnWorld) {
   const fold = shownText(lastOf(ctx, "fold").lines[0]!.text);
-  if (fold.startsWith("▸ ")) await clickText(ctx, fold.slice(2));
+  if (fold.startsWith("▸ ")) await clickText(ctx, fold.slice(2).split(": ")[0]!);
 }
 
 const lastRow = (ctx: TurnWorld) => lastOf(ctx, "work").lines.at(-1)!;

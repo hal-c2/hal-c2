@@ -60,6 +60,13 @@ interface Checkout {
   readonly projectId: OrchestrationThread["projectId"];
 }
 
+/** A message a search found: whose it is, when it was written, and the words searched for. */
+export interface SaidPlace {
+  readonly role: string;
+  readonly createdAt: string;
+  readonly query: string;
+}
+
 export interface StoreState {
   readonly shell: OrchestrationShellSnapshot | null;
   readonly expanded: ReadonlySet<string>;
@@ -90,7 +97,12 @@ export interface StoreState {
   /** Sidebar filter text; empty = unfiltered. */
   readonly filter: string;
   /** The threads with the words of the filter `query` in a message, each with what it says there. */
-  readonly messageMatches: { readonly query: string; readonly said: ReadonlyMap<string, string> };
+  readonly messageMatches: {
+    readonly query: string;
+    readonly said: ReadonlyMap<string, string>;
+    /** Which message of the thread it is, where the MC says. */
+    readonly places: ReadonlyMap<string, SaidPlace>;
+  };
   /** The projects the thread list is filtered to; none shows every project. */
   readonly projectScopeIds: ReadonlyArray<string>;
   /** Live git status for the selected thread's worktree, or null. */
@@ -235,7 +247,7 @@ export interface StoreOptions {
 
 /** The lengths of a query the MC takes (`OrchestrationSearchThreadsInput`). */
 const MESSAGE_QUERY = { min: 2, max: 200 };
-const NO_MATCHES: StoreState["messageMatches"] = { query: "", said: new Map() };
+const NO_MATCHES: StoreState["messageMatches"] = { query: "", said: new Map(), places: new Map() };
 
 /** What the messages the filter finds say, by thread: none while they are another filter's. */
 export const saidFor = ({
@@ -583,7 +595,12 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     const said = new Map(
       matches.map(({ threadId, snippet }) => [threadId, oneLine(plainLines(snippet))]),
     );
-    state = { ...state, messageMatches: { query, said } };
+    const places = new Map(
+      matches.flatMap(({ threadId, source, messageCreatedAt: at }) =>
+        source && at ? [[threadId, { role: source, createdAt: at, query }] as const] : [],
+      ),
+    );
+    state = { ...state, messageMatches: { query, said, places } };
     ensureValidSelection(rowsNow(), true);
     if (unasked.length > 0) {
       const status = `The messages on ${unasked.join(", ")} could not be searched.`;

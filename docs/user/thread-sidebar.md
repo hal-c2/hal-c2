@@ -199,7 +199,8 @@ ones; when none is left, it starts a new one.
 
 In the terminal client, press `Ctrl+F` and type part of a title, a project's name or a branch.
 From two characters on, threads whose messages have those words are listed too, under
-**In messages**, on every connected machine of your cluster. `Enter` opens the selected thread.
+**In messages**, on every connected machine of your cluster. `Enter` opens the selected thread,
+at the message found when it is listed for one.
 
 To find text in the open thread on desktop, press `Cmd/Ctrl+F` or choose **Find in thread**
 in the command palette. `Return` goes to the next match and `Shift+Return` to the previous
