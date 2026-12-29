@@ -295,6 +295,8 @@ export function updatesSection(
     readonly facts: MachineFacts;
     /** Runs something after a wait, until the returned function calls it off. */
     readonly after: (ms: number, run: () => void) => () => void;
+    /** Opens the Welcome page, which comes back here. */
+    readonly showWelcome: () => void;
   },
 ): SettingsSection {
   const { client } = host;
@@ -777,6 +779,15 @@ export function updatesSection(
       items.push({ kind: "blank" });
       items.push({ kind: "heading", text: "Providers" });
       items.push(...providers.rows(), ...providers.byProvider());
+      items.push({ kind: "blank" });
+      items.push({ kind: "heading", text: "About" });
+      items.push({
+        kind: "row",
+        id: "welcome",
+        label: "Welcome page",
+        value: "agents and import",
+        run: options.showWelcome,
+      });
       return { title: "updates", items };
     },
   };

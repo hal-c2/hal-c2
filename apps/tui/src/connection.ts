@@ -33,6 +33,7 @@ import {
   type ProjectReadFileResult,
   type ProviderApprovalDecision,
   PositiveInt,
+  ProviderInstanceId,
   type ProviderInteractionMode,
   type RuntimeMode,
   RuntimeRequestId,
@@ -1096,6 +1097,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
       readonly maxHistoryBytes?: number;
       /** What a shell started by this attach finds in its environment. */
       readonly env?: Readonly<Record<string, string>>;
+      /** The provider instance whose own environment that shell gets too. */
+      readonly providerInstanceId?: ProviderInstanceId;
       /** Asked at every attach: a shell it starts is stopped when the thread settles. */
       readonly stopsOnSettle?: () => boolean;
     },
@@ -1112,6 +1115,7 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     readonly cols: number;
     readonly rows: number;
     readonly env?: Readonly<Record<string, string>>;
+    readonly providerInstanceId?: ProviderInstanceId;
     /** Whether what runs in it is stopped when the thread settles. */
     readonly stopOnSettle?: boolean;
   }) => Promise<void>;
@@ -2365,6 +2369,7 @@ export function makeTuiClient(
           cols: input.cols,
           rows: input.rows,
           ...(input.env ? { env: input.env } : {}),
+          ...(input.providerInstanceId ? { providerInstanceId: input.providerInstanceId } : {}),
           ...(input.stopOnSettle === undefined ? {} : { stopOnSettle: input.stopOnSettle }),
         }).pipe(Effect.asVoid),
       ),
