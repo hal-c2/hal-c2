@@ -18,6 +18,7 @@ defmodule HalC2.Orchestration.SettleAction do
 
   require Logger
 
+  alias HalC2.Orchestration.SideChat
   alias HalC2.StreamState
   alias HalC2.Terminal
   alias HalC2.WorkspaceLease
@@ -80,18 +81,22 @@ defmodule HalC2.Orchestration.SettleAction do
       not parents?(thread, path) and not in_use?(thread["id"], path)
   end
 
-  # A subagent works in the worktree of the thread that started it, which settles too.
-  defp parents?(%{"lineage" => %{"relationshipToParent" => "subagent"} = line}, path) do
-    case HalC2.Shell.row(node(), line["parentThreadId"]) do
-      {"thread", %{"worktreePath" => parents}} when is_binary(parents) ->
-        real(parents) == real(path)
-
-      _ ->
-        false
+  # A subagent works in the worktree of the thread that started it, which settles too, and
+  # a side chat in its parent's.
+  defp parents?(thread, path) do
+    with true <- beside?(thread),
+         {"thread", %{"worktreePath" => parents}} when is_binary(parents) <-
+           HalC2.Shell.row(node(), thread["lineage"]["parentThreadId"]) do
+      real(parents) == real(path)
+    else
+      _ -> false
     end
   end
 
-  defp parents?(_thread, _path), do: false
+  defp beside?(thread),
+    do:
+      get_in(thread, ["lineage", "relationshipToParent"]) == "subagent" or
+        SideChat.side_chat?(thread)
 
   # Another thread may have the folder by another path, through a link.
   defp in_use?(thread_id, path) do
@@ -102,7 +107,7 @@ defmodule HalC2.Orchestration.SettleAction do
     |> Enum.any?(fn {{_mc, id}, {_kind, row}} ->
       id != thread_id and row["settledAt"] == nil and row["deletedAt"] == nil and
         row["archivedAt"] == nil and
-        get_in(row, ["lineage", "relationshipToParent"]) != "subagent" and
+        not beside?(row) and
         real(row["worktreePath"]) == path
     end)
   end

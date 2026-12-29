@@ -9,7 +9,7 @@ defmodule HalC2.Orchestration.SideChat do
   was forked at (`digest/1`), and it goes with its parent.
   """
 
-  alias HalC2.{Shell, StreamState}
+  alias HalC2.{Orchestration, Shell, StreamState}
   alias HalC2.Orchestration.AwaitedWorktree
 
   # The most characters of the digest, with its tags and what frames it.
@@ -59,25 +59,53 @@ defmodule HalC2.Orchestration.SideChat do
 
   @doc "The ids of the side chats of thread `parent_id` on this MC, deleted ones left out."
   @spec of(String.t()) :: [String.t()]
-  def of(parent_id), do: for({id, _row} <- rows(parent_id), do: id)
+  def of(parent_id),
+    do: for({id, row} <- Shell.side_chats(parent_id), row["deletedAt"] == nil, do: id)
 
-  @doc "The side chats of thread `parent_id` on this MC as `{id, row}`, oldest first."
-  @spec rows(String.t()) :: [{String.t(), map}]
-  def rows(parent_id) do
-    rows =
-      for {{_mc, id}, {"thread", row}} <- Shell.query(mc: :local, kind: "thread"),
-          parent(row) == parent_id and row["deletedAt"] == nil,
-          do: {id, row}
+  @doc "Deletes the side chats of deleted thread `parent_id`: the recorded work its delete left."
+  @spec delete_all(String.t()) :: :ok | {:retry, String.t()}
+  def delete_all(parent_id) do
+    Enum.reduce(of(parent_id), :ok, fn id, result ->
+      command = %{
+        "type" => "thread.delete",
+        "commandId" => "side-chat-delete:#{id}",
+        "threadId" => id
+      }
 
-    Enum.sort_by(rows, fn {id, row} -> {row["createdAt"] || "", id} end)
+      case Orchestration.dispatch(command) do
+        {:ok, _} -> result
+        {:error, reason} -> {:retry, "side chat #{id} was not deleted: #{inspect(reason)}"}
+      end
+    end)
+  end
+
+  @doc "Whether run `run` of `thread` can be brought back: a side chat's own, not its parent's."
+  @spec answered(StreamState.t(), map, map) :: :ok | {:error, String.t()}
+  def answered(state, thread, run) do
+    if not side_chat?(thread) or run in own_runs(state),
+      do: :ok,
+      else: {:error, "This side chat has no answer to bring back yet."}
   end
 
   @doc """
-  What the parent's row says of a side chat (`sideChats`): enough to list it, and what it
-  waits on the user for.
+  What the parent's row says of its side chats (`sideChats`), from their rows as
+  `{id, row}`: enough to list each, and what it waits on the user for. Oldest first,
+  deleted ones left out.
   """
-  @spec summary({String.t(), map}) :: map
-  def summary({id, row}) do
+  @spec listed([{String.t(), map}]) :: [map]
+  def listed(rows), do: Enum.reduce(rows, [], &listed(&2, &1))
+
+  @doc "`listed`, a parent's `sideChats`, as the side chat of a changed row leaves it."
+  @spec listed([map] | nil, {String.t(), map}) :: [map]
+  def listed(listed, {id, row}) do
+    others = Enum.reject(listed || [], &(&1["threadId"] == id))
+
+    if row["deletedAt"] == nil,
+      do: Enum.sort_by([summary(id, row) | others], &{&1["createdAt"] || "", &1["threadId"]}),
+      else: others
+  end
+
+  defp summary(id, row) do
     requests = row["pendingRuntimeRequests"] || List.wrap(row["pendingRuntimeRequest"])
 
     %{

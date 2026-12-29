@@ -10,6 +10,7 @@ defmodule HalC2.Plugins.Host do
   MC's own VM, which is why the consent says so (`runsCode`).
   """
 
+  alias HalC2.Orchestration.SideChat
   alias HalC2.Plugins
   alias HalC2.Plugins.Host.ThreadRelay
 
@@ -1077,7 +1078,8 @@ defmodule HalC2.Plugins.Host do
   end
 
   @doc """
-  This MC's thread sidebar rows (`OrchestrationV2ThreadShell`), deleted ones left out,
+  This MC's thread sidebar rows (`OrchestrationV2ThreadShell`), deleted ones and side
+  chats left out,
   each with its project's title as `"projectTitle"` (nil when the project is unknown).
   Threads on other machines of the cluster are theirs to show.
   """
@@ -1086,7 +1088,7 @@ defmodule HalC2.Plugins.Host do
       {:ok,
        for(
          {{_mc, _}, {"thread", row}} <- HalC2.Shell.query(mc: :local, kind: "thread"),
-         row["deletedAt"] == nil,
+         row["deletedAt"] == nil and not SideChat.side_chat?(row),
          do: row
        )
        |> ThreadRelay.with_project_titles()}
@@ -1792,7 +1794,7 @@ defmodule HalC2.Plugins.Host do
        for(
          {{_mc, _}, {"thread", row}} <-
            HalC2.Shell.query(mc: :local, kind: "thread", where: %{"projectId" => project_id}),
-         row["deletedAt"] == nil,
+         row["deletedAt"] == nil and not SideChat.side_chat?(row),
          do:
            Map.take(
              row,

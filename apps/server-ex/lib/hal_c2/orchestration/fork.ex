@@ -241,6 +241,7 @@ defmodule HalC2.Orchestration.Fork do
            (get_in(thread, ["lineage", "parentThreadId"]) == parent_id and forked != nil) ||
              {:error, "Thread #{fork_id} is not a fork of #{parent_id}."},
          {:ok, run} <- source_run(fork, command["sourcePoint"]),
+         :ok <- SideChat.answered(fork, thread, run),
          :ok <- mergeable(fork, run) do
       at = command["createdAt"] || Entities.now()
 

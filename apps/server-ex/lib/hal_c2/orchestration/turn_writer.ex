@@ -19,6 +19,7 @@ defmodule HalC2.Orchestration.TurnWriter do
     NativeSubagent,
     Recovery,
     SecretRequests,
+    SideChat,
     TurnWatch,
     Unrecorded,
     UserFacingErrors
@@ -2361,6 +2362,7 @@ defmodule HalC2.Orchestration.TurnWriter do
         run_ordinal: run["ordinal"],
         sandbox: sandbox,
         review_sandbox: review_sandbox,
+        side_chat: SideChat.side_chat?(thread),
         started_ms: started_ms(attempt["startedAt"] || run["startedAt"]),
         model: get_in(run, ["modelSelection", "model"])
       }
@@ -2654,6 +2656,10 @@ defmodule HalC2.Orchestration.TurnWriter do
   # here run this machine's filters on what the pull request holds.
   defp capture_checkpoint(%{sandbox: true}, _at), do: nil
   defp capture_checkpoint(%{review_sandbox: true}, _at), do: nil
+
+  # Nor has a side chat's: the files are its parent's to restore, and git would snapshot
+  # that folder twice for every turn both work in.
+  defp capture_checkpoint(%{side_chat: true}, _at), do: nil
 
   defp capture_checkpoint(%{scope_id: scope_id} = turn, at) do
     # Its own lane: a finish can run inside the turn's own start (a wake

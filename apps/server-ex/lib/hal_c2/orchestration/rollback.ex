@@ -21,10 +21,11 @@ defmodule HalC2.Orchestration.Rollback do
   alias HalC2.Checkpoint.LeftOut
   alias HalC2.Checkpoint.Restores
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{Effects, Entities}
+  alias HalC2.Orchestration.{Effects, Entities, SideChat}
   alias HalC2.StreamState
 
   @shared_workspace "File restore requires an isolated worktree. This workspace may contain changes from another thread. Rewind the conversation without restoring files instead."
+  @side_chat "Restoring files would also undo what a side chat of this thread did, or is doing. Rewind the conversation without restoring files instead, or delete the side chat first."
   @own_turn "Interrupt the current turn before rewinding."
   @active ~w(preparing starting running waiting)
   @finished ~w(completed failed interrupted)
@@ -959,27 +960,35 @@ defmodule HalC2.Orchestration.Rollback do
   defp inside(outer, inner, commit),
     do: if(HalC2.Checkpoint.separate?(outer, inner, commit), do: :apart, else: :shared)
 
-  defp check_isolated(plan),
-    do: if(isolated?(plan), do: :ok, else: {:error, @shared_workspace})
+  defp check_isolated(plan) do
+    cond do
+      not isolated?(plan) -> {:error, @shared_workspace}
+      shared?(plan, touched_side_chats(plan.thread_id)) -> {:error, @side_chat}
+      true -> :ok
+    end
+  end
 
   # The thread's own worktree, which no other thread on this MC uses or has
   # used: a thread still pointing at it (archived ones included, through a
   # symbolic link or directly, or at a folder inside or around it), or one whose
   # checkpoints were taken in it before it moved elsewhere, makes the workspace
-  # shared, since restoring would reset the whole checkout under both.
+  # shared, since restoring would reset the whole checkout under both. The thread's own
+  # side chats are asked about apart (`check_isolated/1`): one that only talked has
+  # nothing there to lose, and deleting the others frees it.
   defp isolated?(plan) do
     cwd = Restores.real(plan.cwd)
 
     plan.worktree != nil and cwd == Restores.real(plan.worktree) and
-      not Enum.any?(other_folders(plan.thread_id), &(standing(plan, &1) == :shared))
+      not shared?(plan, other_threads(plan.thread_id))
   end
+
+  defp shared?(plan, threads),
+    do: Enum.any?(folders(threads), &(standing(plan, &1) == :shared))
 
   # Each folder once, as many threads share one and asking git about it takes several
   # runs, and only as far as the caller reads: the threads' own are at hand, while those
   # of their checkpoints are read from the log.
-  defp other_folders(thread_id) do
-    threads = other_threads(thread_id)
-
+  defp folders(threads) do
     threads
     |> Stream.map(fn {_id, row} -> row["worktreePath"] end)
     |> Stream.concat(Stream.flat_map(threads, fn {id, _row} -> scope_cwds(id) end))
@@ -989,8 +998,15 @@ defmodule HalC2.Orchestration.Rollback do
 
   defp other_threads(thread_id) do
     for {{_mc, id}, {"thread", row}} <- HalC2.Shell.query(mc: :local, kind: "thread"),
-        id != thread_id,
+        id != thread_id and SideChat.parent(row) != thread_id,
         row["deletedAt"] == nil,
+        do: {id, row}
+  end
+
+  defp touched_side_chats(thread_id) do
+    for id <- SideChat.of(thread_id),
+        SideChat.touched?(id),
+        {"thread", row} <- [HalC2.Shell.row(node(), id)],
         do: {id, row}
   end
 

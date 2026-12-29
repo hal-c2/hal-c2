@@ -41,6 +41,7 @@ defmodule HalC2.ThreadMove do
   require Logger
 
   alias HalC2.{Orchestration, Patch, Shell, StreamState, Streams, ThreadArchive}
+  alias HalC2.Orchestration.SideChat
 
   @offers __MODULE__.Offers
   @active ~w(preparing starting running waiting)
@@ -274,6 +275,20 @@ defmodule HalC2.ThreadMove do
         error(
           :thread_not_movable,
           "#{title} was started by #{owner} and stays on this machine while #{owner} runs."
+        )
+
+      # A side chat works in its parent's checkout and is listed only there: neither can
+      # go without the other, and a move takes one thread.
+      SideChat.side_chat?(thread) ->
+        error(
+          :thread_not_movable,
+          "#{title} is a side chat and stays with its thread. Bring its answer back before moving that thread."
+        )
+
+      SideChat.of(thread["id"]) != [] ->
+        error(
+          :thread_not_movable,
+          "#{title} has side chats, which would stay on this machine. Bring back what you need from them and delete them before moving it."
         )
 
       after_turn ->

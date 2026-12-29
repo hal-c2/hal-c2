@@ -19,7 +19,7 @@ defmodule HalC2.Orchestration do
   alias HalC2.Orchestration.{AwaitedWorktree, ContinuationRetry, Entities, FileDiff}
   alias HalC2.Orchestration.{Handoff, IdleSessions}
   alias HalC2.Orchestration.{LiveSession, NativeSubagent, Recovery, SecretRequests, Selection}
-  alias HalC2.Orchestration.SelectionChange
+  alias HalC2.Orchestration.{SelectionChange, SideChat}
   alias HalC2.{Patch, StreamState}
   alias HalC2.Projection.{JS, PullRequests}
 
@@ -146,7 +146,7 @@ defmodule HalC2.Orchestration do
     threads =
       for {{_mc, _id}, {"thread", row}} <-
             HalC2.Shell.query(mc: :local, kind: "thread", present: "archivedAt"),
-          row["deletedAt"] == nil,
+          row["deletedAt"] == nil and not SideChat.side_chat?(row),
           do: row
 
     {:ok,
@@ -1198,6 +1198,12 @@ defmodule HalC2.Orchestration do
         HalC2.Orchestration.Effects.enqueue(thread_id, "device.cleanup", %{}, "device")
         # On its own lane: ending a task's run waits on that run's thread.
         HalC2.Orchestration.Effects.enqueue(thread_id, "scheduled-tasks.cleanup", %{}, "tasks")
+
+        # Its side chats go with it, on a lane of their own: each is a thread to stop.
+        if SideChat.of(thread_id) != [] do
+          HalC2.Orchestration.Effects.enqueue(thread_id, "side-chats.cleanup", %{}, "side-chats")
+        end
+
         # A page that asked this thread to work says it no longer is.
         HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
         Enum.each(heard, &notify_again/1)
@@ -3137,9 +3143,11 @@ defmodule HalC2.Orchestration do
     case restore_worktree(thread_id) do
       :ok ->
         # A sandboxed agent changes its sandbox's copy, never this folder, and git here
-        # would run the filters the folder's own attributes pick (`TurnWriter`).
-        unless Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
-          do: :ok = HalC2.Checkpoint.baseline(turn.cwd, turn.scope_id, turn.run_ordinal - 1)
+        # would run the filters the folder's own attributes pick (`TurnWriter`). A side
+        # chat's folder is its parent's to checkpoint.
+        unless Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true or
+                 Map.get(turn, :side_chat) == true,
+               do: :ok = HalC2.Checkpoint.baseline(turn.cwd, turn.scope_id, turn.run_ordinal - 1)
 
         # A run that starts a new conversation first stops the provider's idle session,
         # which would go on in the conversation it holds. A session that does not stop
@@ -5518,6 +5526,9 @@ defmodule HalC2.Orchestration do
           do: HalC2.ScheduledTasks.delete_bound(thread_id),
           else: :ok
 
+      "side-chats.cleanup" ->
+        SideChat.delete_all(thread_id)
+
       "thread-title.generate" ->
         title_effect(effect, will_retry)
 
@@ -6512,7 +6523,15 @@ defmodule HalC2.Orchestration do
     case StreamState.fetch(state, "run", run_id) do
       %{"userMessageId" => id} = run when is_binary(id) ->
         # The run is no change from itself: a later turn of it marks what its first did.
-        others = state |> StreamState.list("run") |> Enum.reject(&(&1["id"] == run_id))
+        # Nor is a side chat's first from its parent's, whose runs it was made with.
+        [thread | _] = StreamState.list(state, "thread")
+
+        others =
+          if(SideChat.side_chat?(thread),
+            do: SideChat.own_runs(state),
+            else: StreamState.list(state, "run")
+          )
+          |> Enum.reject(&(&1["id"] == run_id))
 
         # A run marked as handed the thread's history names its models there.
         change =
@@ -9989,6 +10008,8 @@ defmodule HalC2.Orchestration do
       review_sandbox:
         get_in(thread, ["plugin", "sandboxed"]) == true and
           get_in(thread, ["plugin", "sandboxBackend"]) == "agent",
+      # A side chat records no checkpoints (`TurnWriter`).
+      side_chat: SideChat.side_chat?(thread),
       run_ordinal: ordinal,
       started_ms: System.system_time(:millisecond),
       text: provider_text,
