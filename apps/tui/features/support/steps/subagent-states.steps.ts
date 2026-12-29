@@ -49,8 +49,9 @@ async function panelRow(ctx: TurnWorld, title: string) {
   const row = agentRows(ctx).find((each) => each.title.trim().replace(/^└ /, "") === title);
   if (!row) throw new Error(`"${title}" is not in the agents panel:\n${await snapshot(ctx)}`);
   const screen = await snapshot(ctx);
-  // A line longer than the panel is cut at its end.
-  for (const line of [`${row.glyph} ${row.title}`, `${row.stateLabel}${row.meta}`, row.activity])
+  // A line longer than the panel is cut at its end; what it runs with and says may take several.
+  const said = [`${row.stateLabel}${row.meta}`, row.activity].flatMap((text) => text.split("\n"));
+  for (const line of [`${row.glyph} ${row.title}`, ...said])
     expect(screen).toContain(line.trimEnd().slice(0, 24).trimEnd());
   if (row.elapsed) expect(screen).toMatch(new RegExp(`${row.title.trim()} +${row.elapsed}`));
   return row;
@@ -718,10 +719,10 @@ step(
     ]);
     const done = await panelRow(ctx, "read cart");
     expect(done).toMatchObject({ stateLabel: "Completed", elapsed: "1m 30s" });
-    expect(done.meta).toStartWith(" · Find · 4");
+    expect(done.meta.replace("\n", " · ")).toBe(" · Find · 4 tool calls · 12k tokens");
     const busy = await panelRow(ctx, "read tax");
     expect(busy).toMatchObject({ stateLabel: "Working", elapsed: "42s" });
-    expect(busy.meta).toStartWith(" · Find · 1");
+    expect(busy.meta.replace("\n", " · ")).toBe(" · Find · 1 tool call");
     const next = await panelRow(ctx, "check totals");
     expect(next).toMatchObject({ stateLabel: "Queued", meta: " · Verify" });
   },

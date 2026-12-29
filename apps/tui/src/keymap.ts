@@ -827,6 +827,7 @@ export const KEYMAP_LAYERS = {
     return: "agents.open",
     c: "agents.stop",
     u: "agents.parent",
+    "ctrl+l": "rightPanel.toggle",
     "escape, ctrl+p": "rightPanel.blur",
   },
   commit: {

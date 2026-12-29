@@ -35,7 +35,7 @@ import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
 import type { CommandOutput } from "../commandOutput.ts";
 import { interactionModeLabel } from "../controls.ts";
-import { clip, oneLine, plainLines, wrapCells } from "../format.ts";
+import { clip, oneLine, plainLines, startOf, wrapCells } from "../format.ts";
 import { readThreadId } from "../halC2Tools.ts";
 import { runnableShellCommand } from "../shellRun.ts";
 import {
@@ -79,6 +79,7 @@ import { linkifyTimelineUrls } from "../timelineLinks.ts";
 import {
   callFailed,
   commandDisplayText,
+  commandScript,
   summarizeToolCalls,
   workspaceRelative,
 } from "../toolSummary.ts";
@@ -441,8 +442,8 @@ export interface TimelineInput {
   readonly marked?: TimelineMark | null;
   /** The automations that wrote into the thread, by the names they have now. */
   readonly automations?: Pick<AutomationTitles, "title" | "environmentId"> | undefined;
-  /** The reasoning effort a thread was started with ("High"), when its model has one. */
-  readonly threadEffort?: (threadId: string) => string | null;
+  /** The effort and speed stated for a subagent's thread on `model` ("High effort ↯"), if any. */
+  readonly threadEffort?: (threadId: string, model: string | null) => string | null;
   /** The provider cannot go on with a turn it took and the user stopped: it needs a message. */
   readonly cannotResume?: (instanceId: string) => boolean;
   /** The next message goes to another provider than the one the thread last ran on. */
@@ -1070,8 +1071,17 @@ const COMMAND_TASKS = new Set(["command_execution", "local_bash", "command"]);
 const isCommandTask = (task: PendingBackgroundWorkTask) => COMMAND_TASKS.has(task.taskType ?? "");
 
 /** What a piece of background work is called: a command as it was written, a subagent by its name. */
-const workTitle = (task: PendingBackgroundWorkTask): string | undefined =>
-  isCommandTask(task) ? task.description : displayTitle(task.description ?? "") || undefined;
+const workTitle = (task: TuiBackgroundTask): string | undefined => {
+  const { command, description = "" } = task;
+  if (!isCommandTask(task)) return displayTitle(description) || undefined;
+  // Described by its own first line, which cuts a script off from the shell's wrapper around it.
+  const itself = command !== undefined && command.trimStart().startsWith(description);
+  return commandDisplayText(itself ? command : description) || undefined;
+};
+
+/** The script a piece of background work runs, whole, without the shell's wrapper around it. */
+const workScript = ({ command }: TuiBackgroundTask): string | null =>
+  command === undefined ? null : commandScript(command);
 
 /** The usage limit line's longest wait for a redraw: a time weeks off is read again on the way. */
 const LIMIT_REFRESH_MS = 3_600_000;
@@ -1155,7 +1165,15 @@ function launchLines(
   const { palette, width } = ctx;
   const dim = (words: string) => line(styled(chunk(`    ${words}`, { fg: palette.dim })));
   const wrapped = (text: string) => {
-    const rows = wrapCells(text, Math.max(8, width - 4), COMMAND_DETAIL_ROWS);
+    const rows: string[] = [];
+    for (const row of text.split("\n")) {
+      if (rows.length > COMMAND_DETAIL_ROWS) break;
+      // A script's indentation is part of it, on the rows a long line goes on in too.
+      const indent = /^\s*/.exec(row)![0].slice(0, Math.floor(width / 2));
+      const room = Math.max(8, width - 4 - Bun.stringWidth(indent));
+      const wrapped = wrapCells(row.slice(indent.length), room, COMMAND_DETAIL_ROWS);
+      rows.push(...wrapped.map((part) => `${indent}${part}`));
+    }
     const more = rows.length > COMMAND_DETAIL_ROWS ? ["… more lines"] : [];
     return [...rows.slice(0, COMMAND_DETAIL_ROWS), ...more].map(dim);
   };
@@ -1222,7 +1240,7 @@ function taskLines(task: TuiBackgroundTask, ctx: RowContext): TimelineLine[] {
   return openableWork(
     `background:${task.taskId}`,
     { lead: kind, head: about, tail: clock },
-    (cut) => launchLines(task, task.command ?? null, cut, ctx),
+    (cut) => launchLines(task, workScript(task), cut, ctx),
     ctx,
   );
 }
@@ -1241,8 +1259,7 @@ function workLeftRunning(
   const { palette, nowMs } = ctx;
   const awaited = holdingBackgroundWork(tasks);
   const workers = awaitedWorkers(awaited, subagents);
-  const named = (task: PendingBackgroundWorkTask) =>
-    workTitle(task) ?? task.taskType ?? "background work";
+  const named = (task: TuiBackgroundTask) => workTitle(task) ?? task.taskType ?? "background work";
   const left = tasks.filter((task) => !awaited.includes(task));
   const others = left.filter((task) => !isCommandTask(task));
   const waiting =
@@ -1345,7 +1362,7 @@ const COMMAND_DETAIL_ROWS = 200;
 /**
  * "Running: <command>" for a command a finished turn left behind. One the row cannot say
  * whole (too wide, or cut by the MC), or that printed something or has a subagent behind it,
- * opens into the command as the agent ran it and the rest of what is known.
+ * opens into the script the agent ran and the rest of what is known.
  */
 function runningCommandLines(
   task: TuiBackgroundTask,
@@ -1355,7 +1372,7 @@ function runningCommandLines(
   const { palette, width, nowMs } = ctx;
   const head = `● Running: ${name}`;
   const tail = clockOf(task, nowMs);
-  const whole = task.command ?? name;
+  const whole = workScript(task) ?? name;
   const said = whole.trim() === name && Bun.stringWidth(head + tail) <= width - STOP_CELLS;
   if (said && !task.printed && !task.startedBy)
     return [line(styled(chunk(`${head}${tail}`, { fg: palette.dim })))];
@@ -1552,7 +1569,7 @@ interface RowContext {
   readonly agentName: string;
   readonly marked: TimelineMark | null;
   readonly automations: Pick<AutomationTitles, "title" | "environmentId"> | null;
-  readonly threadEffort: (threadId: string) => string | null;
+  readonly threadEffort: (threadId: string, model: string | null) => string | null;
   readonly checkpointByMessage: Map<string, OrchestrationCheckpointSummary>;
   readonly attachments: AttachmentPreviews["get"];
   readonly cellPixels: CellPixels;
@@ -2919,12 +2936,17 @@ function drawnCall(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       ),
     ];
   if (entry.childThreadId) {
-    // The card names the effort its own thread runs at; a subagent on a model without one names none.
-    const effort = ctx.threadEffort(entry.childThreadId);
+    // The card names the effort its own thread was given; one nobody stated names none.
+    const effort = ctx.threadEffort(entry.childThreadId, entry.model ?? null);
     const row = effort
       ? toolRow(entry, ctx, {
           label: workLogLabel(entry),
-          preview: [`${effort} effort`, workLogPreview(entry)].filter(Boolean).join(" · "),
+          preview: (entry.item?.type === "notification"
+            ? [workLogPreview(entry), effort]
+            : [effort, workLogPreview(entry)]
+          )
+            .filter(Boolean)
+            .join(" · "),
         })
       : text;
     return [line(row, "thread.open", { key: threadKey(entry.childThreadId) })];
@@ -3204,10 +3226,7 @@ function toolMark(entry: WorkLogEntry): string {
 
 /** The start of a text without its line breaks; no more of a long one is read than a row can show. */
 const onOneRow = (text: string, width: number) =>
-  text
-    .trimStart()
-    .slice(0, width * 4)
-    .replace(/\s*\n\s*/g, " ");
+  startOf(text.trimStart(), width * 4).replace(/\s*\n\s*/g, " ");
 
 /** icon · label · status glyph · muted preview (port of ToolRow). */
 function toolRow(

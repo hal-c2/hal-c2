@@ -17,6 +17,7 @@ import {
   workedMs,
   type WorkedTimes,
   workflowMembers,
+  subagentPreview,
 } from "./subagents.ts";
 
 const agent = (over: Record<string, unknown>) =>
@@ -260,5 +261,29 @@ describe("the subagents behind background work", () => {
     expect(awaitedWorkers(named("row-1", "row-1"), subagents)).toEqual([followUp]);
     expect(awaitedWorkers(named("row-1", "dev"), subagents)).toBeNull();
     expect(awaitedWorkers([], subagents)).toBeNull();
+  });
+});
+
+describe("subagentPreview", () => {
+  it.each([
+    ["![screenshot](screenshots/shot.png) Verified", "screenshot Verified"],
+    ["![](shot.png) Verified", "Verified"],
+    ["[docs](https://en.wikipedia.org/wiki/T3_(protocol))", "docs"],
+    ["[report](outputs/report%20(final).md)", "report"],
+    ["[report](outputs/report\\(final.md)", "report"],
+    ["[![build](badge.svg)](https://ci.example/run(1)) passed", "build passed"],
+    ["- Added `tax()`\n- Fixed\tthe  total", "Added tax() Fixed the total"],
+    // Code is no link, and a link still being written is what it is so far.
+    ["`calls[0](event)` throws", "calls[0](event) throws"],
+    ["See [docs](https://exam", "See [docs](https://exam"],
+    ["Child task ended with status failed", ""],
+    [null, ""],
+  ])("reads %j as %j", (report, words) => {
+    expect(subagentPreview(report)).toBe(words);
+  });
+
+  it("reads only the start of a long report, and no half of a character", () => {
+    expect(subagentPreview("[".repeat(200_000))).toHaveLength(2_000);
+    expect(subagentPreview(`${"a".repeat(1_999)}😀`)).toBe("a".repeat(1_999));
   });
 });

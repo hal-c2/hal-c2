@@ -866,6 +866,8 @@ export interface Composer {
   readonly handsOff: (detail: RunsOn & Pick<TuiThreadExtras, "ranOnInstance">) => boolean;
   /** What the provider of this instance is called; undefined for one this client does not know. */
   readonly agentName: (instanceId: string | null) => string | undefined;
+  /** What the user calls this account; null when its provider has no other to tell it from. */
+  readonly accountName: (instanceId: string) => string | null;
   /** The model a message's reference (`model:claude/opus`) names, by icon and name; null for none. */
   readonly modelLabel: (reference: string) => string | null;
   /** An answer reads other than `before`: a "$" just typed there offers the skills. */
@@ -6793,6 +6795,14 @@ export function createComposer(options: ComposerOptions): Composer {
     agentName: (instanceId) => {
       const provider = providers.find((candidate) => candidate.instanceId === instanceId);
       return provider && providerName(provider);
+    },
+    accountName: (instanceId) => {
+      const account = providers.find((candidate) => candidate.instanceId === instanceId);
+      if (!account) return null;
+      if (providers.filter(({ driver }) => driver === account.driver).length < 2) return null;
+      // One named by its email goes by its id: the email is hidden here.
+      const name = [providerName(account), account.instanceId].find((each) => !each.includes("@"));
+      return name === undefined ? null : plainLines(name);
     },
     modelLabel: (reference) => {
       const model = namedModels().get(reference);

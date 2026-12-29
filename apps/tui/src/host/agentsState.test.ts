@@ -199,13 +199,14 @@ describe("buildTuiAgentsState", () => {
       { width: 32 },
     );
     const row = state.rows[0]!;
-    expect(row.meta).toBe(" · Claude · Opus 4…");
+    // What does not fit beside the state has a line of its own, broken between two names.
+    expect([row.meta, row.metaLines]).toEqual([" · Claude\nOpus 4.7", 2]);
     expect(build([agent("b")]).rows[0]!.meta).toBe(" · Codex · GPT-5.5");
     // Inside the border and padding: glyph and space, title, space, time.
     expect(Bun.stringWidth(`${row.glyph} ${row.title} ${row.elapsed}`)).toBe(28);
     expect(row.title.endsWith("…")).toBe(true);
-    expect(Bun.stringWidth(`  ${row.stateLabel}${row.meta}`)).toBeLessThanOrEqual(28);
-    expect(Bun.stringWidth(`  ${row.activity}`)).toBeLessThanOrEqual(28);
+    for (const line of [...`${row.stateLabel}${row.meta}`.split("\n"), ...row.activity.split("\n")])
+      expect(Bun.stringWidth(`  ${line}`)).toBeLessThanOrEqual(28);
   });
 
   it("windows the rows to the panel's height, keeping the selected worker in view", () => {
@@ -265,6 +266,44 @@ describe("buildTuiAgentsState", () => {
     // Three: its title line alone; two: nothing fits inside the border.
     expect(build(agents, { height: 3 }).rows.map((row) => row.lines)).toEqual([1]);
     expect(build(agents, { height: 2 }).rows.map((row) => row.lines)).toEqual([0]);
+  });
+
+  it("names the account and the workspace, and gives spare lines to long words", () => {
+    const said = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
+    const workers = [
+      agent("a", { instanceId: "work", progress: said }),
+      agent("b", { instanceId: "other", startedAt: at(30) }),
+    ];
+    const at30 = (height: number) =>
+      buildTuiAgentsState({
+        agents: workers,
+        blocks: new Map(),
+        workspaces: new Map([["a", { branch: "tax", label: "⎇ tax" }]]),
+        accountName: (id) => (id === "work" ? "Work" : null),
+        selectedId: null,
+        nowMs: NOW,
+        width: 32,
+        height,
+      }).rows;
+    const [a, b] = at30(40);
+    expect(a).toMatchObject({ branch: "tax", metaLines: 2, lines: 6 });
+    expect(a!.meta).toBe(" · Codex · Work\nGPT-5.5");
+    const words = a!.activity.split("\n");
+    expect(words).toHaveLength(3);
+    expect(words[0]).toBe("⎇ tax · one two three four");
+    expect(words[2]).toEndWith("…");
+    expect(b).toMatchObject({ meta: " · Codex · GPT-5.5", branch: null, activity: "", lines: 3 });
+    // Six lines for two workers: both stay, each on its three.
+    expect(at30(10).map((row) => row.lines)).toEqual([3, 3]);
+    // One more goes to what the first runs with, the next to what it says.
+    expect(at30(11).map((row) => [row.metaLines, row.lines])).toEqual([
+      [2, 4],
+      [1, 3],
+    ]);
+    expect(at30(12).map((row) => [row.metaLines, row.lines])).toEqual([
+      [2, 5],
+      [1, 3],
+    ]);
   });
 
   it("falls back to the first worker when the selected one is gone, and is empty with none", () => {

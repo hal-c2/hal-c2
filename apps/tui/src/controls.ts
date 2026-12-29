@@ -6,6 +6,7 @@ import type {
 } from "@hal-c2/contracts";
 
 import { printable } from "./controlCharacters.ts";
+import { SPEED_ICONS } from "./icons.ts";
 
 // Friendly labels for the composer controls (runtime modes and the plan/build
 // toggle). Kept in one place so the controls row, the pickers, and the footer all
@@ -81,6 +82,23 @@ export function effortName(selection: ModelSelectionLike): string | null {
   const effort = printable(getReasoningEffort(selection) ?? "");
   if (effort === "xhigh") return "Extra High";
   return effort === "" ? null : effort[0]!.toUpperCase() + effort.slice(1);
+}
+
+/** How often the speed's glyph is drawn, by the value of a Codex model's service tier. */
+const TIER_BOLTS: Readonly<Record<string, number>> = { fast: 1, priority: 1, ultrafast: 2 };
+
+/** The marker of a selection's speed: a bolt for Fast, two for Ultrafast, "" for the standard one. */
+export function speedMarker(selection: ModelSelectionLike): string {
+  const options = selection?.options;
+  if (!Array.isArray(options)) return "";
+  const bolts = options.map(({ id, value }) =>
+    id === "fastMode" && value === true
+      ? 1
+      : id === "serviceTier" && typeof value === "string"
+        ? (TIER_BOLTS[value] ?? 0)
+        : 0,
+  );
+  return SPEED_ICONS.fast.glyph.repeat(Math.max(0, ...bolts));
 }
 
 export interface ComposerControls {
