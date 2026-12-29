@@ -52,16 +52,23 @@ export function createServerFeature(kit: FeatureKit): Feature {
   const { client } = kit;
   let config: ServerConfig | null = null;
   /**
-   * The settings as the MC last pushed them, which another device may have changed.
-   * They win over `config.settings`, since an MC session answers `getServerConfig`
+   * The settings and providers as the MC last pushed them, which another device may have
+   * changed. They win over `config`'s, since an MC session answers `getServerConfig`
    * with the config it connected with (client-runtime's v3/session.ts).
    */
   let pushed: ServerSettings | null = null;
+  let pushedProviders: ReadonlyArray<ServerProvider> | null = null;
   const settings = () => pushed ?? config?.settings ?? null;
 
   const changed = () => {
     kit.store.setShowSettledPluginThreads(showsPluginThreads());
     kit.store.setSnoozeOptions(settings()?.snoozeOptions ?? DEFAULT_SNOOZE_OPTIONS);
+    kit.settingsChanged();
+    kit.commandsChanged();
+  };
+  const applyProviders = (next: ReadonlyArray<ServerProvider>) => {
+    pushedProviders = next;
+    kit.dispatch("composer.providers.changed", next);
     kit.settingsChanged();
     kit.commandsChanged();
   };
@@ -82,7 +89,7 @@ export function createServerFeature(kit: FeatureKit): Feature {
     kit.dispatch("composer.settings.changed", next);
     changed();
   };
-  const providers = () => config?.providers ?? [];
+  const providers = () => pushedProviders ?? config?.providers ?? [];
   const showsPluginThreads = () => settings()?.sidebarShowSettledPluginThreads === true;
 
   const refresh = () => {
@@ -301,7 +308,7 @@ export function createServerFeature(kit: FeatureKit): Feature {
 
   // The composer reads the config itself at start.
   void load(false);
-  const stopSettings = client.subscribeServerSettings(applySettings);
+  const stopSettings = client.subscribeServerSettings(applySettings, applyProviders);
   return {
     dispose: stopSettings,
     settingsGroups,

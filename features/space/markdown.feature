@@ -1507,7 +1507,9 @@ Feature: GitHub Markdown in a page
       And nothing is fetched until the user asks to see it
 
     # https://github.com/hal-c2/hal-c2/issues/878
-    @backlog @mc @shared
+    # The MC serves it (`assets.createUrl` of a `space-page-image`). The terminal shows it as it
+    # does every image of a page: in the pane, once the user asks to see it.
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario: An image beside the file is shown from the project
       Given a page that is a project file holding an image beside it
       When the user opens the page

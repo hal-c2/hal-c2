@@ -757,7 +757,10 @@ function itemPayload(
     }
     case "todo_list": {
       const plan = projection.plans.find((candidate) => candidate.id === item.planId);
+      const run = projection.runs.find((candidate) => candidate.id === item.runId);
       return {
+        // Whose list it is: another provider the thread goes on with does not work on it.
+        ...(run ? { providerInstanceId: run.providerInstanceId } : {}),
         explanation: plan?.kind === "todo_list" ? printableEntity(plan.explanation ?? null) : null,
         plan:
           plan?.kind === "todo_list"

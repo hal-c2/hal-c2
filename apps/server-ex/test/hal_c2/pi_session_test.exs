@@ -484,6 +484,16 @@ defmodule HalC2.PiSessionTest do
       assert levels.() == ["high"]
     end
 
+    # A listing starts Pi's first read in the background, as a client that connects does.
+    test "are known once a reload returns, a first read being under way or not", %{tmp_dir: dir} do
+      configure(dir, %{"models" => [@one], "extensionModels" => [@ext]})
+      HalC2.Acp.forget("pi")
+      assert %{"message" => "Checking Pi CLI availability..."} = HalC2.Acp.entry("pi")
+      HalC2.Acp.reload("pi")
+      assert HalC2.Acp.pi_writes?("pi", "fake/one")
+      refute HalC2.Acp.pi_writes?("pi", "ext/only")
+    end
+
     test "give way to Pi's own, and to the reason once it has none", %{work: work, tmp_dir: dir} do
       for command <- [:text_claude_command, :text_codex_command] do
         previous = Application.get_env(:hal_c2, command)

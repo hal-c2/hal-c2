@@ -960,7 +960,7 @@ defmodule HalC2.Attachments do
     end
   end
 
-  @identified_tags ~w(media-file workspace-file draft-workspace-file)
+  @identified_tags ~w(media-file workspace-file draft-workspace-file space-page-image)
 
   defp asset_claims(resource, _now) do
     with {:ok, path, mime, name} <- resolve(resource),
@@ -983,6 +983,7 @@ defmodule HalC2.Attachments do
         |> sent_page_claims(resource)
         |> mcp_app_claims(resource)
         |> page_claims(resource)
+        |> page_image_claims(resource)
 
       # A file at a path is served only while it is the file that was signed:
       # one replaced under its name (a rename or a symlink over it) needs a
@@ -1059,6 +1060,13 @@ defmodule HalC2.Attachments do
   end
 
   defp page_claims(claims, _resource), do: claims
+
+  # An image beside a Space page's file is served while its path is still no link, folders
+  # on the way included: one swapped for a link would lead the same path out of the project.
+  defp page_image_claims(claims, %{"_tag" => "space-page-image"}),
+    do: Map.put(claims, "named", claims["path"])
+
+  defp page_image_claims(claims, _resource), do: claims
 
   # The project a page belongs to, as it resolves when the page is signed. A path from the
   # user's home or the host's root is one file, whatever project asks for it.
@@ -1491,6 +1499,18 @@ defmodule HalC2.Attachments do
     case HalC2.Space.image_file(space_id, id) do
       {:ok, file, mime, name} -> {:ok, file, mime, name}
       :error -> error("AssetAttachmentNotFoundError", resource, "The image was not found.")
+    end
+  end
+
+  # An address in a page is whatever its file says: what it leads to is in the project and
+  # an image by its bytes, whatever it is called, or it is not served.
+  defp resolve(%{"_tag" => "space-page-image", "spaceId" => s, "pageId" => p, "url" => url} = r)
+       when is_binary(url) do
+    with {:ok, path} <- HalC2.Space.Files.beside(s, p, url),
+         {:ok, %{mime_type: mime}} <- HalC2.Space.ImageFile.check(path) do
+      {:ok, path, mime, Path.basename(path)}
+    else
+      _ -> error("AssetWorkspaceAssetNotFoundError", r, "There is no image to show there.")
     end
   end
 

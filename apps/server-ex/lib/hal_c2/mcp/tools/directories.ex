@@ -63,14 +63,8 @@ defmodule HalC2.Mcp.Tools.Directories do
   end
 
   def run("hal_c2_directory_list", args, %{row: me}) do
-    with {:ok, row} <- named_thread(me, args["threadId"], :read) do
-      own =
-        for {kind, path} <- ThreadDirectories.own(row),
-            File.dir?(path),
-            do: {kind, row["id"], path}
-
-      listed(own ++ for(record <- ThreadDirectories.of(row["id"]), do: {:registered, record}))
-    end
+    with {:ok, row} <- named_thread(me, args["threadId"], :read),
+         do: listed(ThreadDirectories.kept(row))
   end
 
   # As with directories, an agent kept to its project hears of no other project's drives.

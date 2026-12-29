@@ -25,6 +25,7 @@ import {
   SPACES_STREAM_ID,
   type Space,
   type SpaceAuthor,
+  type SpaceDeckAgent,
   type SpaceBlock,
   type SpaceBlockKind,
   type SpaceComment,
@@ -73,6 +74,8 @@ import { scheduleLabel } from "./sections/scheduledTasks.ts";
 import { loopbackHost } from "../thisMachine.ts";
 import { wrapWords } from "./settingsSections.ts";
 import { agentLine, agentWait, type SpaceThread } from "./spaceAgentLine.ts";
+import { type AskedOn, createSpaceAgents } from "./spaceAgents.ts";
+import { askedNote, commentLines, commentThreads } from "./spaceComments.ts";
 import { chartData, chartLines } from "./spaceChart.ts";
 import { createCodeColours, type CodeColours } from "./codeColours.ts";
 import { createMermaidDiagrams, type MermaidDiagrams } from "./mermaidDiagrams.ts";
@@ -86,8 +89,10 @@ import {
   type SpaceSaving,
 } from "./spaceEdits.ts";
 import { escapesLines, type SpaceField } from "./spaceFields.ts";
-import { createSpaceImageView, type TuiSpaceImage, webImageUrl } from "./spaceImageView.ts";
+import { createGoneFiles, type GoneFile, goneFileKey, goneFileText } from "./spaceGoneFiles.ts";
+import { createSpaceImageView, pageImageAddress, type TuiSpaceImage } from "./spaceImageView.ts";
 import { indentSteps } from "./spaceListIndent.ts";
+import { createSpacePageCopy } from "./spacePageCopy.ts";
 import { pageSections, type SpaceSection } from "./spaceSections.ts";
 import type { CellPixels } from "./timelineState.ts";
 import {
@@ -305,9 +310,9 @@ const CLOSED: TuiSpaceState = {
 const HINTS: Record<TuiSpaceView, string> = {
   spaces: "  ⏎ open · n new · e rename · d delete · esc close",
   pages:
-    "  ⏎ open, expand a project · / search · b links · K dead links · n new · s new deck · S deck from page · a subpage · e rename · m move · d trash · r restore · D delete · p present a deck, publish a page · i import · t from thread · h history · v images · esc back",
-  page: "  ⏎ edit, open a section, see an image · . block menu · tab indent · w copy a block · / search · b links · K dead links · n add · g chart · c comment · x tick/resolve · m move · d delete · l link · u update · y copy · S deck · p publish · h history · v images · A ask an agent · f its file · esc back",
-  deck: "  ⏎ edit · n add · w copy unsaved text · m move · d delete · p present · r restore · v images · esc back",
+    "  ⏎ open, expand a project · / search · b links · K dead links · n new · s new deck · S deck from page · a subpage · e rename · m move · d trash · r restore · D delete · p present a deck, publish a page · i import · t from thread · h history · C copy into a Space · v images · esc back",
+  page: "  ⏎ edit, open a section, see an image · . block menu · tab indent · w copy a block · / search · b links · K dead links · n add · g chart · c comment · x tick/resolve · m move · d delete · l link · u update · y copy · C copy into a Space · S deck · p publish · h history · v images · A ask an agent · f its file · esc back",
+  deck: "  ⏎ edit · n add · w copy unsaved text · m move · d delete · p present · r restore · v images · A ask an agent · esc back",
   present: "  → next · ← back · pgup/pgdn scroll · esc leave",
   images: "  ⏎ see it · n generate · i add a file · d trash · r restore · D delete · esc back",
   image: "  esc or a click back",
@@ -530,6 +535,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   let imageFrom: "page" | "version" | "images" = "page";
   const imageView = createSpaceImageView({
     load: (url) => client.getAttachmentImage(url, url),
+    explain: (error) => oneLine(refusalText(error)),
     cellPixels: () => options.cellPixels?.() ?? null,
     changed: () => publish(),
   });
@@ -611,6 +617,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   // Which files of each project the MC counts as Space content, as it last said; null while
   // first asked. A Space's pages end with a section for each project that has any.
   const spaceFiles = new Map<string, ReadonlySet<string> | null>();
+  const goneFiles = createGoneFiles();
   const sectionStore = options.projectSections ?? memoryMutedThreads();
   // The projects whose sections the user expanded, and their folders as `<projectId>|<path>`;
   // the rest are collapsed.
@@ -721,6 +728,17 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       (agent) => agent.pageId === id,
     );
 
+  /** What an agent is asked about here: the open page, or the open deck. */
+  const askedOn = (): AskedOn | null => {
+    if (spaceId === null) return null;
+    if (view === "page" && pageId !== null) {
+      return { on: "page", spaceId, id: pageId, agent: agentOfPage(pageId) };
+    }
+    if (view !== "deck" || deckId === null) return null;
+    const asked = entitiesOf(space, "deckAgent") as unknown as SpaceDeckAgent[];
+    return { on: "deck", spaceId, id: deckId, agent: asked.find(({ id }) => id === deckId) };
+  };
+
   const images = (): SpaceImage[] => entitiesOf(space, "image") as unknown as SpaceImage[];
   const imageById = (id: string | undefined) => images().find((image) => image.id === id);
   const liveImages = () => images().filter((image) => image.trashedAt === null);
@@ -729,10 +747,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const threadTitle = (threadId: string) =>
     options.threads().find((thread) => thread.id === threadId)?.title ?? "an agent";
 
-  const agentOf = (block: SpaceBlock): string | null => {
-    const author: SpaceAuthor =
-      block.updatedBy.type === "agent" ? block.updatedBy : block.createdBy;
-    return author.type === "agent" ? threadTitle(author.threadId) : null;
+  /** The agent that wrote a block or a slide, by its thread's title. */
+  const agentOf = (part: SpaceBlock | SpaceSlide): string | null => {
+    const author: SpaceAuthor | undefined =
+      part.updatedBy?.type === "agent" ? part.updatedBy : part.createdBy;
+    return author?.type === "agent" ? threadTitle(author.threadId) : null;
   };
 
   // --- rows ---
@@ -1197,7 +1216,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       ...(file.missing
         ? noteRows(
             "file:missing",
-            "The file is gone: the page keeps what it said, and follows the file when it comes back.",
+            "The file is gone: the page keeps what it said, and follows the file when it comes back. · C makes an ordinary page of it in a Space · y copies it",
             palette.warning,
           )
         : []),
@@ -1245,27 +1264,35 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     ];
   };
 
-  const commentRow = (comment: SpaceComment, note = ""): TuiSpaceRow => {
-    const key = `comment:${comment.id}`;
-    const active = selected.page === key;
-    const resolved = comment.resolvedAt !== null;
-    const author =
-      comment.author.type === "agent" ? `${threadTitle(comment.author.threadId)}: ` : "";
-    const text = clip(
-      `${marker(active)}  ┊ ${resolved ? "✓ " : ""}${author}${comment.body}${resolved ? " (resolved)" : ""}${note}`,
-      width(),
-    );
-    const bg = active ? { bg: palette.selectedBg } : {};
-    return {
-      key,
-      kind: "comment",
-      text,
-      line: styled(chunk(text, { fg: resolved ? palette.faint : palette.dim, ...bg })),
-      selected: active,
-      resolved,
-      first: true,
-    };
-  };
+  /** The comments' rows, each thread together; `where` is said of every comment that starts one. */
+  const commentRows = (
+    comments: ReadonlyArray<SpaceComment>,
+    agent: SpacePageAgent | undefined,
+    where = "",
+  ): TuiSpaceRow[] =>
+    commentThreads(comments).flatMap(({ comment, answer }) => {
+      const key = `comment:${comment.id}`;
+      const active = selected.page === key;
+      const resolved = comment.resolvedAt !== null;
+      const { author } = comment;
+      const bg = active ? { bg: palette.selectedBg } : {};
+      return commentLines({
+        comment,
+        answer,
+        author: author.type === "agent" ? threadTitle(author.threadId) : null,
+        note: `${answer ? "" : where}${askedNote(comment, agent, options.threads())}`,
+        marker: marker(active),
+        width: width(),
+      }).map((text, index): TuiSpaceRow => ({
+        key,
+        kind: "comment",
+        text,
+        line: styled(chunk(text, { fg: resolved ? palette.faint : palette.dim, ...bg })),
+        selected: active,
+        resolved,
+        first: index === 0,
+      }));
+    });
 
   /** The path of the file the page in the history is, for its versions read from it. */
   const fileOfHistory = () => {
@@ -1296,7 +1323,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const key = `slide:${slide.id}`;
     const active = selected.deck === key;
     const bg = active ? { bg: palette.selectedBg } : {};
-    const head = clip(`${marker(active)}${index + 1}. ${slide.title || UNTITLED}`, width());
+    const agent = agentOf(slide);
+    const by = agent === null ? "" : clip(`  · ${agent}`, Math.floor(width() / 2));
+    const titled = `${marker(active)}${index + 1}. ${slide.title || UNTITLED}`;
+    const head = clip(titled, width() - Bun.stringWidth(by));
     const lead = "     ";
     const room = width() - lead.length;
     const body =
@@ -1307,9 +1337,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       {
         key,
         kind: "slide",
-        text: head,
+        text: `${head}${by}`,
         line: styled(
           chunk(head, { fg: slide.title === "" ? palette.dim : palette.text, bold: true, ...bg }),
+          by !== "" && chunk(by, { fg: palette.faint, ...bg }),
         ),
         selected: active,
         first: true,
@@ -1365,7 +1396,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const projectSectionRows = (): TuiSpaceRow[] =>
     (options.projects?.() ?? []).flatMap((project) => {
       const paths = spaceFiles.get(project.id);
-      if (!paths || paths.size === 0) return [];
+      const gone = goneFiles.of(project.id);
+      if (!paths || (paths.size === 0 && gone.length === 0)) return [];
       const expanded = expandedSections.has(project.id);
       const head = `${expanded ? "▾" : "▸"} ${project.title}`;
       const rows = [entryRow(`project:${project.id}`, "project", head, {}, palette.accent)];
@@ -1388,6 +1420,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           const head = `${"  ".repeat(node.depth)}${node.collapsed ? "▸" : "▾"} ${node.name}/`;
           rows.push(entryRow(`folder:${project.id}|${node.path}`, "folder", head, {}, palette.dim));
         }
+      }
+      for (const file of gone) {
+        const text = `  ${goneFileText(file)}`;
+        rows.push(entryRow(goneFileKey(project.id, file), "file", text, {}, palette.warning));
       }
       return rows;
     });
@@ -1553,12 +1589,13 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       id,
       new Set(blocks.flatMap((block) => (sections.hidden.has(block.id) ? [] : [block.id]))),
     );
+    const agent = agentOfPage(pageId);
     for (const [index, block] of blocks.entries()) {
       if (sections.hidden.has(block.id)) continue;
       const drawn = blockRows(block, items[index], sections.at.get(block.id));
       rows.push(...decorateHighlighted(drawn, block.id));
       for (const draft of unsaved.get(block.id) ?? []) rows.push(draftRow(draft));
-      for (const comment of said.get(block.id) ?? []) rows.push(commentRow(comment));
+      rows.push(...commentRows(said.get(block.id) ?? [], agent));
     }
     for (const draft of unsaved.get("") ?? []) rows.push(draftRow(draft));
     const onPage = comments.filter((comment) => comment.blockId === null);
@@ -1569,10 +1606,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     );
     if (onPage.length + orphaned.length > 0) {
       rows.push(label("Comments"));
-      for (const comment of onPage) rows.push(commentRow(comment));
-      for (const comment of orphaned) {
-        rows.push(commentRow(comment, " · on a block no longer on this page"));
-      }
+      rows.push(...commentRows(onPage, agent));
+      rows.push(...commentRows(orphaned, agent, " · on a block no longer on this page"));
     }
     return rows;
   };
@@ -1743,8 +1778,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
                   : "An empty page · n adds a block";
     }
     if (view === "image") message = imageView.message();
-    if (status === "ready" && view === "page") {
-      const agent = agentOfPage(pageId);
+    if (status === "ready") {
+      const agent = askedOn()?.agent;
       if (agent) {
         const threads = options.threads();
         message = agentLine(agent, threads);
@@ -2022,9 +2057,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     }
     deckId = id;
     selected.pages = key;
+    prompting = false;
     view = "deck";
     top = 0;
     publish();
+    askTarget();
   };
 
   /** Shows a deck's first slide, or says why it cannot. */
@@ -2088,18 +2125,21 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     publish();
   };
 
+  /** The address the MC signs for an image it keeps or finds. */
+  const signedAddress = async (resource: { readonly _tag: string } & Record<string, unknown>) => {
+    const { relativeUrl } = await call<{ relativeUrl: string }>(WS_METHODS.assetsCreateUrl, {
+      resource,
+    });
+    return new URL(relativeUrl, options.origin).href;
+  };
+
   const showSpaceImage = (image: SpaceImage | undefined) => {
     if (!image) {
       options.status("This image was deleted.", "info");
       return;
     }
     const resource = { _tag: "space-image", spaceId, imageId: image.id };
-    showImage(image.name, async () => {
-      const { relativeUrl } = await call<{ relativeUrl: string }>(WS_METHODS.assetsCreateUrl, {
-        resource,
-      });
-      return new URL(relativeUrl, options.origin).href;
-    });
+    showImage(image.name, () => signedAddress(resource));
   };
 
   const showBlockImage = (block: SpaceBlock) => {
@@ -2107,9 +2147,14 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       showSpaceImage(imageById(block.imageId));
       return;
     }
-    const url = webImageUrl(block.url);
-    if (url) showImage(block.text || block.url, async () => url);
-    else options.status("Only an image from the web can be shown here.", "info");
+    const address = pageImageAddress(block.url, Boolean(pageById(pageId)?.file));
+    const name = block.text || block.url;
+    if ("web" in address) showImage(name, async () => address.web);
+    else if ("refused" in address) options.status(address.refused, "info");
+    else {
+      const resource = { _tag: "space-page-image", spaceId, pageId, url: address.beside };
+      showImage(name, () => signedAddress(resource));
+    }
   };
 
   const showImages = () => {
@@ -2227,7 +2272,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     } else if (view === "page" && pageById(pageId)?.file) {
       // A project file's page: back to the user's Space, on the file in its section.
       const file = pageById(pageId)!.file!;
-      goHome(`file:${file.projectId}|${file.path}`);
+      const gone = goneFiles.keyOf(file.projectId, pageId!);
+      // It went or came back while the page was open: the list is behind, and `knowSpaceFiles`
+      // takes the selection along to the row it has in the new one.
+      if (file.missing !== (gone !== null)) refreshSpaceFiles(file.projectId);
+      goHome(gone ?? `file:${file.projectId}|${file.path}`);
     } else if (view === "page" || view === "deck") {
       generation += 1;
       view = "pages";
@@ -2666,11 +2715,23 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     return true;
   };
 
-  /** Copies the selected block's text: code without its fence. */
+  const selectedComment = (): SpaceComment | undefined => {
+    const entry = selectedEntry();
+    if (view !== "page" || entry?.kind !== "comment") return undefined;
+    return commentsOf(pageId ?? "").find((comment) => comment.id === entry.id);
+  };
+
+  /** Copies the selected block's or comment's text: code without its fence. */
   const copyBlock = () => {
     const draft = selectedDraft();
     if (draft) {
       if (options.copy?.(draft.text) === true) options.status("Copied what was typed.", "info");
+      else options.status("This terminal cannot reach the clipboard.", "warning");
+      return;
+    }
+    const said = selectedComment();
+    if (said) {
+      if (options.copy?.(said.body) === true) options.status("Copied the comment.", "info");
       else options.status("This terminal cannot reach the clipboard.", "warning");
       return;
     }
@@ -2760,7 +2821,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     else if (entry.kind === "file") {
       const at = entry.id.indexOf("|");
       openProjectFile(entry.id.slice(0, at), entry.id.slice(at + 1));
-    } else if (entry.kind === "deck") openDeck(entry.id);
+    } else if (entry.kind === "gone") openGonePage(goneFiles.at(entry.id));
+    else if (entry.kind === "deck") openDeck(entry.id);
     else if (entry.kind === "draft") edit();
     else if (entry.kind === "decktrash") {
       openDeck(entry.id, `decktrash:${entry.id}`);
@@ -3159,7 +3221,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       ],
       onChoose: (value) => {
         if (value === "ask") {
-          askAgent();
+          agents.ask();
           return;
         }
         const kind = value as SpaceBlockKind;
@@ -3549,58 +3611,30 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         checked: !block.checked,
       });
     } else if (entry?.kind === "comment") {
-      const comment = commentsOf(pageId ?? "").find((candidate) => candidate.id === entry.id);
+      const said = selectedComment();
+      // A thread is resolved as one, from whichever of its comments is selected.
+      const first = commentsOf(pageId ?? "").find((candidate) => candidate.id === said?.replyTo);
+      const thread = first ?? said;
+      if (!thread) return;
       void send(
-        comment?.resolvedAt ? WS_METHODS.spaceCommentReopen : WS_METHODS.spaceCommentResolve,
-        { spaceId, commentId: entry.id },
+        thread.resolvedAt ? WS_METHODS.spaceCommentReopen : WS_METHODS.spaceCommentResolve,
+        { spaceId, commentId: thread.id },
       );
     }
   };
 
-  const isActive = (agent: SpacePageAgent) =>
-    agent.status === "running" || agent.status === "stopping";
-
-  /** A, the palette and the add menu: the page's prompt takes the keys, as an ask. */
-  const askAgent = () => {
-    const page = pageId;
-    if (view !== "page" || page === null) return;
-    const current = agentOfPage(page);
-    if (current && isActive(current)) {
-      options.status("An agent is already working on this page: s stops it.", "info");
-      return;
-    }
-    focusPrompt(true);
-    options.askInPrompt?.();
-  };
-
-  /** Runs `fn` on the open page's agent; a page without one says so. */
-  const withAgent = (fn: (agent: SpacePageAgent) => void) => () => {
-    if (view !== "page") return;
-    const agent = agentOfPage(pageId);
-    if (agent) fn(agent);
-    else options.status("No agent was asked on this page: A asks one.", "info");
-  };
-
-  const stopAgent = withAgent((agent) => {
-    void send(WS_METHODS.spacePageStopAgent, { spaceId, pageId: agent.pageId });
-  });
-
-  const dismissAgent = withAgent((agent) => {
-    void send(WS_METHODS.spacePageDismissAgent, { spaceId, pageId: agent.pageId });
-  });
-
-  const openAgentThread = withAgent((agent) => {
-    const wait = agentWait(agent, options.threads());
-    if (wait) {
-      options.openThread(wait.threadId);
-      return;
-    }
-    const listed = options.threads().some((thread) => thread.id === agent.threadId);
-    if (listed || options.moreThreads?.()) {
-      options.openThread(agent.threadId);
-    } else {
-      options.status("The agent's thread is not available.", "info");
-    }
+  const agents = createSpaceAgents({
+    here: askedOn,
+    call: (method, input) => call(method, input),
+    send: (method, input) => send(method, input),
+    status: options.status,
+    threads: options.threads,
+    moreThreads: () => options.moreThreads?.() ?? false,
+    openThread: options.openThread,
+    prompt: () => {
+      focusPrompt(true);
+      options.askInPrompt?.();
+    },
   });
 
   const comment = () => {
@@ -3705,6 +3739,57 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         options.status(`Copied “${title}” as Markdown.`, "info");
       } else options.status("This terminal cannot reach the clipboard.", "warning");
     });
+  };
+
+  const pageCopy = createSpacePageCopy({
+    spaces: spaceList,
+    menu: options.menu,
+    status: options.status,
+    send,
+    open: (id, page) => {
+      if (!spaceList().some((entry) => entry.id === id)) {
+        options.status("The Space it was made in is gone.", "info");
+        return;
+      }
+      openSpace(id);
+      openPage(page);
+    },
+    openKey: () => options.keyName?.("space.openMadePage", "space") ?? "O",
+    changed: () => options.commandsChanged?.(),
+  });
+
+  /** Makes an ordinary page of the open or selected one, or of the selected project file. */
+  const copyPage = () => {
+    const entry = view === "pages" ? selectedEntry() : null;
+    if (entry?.kind === "gone") {
+      const gone = goneFiles.at(entry.id);
+      if (gone) pageCopy.copy(gone.page);
+      return;
+    }
+    if (entry?.kind === "file") {
+      const at = entry.id.indexOf("|");
+      const relativePath = entry.id.slice(at + 1);
+      const asked = generation;
+      call<SpacePageOpenFileResult>(WS_METHODS.spacePageOpenFile, {
+        projectId: entry.id.slice(0, at),
+        relativePath,
+      }).then(
+        ({ spaceId: id, page }) => {
+          // The user went elsewhere, if only to the images or a search: no menu opens over
+          // what they do there.
+          if (asked !== generation || view !== "pages") return;
+          pageCopy.copy({ spaceId: id, pageId: page.id, title: page.title });
+        },
+        (error: unknown) => options.status(fileRefusalText(error, relativePath), "error"),
+      );
+      return;
+    }
+    const page = pageById(pageInView());
+    if (!page || spaceId === null) {
+      options.status("Open or select a page to make another of it.", "info");
+      return;
+    }
+    pageCopy.copy({ spaceId, pageId: page.id, title: page.title || UNTITLED });
   };
 
   const publishSite = (tailscale: boolean) => {
@@ -4076,9 +4161,25 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   const knowSpaceFiles = (projectId: string, result: SpaceFilesListResult) => {
     const paths = result.files.map((file) => file.relativePath);
     spaceFiles.set(projectId, new Set(paths));
+    const wasGone = goneFiles.of(projectId);
+    goneFiles.know(projectId, result);
+    followSelectedFile(projectId, wasGone);
     options.commandsChanged?.();
     if (forgetGoneFolders(projectId, paths)) sectionStore.save([...expandedSections]);
     if (open) publish();
+  };
+
+  /** Keeps the selection on a file whose row changed: it went (`wasGone` before), or came back. */
+  const followSelectedFile = (projectId: string, wasGone: ReadonlyArray<GoneFile>) => {
+    const rowOf = (path: string) => `file:${projectId}|${path}`;
+    const went = goneFiles
+      .of(projectId)
+      .find((gone) => rowOf(gone.relativePath) === selected.pages);
+    const back = wasGone.find((gone) => goneFileKey(projectId, gone) === selected.pages);
+    if (went) selected.pages = goneFileKey(projectId, went);
+    else if (back && !goneFiles.keyOf(projectId, back.page.pageId)) {
+      selected.pages = rowOf(back.relativePath);
+    }
   };
 
   /**
@@ -4153,6 +4254,17 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     );
   };
 
+  /** Opens the page a file left behind, as it last read. */
+  const openGonePage = (gone: GoneFile | undefined) => {
+    if (!gone) return;
+    const { spaceId: id, pageId: page } = gone.page;
+    openSpace(id);
+    openPage(page);
+    // `openPage` asks only for a page it knows, and this one's Space is still loading: the
+    // MC looks at the file now, so the page says it is gone, or shows what came back.
+    call(WS_METHODS.spacePageSyncFile, { spaceId: id, pageId: page }).catch(() => {});
+  };
+
   /** Remembers the expanded sections and folders, of projects still here. */
   const rememberSections = () => {
     const known = new Set((options.projects?.() ?? []).map((project) => project.id));
@@ -4210,8 +4322,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       const files = only
         ? result.files.filter((file) => only.includes(file.relativePath))
         : result.files;
+      const gone = only ? [] : goneFiles.of(projectId);
       const name = projectTitle(projectId);
-      if (files.length === 0) {
+      if (files.length === 0 && gone.length === 0) {
         options.status(
           only
             ? `None of the files it names is Space content in ${name}.`
@@ -4226,12 +4339,26 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         options.menu({
           title: `Edit a file of ${name} as a page`,
           searchable: true,
-          options: files.map((file) => ({
-            label: file.relativePath,
-            value: file.relativePath,
-            ...(file.page ? { description: `the page “${file.page.title}”` } : {}),
-          })),
-          onChoose: (path) => openProjectFile(projectId, path),
+          options: [
+            ...files.map((file) => ({
+              label: file.relativePath,
+              value: `file:${file.relativePath}`,
+              ...(file.page ? { description: `the page “${file.page.title}”` } : {}),
+            })),
+            ...gone.map((file) => ({
+              label: file.relativePath,
+              value: goneFileKey(projectId, file),
+              description: `gone, its page “${file.page.title}” is kept`,
+            })),
+          ],
+          onChoose: (value) => {
+            if (value.startsWith("file:")) openProjectFile(projectId, value.slice(5));
+            else {
+              closeHistory();
+              show();
+              openGonePage(gone.find((file) => goneFileKey(projectId, file) === value));
+            }
+          },
         });
       }
     });
@@ -4393,23 +4520,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     if (id === null || pageId !== page) return "The page is no longer open.";
     try {
       const ask = ASK_PREFIX.exec(input.text);
-      if (ask) {
-        const current = agentOfPage(page);
-        if (current && isActive(current)) {
-          return "An agent is already working on this page: s stops it.";
-        }
-        await call(WS_METHODS.spacePageAskAgent, {
-          spaceId: id,
-          pageId: page,
-          request: input.text.slice(ask[0].length),
-          ...(input.projectId === null ? {} : { projectId: input.projectId }),
-          ...(input.modelSelection === null ? {} : { modelSelection: input.modelSelection }),
-          runtimeMode: input.runtimeMode,
-          interactionMode: input.interactionMode,
-          ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
-        });
-        return null;
-      }
+      if (ask) return await agents.submit(input.text.slice(ask[0].length), input);
       if (input.attachments.length > 0) {
         return "Images go with an ask: start the prompt with @agent.";
       }
@@ -4431,31 +4542,55 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     }
   };
 
+  /** A deck's prompt only asks: `@agent` may start it, as on a page, or be left out. */
+  const submitDeckPrompt = async (deck: string, input: PagePrompt): Promise<string | null> => {
+    if (view !== "deck" || deckId !== deck) return "The deck is no longer open.";
+    try {
+      return await agents.submit(input.text.replace(ASK_PREFIX, ""), input);
+    } catch (error) {
+      return refusalText(error);
+    }
+  };
+
   /** Rebuilds `pagePrompt`, telling the prompt when what it aims at changed. */
   const syncPrompt = () => {
-    const page = open && view === "page" && spaceId !== null ? pageById(pageId) : undefined;
-    const agent = page ? agentOfPage(page.id) : undefined;
-    const agentActive = agent ? isActive(agent) : false;
+    const on = open ? askedOn()?.on : undefined;
+    const page = on === "page" ? pageById(pageId) : on === "deck" ? deckById(deckId) : undefined;
+    const agentActive = agents.active();
     const signature = page
       ? [spaceId, page.id, page.title, nextKind, agentTarget, agentActive, prompting].join("\u0000")
       : "";
     if (signature === promptSignature) return;
     promptSignature = signature;
-    pagePrompt = page
-      ? {
-          key: `page:${spaceId}:${page.id}`,
-          title: page.title || UNTITLED,
-          writes: PROMPT_WRITES[nextKind] ?? "writes a paragraph",
-          agentActive,
-          defaultProjectId: agentTarget,
-          projects: () => options.projects?.() ?? [],
-          kinds: PROMPT_KINDS,
-          chooseKind,
-          submit: (input) => submitPrompt(page.id, input),
-          stop: stopAgent,
-          leave: () => focusPrompt(false),
-        }
-      : null;
+    const shared = {
+      title: page?.title || UNTITLED,
+      agentActive,
+      defaultProjectId: agentTarget,
+      projects: () => options.projects?.() ?? [],
+      stop: agents.stop,
+      leave: () => focusPrompt(false),
+    };
+    pagePrompt = !page
+      ? null
+      : on === "deck"
+        ? {
+            ...shared,
+            on,
+            key: `deck:${spaceId}:${page.id}`,
+            writes: "asks an agent",
+            kinds: [{ label: "Ask an agent", value: "agent" }],
+            chooseKind: () => "@agent ",
+            submit: (input) => submitDeckPrompt(page.id, input),
+          }
+        : {
+            ...shared,
+            on: "page",
+            key: `page:${spaceId}:${page.id}`,
+            writes: PROMPT_WRITES[nextKind] ?? "writes a paragraph",
+            kinds: PROMPT_KINDS,
+            chooseKind,
+            submit: (input) => submitPrompt(page.id, input),
+          };
     options.promptChanged?.();
   };
 
@@ -4507,18 +4642,20 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     "space.deadLinks": inView(showDeadLinks),
     "space.tick": onPages(toggle),
     "space.comment": onPages(comment),
-    "space.askAgent": onPages(askAgent),
-    "space.stopAgent": onPages(stopAgent),
-    "space.newDeckOrStopAgent": onPages(() => (view === "page" ? stopAgent() : newDeck())),
-    "space.dismissAgent": onPages(dismissAgent),
-    "space.openAgentThread": onPages(openAgentThread),
+    "space.askAgent": onPages(agents.ask),
+    "space.stopAgent": onPages(agents.stop),
+    "space.newDeckOrStopAgent": onPages(() => (askedOn() ? agents.stop() : newDeck())),
+    "space.dismissAgent": onPages(agents.dismiss),
+    "space.openAgentThread": onPages(agents.openThread),
     // A click on what the page says: its agent's line goes where `o` does.
     "space.pressMessage": onPages(() => {
-      if (view === "page" && agentOfPage(pageId)) openAgentThread();
+      if (askedOn()?.agent) agents.openThread();
     }),
     "space.move": onPages(moveEntry),
     "space.link": onPages(link),
     "space.export": onPages(exportMarkdown),
+    "space.copyPage": onPages(copyPage),
+    "space.openMadePage": onPages(pageCopy.openMade),
     "space.publish": onPages(() => publishSite(false)),
     "space.publishTailscale": onPages(() => publishSite(true)),
     "space.copySiteLink": onPages(copySiteLink),
@@ -4588,7 +4725,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       if (open) publish();
     },
     threadsChanged: () => {
-      const agent = open && view === "page" ? agentOfPage(pageId) : undefined;
+      const agent = open ? askedOn()?.agent : undefined;
       if (agent && agentLine(agent, options.threads()) !== messageShown) publish();
     },
     connectionLost: () => {
@@ -4611,6 +4748,12 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         );
       }
       if (!open) return entries;
+      if (pageCopy.made()) {
+        entries.push({
+          title: `Open the page made in “${pageCopy.made()!.spaceName}”`,
+          action: "space.openMadePage",
+        });
+      }
       if (view === "spaces") {
         entries.push(
           { title: "New Space", action: "space.new" },
@@ -4629,6 +4772,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           { title: "Import a Markdown file as a page", action: "space.import" },
           { title: "Create page from thread", keywords: "write", action: "space.fromThread" },
           { title: "Copy page as Markdown", action: "space.export" },
+          {
+            title: "Make an ordinary page of this one in a Space",
+            keywords: "copy duplicate",
+            action: "space.copyPage",
+          },
           { title: "Show page history", action: "space.history" },
           { title: "Search Space", action: "space.search" },
           { title: "Page links & backlinks", action: "space.links" },
@@ -4648,6 +4796,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           { title: "Present deck", action: "space.present" },
           { title: "Restore deck from the trash", action: "space.restore" },
           { title: "Images in this Space", action: "space.images" },
+          ...agents.commands(),
         );
       } else if (view === "present") {
         entries.push(
@@ -4707,6 +4856,11 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           { title: "Link a subpage", action: "space.link" },
           { title: "This page's update", action: "space.update" },
           { title: "Copy page as Markdown", action: "space.export" },
+          {
+            title: "Make an ordinary page of this one in a Space",
+            keywords: "copy duplicate",
+            action: "space.copyPage",
+          },
           { title: "Make a deck from page", action: "space.deckFromPage" },
           { title: "Restore page from the trash", action: "space.restore" },
           { title: "Show page history", action: "space.history" },
@@ -4719,18 +4873,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         if (pageById(pageId)?.file) {
           entries.push({ title: "Show the page's file", action: "space.files" });
         }
-        const agent = agentOfPage(pageId);
-        if (!agent || !isActive(agent)) {
-          entries.push({ title: "Ask an agent about this page", action: "space.askAgent" });
-        }
-        if (agent) {
-          entries.push({ title: "Open the agent's thread", action: "space.openAgentThread" });
-          entries.push(
-            isActive(agent)
-              ? { title: "Stop the agent", action: "space.stopAgent" }
-              : { title: "Clear what the page says about its agent", action: "space.dismissAgent" },
-          );
-        }
+        entries.push(...agents.commands());
       }
       return entries;
     },

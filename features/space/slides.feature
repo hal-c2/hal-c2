@@ -283,6 +283,16 @@ Feature: Slide decks in a Space
       Then nothing is being presented
       And the user is told the deck has no slides
 
+  @mc @shared @backlog-desktop @backlog-mobile
+  Rule: Agents write decks too
+
+    Background:
+      Given the deck "Pitch" with the slides "One, Two"
+
+    Scenario: An agent makes and edits a deck
+      When the agent in "Work" makes the deck "Agent pitch"
+      Then the decks of "Research" are "Pitch, Agent pitch"
+
   @backlog @mc @shared
   Rule: Still to come
 
@@ -307,7 +317,3 @@ Feature: Slide decks in a Space
     Scenario: A deck has a theme
       When the user picks a theme for the deck "Pitch"
       Then each slide of "Pitch" is drawn in that theme
-
-    Scenario: An agent makes and edits a deck
-      When the agent in "Work" makes the deck "Agent pitch"
-      Then the decks of "Research" are "Pitch, Agent pitch"

@@ -13,7 +13,8 @@ import { withoutFileLinks } from "../../fileMentions.ts";
 import { drawnMessageText } from "../../orchestrationV2Adapter.ts";
 import { parseThreadLink, type ThreadLink } from "../../threadLinks.ts";
 import { threadKey } from "../sidebarState.ts";
-import { fileLink, type FileLink } from "../styledText.ts";
+import { isImageFile } from "../fileImage.ts";
+import { linkedFile, type FileLink } from "../styledText.ts";
 import { shellSummary } from "../../store.ts";
 import type { TuiConnectionState, TuiPageState } from "../host.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
@@ -21,13 +22,13 @@ import { openMergeRequestChanges } from "./mergeRequestChanges.ts";
 
 /** A Markdown link's destination, else a path with an extension standing on its own, and its line. */
 const FILE_MENTION =
-  /\]\((?:<([^<>\n]*)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+"[^"\n]*")?\)|(?<![\w/.:-])((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+)(?::(\d+)|(?![\w/]))/g;
+  /(?:(!)\[[^[\]\n]*)?\]\((?:<([^<>\n]*)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+"[^"\n]*")?\)|(?<![\w/.:-])((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+)(?::(\d+)|(?![\w/]))/g;
 
 /** The files a message links to, and the paths it writes out, in order. */
 const mentions = (text: string) =>
-  [...text.matchAll(FILE_MENTION)].flatMap(([, angled, url, path, line]) => {
+  [...text.matchAll(FILE_MENTION)].flatMap(([, image, angled, url, path, line]) => {
     if (path === undefined) {
-      const file = fileLink(angled ?? url!);
+      const file = linkedFile({ image, angled, url });
       return file ? [{ ...file, linked: true }] : [];
     }
     const at = line === undefined ? null : Number(line);
@@ -50,7 +51,7 @@ export const filePaths = (text: string): string[] => [
   ...new Set(
     mentions(text)
       .map((file) => file.path)
-      .filter((path) => !/^(?:\.\.\/|[~/]|[A-Za-z]:)/.test(path)),
+      .filter((path) => !/^(?:\.\.\/|[~/\\]|[A-Za-z]:)/.test(path)),
   ),
 ];
 
@@ -402,7 +403,9 @@ export function createConversationFeature(kit: FeatureKit): Feature {
         const chosen = unique[Number(at)];
         if (!chosen) return;
         const { path, line, checkouts } = chosen;
-        kit.dispatch("file.edit", { path, line, checkouts });
+        // No editor of theirs draws an image: the file viewer does.
+        if (isImageFile(path)) kit.dispatch("files.view", { path, line, linked: true });
+        else kit.dispatch("file.edit", { path, line, checkouts });
       },
     });
   };

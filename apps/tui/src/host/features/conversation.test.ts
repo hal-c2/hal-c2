@@ -38,6 +38,17 @@ describe("fileReferences", () => {
     ]);
   });
 
+  it("takes the images on the MC's machine, one on a share included", () => {
+    const text =
+      "![](<C:/Users/ana/fox.png>) ![b](<file://host/share/b.png>) [c](<file://host/c.png>)";
+    expect(fileReferences(text)).toEqual([
+      { path: "C:/Users/ana/fox.png", line: null },
+      { path: String.raw`\\host\share\b.png`, line: null },
+    ]);
+    // Neither is a file of the project's own.
+    expect(filePaths(text)).toEqual([]);
+  });
+
   it("leaves out URLs and bare paths without a line", () => {
     expect(fileReferences("Read [it](https://example.com/a.md) and README.md")).toEqual([]);
     expect(

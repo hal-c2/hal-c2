@@ -663,6 +663,19 @@ Feature: Provider setup, updates and sign-in
     Then the command updates that installation rather than starting a cached copy
     And an install it cannot identify copies a relaunch command saying that it does not update the installed MC
 
+  # What a client chooses that command by.
+  @mc
+  Scenario Outline: The MC says how it was installed
+    Given the MC was started from <place>
+    When a client asks the MC for its configuration
+    Then the MC says its installation is "<kind>"
+
+    Examples:
+      | place                                | kind     |
+      | where the release installer puts it  | release  |
+      | a release that was put anywhere else | unknown  |
+      | a source checkout                    | checkout |
+
   # Upstream #15501: both update icons open the version details
   @backlog @shared @priority-low
   Scenario: Wherever a provider offers an update, its version details open

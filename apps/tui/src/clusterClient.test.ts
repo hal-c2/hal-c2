@@ -121,8 +121,30 @@ function machine(name: string, status?: () => ClusterStatus) {
       calls.push(`deleteProject ${projectId}`);
       return Promise.resolve();
     },
-    listPullRequests: (projectId: string) => {
-      calls.push(`listPullRequests ${projectId}`);
+    linkedThreads: (ref: { readonly projectId: string; readonly number: number }) => {
+      calls.push(`linkedThreads ${ref.projectId} ${ref.number}`);
+      return Promise.resolve({ threads: [{ id: "beta", projectId: ref.projectId }] });
+    },
+    linkPullRequest: (threadId: string, link: { readonly number: number }) => {
+      calls.push(`linkPullRequest ${threadId} ${link.number}`);
+      return Promise.resolve();
+    },
+    watchPullRequest: (threadId: string, link: { readonly number: number }, watching: boolean) => {
+      calls.push(`watchPullRequest ${threadId} ${link.number} ${watching}`);
+      return Promise.resolve();
+    },
+    createWorktree: (cwd: string, base: string, name: string) => {
+      calls.push(`createWorktree ${cwd} ${base} ${name}`);
+      return Promise.resolve({});
+    },
+    removeWorktree: (cwd: string, path: string) => {
+      calls.push(`removeWorktree ${cwd} ${path}`);
+      return Promise.resolve();
+    },
+    listPullRequests: (projectId: string, options?: { state?: string; query?: string }) => {
+      calls.push(
+        ["listPullRequests", projectId, options?.state, options?.query].filter(Boolean).join(" "),
+      );
       return local.answers.then(() => ({
         entries: [{ projectId, number: 42 }],
         errors: [{ projectId, message: "rate limited" }],
@@ -906,6 +928,45 @@ describe("makeClusterClient", () => {
       // This machine's own go by their own id, both ways.
       expect((await client.pullRequestDetail(ref("p1"))).projectId as string).toBe("p1");
       expect(laptop.calls).toEqual(["pullRequestDetail p1 42"]);
+    });
+
+    it("Given a pull request with the same number on both machines, when it is searched for, watched and gone on with, then only its own machine is asked", async () => {
+      const { laptop, desktop, client } = await withProjects();
+      const link = { host: "github.com", repository: "acme/shop", number: 42, url: "" };
+      const beta = "beta" as Parameters<TuiClient["linkPullRequest"]>[0];
+
+      await client.listPullRequests(THEIRS, { state: "all", query: "tax" });
+      const { threads } = await client.linkedThreads(ref(THEIRS));
+      expect(threads.map((thread) => thread.projectId as string)).toEqual([THEIRS]);
+      await client.linkPullRequest(beta, link);
+      await client.watchPullRequest(beta, link, false);
+
+      expect(desktop.calls).toEqual([
+        "listPullRequests p1 all tax",
+        "linkedThreads p1 42",
+        "linkPullRequest beta 42",
+        "watchPullRequest beta 42 false",
+      ]);
+      expect(laptop.calls).toEqual([]);
+    });
+
+    it("Given its checkout is in the same folder as this machine's, when its worktrees are listed, followed, made and removed, then its machine does it", async () => {
+      const { laptop, desktop, client } = await clustered();
+      laptop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], [{ id: "alpha" }]));
+      desktop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], [{ id: "beta" }]));
+
+      await client.listRefs("/src/shop", undefined, THEIRS);
+      client.followRefs("/src/shop", () => {}, THEIRS);
+      await client.createWorktree("/src/shop", "main", "tax", THEIRS);
+      await client.removeWorktree("/src/shop", "/trees/tax", THEIRS);
+
+      expect(desktop.calls).toEqual([
+        "listRefs /src/shop",
+        "followRefs /src/shop",
+        "createWorktree /src/shop main tax",
+        "removeWorktree /src/shop /trees/tax",
+      ]);
+      expect(laptop.calls).toEqual([]);
     });
 
     it("Given its threads and checkouts, when one is snoozed, given a terminal, published or committed, then its machine does it", async () => {
