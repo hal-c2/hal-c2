@@ -379,12 +379,22 @@ defmodule HalC2.Steps.Terminal.Io do
 
   # --- stopping a shell -----------------------------------------------------------------------
 
-  step "a running terminal whose shell ignores the stop request", context do
-    context = context |> Terminal.ensure() |> stubborn_shell()
-    {snapshot, context} = Terminal.open!(context)
-    {_, context} = Terminal.attach!(context, "default", Map.delete(context.terminal, "cwd"))
-    {_, _, context} = await_ready(context, snapshot)
-    Map.put(context, :snapshot, snapshot)
+  step(
+    "a running terminal whose shell ignores the stop request",
+    context,
+    do: context |> Terminal.ensure() |> stubborn_shell() |> open_ready()
+  )
+
+  # Every kill the MC sends from here on is told to the test ("it is never killed").
+  step "a running terminal whose shell stops as soon as it is asked", context do
+    context =
+      context
+      |> Terminal.ensure()
+      |> trapping_shell("obliging-shell", "echo asked-to-stop; exit 0")
+      |> open_ready()
+
+    HalC2.Test.CallTrace.calls({:exec, :kill, 2}, [:_])
+    context
   end
 
   step "a client closes it", context do
@@ -410,6 +420,25 @@ defmodule HalC2.Steps.Terminal.Io do
     Terminal.await_exit(context.snapshot["pid"])
     assert context.stop_took >= 900
     assert context.stop_took < HalC2.Terminal.call_timeout()
+    context
+  end
+
+  step "the shell is asked to stop", context do
+    {_, _, context} = Terminal.await_output(context, "default", "asked-to-stop")
+    context
+  end
+
+  step "it is never killed", context do
+    pid = context.snapshot["pid"]
+    Terminal.await_exit(pid)
+    :ok = HalC2.Test.CallTrace.delivered()
+    refute_received {:trace, _, :call, {:exec, :kill, [^pid, _]}}
+    context
+  end
+
+  # The grace period is the second a shell that ignores the request is given.
+  step "the close finishes without waiting out the grace period", context do
+    assert context.stop_took < 900
     context
   end
 
@@ -518,12 +547,24 @@ defmodule HalC2.Steps.Terminal.Io do
   defp sequence(%{"snapshot" => %{"sequence" => sequence}}), do: sequence
   defp sequence(%{"sequence" => sequence}), do: sequence
 
-  defp stubborn_shell(context) do
-    path = Path.join(context.mc.home, "stubborn-shell")
+  # Opens a terminal on the shell the scenario set, once that shell takes signals.
+  defp open_ready(context) do
+    {snapshot, context} = Terminal.open!(context)
+    {_, context} = Terminal.attach!(context, "default", Map.delete(context.terminal, "cwd"))
+    {_, _, context} = await_ready(context, snapshot)
+    Map.put(context, :snapshot, snapshot)
+  end
+
+  defp stubborn_shell(context),
+    do: trapping_shell(context, "stubborn-shell", "echo asked-to-stop")
+
+  # A shell that runs `asked` when it is asked to stop.
+  defp trapping_shell(context, name, asked) do
+    path = Path.join(context.mc.home, name)
 
     File.write!(path, """
     #!/bin/sh
-    trap 'echo asked-to-stop' TERM
+    trap '#{asked}' TERM
     echo ready
     while :; do sleep 0.1; done
     """)

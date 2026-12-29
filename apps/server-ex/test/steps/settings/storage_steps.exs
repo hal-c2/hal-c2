@@ -714,6 +714,45 @@ defmodule HalC2.Steps.Settings.Storage do
     context
   end
 
+  # threads/archive-delete.feature: one of its subagents is still in a turn, on a live
+  # agent session.
+  step "{string} and the subagents it started are the only threads using its worktree",
+       %{args: [title]} = context do
+    context =
+      context
+      |> World.start_storage_cleanup()
+      |> idle_worktree(title)
+      |> share("finished subagent", "subagent", title)
+      |> share("working subagent", "subagent", title)
+      |> World.add_run("working subagent", "running", nil, %{"id" => "run-working"})
+
+    id = World.thread_id(context, "working subagent")
+    ExUnit.Callbacks.start_supervised!({__MODULE__.Session, id})
+    context
+  end
+
+  step "the user chose to always remove orphaned worktrees", context do
+    World.merge_settings(%{"storageCleanup" => %{"worktreeOnDelete" => true}})
+    context
+  end
+
+  # The session's stop starts the sweep that removes it; `session_stopped/1` waits for it.
+  step "the worktree is removed once its subagents are no longer working", context do
+    assert context.reply |> elem(0) == :ok
+    context = World.sweep_storage(context)
+    assert File.dir?(context.worktree.path)
+    assert kept_reason(context) == "Thread is running or has pending work"
+
+    context = context |> World.end_run("working subagent", "run-working") |> World.sweep_storage()
+    assert File.dir?(context.worktree.path)
+    assert kept_reason(context) == "Provider session is still open"
+
+    assert %{swept: true} = session_stopped(World.thread_id(context, "working subagent"))
+    assert outcome(context)["outcome"] == "removed"
+    refute File.exists?(context.worktree.path)
+    context
+  end
+
   # --- a session stopping --------------------------------------------------------------
 
   # A provider runtime as `HalC2.Orchestration.release_session/2` finds and stops one.
@@ -782,21 +821,25 @@ defmodule HalC2.Steps.Settings.Storage do
     sentinel = managed(context, "sentinel")
     File.mkdir_p!(sentinel)
     File.touch!(sentinel, System.os_time(:second) - 7_200)
+    session_stopped(context.stopping)
+    Map.put(context, :sentinel, sentinel)
+  end
+
+  # Stops the thread's agent session; its receipt, sent once the sweep the stop started,
+  # if any, is done.
+  defp session_stopped(thread_id) do
     test = self()
     handler = {__MODULE__, :session_stopped, test}
     event = [:hal_c2, :storage_cleanup, :session_stopped]
     :telemetry.attach(handler, event, fn _, _, receipt, _ -> send(test, receipt) end, nil)
 
     try do
-      :ok = HalC2.Orchestration.release_session(context.stopping)
-      # The stop's receipt, sent once the sweep it started, if any, is done.
-      id = context.stopping
-      assert_receive %{thread_id: ^id}, 30_000
+      :ok = HalC2.Orchestration.release_session(thread_id)
+      assert_receive %{thread_id: ^thread_id} = receipt, 30_000
+      receipt
     after
       :telemetry.detach(handler)
     end
-
-    Map.put(context, :sentinel, sentinel)
   end
 
   step ~r/^the MC (?<sweeps>sweeps storage on its own|does not sweep storage)$/,

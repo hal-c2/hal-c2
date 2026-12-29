@@ -2003,6 +2003,71 @@ defmodule HalC2.Steps.Threads do
 
   # --- archive-delete.feature ------------------------------------------------------
 
+  # Its record says it failed, while the runtime and the credential its agent got live on.
+  step "thread {string} has a provider session that failed but still holds a running provider",
+       %{args: [thread]} = context do
+    context =
+      context
+      |> World.providers()
+      |> World.named_thread(thread)
+      |> World.dispatch_message(thread, "Hi")
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    World.await_latest_run(context, thread, "completed")
+    id = World.thread_id(context, thread)
+    World.await_row(id, &(&1["activeRunId"] == nil))
+    {runtime, _} = World.codex_runtime(context, thread)
+    credential = HalC2.Mcp.server(id, "codex").authorization
+    refute lists_threads(credential)["isError"]
+    [%{"id" => session}] = World.entities(context, thread, "provider-session")
+    failed = %{"status" => "error", "lastError" => "The provider failed."}
+    context = World.put_entity(context, thread, "provider-session", session, %{"s" => failed})
+    assert Process.alive?(runtime)
+    Map.put(context, :failed_session, %{runtime: runtime, credential: credential})
+  end
+
+  step "the project of {string} is removed and its threads are deleted",
+       %{args: [thread]} = context do
+    {reply, context} =
+      World.call(context, "projects.mutate", %{
+        "type" => "project.delete",
+        "projectId" => World.project(context).id,
+        "commandId" => "remove-project",
+        "force" => true
+      })
+
+    assert {:ok, _} = reply
+    World.await_row(World.thread_id(context, thread), &(&1["deletedAt"] != nil))
+    context
+  end
+
+  step "the session of {string} is let go and its MCP credentials no longer work",
+       %{args: [thread]} = context do
+    %{runtime: runtime, credential: credential} = context.failed_session
+
+    assert [%{"status" => "stopped", "lastError" => "The provider failed."}] =
+             World.entities(context, thread, "provider-session")
+
+    refute Process.alive?(runtime)
+    assert Registry.lookup(HalC2.Codex.Registry, World.thread_id(context, thread)) == []
+    assert %{"isError" => true, "content" => [%{"text" => refusal}]} = lists_threads(credential)
+    assert refusal =~ "thread_not_found"
+    context
+  end
+
+  # What an agent holding `credential` gets when it lists threads.
+  defp lists_threads(credential) do
+    request = %{
+      "jsonrpc" => "2.0",
+      "id" => 1,
+      "method" => "tools/call",
+      "params" => %{"name" => "hal_c2_thread_list", "arguments" => %{}}
+    }
+
+    assert {200, %{"result" => result}} = HalC2.Mcp.handle(credential, JSON.encode!(request))
+    result
+  end
+
   # Queued behind a turn the user stopped: a running thread is not archived
   # (thread-organization.feature).
   step "{string} has a queued turn", %{args: [thread]} = context do
