@@ -2,9 +2,11 @@ defmodule HalC2.Plugins.Host.ThreadRelay do
   @moduledoc """
   The process behind `HalC2.Plugins.Host.watch_threads/1`: it hears `HalC2.Shell`'s
   row changes and sends the caller `{:hal_c2_threads, rows}`, this MC's changed
-  thread rows plus the threads of a project whose row changed. It waits on
+  thread rows (no side chat's) plus the threads of a project whose row changed. It waits on
   `HalC2.Pump` and ends when the caller does.
   """
+
+  alias HalC2.Orchestration.SideChat
 
   @tags %{hal_c2_shell: true, DOWN: true}
 
@@ -20,7 +22,9 @@ defmodule HalC2.Plugins.Host.ThreadRelay do
   def step(%{ref: ref}, {:message, {:DOWN, ref, :process, _pid, _reason}}), do: {:done, :ok}
 
   def step(state, {:message, {:hal_c2_shell, {:rows, mc, rows}}}) when mc == node() do
-    case for({_id, {"thread", row}} <- rows, do: row) ++ retitled(rows) do
+    changed = for {_id, {"thread", row}} <- rows, not SideChat.side_chat?(row), do: row
+
+    case changed ++ retitled(rows) do
       [] -> :ok
       rows -> send(state.caller, {:hal_c2_threads, with_project_titles(rows)})
     end
@@ -55,7 +59,7 @@ defmodule HalC2.Plugins.Host.ThreadRelay do
       []
     else
       for {{_mc, id}, {"thread", row}} <- HalC2.Shell.query(mc: :local, kind: "thread"),
-          row["deletedAt"] == nil,
+          row["deletedAt"] == nil and not SideChat.side_chat?(row),
           MapSet.member?(projects, row["projectId"]) and not MapSet.member?(changed, id),
           do: row
     end

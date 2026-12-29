@@ -48,6 +48,8 @@ defmodule HalC2.Environment do
         # A message can start a fresh session in its thread
         # (`HalC2.Orchestration.Handoff.fresh_session/6`).
         "threadFreshSessions" => true,
+        # A fork can open beside its thread, in no list (`HalC2.Orchestration.SideChat`).
+        "sideChats" => true,
         # Stacks merge and rebase as a whole (`HalC2.PullRequests.GitHubStack`).
         "pullRequestStackActions" => true,
         "threadPullRequestLinking" => true,

@@ -25,6 +25,7 @@ defmodule HalC2.Claude.IdleCompaction do
 
   require Logger
 
+  alias HalC2.Orchestration.SideChat
   alias HalC2.Projection.{BackgroundWork, Shell}
   alias HalC2.StreamState
 
@@ -230,6 +231,7 @@ defmodule HalC2.Claude.IdleCompaction do
       thread["pendingRuntimeRequest"] == nil and
       BackgroundWork.own(thread["pendingBackgroundTasks"]) == [] and
       get_in(thread, ["lineage", "relationshipToParent"]) != "subagent" and
+      not SideChat.side_chat?(thread) and
       thread["moving"] == nil and thread["movedTo"] == nil
   end
 

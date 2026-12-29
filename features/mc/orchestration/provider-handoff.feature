@@ -634,11 +634,6 @@ Feature: Changing model and provider mid-thread
     Examples:
       | handoff                                                     |
       | the user switches "t1" to "claudeAgent" and sends a message |
-
-    # The MC has no side chats yet.
-    @backlog
-    Examples:
-      | handoff                                         |
       | the user asks a question in a side chat of "t1" |
 
   @mc @backlog @priority-low
