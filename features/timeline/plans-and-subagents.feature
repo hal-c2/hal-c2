@@ -824,7 +824,7 @@ Feature: Plans and subagents
 
   # Upstream #26333: a handoff from a superseded attempt opened that attempt's fold above the
   # user's message, so the thread read out of order.
-  @backlog @desktop @tui
+  @backlog-desktop @desktop @tui
   Scenario: A context handoff stays outside a superseded attempt's fold
     Given the user's message was answered by an attempt that was superseded and handed off its context
     When the user looks at the thread

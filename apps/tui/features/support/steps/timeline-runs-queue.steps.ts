@@ -59,17 +59,20 @@ const INTENTS: Record<string, string> = {
 };
 
 // The MC records the intent on the message's user_message turn item.
-step(/^the user's message was (.+)$/, async (ctx: TurnWorld, how: string) => {
-  const inputIntent = INTENTS[how];
-  if (!inputIntent) throw new Error(`unknown way a message reaches the agent: ${how}`);
-  const run = await startRun(ctx);
-  await addItem(ctx, "user_message", {
-    id: `item:${run}`,
-    messageId: `message:${run}`,
-    text: "Add tax to the cart",
-    inputIntent,
-  });
-});
+step(
+  /^the user's message was (?!answered by an attempt)(.+)$/,
+  async (ctx: TurnWorld, how: string) => {
+    const inputIntent = INTENTS[how];
+    if (!inputIntent) throw new Error(`unknown way a message reaches the agent: ${how}`);
+    const run = await startRun(ctx);
+    await addItem(ctx, "user_message", {
+      id: `item:${run}`,
+      messageId: `message:${run}`,
+      text: "Add tax to the cart",
+      inputIntent,
+    });
+  },
+);
 
 step("the message is marked {string}", async (ctx: TurnWorld, marker: string) => {
   // The row's own text: the screen wraps a long marker inside the bubble.

@@ -61,6 +61,18 @@ describe("the work of a turn", () => {
     expect(split(loaded)).toEqual([[null, ["w2"], "w2"]]);
   });
 
+  it("leaves a handoff out, before its first output and in the middle", () => {
+    const handedOff = [
+      item("u", "user"),
+      item("h1", "handoff"),
+      item("w1", "work"),
+      item("h2", "handoff"),
+      item("w2", "work"),
+      item("a", "agent"),
+    ];
+    expect(split(handedOff)).toEqual([[null, ["w1", "w2"], "w1"]]);
+  });
+
   it("is timed from the message that asked for it, not from a steer before its first output", () => {
     const steered = [item("u", "user"), item("s1", "steer"), item("w1", "work")];
     expect(splitTurns(steered).get("t1")!.startedBy?.id).toBe("u");

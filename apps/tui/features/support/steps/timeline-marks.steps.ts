@@ -32,6 +32,7 @@ import { snapshot } from "../world.ts";
 import { openPanel, subagent } from "./agents.steps.ts";
 import { prepareHost } from "./composer.steps.ts";
 import { chooseInPicker, openModelPicker } from "./controls.steps.ts";
+import { reading } from "./timeline-folds.steps.ts";
 import { CHILD, listChildThread, startNotifiedRun } from "./timeline-subagents.steps.ts";
 
 /** The words of a mark across the timeline, without the rule it sits in. */
@@ -303,6 +304,110 @@ step(
     await expectNone(ctx);
   },
 );
+
+// --- where a handoff stands ----------------------------------------------------------------
+
+const HANDOFF = {
+  contextHandoffId: "handoff-1",
+  fromProviderThreadIds: [],
+  toProviderThreadId: "provider-thread-2",
+  fromProviderInstanceIds: ["codex"],
+  toProviderInstanceId: "codex",
+  strategy: "full_thread_summary",
+  summary: "Cart tax so far",
+};
+const HANDOFF_ROW = "• Context handoff ✓";
+
+/** The rows as they read down the screen, each by its first line of words, without its time. */
+const readsAs = (ctx: TurnWorld): string[] =>
+  reading(ctx).map((row) => row.replace(/ for \d.*$/, "").replace(/ {2,}.*$/, ""));
+
+step(
+  "the user's message was answered by an attempt that was superseded and handed off its context",
+  async (ctx: TurnWorld) => {
+    await startRun(ctx, 30);
+    await addItem(ctx, "command_execution", { input: "bun test cart" });
+    await addItem(ctx, "handoff", { id: "handoff", ...HANDOFF });
+    await addItem(ctx, "command_execution", { input: "bun test tax" });
+    await addItem(ctx, "assistant_message", { id: "answer", text: "The cart shows tax." });
+    await settleRun(ctx, "completed", 5);
+  },
+);
+
+step("the user's message comes before the superseded attempt's fold", (ctx: TurnWorld) => {
+  const rows = readsAs(ctx);
+  expect(rows[0]).toContain("Add tax to the cart");
+  expect(rows[1]).toBe("▸ Worked");
+});
+
+step("the context handoff is shown outside the fold", async (ctx: TurnWorld) => {
+  expect(readsAs(ctx).slice(1)).toEqual(["▸ Worked", HANDOFF_ROW, "The cart shows tax."]);
+  expect(await snapshot(ctx)).toContain(HANDOFF_ROW);
+});
+
+step("the fold starts at the attempt's first output", async (ctx: TurnWorld) => {
+  await clickText(ctx, "▸ Worked");
+  // Opened, it holds the attempt's work, still under the message and before the handoff.
+  const rows = readsAs(ctx);
+  expect(rows[0]).toContain("Add tax to the cart");
+  expect(rows[1]).toBe("▾ Worked");
+  expect(rows[2]).toBe("▸ Ran 2 commands");
+  expect(rows.at(-2)).toBe(HANDOFF_ROW);
+});
+
+step(
+  "the provider's conversation of the thread can no longer be resumed",
+  async (ctx: TurnWorld) => {
+    await startRun(ctx, 120);
+    await addItem(ctx, "command_execution", { input: "bun test cart" });
+    await addItem(ctx, "error", { failure: { class: "provider", message: "Codex went away" } });
+    await settleRun(ctx, "failed", 5);
+  },
+);
+
+// As the MC sends it (`Handoff.mark/5`): the message's place and the new run's id, written
+// once the resume failed, after the message was.
+step("the user sends the next message", async (ctx: TurnWorld) => {
+  const run = await startRun(ctx, 30);
+  const fixture = ctx.turns!;
+  await addItem(ctx, "user_message", {
+    id: `turn-item:user:message:${run}`,
+    messageId: `message:${run}`,
+    inputIntent: "turn_start",
+  });
+  fixture.attempts = [{ id: "attempt-2", runId: run, providerTurnId: "turn-2" }];
+  fixture.runs.at(-1)!.activeAttemptId = "attempt-2";
+  await addItem(ctx, "handoff", {
+    id: `turn-item:handoff:${run}`,
+    ordinal: fixture.items.at(-1)!.ordinal,
+    ...HANDOFF,
+    summary: undefined,
+  });
+});
+
+const expectAboveMessage = (ctx: TurnWorld) => {
+  const rows = readsAs(ctx);
+  const at = rows.lastIndexOf(HANDOFF_ROW);
+  // On a row of its own, under what the last turn left and right above the message.
+  expect(rows[at - 1]).toBe("✗ Error ✗ Failed");
+  expect(rows[at + 1]).toContain("Add tax to the cart");
+};
+
+step("the thread marks {string} above it", async (ctx: TurnWorld, marker: string) => {
+  expectAboveMessage(ctx);
+  expect(await snapshot(ctx)).toContain(marker);
+  // The mark is no output of the agent's: it has yet to show any.
+  expect(await snapshot(ctx)).toContain("Thinking");
+});
+
+step("the agent continues from a summary of the thread", async (ctx: TurnWorld) => {
+  await addItem(ctx, "command_execution", { input: "bun test tax" });
+  await addItem(ctx, "assistant_message", { id: "answer", text: "The cart shows tax." });
+  await settleRun(ctx, "completed", 20);
+  // The turn that took it settles as any other, its fold below the message.
+  expectAboveMessage(ctx);
+  expect(readsAs(ctx).slice(-2)).toEqual(["▸ Worked", "The cart shows tax."]);
+});
 
 // --- a finished task's effort --------------------------------------------------------------
 

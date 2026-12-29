@@ -705,7 +705,7 @@ Feature: Changing model and provider mid-thread
 
   # Upstream #28195: when the provider's conversation could not be resumed, a fresh one was
   # started from a summary and the thread did not say so.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A provider conversation that cannot be resumed shows a context handoff
     Given the provider's conversation of the thread can no longer be resumed
     When the user sends the next message
