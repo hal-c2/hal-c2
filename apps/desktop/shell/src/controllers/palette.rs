@@ -336,8 +336,9 @@ struct Row {
     entry: usize,
     /// Its group and entry id, which say whether a row moved.
     key: String,
-    /// A thread found by its messages shows the matching snippet.
-    description: String,
+    /// What it says in place of the item's own description, which may be
+    /// nothing: a thread found by its messages shows the matching snippet.
+    description: Option<String>,
     /// Why a thread is listed, when its title does not say.
     reason: String,
     item: Rc<Entry>,
@@ -347,11 +348,9 @@ struct Row {
 
 impl Row {
     fn description(&self) -> &str {
-        if self.description.is_empty() {
-            &self.item.description
-        } else {
-            &self.description
-        }
+        self.description
+            .as_deref()
+            .unwrap_or(&self.item.description)
     }
 
     /// What the view shows of it.
@@ -1848,18 +1847,19 @@ impl Palette {
     fn refilter(&mut self, engine: &Engine, refreshed: bool) {
         let mut next: Vec<Row> = Vec::new();
         let entries = &self.entries;
-        let mut add = |group: &str, entry: usize, (description, reason): (String, String)| {
-            let item = entries[entry].clone();
-            next.push(Row {
-                group: group.to_owned(),
-                entry,
-                key: format!("{group}\n{}", item.id),
-                description,
-                reason,
-                item,
-                row_key: 0,
-            });
-        };
+        let mut add =
+            |group: &str, entry: usize, (description, reason): (Option<String>, String)| {
+                let item = entries[entry].clone();
+                next.push(Row {
+                    group: group.to_owned(),
+                    entry,
+                    key: format!("{group}\n{}", item.id),
+                    description,
+                    reason,
+                    item,
+                    row_key: 0,
+                });
+            };
 
         if self.mode != Mode::Command {
             // The MC filtered them already.
@@ -1942,7 +1942,7 @@ impl Palette {
         let messages_count = !self.message_query.is_empty() && self.message_query == query;
         let mut by_group: [Vec<Match>; 4] = Default::default();
         // What a thread's row says in place of its description, and why.
-        let mut says: HashMap<usize, (String, String)> = HashMap::new();
+        let mut says: HashMap<usize, (Option<String>, String)> = HashMap::new();
         for (index, entry) in entries.iter().enumerate() {
             if actions_only && entry.kind != Kind::Action {
                 continue;
@@ -1968,18 +1968,20 @@ impl Palette {
                 let description =
                     if !entry.pull_requests.is_empty() && has_all(&entry.pull_requests, &tokens) {
                         if entry.archived {
-                            "Archived thread"
+                            Some("Archived thread")
                         } else {
-                            "Linked thread"
+                            Some("Linked thread")
                         }
                     } else if matches!(reason, Some(Reason::Branch(_))) {
-                        &entry.without_branch
+                        // Blank for a thread of a project with no title: the
+                        // reason names the branch.
+                        Some(entry.without_branch.as_str())
                     } else {
-                        ""
+                        None
                     };
                 let reason = reason.map_or_else(String::new, |r| r.to_string());
-                if !(description.is_empty() && reason.is_empty()) {
-                    says.insert(index, (description.to_owned(), reason));
+                if description.is_some() || !reason.is_empty() {
+                    says.insert(index, (description.map(str::to_owned), reason));
                 }
             } else if entry.kind == Kind::Thread
                 && messages_count
@@ -1991,7 +1993,8 @@ impl Palette {
                     tiebreak: 0,
                     said: Some(*found),
                 });
-                says.insert(index, (snippet.clone(), String::new()));
+                let snippet = Some(snippet.clone()).filter(|s| !s.is_empty());
+                says.insert(index, (snippet, String::new()));
             }
         }
         for (group, mut matches) in by_group.into_iter().enumerate() {

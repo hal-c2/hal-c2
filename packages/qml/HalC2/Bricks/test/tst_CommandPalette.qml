@@ -109,18 +109,21 @@ Item {
             test.model.open = true;
             tryCompare(palette, "opened", true);
             tryVerify(() => textSaying("Not searched (offline): Desk") !== null);
-            wait(50);
             const footer = textSaying("Not searched (offline): Desk");
-            const bottom = footer.mapToItem(test, 0, footer.height).y;
-            verify(bottom <= palette.y + palette.height, "the footer is inside the palette");
             const list = all(palette.contentItem, item => item.objectName === "commandPaletteList")[0];
-            let end = 0;
-            for (let i = 0; i < list.count; ++i) {
-                const each = list.itemAtIndex(i);
-                if (each && each.y + each.height - list.originY <= list.height + 0.5)
-                    end = each.y + each.height - list.originY;
-            }
-            fuzzyCompare(end, list.height, 1);
+            // The palette is laid out again once its rows are placed: both
+            // hold at once only when that is done.
+            const footerInside = () => footer.mapToItem(test, 0, footer.height).y <= palette.y + palette.height;
+            const endsOnAWholeRow = () => {
+                let end = 0;
+                for (let i = 0; i < list.count; ++i) {
+                    const each = list.itemAtIndex(i);
+                    if (each && each.y + each.height - list.originY <= list.height + 0.5)
+                        end = each.y + each.height - list.originY;
+                }
+                return end > 0 && Math.abs(end - list.height) <= 1;
+            };
+            tryVerify(() => footerInside() && endsOnAWholeRow());
         }
     }
 }

@@ -695,6 +695,43 @@ fn a_thread_found_by_more_than_its_title_says_by_what() {
     assert_eq!(says(&hub, "", "one"), said("Shop · #zebra", ""));
 }
 
+/// With no project to name, a thread found by its branch has nothing left to
+/// describe it by: the branch is said once, as the reason.
+#[test]
+fn a_branch_that_found_a_thread_is_said_once() {
+    let (hub, _dir) = hub(&[]);
+    let untitled = |extra: Json| {
+        let mut row = json!({"title": "Tidy", "branch": "zebra", "projectId": "untitled"});
+        for (name, value) in extra.as_object().into_iter().flatten() {
+            row[name] = value.clone();
+        }
+        row
+    };
+    let links = [pull_request(42, "Add stripes")];
+    thread_rows(
+        &hub,
+        &[
+            ("one", untitled(json!({}))),
+            ("two", untitled(json!({"pullRequests": links}))),
+        ],
+    );
+    invoke(&hub, "show", &[]);
+    let said = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
+    assert_eq!(says(&hub, "zebra", "one"), said("", "Branch: zebra"));
+    // Found any other way, it says what it is on.
+    assert_eq!(says(&hub, "tidy", "one"), said("#zebra", ""));
+    assert_eq!(
+        says(&hub, "stripes", "two"),
+        said("Linked thread", "PR: #42")
+    );
+    type_query(&hub, "beta");
+    hub.advance(SEARCH_DELAY_MS);
+    answer_messages(&hub, &[("one", "beta notes")]);
+    let row = index_of(&hub, "thread", &key("one")).expect("found by its messages");
+    let description = role(&hub.engine, object(&hub), row, "description");
+    assert_eq!(description, "beta notes");
+}
+
 /// Subagents and side chats show with the thread they belong to; a fork is
 /// a thread of the user's own.
 #[test]
