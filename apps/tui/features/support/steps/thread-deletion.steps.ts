@@ -150,6 +150,7 @@ step("only a thread and its side chats occupy a worktree", async (ctx: DeletionW
     // A fork is a thread of its own: it keeps the worktree it shares.
     addThread(ctx, "Other way", { ...tree, worktreePath: "/work/trees/spike/", lineage });
     addThread(ctx, "Next idea", { worktreePath: "/work/trees/idea" });
+    addThread(ctx, "Last idea", { worktreePath: "/work/trees/last" });
     addThread(ctx, "Docs");
   });
   await flush(ctx);
@@ -165,15 +166,28 @@ step("the user deletes the parent thread", async (ctx: DeletionWorld) => {
   // While the fork works there nothing is asked, though it writes the folder another way.
   await deleteFromMenu(ctx, "Other way");
   expect(select(ctx).open).toBe(false);
-  // Nor by a client whose MC removes such worktrees itself.
+  // Nor by a client whose MC removes such worktrees itself, in every project or in this one.
   const { settings } = await ctx.fake!.client.getServerConfig();
-  const storageCleanup = { ...settings.storageCleanup, worktreeOnDelete: true };
-  const own = ctx.fake!.override("getServerConfig", async () => {
-    return { settings: { ...settings, storageCleanup } } as never;
+  const [project] = env(ctx).projects;
+  const rules = { ...settings.storageCleanup, worktreeOnDelete: true };
+  const own = { worktreeCleanup: { mode: "custom", rules } };
+  const asked: unknown[][] = [];
+  const read = ctx.fake!.override("getServerConfig", async (...args) => {
+    asked.push(args);
+    return { settings: { ...settings, storageCleanup: rules } } as never;
   });
   await deleteFromMenu(ctx, "Next idea");
   expect(select(ctx).open).toBe(false);
-  ctx.fake!.override("getServerConfig", own);
+  ctx.fake!.override("getServerConfig", async (...args) => {
+    asked.push(args);
+    return { settings: { ...settings, projectSettingsOverrides: { [project!.id]: own } } } as never;
+  });
+  await deleteFromMenu(ctx, "Last idea");
+  expect(select(ctx).open).toBe(false);
+  // The project's own machine is asked, whichever one this is.
+  const theirs = [project!.workspaceRoot, project!.id];
+  expect(asked).toEqual([theirs, theirs]);
+  ctx.fake!.override("getServerConfig", read);
   await deleteFromMenu(ctx, "Old spike");
 });
 

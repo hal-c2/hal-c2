@@ -3,6 +3,7 @@ import {
   resolveSnoozePresets,
 } from "@hal-c2/client-runtime/state/thread-settled";
 import type { ContextMenuItem, ThreadDirectoriesResult } from "@hal-c2/contracts";
+import { resolveWorktreeCleanup } from "@hal-c2/shared/projectSettings";
 import type { PropertyMap } from "opentui-qml";
 
 import type { TuiClient } from "../connection.ts";
@@ -720,11 +721,16 @@ export function createThreadActions(ctx: ThreadActionsContext) {
           );
         },
       });
-    // "Delete worktrees with deleted threads": its MC removes it, once it is safe to.
+    // "Delete worktrees with deleted threads", the project's own rule first: its MC removes it,
+    // once it is safe to, so keeping it is no answer to offer.
     return () =>
       void client
-        .getServerConfig()
-        .then(({ settings }) => settings.storageCleanup.worktreeOnDelete || ask(), ask);
+        .getServerConfig(project.workspaceRoot, project.id)
+        .then(
+          ({ settings }) =>
+            resolveWorktreeCleanup(settings, project.id as never).worktreeOnDelete || ask(),
+          ask,
+        );
   };
 
   /** The active thread listed after this one, else the one before it; null when it is alone. */
