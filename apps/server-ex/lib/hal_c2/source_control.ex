@@ -278,7 +278,8 @@ defmodule HalC2.SourceControl do
   %{}}` when Bitbucket's description of it cannot be read. It waits
   its turn at `HalC2.SourceControl.HostGate`, as a background read unless `user:
   true` (a request the user made), which goes out while Bitbucket's rate limit pauses
-  the rest. A read's redirect is followed only on the same Bitbucket, a few times.
+  the rest. With `text: true` the answer is no JSON but a text, as a patch is: `{:ok, text}`.
+  A read's redirect is followed only on the same Bitbucket, a few times.
 
   The login is the one for `opts[:host]`, bitbucket.org by default. When the token saved
   for it cannot be read nothing is sent: `{:error, {:failed, why}}`.
@@ -294,11 +295,20 @@ defmodule HalC2.SourceControl do
     headers = if authorization, do: [{"authorization", authorization}], else: []
     timeout = opts[:timeout] || bitbucket_timeout()
     kind = if opts[:user], do: :user, else: :background
+    text? = opts[:text] == true
 
     HostGate.run(
       "bitbucket.org",
       kind,
-      fn -> url |> bitbucket_send(headers, timeout, opts) |> bitbucket_answer(timeout) end,
+      fn ->
+        case bitbucket_send(url, headers, timeout, opts) do
+          {:ok, 200, _headers, text} when text? ->
+            {:answered, {:ok, String.replace_invalid(text)}}
+
+          answer ->
+            bitbucket_answer(answer, timeout)
+        end
+      end,
       &bitbucket_now/0
     )
     |> case do

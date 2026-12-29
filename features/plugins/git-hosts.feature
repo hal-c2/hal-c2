@@ -48,6 +48,20 @@ Feature: Git hosting as bundled plugins
     Then the project's pull requests can be browsed again
     And its linked pull requests and subscriptions are still there
 
+  # Core's git actions go on without the plugin, up to the one step that is the host's.
+  @mc
+  Scenario Outline: No pull request is created on a host whose plugin is off
+    Given a project whose repository is on GitHub
+    When the user turns the "github" plugin off
+    And the user runs "<action>" on a branch with a change
+    Then no pull request is created, and the user is told to turn the "github" plugin on
+    And nothing was committed, pushed or asked of the host
+
+    Examples:
+      | action            |
+      | Create PR         |
+      | Commit, push & PR |
+
   # The gate itself: apps/server-ex/test/hal_c2/pull_requests/wakes_gate_test.exs and
   # apps/server-ex/prop/hal_c2/pull_request_wakes_sweep_prop_test.exs.
   @mc

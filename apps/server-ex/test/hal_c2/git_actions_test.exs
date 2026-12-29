@@ -690,6 +690,76 @@ defmodule HalC2.GitActionsTest do
              run(%{"cwd" => repo, "action" => "create_pr"})
   end
 
+  describe "a pull request on a host whose plugin is off" do
+    setup %{repo: repo} do
+      HalC2.Test.Env.put_app(:home, Path.join(Path.dirname(repo), "home"))
+      HalC2.Test.Env.put_app(:bundled_plugins, [])
+      HalC2.Test.Env.put_app(:bundled_packages, ["github", "forgejo"])
+
+      HalC2.Test.Env.put_app(
+        :bundled_packages_dir,
+        Path.expand("../../../../plugins", __DIR__)
+      )
+
+      HalC2.Test.Env.put_app(:settings_check_ms, nil)
+      start_supervised!(HalC2.Settings)
+      start_supervised!(HalC2.Plugins)
+      git!(repo, ~w(checkout -q -b feature/tax))
+      File.write!(Path.join(repo, "tax.txt"), "tax\n")
+      %{log: fake_gh!(Path.dirname(repo), "[]")}
+    end
+
+    # The remote is only named: nothing may be asked of it.
+    defp on_host!(repo, url), do: git!(repo, ["remote", "set-url", "origin", url])
+
+    defp off!(id), do: assert({:ok, _} = HalC2.Plugins.handle("disable", %{"id" => id}))
+
+    test "is refused before anything is committed, pushed or asked", %{repo: repo, log: log} do
+      off!("github")
+      off!("forgejo")
+      head = git!(repo, ~w(rev-parse HEAD))
+
+      for {url, plugin} <- [
+            {"git@github.com:acme/shop.git", "github"},
+            {"git@codeberg.org:acme/shop.git", "forgejo"},
+            # `gh` is what would be asked of a host nothing tells the kind of.
+            {"git@code.example.test:acme/shop.git", "github"}
+          ],
+          extra <- [
+            %{"action" => "create_pr"},
+            %{"action" => "commit_push_pr", "commitMessage" => "Add the tax"},
+            %{"action" => "commit_push_pr", "featureBranch" => true}
+          ] do
+        on_host!(repo, url)
+        assert {{:error, message}, [event]} = run(Map.put(extra, "cwd", repo))
+
+        assert message ==
+                 "The #{plugin} plugin is off, so a pull request cannot be created. Turn it on in Settings › Plugins."
+
+        assert event["kind"] == "action_failed"
+      end
+
+      assert git!(repo, ~w(rev-parse HEAD)) == head
+      assert git!(repo, ~w(branch --show-current)) == "feature/tax\n"
+      refute File.exists?(log)
+    end
+
+    test "is made while its own plugin is on, and other actions go on without", %{
+      repo: repo,
+      origin: origin
+    } do
+      off!("forgejo")
+      commit = %{"cwd" => repo, "action" => "commit_push_pr", "commitMessage" => "Add the tax"}
+      assert {{:ok, %{"pr" => %{"status" => "created"}}}, _} = run(commit)
+
+      off!("github")
+      File.write!(Path.join(repo, "tax.txt"), "taxes\n")
+      push = %{"cwd" => repo, "action" => "commit_push", "commitMessage" => "Add taxes"}
+      assert {{:ok, %{"push" => %{"status" => "pushed"}}}, _} = run(push)
+      assert git!(origin, ~w(log -1 --format=%s feature/tax)) == "Add taxes\n"
+    end
+  end
+
   # Upstream #15625, hal-c2#3775.
   describe "Create PR beside changed files" do
     setup %{repo: repo} do

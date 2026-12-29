@@ -2793,9 +2793,7 @@ Feature: Reviewing a pull request
     When the author pushes a change to "src/cart.ts"
     Then the file is reported as changed since it was viewed
 
-  # Left for the MC: it does not read a Bitbucket pull request's patch yet, nor keep viewed
-  # marks for one.
-  @backlog @mc
+  @mc
   Scenario: A run of viewed marks reads the host's file versions once
     Given a Bitbucket pull request that changes 40 files
     When the user marks 12 files viewed one after another
@@ -4028,9 +4026,7 @@ Feature: Reviewing a pull request
     Then the thread is open again
   # Upstream #27595: opening a pull request on a host paused by a rate limit failed without sending
   # a request; the reads behind an opened pull request now skip the pause.
-  # Left for the MC: it does not read a Bitbucket pull request's activity yet. Its detail and
-  # checks already go out during the pause.
-  @backlog @mc
+  @mc
   Scenario: A pull request opened while its host is rate-limited still loads
     Given the MC paused its reads of Bitbucket after a rate limit
     When the user opens a pull request on Bitbucket
@@ -4090,6 +4086,7 @@ Feature: Reviewing a pull request
     Then the link opens the destination from the first matching definition in the full text
 
   # Upstream #29784: review guides work for checkouts whose SSH remote is not the web host.
+  # Left for the MC: it writes no review guides yet.
   @backlog @mc @shared
   Scenario: Forgejo review guides recognize a separate SSH host
     Given a project's SSH remote and resolved Forgejo web address use different hosts

@@ -11,7 +11,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestReads do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
-  alias HalC2.PullRequests.Reads
+  alias HalC2.PullRequests.{Reads, SavedReads}
   alias HalC2.Steps.SourceControl.Shared
   alias HalC2.Test.{CallTrace, Fifo, Mc}
   alias HalC2.Test.Mc.World
@@ -277,6 +277,93 @@ defmodule HalC2.Steps.SourceControl.PullRequestReads do
   step "the host is asked both times", context do
     assert [{_, 1}, {_, 1}] = context.pages
     context
+  end
+
+  # --- across a restart ----------------------------------------------------------------
+
+  step "the MC read pull request {int} a few seconds ago", %{args: [number]} = context do
+    context |> saving() |> remembered_before(number)
+  end
+
+  step "a client asks for pull request {int}", %{args: [number]} = context do
+    context = shop(context, number)
+    before = Shared.host_calls(context)
+    {reply, context} = read(context, "its details and checks")
+    Map.merge(context, %{reply: reply, calls: Shared.host_calls(context) - before})
+  end
+
+  step "the MC's folder for remembered pull request reads cannot be used", context do
+    context = context |> saving() |> Shared.clock_at(0)
+    lock_folder()
+    context
+  end
+
+  step "the answer is read and remembered in memory only", context do
+    assert {:ok, first} = context.reply
+    assert context.calls > 0
+    context = Map.put(context, :first, first)
+    assert {0, context} = calls_of_a_read(context)
+
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    {calls, context} = calls_of_a_read(context)
+    assert calls > 0, "it came back from the folder"
+    context
+  end
+
+  # An earlier MC left its reads, and this one can neither remove them nor note that it has
+  # read them, so what it forgets might be read by the next.
+  step "the MC cannot record that pull request {int} changed", %{args: [number]} = context do
+    context = context |> saving() |> remembered_before(number)
+
+    mc =
+      Mc.restart(context.mc, fn ->
+        lock_folder()
+        World.put_app_env(:store_hook, {__MODULE__, :refuse_note, []})
+      end)
+
+    %{context | mc: mc, clients: %{}}
+  end
+
+  @doc "A `:store_hook` under which no note (`HalC2.Store.change_metas/2`) can be changed."
+  def refuse_note(:change_meta, _key), do: raise("the disk is read-only")
+  def refuse_note(_stage, _id), do: :ok
+
+  step "reads of pull requests go to the host instead of being remembered", context do
+    for _ <- 1..2, reduce: context do
+      context ->
+        {calls, context} = calls_of_a_read(context)
+        assert calls > 0, "it came from memory"
+        context
+    end
+  end
+
+  # The scenarios' MC keeps what it read for its next start, as only these need.
+  defp saving(context) do
+    World.put_app_env(:save_pull_request_reads, true)
+    context
+  end
+
+  defp remembered_before(context, number) do
+    context
+    |> shop(number)
+    |> Shared.clock_at(0)
+    |> remember("its details and checks")
+    |> Shared.clock_at(5_000)
+  end
+
+  defp calls_of_a_read(context) do
+    before = Shared.host_calls(context)
+    {reply, context} = read(context, "its details and checks")
+    {Shared.host_calls(context) - before, Map.put(context, :reply, reply)}
+  end
+
+  # A folder that takes no file, nor gives up the one in it.
+  defp lock_folder do
+    dir = SavedReads.dir()
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "other"), "")
+    File.chmod!(dir, 0o500)
+    ExUnit.Callbacks.on_exit(fn -> File.chmod(dir, 0o700) end)
   end
 
   # --- summaries ---------------------------------------------------------------------------

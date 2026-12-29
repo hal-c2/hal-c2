@@ -2403,7 +2403,7 @@ Feature: Browsing pull requests
     When a client asks for it again a moment later
     Then the host is asked again instead of repeating the failure
 
-  @backlog @mc
+  @mc
   Scenario: Reads remembered for a short while survive an MC restart
     Given the MC read pull request 42 a few seconds ago
     When the MC restarts
@@ -2416,14 +2416,14 @@ Feature: Browsing pull requests
     When the user comments on pull request 42
     Then the next read of pull request 42 asks the host
 
-  @backlog @mc
+  @mc
   Scenario: A folder the MC cannot keep remembered reads in falls back to memory
     Given the MC's folder for remembered pull request reads cannot be used
     When a client asks for pull request 42
     Then the answer is read and remembered in memory only
     And no error is shown
 
-  @backlog @mc
+  @mc
   Scenario: Remembered reads are switched off when they cannot be made stale
     Given the MC cannot record that pull request 42 changed
     When the user comments on pull request 42
