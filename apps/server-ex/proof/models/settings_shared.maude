@@ -43,14 +43,18 @@ mod SETTINGS-SHARED is
   op up : Id Id -> Item [ctor] .
   --- A `:share_settings` waiting in an MC's mailbox.
   op share : Id -> Item [ctor] .
-  --- Whose `:gossip` timer fires next.
+  --- Whose `:gossip` timer fires next, or `any`: they fire in any order.
   op turn : Id -> Item [ctor] .
-  --- The clock, each MC's skew from it, the values a write can set, and what is left
-  --- to happen.
-  op time : Nat -> Item [ctor] .
+  op any : -> Id [ctor] .
+  --- The clock and how far it can still go, each MC's skew from it, the values a write
+  --- can set, and what is left to happen.
+  op now : Nat Nat -> Item [ctor] .
   op skew : Id Nat -> Item [ctor] .
   op value : Nat -> Item [ctor] .
-  ops puts faults edits breaks later : Nat -> Item [ctor] .
+  ops puts faults edits breaks : Nat -> Item [ctor] .
+  --- The clock as a write reads it (`clock`).
+  sort Reading .
+  op reading : Nat Nat -> Reading [ctor] .
 
   --- Ghosts, which the code has no part of: per MC, the newest record it has held; the
   --- newest record made anywhere; a write stamped no later than one its MC had held.
@@ -68,7 +72,7 @@ mod SETTINGS-SHARED is
   op {_} : Conf -> Sys [ctor] .
 
   vars N M X Y : Id .
-  vars A A' W W' T K F P E G : Nat .
+  vars A A' W W' T T' K F F' P E G : Nat .
   vars R R' R0 R1 R2 R3 Z : Rec .
   vars Q : Queue .
   vars B H : Bool .
@@ -169,10 +173,11 @@ mod SETTINGS-SHARED is
   --- the record holds stamps nothing, but a document that could not be read is one
   --- the MC holds again.
   crl [put] :
-    { mc(N, true, H, D, R) value(W) time(T) skew(N, K) puts(s P) C }
-    => { made(N, R, R', mc(N, true, false, d(W), R') value(W) time(T) skew(N, K) puts(P)
+    { mc(N, true, H, D, R) value(W) now(T, F) skew(N, K) puts(s P) C }
+    => { made(N, R, R', mc(N, true, false, d(W), R') value(W) now(T', F') skew(N, K) puts(P)
            shareIf(R =/= R', N) C) }
-    if W =/= val(R) or H /\ R' := local(R, W, stamp(T + K, R), N) .
+    if W =/= val(R) or H /\ reading(T, F) => reading(T', F')
+       /\ R' := local(R, W, stamp(T' + K, R), N) .
   op shareIf : Bool Id -> Conf .
   eq shareIf(true, N) = share(N) .
   eq shareIf(false, N) = empty .
@@ -201,11 +206,17 @@ mod SETTINGS-SHARED is
   --- Cluster handle_info :gossip: the records to every connected member. The timers
   --- fire in turn, and only with nothing in flight: records cast sooner are ones the
   --- receiver could merge later, and merge is a join, so earlier or extra copies add
-  --- nothing. A timer of a process that is down does not fire.
+  --- nothing. A timer of a process that is down does not fire. In turn is one order of
+  --- the timers, for the check that every member ends up told; the others let them fire
+  --- in any.
   crl [gossip] :
     { turn(N) mc(N, true, H, D, R) C } => { turn(next(N)) tell(N, R, mc(N, true, H, D, R) C) }
     if quiet(C) .
-  crl [gossip] : { turn(N) C } => { turn(next(N)) C } if quiet(C) /\ not running(N, C) .
+  crl [gossip] : { turn(N) C } => { turn(next(N)) C }
+    if N =/= any /\ quiet(C) /\ not running(N, C) .
+  crl [gossip] :
+    { turn(any) mc(N, true, H, D, R) C } => { turn(any) tell(N, R, mc(N, true, H, D, R) C) }
+    if quiet(C) .
   op next : Id -> Id .
   eq next(a) = b .
   eq next(b) = c .
@@ -243,9 +254,10 @@ mod SETTINGS-SHARED is
   --- settings.json changes while its MC is down: edited by hand or by an MC from before
   --- shared settings, a put that crashed between the document and its record, or a
   --- write cut short.
-  rl [edit] :
-    { mc(N, false, H, D, R) value(W) time(T) skew(N, K) edits(s E) C }
-    => { mc(N, false, H, edited(W, T + K), R) value(W) time(T) skew(N, K) edits(E) C } .
+  crl [edit] :
+    { mc(N, false, H, D, R) value(W) now(T, F) skew(N, K) edits(s E) C }
+    => { mc(N, false, H, edited(W, T' + K), R) value(W) now(T', F') skew(N, K) edits(E) C }
+    if reading(T, F) => reading(T', F') .
   rl [edit] :
     { mc(N, false, H, D, R) breaks(s G) C } => { mc(N, false, H, garbled, R) breaks(G) C } .
 
@@ -257,31 +269,41 @@ mod SETTINGS-SHARED is
   rl [edit] :
     { mc(N, true, H, D, R) breaks(s G) C } => { mc(N, true, true, garbled, R) breaks(G) C } .
 
-  rl [clock] : time(T) later(s F) => time(s T) later(F) .
+  --- Time passes. Only a write and an edit read the clock, so it goes on just before one
+  --- of them does: at any other moment it changes nothing another step sees. With neither
+  --- left to come nothing reads it, and with nothing down, nor to go down, no edit comes:
+  --- states that differ only there are one.
+  rl [clock] : reading(T, s F) => reading(s T, F) .
+  ceq { puts(0) edits(0) now(T, F) C } = { puts(0) edits(0) now(0, 0) C }
+    if T + F =/= 0 .
+  ceq { faults(0) edits(s E) C } = { faults(0) edits(0) C } if not down(C) .
+  op down : Conf -> Bool .
+  eq down(mc(N, false, H, D, R) C) = true .
+  eq down(C) = false [owise] .
 
   rl [pick] : law(R1, R2, R3, s K) pool(R & Pl) => law(R2, R3, R, K) pool(R & Pl) .
 
   --- states -------------------------------------------------------------------------
 
   --- a and b running (and c in three), connected, nothing set or recorded yet; b's
-  --- clock (and c's) runs ahead of a's. Then puts, faults, edits, documents broken and
-  --- clock steps to come.
-  ops two three : Nat Nat Nat Nat Nat -> Sys .
+  --- clock (and c's) runs ahead of a's. First whose gossip is due, or `any`; then puts,
+  --- faults, edits, documents broken and clock steps to come.
+  ops two three : Id Nat Nat Nat Nat Nat -> Sys .
   op values : -> Conf .
   eq values = value(0) value(1) value(2) .
-  eq two(P, F, E, G, T) =
+  eq two(X, P, F, E, G, T) =
        { mc(a, true, false, d(0), none) mc(b, true, false, d(0), none)
          heard(a, none) heard(b, none) newest(none)
          link(a, b) ch(a, b, nothing) ch(b, a, nothing) skew(a, 0) skew(b, 1)
-         values turn(a) time(1) puts(P) faults(F) edits(E) breaks(G) later(T) } .
-  eq three(P, F, E, G, T) =
+         values turn(X) now(1, T) puts(P) faults(F) edits(E) breaks(G) } .
+  eq three(X, P, F, E, G, T) =
        { mc(a, true, false, d(0), none) mc(b, true, false, d(0), none)
          mc(c, true, false, d(0), none)
          heard(a, none) heard(b, none) heard(c, none) newest(none)
          link(a, b) link(a, c) link(b, c)
          ch(a, b, nothing) ch(b, a, nothing) ch(a, c, nothing) ch(c, a, nothing)
          ch(b, c, nothing) ch(c, b, nothing) skew(a, 0) skew(b, 1) skew(c, 2)
-         values turn(a) time(1) puts(P) faults(F) edits(E) breaks(G) later(T) } .
+         values turn(X) now(1, T) puts(P) faults(F) edits(E) breaks(G) } .
 
   --- Three records to draw for the laws, from no record and every record at 1 or 2, by
   --- a or b, of an unset or either value.
