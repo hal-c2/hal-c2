@@ -795,7 +795,7 @@ Feature: The HAL-C2 MCP server agents receive
 
   # Upstream #24809: a one-use reference cannot feed a shell CLI, so agents asked for tokens in
   # chat instead; a secret can now be delivered as a private file the agent's commands read.
-  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: An agent asks for a secret its shell commands can read from a private file
     Given an agent needs a token for a command-line tool
     When it asks for a secret to be delivered as a file
@@ -805,7 +805,7 @@ Feature: The HAL-C2 MCP server agents receive
     And the transcript never holds the value
 
   # Upstream #33157: a sign-in link in the card's reason could not be clicked, and one in a note was summarized away.
-  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @mobile
+  @backlog-desktop @backlog-mobile @mc @shared @mobile
   Scenario: A secret card shows the agent's sign-in link as a button
     Given an agent signing a CLI in asks for the code with the sign-in address "https://auth.example.com/device"
     Then the card offers "Open auth.example.com"
@@ -831,7 +831,7 @@ Feature: The HAL-C2 MCP server agents receive
     And the agent gets only its one-use reference
 
   # Upstream #31670: a retry after unlocking reads the reference again without a Settings refresh.
-  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: A secret card answered with a reference that cannot be read stays open
     Given an agent asks for a secret
     When the user answers the card with a reference that "Work" cannot read
@@ -899,7 +899,7 @@ Feature: The HAL-C2 MCP server agents receive
 
   # Upstream #30805: agents bundled several credentials into one card whose single-line
   # field collapsed them; the tool now takes one secret per request.
-  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: An agent needing several credentials asks for each on its own card
     Given an agent needs three credentials the user copied as three lines
     When it asks the user for them
@@ -907,7 +907,7 @@ Feature: The HAL-C2 MCP server agents receive
     And a single request naming more than one value is refused
 
   # Upstream #26145: a long link in the reason ran off the card and could not be copied whole.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A long link in a secret card's reason can be read and copied whole
     Given an agent asks for a secret with a reason holding a long dashboard link
     When the user looks at the card

@@ -119,6 +119,10 @@ const PALETTE: Record<string, string> = {
   "composer.optionsPicker.toggle": "composer.optionsPicker.toggle",
   "composer.reference.remove": "composer.reference.remove",
   "userInput.skill.remove": "userInput.skill.remove",
+  "userInput.signIn.open": "userInput.signIn.open",
+  "userInput.reference": "userInput.reference",
+  // Tab goes to the request a click on its label shows.
+  "userInput.card.show": "userInput.nextQuestion",
   "composer.context.remove": "composer.context.remove",
   "composer.citation.remove": "composer.citation.remove",
   "composer.fallback.useDefault": "composer.fallback.useDefault",

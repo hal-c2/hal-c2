@@ -15,7 +15,7 @@ export interface QuestionLines {
 }
 
 /**
- * A question on at most `QUESTION_ROWS` rows of `width` cells, its line breaks kept; one with more
+ * A question on at most `most` rows of `width` cells, its line breaks kept; one with more
  * to say ends in an ellipsis. On a card that reads right to left (`rtl`) it takes no more cells
  * than its widest row, so it stands on the right whichever way it reads itself.
  */
@@ -24,10 +24,11 @@ export function questionLines(
   width: number,
   rtl: boolean,
   palette: Palette,
+  most = QUESTION_ROWS,
 ): QuestionLines {
   const lines: TimelineLine[] = [];
   let widest = 1;
-  let left = QUESTION_ROWS;
+  let left = most;
   let cut = false;
   const blocks = markdownBlockLines(linkifyTimelineUrls(question.trimEnd()), palette, width);
   for (const [at, block] of blocks.entries()) {

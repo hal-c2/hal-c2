@@ -1031,7 +1031,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly respondUserInput: (
     threadId: ThreadId,
     requestId: string,
-    answers: Record<string, string | string[]>,
+    /** A secret card's answer may name where a secret provider keeps it. */
+    answers: Record<
+      string,
+      string | string[] | { readonly provider: string; readonly reference: string }
+    >,
     /** The records the answers' context links name. */
     context?: OrchestrationMessageContext,
     /** The files on each question's answer, uploaded before. */
