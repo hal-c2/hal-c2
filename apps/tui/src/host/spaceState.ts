@@ -1265,9 +1265,12 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   };
 
   /** The comments' rows, each thread together; `where` is said of every comment that starts one. */
-  const commentRows = (comments: ReadonlyArray<SpaceComment>, where = ""): TuiSpaceRow[] => {
-    const agent = agentOfPage(pageId);
-    return commentThreads(comments).flatMap(({ comment, answer }) => {
+  const commentRows = (
+    comments: ReadonlyArray<SpaceComment>,
+    agent: SpacePageAgent | undefined,
+    where = "",
+  ): TuiSpaceRow[] =>
+    commentThreads(comments).flatMap(({ comment, answer }) => {
       const key = `comment:${comment.id}`;
       const active = selected.page === key;
       const resolved = comment.resolvedAt !== null;
@@ -1290,7 +1293,6 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         first: index === 0,
       }));
     });
-  };
 
   /** The path of the file the page in the history is, for its versions read from it. */
   const fileOfHistory = () => {
@@ -1587,12 +1589,13 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       id,
       new Set(blocks.flatMap((block) => (sections.hidden.has(block.id) ? [] : [block.id]))),
     );
+    const agent = agentOfPage(pageId);
     for (const [index, block] of blocks.entries()) {
       if (sections.hidden.has(block.id)) continue;
       const drawn = blockRows(block, items[index], sections.at.get(block.id));
       rows.push(...decorateHighlighted(drawn, block.id));
       for (const draft of unsaved.get(block.id) ?? []) rows.push(draftRow(draft));
-      rows.push(...commentRows(said.get(block.id) ?? []));
+      rows.push(...commentRows(said.get(block.id) ?? [], agent));
     }
     for (const draft of unsaved.get("") ?? []) rows.push(draftRow(draft));
     const onPage = comments.filter((comment) => comment.blockId === null);
@@ -1603,8 +1606,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     );
     if (onPage.length + orphaned.length > 0) {
       rows.push(label("Comments"));
-      rows.push(...commentRows(onPage));
-      rows.push(...commentRows(orphaned, " · on a block no longer on this page"));
+      rows.push(...commentRows(onPage, agent));
+      rows.push(...commentRows(orphaned, agent, " · on a block no longer on this page"));
     }
     return rows;
   };

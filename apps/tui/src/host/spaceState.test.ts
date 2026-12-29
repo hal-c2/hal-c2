@@ -1113,6 +1113,9 @@ describe("a deck's agent", () => {
     const t = onPitch(asked());
     t.controller.dispatch("space.newDeckOrStopAgent", {});
     expect(sent(t, "space.deck.stopAgent")).toEqual([{ spaceId: "s1", deckId: "d1" }]);
+    t.controller.dispatch("space.pressMessage", {});
+    expect(t.opened).toEqual(["t1"]);
+    t.controller.dispatch("space.open", {});
     t.send("space:s1", events([11, "deckAgent", "d1", { d: true }]));
     t.controller.dispatch("space.newDeckOrStopAgent", {});
     expect(sent(t, "space.deck.stopAgent")).toHaveLength(1);

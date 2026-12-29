@@ -416,7 +416,8 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       {
         keys: "A · s · o · z",
-        description: "Spaces: ask an agent about a page · stop it · open its thread · clear it",
+        description:
+          "Spaces: ask an agent about a page or a deck · stop it · open its thread · clear it",
         chords: ["shift+a", "s", "o", "z"],
       },
       {
