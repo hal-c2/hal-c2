@@ -99,11 +99,14 @@ const asked = (ctx: World, id: string, kind = "command", fields: Fields = {}) =>
   ...fields,
 });
 
-step("the agent is waiting for the user to approve a command", async (ctx: AlertWorld) => {
-  await workUnseen(ctx, ABOUT);
-  await send(ctx, [ABOUT, { pendingRuntimeRequest: asked(ctx, "ask-1") }]);
-  expect(told(ctx)).toEqual([`Approval needed · ${ABOUT}`]);
-});
+step(
+  "an agent out of view is waiting for the user to approve a command",
+  async (ctx: AlertWorld) => {
+    await workUnseen(ctx, ABOUT);
+    await send(ctx, [ABOUT, { pendingRuntimeRequest: asked(ctx, "ask-1") }]);
+    expect(told(ctx)).toEqual([`Approval needed · ${ABOUT}`]);
+  },
+);
 
 step("the agent replaces it with a new request", (ctx: AlertWorld) =>
   send(ctx, [ABOUT, { pendingRuntimeRequest: asked(ctx, "ask-2") }]),

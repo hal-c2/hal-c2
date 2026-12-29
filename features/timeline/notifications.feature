@@ -228,7 +228,7 @@ Feature: Alerts when a thread needs the user
   # Upstream #32719: a new request that replaced a pending one sent no notification.
   @shared @backlog-desktop @backlog-mobile
   Scenario: A request that replaces a pending one notifies the user
-    Given the agent is waiting for the user to approve a command
+    Given an agent out of view is waiting for the user to approve a command
     When the agent replaces it with a new request
     Then the user is notified of the new request
 
