@@ -2707,20 +2707,8 @@ defmodule HalC2.Steps.Settings.Storage do
 
   # A provider session for `thread_id`, as a live runtime registers it, until the scenario ends.
   defp live_session(thread_id) do
-    test = self()
-
-    pid =
-      spawn(fn ->
-        {:ok, _} = Registry.register(HalC2.Codex.Registry, thread_id, nil)
-        send(test, :registered)
-        Process.sleep(:infinity)
-      end)
-
-    receive do
-      :registered -> :ok
-    after
-      5_000 -> flunk("the session did not register")
-    end
+    {:ok, pid} =
+      Agent.start(fn -> {:ok, _} = Registry.register(HalC2.Codex.Registry, thread_id, nil) end)
 
     ExUnit.Callbacks.on_exit(fn -> Process.exit(pid, :kill) end)
     pid
