@@ -788,7 +788,7 @@ Feature: Connection health
     Given "studio" has been unavailable for 20 seconds
     When the user chooses to disconnect it from the thread's notice
     Then "studio" is switched off in connections
-    And its threads are hidden
+    And the threads from "studio" are hidden
     And the user is taken to the home screen
 
   @desktop

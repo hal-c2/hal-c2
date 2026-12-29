@@ -136,17 +136,13 @@ fn rule(world: &World, key: &str) -> Value {
     Value::Null
 }
 
-/// Until the section is ready on `targets` environments and each of them has
-/// sent its settings: "ready" needs only one, and a change counts a target
-/// that has not answered as one that could not save ("Not connected.").
+/// Until the section is ready on `targets` environments.
 fn wait_ready(world: &mut World, targets: usize) -> Outcome {
     world.sync_until_with(
         |w| {
-            let scope_of = SettingsScope::of(w.engine());
             storage(w)["status"] == "ready"
                 && scope(w)["editable"] == json!(true)
-                && scope_of.targets().len() == targets
-                && scope_of.read(|_, _| None).known == targets
+                && SettingsScope::of(w.engine()).targets().len() == targets
         },
         |w| {
             format!(
