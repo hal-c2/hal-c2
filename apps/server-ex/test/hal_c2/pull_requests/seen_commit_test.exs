@@ -53,14 +53,18 @@ defmodule HalC2.PullRequests.SeenCommitTest do
     host |> Pull.ref() |> Map.merge(input) |> Map.merge(more) |> PullRequests.run_action()
   end
 
+  defp versions_asked,
+    do: for({"glab", asked} <- Pull.state().asked, asked =~ "blobs(", do: asked)
+
   defp mark(host, files, seen) do
     files = for {path, viewed} <- files, do: %{"path" => path, "viewed" => viewed}
     input = %{"files" => files, "expectedHeadSha" => seen}
     host |> Pull.ref() |> Map.merge(input) |> PullRequests.set_files_viewed()
   end
 
-  defp marks(host) do
-    {:ok, nil} = PullRequests.invalidate(%{})
+  # `forgotten` is what a client asks to have read again first.
+  defp marks(host, forgotten \\ %{}) do
+    {:ok, nil} = PullRequests.invalidate(forgotten)
     assert {:ok, %{"files" => files}} = PullRequests.files_viewed(Pull.ref(host))
 
     for %{"state" => state} = file when state != "unviewed" <- files,
@@ -292,6 +296,29 @@ defmodule HalC2.PullRequests.SeenCommitTest do
                  "README.md" => "viewed",
                  "docs/tax.md" => "dismissed"
                }
+    end
+
+    test "asks GitLab for a file's version once for each commit" do
+      start_supervised!(HalC2.PullRequests.Reads)
+      again = %{"filesViewedOnly" => true}
+      assert {:ok, nil} = mark("gitlab", [{"lib/tax.ex", true}], Pull.commit(2))
+      assert {:ok, nil} = mark("gitlab", [{"README.md", true}], Pull.commit(2))
+      assert marks("gitlab", again) == %{"lib/tax.ex" => "viewed", "README.md" => "viewed"}
+      assert [first, second] = versions_asked()
+      assert first =~ "lib/tax.ex"
+      refute second =~ "lib/tax.ex"
+
+      # The versions of the head before say nothing of a new one.
+      Pull.push(%{"lib/tax.ex" => "t3"})
+      assert marks("gitlab", again) == %{"lib/tax.ex" => "dismissed", "README.md" => "viewed"}
+      assert length(versions_asked()) == 3
+    end
+
+    test "asks GitLab again for a file the commit was said not to have" do
+      start_supervised!(HalC2.PullRequests.Reads)
+      assert {:ok, nil} = mark("gitlab", [{"lib/gone.ex", true}], Pull.commit(1))
+      assert marks("gitlab", %{"filesViewedOnly" => true}) == %{"lib/gone.ex" => "viewed"}
+      assert length(versions_asked()) == 2
     end
 
     test "is not marked on GitLab when it cannot say what that commit had" do
