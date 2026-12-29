@@ -378,6 +378,83 @@ defmodule HalC2.GoalCommandTest do
     end
   end
 
+  # The MC compacts a long idle Claude thread before the user's message, which waits for it.
+  describe "on a long idle Claude thread" do
+    setup %{tmp_dir: dir} = context do
+      how = Path.join(dir, "compact")
+      HalC2.Test.Env.put_system("FAKE_CLAUDE_COMPACT_FILE", how)
+      HalC2.Test.Env.put_system("FAKE_CLAUDE_PROMPT_LOG", Path.join(dir, "prompts.log"))
+      tid = thread(context, "claudeAgent")
+      send_message(tid, "hello cache 1h")
+      await_runs(tid, ["completed"])
+      idle(tid)
+      File.write!(how, "hold")
+      %{tid: tid, prompts: Path.join(dir, "prompts.log")}
+    end
+
+    test "goals sent while it compacts wait for the user's message, and the last one stands",
+         %{tid: tid} = context do
+      send_message(tid, "Carry on", %{"compactFirst" => true})
+      [_, compaction, _] = await_runs(tid, ["completed", "running", "queued"])
+      assert HalC2.Orchestration.Compact.idle?(compaction["userMessageId"])
+
+      goals = ["/goal make it build", "/goal clear", "/goal make the tests pass"]
+      for text <- goals, do: send_message(tid, text)
+      assert queue(tid) == ["Carry on" | goals]
+      assert %{"status" => "running"} = running = runs(tid) |> Enum.at(1) |> elem(1)
+      refute Map.has_key?(running, "steeredByRunId")
+
+      compacted(tid)
+      await(tid, fn _ -> goal(tid)["objective"] == "make the tests pass" end)
+
+      # The clear may be over before the goal after it takes its turn.
+      assert [_, {"/compact", compacted}, {"Carry on", carried}, {_, built}, {_, _}, {last, _}] =
+               runs(tid)
+
+      assert {"completed", "completed", "interrupted", "/goal make the tests pass"} ==
+               {compacted["status"], carried["status"], built["status"], last}
+
+      assert Enum.count(prompts(context), &(&1 == "Carry on")) == 1
+    end
+
+    test "a goal sent now from the queue stops the compaction and keeps the user's message",
+         %{tid: tid} = context do
+      send_message(tid, "Carry on", %{"compactFirst" => true})
+      await_runs(tid, ["completed", "running", "queued"])
+
+      send_message(tid, "/goal make the tests pass")
+      assert {:ok, _} = promote(tid, "/goal make the tests pass")
+      await_runs(tid, ~w(completed interrupted running queued))
+      assert {"Carry on", waits} = List.last(runs(tid))
+      refute waits["queueHeld"]
+
+      send_message(tid, "/goal clear")
+      await_runs(tid, ~w(completed interrupted interrupted completed completed))
+      assert Enum.count(prompts(context), &(&1 == "Carry on")) == 1
+    end
+
+    test "a new goal has it compacted first, as a message does", %{tid: tid} do
+      send_message(tid, "/goal make the tests pass", %{"compactFirst" => true})
+      [_, compaction, _] = await_runs(tid, ["completed", "running", "queued"])
+      assert HalC2.Orchestration.Compact.idle?(compaction["userMessageId"])
+      compacted(tid)
+      await_runs(tid, ["completed", "completed", "running"])
+      await(tid, fn _ -> goal(tid)["objective"] == "make the tests pass" end)
+    end
+
+    # Claude reads nothing of the history for them.
+    test "looking at a goal or clearing it is answered at once", %{tid: tid} do
+      for text <- ["/goal", "/goal clear"] do
+        idle(tid)
+        send_message(tid, text, %{"compactFirst" => true})
+        before = length(runs(tid)) - 1
+        await_runs(tid, List.duplicate("completed", before + 1))
+      end
+
+      assert ["hello cache 1h", "/goal", "/goal clear"] = Enum.map(runs(tid), &elem(&1, 0))
+    end
+  end
+
   # --- helpers ----------------------------------------------------------------------
 
   defp thread(%{work: work}, instance \\ "codex") do
@@ -479,6 +556,41 @@ defmodule HalC2.GoalCommandTest do
 
     [{_, %{"status" => "preparing", "id" => id}}] = runs(tid)
     id
+  end
+
+  # As if the thread had done nothing for two hours.
+  defp idle(tid) do
+    ago = HalC2.Projection.JS.iso(System.system_time(:millisecond) - 2 * 3_600_000)
+
+    HalC2.Streams.transact(tid, :thread, fn state ->
+      runs =
+        for %{"id" => id} <- StreamState.list(state, "run"),
+            do: Orchestration.upsert(state, "run", id, &Map.put(&1, "completedAt", ago))
+
+      turns =
+        for %{"id" => id, "tokenUsage" => %{}} <- StreamState.list(state, "provider-turn") do
+          Orchestration.upsert(
+            state,
+            "provider-turn",
+            id,
+            &put_in(&1, ["tokenUsage", "promptCacheExpiresAt"], ago)
+          )
+        end
+
+      {Enum.reject(runs ++ turns, &is_nil/1), :ok}
+    end)
+  end
+
+  # Claude ends the compaction it was held at.
+  defp compacted(tid) do
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, tid)
+    %{session: session} = :sys.get_state(pid)
+    result = %{"type" => "result", "subtype" => "success", "is_error" => false, "result" => ""}
+    send(pid, {:claude, session, {:message, Map.put(result, "local_command", "compact")}})
+  end
+
+  defp prompts(%{prompts: log}) do
+    for line <- log |> File.read!() |> String.split("\n", trim: true), do: String.trim(line, "\"")
   end
 
   # Claude's Stop hook finds the goal unmet in the running turn, and Claude goes on.

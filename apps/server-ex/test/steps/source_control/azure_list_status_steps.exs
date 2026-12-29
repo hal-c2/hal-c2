@@ -50,8 +50,9 @@ defmodule HalC2.Steps.SourceControl.AzureListStatus do
     |> Map.put(:az, %{id: project.id, root: project.root})
   end
 
-  defp listing(context, state \\ "open") do
-    {reply, context} = World.call(context, "pullRequests.list", %{"state" => state})
+  defp listing(context, filters \\ %{}) do
+    input = Map.put(filters, "state", "open")
+    {reply, context} = World.call(context, "pullRequests.list", input)
     Map.put(context, :reply, reply)
   end
 
@@ -71,6 +72,8 @@ defmodule HalC2.Steps.SourceControl.AzureListStatus do
     own = if opened == "opened a", do: [raw(1)], else: []
     [org, project, "_git", name] = String.split(repository, "/") |> Enum.drop(1)
 
+    # Somebody else's is open there too.
+    hubot = raw(2, %{"createdBy" => %{"uniqueName" => "hubot", "displayName" => "hubot"}})
     web = "https://dev.azure.com/#{org}/#{project}/_git/#{name}"
 
     context
@@ -81,13 +84,21 @@ defmodule HalC2.Steps.SourceControl.AzureListStatus do
         "exit" => 1,
         "stderr" => "ERROR: Please run 'az login' to setup account.\n"
       },
-      %{"cmd" => "az", "args" => ["repos pr list", "--status active"], "stdout" => own},
+      %{
+        "cmd" => "az",
+        "args" => ["repos pr list", "--status active"],
+        "stdout" => own ++ [hubot]
+      },
       %{"cmd" => "az", "args" => ["--creator me"], "stdout" => own}
     ])
     |> Map.put(:az_web, web)
   end
 
   step "the user's own pull request is under Authored", context do
+    assert context |> entries() |> Enum.map(& &1["number"]) |> Enum.sort() == [1, 2]
+
+    context = listing(context, %{"involvement" => "authored"})
+    assert {:ok, %{"viewers" => %{"dev.azure.com" => "monalisa"}}} = context.reply
     assert [%{"number" => 1, "author" => %{"login" => "monalisa"}}] = entries(context)
     context
   end

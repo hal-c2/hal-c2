@@ -71,14 +71,17 @@ defmodule HalC2.Orchestration do
   @internal_command_fields ~w(flowId flowIds fromFlow originRunId originRunIds scheduledTaskId
                               delegatedCompletion resent providerWake notification resumedRunId
                               usageLimitContinuationOfRunId restartContinuationRetryOfRunId
-                              idleCompactionOfRunId lineage contextChecked joinOnly)
+                              idleCompactionOfRunId idleCompaction lineage contextChecked
+                              joinOnly)
   # Message ids only the MC mints: a flow step's and a restart's continuation, whose
-  # runs flows also read their origin from.
+  # runs flows also read their origin from, and an idle thread's compaction, whose runs
+  # are told of nowhere (`HalC2.Orchestration.Compact.idle?/1`).
   @internal_message_ids [
     "flow-prompt:",
     "flow-report:",
     "flow-message:",
-    "message:restart-continuation:"
+    "message:restart-continuation:",
+    "idle-compact:"
   ]
   # Commands only the MC sends itself: a client's gets the answer an unknown one does.
   @internal_commands ~w(thread.title.regeneration.complete)
@@ -5708,10 +5711,11 @@ defmodule HalC2.Orchestration do
   """
   # The MC's compaction of an idle Claude thread goes out only while the run it was for
   # still rests there: a message, or a delegated result's turn, that started in the
-  # meantime ends it (upstream #33863).
+  # meantime ends it (upstream #33863). It wakes nothing: the thread stays as the user
+  # left it (`woken/4`).
   def decide_dispatch(state, thread_id, %{"idleCompactionOfRunId" => run_id} = command) do
     if HalC2.Claude.IdleCompaction.still_idle?(state, run_id),
-      do: decide_dispatch(state, thread_id, Map.delete(command, "idleCompactionOfRunId")),
+      do: decide_message(state, thread_id, Map.delete(command, "idleCompactionOfRunId")),
       else: {[], {:error, "Thread #{thread_id} is no longer idle since run #{run_id}."}}
   end
 
@@ -6255,10 +6259,14 @@ defmodule HalC2.Orchestration do
              positions = Enum.reject(first_in_queue(state, queued_id), &is_nil/1)
 
              # Held or not, the message runs once the turn it stops ends.
-             case steered_by(state, target_id, queued_id) do
-               nil -> positions
-               steered -> [steered | positions] ++ [unheld(state, positions, queued_id)]
-             end
+             changes =
+               case steered_by(state, target_id, queued_id) do
+                 nil -> positions
+                 steered -> [steered | positions] ++ [unheld(state, positions, queued_id)]
+               end
+
+             # One of the goals that wait for a compaction (`goal_stops/4`) may be sent now.
+             keep_chain(state, Enum.reject(changes, &is_nil/1), [queued_id])
            end) do
       restart_target(thread_id, target_id)
       {:ok, result}
@@ -6480,6 +6488,7 @@ defmodule HalC2.Orchestration do
     |> Map.merge(
       Map.take(command, [
         "freshSession",
+        "idleCompaction",
         "delegatedCompletion",
         "providerWake",
         "notification",
@@ -6930,6 +6939,7 @@ defmodule HalC2.Orchestration do
       }
     )
     |> with_context(message)
+    |> Map.merge(Map.take(message, ["idleCompaction"]))
   end
 
   # An unarchive commits holding the thread's archive lease, so it waits for an
@@ -7650,14 +7660,16 @@ defmodule HalC2.Orchestration do
 
   # When the run the thread's row shows finished (`latestRunCompletedAt`), or, while a
   # newer one runs, the newest run before it that finished. Runs held and never started,
-  # and those cancelled before they started, are passed over, as the row passes over them:
+  # those cancelled before they started and the MC's own compactions of an idle thread
+  # (upstream #25286) are passed over, as the row passes over them:
   # a cancelled one has a `completedAt` no client shows.
   defp latest_finished(runs) do
     HalC2.Projection.Shell.latest_run(runs)["completedAt"] ||
       runs
       |> Enum.reject(
         &(HalC2.Projection.Shell.held_never_started?(&1) or
-            HalC2.Projection.Shell.cancelled_unstarted?(&1))
+            HalC2.Projection.Shell.cancelled_unstarted?(&1) or
+            HalC2.Projection.Shell.quiet_compaction?(&1))
       )
       |> Enum.map(& &1["completedAt"])
       |> Enum.filter(&is_binary/1)
@@ -7904,6 +7916,7 @@ defmodule HalC2.Orchestration do
       |> StreamState.list("message")
       |> Enum.filter(
         &(&1["role"] == "user" and &1["id"] not in cancelled and
+            not HalC2.Orchestration.Compact.idle?(&1["id"]) and
             not HalC2.AgentSessions.imported?(state, &1))
       )
       |> Enum.max_by(&(JS.epoch_ms(&1["updatedAt"]) || 0), fn -> nil end)
@@ -8928,6 +8941,9 @@ defmodule HalC2.Orchestration do
       command["joinOnly"] == true ->
         {[], @not_joined}
 
+      compaction = compacts_first(state, thread, command) ->
+        compact_then_send(state, thread, runs, command, compaction)
+
       true ->
         {released, released_state} = release(state, thread, command)
         awaits_worktree = AwaitedWorktree.missing?(state, thread)
@@ -9007,18 +9023,25 @@ defmodule HalC2.Orchestration do
   # (`steer_prepared/2`). That is the run itself while its workspace is prepared, or the
   # last goal command already waiting to take over, so goal commands act in the order sent
   # and the last one stands. A compaction, a sign-out and a provider that cannot be
-  # interrupted are left to finish.
+  # interrupted are left to finish: a goal waits behind what the queue has, the user's
+  # message the MC compacts an idle thread for (`compact_then_send/5`) first of all, and
+  # one sent straight after another goal takes that one over.
   defp goal_stops(state, active, goal, run_id) do
     target = active && StreamState.fetch(state, "message", active["userMessageId"])
     instance = active["providerInstanceId"] || "codex"
 
-    if active != nil and goal != nil and maintenance(target || %{}) == nil and
+    if active != nil and goal != nil and
          match?({:ok, _}, HalC2.Orchestration.CommandPolicy.decide_steering(instance, true)) do
       last = last_goal(state, active, [run_id])
+      finishes? = last == active and maintenance(target || %{}) != nil
+
+      # One sent, not one sent now from the queue, which goes first.
+      last = if finishes? and run_id == nil, do: List.last(queued_runs(state)), else: last
       # A queued one is judged as the turn it will be.
-      turn = if last == active, do: active, else: Map.put(last, "status", "running")
+      turn = if last == active, do: active, else: last && Map.put(last, "status", "running")
 
       cond do
+        finishes? and not (last != nil and queued_goal?(state, last)) -> nil
         not GoalCommand.stops?(state, turn, goal) -> nil
         last != active or active["status"] == "preparing" -> {:after, last["id"]}
         true -> {:stop, active["id"]}
@@ -9196,6 +9219,31 @@ defmodule HalC2.Orchestration do
       {:stop, active_id} -> [steered_by(state, active_id, run_id) | positions]
       _ -> positions
     end
+  end
+
+  # The compaction the MC runs before the user's message on a long idle Claude thread
+  # (`HalC2.Claude.IdleCompaction.before_message/4`), or nil: only a message the user sends
+  # to start a turn now, so with none in the queue, held or not, has one.
+  defp compacts_first(state, thread, command) do
+    if command["compactFirst"] == true and sent_by_user?(command) and
+         command["resumedRunId"] == nil and queued_runs(state) == [] and
+         not AwaitedWorktree.missing?(state, thread),
+       do:
+         HalC2.Claude.IdleCompaction.before_message(
+           state,
+           command,
+           message_instance(thread, command),
+           System.system_time(:millisecond)
+         )
+  end
+
+  # Starts `compaction` with the message queued behind it, decided as one. The message goes
+  # on once the compaction ends, failed too, as any queued message does; a Stop holds it.
+  defp compact_then_send(state, thread, runs, command, compaction) do
+    {queued, {:ok, :queued}} = queue_run(state, thread, runs, command, nil)
+    state = applied(state, queued)
+    {changes, result} = new_run(state, thread, StreamState.list(state, "run"), compaction)
+    {queued ++ changes, result}
   end
 
   # A continuation the limit recovery decided on (`usageLimitContinuationOfRunId`), a

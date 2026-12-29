@@ -984,6 +984,19 @@ for line in sys.stdin:
         lifecycle("started")
         send({"type": "system", "subtype": "status", "status": "compacting", "session_id": session, "uuid": f"compacting-{turn}"})
         continue
+    # FAKE_CLAUDE_COMPACT_FILE: while that file is there its text says what becomes of a
+    # "/compact": "hold" stays at it, "fail" gives it up on its own.
+    how = os.environ.get("FAKE_CLAUDE_COMPACT_FILE")
+    how = open(how).read().strip() if how and os.path.exists(how) else ""
+    if command == "/compact" and how in ("hold", "fail"):
+        lifecycle("started")
+        send({"type": "system", "subtype": "status", "status": "compacting", "session_id": session, "uuid": f"compacting-{turn}"})
+        if how == "fail":
+            send({"type": "system", "subtype": "status", "status": None, "compact_result": "failed", "compact_error": "Prompt is too long", "session_id": session})
+            send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": "", "local_command": "compact", "session_id": session,
+                  **({"user_message_uuids": [msg["uuid"]]} if msg.get("uuid") else {})})
+            lifecycle("completed")
+        continue
     if command == "/compact":
         lifecycle("started")
         send({"type": "system", "subtype": "compact_boundary", "session_id": session, "uuid": f"compact-{turn}",

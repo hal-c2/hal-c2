@@ -15,7 +15,8 @@ defmodule HalC2.GoalCommandPropTest do
   any goal command queued on purpose or sent by a scheduled task does. Commands sent while
   the stop is on its way act one after the other in the order sent, so the last one stands,
   also once one of them is taken out, edited or moved: the rest go on in the queue's order.
-  A restart in between leaves them first in the held queue, in that order, and the resumed
+  A compaction is left to finish, with what is sent meanwhile behind what already waits,
+  unless a goal is sent now from the queue. A restart in between leaves them first in the held queue, in that order, and the resumed
   queue goes on as it would have. The thread shows the goal that results.
 
   Turns run on the fake app-server in `test/support/fake_codex.py`. Every message says
@@ -157,6 +158,7 @@ defmodule HalC2.GoalCommandPropTest do
         if(state.slow, do: [{4, {:call, __MODULE__, :quick, []}}], else: []) ++
         if(run && not state.slow, do: [{2, {:call, __MODULE__, :stop, []}}], else: []) ++
         if(ends?(state), do: [{4, {:call, __MODULE__, :finish, []}}], else: []) ++
+        if(compactable?(state), do: [{4, {:call, __MODULE__, :compacting, []}}], else: []) ++
         if(goals == [],
           do: [],
           else: [
@@ -183,7 +185,9 @@ defmodule HalC2.GoalCommandPropTest do
   def precondition(state, {:call, _, :slow, []}), do: running(state) != nil and not state.slow
   def precondition(state, {:call, _, :quick, []}), do: state.slow
   def precondition(state, {:call, _, :stop, []}), do: running(state) != nil and not state.slow
+
   def precondition(state, {:call, _, :finish, []}), do: ends?(state)
+  def precondition(state, {:call, _, :compacting, []}), do: compactable?(state)
 
   def precondition(state, {:call, _, :resume_queue, []}),
     do: running(state) == nil and state.queue != []
@@ -209,8 +213,11 @@ defmodule HalC2.GoalCommandPropTest do
   # A turn the user started that Codex can end by itself: a goal would keep its run open.
   defp ends?(state),
     do:
-      match?(%{kind: :turn}, running(state)) and state.goal != :active and
+      match?(%{kind: kind} when kind in [:turn, :compact], running(state)) and
+        state.goal != :active and
         state.stopping == nil and not state.slow
+
+  defp compactable?(state), do: ends?(state) and running(state).kind == :turn
 
   defp running(%{begun: begun}), do: Enum.find(begun, &(&1.status == :running))
 
@@ -226,11 +233,25 @@ defmodule HalC2.GoalCommandPropTest do
     end)
   end
 
-  # Steered with, it goes first even when it stops nothing.
+  # Steered with, it goes first even when it stops nothing. A compaction it stops, as any
+  # message sent now does.
   defp step(state, :steer, [n]) do
     item = Enum.find(state.queue, &(&1.n == n))
-    state = %{state | queue: List.delete(state.queue, item)}
-    takes_over(state, %{item | held: false, after: nil}, &first/2)
+    rest = List.delete(state.queue, item)
+
+    if running(state).kind == :compact do
+      state |> relinked([%{item | held: false} | rest], [n]) |> stop_for()
+    else
+      takes_over(%{state | queue: rest}, %{item | held: false, after: nil}, &first/2)
+    end
+  end
+
+  # The running turn is a compaction from here, the user's or the MC's own.
+  defp step(state, :compacting, []) do
+    begun =
+      Enum.map(state.begun, &if(&1.status == :running, do: %{&1 | kind: :compact}, else: &1))
+
+    %{state | begun: begun}
   end
 
   defp step(state, :cancel, [n]),
@@ -305,7 +326,10 @@ defmodule HalC2.GoalCommandPropTest do
   defp first(state, item), do: %{state | queue: [item | state.queue]}
 
   defp takes_over(state, item, otherwise) do
-    case last_goal(state) do
+    case last_goal(state) || waiting_goal(state) do
+      :none ->
+        otherwise.(state, item)
+
       nil ->
         if stops?(state, running(state), item.kind),
           do: state |> first(item) |> stop_for(),
@@ -327,6 +351,16 @@ defmodule HalC2.GoalCommandPropTest do
   defp last_goal(state) do
     last = state |> chain(state.stopping) |> List.last()
     Enum.find(state.queue, &(&1.n == last))
+  end
+
+  # A compaction is left to finish: what one sent into it takes over is a goal command
+  # straight ahead of it in the queue, if that is what waits there.
+  defp waiting_goal(state) do
+    case {running(state), List.last(state.queue)} do
+      {%{kind: :compact}, %{kind: kind} = goal} when kind != :turn -> goal
+      {%{kind: :compact}, _} -> :none
+      _ -> nil
+    end
   end
 
   # The goal commands that act one after the other, `n` among them.
@@ -530,6 +564,17 @@ defmodule HalC2.GoalCommandPropTest do
     turn = %{"id" => runtime.turn.native_turn_id, "status" => "completed"}
     send(pid, {:json_rpc, runtime.conn, {:notification, "turn/completed", %{"turn" => turn}}})
     await_ended(runtime.turn.ids.run)
+    seen(:ok)
+  end
+
+  # As the MC finds a compaction: by the message its run is for.
+  def compacting do
+    id = active()["userMessageId"]
+
+    HalC2.Streams.transact(@tid, :thread, fn state ->
+      {[Orchestration.upsert(state, "message", id, &Map.put(&1, "text", "/compact"))], :ok}
+    end)
+
     seen(:ok)
   end
 

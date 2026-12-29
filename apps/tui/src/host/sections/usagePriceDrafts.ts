@@ -25,6 +25,9 @@ export type PriceField = (typeof PRICE_FIELDS)[number];
 /** A model's staged change: back to automatic pricing, or the rates typed (null empties one). */
 export type PriceDraft = "reset" | ReadonlyMap<PriceField["key"], number | null>;
 
+/** The staged mappings by model: the model it is to count as, or null for itself again. */
+export type MappingDrafts = ReadonlyMap<string, string | null>;
+
 /** Why a price cannot be saved to an environment, in words for the user. */
 export class PriceRefused extends Error {}
 
@@ -52,16 +55,50 @@ export function parseRate(text: string): number | null {
   return Number.isFinite(rate) ? rate : null;
 }
 
+/** The mappings of an environment as they are set: each model with the one it counts as. */
+export function mappingsOf(settings: Settings): Map<string, string> {
+  const targets = new Map<string, string>();
+  for (const [from, to] of Object.entries(record(settings.usageModelAliases)))
+    if (typeof to === "string" && from.trim() !== "" && to.trim() !== "")
+      targets.set(from.trim(), to.trim());
+  return targets;
+}
+
+const withMappings = (settings: Settings, drafts: MappingDrafts): Map<string, string> => {
+  const targets = mappingsOf(settings);
+  for (const [model, target] of drafts)
+    if (target === null) targets.delete(model);
+    else targets.set(model, target);
+  return targets;
+};
+
+/**
+ * The mappings `model`'s would lead around in once every staged one is in the settings
+ * ("a → b → a"), or null when it leads to a model that counts as itself. The MC ignores a
+ * mapping that loops, so one is never saved.
+ */
+export function mappingLoop(
+  settings: Settings,
+  drafts: MappingDrafts,
+  model: string,
+): string | null {
+  const targets = withMappings(settings, drafts);
+  const chain = [model];
+  for (let next = targets.get(model); next !== undefined; next = targets.get(next)) {
+    const looped = chain.includes(next);
+    chain.push(next);
+    if (looped) return chain.join(" → ");
+  }
+  return null;
+}
+
 /**
  * The model `model`'s usage is counted and priced as (`usageModelAliases`), or null when it
  * is its own. As the MC reads them: mappings chain, and one leading into a loop counts for
  * nothing.
  */
 export function mappedTo(settings: Settings, model: string): string | null {
-  const targets = new Map<string, string>();
-  for (const [from, to] of Object.entries(record(settings.usageModelAliases)))
-    if (typeof to === "string" && from.trim() !== "" && to.trim() !== "")
-      targets.set(from.trim(), to.trim());
+  const targets = mappingsOf(settings);
   const seen = new Set([model]);
   let last = targets.get(model);
   if (last === undefined) return null;
@@ -82,15 +119,32 @@ export function applyPriceDrafts(
   settings: Settings,
   drafts: ReadonlyMap<string, PriceDraft>,
   place: string,
+  mappings: MappingDrafts = new Map(),
 ): Record<string, unknown> | null {
+  const before = mappingsOf(settings);
+  const targets = withMappings(settings, mappings);
+  for (const [model, target] of mappings) {
+    const loop = target === null ? null : mappingLoop(settings, mappings, model);
+    if (loop !== null)
+      throw new PriceRefused(
+        `${model} would loop on ${place}: ${loop}. Count one of them as itself first.`,
+      );
+  }
+  const remapped = [...mappings].some(([model, target]) => (before.get(model) ?? null) !== target);
+  const { usageModelAliases: aliases, ...others } = settings;
+  const counted = remapped ? Object.fromEntries(targets) : aliases;
+  const next: Settings =
+    counted === undefined || (remapped && targets.size === 0)
+      ? others
+      : { ...others, usageModelAliases: counted };
   const prices = new Map<string, unknown>(Object.entries(record(settings.usagePriceOverrides)));
-  let changed = false;
+  let changed = remapped;
   for (const [model, draft] of drafts) {
     if (draft === "reset") {
       changed = prices.delete(model) || changed;
       continue;
     }
-    const target = mappedTo(settings, model);
+    const target = mappedTo(next, model);
     if (target !== null)
       throw new PriceRefused(
         `${place} still maps ${model} to ${target}. Remove ${place} from the environments the price applies to, or clear its mapping first.`,
@@ -108,6 +162,6 @@ export function applyPriceDrafts(
     prices.set(model, price);
   }
   if (!changed) return null;
-  const { usagePriceOverrides: _replaced, ...rest } = settings;
+  const { usagePriceOverrides: _replaced, ...rest } = next;
   return prices.size === 0 ? rest : { ...rest, usagePriceOverrides: Object.fromEntries(prices) };
 }

@@ -115,7 +115,7 @@ import {
 } from "./styledText.ts";
 import { drawnLabel, proseChunks, readsRtl } from "./textDirection.ts";
 import { callInputRows } from "./callInput.ts";
-import { compactingLabel, HANDOFF_PENDING } from "../timelineMarks.ts";
+import { compactingLabel, HANDOFF_PENDING, IDLE_COMPACTING } from "../timelineMarks.ts";
 import { inItsLanguage, outputRows } from "./outputRows.ts";
 import { quoteLines, quoteWidth } from "./quoteLines.ts";
 import {
@@ -1375,7 +1375,7 @@ function runningCommandLines(
  * says what it waits on: the workspace, the provider, or the agent's first thought.
  */
 function workingText(
-  { runStop: stop, awaitedSubagents, opening, startingAs }: TuiThreadExtras,
+  { runStop: stop, awaitedSubagents, opening, startingAs, idleCompacting }: TuiThreadExtras,
   elapsed: number | null,
   palette: Palette,
   keyName: KeyNameOf,
@@ -1400,19 +1400,21 @@ function workingText(
   if (stop)
     return styled(chunk("● ", { fg: palette.warning }), chunk("Stopping…", { fg: palette.dim }));
   const named = awaitedSubagents === 1 ? "a subagent" : `${awaitedSubagents} subagents`;
-  const doing = awaitedSubagents
-    ? `Waiting on ${named}`
-    : waitsOnThread
-      ? "Waiting on another thread"
-      : startingAs === "preparing"
-        ? `${AGENT_STATES.preparing.word}${setupBase ? ` from ${setupBase}` : ""}`
-        : opening === "thinking"
-          ? "Thinking"
-          : opening
-            ? ["Starting", opening === "startingProvider" ? agentName : null]
-                .filter(Boolean)
-                .join(" ")
-            : null;
+  const doing = idleCompacting
+    ? IDLE_COMPACTING[idleCompacting]
+    : awaitedSubagents
+      ? `Waiting on ${named}`
+      : waitsOnThread
+        ? "Waiting on another thread"
+        : startingAs === "preparing"
+          ? `${AGENT_STATES.preparing.word}${setupBase ? ` from ${setupBase}` : ""}`
+          : opening === "thinking"
+            ? "Thinking"
+            : opening
+              ? ["Starting", opening === "startingProvider" ? agentName : null]
+                  .filter(Boolean)
+                  .join(" ")
+              : null;
   if (doing) {
     const time = elapsed === null ? "" : ` · ${formatWorkingTimer(elapsed)}`;
     return styled(

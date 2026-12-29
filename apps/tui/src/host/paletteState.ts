@@ -106,6 +106,8 @@ export interface PaletteContext {
   readonly fallbackFor?: string | null | undefined;
   /** The open thread's next message starts a fresh session. */
   readonly startsFresh?: boolean | undefined;
+  /** What the prompt's compact chip switches to; null without one. */
+  readonly compactChoice?: string | null | undefined;
   /** Where a new thread can start, as the options of "New thread in...". */
   readonly projects: ReadonlyArray<PaletteOption>;
   readonly attachmentCount: number;
@@ -397,6 +399,15 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       title: "Continue the current session",
       keywords: "clear fresh new session dismiss cancel notice",
       action: "composer.fresh.dismiss",
+    });
+  }
+  if (context.compactChoice) {
+    list.push({
+      id: "compact-first",
+      title: context.compactChoice,
+      keyOf: "composer.compactFirst.toggle",
+      keywords: "idle claude history context tokens summary next message",
+      action: "composer.compactFirst.toggle",
     });
   }
   if (context.threadId !== null && context.allowableHost) {

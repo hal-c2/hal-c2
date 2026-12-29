@@ -25,6 +25,7 @@ import {
   type VcsRef,
 } from "@hal-c2/contracts";
 import { selectionStaleRefusal, type SelectionStale } from "@hal-c2/client-runtime/operations";
+import { offeredCompaction, waitsForCompaction } from "@hal-c2/client-runtime/state/compact-offer";
 import { createModelSelection, modelSelectionsEqual } from "@hal-c2/shared/model";
 import { projectDefaultModel, resolveProjectSettings } from "@hal-c2/shared/projectSettings";
 import {
@@ -32,8 +33,11 @@ import {
   collectLimitNotices,
   collectLimitPools,
   formatResetsIn,
+  type LimitAccount,
+  type LimitPoolMember,
   hasProviderUsageLimits,
   isUsageLimitsCommand,
+  remainingPercent,
   USAGE_LIMITS_COMMAND,
   withUsageLimitsCommands,
 } from "@hal-c2/shared/usageLimits";
@@ -60,6 +64,7 @@ import {
   countWrappedComposerLines,
 } from "../layout.ts";
 import type { TuiClient, TuiCreateThreadInput, TuiSendIds } from "../connection.ts";
+import { formatTokens } from "../contextWindow.ts";
 import { pathLine, printable } from "../controlCharacters.ts";
 import { clip, oneLine, plainLines, wrapCells } from "../format.ts";
 import { CONTINUE_PROMPT, limitedRun } from "../limitedThread.ts";
@@ -168,7 +173,7 @@ import {
   type KeyNameOf,
   SEND_AND_START_NEW,
 } from "../keymap.ts";
-import { THEME, type Palette } from "../theme.ts";
+import { readableColour, THEME, type Palette } from "../theme.ts";
 import { isWorking } from "../timeline.ts";
 import { derivePendingUserInputs } from "../userInput.ts";
 import {
@@ -202,9 +207,10 @@ import { liftItem, nestItem, newLineInList, type EditPrompt } from "./promptList
 import { createPromptStash, type PromptStashStore, type StashPrompt } from "./promptStash.ts";
 import { answerInTime, SendUnanswered } from "./sendDeadline.ts";
 import { type SentAttachment, sendingAttachments } from "./sentAttachments.ts";
+import { limitColour } from "./sections/usageLimits.ts";
 import { idFromKey, projectKey, threadKey } from "./sidebarState.ts";
 import { SIDE_CHAT_COMMANDS, type SideChats, sideQuestion, START_SIDE_CHAT } from "./sideChats.ts";
-import { chunk, styled, type StyledText } from "./styledText.ts";
+import { chunk, plainText, styled, type StyledText } from "./styledText.ts";
 
 // The composer, its pickers and the new-thread flow. Owns the drafts (per
 // target), the per-thread control overrides and the one select overlay, and
@@ -508,6 +514,8 @@ export interface TuiComposerState {
     readonly access: StyledText;
     readonly mode: StyledText;
     readonly compactModel: StyledText;
+    /** "Compact 140k", or "Keep 140k" switched off: what the next message does with a long idle thread. */
+    readonly compact: StyledText | null;
     readonly showOptions: boolean;
     readonly primary: StyledText;
   };
@@ -538,6 +546,8 @@ export interface TuiComposerState {
   } | null;
   /** What "/usage-limits" answered, until the next message is sent: one entry per row. */
   readonly limitLines: ReadonlyArray<string>;
+  /** The same rows as they are drawn, each account's limits in its own colour. */
+  readonly limitRows: ReadonlyArray<StyledText>;
   /** The next message starts a fresh session ("/clear"), until it is sent or dismissed. */
   readonly freshNotice: string | null;
   /** Rows besides the editor: borders, footer, question, attachments, context row. */
@@ -765,6 +775,8 @@ export type PickUpdate = (
 let citationSeq = 0;
 const nextCitationId = () => `citation-${(citationSeq += 1)}`;
 
+/** Percent of an allowance left at which a limit above the composer warns. */
+const NEARLY_SPENT = 10;
 const BAR_HEIGHTS = "▁▂▃▄▅▆▇█";
 /** `count` bars rising to full height, one cell each. */
 const barGlyphs = (count: number) =>
@@ -938,6 +950,8 @@ export interface Composer {
     readonly fallbackFor: string | null;
     /** The next message starts a fresh session. */
     readonly startsFresh: boolean;
+    /** What the compact chip switches to; null without one. */
+    readonly compactChoice: string | null;
   };
 }
 
@@ -1030,6 +1044,8 @@ type ReplyTo = RunsOn &
   Pick<OrchestrationThread, "runtimeMode"> &
   Partial<Pick<OrchestrationThread, "messages">>;
 
+type HistoryChoice = "compact" | "keep";
+
 /** A reply after Enter, with all it takes to send it, to ask again and to give it back. */
 interface SentReply {
   readonly kind: "reply";
@@ -1043,6 +1059,8 @@ interface SentReply {
   readonly dispatchMode: "queue" | undefined;
   /** It starts a fresh session ("/clear"). */
   readonly startsOver: boolean;
+  /** What the user chose of the compaction they were offered before it; null for no offer. */
+  readonly history: HistoryChoice | null;
 }
 
 /** A new thread's first message with files, after Enter. */
@@ -1385,6 +1403,25 @@ export function createComposer(options: ComposerOptions): Composer {
     return own?.some((command) => command.name.toLowerCase() === name) ? null : question;
   };
   const startsFresh = (key: string | null) => key !== null && fresh.has(key) && canStartFresh();
+  /** Threads whose next message goes with the full history, though compacting is offered. */
+  const keepsHistory = new Set<string>();
+  /** What compacting a long idle thread before the prompt's message would summarise, or null. */
+  const compactChip = (): number | null => {
+    const detail = newDraft || openPage() ? null : selectedDetail();
+    const key = target();
+    if (!detail || key === null || startsFresh(key) || draftFor(key).editing || isWorking(detail))
+      return null;
+    return offeredCompaction(rowOf(detail.id)?.compactOffer, activeProvider(), nowMs());
+  };
+  const toggleCompactFirst = () => {
+    const key = target();
+    if (key === null || compactChip() === null) {
+      store.setStatus("There is nothing to compact before this message.", "info");
+      return;
+    }
+    if (!keepsHistory.delete(key)) keepsHistory.add(key);
+    publish();
+  };
   /** Answer "/clear": nothing is sent, and the thread's next message starts over. */
   const armFresh = (key: string) => {
     fresh.add(key);
@@ -1454,8 +1491,21 @@ export function createComposer(options: ComposerOptions): Composer {
     publish();
   };
   const nowMs = () => options.nowMs?.() ?? Date.now();
-  /** The limits of one driver's accounts (this machine's and its hubs'), a row each. */
-  const limitRows = (driver: ServerProvider["driver"]): string[] => {
+  /** An account's window in its colour, or the warning's once nearly spent, which it says too. */
+  const limitPart = (text: string, member: LimitPoolMember) =>
+    remainingPercent(member.window) <= NEARLY_SPENT
+      ? chunk(`${text} · nearly spent`, { fg: palette.warning })
+      : chunk(text, { fg: readableColour(limitColour(member.account)) ?? palette.dim });
+  /** An account by its name; one known only by an email stays unnamed, as it is hidden here. */
+  const limitName = ({ displayName }: LimitAccount, at: number) =>
+    displayName === null || displayName.includes("@")
+      ? `account ${at + 1}`
+      : printable(displayName);
+  /**
+   * The limits of one driver's accounts (this machine's and its hubs'): a row for each window,
+   * and one for each account when they are several.
+   */
+  const limitRows = (driver: ServerProvider["driver"]): StyledText[] => {
     const now = nowMs();
     const shown = new Map([
       [
@@ -1470,18 +1520,36 @@ export function createComposer(options: ComposerOptions): Composer {
     const pool = collectLimitPools(collectLimitAccounts(shown as never), now).find(
       (candidate) => candidate.driver === driver,
     );
-    const rows = [...collectLimitNotices(shown as never)];
-    if (!pool) return [...rows, `${label}: no limits reported.`];
+    const plain = (text: string) => styled(chunk(text, { fg: palette.dim }));
+    const rows = collectLimitNotices(shown as never).map(plain);
+    if (!pool) return [...rows, plain(`${label}: no limits reported.`)];
+    const several = pool.accounts.length > 1;
     for (const window of pool.windows) {
       const resets = window.members
         .map((member) => formatResetsIn(member.window, now))
         .find(Boolean);
+      const left = `${label} ${window.label}: ${window.remainingPercent}% left`;
       rows.push(
-        [`${label} ${window.label}: ${window.remainingPercent}% left`, resets]
-          .filter(Boolean)
-          .join(" · "),
+        styled(
+          several ? chunk(left, { fg: palette.dim }) : limitPart(left, window.members[0]!),
+          resets ? chunk(` · ${resets}`, { fg: palette.dim }) : null,
+        ),
       );
     }
+    if (several)
+      pool.accounts.forEach((account, at) => {
+        const parts = pool.windows.flatMap((window) =>
+          window.members.flatMap((member) =>
+            member.account === account
+              ? [
+                  chunk(" · ", { fg: palette.dim }),
+                  limitPart(`${window.label} ${remainingPercent(member.window)}% left`, member),
+                ]
+              : [],
+          ),
+        );
+        rows.push(styled(chunk(`  ${limitName(account, at)}`, { fg: palette.dim }), ...parts));
+      });
     return rows;
   };
   // No draft this composer opens is number 0, so nothing asked for one of them lands here.
@@ -2237,7 +2305,7 @@ export function createComposer(options: ComposerOptions): Composer {
           action: childQuestion ? ("userInput.reopen" as const) : ("thread.open" as const),
           payload: { key: threadKey(asked.threadId) },
         });
-    const limitLines =
+    const shownLimits =
       limitsShown !== null && limitsShown.key === key ? limitRows(limitsShown.driver) : [];
     const freshNotice = startsFresh(key) ? "The next message starts a fresh session" : null;
     chromeParts = {
@@ -2249,7 +2317,7 @@ export function createComposer(options: ComposerOptions): Composer {
         noticeLines.length +
         (childRequest ? 1 : 0) +
         (fallback ? fallback.lines.length + 1 : 0) +
-        limitLines.length +
+        shownLimits.length +
         (freshNotice ? 1 : 0),
       references:
         references.length + models.length + contexts.length + citations.length > 0 ? 1 : 0,
@@ -2266,6 +2334,8 @@ export function createComposer(options: ComposerOptions): Composer {
     const stops = working && askedBeside(draft) === null;
     const footerWidth = Math.max(1, surfaceWidth - 2);
     const showOptions = footerWidth >= 24;
+    const compacts = compactChip();
+    const keeps = key !== null && keepsHistory.has(key);
     return {
       target: key,
       routeKind: newDraft ? "draft" : "server",
@@ -2349,6 +2419,14 @@ export function createComposer(options: ComposerOptions): Composer {
           chunk(" ▾", { fg: palette.dim }),
         ),
         showOptions,
+        compact:
+          compacts === null
+            ? null
+            : footerChip(
+                keyName("composer.compactFirst.toggle"),
+                `${keeps ? "Keep" : "Compact"} ${formatTokens(compacts)}`,
+                { active: !keeps, muted: keeps },
+              ),
         primary: answering
           ? styled(
               chunk(`▸ ${question?.primary ?? "Submit answer"}`, {
@@ -2368,7 +2446,8 @@ export function createComposer(options: ComposerOptions): Composer {
       noticeLines,
       childRequest: childRequest || null,
       fallback,
-      limitLines,
+      limitLines: shownLimits.map(plainText),
+      limitRows: shownLimits,
       freshNotice,
       chromeRows,
     };
@@ -4477,6 +4556,7 @@ export function createComposer(options: ComposerOptions): Composer {
         readonly held: HeldSend;
         readonly ids: TuiSendIds;
         readonly startsOver: boolean;
+        readonly history: HistoryChoice | null;
         readonly waited: boolean;
         /** It is given back when the MC does not answer in time; told of an answer after that. */
         readonly late?: (taken: boolean) => void;
@@ -4534,6 +4614,7 @@ export function createComposer(options: ComposerOptions): Composer {
             declined ? "steer" : send.dispatchMode,
             send.reply?.ids,
             send.reply?.startsOver || undefined,
+            send.reply?.history === "compact" || undefined,
           ];
         }
         const [, , , selection, , base] = held.asked;
@@ -4581,11 +4662,13 @@ export function createComposer(options: ComposerOptions): Composer {
     declines: boolean,
     dispatchMode: "queue" | undefined,
     startsOver: boolean,
+    history: HistoryChoice | null,
     ids: TuiSendIds,
   ) => {
     uploads.hold();
     // Its own from here on: the message after it goes on in the session it starts.
     if (startsOver) fresh.delete(key);
+    keepsHistory.delete(key);
     setDraft(key, (current) => withoutSent(current, draft));
     const content = draft;
     const held = holdSend(detail);
@@ -4600,6 +4683,7 @@ export function createComposer(options: ComposerOptions): Composer {
         declines,
         dispatchMode,
         startsOver,
+        history,
       }),
     );
   };
@@ -4609,7 +4693,7 @@ export function createComposer(options: ComposerOptions): Composer {
   });
   /** A message to a thread, as `uploads` sends it. */
   const replyMessage = (sent: SentReply): OutgoingMessage => {
-    const { ids, to, key, content, held, declines, dispatchMode, startsOver } = sent;
+    const { ids, to, key, content, held, declines, dispatchMode, startsOver, history } = sent;
     onTheWay.set(ids.messageId, sent);
     // Asked again after a lost connection, the approvals are declined already.
     let first = true;
@@ -4628,7 +4712,7 @@ export function createComposer(options: ComposerOptions): Composer {
         await transmit(to, messageOf(content, uploaded, threadMachine(to.id)), {
           declines: declines && !again,
           dispatchMode: declines && again ? "steer" : dispatchMode,
-          reply: { held, ids, startsOver, waited: true },
+          reply: { held, ids, startsOver, history, waited: true },
         });
         over();
         sayReplySent();
@@ -4637,6 +4721,7 @@ export function createComposer(options: ComposerOptions): Composer {
         over();
         if (deleted.has(key)) return;
         if (startsOver) fresh.add(key);
+        if (history === "keep") keepsHistory.add(key);
         setDraft(key, (current) =>
           current.editing ? giveTo(current, content) : mergeDrafts(content, current),
         );
@@ -4853,6 +4938,12 @@ export function createComposer(options: ComposerOptions): Composer {
     const startsOver = startsFresh(key);
     const declines = dispatchMode !== "queue" && !startsOver;
     const redirects = declines && derivePendingApprovals(detail.activities).length > 0;
+    const history: HistoryChoice | null =
+      compactChip() === null || !waitsForCompaction(text)
+        ? null
+        : keepsHistory.has(key)
+          ? "keep"
+          : "compact";
     const waits =
       uploads.attachments(files) === null || ahead.some(({ lane }) => lane === detail.id);
     // A declined approval cannot be undone, so it never waits for a file that may yet fail.
@@ -4868,7 +4959,8 @@ export function createComposer(options: ComposerOptions): Composer {
     unanswered.delete(key);
     const ids = before && Bun.deepEquals(before.message, message) ? before.ids : sendIds();
     if (files.length > 0 || ahead.length > 0) {
-      sendLater(detail, key, contentOf(draft), redirects, dispatchMode, startsOver, ids);
+      const content = contentOf(draft);
+      sendLater(detail, key, content, redirects, dispatchMode, startsOver, history, ids);
       return true;
     }
     replyPending = true;
@@ -4878,9 +4970,12 @@ export function createComposer(options: ComposerOptions): Composer {
     const held = holdSend(detail);
     const to = detail;
     const content = contentOf(draft);
-    direct = { kind: "reply", ids, to, key, content, held, declines, dispatchMode, startsOver };
+    const how = { declines, dispatchMode, startsOver, history };
+    direct = { kind: "reply", ids, to, key, content, held, ...how };
     const sent = () => {
       if (startsOver) fresh.delete(key);
+      // The choice was for this message; one that failed keeps it.
+      if (history !== null) keepsHistory.delete(key);
       // Clear only what was sent; text typed while sending stays, and goes on where it was.
       setDraft(key, (current) => withoutSent(current, draft));
       const { text: rest } = draftFor(key);
@@ -4900,7 +4995,7 @@ export function createComposer(options: ComposerOptions): Composer {
       transmit(detail, message, {
         declines,
         dispatchMode,
-        reply: { held, ids, startsOver, waited: false, late },
+        reply: { held, ids, startsOver, history, waited: false, late },
       }).then(
         () => {
           replyPending = false;
@@ -6354,6 +6449,9 @@ export function createComposer(options: ComposerOptions): Composer {
       case "composer.fallback.dismiss":
         dismissFallback();
         return true;
+      case "composer.compactFirst.toggle":
+        toggleCompactFirst();
+        return true;
       case "composer.fresh.dismiss":
         dismissFresh();
         return true;
@@ -6830,6 +6928,12 @@ export function createComposer(options: ComposerOptions): Composer {
       return {
         fallbackFor: spent ? newThreadModelLabel(spent.model) : null,
         startsFresh: startsFresh(target()),
+        compactChoice:
+          compactChip() === null
+            ? null
+            : keepsHistory.has(target()!)
+              ? "Compact before the next message"
+              : "Keep the full history for the next message",
         newDraft: newDraft !== null,
         waitingDraft: waiting.length > 0,
         page: page !== null,

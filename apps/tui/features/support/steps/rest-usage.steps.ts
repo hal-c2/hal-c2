@@ -77,7 +77,7 @@ const ANTIGRAVITY = {
   slashCommands: [{ name: "memory", description: "Show what the agent remembers" }],
 };
 
-interface LimitsWorld extends ComposerWorld {
+export interface LimitsWorld extends ComposerWorld {
   limitProviders?: unknown[];
 }
 
@@ -94,7 +94,7 @@ step(
 );
 
 /** Open the client on a thread of `instanceId`, with the MC's providers as the Background set them. */
-async function openThreadOn(ctx: LimitsWorld, instanceId: string, model: string) {
+export async function openThreadOn(ctx: LimitsWorld, instanceId: string, model: string) {
   const providers = ctx.limitProviders as never;
   await openOnThread(
     ctx,
@@ -157,7 +157,7 @@ step("the user opens the composer's command menu", async (ctx: World) => {
 
 // --- Usage totals -----------------------------------------------------------------------------
 
-const bucket = (
+export const bucket = (
   provider: string,
   model: string,
   day: string,
@@ -355,7 +355,7 @@ interface CountedWorld extends SettingsWorld {
  * An MC that counted `counted`, kept to the models its filter, or the request's own, names.
  * It read them from `homes`; `saved` is what it answers with first, while it reads them again.
  */
-function countsUsage(
+export function countsUsage(
   ctx: CountedWorld,
   counted: (day: string) => ReadonlyArray<Counted>,
   {
@@ -446,7 +446,7 @@ step(
   "the cost per million tokens reflects only the 100 priced tokens",
   async (ctx: SettingsWorld) => {
     // $0.0005 over 100 tokens; over all 10,000 it would be five cents.
-    expect(await modelLine(ctx, "claude-mystery-9")).toContain(" · $5.00 per 1M · ");
+    expect(await modelLine(ctx, "claude-mystery-9")).toContain(" · $5.00/1M · ");
   },
 );
 
@@ -478,8 +478,12 @@ step(/^the totals count only (.+)$/, async (ctx: CountedWorld, counted: string) 
   const models = [...counted.matchAll(/"([^"]+)"/g)].map((match) => match[1]!);
   const turns = { "orbit-1": [11, 1], "orbit-2": [22, 2], "drift-9": [44, 4] } as const;
   const claude = models.map((model) => [model, ...turns[model as keyof typeof turns]] as const);
-  const line = (model: string, thousands: number, cost: number) =>
-    `${model} ${thousands}K tokens · $${cost}.00 · $90.91 per 1M`;
+  const whole = claude.reduce((sum, [, , cost]) => sum + cost, only ? 0 : 8);
+  const line = (model: string, thousands: number, cost: number) => {
+    // Alone it is all there is, and says no share.
+    const share = cost === whole ? "" : ` (${((cost / whole) * 100).toFixed(1)}%)`;
+    return `${model} ${thousands}K tokens · $${cost}.00${share} · $90.91/1M`;
+  };
   const expected = [
     ...(only ? [] : [line("orbit-1", 88, 8)]),
     ...claude.toReversed().map(([model, thousands, cost]) => line(model, thousands, cost)),
@@ -539,7 +543,7 @@ step("the user opens the Usage tab", async (ctx: SettingsWorld) => {
   await settle(ctx);
 });
 
-const ORBIT = "orbit-1 16.5K tokens · $1.65 · $100.00 per 1M";
+const ORBIT = "orbit-1 16.5K tokens · $1.65 (19.1%) · $100.00/1M";
 
 step(
   "opening a model shows its cost, tokens, cost per million tokens, cache hit rate and trend",
@@ -628,7 +632,7 @@ step(
   "the 600,000 one-hour cache-write tokens are billed at the 1-hour rate and the 400,000 at the 5-minute rate",
   async (ctx: SettingsWorld) => {
     // $6.00 and $2.50. All at the 5-minute rate would be $6.25, all at the 1-hour one $10.00.
-    const row = "claude-opus-4-5 1M tokens · $8.50 · $8.50 per 1M";
+    const row = "claude-opus-4-5 1M tokens · $8.50 (89.5%) · $8.50/1M";
     const words = await paneWords(ctx);
     expect(words).toContain(row);
     expect(words).toContain("1M tokens · 1M in · 0 out $8.50 estimated");

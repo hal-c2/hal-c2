@@ -4,7 +4,7 @@ import type { TuiClient } from "../connection.ts";
 import { printable } from "../controlCharacters.ts";
 import { clip, clipCells } from "../format.ts";
 import type { StatusKind, Store } from "../store.ts";
-import { THEME } from "../theme.ts";
+import { readableColour, THEME } from "../theme.ts";
 import type { TuiMode } from "./layoutState.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 import { isWebLink, type Machine, type MachineList } from "./sections/shared.ts";
@@ -46,6 +46,8 @@ export type SectionItem =
       readonly kind: "note";
       readonly text: string;
       readonly tone?: SectionTone;
+      /** A colour of its own (CSS) in place of the tone's, drawn so that it reads. */
+      readonly colour?: string | undefined;
       /** Cells to set the note in by (under the row it belongs to). */
       readonly indent?: number;
       /**
@@ -349,8 +351,9 @@ function paint(
       });
     } else if (item.kind === "note") {
       const indent = " ".repeat(2 + (item.indent ?? 0));
+      const fg = readableColour(item.colour) ?? toneColor(item.tone ?? "dim");
       wrapWords(item.text, width - indent.length).forEach((text, part) => {
-        const line = styled(chunk(`${indent}${text}`, { fg: toneColor(item.tone ?? "dim") }));
+        const line = styled(chunk(`${indent}${text}`, { fg }));
         painted.push({
           id: `note-${index}-${part}`,
           selectable: false,

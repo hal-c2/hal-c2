@@ -83,7 +83,7 @@ defmodule HalC2.SelectionChangePropTest do
         {state, model} =
           events
           |> Enum.with_index(1)
-          |> Enum.reduce({StreamState.new(), %{runs: [], marks: %{}}}, fn {event, n}, acc ->
+          |> Enum.reduce({thread(), %{runs: [], marks: %{}}}, fn {event, n}, acc ->
             play(event, n, acc, providers)
           end)
 
@@ -150,6 +150,8 @@ defmodule HalC2.SelectionChangePropTest do
 
   defp marked(%{runs: [{_, was} | _]} = model, message, pick, providers),
     do: put_in(model.marks[message], SelectionChange.mark(was, pick, providers))
+
+  defp thread, do: set(StreamState.new(), "thread", "thread-1", %{})
 
   # Message `n` with its run, no provider having it yet.
   defp sent(state, n, pick) do

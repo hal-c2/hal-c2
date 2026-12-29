@@ -14,10 +14,13 @@ import {
   type LimitAccount,
   type LimitPresentations,
   type LimitReset,
+  limitsNotice,
   paceOf,
+  providersWithLimits,
   remainingPercent,
 } from "@hal-c2/shared/usageLimits";
 
+import { canonicalColor } from "../../environmentTheme.ts";
 import type { UsageLimitsSnapshot } from "../../settingsClient.ts";
 import type {
   SectionHost,
@@ -34,6 +37,14 @@ export function accountName(account: LimitAccount): string {
   const name = account.displayName ?? account.email ?? account.key;
   return account.sourceLabel ? `${name} · ${account.sourceLabel}` : name;
 }
+
+/**
+ * The colour an account's limits are drawn in: the accent the user gave it, else its
+ * provider's own. Undefined for a provider that is drawn in the text's colour.
+ */
+export const limitColour = (account: LimitAccount): string | undefined =>
+  canonicalColor(account.accentColor ?? "") ??
+  (account.driver === "claudeAgent" ? "#d97757" : undefined);
 
 const PACE = { ahead: "ahead of pace", on: "on pace", under: "under pace" } as const;
 
@@ -289,6 +300,24 @@ export function usageLimitsSection(
       .find((provider) => provider.driver === driver)?.displayName ??
     `${String(driver).charAt(0).toUpperCase()}${String(driver).slice(1)}`;
 
+  /** The Codex instances signed in with ChatGPT whose limits are read: "Work on studio". */
+  const chatGptAccounts = (shown: LimitPresentations): string[] =>
+    [...shown.values()].flatMap(({ entry, serverConfig }) =>
+      providersWithLimits(serverConfig?.providers ?? [])
+        .filter(
+          ({ driver, auth, usageLimits }) =>
+            driver === "codex" &&
+            auth.type === "chatgpt" &&
+            auth.status === "authenticated" &&
+            usageLimits !== undefined &&
+            limitsNotice(usageLimits) === null,
+        )
+        .map(
+          ({ displayName, driver }) =>
+            `${displayName?.trim() || PROVIDER_DISPLAY_NAMES[driver]} on ${entry.target.label}`,
+        ),
+    );
+
   return {
     id: "usageLimits",
     commands: () => [
@@ -360,6 +389,9 @@ export function usageLimitsSection(
           kind: "heading",
           text: `${providerLabel(pool.driver)} · ${plural(pool.accounts.length, "account")}`,
         });
+        const covered = pool.driver === "codex" ? chatGptAccounts(shown) : [];
+        if (covered.length > 1)
+          items.push({ kind: "note", text: `ChatGPT accounts: ${covered.join(", ")}` });
         for (const window of pool.windows) {
           items.push({
             kind: "note",
@@ -375,9 +407,11 @@ export function usageLimitsSection(
             const restores = window.resets.find(
               (reset) => reset.member === member,
             )?.restoresPercent;
+            const colour = limitColour(member.account);
             items.push({
               kind: "note",
               indent: 2,
+              colour,
               text: [
                 accountName(member.account),
                 member.account.plan,
@@ -390,7 +424,7 @@ export function usageLimitsSection(
                 .join(" · "),
             });
             const bar = paceBar(member.window, now);
-            if (bar) items.push({ kind: "note", indent: 2, text: bar });
+            if (bar) items.push({ kind: "note", indent: 2, colour, text: bar });
           }
         }
         for (const account of pool.accounts) {
