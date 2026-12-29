@@ -4027,6 +4027,8 @@ Feature: Reviewing a pull request
     Then the thread is open again
   # Upstream #27595: opening a pull request on a host paused by a rate limit failed without sending
   # a request; the reads behind an opened pull request now skip the pause.
+  # Left for the MC: it does not read a Bitbucket pull request's activity yet. Its detail and
+  # checks already go out during the pause.
   @backlog @mc
   Scenario: A pull request opened while its host is rate-limited still loads
     Given the MC paused its reads of Bitbucket after a rate limit
