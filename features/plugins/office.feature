@@ -15,9 +15,11 @@
 # The MC scenarios run from apps/server-ex with
 #   mise exec -- mix features plugins/office.feature
 # The page is covered by plugins/office/test/tst_OfficePage.qml against a fake MC
-# part; desktop tst_Features steps are the follow-up that takes the @backlog-desktop
-# tags off, and the phone's runner takes the same steps for @backlog-mobile. The terminal client
-# draws no pixel art, so the page has no @tui scenarios.
+# part. The desktop and phone runners share one step file, steps/office.rs, which
+# drives the page a client fetches; what the office shows is held there, and the
+# scenarios about walking, talking and movers on their way are still
+# @backlog-desktop and @backlog-mobile. The terminal client draws no pixel art, so
+# the page has no @tui scenarios.
 
 @plugin-office
 Feature: Office
@@ -257,7 +259,7 @@ Feature: Office
 
   Rule: The office page draws it
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: Every person looks like someone of their own, the same each time
       Given the office has 12 threads
       Then the page draws 12 people with different looks: skin, hair, clothes and accessories
@@ -270,7 +272,7 @@ Feature: Office
       Then some of its workers are drawn as cats and some as dogs
       And every thread that is not a worker is drawn as a person
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: Workers sit near the thread that delegated to them
       Given the office has a thread "Lead" with 3 workers
       Then each worker's desk is in the same group of desks as the desk of "Lead"
@@ -370,7 +372,7 @@ Feature: Office
       When the thread is working, typing
       Then its screen shows its work again
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: A person asking the user something does not slack off
       Given the office has a thread asking, at its desk
       Then its screen never shows a game, a video, a meme or shopping
@@ -449,20 +451,20 @@ Feature: Office
       Then "Coder" waits until "Lead" has had its reply
       And afterwards nobody keeps a spot for either talk
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: A person whose agent asks something shows a question mark
       Given the office has a thread "Fix the parser" asking
       Then its person stands at its desk with a question mark over its head
       When the user clicks that person
       Then the thread "Fix the parser" opens
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: Hovering a person says who it is and what it does
       Given the office has a thread "Fix the parser" working, testing
       When the user hovers its person
       Then a card names "Fix the parser", its project, its agent and model, and that it is testing
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The office grows by pods when people outnumber its desks
       Given the page is 1200 by 760
       And the office has 40 threads, at its 40 desks outside the review corner
@@ -472,7 +474,7 @@ Feature: Office
       And everyone else keeps their desk
       And the office is drawn again once, for its new size
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The office grows into the grid of pods that shows it biggest
       Given the page is 1600 by 900
       When the office has 70 threads
@@ -482,7 +484,7 @@ Feature: Office
       Then the office has fewer pods to a row than before
       And everyone keeps their desk and walks there from where they were
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario Outline: An office of six pods is two rows of three in an ordinary window
       Given the page is <width> by <height>
       When the office has 12 threads
@@ -494,7 +496,7 @@ Feature: Office
         | 1200  | 760    |
         | 1920  | 1080   |
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: A tall, narrow view stacks the pods in one column
       Given the page is 300 by 1000
       When the office has 12 threads and a reviewer
@@ -618,41 +620,41 @@ Feature: Office
       When every tile beside "C" is taken by someone else
       Then the talk ends and "C" holds no tile for it
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: An office emptied before its new desks arrive shrinks at once
       Given the office is empty
       When it has 75 threads
       And it is empty again before any desk is carried in
       Then the office is back to six pods straight away
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: The office grows for reviewers only once the review corner is full
       Given the office has 40 threads and 8 reviewers, in six pods
       When a ninth reviewer comes in
       Then the office has more pods
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: A reviewer at an ordinary desk counts as one of those
       Given the office has 40 threads at its 40 desks outside the review corner
       When one of them turns out to be a reviewer, delegated to by a new reviewer
       And then another thread comes in
       Then the office grows, so everyone has a desk
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The office is never smaller than six pods
       Given the page is 1200 by 760
       And the office has 75 threads
       When it has 2 threads
       Then the office shrinks back to two rows of three pods, 48 desks
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: People coming and going within the office's size do not redraw it
       Given the office has 4 threads
       When it has 12 threads
       And then it has 2 threads
       Then nothing in the office is drawn again
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: The people there when the office opens are already at their desks
       Given the office has 4 threads working, typing
       When the office page opens
@@ -669,14 +671,14 @@ Feature: Office
       When it has another thread
       Then the office does not say it is being set up again
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: An office that has not arrived yet is not being set up
       Given the office page is open on a machine whose office has not arrived
       Then the office says "Waiting for the office…"
       When its office arrives with no threads
       Then the office says "Nobody is in the office. Threads show up here as they work."
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: Another machine's office is set up afresh, with its people already at their desks
       Given the office page is open and set up on a machine with 4 threads
       When the user picks another machine with 6 threads
@@ -693,7 +695,7 @@ Feature: Office
       And the new person waits beside the desks until the mover sets them down
       And then sits at the new desk, and the mover leaves
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: People keep their desks as others come and go
       Given the office has a thread "A" with a worker and a thread "B" with 2 workers, sharing a group of desks
       When "A" delegates to another worker
@@ -859,31 +861,31 @@ Feature: Office
 
   Rule: Reviewers sit in a corner of their own
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: Reviewers sit in the review corner
       Given the office has 4 threads and a reviewer
       Then the reviewer sits in the review corner, under its sign and by its whiteboard
       And the 4 threads sit on the floor
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: A reviewer's workers sit with it in the review corner
       Given the office has a reviewer and 2 workers it delegated to
       Then the workers sit in the review corner with it
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: Movers carry a new reviewer's desk into the review corner
       Given the office has 2 threads
       When it has a reviewer too
       Then a mover carries a desk into the review corner and the reviewer sits down at it
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: Reviewers past the corner's desks sit at the nearest desks on the floor
       Given the office has 10 reviewers
       Then 8 of them sit in the review corner and the other 2 at the pod next to it
       When a reviewer in the corner leaves
       Then the others keep their desks
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: A reviewer team out of a full corner seats its newcomers by its own desks
       Given the review corner is full and a reviewer with a worker sits at the pod under it
       And the pod beside the corner empties
@@ -897,7 +899,7 @@ Feature: Office
     # no reviewer until then. Seats already taken stay put, so nobody moves while they
     # stay; the team sits split until the worker leaves, or gives its floor desk up to
     # a thread that needs it.
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: A team that turns out to be reviewers keeps its seats on the floor
       Given the office has 2 threads and a worker on the floor whose lead is not in yet
       When its lead comes in as a reviewer, making the worker one too
@@ -905,13 +907,13 @@ Feature: Office
       When the lead delegates to another worker
       Then the new worker sits in the review corner with the lead
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: A reviewer delegated to by a thread that is no reviewer sits in the review corner
       Given the office has a thread with a worker and a reviewer it delegated to
       Then the reviewer sits in the review corner
       And the thread and its other worker sit together on the floor
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: A reviewer delegated to by a thread that is no reviewer sits next to a full corner
       Given the review corner is full and a thread with a worker sits across the office from it
       When the thread delegates to a reviewer
@@ -923,7 +925,7 @@ Feature: Office
       When its lead comes in as a reviewer, making the worker one too
       Then the worker plans at the review corner's whiteboard and keeps its desk
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: Nobody but reviewers sits in the review corner
       Given the office has 40 threads
       Then none of them sits in the review corner
@@ -932,13 +934,13 @@ Feature: Office
       And none of the threads sits in the review corner
       And the reviewer sits in the review corner
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: Someone in the review corner who is no reviewer leaves it
       Given the office has 2 reviewers in the review corner
       When one of them is a reviewer no more
       Then it sits on the floor and the other keeps its corner desk
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: Reviewers past the corner sit on the floor, and every other thread keeps a desk
       Given the office has 10 reviewers and 8 teams of 5 threads, the reviewers listed first
       Then every thread in the teams has a desk on the floor
@@ -947,7 +949,7 @@ Feature: Office
     # A reviewer on a floor desk counts as a desk the office needs, so the office grows
     # rather than take it away. Should a thread still find no desk, a reviewer on a floor
     # desk gives its desk up.
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: A reviewer on a floor desk keeps it when threads fill the floor
       Given the office has 10 reviewers, 8 in the review corner and 2 on the floor
       When a reviewer in the corner leaves and 40 threads come in
@@ -972,27 +974,27 @@ Feature: Office
       And the thread waits beside the pod meanwhile
       And sits down at the desk as soon as the talk ends
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: Someone reading who leaves the review corner on a full floor gets a floor desk
       Given the office has 40 threads and a reviewer reading at a shelf
       When the reviewer is a reviewer no more
       Then the office grows and it has a desk on the floor
       And it reads on at the shelf
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: The review whiteboard shows a checklist beside a diff
       Given the office has a reviewer working, planning
       Then the reviewer draws a checklist and a diff on the whiteboard in the review corner
 
   Rule: Each desk shows its project
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: A desk shows its project's monogram in its colour
       Given the project "api" has the monogram "AP" in blue in the sidebar
       And the office has a thread in "api"
       Then its desk shows "AP" in blue, in pixels, on the back of its monitor or chair
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: A desk shows its project's emoji
       Given the project "fun" has the emoji "🎉" in the sidebar
       And the office has a thread in "fun"
@@ -1005,25 +1007,25 @@ Feature: Office
       Then its desk shows the project's monogram in its colour until the logo loads
       And then the logo, a few pixels across
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: A desk for a project the sidebar has no icon for shows its first letter
       Given the office has a thread in "web", which has no icon in the sidebar
       Then its desk shows "W", uncoloured
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: A project's new icon reaches its desks
       Given the office has a thread in "api"
       When the project "api" gets the monogram "AX" in green
       Then its desk shows "AX" in green, and no other desk is drawn again
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: A desk nobody has shows no project
       Given the office has threads "A" and "B"
       When "A" leaves
       Then the desk being carried out shows no project
 
     # Reviewers hot-desk: the review corner's desks belong to no project.
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: A reviewer's desk shows no project
       Given the project "api" has the monogram "AP" in blue in the sidebar
       And the office has 9 reviewers in "api" and a thread in "api"
@@ -1031,7 +1033,7 @@ Feature: Office
       And neither does the desk of the reviewer at the pod next to it
       And the thread's desk shows "AP" in blue
 
-    @desktop @mobile @backlog-desktop @backlog-mobile
+    @desktop @mobile
     Scenario: Hovering a person shows its project's icon and that it is reviewing
       Given the office has a reviewer in "api"
       When the user hovers its person
