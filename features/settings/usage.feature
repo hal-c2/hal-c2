@@ -733,7 +733,7 @@ Feature: Usage and limits
       Then usage says "No provider on the selected environments reports subscription limits."
 
     # Upstream #22936: an environment switched off in Connections kept its last limits on screen.
-    @shared @backlog
+    @shared @backlog-desktop @backlog-mobile
     Scenario: Limits leave out an environment that is switched off
       Given the environments "laptop" and "server" each report Codex limits
       When the user switches "server" off in Connections

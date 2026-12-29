@@ -978,3 +978,78 @@ step("Usage Limits counts its quota once", async (ctx: SettingsWorld) => {
     expect(text).not.toContain("80% left");
   }
 });
+
+// --- A machine the user switched off --------------------------------------------------------
+
+step(
+  "the environments {string} and {string} each report Codex limits",
+  async (ctx: SettingsWorld, here: string, there: string) => {
+    fixture(ctx).local.label = here;
+    const limits = { checkedAt: iso(NOW_MS), windows: [limitsWindow(40, 3_600_000)] };
+    const codexOn = (machine: string) => ({
+      ...codexHere(`sam@${machine}.example`, limits),
+      displayName: `Codex on ${machine}`,
+    });
+    setProviders(ctx, [codexOn(here)]);
+    mc(ctx).memberLimits.set(linkMachine(ctx, there).id, {
+      providers: [codexOn(there)] as never,
+      sources: [],
+    });
+    ctx.hostOptions = {
+      ...ctx.hostOptions,
+      environments: {
+        list: async () => [
+          {
+            key: "env-local",
+            label: here,
+            origin: "http://127.0.0.1:3780",
+            route: "thisMachine",
+            machine: undefined,
+            current: true,
+            removable: false,
+            extendable: false,
+            learned: [],
+            origins: ["http://127.0.0.1:3780"],
+          },
+        ],
+        reach: () => Promise.reject(new Error("There is no other environment to ask.")),
+        pair: () => Promise.reject(new Error("There is no other environment to pair with.")),
+        remove: () => {},
+        open: () => {},
+      },
+    };
+    await openLimits(ctx);
+    expect(codexLines(ctx)[0]).toBe("Codex · 2 accounts");
+  },
+);
+
+/** The machines whose Codex accounts the page on screen lists, by the account's name there. */
+const codexAccounts = (ctx: SettingsWorld) =>
+  codexLines(ctx).flatMap((line) => line.match(/Codex on (\w+)/)?.[1] ?? []);
+
+step("the user switches {string} off in Connections", async (ctx: SettingsWorld, label: string) => {
+  await runPaletteCommand(ctx, "Environments");
+  expect(await paneWords(ctx)).toContain(`${label} connected · Enter switches it off`);
+  await chooseRow(ctx, "Enter switches it off");
+  expect(await paneWords(ctx)).toContain(`${label} switched off · Enter switches it on`);
+});
+
+step("limits show only the Codex limits of {string}", async (ctx: SettingsWorld, label: string) => {
+  await runPaletteCommand(ctx, "Usage limits");
+  expect(codexLines(ctx)[0]).toBe("Codex · 1 account");
+  expect(codexAccounts(ctx)).toEqual([label]);
+  expect(ctx.fake!.settings.usageLimitWatchers()).toBe(1);
+});
+
+// From the palette this time, over the page that shows the limits.
+step("the user switches {string} back on", async (ctx: SettingsWorld, label: string) => {
+  await runPaletteCommand(ctx, `Switch ${label} on`);
+});
+
+step("limits show the Codex limits of both again", async (ctx: SettingsWorld) => {
+  await settle(ctx);
+  expect(sectionState(ctx).id).toBe("usageLimits");
+  expect(codexLines(ctx)[0]).toBe("Codex · 2 accounts");
+  expect(codexAccounts(ctx).toSorted()).toEqual(["laptop", "server"]);
+  expect(ctx.fake!.settings.usageLimitWatchers()).toBe(2);
+});

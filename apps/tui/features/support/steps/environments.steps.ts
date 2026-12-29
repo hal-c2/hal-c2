@@ -7,6 +7,7 @@ import { expect } from "bun:test";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { makeClusterClient } from "../../../src/clusterClient.ts";
 import { createEnvironments } from "../../../src/environments.ts";
 import { findLocalMc, type McTarget, pairWithEnvironment } from "../../../src/mcDiscovery.ts";
 import { THEME } from "../../../src/theme.ts";
@@ -30,7 +31,8 @@ import {
   type SettingsWorld,
 } from "../settingsWorld.ts";
 import { cellAt, expectColour, textAt } from "../design.ts";
-import { settle, snapshot } from "../world.ts";
+import { fakeClient } from "../fakeClient.ts";
+import { settle, snapshot, useClient } from "../world.ts";
 import { closeClient, runPaletteCommand } from "./controls.steps.ts";
 
 interface EnvironmentsWorld extends LaunchWorld, SettingsWorld {
@@ -46,6 +48,8 @@ interface EnvironmentsWorld extends LaunchWorld, SettingsWorld {
   opened?: McTarget[];
   /** The code the environment shows. */
   code?: string;
+  /** The protocol the server of "switched off" speaks, and which machines the client connected to. */
+  switchedOff?: { readonly mc: { protocol: number }; readonly connectedTo: string[] };
 }
 
 const CODE = "K7QX2MRP9TWD";
@@ -599,4 +603,77 @@ step("connects to it", async (ctx: EnvironmentsWorld) => {
   await ctx.local!.until(() => ctx.local!.openSockets() === 0, "the old connection to close");
   expect(ctx.remote!.openSockets()).toBe(1);
   expect(ctx.remote!.ticketBearers.at(-1)).toBe(ctx.remote!.sessions[0]!.bearerToken);
+});
+
+// --- Switched off -------------------------------------------------------------------
+
+const SERVER = "server:3780";
+const askedServer = (ctx: EnvironmentsWorld) =>
+  ctx.asked!.filter((origin) => origin === `http://${SERVER}`);
+
+// A machine of this MC's cluster that the client is also paired with, so there are two ways
+// it could be connected to: over this MC, and at its own address.
+step("the user switched {string} off", async (ctx: EnvironmentsWorld, label: string) => {
+  await onThisMachine(ctx);
+  const mc = { environmentId: `env-${label}`, label, protocol: 3 };
+  await pairedBefore(ctx, elsewhere(ctx, mc), SERVER);
+  mc.protocol = 1;
+  const fake = ctx.fake ?? useClient(ctx);
+  fake.cluster.members = [
+    { id: mc.environmentId, label, addresses: [], connected: false, off: false },
+  ];
+  const connectedTo: string[] = [];
+  ctx.switchedOff = { mc, connectedTo };
+  ctx.hostClient = makeClusterClient(fake.client, (environmentId) => {
+    connectedTo.push(environmentId);
+    return fakeClient().client;
+  });
+  await openList(ctx);
+  expect(await paneWords(ctx)).toContain(`${label} another version · Remote link`);
+  await chooseRow(ctx, "Enter switches it off");
+  expect(status(ctx)).toBe(`Switched ${label} off.`);
+});
+
+step("{string} becomes reachable and compatible", async (ctx: EnvironmentsWorld, label: string) => {
+  ctx.switchedOff!.mc.protocol = 3;
+  ctx.asked = [];
+  // Not even an MC that says it is connected to it changes what the user chose.
+  const { cluster } = ctx.fake!;
+  cluster.members = cluster.members.map((member) => ({ ...member, connected: true }));
+  ctx.fake!.emitCluster();
+  await settle(ctx);
+  expect(await paneWords(ctx)).toContain(`${label} switched off · Enter switches it on`);
+});
+
+step("the client does not connect to {string}", async (ctx: EnvironmentsWorld, label: string) => {
+  const { connectedTo } = ctx.switchedOff!;
+  const leftAlone = async () => {
+    const page = await paneWords(ctx);
+    expect(page).toContain(`${label} switched off · Remote link`);
+    expect(page).toContain(`${label} switched off · Enter switches it on`);
+    await chooseRow(ctx, "switched off · Remote link");
+    expect(status(ctx)).toBe(`${label} is switched off. Switch it on first.`);
+    expect(askedServer(ctx)).toEqual([]);
+    expect(ctx.opened).toEqual([]);
+    expect(connectedTo).toEqual([]);
+  };
+  await leftAlone();
+  // The terminal client starts again: its MC still says the machine is off.
+  ctx.app!.destroy();
+  ctx.host!.destroy();
+  delete ctx.app;
+  delete ctx.host;
+  ctx.hostClient = makeClusterClient(ctx.fake!.client, (environmentId) => {
+    connectedTo.push(environmentId);
+    return fakeClient().client;
+  });
+  await openList(ctx);
+  await leftAlone();
+  // The way back: it is connected to over this MC, and asked at its own address.
+  await chooseRow(ctx, "Enter switches it on");
+  await settle(ctx);
+  expect(status(ctx)).toBe(`Switched ${label} on.`);
+  expect(connectedTo).toEqual([`env-${label}`]);
+  expect(askedServer(ctx)).not.toEqual([]);
+  expect(await paneWords(ctx)).toContain(`${label} reachable · Remote link`);
 });

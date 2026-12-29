@@ -112,7 +112,7 @@ function clusterRows(cluster: TuiClusterState, width: number, palette: string): 
       others.length > 0 && status.version ? `${status.label}, on ${status.version}` : status.label;
     rows.push(row("this machine", printable(own), width));
     for (const member of status.members) {
-      const state = member.connected ? "connected" : "offline";
+      const state = member.off ? "switched off" : member.connected ? "connected" : "offline";
       const other = member.version && member.version !== status.version;
       const value = other ? `${state}, on ${member.version}` : state;
       rows.push(row(printable(member.label), printable(value), width));

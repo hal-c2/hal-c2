@@ -82,7 +82,7 @@ export function makeClusterClient(
 ): TuiClient {
   let status: Extract<ClusterStatus, { clustered: true }> | null = null;
   let homeShell: Shell | null = null;
-  /** The other members with a client, by environment id. */
+  /** The other members with a client, by environment id; none for one the user switched off. */
   const members = new Map<string, Machine>();
   /** What every other member seen so far is called, one that has left or never answered too. */
   const labels = new Map<string, string>();
@@ -140,12 +140,17 @@ export function makeClusterClient(
   };
   /** Who holds a thread and tells of it, in reach or not. */
   const holderOf = (threadId: string): TuiClient => ownerOf(threadId)?.client ?? home;
+  /** Why a machine without a client cannot be asked. */
+  const absence = (id: string): string =>
+    status?.members.some((member) => member.id === id && member.off)
+      ? `${labels.get(id)} is switched off.`
+      : `${labels.get(id)} has left the cluster.`;
   /** The client of a machine by its id; one that left is not mistaken for this one. */
   const clientOn = (machineId: string | null): TuiClient => {
     const label = labels.get(machineId ?? "");
     if (label === undefined) return home;
     const machine = members.get(machineId!);
-    return machine ? asked(machine) : absentClient(`${label} has left the cluster.`);
+    return machine ? asked(machine) : absentClient(absence(machineId!));
   };
   /** What the merged list calls a project of the machine `machineId`. */
   const projectKey = (machineId: string, projectId: string) =>
@@ -155,12 +160,12 @@ export function makeClusterClient(
    * answers as the merged list names their project, also once it has left the cluster.
    */
   const projectOwner = (key: string) => {
-    for (const [id, label] of labels) {
+    for (const id of labels.keys()) {
       if (!key.startsWith(`${id}:`)) continue;
       const machine = members.get(id);
       const client = machine
         ? asked(machine)
-        : absentClient(`This project's MC cannot be reached: ${label} has left the cluster.`);
+        : absentClient(`This project's MC cannot be reached: ${absence(id)}`);
       const named = <Row extends { readonly projectId: ProjectId }>(row: Row): Row => ({
         ...row,
         projectId: projectKey(id, row.projectId),
@@ -382,11 +387,17 @@ export function makeClusterClient(
     });
   };
 
-  /** Follow the cluster as the MC reports it: a client per member reached, none for one that left. */
+  /**
+   * Follow the cluster as the MC reports it: a client per member reached, none for one that left
+   * or that the user switched off.
+   */
   const apply = (next: ClusterStatus): ClusterStatus => {
+    // It is read often, by several pages at once: a new list would wipe what the user was told.
+    if (status !== null && Bun.deepEquals(next, status)) return next;
     status = next.clustered ? next : null;
-    const listed = new Map((status?.members ?? []).map((member) => [member.id, member]));
-    for (const { id, label } of listed.values()) labels.set(id, label);
+    const all = status?.members ?? [];
+    for (const { id, label } of all) labels.set(id, label);
+    const listed = new Map(all.filter(({ off }) => !off).map((member) => [member.id, member]));
     for (const [id, machine] of members) {
       if (listed.has(id)) continue;
       machine.stop();
@@ -409,10 +420,30 @@ export function makeClusterClient(
     changed();
     return next;
   };
-  const refresh = () =>
-    home.clusterStatus().then(apply, () => {
-      // An older server has no cluster: this machine stays on its own.
+  // Answers may come out of order. A read asked before the last change answered, or before a
+  // read already heard, says how things were: applied, it would bring back a machine switched off.
+  let asks = 0;
+  let heard = 0;
+  const read = () => {
+    const asked = ++asks;
+    return home.clusterStatus().then((next) => {
+      if (asked < heard) return next;
+      heard = asked;
+      return apply(next);
     });
+  };
+  const change = (answer: Promise<ClusterStatus>) =>
+    answer.then((next) => {
+      heard = ++asks;
+      return apply(next);
+    });
+  const refresh = () =>
+    read().then(
+      () => undefined,
+      () => {
+        // An older server has no cluster: this machine stays on its own.
+      },
+    );
 
   return {
     // A method with no line below goes to this machine's MC, whatever it is about:
@@ -420,9 +451,10 @@ export function makeClusterClient(
     ...home,
     // The host reads the cluster whenever the MC says a machine came or went (`subscribeCluster`),
     // which is what keeps the members here current between reconnections.
-    clusterStatus: () => home.clusterStatus().then(apply),
-    clusterJoin: (link) => home.clusterJoin(link).then(apply),
-    clusterRemove: (id) => home.clusterRemove(id).then(apply),
+    clusterStatus: read,
+    clusterJoin: (link) => change(home.clusterJoin(link)),
+    clusterRemove: (id) => change(home.clusterRemove(id)),
+    clusterSwitch: (id, on) => change(home.clusterSwitch(id, on)),
     subscribeShell: (onSnapshot) => {
       shellListeners.add(onSnapshot);
       stopHome ??= home.subscribeShell((snapshot) => {
@@ -646,11 +678,11 @@ export function makeClusterClient(
       clientForThread(threadId).getFileChangeDiff(threadId, itemId),
     searchThread: (input) => clientForThread(input.threadId).searchThread(input),
     // Each machine searches its own threads; one out of reach is named, and hides no other's.
+    // One the user switched off is left out: its threads are not listed either.
     searchMessages: async (query) => {
-      const others = (status?.members ?? []).map(({ id, label }) => ({
-        label,
-        machine: members.get(id),
-      }));
+      const others = (status?.members ?? [])
+        .filter(({ off }) => !off)
+        .map(({ id, label }) => ({ label, machine: members.get(id) }));
       const [here, ...there] = await Promise.allSettled([
         home.searchMessages(query),
         ...others.map(async ({ machine }) => {

@@ -695,7 +695,7 @@ Feature: Connection health
     And "server" was never saved as switched off
 
   # Upstream #15052: only the user's own choice keeps an environment off
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: An environment the user switched off stays off
     Given the user switched "server" off
     When "server" becomes reachable and compatible

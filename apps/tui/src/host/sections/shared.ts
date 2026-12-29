@@ -121,8 +121,8 @@ const machineOf = (
 });
 
 /**
- * This machine first, then the other members of its cluster. A server that is not
- * clustered has just itself.
+ * This machine first, then the other members of its cluster, without the ones the user switched
+ * off. A server that is not clustered has just itself.
  */
 export async function readMachines(client: TuiClient): Promise<Machine[]> {
   const config = await client.getServerConfig().catch(() => null);
@@ -139,6 +139,7 @@ export async function readMachines(client: TuiClient): Promise<Machine[]> {
   const cluster = await client.clusterStatus().catch(() => null);
   if (cluster?.clustered) {
     for (const member of cluster.members) {
+      if (member.off) continue;
       add(
         machineOf(
           member.version ? { serverVersion: member.version } : {},

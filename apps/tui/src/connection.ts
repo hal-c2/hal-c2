@@ -1054,6 +1054,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly clusterInvite: (input: ClusterInviteInput) => Promise<ClusterInvite>;
   readonly clusterJoin: (link: string) => Promise<ClusterStatus>;
   readonly clusterRemove: (id: string) => Promise<ClusterStatus>;
+  /** Switches a machine of the cluster off, or back on, for every member; the MC keeps the choice. */
+  readonly clusterSwitch: (id: string, on: boolean) => Promise<ClusterStatus>;
   /** Has every connected member on another version take the one this machine runs. */
   readonly clusterUpdate: () => Promise<ClusterUpdateResult>;
   /** The other machines of the cluster a thread could move to, and their projects. */
@@ -1774,6 +1776,7 @@ export function makeTuiClient(
     clusterInvite: (input) => runtime.runPromise(request(WS_METHODS.clusterInvite, input)),
     clusterJoin: (link) => runtime.runPromise(request(WS_METHODS.clusterJoin, { link })),
     clusterRemove: (id) => runtime.runPromise(request(WS_METHODS.clusterRemove, { id })),
+    clusterSwitch: (id, on) => runtime.runPromise(request(WS_METHODS.clusterSwitch, { id, on })),
     clusterUpdate: () => runtime.runPromise(request(WS_METHODS.clusterUpdate, {})),
     moveDestinations: (threadId) =>
       runtime

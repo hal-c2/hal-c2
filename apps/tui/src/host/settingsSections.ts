@@ -151,6 +151,8 @@ export interface SettingsSection {
   readonly dispatch?: (action: string, payload: unknown) => boolean;
   /** While open: a machine came, went or changed (read its machines again). */
   readonly machinesChanged?: () => void;
+  /** While open: the cluster was read again, or a machine of it was switched off or on. */
+  readonly clusterChanged?: () => void;
 }
 
 /** A painted row of the page in view. */
@@ -699,6 +701,7 @@ export function createSettingsSections(ctx: {
     relayout: () => {
       if (current) publish();
     },
+    clusterChanged: () => current?.clusterChanged?.(),
     commands: (): PaletteCommand[] =>
       [...sections.values()].flatMap((section) => [...(section.commands?.() ?? [])]),
     /** Resolves once every call a section started has landed (tests wait on it). */
