@@ -281,6 +281,8 @@ export class TerminalCwdNotFoundError extends Schema.TaggedError<TerminalCwdNotF
     cwd: Schema.String,
     // Why the thread's own removed worktree could not be made again, in its place.
     reason: Schema.optional(Schema.String),
+    // What the user can do about it, for a client to show after the message.
+    advice: Schema.optional(Schema.String),
   },
 ) {
   override get message() {

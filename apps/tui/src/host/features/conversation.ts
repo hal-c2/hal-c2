@@ -7,11 +7,13 @@ import {
   splitCitations,
   writtenOut,
 } from "../../citation.ts";
+import { pathLine } from "../../controlCharacters.ts";
 import { enteredCheckouts } from "../../enteredCheckouts.ts";
 import { clip, oneLine, plainLines } from "../../format.ts";
 import { withoutFileLinks } from "../../fileMentions.ts";
 import { drawnMessageText } from "../../orchestrationV2Adapter.ts";
 import { parseThreadLink, type ThreadLink } from "../../threadLinks.ts";
+import { IMAGES_COPIED, onlyImages } from "../copiedImages.ts";
 import { threadKey } from "../sidebarState.ts";
 import { isImageFile } from "../fileImage.ts";
 import { linkedFile, type FileLink } from "../styledText.ts";
@@ -82,9 +84,13 @@ export function createConversationFeature(kit: FeatureKit): Feature {
     return message.role === "user" ? withoutFileLinks(writtenOut(text)).text : text;
   };
 
+  const imagesOf = (message: ReturnType<typeof messages>[number]) =>
+    onlyImages(message, copied(message));
+
   const copyMessage = () => {
+    const threadId = kit.store.getState().detail?.id;
     const recent = messages()
-      .filter((message) => message.text.trim() !== "")
+      .filter((message) => copied(message).trim() !== "" || imagesOf(message).length > 0)
       .toReversed();
     if (recent.length === 0) {
       kit.status("No message to copy.", "info");
@@ -94,16 +100,28 @@ export function createConversationFeature(kit: FeatureKit): Feature {
       title: "copy message",
       searchable: true,
       options: recent.map((message) => ({
-        label: clip(copied(message).trim().split("\n")[0]!, 120),
+        label: clip(
+          copied(message).trim().split("\n")[0] ||
+            imagesOf(message)
+              .map(({ name }) => pathLine(name))
+              .join(", "),
+          120,
+        ),
         description: message.role === "user" ? "you" : "agent",
         value: message.id as string,
       })),
       onChoose: (id) => {
         const message = messages().find((candidate) => candidate.id === id);
         if (!message) return;
-        const done = kit.copy(copied(message));
+        const images = imagesOf(message);
+        const done =
+          images.length > 0 ? kit.copyImages(threadId!, images) : kit.copy(copied(message));
         kit.status(
-          done ? "Message copied." : "This terminal has no clipboard access.",
+          done
+            ? images.length > 0
+              ? IMAGES_COPIED
+              : "Message copied."
+            : "This terminal has no clipboard access.",
           done ? "success" : "warning",
         );
       },

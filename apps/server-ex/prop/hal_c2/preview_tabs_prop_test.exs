@@ -6,6 +6,8 @@ defmodule HalC2.PreviewTabsPropTest do
   left never turns the failure back into a success, unless a new navigation has
   started since (a `Loading` report for another page than the failed one, or the MC's own navigate).
   Without a failure in between, a page that redirects back to the one it left is accepted.
+  A tab is listed under the title its page last reported, cut to the 512 UTF-16 units a
+  client can read and to nothing shorter; navigating from the MC keeps it.
 
   Commands open tabs, report navigation outcomes (`Loading`, `Success` or
   `LoadFailed` at one of two pages), navigate from the MC, close one tab, close a whole thread, and restart the
@@ -23,6 +25,7 @@ defmodule HalC2.PreviewTabsPropTest do
 
   @threads ["th-a", "th-b"]
   @pages ["http://localhost:3000/", "http://localhost:3001/"]
+  @title_max 512
 
   property "closing a thread closes its tabs, and a late report never undoes a failure",
     numtests: HalC2.Prop.numtests(100),
@@ -48,7 +51,7 @@ defmodule HalC2.PreviewTabsPropTest do
 
   # --- model ------------------------------------------------------------------
 
-  # tabs: slot => %{thread, status: {:loading | :ok | :failed, url}, left: url | nil, armed: a failure armed the guard}.
+  # tabs: slot => %{thread, title: as reported, status: {:loading | :ok | :failed, url}, left: url | nil, armed: a failure armed the guard}.
   # A slot numbers a tab so a command names it without its real id.
   def initial_state, do: %{next: 0, tabs: %{}}
 
@@ -64,7 +67,12 @@ defmodule HalC2.PreviewTabsPropTest do
           else: [
             {6,
              {:call, __MODULE__, :report,
-              [oneof(Map.keys(state.tabs)), oneof([:ok, :failed, :loading]), oneof(@pages)]}},
+              [
+                oneof(Map.keys(state.tabs)),
+                oneof([:ok, :failed, :loading]),
+                oneof(@pages),
+                title()
+              ]}},
             {1, {:call, __MODULE__, :navigate, [oneof(Map.keys(state.tabs)), oneof(@pages)]}},
             {2, {:call, __MODULE__, :close_tab, [oneof(Map.keys(state.tabs))]}}
           ]
@@ -72,18 +80,27 @@ defmodule HalC2.PreviewTabsPropTest do
     )
   end
 
+  # Characters of one to four bytes, one or two UTF-16 units, around the limit and far over it.
+  defp title do
+    let {start, char, count} <-
+          {oneof(["", "t"]), oneof(["t", "é", "漢", "😀"]),
+           oneof([0, 1, 255, 256, 257, 511, 512, 513, 5_000])} do
+      start <> String.duplicate(char, count)
+    end
+  end
+
   def precondition(state, {:call, _, :open_tab, [slot, _, _]}), do: slot == state.next
-  def precondition(state, {:call, _, :report, [slot, _, _]}), do: is_map_key(state.tabs, slot)
+  def precondition(state, {:call, _, :report, [slot, _, _, _]}), do: is_map_key(state.tabs, slot)
   def precondition(state, {:call, _, :navigate, [slot, _]}), do: is_map_key(state.tabs, slot)
   def precondition(state, {:call, _, :close_tab, [slot]}), do: is_map_key(state.tabs, slot)
   def precondition(_, _), do: true
 
   def next_state(state, _, {:call, _, :open_tab, [slot, thread, page]}) do
-    tab = %{thread: thread, status: {:loading, page}, left: nil, armed: false}
+    tab = %{thread: thread, title: "", status: {:loading, page}, left: nil, armed: false}
     %{state | next: state.next + 1, tabs: Map.put(state.tabs, slot, tab)}
   end
 
-  def next_state(state, _, {:call, _, :report, [slot, kind, page]}) do
+  def next_state(state, _, {:call, _, :report, [slot, kind, page, title]}) do
     tab = state.tabs[slot]
     {status, current} = tab.status
 
@@ -104,7 +121,13 @@ defmodule HalC2.PreviewTabsPropTest do
             true -> {tab.left, tab.armed}
           end
 
-        put_in(state.tabs[slot], %{tab | status: {kind, page}, left: left, armed: armed})
+        put_in(state.tabs[slot], %{
+          tab
+          | title: title,
+            status: {kind, page},
+            left: left,
+            armed: armed
+        })
     end
   end
 
@@ -127,12 +150,34 @@ defmodule HalC2.PreviewTabsPropTest do
 
     Enum.all?(@threads, fn thread ->
       expected =
-        for({slot, tab} <- state.tabs, tab.thread == thread, do: {slot, tab.status})
+        for({slot, tab} <- state.tabs, tab.thread == thread, do: {slot, tab.status, tab.title})
         |> Enum.sort()
 
-      listed(thread) == expected
+      shown = listed(thread)
+
+      Enum.map(shown, fn {slot, status, _} -> {slot, status} end) ==
+        Enum.map(expected, fn {slot, status, _} -> {slot, status} end) and
+        Enum.zip_with(shown, expected, fn {_, _, shown}, {_, _, title} -> cut?(shown, title) end)
+        |> Enum.all?()
     end)
   end
+
+  # As much of `title`, in whole characters, as a client can read.
+  defp cut?(shown, title) do
+    case String.split_at(title, String.length(shown)) do
+      {^shown, ""} ->
+        units(shown) <= @title_max
+
+      {^shown, rest} ->
+        units(shown) <= @title_max and units(shown <> String.first(rest)) > @title_max
+
+      _ ->
+        false
+    end
+  end
+
+  defp units(text),
+    do: div(byte_size(:unicode.characters_to_binary(text, :utf8, {:utf16, :big})), 2)
 
   # --- wrappers ---------------------------------------------------------------
 
@@ -142,14 +187,14 @@ defmodule HalC2.PreviewTabsPropTest do
     :ok
   end
 
-  def report(slot, kind, page) do
+  def report(slot, kind, page, title) do
     {thread, tab} = Process.get({:tab, slot}) |> then(&{thread_of(&1), &1})
 
     status =
       case kind do
-        :ok -> %{"_tag" => "Success", "url" => page, "title" => ""}
-        :failed -> %{"_tag" => "LoadFailed", "url" => page, "title" => "", "code" => -1}
-        :loading -> %{"_tag" => "Loading", "url" => page, "title" => ""}
+        :ok -> %{"_tag" => "Success", "url" => page, "title" => title}
+        :failed -> %{"_tag" => "LoadFailed", "url" => page, "title" => title, "code" => -1}
+        :loading -> %{"_tag" => "Loading", "url" => page, "title" => title}
       end
 
     {:ok, _} =
@@ -186,7 +231,7 @@ defmodule HalC2.PreviewTabsPropTest do
 
     for session <- sessions do
       slot = Enum.find_value(Process.get_keys(), &slot_of(&1, session["tabId"]))
-      {slot, status(session["navStatus"])}
+      {slot, status(session["navStatus"]), session["navStatus"]["title"]}
     end
     |> Enum.sort()
   end

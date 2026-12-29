@@ -161,4 +161,51 @@ defmodule HalC2.PreviewTest do
     assert {:error, %{"reason" => "too-long", "inputLength" => 2_217}} =
              HalC2.Preview.navigate(%{"threadId" => "t1", "tabId" => tab, "url" => url})
   end
+
+  test "a page that renames itself reaches the watchers, its title cut to what they can read" do
+    url = "http://localhost/"
+    {:ok, %{"tabId" => tab}} = HalC2.Preview.open(%{"threadId" => "t1", "url" => url})
+
+    renamed = fn title ->
+      {:ok, nil} =
+        HalC2.Preview.report_status(%{
+          "threadId" => "t1",
+          "tabId" => tab,
+          "navStatus" => %{"_tag" => "Success", "url" => url, "title" => title},
+          "canGoBack" => false,
+          "canGoForward" => false
+        })
+
+      assert_receive {:hal_c2_preview, _, %{"type" => "navigated", "snapshot" => told}}
+      {:ok, %{"sessions" => [listed]}} = HalC2.Preview.list(%{"threadId" => "t1"})
+      assert told == listed
+      assert %{"_tag" => "Success", "url" => ^url, "title" => shown} = listed["navStatus"]
+      shown
+    end
+
+    assert renamed.("(1) Inbox") == "(1) Inbox"
+    assert renamed.(String.duplicate("t", 512)) == String.duplicate("t", 512)
+    assert renamed.(String.duplicate("t", 100_000)) == String.duplicate("t", 512)
+    # An emoji is two UTF-16 units: it stays whole or goes.
+    assert renamed.(String.duplicate("😀", 300)) == String.duplicate("😀", 256)
+    assert renamed.("t" <> String.duplicate("😀", 300)) == "t" <> String.duplicate("😀", 255)
+    assert renamed.("") == ""
+
+    # What a page that failed to load called itself is cut too.
+    {:ok, nil} =
+      HalC2.Preview.report_status(%{
+        "threadId" => "t1",
+        "tabId" => tab,
+        "navStatus" => %{
+          "_tag" => "LoadFailed",
+          "url" => url,
+          "title" => String.duplicate("t", 600),
+          "code" => -102,
+          "description" => "refused"
+        }
+      })
+
+    assert_receive {:hal_c2_preview, _, %{"type" => "failed", "title" => title}}
+    assert title == String.duplicate("t", 512)
+  end
 end

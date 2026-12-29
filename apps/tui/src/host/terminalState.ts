@@ -81,7 +81,7 @@ export interface TuiTerminalState {
 }
 
 type TerminalAction = Pick<ProjectScript, "name" | "command"> &
-  Partial<Pick<ProjectScript, "previewUrl" | "autoOpenPreview">>;
+  Partial<Pick<ProjectScript, "previewUrl" | "autoOpenPreview" | "stopOnSettle">>;
 
 /** A project action on its way into a terminal. */
 export interface ActionRun {
@@ -140,7 +140,8 @@ export interface TerminalController {
   readonly paste: (text: string) => void;
   /**
    * Type a project action's command into the thread's terminal: the active
-   * one, or a new one while that is running something. False without a thread.
+   * one, or a new one while that is running something. One that stops when the
+   * thread settles never gets a terminal the user opened. False without a thread.
    */
   readonly runAction: (action: TerminalAction) => boolean;
   readonly onActionRun: (listener: (run: ActionRun) => void) => void;
@@ -276,6 +277,8 @@ interface PaneOptions {
   /** Where its shell runs, if this attach starts it. */
   readonly folder: TerminalFolder;
   readonly size: Size;
+  /** Whether a shell it starts is stopped when the thread settles. */
+  readonly stopsOnSettle: () => boolean;
   /** This client starts the shell: nobody else was there to answer its programs. */
   readonly starts: boolean;
   readonly shown: (pane: Pane) => boolean;
@@ -327,7 +330,7 @@ class Pane {
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: PaneOptions) {
-    const { client, threadId, terminalId, folder, size } = options;
+    const { client, threadId, terminalId, folder, size, stopsOnSettle } = options;
     this.options = options;
     this.room = size;
     this.told = size;
@@ -362,6 +365,7 @@ class Pane {
         ...folder,
         size: () => (this.told = this.room),
         maxHistoryBytes: TERMINAL_HISTORY_TAIL,
+        stopsOnSettle,
       },
       (event, ack) => this.receive(event, ack),
       (error) => {
@@ -589,6 +593,10 @@ export function createTerminalController(options: TerminalControllerOptions): Te
   // named: a terminal stays where it was started when its thread moves to another folder.
   let live: Set<string> | null = null;
   const folders = new Map<string, Pick<TerminalFolder, "cwd" | "worktreePath">>();
+  // The terminals started here for an action that stops when its thread settles, and by thread
+  // the ones the MC stopped since: their output is kept, and the drawer shows it when opened.
+  const stopping = new Set<string>();
+  const stopped = new Map<string, Set<string>>();
   const panes = new Map<string, Pane>();
   const inFlight = new Set<Promise<unknown>>();
   let renderTimer: ReturnType<typeof setTimeout> | null = null;
@@ -712,6 +720,7 @@ export function createTerminalController(options: TerminalControllerOptions): Te
             terminalId: id,
             folder: folderOf(thread, key),
             size,
+            stopsOnSettle: () => stopping.has(key),
             starts: live !== null && !live.has(key),
             shown: (pane) => pane === activePane(),
             colours: options.colours ?? (() => null),
@@ -800,6 +809,10 @@ export function createTerminalController(options: TerminalControllerOptions): Te
       busy.delete(key);
       live?.delete(key);
       folders.delete(key);
+      if (stopping.delete(key)) {
+        const ids = stopped.get(event.threadId) ?? new Set();
+        stopped.set(event.threadId, ids.add(event.terminalId));
+      }
     }
     if (
       event.type === "remove" &&
@@ -836,6 +849,8 @@ export function createTerminalController(options: TerminalControllerOptions): Te
     );
   };
 
+  const stoppedIn = (threadId: string) => [...(stopped.get(threadId) ?? [])];
+
   const focusPrompt = () => options.setFocused(false);
 
   const controller: TerminalController = {
@@ -850,7 +865,11 @@ export function createTerminalController(options: TerminalControllerOptions): Te
     open: () => {
       const thread = options.thread();
       if (!thread) return;
-      updateTabs(thread.threadId, (tabs) => tabs ?? initialTabs());
+      updateTabs(
+        thread.threadId,
+        (tabs) => tabsWithDiscovered(tabs, stoppedIn(thread.threadId)) ?? initialTabs(),
+      );
+      stopped.delete(thread.threadId);
       open = true;
       mergeDiscovered();
       options.setFocused(true);
@@ -871,7 +890,7 @@ export function createTerminalController(options: TerminalControllerOptions): Te
           store.setStatus(`At most ${MAX_TERMINALS_PER_THREAD} terminals per thread.`);
           return tabs;
         }
-        return addTab(tabs);
+        return addTab(tabs, stoppedIn(thread.threadId));
       });
       update();
     },
@@ -899,6 +918,7 @@ export function createTerminalController(options: TerminalControllerOptions): Te
       if (!thread || !tabs) return;
       const target = id ?? tabs.activeId;
       if (!tabs.ids.includes(target)) return;
+      stopping.delete(paneKey(thread.threadId, target));
       track(client.terminalClose(thread.threadId as ThreadId, target).catch(() => {}));
       const remaining = updateTabs(thread.threadId, (current) =>
         current ? closeTab(current, target) : current,
@@ -932,6 +952,8 @@ export function createTerminalController(options: TerminalControllerOptions): Te
       }
       const size = paneSize();
       const folder = folderOf(thread, key);
+      // The action is over, and what starts now is a shell of the user's.
+      stopping.delete(key);
       panes.get(key)?.answerQueries();
       store.setStatus("Restarting terminal…", "busy");
       track(
@@ -979,23 +1001,39 @@ export function createTerminalController(options: TerminalControllerOptions): Te
     runAction: (action) => {
       const thread = options.thread();
       if (!thread) return false;
-      let tabs = updateTabs(thread.threadId, (current) => current ?? initialTabs())!;
-      if (busy.has(paneKey(thread.threadId, tabs.activeId))) {
-        if (tabs.ids.length >= MAX_TERMINALS_PER_THREAD) {
-          store.setStatus(`At most ${MAX_TERMINALS_PER_THREAD} terminals per thread.`, "warning");
-          return true;
-        }
-        tabs = updateTabs(thread.threadId, (current) => addTab(current))!;
+      const { threadId } = thread;
+      const stopOnSettle = action.stopOnSettle === true;
+      const idle = (id: string) => !busy.has(paneKey(threadId, id));
+      // Beside every terminal the thread has, the ones the drawer has not shown yet among them.
+      const tabs = stopOnSettle
+        ? updateTabs(threadId, (current) => tabsWithDiscovered(current, known.get(threadId) ?? []))
+        : updateTabs(threadId, (current) => current ?? initialTabs());
+      const ids = tabs?.ids ?? [];
+      const own = stopOnSettle
+        ? [...ids.filter((id) => stopping.has(paneKey(threadId, id))), ...stoppedIn(threadId)]
+        : [tabs!.activeId];
+      const free = own.find(idle);
+      if (ids.length >= MAX_TERMINALS_PER_THREAD && !(free && ids.includes(free))) {
+        store.setStatus(`At most ${MAX_TERMINALS_PER_THREAD} terminals per thread.`, "warning");
+        return true;
       }
-      const terminalId = tabs.activeId;
-      dropFailedPane(paneKey(thread.threadId, terminalId));
+      const terminalId = updateTabs(threadId, (current) =>
+        free
+          ? { ids: tabsWithDiscovered(current, [free])!.ids, activeId: free }
+          : addTab(current, stoppedIn(threadId)),
+      )!.activeId;
+      const key = paneKey(threadId, terminalId);
+      stopped.get(threadId)?.delete(terminalId);
+      if (stopOnSettle) stopping.add(key);
+      else stopping.delete(key);
+      dropFailedPane(key);
       // The drawer shows the run; the keys stay where they are.
       open = true;
       mergeDiscovered();
       update();
       const size = paneSize();
       const env = thread.env?.(thread.worktreePath);
-      panes.get(paneKey(thread.threadId, terminalId))?.answerQueries();
+      panes.get(key)?.answerQueries();
       store.setStatus(`Starting ${action.name}…`, "busy");
       const started = client
         // The shell is started first (again, when it has ended), so the command always runs.
@@ -1007,6 +1045,7 @@ export function createTerminalController(options: TerminalControllerOptions): Te
           cols: size.cols,
           rows: size.rows,
           ...(env ? { env } : {}),
+          stopOnSettle,
         })
         .then(() =>
           client.terminalWrite(thread.threadId as ThreadId, terminalId, `${action.command}\r`),
@@ -1049,7 +1088,11 @@ export function createTerminalController(options: TerminalControllerOptions): Te
     preferredRows: () => heightOverride,
     forgetThread: (threadId) => {
       updateTabs(threadId, () => null);
-      for (const id of known.get(threadId) ?? []) busy.delete(paneKey(threadId, id));
+      for (const id of known.get(threadId) ?? []) {
+        busy.delete(paneKey(threadId, id));
+        stopping.delete(paneKey(threadId, id));
+      }
+      stopped.delete(threadId);
       known = new Map([...known].filter(([thread]) => thread !== threadId));
       update();
     },

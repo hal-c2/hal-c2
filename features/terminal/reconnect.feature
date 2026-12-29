@@ -11,6 +11,7 @@
 #   packages/contracts/src/terminal.ts (TerminalAttachInput, TerminalAttachStreamEvent, TerminalMetadataStreamEvent, history limits)
 #   apps/server-ex/lib/hal_c2/terminal.ex (attach, restartIfNotRunning, history persistence)
 #   apps/server-ex/lib/hal_c2/terminal/history.ex (query stripping, split escapes, UTF-8 carry, trimming)
+#   apps/server-ex/lib/hal_c2/terminal/answers.ex (one answer to a program from the clients that share it)
 #   apps/server/src/terminal/Manager.ts (evictInactiveSessionsIfNeeded, legacy per-thread log migration, readHistory)
 #   apps/server/src/terminal/Manager.test.ts, OutputProtocol.test.ts (attach streams across close and
 #     reopen, output during the snapshot, ordering through exit, the pending-output window)
@@ -70,6 +71,16 @@ Feature: Reattaching to terminals
       When the user opens it on a client with room for more
       Then the client draws 50 columns and 15 rows, with nothing of the program cut off
       And opening the phone's keyboard tells the MC the room the phone has left
+
+    # Every client that shows a terminal answers a program that asks it something, such as
+    # where the cursor is, and a second answer reads as typed text.
+    @mc
+    Scenario: A program that asks its terminal something gets one answer from the clients that share it
+      Given a program in a terminal shared by two clients asks where the cursor is
+      When both clients answer it
+      Then the program gets one answer
+      When the client that answered leaves and the program asks again
+      Then the other client's answer reaches the program
 
     @mc
     Scenario: Two pages of one client attached to one terminal each see its output

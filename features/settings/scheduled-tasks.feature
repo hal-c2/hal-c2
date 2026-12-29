@@ -27,7 +27,8 @@
 #     one timer: timer records, missed runs, run status)
 #   apps/server-ex/lib/hal_c2/scheduled_tasks/webhook.ex (a webhook task's checks,
 #     filters, duplicate key and the prompt it fills in), scheduled_tasks/webhook_endpoint.ex
-#     (the URL a webhook task runs on)
+#     (the URL a webhook task runs on), scheduled_tasks/windows.ex (requests grouped into
+#     one run), scheduled_tasks/zone.ex (the name of the time zone a daily time is in)
 #   apps/server-ex/lib/hal_c2/flows.ex (a task's flow; tasks saved before they were
 #     flows become flows as the MC starts)
 #   apps/server-ex/lib/hal_c2/flows/nodes/steps.ex (agent.send: the prompt a
@@ -739,7 +740,7 @@ Feature: Scheduled tasks
       And saving it without changes keeps its next run
     # Upstream #23111: fixed-time tasks run in the server's time zone, but their labels gave a
     # bare time that a remote client could read as its own.
-    @backlog @shared
+    @backlog-desktop @backlog-mobile @backlog-tui @shared
     Scenario: A fixed time task says which time zone its time is in
       Given the MC's time zone is "America/Los_Angeles" and a task runs daily at 16:31
       When the user looks at the task from a client in another time zone
@@ -1109,7 +1110,7 @@ Feature: Scheduled tasks
 
     # Upstream #22234: deliveries with the same coalesce key run once, with the latest payload,
     # when the window that opened with the first one closes.
-    @backlog @mc
+    @mc
     Scenario: Webhook deliveries for the same item are coalesced into one run
       Given a webhook task whose coalesce key is "{{body.pull_request.number}}" with a 120 second window
       When three deliveries for pull request 42 arrive 30 seconds apart
@@ -1118,7 +1119,7 @@ Feature: Scheduled tasks
 
     # Upstream #29476: a coalesced run rendered the prompt saved when its window opened, but took the
     # model, thread and other settings from the task as it was at dispatch.
-    @backlog @mc
+    @mc
     Scenario: A coalesced webhook run uses the prompt saved while its window was open
       Given a webhook task with the prompt "Use the original instructions." and a 60 second coalesce window
       And a delivery opened a window
@@ -1127,7 +1128,7 @@ Feature: Scheduled tasks
       And a retry of that run sends the same prompt again
 
     # Upstream #24046: coalesced deliveries whose filled-in prompt was too long escaped the 20-row limit for such failures.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Coalesced deliveries whose prompt is too long keep at most 20 failures
       Given a webhook task with a coalesce key
       When 30 coalescing windows each close with a filled-in prompt longer than the provider allows
@@ -1144,7 +1145,7 @@ Feature: Scheduled tasks
       And it ends in "aaa", with no replacement character
 
     # Upstream #22234: the window does not move with later deliveries and survives a restart.
-    @backlog @mc
+    @mc
     Scenario: A coalescing window keeps its deadline across an MC restart
       Given a coalescing window for pull request 42 opened 60 seconds ago with a 120 second window
       When the MC restarts
