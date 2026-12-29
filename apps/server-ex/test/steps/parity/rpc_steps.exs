@@ -601,6 +601,15 @@ defmodule HalC2.Steps.Parity.Fixtures do
            "newPath" => "README.md"
          }, context}
 
+      "review.getBranchCommits" ->
+        {%{"cwd" => f.root}, context}
+
+      "review.getCommitDiff" ->
+        {%{"cwd" => f.root, "sha" => World.git!(f.root, ~w(rev-parse HEAD))}, context}
+
+      "review.getCommitLink" ->
+        {%{"cwd" => f.root, "url" => "https://github.com/acme/app/commit/a1b2c3d"}, context}
+
       "terminal.open" ->
         {terminal(f), context}
 

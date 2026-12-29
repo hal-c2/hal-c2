@@ -375,6 +375,9 @@ defmodule HalC2.Rpc do
   def handle("agentSessions.import", input), do: HalC2.AgentSessions.import_project(input)
   def handle("review.getDiffPreview", input), do: HalC2.Review.diff_preview(input)
   def handle("review.getDiffFileContents", input), do: HalC2.Review.file_contents(input)
+  def handle("review.getBranchCommits", input), do: HalC2.Review.branch_commits(input)
+  def handle("review.getCommitDiff", input), do: HalC2.Review.commit_diff(input)
+  def handle("review.getCommitLink", input), do: HalC2.Review.commit_link(input)
   def handle("pullRequests." <> method, input), do: HalC2.PullRequests.handle(method, input)
   def handle("plugins." <> method, input), do: HalC2.Plugins.handle(method, input)
 
