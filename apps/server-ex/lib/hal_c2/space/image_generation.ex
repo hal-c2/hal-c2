@@ -11,13 +11,18 @@ defmodule HalC2.Space.ImageGeneration do
   separate CLIs with logins of their own.
 
   The agent needs to write a file, so unlike text generation it runs with its tools on,
-  in that directory, on the user's own prompt.
+  in that directory, on the user's own prompt. It asks for no approval, so where the
+  machine's policy allows less than it runs with, that provider makes no images.
   """
 
+  alias HalC2.ManagedPolicy.Limits
   alias HalC2.Space.ImageFile
   alias HalC2.TextGeneration
 
   @supported ~w(codex grok)
+
+  # The permission mode each runs in (`run/3`).
+  @modes %{"codex" => "auto-accept-edits", "grok" => "full-access"}
 
   # The image models each provider's own image tool can be told to use; "auto" leaves the
   # choice to the provider. Codex's tool always asks for `gpt-image-2` and OpenAI picks
@@ -73,7 +78,7 @@ defmodule HalC2.Space.ImageGeneration do
 
   defp provider(settings, id) do
     driver = TextGeneration.driver(id)
-    ready = TextGeneration.usable?(settings, %{"instanceId" => id})
+    ready = ready?(settings, id)
 
     %{
       "instanceId" => id,
@@ -85,7 +90,18 @@ defmodule HalC2.Space.ImageGeneration do
   end
 
   defp unsupported(id), do: "#{id} does not generate images here."
-  defp unavailable(id), do: "#{id} is not enabled or not installed."
+
+  defp unavailable(id) do
+    case over_cap(id) do
+      nil -> "#{id} is not enabled or not installed."
+      refusal -> "#{id} cannot generate images here. #{refusal}"
+    end
+  end
+
+  defp ready?(settings, id),
+    do: over_cap(id) == nil and TextGeneration.usable?(settings, %{"instanceId" => id})
+
+  defp over_cap(id), do: Limits.mode_refusal(@modes[TextGeneration.driver(id)])
 
   # The provider chosen for writing text when it can make images, else the first instance
   # that can, the built-in ones before those settings add; its provider picks the model.
@@ -96,9 +112,8 @@ defmodule HalC2.Space.ImageGeneration do
       if is_map(text) and is_binary(text["instanceId"]), do: [text["instanceId"]], else: []
 
     Enum.find_value(preferred ++ instances(settings), fn id ->
-      if TextGeneration.driver(id) in @supported and
-           TextGeneration.usable?(settings, %{"instanceId" => id}),
-         do: %{"instanceId" => id, "model" => "auto"}
+      if TextGeneration.driver(id) in @supported and ready?(settings, id),
+        do: %{"instanceId" => id, "model" => "auto"}
     end)
   end
 
@@ -136,7 +151,7 @@ defmodule HalC2.Space.ImageGeneration do
       driver not in @supported ->
         {:error, :unsupported, unsupported(id)}
 
-      TextGeneration.usable?(settings, selection) ->
+      ready?(settings, id) ->
         {:ok, %{"instanceId" => id, "model" => image_model(driver, selection["model"])}}
 
       true ->
