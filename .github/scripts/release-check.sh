@@ -17,12 +17,17 @@ if [ "${1:?}" = success ] && [ "${2:?}" = success ]; then
   exit 0
 fi
 
-# The last lines a job wrote up to its first error, without timestamps or colours.
+# The last lines a job wrote up to its first error, without timestamps or colours. A job that
+# never got a runner wrote none: then it is what GitHub says about it.
 log_end() {
   local log url="repos/$repo/actions/jobs/$1/logs"
   # A newer gh refuses a log with colours unless told, an older one has no such flag. Not
   # piped on: on a 404 gh prints the error's body to stdout.
-  log=$(gh api --allow-escape-sequences "$url" 2>/dev/null) || log=$(gh api "$url" 2>/dev/null) || return 0
+  log=$(gh api --allow-escape-sequences "$url" 2>/dev/null) || log=$(gh api "$url" 2>/dev/null) || {
+    log=$(gh api "repos/$repo/check-runs/$1/annotations" --jq '.[] | select(.annotation_level == "failure") | .message' 2>/dev/null) || return 0
+    printf '%s' "$log"
+    return
+  }
   sed -E $'s/\r$//; s/^\xef\xbb\xbf//; s/^[0-9TZ:.-]+ //; s/\x1b\\[[0-9;]*[A-Za-z]//g' <<<"$log" |
     awk '{ print } /^##\[error\]/ { exit }' | tail -n 20 | cut -c1-300 || true
 }

@@ -102,9 +102,10 @@ desktops update from that release and verify the signature, not only the checksu
 (and a dispatch, which takes no inputs) builds and smokes every platform row, disabled ones
 included, and uploads nothing. When the weekly run fails it opens an issue labelled
 `release-check`, or comments on the open one, with each failed job and up to 20 lines of its log,
-ending at the first error; open the linked job when those lines are missing or don't explain it.
-The next weekly run that passes closes the issue. Clear it before cutting a release: the tag's build
-would fail the same way. A failed tag run or dispatch files nothing.
+ending at the first error, or GitHub's reason when the job never got a runner; open the linked job
+when that is missing or doesn't explain it. The next weekly run that passes closes the issue. Clear
+it before cutting a release: the tag's build would fail the same way. A failed tag run or dispatch
+files nothing.
 
 To cut one:
 

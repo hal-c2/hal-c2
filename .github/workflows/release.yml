@@ -332,6 +332,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read # the failed jobs and their logs
+      checks: read # why a job never started
       contents: read
       issues: write
     steps:

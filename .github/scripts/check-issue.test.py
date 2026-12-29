@@ -93,7 +93,13 @@ class CheckIssue(unittest.TestCase):
                 job(3, "Build and smoke (windows-x64)", step="Setup mise"),
                 job(4, "Build and smoke (darwin-arm64)", "cancelled"),
             ],
-            api={"actions/jobs/2/logs": log},
+            api={
+                "actions/jobs/2/logs": log,
+                "check-runs/4/annotations": [
+                    {"annotation_level": "failure", "message": "The job was not acquired by Runner"},
+                    {"annotation_level": "notice", "message": "Longer queue times"},
+                ],
+            },
         )
         self.assertEqual(code, 0, out)
         [create] = writes
@@ -102,9 +108,9 @@ class CheckIssue(unittest.TestCase):
         body = create[create.index("--body") + 1]
         self.assertIn("[Build and smoke (linux-x64)](https://job/2): failure in “Build the MC”", body)
         self.assertIn("\nError: not the pinned Node\n##[error]Process completed with exit code 1.\n~~~", body)
-        self.assertIn("[Build and smoke (darwin-arm64)](https://job/4): cancelled", body)
+        self.assertIn("[Build and smoke (darwin-arm64)](https://job/4): cancelled\n\n~~~~~~~~~~~~text\nThe job was not acquired by Runner\n~~~", body)
         self.assertIn("https://github.com/o/r/actions/runs/7", body)
-        for absent in ("windows", "Preflight", "Post job", "early", "Not Found", "\x1b"):
+        for absent in ("windows", "Preflight", "Post job", "early", "Not Found", "queue times", "\x1b"):
             self.assertNotIn(absent, body)
 
     def test_the_next_failed_week_adds_to_the_open_issue(self):
