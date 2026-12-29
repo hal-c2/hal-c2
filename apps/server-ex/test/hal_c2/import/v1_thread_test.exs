@@ -30,6 +30,61 @@ defmodule HalC2.Import.V1ThreadTest do
     assert state.thread["providerInstanceId"] == "claudeAgent"
   end
 
+  describe "active_at/1" do
+    defp sent(role, created, updated),
+      do:
+        {"thread.message-sent",
+         %{
+           "messageId" => role,
+           "role" => role,
+           "text" => "hi",
+           "createdAt" => created,
+           "updatedAt" => updated
+         }}
+
+    defp session(status, turn, at),
+      do:
+        {"thread.session-set",
+         %{"session" => %{"status" => status, "activeTurnId" => turn, "updatedAt" => at}}}
+
+    test "is when the thread was created while nothing was done in it" do
+      {type, payload} = created()
+      new = fold([{type, Map.put(payload, "createdAt", @at)}])
+      assert V1Thread.active_at(new) == @at
+    end
+
+    test "is the end of the last turn, not a session closed while idle or a rename" do
+      events = [
+        created(),
+        sent("user", "2026-09-01T01:00:00Z", "2026-09-01T09:00:00Z"),
+        session("running", "turn-1", "2026-09-01T01:00:01Z"),
+        sent("assistant", "2026-09-01T01:01:00Z", "2026-09-01T01:02:00Z"),
+        session("ready", nil, "2026-09-01T01:03:00Z"),
+        {"thread.meta-updated", %{"title" => "x", "updatedAt" => "2026-09-01T02:00:00Z"}},
+        session("stopped", nil, "2026-09-01T03:00:00Z")
+      ]
+
+      assert events |> fold() |> V1Thread.active_at() == "2026-09-01T01:03:00Z"
+    end
+
+    test "is a checkpoint or a turn asked for that came later, and never a time that is none" do
+      events = [
+        created(),
+        {"thread.turn-diff-completed",
+         %{
+           "turnId" => "turn-1",
+           "checkpointTurnCount" => 1,
+           "completedAt" => "2026-09-01T01:00:00Z"
+         }},
+        {"thread.turn-start-requested", %{"createdAt" => "2026-09-01T02:00:00Z"}},
+        {"thread.turn-start-requested", %{"createdAt" => "soon"}}
+      ]
+
+      assert events |> Enum.take(2) |> fold() |> V1Thread.active_at() == "2026-09-01T01:00:00Z"
+      assert events |> fold() |> V1Thread.active_at() == "2026-09-01T02:00:00Z"
+    end
+  end
+
   # hal-c2#2820: a payload that is a string, number or list raised.
   test "an event whose payload is not an object is skipped" do
     for payload <- ["gone", 7, [1, 2], nil, true],
