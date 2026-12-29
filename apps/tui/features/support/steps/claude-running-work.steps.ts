@@ -11,15 +11,17 @@ import {
   addCommand,
   addItem,
   lastOf,
+  itemsOf,
   linesOf,
   NOW_MS,
   setItem,
+  setThread,
   settleRun,
   startRun,
   time,
   type TurnWorld,
 } from "../turnWorld.ts";
-import { advance, snapshot } from "../world.ts";
+import { advance, pressKey, snapshot, typeText } from "../world.ts";
 import {
   addClaudeSubagent,
   cardOf,
@@ -38,6 +40,7 @@ import {
   lookElsewhere,
   sendRows,
   type StatusWorld,
+  syncRow,
 } from "./threads-status.steps.ts";
 import { ago as agoRow } from "./threads-lifecycle.steps.ts";
 import { expectRowReads } from "./threads.steps.ts";
@@ -318,6 +321,66 @@ step(
     await expectRowReads(ctx, ASKED, "Done");
   },
 );
+
+// --- a /compact the user typed ------------------------------------------------------------------
+
+step(
+  'the user sends "/compact" to the idle Claude thread {string}',
+  async (ctx: StatusWorld, id: string) => {
+    ctx.columns = 130;
+    await setThread(ctx, {
+      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-5-5" },
+    });
+    await startRun(ctx, 600);
+    await addItem(ctx, "assistant_message", { text: "Tax added." });
+    await settleRun(ctx, "completed", 60);
+    await syncRow(ctx);
+    // The MC runs it as a turn, the user's own message its first.
+    ctx.fake!.override("sendReply", async (_thread: unknown, text: unknown) => {
+      await startRun(ctx, 40);
+      Object.assign(ctx.turns!.messages.at(-1)!, { text });
+      await addItem(ctx, "compaction", { driver: "claudeAgent", status: "running" });
+      return undefined;
+    });
+    await typeText(ctx, "/compact");
+    await settle();
+    await pressKey(ctx, "Enter");
+    await settle();
+    // Not in the send above: it settles the client, which would wait for that very send.
+    await syncRow(ctx);
+    expect(
+      recorded(ctx, "sendReply").map((args) => [(args[0] as { id: string }).id, args[1]]),
+    ).toEqual([[id, "/compact"]]);
+  },
+);
+
+step(
+  "{string} shows as Working until the compaction ends",
+  async (ctx: StatusWorld, id: string) => {
+    const row = () => listedRow(ctx, ctx.thread!.title)!.thread;
+    await openWorking(ctx);
+    expect(row()).toMatchObject({ threadId: id, section: "working" });
+    expect(row().statusLabel).toStartWith("Working");
+    expect(await snapshot(ctx)).toContain("Compacting for");
+    await settleRun(ctx, "completed", 30);
+    await syncRow(ctx);
+    expect(row().statusLabel ?? "").not.toContain("Working");
+    expect(await snapshot(ctx)).not.toContain("Compacting for");
+  },
+);
+
+step("{string} is listed with its finished turn as usual", async (ctx: StatusWorld, id: string) => {
+  expect(listedRow(ctx, ctx.thread!.title)!.thread).toMatchObject({
+    threadId: id,
+    section: "active",
+  });
+  const screen = await snapshot(ctx);
+  // Both turns show their messages; this one is the user's, not one HAL-C2 sent for itself.
+  expect(itemsOf(ctx, "message").flatMap(linesOf)).toContain("/compact");
+  expect(screen).not.toContain("from HAL-C2");
+  // The earlier turn has only its answer; this one's work folds as any turn's does.
+  expect(shownLines(ctx)).toEqual(expect.arrayContaining(["Tax added.", "▸ Worked for 30s"]));
+});
 
 // --- a background subagent ---------------------------------------------------------------------
 
