@@ -308,6 +308,91 @@ step("Claude receives that choice", (ctx: ChoiceWorld) => {
   ]);
 });
 
+// --- Ultracode ------------------------------------------------------------------------------------
+
+/** The models as the MC lists them (claude/provider.ex): Ultracode is a switch beside the effort. */
+const withUltracode = (names: ReadonlyArray<readonly [name: string, ultracode: boolean]>) =>
+  claude({
+    models: names.map(([name, ultracode]) => ({
+      slug: `claude-${name.toLowerCase().replaceAll(/[ .]/g, "-")}`,
+      name: `Claude ${name}`,
+      isCustom: false,
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "effort",
+            label: "Reasoning",
+            type: "select",
+            options: LEVELS.map(([id, label]) => ({
+              id,
+              label,
+              ...(id === "high" ? { isDefault: true } : {}),
+            })),
+          },
+          { id: "fastMode", label: "Fast Mode", type: "boolean" },
+          ...(ultracode ? [{ id: "ultracode", label: "Ultracode", type: "boolean" }] : []),
+        ],
+      },
+    })),
+  });
+
+const optionLabels = (ctx: ChoiceWorld) => select(ctx).options.map((option) => option.label);
+
+step(
+  /^the user opens the options for ((?:Opus|Sonnet|Haiku) [\d.]+)$/,
+  async (ctx: ChoiceWorld, name: string) => {
+    const models = withUltracode([
+      ["Opus 5.5", true],
+      ["Sonnet 5.5", true],
+      ["Haiku 5.5", true],
+      ["Sonnet 5", false],
+    ]);
+    const { slug } = models[0]!.models.find((model) => model.name === `Claude ${name}`)!;
+    await openOnClaude(ctx, models, { instanceId: "claude", model: slug });
+    await chooseCommand(ctx, "Change model options");
+    await settle();
+  },
+);
+
+step("Ultracode can be turned on or off at every reasoning level", async (ctx: ChoiceWorld) => {
+  expect(optionLabels(ctx)).toEqual(["Reasoning: High", "Fast Mode: off", "Ultracode: off"]);
+  await pressKey(ctx, "Esc");
+  let sent = 0;
+  const expectSent = async (effort: string, ultracode: boolean) => {
+    await send(ctx, `Message ${sent}`);
+    const options = Object.fromEntries(
+      sentOptions(ctx, sent++).map(({ id, value }) => [id, value]),
+    );
+    expect(options).toMatchObject({ effort, ultracode });
+  };
+  // The palette's command, which opened it the first time.
+  const openOptions = async () => {
+    ctx.host!.dispatch("composer.optionsPicker.toggle");
+    await settle();
+  };
+  const turnOver = async (level: string, shown: string) => {
+    await openOptions();
+    expect(optionLabels(ctx)).toContain(`Reasoning: ${level}`);
+    await chooseInPicker(ctx, `Ultracode: ${shown}`);
+  };
+  for (const [id, label] of LEVELS) {
+    await openOptions();
+    await chooseInPicker(
+      ctx,
+      optionLabels(ctx).find((row) => row.startsWith("Reasoning"))!,
+    );
+    await chooseInPicker(ctx, label);
+    await turnOver(label, "off");
+    await expectSent(id, true);
+    await turnOver(label, "on");
+    await expectSent(id, false);
+  }
+});
+
+step("there is no Ultracode option", (ctx: ChoiceWorld) => {
+  expect(optionLabels(ctx)).toEqual(["Reasoning: High", "Fast Mode: off"]);
+});
+
 // --- The managed skill -----------------------------------------------------------------------------
 
 step(

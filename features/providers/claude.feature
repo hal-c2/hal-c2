@@ -614,7 +614,7 @@ Feature: Claude
   # Upstream #27034: Ultracode became its own on/off option beside Fast at any effort, as in
   # Claude Desktop, instead of an effort that always ran extra high.
   # Upstream #30781: Sonnet 5.5 and Haiku 5.5 offer it too; Sonnet 5 does not.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Ultracode is its own option on <model>
     When the user opens the options for <model>
     Then <offered>
@@ -1143,7 +1143,7 @@ Feature: Claude
 
   # Upstream #29220: a compaction size set in Claude's own settings, not in HAL-C2, was not read,
   # so a 500,000-token setting looked like the model's whole window.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario Outline: The Claude context meter uses a compaction size set in Claude's <settings>
     Given HAL-C2 sets no compaction size for Claude
     And Claude's <settings> set it to compact at 500,000 tokens on a model with a larger window
