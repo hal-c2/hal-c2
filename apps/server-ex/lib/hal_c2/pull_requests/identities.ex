@@ -42,6 +42,31 @@ defmodule HalC2.PullRequests.Identities do
     end
   end
 
+  # Whose identities are an account's name and id. What else is held here
+  # (`HalC2.SourceControl.HeldAsk`) can have a tool's sign-ins in it.
+  @accounts ~w(github gitlab bitbucket)
+
+  @doc """
+  The accounts held for the hosts of pull requests, by their key and with their age (ms),
+  for `restore/2` in a later run.
+  """
+  def aged do
+    now = System.monotonic_time(:millisecond)
+
+    for {{provider, _, _} = key, {at, identity}} <- all(),
+        provider in @accounts and now - at < @ttl,
+        do: {key, now - at, identity}
+  end
+
+  @doc "Holds what `aged/0` gave `elapsed` ms ago, but for what was read since."
+  def restore([], _elapsed), do: :ok
+
+  def restore(aged, elapsed) do
+    now = System.monotonic_time(:millisecond)
+    held = Map.new(aged, fn {key, age, identity} -> {key, {now - age - elapsed, identity}} end)
+    locked(fn -> HalC2.PersistentTerm.put(@held, Map.merge(held, all())) end)
+  end
+
   @doc "Forgets every identity held."
   def forget, do: locked(fn -> :persistent_term.erase(@held) end)
 

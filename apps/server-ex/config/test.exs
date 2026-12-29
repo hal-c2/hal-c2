@@ -17,6 +17,8 @@ config :hal_c2, machine_files: false
 # A test with no `:home` of its own would note its file saves in this machine's MC, and
 # sweep that one's (`HalC2.FileSave`); tests of the notes set both.
 config :hal_c2, file_save_notes: false
+# Nor would its remembered pull request reads (`HalC2.PullRequests.SavedReads`).
+config :hal_c2, save_pull_request_reads: false
 config :logger, level: :warning
 
 # Editor launches never ask this machine's systemd for a desktop session; tests of that

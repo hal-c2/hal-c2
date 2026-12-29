@@ -1,14 +1,16 @@
 defmodule HalC2.PullRequests.Bitbucket do
   @moduledoc """
-  Pull requests on Bitbucket Cloud: their detail and checks (`detail/2`, `checks/2`) in the
-  shapes `HalC2.PullRequests.GitHub` answers them, what is done to them (`action/5`,
-  `comment/3`, `review/4`), and their summaries.
+  Pull requests on Bitbucket Cloud: their detail, checks, conversation and patch
+  (`detail/2`, `checks/2`, `activity/2`, `diff/4`) in the shapes
+  `HalC2.PullRequests.GitHub` answers them, which version of each file they have
+  (`versions/4`), what is done to them (`action/5`, `comment/3`, `review/4`), and their
+  summaries.
 
   Every request is answered as
   https://developer.atlassian.com/cloud/bitbucket/rest/api-group-pullrequests/ says. A
   declined pull request cannot be opened again there, and nothing turns one into a draft or
   back, brings its branch up to date or merges it later by itself, so those are not offered
-  (`capabilities/0`). Its conversation and diff are not read here yet.
+  (`capabilities/0`).
 
   Summaries (`summaries/1`) are in the shape
   `HalC2.PullRequests.GitHub.summaries/2` answers, so `HalC2.PullRequests.Sync` keeps a
@@ -39,7 +41,8 @@ defmodule HalC2.PullRequests.Bitbucket do
     "fast-forward" => ["fast_forward"]
   }
 
-  # Pages of a pull request's files or builds that are read, of a hundred each.
+  # Pages of a pull request's files, builds, comments or commits that are read, of a hundred
+  # each.
   @pages 10
 
   @doc """
@@ -48,12 +51,13 @@ defmodule HalC2.PullRequests.Bitbucket do
   """
   def capabilities,
     do: %{
-      "diff" => false,
+      "diff" => true,
       "comment" => true,
       "reactions" => false,
       "actions" => @actions,
       "mergeMethods" => ~w(merge squash rebase fast-forward),
       "search" => true,
+      "viewedFiles" => "environment",
       "review" => %{
         "inlineComment" => false,
         "reply" => false,
@@ -145,6 +149,295 @@ defmodule HalC2.PullRequests.Bitbucket do
          {:ok, raw} <- pull,
          {:ok, builds} <- builds,
          do: {:ok, %{"state" => raw |> state() |> elem(0), "checks" => builds}}
+  end
+
+  @doc """
+  The conversation of `project`'s pull request `number` (`PullRequestActivity`): its
+  comments but deleted, unpublished and empty ones, and a review for each approval and
+  request for changes, which Bitbucket keeps apart from what was said with it. A comment on a
+  file and the replies below it, however deep, are one review thread; a reply to a comment
+  that cannot be read stays in the conversation without one. Comments and commits are each
+  read ten pages of a hundred at most, and what could not be read is said to be cut short.
+  """
+  def activity(project, number) do
+    with {:ok, path} <- pull(project, number) do
+      [pull, comments, commits] =
+        together([
+          fn -> pull_request(project, path) end,
+          fn -> pages(project, path <> "/comments?pagelen=100") end,
+          fn -> pages(project, path <> "/commits?pagelen=100") end
+        ])
+
+      with {:ok, raw} <- pull,
+           {:ok, all, comments_end} <- comments,
+           {:ok, commits, commits_end} <- unless_limited(commits, [], :unread) do
+        shown = for %{} = comment <- all, said = said(comment), do: {comment, said}
+        threads = threads(all, shown)
+        in_thread = for t <- threads, c <- t["comments"], into: %{}, do: {c["id"], t["path"]}
+
+        remarks =
+          for {comment, said} <- shown do
+            path = in_thread[said["id"]] || trimmed(get_in(comment, ["inline", "path"]))
+            kind = if path, do: "review-comment", else: "issue-comment"
+            Map.merge(said, %{"kind" => kind, "path" => path, "reviewState" => nil})
+          end
+
+        said = Enum.sort_by(remarks ++ votes(raw), &instant(&1["createdAt"]), DateTime)
+
+        {:ok,
+         %{
+           "author" => actor(raw["author"]),
+           "reviewers" => for(r <- raw["reviewers"] || [], a = actor(r), do: a),
+           "comments" => said,
+           "commentCount" => length(said),
+           "commentsTruncated" => comments_end != :whole or commits_end != :whole,
+           "reviewThreads" => threads,
+           # Bitbucket lists them newest first.
+           "commits" => commits |> Enum.reverse() |> Enum.flat_map(&commit/1)
+         }}
+      end
+    end
+  end
+
+  defp said(comment) do
+    with id when is_integer(id) <- comment["id"],
+         true <- comment["deleted"] != true and comment["pending"] != true,
+         body when body != nil <- trimmed(get_in(comment, ["content", "raw"])),
+         at when at != nil <- utc(comment["created_on"]) do
+      %{
+        "id" => "#{id}",
+        "author" => actor(comment["user"]),
+        "body" => body,
+        "createdAt" => at,
+        "url" => trimmed(get_in(comment, ["links", "html", "href"]))
+      }
+    else
+      _ -> nil
+    end
+  end
+
+  # The comments on a file that can be read, each with all that was said below it.
+  defp threads(all, shown) do
+    parents = for %{"id" => id, "parent" => %{"id" => parent}} <- all, into: %{}, do: {id, parent}
+
+    below =
+      Enum.group_by(shown, fn {comment, _} -> root(comment["id"], parents) end, &elem(&1, 1))
+
+    for {%{"id" => id, "inline" => %{"path" => path} = place} = first, _} <- shown,
+        root(id, parents) == id,
+        path = trimmed(path) do
+      {line, side} =
+        case {line(place["to"]), line(place["from"])} do
+          {nil, from} when from != nil -> {from, "left"}
+          {to, _} -> {to, "right"}
+        end
+
+      %{
+        "id" => "#{id}",
+        "path" => path,
+        "line" => line,
+        "side" => side,
+        "isResolved" => is_map(first["resolution"]),
+        "isOutdated" => place["outdated"] == true,
+        "comments" => Enum.sort_by(below[id], &instant(&1["createdAt"]), DateTime)
+      }
+    end
+  end
+
+  # The comment a reply's conversation began with. An answer whose replies name each other
+  # would never end, so a comment met before does.
+  defp root(id, parents) do
+    case Map.pop(parents, id) do
+      {nil, _} -> id
+      {parent, rest} -> root(parent, rest)
+    end
+  end
+
+  defp line(n) when is_integer(n) and n > 0, do: n
+  defp line(_), do: nil
+
+  # A reviewer who was only asked has no vote.
+  defp votes(raw) do
+    url = trimmed(get_in(raw, ["links", "html", "href"]))
+
+    for %{"user" => user, "state" => state} = vote <- raw["participants"] || [],
+        state in ~w(approved changes_requested),
+        at = utc(vote["participated_on"]) do
+      who = trimmed(user["uuid"]) || trimmed(user["nickname"]) || trimmed(user["display_name"])
+
+      %{
+        "id" => "#{state}:#{who}",
+        "kind" => "review",
+        "author" => actor(user),
+        "body" => "",
+        "createdAt" => at,
+        "url" => url,
+        "path" => nil,
+        "reviewState" => state
+      }
+    end
+  end
+
+  # One with no account behind it is told by its author line, `Ada <ada@acme.test>`.
+  defp commit(raw) do
+    with oid when oid != nil <- trimmed(raw["hash"]),
+         at when at != nil <- utc(raw["date"]) do
+      name = (get_in(raw, ["author", "raw"]) || "") |> String.replace(~r/\s*<[^>]*>\s*\z/, "")
+      name = trimmed(name)
+
+      author =
+        actor(get_in(raw, ["author", "user"])) ||
+          (name && %{"login" => name, "name" => name, "avatarUrl" => nil})
+
+      [
+        %{
+          "oid" => oid,
+          "messageHeadline" => (raw["message"] || "") |> String.split("\n") |> hd(),
+          "committedDate" => at,
+          "authors" => List.wrap(author)
+        }
+      ]
+    else
+      _ -> []
+    end
+  end
+
+  @doc """
+  `PullRequestDiffResult`: the patch of `project`'s pull request `number`, or of its
+  `commit`, as git writes it. Bitbucket serves it whole, so it is one slice and there is no
+  cursor to go on from; one past 8 MB cannot be read.
+  """
+  def diff(_project, _number, cursor, _commit) when cursor != nil,
+    do: {:error, {:failed, "The diff cursor was not one this pull request handed out."}}
+
+  def diff(project, number, nil, commit) do
+    with {:ok, path} <- pull(project, number),
+         {:ok, path} <-
+           if(commit, do: commit_diff(project, path, commit), else: {:ok, path <> "/diff"}),
+         {:ok, patch} <- ask(project, path, text: true),
+         do: {:ok, %{"patch" => patch, "truncated" => false, "nextCursor" => nil}}
+  end
+
+  defp commit_diff(project, path, commit) do
+    sha = String.downcase(commit)
+
+    with true <- sha =~ ~r/\A[0-9a-f]{7,64}\z/,
+         {:ok, commits} <- values(project, path <> "/commits?pagelen=100"),
+         %{"hash" => whole} <- Enum.find(commits, &String.starts_with?(&1["hash"] || "", sha)),
+         {:ok, repository} <- repository(project.repository) do
+      {:ok, repository <> "/diff/#{encode(whole)}"}
+    else
+      false -> {:error, {:failed, "The named commit was not a commit sha."}}
+      nil -> {:error, {:failed, "The named commit is not one of this pull request's."}}
+      error -> error
+    end
+  end
+
+  @doc """
+  Which version of each file it changes `project`'s pull request `number` has, told by its
+  patch, as Bitbucket names a file's version nowhere else: `{:ok, {commit, %{path =>
+  version}}}`, `commit` being the first digits of the head they are of and `""` the version
+  of a file it deletes.
+
+  `known`, an earlier answer or nil, is answered without reading the patch while it is of
+  the commit `seen` or, with no `seen`, of the head there is now.
+  """
+  def versions(project, number, seen, known) do
+    if seen != nil and known != nil and at?(seen, elem(known, 0)) do
+      {:ok, known}
+    else
+      with {:ok, path} <- pull(project, number),
+           {:ok, raw} <- pull_request(project, path) do
+        case {short_head(raw), known} do
+          {nil, _} ->
+            {:error, {:failed, "Bitbucket did not say which commit the pull request is at."}}
+
+          {head, {head, _}} ->
+            {:ok, known}
+
+          {head, _} ->
+            with {:ok, patch} <- ask(project, pinned_diff(raw) || path <> "/diff", text: true),
+                 do: {:ok, {head, file_versions(patch)}}
+        end
+      end
+    end
+  end
+
+  # The patch between the very commits `raw` names, which a push meanwhile does not move.
+  # Of the address, only what follows the API's own is asked for (`pages/3`).
+  defp pinned_diff(raw) do
+    with href when href != nil <- trimmed(get_in(raw, ["links", "diff", "href"])),
+         [_, path] <- String.split(href, "/2.0", parts: 2),
+         do: path,
+         else: (_ -> nil)
+  end
+
+  # Git's blob id, in the seven digits every patch has at least. A file that was only renamed
+  # or had its mode changed has none there, so what the patch says of it stands in.
+  defp file_versions(patch) do
+    for section <- String.split(patch, ~r/^(?=diff --git )/m, trim: true),
+        path = patched_path(section),
+        into: %{} do
+      [header | _] = String.split(section, ~r/^@@ /m, parts: 2)
+
+      version =
+        case Regex.run(~r/^index [0-9a-f]+\.\.([0-9a-f]{7})/m, header) do
+          [_, "0000000"] -> ""
+          [_, blob] -> blob
+          nil -> :crypto.hash(:sha256, section) |> Base.encode16(case: :lower)
+        end
+
+      {path, version}
+    end
+  end
+
+  # A file's name after the change, or before the one that deletes it. A binary file's is
+  # only on the first line, `a/x b/x`, both the same where it was not renamed.
+  @names [
+    ~S|^\+\+\+ ("?)b/(.+?)\1\t?$|,
+    ~S|^rename to ("?)(.+?)\1$|,
+    ~S|^--- ("?)a/(.+?)\1\t?$|,
+    ~S|\Adiff --git ("?)a/(.+?)\1 \1b/\2\1$|
+  ]
+
+  defp patched_path(section) do
+    [header | _] = String.split(section, ~r/^@@ /m, parts: 2)
+
+    case Enum.find_value(@names, &Regex.run(Regex.compile!(&1, "m"), header)) do
+      [_, ~S("), name] -> unquoted(name)
+      [_, "", name] -> name
+      nil -> nil
+    end
+  end
+
+  @escapes %{
+    "a" => "\a",
+    "b" => "\b",
+    "f" => "\f",
+    "n" => "\n",
+    "r" => "\r",
+    "t" => "\t",
+    "v" => "\v"
+  }
+
+  # Git writes a name in quotes with its bytes outside ASCII in octal: `caf\303\251`.
+  defp unquoted(name) do
+    Regex.replace(~r/\\([0-7]{3}|.)/s, name, fn
+      _, <<_, _, _>> = octal -> <<String.to_integer(octal, 8)>>
+      _, char -> Map.get(@escapes, char, char)
+    end)
+  end
+
+  @doc """
+  Who `project`'s Bitbucket is asked as, `""` where the login is a repository's or a
+  workspace's own, which is nobody's account.
+  """
+  def account(project) do
+    case ask(project, "/user") do
+      {:ok, user} -> {:ok, trimmed(user["uuid"]) || trimmed(user["username"]) || ""}
+      {:error, {reason, _}} when reason in [:forbidden, :not_found, :gone] -> {:ok, ""}
+      error -> error
+    end
   end
 
   @doc """
@@ -346,6 +639,11 @@ defmodule HalC2.PullRequests.Bitbucket do
   defp unless_limited({:error, _}, without), do: {:ok, without}
   defp unless_limited(read, _without), do: read
 
+  defp unless_limited({:error, {reason, _}}, without, ending) when reason != :rate_limited,
+    do: {:ok, without, ending}
+
+  defp unless_limited(read, _without, _ending), do: read
+
   defp together(reads), do: reads |> Enum.map(&Task.async/1) |> Task.await_many(:infinity)
 
   defp pull_request(project, path) do
@@ -356,18 +654,30 @@ defmodule HalC2.PullRequests.Bitbucket do
     end
   end
 
-  # The values of every page of `path`. Of the address of the next one, which is the
-  # server's word, only what follows the API's own is asked for.
-  defp values(project, path, page \\ 1) do
+  # The values of every page of `path`, or why one of them could not be read.
+  defp values(project, path) do
+    case pages(project, path) do
+      {:ok, _values, {:error, _} = error} -> error
+      {:ok, values, _ending} -> {:ok, values}
+      error -> error
+    end
+  end
+
+  # The values of `path` page by page, `{:ok, values, ending}`: `:whole`, `:bound` with more
+  # pages than are read, or the error of a page after the first. Of the address of the next
+  # one, which is the server's word, only what follows the API's own is asked for.
+  defp pages(project, path, page \\ 1) do
     case ask(project, path) do
       {:ok, %{"values" => values} = answer} when is_list(values) ->
-        with next when is_binary(next) and page < @pages <- answer["next"],
+        with next when is_binary(next) <- answer["next"],
              [_, next] <- String.split(next, "/2.0", parts: 2),
-             {:ok, more} <- values(project, next, page + 1) do
-          {:ok, values ++ more}
+             true <- page < @pages,
+             {:ok, more, ending} <- pages(project, next, page + 1) do
+          {:ok, values ++ more, ending}
         else
-          {:error, _} = error -> error
-          _ -> {:ok, values}
+          false -> {:ok, values, :bound}
+          {:error, _} = error -> {:ok, values, error}
+          _ -> {:ok, values, :whole}
         end
 
       {:ok, _} ->
@@ -380,8 +690,8 @@ defmodule HalC2.PullRequests.Bitbucket do
 
   # A read of a pull request someone opened, so it goes out while a rate limit pauses the
   # MC's background reads (`summaries/1`).
-  defp ask(project, path),
-    do: SourceControl.bitbucket_request(path, host: project.host, user: true)
+  defp ask(project, path, opts \\ []),
+    do: SourceControl.bitbucket_request(path, [host: project.host, user: true] ++ opts)
 
   defp post(project, path, body \\ %{}) do
     SourceControl.bitbucket_request(path,
@@ -488,4 +798,6 @@ defmodule HalC2.PullRequests.Bitbucket do
   end
 
   defp utc(_text), do: nil
+
+  defp instant(utc), do: utc |> DateTime.from_iso8601() |> elem(1)
 end

@@ -242,6 +242,16 @@ defmodule HalC2.PullRequests do
   end
 
   @doc """
+  Why `what` ("this cannot be done") does not happen on a host of kind `kind`, naming the
+  plugin to turn on, or nil while the plugin that serves it is on (`host_plugin_on?/1`).
+  """
+  def host_plugin_refusal(kind, what) do
+    if not host_plugin_on?(kind),
+      do:
+        "The #{@host_plugins[kind]} plugin is off, so #{what}. Turn it on in Settings › Plugins."
+  end
+
+  @doc """
   The gate answer for each distinct plugin-served host kind among
   `projects` (maps with a `:kind`), asking `lookup` (the gate itself by
   default) at most once per kind however many projects share it. A kind
@@ -592,7 +602,7 @@ defmodule HalC2.PullRequests do
 
     read = fn ->
       with {:ok, %{items: items}} = read <- Hosts.list(project, asked) do
-        if project.kind == "gitlab", do: ViewedMarks.forget_finished(project, items)
+        if ViewedMarks.keeps?(project.kind), do: ViewedMarks.forget_finished(project, items)
         read
       end
     end
@@ -1304,11 +1314,8 @@ defmodule HalC2.PullRequests do
           "github" ->
             observed(project, ctx.number, Map.merge(detail, raw["summary"]), at, reads)
 
-          "gitlab" ->
-            ViewedMarks.forget_finished(project, [detail])
-
-          _ ->
-            :ok
+          kind ->
+            if ViewedMarks.keeps?(kind), do: ViewedMarks.forget_finished(project, [detail])
         end
 
         HalC2.PullRequests.Sync.seen([
@@ -1410,7 +1417,10 @@ defmodule HalC2.PullRequests do
               {:ok, preview} ->
                 preview = preview_fields(preview, project)
                 Held.put_preview(key, preview, read_at, token)
-                if project.kind == "gitlab", do: ViewedMarks.forget_finished(project, [preview])
+
+                if ViewedMarks.keeps?(project.kind),
+                  do: ViewedMarks.forget_finished(project, [preview])
+
                 {:ok, preview}
 
               {:error, {:rate_limited, detail}} ->
@@ -1453,8 +1463,8 @@ defmodule HalC2.PullRequests do
   defp lower(nil), do: ""
   defp lower(text), do: String.downcase(text)
 
-  # Milliseconds since the epoch; `:pull_requests_clock` stands in for the system clock.
-  defp now, do: (Application.get_env(:hal_c2, :pull_requests_clock) || (&system_ms/0)).()
+  @doc "Milliseconds since the epoch; `:pull_requests_clock` stands in for the system clock."
+  def now, do: (Application.get_env(:hal_c2, :pull_requests_clock) || (&system_ms/0)).()
 
   defp system_ms, do: System.system_time(:millisecond)
 
@@ -1495,9 +1505,10 @@ defmodule HalC2.PullRequests do
           %{kind: "gitlab"} = project, ctx -> GitLab.activity(project, ctx.number)
           %{kind: "azure-devops"} = project, ctx -> Azure.activity(project, ctx.number)
           %{kind: "forgejo"}, ctx -> Forgejo.conversation(ctx)
+          %{kind: "bitbucket"} = project, ctx -> Bitbucket.activity(project, ctx.number)
           _project, ctx -> GitHub.activity(ctx)
         end,
-        ["github", "gitlab", "azure-devops", "forgejo"]
+        ["github", "gitlab", "azure-devops", "forgejo", "bitbucket"]
       )
 
   @doc """
@@ -1596,7 +1607,7 @@ defmodule HalC2.PullRequests do
   defp file_lines(%{kind: "azure-devops"}, _ctx), do: {:ok, [], nil}
   defp file_lines(_project, ctx), do: GitHub.file_lines(ctx)
 
-  # GitHub keeps a reader's viewed marks; for GitLab, which keeps none, this environment
+  # GitHub keeps a reader's viewed marks; for a host that keeps none, this environment
   # does (`HalC2.PullRequests.ViewedMarks`).
   def files_viewed(ref),
     do:
@@ -1608,13 +1619,13 @@ defmodule HalC2.PullRequests do
 
           answer(
             remembered(project, ctx.number, :files_viewed, @detail_ttl, ref, fn ->
-              if project.kind == "gitlab",
+              if ViewedMarks.keeps?(project.kind),
                 do: ViewedMarks.files_viewed(project, ctx.number, versions(project, ctx.number)),
                 else: GitHub.files_viewed(ctx)
             end)
           )
         end,
-        ["github", "gitlab"]
+        ["github", "gitlab", "bitbucket"]
       )
 
   @doc """
@@ -1634,7 +1645,7 @@ defmodule HalC2.PullRequests do
         "setFilesViewed",
         fn project, ctx ->
           try do
-            if project.kind == "gitlab" do
+            if ViewedMarks.keeps?(project.kind) do
               project = keyed(project)
               memory = versions(project, ctx.number)
               ViewedMarks.set_files_viewed(project, ctx.number, files, seen, memory)
@@ -1645,7 +1656,7 @@ defmodule HalC2.PullRequests do
             Reads.forget_kinds(project.host, project.repository, ctx.number, [:files_viewed])
           end
         end,
-        ["github", "gitlab"]
+        ["github", "gitlab", "bitbucket"]
       )
     end)
   end
@@ -1680,12 +1691,13 @@ defmodule HalC2.PullRequests do
             case project.kind do
               "gitlab" -> GitLab.diff(project, ctx.number, cursor, commit)
               "azure-devops" -> Azure.diff(project, ctx.number, cursor, commit)
+              "bitbucket" -> Bitbucket.diff(project, ctx.number, cursor, commit)
               _ -> GitHub.diff(ctx, cursor, commit)
             end
           end)
         )
       end,
-      ["github", "gitlab", "azure-devops"]
+      ["github", "gitlab", "azure-devops", "bitbucket"]
     )
   end
 
@@ -3299,16 +3311,14 @@ defmodule HalC2.PullRequests do
       end
 
     with {:ok, project} <- project do
+      off = host_plugin_refusal(project.kind, "this host's pull requests cannot be browsed")
+
       cond do
         project.kind not in kinds ->
           unavailable("provider-unsupported", project.kind)
 
-        not host_plugin_on?(project.kind) ->
-          unavailable(
-            "provider-unsupported",
-            project.kind,
-            "The #{@host_plugins[project.kind]} plugin is off, so this host's pull requests cannot be browsed. Turn it on in Settings › Plugins."
-          )
+        off ->
+          unavailable("provider-unsupported", project.kind, off)
 
         project.kind == "github" and
             not Regex.match?(~r/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/, project.repository) ->

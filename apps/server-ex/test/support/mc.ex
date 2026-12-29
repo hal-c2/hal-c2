@@ -131,6 +131,8 @@ defmodule HalC2.Test.Mc do
         ],
         do: ExUnit.Callbacks.stop_supervised(child)
 
+    # Held for the whole VM, which a restart ends.
+    HalC2.PullRequests.Identities.forget()
     mc
   end
 

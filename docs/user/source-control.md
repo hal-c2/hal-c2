@@ -199,8 +199,9 @@ PR creation from Git actions continue to use the project's environment.
 
 For Azure DevOps, use the host website to change comments.
 
-On Bitbucket you can merge, decline, comment, approve, and request changes. Use the Bitbucket website
-to read the diff and the conversation. Bitbucket does not support reopening a declined pull request.
+On Bitbucket you can read the conversation and the diff, merge, decline, comment, approve, and request
+changes. Use the Bitbucket website to comment on a line, reply to a thread, or resolve one. Bitbucket
+does not support reopening a declined pull request.
 
 ### Mark files as viewed
 
