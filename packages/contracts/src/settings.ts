@@ -1571,13 +1571,36 @@ export const ServerSettingsPatch = Schema.Struct({
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 
 /**
+ * What a policy limits beyond the settings. The MC refuses what goes past it.
+ * `maxRuntimeMode` is the most permission a thread may run with. `providers.allowedDrivers`
+ * are the only providers that may run. `providers.lockedInstanceFields` names, per driver,
+ * what of its instances the policy sets: `config.<field>`, `environment.<NAME>`, or
+ * `environment` for every variable. Modes and drivers are plain strings, so a client reads
+ * the settings of an MC that knows one it doesn't.
+ */
+export const ManagedPolicyLimits = Schema.Struct({
+  maxRuntimeMode: Schema.optionalKey(Schema.String),
+  providers: Schema.optionalKey(
+    Schema.Struct({
+      allowedDrivers: Schema.optionalKey(Schema.Array(Schema.String)),
+      lockedInstanceFields: Schema.optionalKey(
+        Schema.Record(Schema.String, Schema.Array(Schema.String)),
+      ),
+    }),
+  ),
+});
+export type ManagedPolicyLimits = typeof ManagedPolicyLimits.Type;
+
+/**
  * The policy an organization put on the MC's machine. The MC refuses a write that changes
- * one of `lockedSettings` (settings document keys), for a project too.
+ * one of `lockedSettings` (settings document keys), for a project too. `limits` is there
+ * only when the policy sets some.
  */
 export const ManagedPolicy = Schema.Struct({
   organization: TrimmedNonEmptyString,
   supportUrl: Schema.optionalKey(TrimmedNonEmptyString),
   lockedSettings: Schema.Array(Schema.String),
+  limits: Schema.optionalKey(ManagedPolicyLimits),
 });
 export type ManagedPolicy = typeof ManagedPolicy.Type;
 

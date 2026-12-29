@@ -89,16 +89,26 @@ defmodule HalC2.ManagedPolicyLimitsPropTest do
   end
 
   def command(state) do
-    frequency([
-      {5, {:call, __MODULE__, :send_message, ["m#{state.next}"]}},
-      {4, {:call, __MODULE__, :switch, [elements(@modes)]}},
-      {4, {:call, __MODULE__, :restart, [elements([nil | @modes])]}},
-      {3, {:call, __MODULE__, :finish, []}},
-      {1, {:call, __MODULE__, :resume, []}},
-      {1, {:call, __MODULE__, :start_queued, [elements(state.queue ++ ["none"])]}},
-      {1, {:call, __MODULE__, :make, ["other-#{length(state.made)}", elements(@modes)]}}
-    ])
+    frequency(
+      waiting(state.queue) ++
+        [
+          {5, {:call, __MODULE__, :send_message, ["m#{state.next}"]}},
+          {4, {:call, __MODULE__, :switch, [elements(@modes)]}},
+          {4, {:call, __MODULE__, :restart, [elements([nil | @modes])]}},
+          {3, {:call, __MODULE__, :finish, []}},
+          {1, {:call, __MODULE__, :resume, []}},
+          {1, {:call, __MODULE__, :make, ["other-#{length(state.made)}", elements(@modes)]}}
+        ]
+    )
   end
+
+  defp waiting([]), do: []
+
+  defp waiting(queue),
+    do: [
+      {4, {:call, __MODULE__, :start_queued, [elements(queue)]}},
+      {3, {:call, __MODULE__, :resume, []}}
+    ]
 
   def precondition(state, {:call, _, :finish, _}), do: state.active != nil
   def precondition(state, {:call, _, :start_queued, [msg]}), do: msg in state.queue
@@ -245,7 +255,8 @@ defmodule HalC2.ManagedPolicyLimitsPropTest do
     {pid, _msg, _mode, _cap} = Process.delete(:provider)
     ref = Process.monitor(pid)
     send(pid, :finish)
-    receive do: ({:DOWN, ^ref, :process, ^pid, _} -> settled(Process.delete(:starter)))
+    gone(pid, ref)
+    settled(Process.delete(:starter))
   end
 
   # The MC goes with everything that was calling it, and comes back under the policy the
@@ -256,7 +267,7 @@ defmodule HalC2.ManagedPolicyLimitsPropTest do
     if starter = Process.delete(:starter) do
       {pid, ref} = starter
       Process.exit(pid, :kill)
-      receive do: ({:DOWN, ^ref, :process, ^pid, _} -> :ok)
+      gone(pid, ref)
     end
 
     start(cap)
@@ -271,7 +282,12 @@ defmodule HalC2.ManagedPolicyLimitsPropTest do
     mode = StreamState.get(state, "thread")[thread_id]["runtimeMode"]
     cap = ManagedPolicy.Limits.max_mode()
     send(test, {:provider, {self(), run["userMessageId"], mode, cap}})
-    receive do: (:finish -> throw(:finished))
+
+    receive do
+      :finish -> throw(:finished)
+    after
+      60_000 -> throw(:never_finished)
+    end
   end
 
   # A call that starts a turn returns once that turn is over. So each has a process of its
@@ -320,6 +336,14 @@ defmodule HalC2.ManagedPolicyLimitsPropTest do
       {:DOWN, ^ref, :process, ^pid, {:answer, result}} -> result
     after
       10_000 -> raise "no answer"
+    end
+  end
+
+  defp gone(pid, ref) do
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _} -> :ok
+    after
+      10_000 -> raise "it is still there"
     end
   end
 

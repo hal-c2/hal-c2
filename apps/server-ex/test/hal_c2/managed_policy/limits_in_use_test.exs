@@ -50,12 +50,20 @@ defmodule HalC2.ManagedPolicy.LimitsInUseTest do
     refute HalC2.Acp.enabled?("grok")
   end
 
-  test "arguments from the MC's own environment do not go around the policy's", %{tmp_dir: dir} do
+  test "a program or arguments from the MC's environment do not go around the policy", %{
+    tmp_dir: dir
+  } do
     Env.put_system("HAL_C2_CODEX_LAUNCH_ARGS", "-c a=1")
     assert HalC2.Codex.Provider.launch_args("codex") == {:ok, ["-c", "a=1"]}
 
+    # Cursor's credentials are looked for in the user's home.
+    Env.put_system("HOME", dir)
+    Env.put_system("HAL_C2_NODE_COMMAND", "/opt/mine")
+    assert {:ok, ["/opt/mine" | _], _env} = HalC2.Acp.command("cursor")
+
     limit(dir, %{"maxRuntimeMode" => "auto"})
     assert HalC2.Codex.Provider.launch_args("codex") == {:ok, []}
+    assert {:ok, ["node" | _], _env} = HalC2.Acp.command("cursor")
   end
 
   test "no image is made with more permission than the policy allows", %{tmp_dir: dir, ran: ran} do

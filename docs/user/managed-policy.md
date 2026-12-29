@@ -65,4 +65,80 @@ does not start, and its log says which one. That way a policy is never half enfo
 | `threadTitleInstructions`                                                                    | a text                                                          |
 
 Locking `defaultRuntimeMode` fixes what new threads start with. It does not stop a user from
-choosing another mode for a thread.
+choosing another mode for a thread. To stop that, limit the permission.
+
+## Limit what agents may do
+
+`limits` goes beside `settings` in the policy:
+
+```json
+{
+  "schemaVersion": 1,
+  "organization": "Acme",
+  "settings": {},
+  "limits": {
+    "maxRuntimeMode": "auto-accept-edits",
+    "providers": {
+      "allowedDrivers": ["codex", "claudeAgent"],
+      "instances": {
+        "claudeAgent": {
+          "locked": true,
+          "binaryPath": "/opt/acme/bin/claude",
+          "environment": [{ "name": "ANTHROPIC_BASE_URL", "value": "https://ai.acme.example" }]
+        }
+      }
+    }
+  }
+}
+```
+
+Everyone who uses the machine can read the policy, so put no passwords or keys in it.
+
+### The most permission a thread may have
+
+`maxRuntimeMode` is the highest [permission mode](./permission-modes.md) a thread may run in.
+From least to most: `approval-required`, `auto-accept-edits`, `auto`, `full-access`. It holds
+for every turn, whoever starts it: a user, another agent, a scheduled task, a flow or a plugin.
+
+- New threads start in the highest allowed mode when the user's default is above it. Asking for
+  more is refused.
+- A thread already above the limit keeps its mode and its queued messages, but starts nothing
+  until someone switches it down.
+- Providers start only as the policy says, or as HAL-C2 does by default. The user's own program
+  path, launch arguments, config folder and environment variables for a provider are not used,
+  and a project's environment (`.envrc`, mise) is not loaded. That includes API keys kept as
+  variables. Any `maxRuntimeMode` does this, `full-access` too.
+- Codex makes images only from `auto-accept-edits` up, and Grok only in `full-access`, since that
+  is what each needs for it.
+
+### The providers
+
+`allowedDrivers` lists the only providers that may be used: `codex`, `claudeAgent`, `cursor`,
+`grok`, `opencode`, `antigravity`, `pi`, `muse` and `acpRegistry` (agents from the
+[ACP registry](./acp-registry.md)). The others can't be added or turned on, and ones already set
+up stay off. They keep their settings and come back when the policy allows them.
+
+`instances` sets how a provider is started, with any of `binaryPath`, `launchArgs` and
+`environment`. With `"locked": true` it goes over the user's own settings, and what would lead
+around it is closed: another endpoint for Cursor, a running server for OpenCode, HAL-C2's own
+Codex. With `"locked": false` it is used where the user set nothing, unless there is a
+`maxRuntimeMode`, which leaves the user no say. Cursor has no program of its own to set, so a
+`binaryPath` there is a mistake in the policy.
+
+To send a provider through your gateway, lock the variable it reads its address from, as above.
+Codex reads its address from its configuration, so lock its `launchArgs` instead, for example
+`-c model_providers.acme.base_url=… -c model_provider=acme`.
+
+### What a limit does not cover
+
+The limit is the mode HAL-C2 asks the provider for. It is not a sandbox; use `agentSandbox` for
+one. These stay open:
+
+- Each provider still reads its own configuration on the machine: Claude's allow rules, Codex's
+  `config.toml`, the agents OpenCode defines. Use the provider's own managed settings for those.
+- Variables in the environment the MC itself is started with still reach providers, unless the
+  policy sets the same ones. For Claude, that includes the ones that send it to another cloud,
+  such as `CLAUDE_CODE_USE_BEDROCK`.
+- Under a limit, users still choose which agent runs from the ACP registry, and such an agent may
+  remember what it was allowed before. Leave `acpRegistry` out of `allowedDrivers` to stop them.
+- Provider programs people run in a terminal themselves are not covered.

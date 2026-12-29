@@ -578,17 +578,17 @@ defmodule HalC2.Claude.Provider do
     end
   end
 
-  # The `env` object of the instance's Claude settings file, keyed as written.
-  # Only that fixed file under the instance's config directory is read.
-  # sobelow_skip ["Traversal.FileModule"]
+  # What the machine's policy sets goes over the file (`with_policy/1`).
   defp settings_env(instance, keys) do
     Map.merge(
       own_settings_env(instance, keys),
-      # What the machine's policy sets goes over the file (`with_policy/1`).
       Map.take(HalC2.ManagedPolicy.Providers.held_variables("claudeAgent"), keys)
     )
   end
 
+  # The `env` object of the instance's Claude settings file, keyed as written.
+  # Only that fixed file under the instance's config directory is read.
+  # sobelow_skip ["Traversal.FileModule"]
   defp own_settings_env(instance, keys) do
     path = Path.join(config_dir(instance), "settings.json")
 
