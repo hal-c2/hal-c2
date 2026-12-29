@@ -1182,6 +1182,10 @@ defmodule HalC2.Orchestration do
       if type == "thread.metadata.update" and command["regenerateTitle"] == true,
         do: regenerate_title(thread_id)
 
+      if type == "thread.metadata.update" and
+           (is_map_key(command, "worktreePath") or is_map_key(command, "branch")),
+         do: HalC2.Orchestration.Delegation.checkout_changed(thread_id)
+
       if type == "thread.delete" do
         HalC2.WorktreeSetup.superseded(thread_id)
         stop_runtimes(thread_id)
