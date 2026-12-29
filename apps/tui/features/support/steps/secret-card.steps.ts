@@ -359,6 +359,14 @@ step("the thread shows three cards, one labelled for each credential", async (ct
   const [first, second, third] = CREDENTIALS;
   const said = await cardText(ctx);
   for (const { label } of CREDENTIALS) expect(said).toContain(label);
+  // A value taken back out of one card is not undone into the next.
+  await typeText(ctx, first!.value);
+  for (const _ of first!.value) await pressKey(ctx, "Backspace");
+  await pressKey(ctx, "Tab");
+  await settle(ctx);
+  for (let press = 0; press < 3; press += 1) await pressKey(ctx, "Ctrl+z");
+  expect(field(ctx)).toBe("");
+  await pressKey(ctx, "Shift+Tab");
   // What is typed in one stays in it, whichever way the user goes between them.
   await typeText(ctx, first!.value);
   await pressKey(ctx, "Tab");
