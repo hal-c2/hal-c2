@@ -77,6 +77,7 @@ pub mod thread_notice;
 pub mod threads;
 pub mod toasts;
 pub mod usage;
+pub mod usage_costs;
 pub mod usage_prices;
 pub mod workspace;
 pub mod worktree_setup;
@@ -329,7 +330,7 @@ pub fn registrations() -> Vec<Registration> {
         ),
         Registration::new::<threads::ThreadStore>("threads", &[], Scope::Window),
         Registration::new::<toasts::Toasts>("toasts", &["toasts"], Scope::Window),
-        Registration::new::<usage::Usage>("usage", &["usage"], Scope::Window),
+        Registration::new::<usage::Usage>("usage", &["usage", "usageModel"], Scope::Window),
         Registration::new::<usage_prices::UsagePrices>(
             "usagePrices",
             &["usagePrices"],

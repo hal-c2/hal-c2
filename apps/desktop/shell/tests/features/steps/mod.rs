@@ -207,6 +207,7 @@ pub mod toast;
 pub mod token_economizer;
 pub mod turn;
 pub mod usage;
+pub mod usage_costs;
 pub mod usage_limits_command;
 pub mod user_shell;
 pub mod viewing;
@@ -414,6 +415,7 @@ pub fn register(steps: &mut Steps) {
     token_economizer::register(steps);
     turn::register(steps);
     usage::register(steps);
+    usage_costs::register(steps);
     usage_limits_command::register(steps);
     user_shell::register(steps);
     viewing::register(steps);

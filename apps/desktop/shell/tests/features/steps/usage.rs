@@ -24,7 +24,7 @@ use crate::{expect, fail};
 /// Each environment's session history, as apps/server-ex HalC2.Usage answers
 /// `server.getUsageSummary`: one provider per environment, so what each one
 /// contributes can be told apart.
-struct FakeUsage {
+pub(crate) struct FakeUsage {
     /// By environment; the MC's own is Codex.
     providers: HashMap<String, String>,
     /// Contract versions other than 5.
@@ -40,8 +40,14 @@ struct FakeUsage {
     proxied: u64,
     /// What each account the proxy pools used, as the MC sums them.
     proxy_accounts: Vec<Value>,
+    /// What an environment's history holds in place of one provider's day
+    /// (usage_costs.rs): the contract's buckets, on `daysAgo` for a day.
+    pub(crate) history: HashMap<String, Vec<Value>>,
+    /// The providers whose figures the MC is still reading again: it answers
+    /// with the saved ones, marked, and the exact ones wait for `release`.
+    pub(crate) refreshing: Vec<String>,
     /// Environments that never answer.
-    scanning: HashSet<String>,
+    pub(crate) scanning: HashSet<String>,
     /// The MC's own summary fails so.
     refusal: String,
     summaries: Vec<Rpc>,
@@ -66,6 +72,8 @@ impl Default for FakeUsage {
             shared: false,
             proxied: 0,
             proxy_accounts: Vec::new(),
+            history: HashMap::new(),
+            refreshing: Vec::new(),
             scanning: HashSet::new(),
             refusal: String::new(),
             summaries: Vec::new(),
@@ -81,7 +89,7 @@ impl Default for FakeUsage {
     }
 }
 
-fn fake(world: &mut World) -> &mut FakeUsage {
+pub(crate) fn fake(world: &mut World) -> &mut FakeUsage {
     world.mc.part::<FakeUsage>()
 }
 
@@ -135,7 +143,79 @@ pub fn iso_ms(time: DateTime<Utc>) -> String {
     time.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
+/// The day `ago` days before the window's last, as the MC spells it.
+fn day_before(input: &Value, ago: i64) -> String {
+    let last = NaiveDate::parse_from_str(&text(&input["untilDay"]), "%Y-%m-%d");
+    last.map(|day| day_text(day - Duration::days(ago)))
+        .unwrap_or_default()
+}
+
+/// The answer of an environment whose history a scenario wrote.
+fn written(mc: &FakeMc, environment: &str, input: &Value, history: &[Value]) -> Value {
+    let refreshing = mc
+        .peek::<FakeUsage>()
+        .map(|f| f.refreshing.clone())
+        .unwrap_or_default();
+    let mut sources: Vec<Value> = Vec::new();
+    let mut buckets = Vec::new();
+    for used in history {
+        let mut bucket = used.clone();
+        let day = day_before(input, used["daysAgo"].as_i64().unwrap_or(0));
+        if day < text(&input["sinceDay"]) {
+            continue;
+        }
+        bucket["day"] = json!(day);
+        buckets.push(bucket);
+        let provider = text(&used["provider"]);
+        let mut source = json!({
+            "fingerprint": {
+                "hostId": environment,
+                "provider": provider,
+                "resolvedHomePath": format!("/home/sam/.{provider}"),
+                "volumeId": "disk",
+            },
+            "status": "ok",
+            "distinctSessions": 1,
+            "malformedRecords": 0,
+        });
+        if input["provisional"] == json!(true) && refreshing.contains(&provider) {
+            source["refreshing"] = json!(true);
+        }
+        if !sources.contains(&source) {
+            sources.push(source);
+        }
+    }
+    json!({
+        "contractVersion": 6,
+        "readAt": "2026-09-23T10:00:00.000Z",
+        "timeZone": input["timeZone"],
+        "sinceDay": input["sinceDay"],
+        "untilDay": input["untilDay"],
+        "buckets": buckets,
+        "sources": sources,
+        "pricing": {"status": "fresh"},
+    })
+}
+
+/// The environment's scan ends: what it was last asked, and everything after,
+/// is answered in full.
+pub(crate) fn release(world: &mut World, environment: &str) {
+    let fake = fake(world);
+    fake.refreshing.clear();
+    fake.scanning.remove(environment);
+    if let Some(last) = summaries_for(world, environment).last() {
+        let answer = summary(&world.mc, environment, &last.payload);
+        world.mc.reply(last, answer);
+    }
+}
+
 fn summary(mc: &FakeMc, environment: &str, input: &Value) -> Value {
+    let history = mc
+        .peek::<FakeUsage>()
+        .and_then(|f| f.history.get(environment));
+    if let Some(history) = history {
+        return written(mc, environment, input, history);
+    }
     let provider = provider_of(mc, environment);
     let mut bucket = json!({
         "day": input["untilDay"],
@@ -234,7 +314,8 @@ fn extend(mc: &mut FakeMc) {
         let environment = environment_of(mc, rpc);
         let fake = mc.part::<FakeUsage>();
         fake.summaries.push(rpc.clone());
-        if fake.scanning.contains(&environment) {
+        let exact = rpc.payload["provisional"] != json!(true);
+        if fake.scanning.contains(&environment) || (exact && !fake.refreshing.is_empty()) {
             return Ok(());
         }
         let refusal = fake.refusal.clone();
@@ -355,7 +436,7 @@ pub(crate) fn expect_shown(world: &mut World, environment: &str) -> Outcome {
     )
 }
 
-fn join(world: &mut World, environment: &str, provider: &str) {
+pub(crate) fn join(world: &mut World, environment: &str, provider: &str) {
     fake(world)
         .providers
         .insert(environment.to_owned(), provider.to_owned());
@@ -385,7 +466,7 @@ fn limits_window(label: &str, used: f64, resets_at: DateTime<Utc>) -> Value {
     })
 }
 
-fn codex(instance_id: &str, name: &str, email: &str, limits: Value) -> Value {
+pub(crate) fn codex(instance_id: &str, name: &str, email: &str, limits: Value) -> Value {
     json!({
         "instanceId": instance_id,
         "driver": "codex",
@@ -399,7 +480,7 @@ fn codex(instance_id: &str, name: &str, email: &str, limits: Value) -> Value {
 }
 
 /// A subscription's limits: one 5-hour window, read now.
-fn limits_now(world: &World, used: f64, resets_in: Duration) -> Value {
+pub(crate) fn limits_now(world: &World, used: f64, resets_in: Duration) -> Value {
     let now = world.now();
     json!({
         "checkedAt": iso_ms(now),
@@ -484,7 +565,7 @@ fn credit(world: &World) -> Value {
     Value::Null
 }
 
-fn set_providers(world: &mut World, providers: Vec<Value>) {
+pub(crate) fn set_providers(world: &mut World, providers: Vec<Value>) {
     fake_config(&mut world.mc)
         .config
         .insert("providers".into(), Value::Array(providers));
@@ -546,7 +627,7 @@ fn codex_accounts(world: &World) -> Vec<Value> {
     Vec::new()
 }
 
-fn prices(world: &World) -> Value {
+pub(crate) fn prices(world: &World) -> Value {
     world.state("usagePrices")
 }
 
@@ -994,12 +1075,11 @@ pub fn register(steps: &mut Steps) {
                 },
                 |w| format!("Studio to be scanning; the page is {}", show(&usage(w))),
             )?;
-            let asked = summaries_for(world, slow);
-            expect!(!asked.is_empty(), "Studio was not asked for its usage");
-            fake(world).scanning.remove(slow);
-            let last = asked.last().cloned().unwrap_or_else(|| unreachable!());
-            let answer = summary(&world.mc, slow, &last.payload);
-            world.mc.reply(&last, answer);
+            expect!(
+                !summaries_for(world, slow).is_empty(),
+                "Studio was not asked for its usage"
+            );
+            release(world, slow);
             expect_shown(world, slow)?;
             expect!(
                 usage(world)["scanning"] != json!(true) && counted(world, "codex"),

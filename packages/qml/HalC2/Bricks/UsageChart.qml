@@ -19,6 +19,11 @@ Item {
     property var format: value => String(value)
     // What the chart shows, for a screen reader.
     property string description
+    property real plotHeight: 224
+    // About how many steps the axis has.
+    property int tickCount: 4
+    // The lines are of the last figures, and newer ones are being read.
+    property bool dimmed: false
 
     // The column under the pointer, or -1.
     readonly property int hoveredIndex: !hover.hovered || columns.length === 0 || plot.width <= 0 ? -1 : Math.min(columns.length - 1, Math.max(0, Math.round(hover.point.position.x / plot.width * (columns.length - 1))))
@@ -31,7 +36,7 @@ Item {
             for (const value of column.values)
                 peak = Math.max(peak, value);
         }
-        return UsageChartMath.niceScale(peak, 4);
+        return UsageChartMath.niceScale(peak, chart.tickCount);
     }
     // Each series' paths, the heaviest first so a lighter one is not buried.
     readonly property var lines: {
@@ -91,7 +96,7 @@ Item {
 
         x: chart.axisWidth + 8
         width: chart.width - x
-        height: 224
+        height: chart.plotHeight
 
         Repeater {
             model: chart.axis.ticks
@@ -118,6 +123,7 @@ Item {
                 required property int index
                 readonly property var entry: chart.lines[index] ?? null
 
+                opacity: chart.dimmed ? 0.5 : 1
                 preferredRendererType: Shape.CurveRenderer
 
                 ShapePath {
@@ -140,6 +146,7 @@ Item {
                 required property int index
                 readonly property var entry: chart.lines[index] ?? null
 
+                opacity: chart.dimmed ? 0.5 : 1
                 preferredRendererType: Shape.CurveRenderer
 
                 ShapePath {
@@ -254,7 +261,9 @@ Item {
                     }
                 }
 
+                // One line's total is the line's own.
                 Rectangle {
+                    visible: chart.series.length > 1
                     Layout.fillWidth: true
                     Layout.topMargin: 2
                     implicitHeight: 1
@@ -262,6 +271,7 @@ Item {
                 }
 
                 RowLayout {
+                    visible: chart.series.length > 1
                     Layout.fillWidth: true
                     spacing: Theme.space.sm
 
@@ -306,12 +316,16 @@ Item {
         }
 
         ChartLabel {
+            // Only where it stands clear of the other two.
+            visible: firstLabel.width + width + lastLabel.width + 2 * Theme.space.lg <= parent.width
             anchors.horizontalCenter: parent.horizontalCenter
             text: periodLabels.label(Math.floor(chart.columns.length / 2))
             font.capitalization: Font.AllUppercase
         }
 
         ChartLabel {
+            id: lastLabel
+
             anchors.right: parent.right
             text: periodLabels.label(chart.columns.length - 1)
             font.capitalization: Font.AllUppercase

@@ -388,7 +388,7 @@ Feature: Usage and limits
       Then "server" usage is shown
       And "laptop" is shown as still scanning
 
-    @desktop @backlog-desktop @priority-low
+    @desktop @priority-low
     Scenario: Usage shows one loading state until the first answer
       Given the first scan of session history is still running
       When the user views usage for the cost metric
@@ -423,7 +423,7 @@ Feature: Usage and limits
       And the usage of "server" is not counted
 
     # Upstream #10076: a provider this app does not know leaves the rest of the usage shown.
-    @shared @backlog-desktop @backlog-mobile @priority-low
+    @shared @priority-low
     Scenario: A provider this app does not know leaves the rest of usage shown
       Given "server" reports usage for a provider this app does not know, alongside Claude
       When the user views usage for all environments
@@ -431,7 +431,7 @@ Feature: Usage and limits
       And the unknown provider's usage is left out
 
     # Upstream #13991: a cost estimate says what share of its window has no price.
-    @shared @backlog-desktop @backlog-mobile
+    @shared
     Scenario: A cost estimate says what share of its window has no price
       Given some usage in the past 90 days has no price
       When the user views cost for the past 90 days
@@ -473,7 +473,7 @@ Feature: Usage and limits
       And the usage of this environment is not counted
 
     # Upstream #16970: the filter removes a provider before totals are made, not only its rows.
-    @backlog-desktop @backlog-mobile @shared
+    @shared
     Scenario: Usage can be narrowed to the providers the user picks
       Given usage has Codex and Claude sessions
       When the user filters usage to Claude only
@@ -481,7 +481,7 @@ Feature: Usage and limits
       And the shares are worked out again among what is shown
       And the choice is kept after usage is opened again
 
-    @backlog-desktop @backlog-mobile @shared @priority-low
+    @shared @priority-low
     Scenario: A provider that appears after the user filtered usage is shown
       Given the user hid Codex from usage
       When OpenCode reports usage for the first time
@@ -495,7 +495,7 @@ Feature: Usage and limits
       Then usage answers at once with the Cursor figures last read, marked as refreshing
       And the fresh Cursor figures follow when they have been read
 
-    @backlog-desktop @backlog-mobile @shared @priority-low
+    @shared @priority-low
     Scenario: Only the figures still being read are dimmed
       Given Cursor's usage is refreshing and the other providers have answered
       When the user views usage
@@ -503,7 +503,7 @@ Feature: Usage and limits
       And the other providers' rows are not
       But a hidden provider that is refreshing dims nothing
 
-    @backlog-desktop @backlog-mobile @shared @priority-low
+    @shared @priority-low
     Scenario: Switching the period keeps the previous one on screen until the new one answers
       Given the user views cost for the past 7 days
       When the user switches to the past 30 days
@@ -511,7 +511,7 @@ Feature: Usage and limits
       And the past 30 days replace them when they answer
 
     # The web's breakdown and environment choices the desktop's Usage page does not draw yet.
-    @desktop @backlog-desktop
+    @desktop
     Scenario: Usage breaks cost down by model and by day
       Given the user views cost for the past 7 days
       When the user breaks usage down by model
@@ -594,7 +594,7 @@ Feature: Usage and limits
       And the usage of this environment is not counted
 
     # Upstream #33993: opening the Usage page or switching periods blocked on a full transcript scan before showing any totals.
-    @mc @shared @backlog-desktop @backlog-mobile
+    @mc @shared
     Scenario: The Usage page shows cached figures immediately while refreshing exact totals
       Given the MC has a completed usage scan saved from earlier
       When the user opens the Usage page or switches the time period
@@ -899,14 +899,14 @@ Feature: Usage and limits
       Then the Usage page still shows cost
 
   # The MC's half passes: "The summary splits each cost by speed and token type" above.
-  @shared @backlog-desktop @backlog-mobile
+  @shared
   Scenario: Cost breaks down by token type and speed
     Given Claude ran at standard and Fast speed, Codex at standard, and "server" does not split its costs
     When the user opens the Usage tab
     Then cost is split by token type, and by speed when Fast or Ultrafast was used
     And what is only known as a total is named as not split, and the parts add up to the total
 
-  @shared @backlog-desktop @backlog-mobile
+  @shared @backlog-mobile
   Scenario: Cost breaks down by model
     Given a model with priced usage on two days, and one without a known price
     When the user opens the Usage tab

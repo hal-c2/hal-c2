@@ -4,13 +4,15 @@
 use ljos::prelude::{ObjectId, Value as Js};
 use serde_json::json;
 
+use crate::brick::Brick;
 use crate::harness::{Outcome, Q, Steps, at, show, text};
 use crate::phone::home::home_more;
 use crate::phone::{PhoneWorld, set_size};
 use crate::steps::usage::{
     before_limits, before_refresh, covers_window, ensure_connected, environment_row, expect_shown,
-    provider_of, recorded, usage,
+    provider_of, recorded, release, usage,
 };
+use crate::steps::usage_costs;
 use crate::world::World;
 use crate::{expect, fail};
 
@@ -215,7 +217,120 @@ fn open_limits(world: &mut World) -> Outcome {
     pick_metric(world, "limits")
 }
 
+/// The phone's own Usage screen, on a window tall enough for all of it: what
+/// is under the fold is there to be read and pressed.
+fn whole_screen(world: &mut World) -> Outcome<Brick> {
+    set_size(world, 390.0, 4000.0)?;
+    open_usage(world)?;
+    Ok(Brick::over(world.item("usagePage")?))
+}
+
+fn total(world: &World) -> String {
+    world
+        .find("usageTotal")
+        .map(|total| world.text_of(total, "text"))
+        .unwrap_or_default()
+}
+
 pub fn register(steps: &mut Steps) {
+    usage_costs::shown_by(whole_screen);
+    steps.surface_step(
+        "the user selects only one environment in Usage",
+        |world, _, _| {
+            view(world, "cost", 0)?;
+            choose_environment(world, "Studio", "Studio")
+        },
+    );
+    steps.surface_step(
+        "costs, tokens and limits are shown for that environment only",
+        |world, _, _| {
+            // Studio's history is Claude's alone: 1.5 dollars and 1700 tokens.
+            for (metric, amount) in [("cost", "$1.50"), ("tokens", "1.7K")] {
+                pick_metric(world, metric)?;
+                screen_counts(world, "Studio")?;
+                expect!(
+                    total(world) == amount && !said(world).contains("Codex"),
+                    "only Studio's {amount}; the screen says: {}",
+                    said(world)
+                );
+            }
+            pick_metric(world, "limits")?;
+            await_text(world, "60% left")?;
+            let numbers = said(world).matches("% left").count();
+            expect!(
+                numbers == 1 && says(world, "Claude Code") && !said(world).contains("Codex"),
+                "only Studio's limits; the screen says: {}",
+                said(world)
+            );
+            Ok(())
+        },
+    );
+    steps.surface_step(
+        "the fast environment's results appear first",
+        |world, _, _| {
+            let own = world.mc.environment_id.clone();
+            screen_counts(world, &own)?;
+            expect!(
+                total(world) == "$1.50" && !said(world).contains("Claude"),
+                "Studio's usage not to be counted yet; the screen says: {}",
+                said(world)
+            );
+            Ok(())
+        },
+    );
+    steps.surface_step(
+        "the slow environment is shown as still scanning until it responds",
+        |world, _, _| {
+            with_environment_row(world, "Studio", |world, item| {
+                let offered = world.text_of(item, "text");
+                expect!(
+                    offered == "Studio · Scanning…",
+                    "the list calls it \"{offered}\""
+                );
+                world.touch_item(item)?;
+                world.sync()
+            })?;
+            release(world, "Studio");
+            choose_environment(world, "All environments", "")?;
+            screen_counts(world, "Studio")?;
+            world.wait_until(
+                |w| total(w) == "$3.00" && environment_row(w, "Studio")["status"] == json!("ready"),
+                |w| format!("both environments' cost; the screen says: {}", said(w)),
+            )
+        },
+    );
+    steps.surface_step(
+        "the proxy's (\\d+) requests show beside the totals, not in them",
+        |world, c, _| {
+            let beside = format!("CLIProxyAPI  {} requests · not in the total", c[0]);
+            await_text(world, &beside)?;
+            // This environment's own Codex history alone.
+            expect!(
+                total(world) == "$1.50",
+                "the proxy out of the total; the screen says: {}",
+                said(world)
+            );
+            Ok(())
+        },
+    );
+    steps.surface_step(
+        "the proxy's accounts show under it, the most used first:",
+        |world, _, table| {
+            let mut after = "CLIProxyAPI  ".to_owned();
+            for row in table.iter().skip(1) {
+                let unit = if row[1] == "1" { "request" } else { "requests" };
+                let line = format!("{}  {} {unit}", row[0], row[1]);
+                await_text(world, &line)?;
+                expect!(
+                    line_at(world, &after) < line_at(world, &line),
+                    "{line} under {after}; the screen says: {}",
+                    said(world)
+                );
+                after = line;
+            }
+            Ok(())
+        },
+    );
     steps.surface_step("the user opens Usage", |world, _, _| view(world, "cost", 0));
     steps.surface_step(
         "the user views (cost|tokens) for the past (24 hours|7 days|30 days|90 days)",
