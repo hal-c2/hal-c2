@@ -176,14 +176,25 @@ defmodule HalC2.Proof do
   Fails if a state is reachable from `init` in which `done` (an op of the model, from a
   state to Bool) does not hold and no rule can happen, printing the path to it. Rules
   named in `besides:` (faults, say) do not count as something that can happen.
+
+  `besides:` asks the meta level about every state, rule by rule, which is most of a big
+  search's time. A model that bounds its faults by a budget can say the same with `spent:`
+  instead: a module of the model's file that adds a rule giving up a fault not yet
+  happened. Every state stuck but for its faults then leads to one with none left, which no
+  rule leaves, so the search asks only which final states are not `done`.
   """
   def refute_deadlock(proof, init, done, opts) do
     s = "S:#{proof.state}"
-    labels = proof.rules -- Keyword.get(opts, :besides, [])
-    stuck = "stuck(upTerm(#{s}), #{qids(labels)})"
 
     search =
-      "search [1] in #{proof.check}-PROOF : #{init} =>* #{s} such that not #{done}(#{s}) and #{stuck} ."
+      if module = opts[:spent] do
+        "search [1] in #{module} : #{init} =>! #{s} such that not #{done}(#{s}) ."
+      else
+        labels = proof.rules -- Keyword.get(opts, :besides, [])
+        stuck = "stuck(upTerm(#{s}), #{qids(labels)})"
+
+        "search [1] in #{proof.check}-PROOF : #{init} =>* #{s} such that not #{done}(#{s}) and #{stuck} ."
+      end
 
     found(proof, maude(proof, search), "#{init} gets stuck short of #{done}")
   end
