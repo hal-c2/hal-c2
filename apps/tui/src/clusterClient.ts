@@ -7,6 +7,7 @@ import {
   type TuiClient,
   type TuiOptions,
 } from "./connection.ts";
+import { withChildRequests } from "./orchestrationV2Adapter.ts";
 
 type Shell = OrchestrationShellSnapshot;
 type ThreadId = Parameters<TuiClient["interrupt"]>[0];
@@ -243,7 +244,7 @@ export function makeClusterClient(
           machineId: id,
         })),
       ),
-      threads: [...threads.values()],
+      threads: withChildRequests([...threads.values()]),
       settledLeftOut: parts.flatMap(({ id, shell }) =>
         (shell.settledLeftOut ?? []).map((left) => ({
           ...left,

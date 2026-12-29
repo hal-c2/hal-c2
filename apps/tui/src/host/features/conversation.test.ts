@@ -62,6 +62,8 @@ describe("editing a file the conversation names as a page", () => {
     const dispatched: Array<{ action: string; payload: unknown }> = [];
     const kit = {
       store: { getState: () => ({ detail: { messages: [{ text: "See [it](docs/guide.md)." }] } }) },
+      state: new Map([["userInput", {}]]),
+      nowMs: () => 0,
       workspace: () => workspace,
       citations: () => [],
       status: () => {},
@@ -117,6 +119,8 @@ describe("opening a file the conversation names", () => {
     const rows: unknown[] = [];
     const kit = {
       store: { getState: () => ({ detail }) },
+      state: new Map([["userInput", {}]]),
+      nowMs: () => 0,
       workspace: () => ({ cwd: "/w" }),
       citations: () => [],
       dispatch: (_action: string, payload: unknown) => rows.push(payload) > 0,

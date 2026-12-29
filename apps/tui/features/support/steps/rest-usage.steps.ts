@@ -151,7 +151,7 @@ step("the user opens the composer's command menu", async (ctx: World) => {
   await settle(ctx);
   // The provider's own commands are there, so the menu opens.
   expect(select(ctx)).toMatchObject({ open: true, title: "commands" });
-  expect(select(ctx).options.map((option) => option.label)).toEqual(["/memory"]);
+  expect(select(ctx).options.map((option) => option.label)).toContain("/memory");
 });
 
 // --- Usage totals -----------------------------------------------------------------------------

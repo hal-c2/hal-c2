@@ -375,6 +375,29 @@ describe("makeClusterClient", () => {
     expect(shells.at(-1)).toBe(alone);
   });
 
+  it("Given a subagent on another machine, when it asks for an approval, then its parent says so until it is answered", async () => {
+    const { laptop, desktop, last } = await clustered();
+    const row = { archivedAt: null, hasPendingApprovals: false, hasPendingUserInput: false };
+    const lineage = {
+      rootThreadId: "alpha",
+      parentThreadId: "alpha",
+      relationshipToParent: "subagent",
+    };
+    const child = { ...row, id: "beta", lineage, session: { status: "running" } };
+    const parent = () => last().threads.find((thread) => thread.id === "alpha");
+
+    laptop.pushShell(shell([], [{ ...row, id: "alpha" }]));
+    desktop.pushShell(shell([], [{ ...child, hasPendingApprovals: true }]));
+    expect(parent()).toMatchObject({
+      hasPendingApprovals: true,
+      childRequest: { threadId: "beta", kind: "approval" },
+    });
+
+    desktop.pushShell(shell([], [child]));
+    expect(parent()).toMatchObject({ hasPendingApprovals: false });
+    expect(parent()).not.toHaveProperty("childRequest");
+  });
+
   it("Given a cluster, when each machine's shell arrives, then the rows name their machine", async () => {
     const { laptop, desktop, last, connected } = await clustered();
 

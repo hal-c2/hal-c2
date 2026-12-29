@@ -16,6 +16,7 @@ import {
   sidebar,
   statusText,
 } from "../threadUi.ts";
+import { settleRun, type TurnWorld } from "../turnWorld.ts";
 import { pressKey, settle, snapshot, type World } from "../world.ts";
 
 const status = (ctx: World) => ctx.host!.state.get("status") as { kind: string; text: string };
@@ -180,7 +181,8 @@ step("the user steered a running turn with a queued message", (ctx: World) => {
   steeredRow(ctx, null);
 });
 
-step("the turn finishes", (ctx: World) => {
+step("the turn finishes", async (ctx: World & TurnWorld) => {
+  if (ctx.turns) return settleRun(ctx, "completed", 30);
   steeredRow(ctx, 2);
 });
 

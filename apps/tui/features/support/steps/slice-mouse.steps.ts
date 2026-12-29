@@ -118,6 +118,7 @@ const PALETTE: Record<string, string> = {
   "composer.workspacePicker.toggle": "composer.workspacePicker.toggle",
   "composer.optionsPicker.toggle": "composer.optionsPicker.toggle",
   "composer.reference.remove": "composer.reference.remove",
+  "userInput.skill.remove": "userInput.skill.remove",
   "composer.context.remove": "composer.context.remove",
   "composer.citation.remove": "composer.citation.remove",
   "composer.fallback.useDefault": "composer.fallback.useDefault",

@@ -432,6 +432,7 @@ export function createHost(options: HostOptions): Host {
     withFreshRefs(leavingOutRemovedProjects(options.client)),
     () => store.getState().shell?.threads ?? [],
     (threadId) => {
+      threadView.forgetThread(threadId);
       composer?.forgetThread(threadId);
       terminal.forgetThread(threadId);
     },
@@ -665,6 +666,8 @@ export function createHost(options: HostOptions): Host {
     paneReplacedChanged: () => publishLayout(),
     openFile: (path) => void files.dispatch("files.view", { path, alone: true }),
     onQuestionChange: () => composer?.sync(),
+    onAnswerTyped: (before, answer) => composer?.answerTyped(before, answer),
+    offersSkill: (name) => composer?.offersSkill(name) ?? false,
     agentName: (instanceId) => composer?.agentName(instanceId),
     modelLabel: (reference) => composer?.modelLabel(reference) ?? null,
     cannotResume: (instanceId) => composer?.cannotResume(instanceId) ?? false,

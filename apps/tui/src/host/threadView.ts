@@ -26,13 +26,15 @@ import type { TuiClient } from "../connection.ts";
 import { isCutDiff, type DiffChange } from "../diffSplit.ts";
 import type { ReviewDiff } from "../featureClient.ts";
 import { placeInDiff, type DiffFocus, type DiffPlace } from "./diffFocus.ts";
+import { type AnswerGuard, createAnswerGuard } from "./answerGuard.ts";
 import { createDiffSections } from "./diffSections.ts";
 import { limitedRun } from "../limitedThread.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import type { Store, StoreState } from "../store.ts";
 import { printable } from "../controlCharacters.ts";
+import { requestKey } from "../requestKey.ts";
 import { type CommandOutput, parseCommandOutput, parseToolResult } from "../commandOutput.ts";
-import { clip, oneLine, wrapCells } from "../format.ts";
+import { clip, oneLine } from "../format.ts";
 import { relativeTime, resolveThreadStatus, THEME, visibleWokeAt, type Palette } from "../theme.ts";
 import { rewindableMessages, rewindPoint, whyNoRewind, whyNoRoom } from "../rewind.ts";
 import { drawnMessageText } from "../orchestrationV2Adapter.ts";
@@ -43,12 +45,14 @@ import {
   derivePendingUserInputs,
   type PendingUserInput,
 } from "../userInput.ts";
-import type { AnswerOwner, Composer, OutgoingRow } from "./composerState.ts";
+import type { AnswerField, AnswerOwner, Composer, OutgoingRow } from "./composerState.ts";
 import type { DraftFile } from "./draft.ts";
 import { type Uploads, WAIT_FOR_UPLOADS } from "./uploads.ts";
 import { createUnlistedLinks } from "./unlistedLinks.ts";
 import { createAttachmentPreviews } from "./attachmentPreviews.ts";
 import { createAutomationTitles } from "./automationTitles.ts";
+import { skillsIn, withoutSkill } from "./answerSkills.ts";
+import { createAwayThreads } from "./awayThreads.ts";
 import { findAll } from "./findText.ts";
 import { openAutomation, senderThreadLink, titleOfSender } from "./othersMessage.ts";
 import { createCatchUp } from "./catchUp.ts";
@@ -62,7 +66,8 @@ import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 import type { TextChunk } from "@opentui/core";
 import { chunk, styled } from "./styledText.ts";
-import { drawnLabel, drawnRows, hasRtl, proseChunks, readsRtl } from "./textDirection.ts";
+import { questionLines } from "./questionLines.ts";
+import { drawnLabel, proseChunks, readsRtl } from "./textDirection.ts";
 import type { AssistantCitation, OrchestrationV2ThreadFindMatch } from "@hal-c2/contracts";
 import { locateCitation, renderedReply } from "../citation.ts";
 import { workspaceRelative } from "../toolSummary.ts";
@@ -163,6 +168,10 @@ export interface ThreadViewOptions {
   readonly composerWidth?: () => number;
   /** What `answers` gave when the client last left this environment. */
   readonly answers?: HeldAnswers | undefined;
+  /** A key changed the open question's answer, which read `before`. */
+  readonly onAnswerTyped?: (before: string, answer: AnswerField) => void;
+  /** Whether the agent has a skill of this name. */
+  readonly offersSkill?: (name: string) => boolean;
   /** The open question appeared, moved, or was set aside or answered. */
   readonly onQuestionChange?: () => void;
   /** Resolves once this client's own changes on the thread (a model pick's save) are answered. */
@@ -218,6 +227,8 @@ export interface ThreadView {
   readonly modelsChanged: () => void;
   /** The answers begun and not sent, for the view that takes over when the client comes back here. */
   readonly answers: () => HeldAnswers;
+  /** The thread was deleted: drops the answers written for its questions, with their files. */
+  readonly forgetThread: (threadId: string) => void;
   /** The keys were rebound: redraw the hints that name them. */
   readonly keysChanged: () => void;
   /** Stop the timers the view started. */
@@ -259,6 +270,8 @@ export interface ThreadView {
 
 interface QuestionState {
   readonly requestId: string | null;
+  /** Its request's `requestKey`. */
+  readonly key: string | null;
   readonly deferred: boolean;
   readonly questionIndex: number;
   /** Where the user moved the highlight; null before any move. */
@@ -281,16 +294,20 @@ interface QuestionState {
 
 type ReviewComment = Extract<KnownComposerContextRecord, { kind: "review-comment" }>;
 
-/** Half-written answers by request (see `ThreadView.answers`). */
+/** Half-written answers by `requestKey` (see `ThreadView.answers`). */
 export type HeldAnswers = ReadonlyMap<string, HeldAnswer>;
 
 type HeldAnswer = Pick<
   QuestionState,
-  "questionIndex" | "selections" | "typed" | "comments" | "files" | "threadId" | "asked"
+  | "requestId"
+  | "questionIndex"
+  | "selections"
+  | "typed"
+  | "comments"
+  | "files"
+  | "threadId"
+  | "asked"
 >;
-
-/** Rows of a question shown above its options. */
-const QUESTION_ROWS = 8;
 
 /** Whether a set of questions reads right to left: all of it votes, so no step turns the card. */
 const questionsReadRtl = (questions: ReadonlyArray<UserInputQuestion>) =>
@@ -307,17 +324,22 @@ const questionsReadRtl = (questions: ReadonlyArray<UserInputQuestion>) =>
     ),
   );
 
-/** A question as asked, its line breaks kept, wrapped to `width`. */
-function questionText(question: string, width: number): string {
-  if (hasRtl(question)) return drawnRows(question, width, QUESTION_ROWS).join("\n");
-  const rows = wrapCells(question, width, QUESTION_ROWS);
-  if (rows.length <= QUESTION_ROWS) return rows.join("\n");
-  const last = rows[QUESTION_ROWS - 1]!;
-  return [...rows.slice(0, QUESTION_ROWS - 1), clip(`${last} …`, width)].join("\n");
+/** What a `user-input.resolved` activity carries. */
+interface EndedQuestion {
+  readonly requestId: string;
+  readonly requestStatus?: string;
+  readonly askedAt?: string;
 }
+
+const hasAny = (byQuestion: Record<string, { readonly length: number }>) =>
+  Object.values(byQuestion).some((given) => given.length > 0);
+
+const keyOf = (request: PendingApproval | PendingUserInput | null | undefined) =>
+  request ? requestKey(request) : null;
 
 const NO_QUESTION: QuestionState = {
   requestId: null,
+  key: null,
   deferred: false,
   questionIndex: 0,
   optionIndex: null,
@@ -470,6 +492,11 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   let rowedApprovals = "";
   // Answers sent and not yet settled, by request, with the thread that asked.
   const answeringApprovals = new Map<string, string>();
+  /** Why the last answer to a request of the open thread did not get there, until it gets another. */
+  const failedApprovals = new Map<string, string>();
+  // The keys answer what is shown, which news from the MC can change under a press.
+  const approvalGuard = createAnswerGuard(options.nowMs);
+  const questionGuard = createAnswerGuard(options.nowMs);
   /** The selected request's row is out of view, as the timeline last said. */
   let approvalOffscreen = false;
   let questions: PendingUserInput[] = [];
@@ -492,8 +519,16 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
    * that is not shown, and dropped once it is over.
    */
   const heldAnswers = new Map<string, HeldAnswer>(options.answers);
+  /** Threads that are gone: nothing is held for one. */
+  const deleted = new Set<string>();
   /** The requests an answer is on its way for, or went to, until they are over (blocks a second submit). */
   const answering = new Map<string, "sending" | "sent">();
+  const away = createAwayThreads(client, () => {
+    const before = heldAnswers.size;
+    settleHeld();
+    // The composer lets go of the files that went with one.
+    if (heldAnswers.size !== before) options.onQuestionChange?.();
+  });
   let revertIndex = 0;
   let revertConfirming = false;
   /** The picker lists the user's messages ("Edit from a message") instead of checkpoints. */
@@ -738,6 +773,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       approvals,
       activeApprovalId: approvals[approvalIndex]?.requestId ?? null,
       answeringApprovals,
+      failedApprovals,
       questionCount: questions.length,
       waitingOnBackground: waitingOnBackground(),
       row: openRow(),
@@ -1542,6 +1578,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         requestId: approval.requestId,
         label: `${approval.requestKind}${approval.detail ? `: ${approval.detail}` : ""}`,
         active: approval === active,
+        failure: failedApprovals.get(approval.requestId) ?? "",
       })),
       options: said?.options ?? [],
       warnings: said?.warnings ?? [],
@@ -1582,6 +1619,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   };
 
   const childName = () => (child && threadTitle(child.threadId)) || "A subagent";
+
+  const offersSkill = (name: string) => options.offersSkill?.(name) ?? false;
 
   const publishUserInput = () => {
     publishQuestion();
@@ -1666,6 +1705,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       secret: current.secret === true,
       comments: (question.comments[current.id] ?? []).map((record) => `▪ ${record.label}`),
       rtl,
+      skills: takesMore(current)
+        ? skillsIn(question.customAnswer, offersSkill).map((name) => ({
+            name,
+            label: `$${clip(printable(name), labelRoom - 3)}`,
+          }))
+        : [],
       files: (question.files[current.id] ?? []).map(({ id, name }) => {
         const upload = options.uploads?.()?.status(id);
         const failed = upload?.phase === "failed";
@@ -1684,7 +1729,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           ? chunk(`(${question.questionIndex + 1} of ${total})`, { fg: palette.dim })
           : null,
       ),
-      questionLine: questionText(current.question, labelRoom),
+      drawnQuestion: questionLines(current.question, labelRoom, rtl, palette),
       hint: current.multiSelect
         ? "↑/↓ move · Space toggle · Enter submit · Esc defer"
         : "↑/↓ select · Enter submit · Esc defer",
@@ -1734,28 +1779,52 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     cancel: ["Cancelling…", "Request cancelled.", "Cancel failed"],
   };
 
+  /** Says that a press was held back, when it may have been meant for the request before this one. */
+  const heldBack = (guard: AnswerGuard): boolean => {
+    if (!guard.holds()) return false;
+    store.setStatus("Another request took its place. Press again to answer this one.", "info");
+    return true;
+  };
+
+  /** The answer did not get to `approval` of the thread `threadId`: it can be given again. */
+  const approvalFailed = (threadId: string, approval: PendingApproval, why: string) => {
+    const { requestId } = approval;
+    if (threadId === detail?.id) {
+      const now = approvals.find((entry) => entry.requestId === requestId);
+      // Another was asked under its id, with an answer of its own.
+      if (now && requestKey(now) !== requestKey(approval)) return;
+      if (now) failedApprovals.set(requestId, why);
+    }
+    answeringApprovals.delete(requestId);
+    publishTimeline();
+    publishApprovals();
+  };
+
   const answerApproval = (decision: ProviderApprovalDecision, reply?: string) => {
     const approval = activeApproval();
     if (!detail || !approval || answeringApprovals.has(approval.requestId)) return;
+    if (heldBack(approvalGuard)) return;
     if (approval.notResumable) {
       store.setStatus(PROVIDER_GONE, "error");
       return;
     }
     const [busy, done, failed] = APPROVAL_STATUS[decision];
     store.setStatus(busy, "busy");
-    answeringApprovals.set(approval.requestId, detail.id);
+    const threadId = detail.id;
+    answeringApprovals.set(approval.requestId, threadId);
+    if (failedApprovals.delete(approval.requestId)) publishApprovals();
     publishTimeline();
     // A reply is the user's draft: it leaves the prompt only once the MC took it, so a
     // provider that refuses it (every one but Claude) leaves it to edit, or to ^R without.
-    client.approve(detail.id as never, approval.requestId as never, decision, reply).then(
+    client.approve(threadId as never, approval.requestId as never, decision, reply).then(
       () => {
         if (reply !== undefined) options.clearPromptText?.();
         store.setStatus(reply === undefined ? done : "Declined with your reply.", "success");
       },
       (error) => {
-        answeringApprovals.delete(approval.requestId);
-        publishTimeline();
-        store.setStatus(`${failed}: ${errorText(error)}`, "error");
+        const why = `${failed}: ${printable(errorText(error))}`;
+        approvalFailed(threadId, approval, why);
+        store.setStatus(why, "error");
       },
     );
   };
@@ -1766,16 +1835,21 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       (approval) => !approval.notResumable && !answeringApprovals.has(approval.requestId),
     );
     if (threadId === undefined || waiting.length === 0) return null;
-    for (const { requestId } of waiting) answeringApprovals.set(requestId, threadId);
+    for (const { requestId } of waiting) {
+      answeringApprovals.set(requestId, threadId);
+      failedApprovals.delete(requestId);
+    }
     publishTimeline();
     // Every answer is awaited, also after one failed: a retry leaves out the ones on their way.
     return Promise.allSettled(
-      waiting.map(({ requestId }) =>
-        client.approve(threadId as never, requestId as never, "decline").catch((error: unknown) => {
-          answeringApprovals.delete(requestId);
-          publishTimeline();
-          throw new Error(`The approval could not be declined: ${errorText(error)}`);
-        }),
+      waiting.map((approval) =>
+        client
+          .approve(threadId as never, approval.requestId as never, "decline")
+          .catch((error: unknown) => {
+            const why = `The approval could not be declined: ${printable(errorText(error))}`;
+            approvalFailed(threadId, approval, why);
+            throw new Error(why);
+          }),
       ),
     ).then((answers) => {
       const refused = answers.find((answer) => answer.status === "rejected");
@@ -1787,8 +1861,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const selectApproval = (payload: unknown) => {
     const requestId = (payload as { requestId?: unknown } | null | undefined)?.requestId;
     const index = approvals.findIndex((approval) => approval.requestId === requestId);
-    if (index >= 0) approvalIndex = index;
-    else if (requestId !== undefined) return false;
+    if (index >= 0) {
+      approvalIndex = index;
+      approvalGuard.chose(requestKey(approvals[index]!));
+    } else if (requestId !== undefined) return false;
     return approvals.length > 0;
   };
 
@@ -1826,10 +1902,11 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   /** Keeps what the user did on the open question for when the thread is opened again. */
   const holdAnswer = () => {
-    const { requestId, questionIndex, selections, typed, comments, files, threadId, asked } =
+    const { key, requestId, questionIndex, selections, typed, comments, files, threadId, asked } =
       question;
-    if (!requestId) return;
-    heldAnswers.set(requestId, {
+    if (!key || (threadId && deleted.has(threadId))) return;
+    heldAnswers.set(key, {
+      requestId,
       questionIndex,
       selections,
       typed,
@@ -1838,6 +1915,16 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       threadId,
       asked,
     });
+  };
+
+  /** The thread was deleted: what was written for its questions goes, with its files. */
+  const forgetThread = (threadId: string) => {
+    deleted.add(threadId);
+    for (const [key, held] of heldAnswers) {
+      if (held.threadId === threadId) heldAnswers.delete(key);
+    }
+    followAway();
+    options.onQuestionChange?.();
   };
 
   /** Puts what the user wrote for a question nobody answered back in its thread's draft. */
@@ -1857,26 +1944,47 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   /**
    * Lets go of the held answers whose request is over, giving back those nobody
-   * answered. Only the shown thread, and the subagent read beside it, say how theirs ended.
+   * answered. The thread that asked says how it ended, once it is read.
    */
   const settleHeld = () => {
-    for (const [requestId, held] of heldAnswers) {
-      const asker = [detail, child?.detail].find((thread) => thread?.id === held.threadId);
-      if (!asker || activeQuestion()?.requestId === requestId) continue;
-      if (questions.some((pending) => pending.requestId === requestId)) continue;
-      const over = asker.activities.findLast(
-        (entry) =>
-          entry.kind === "user-input.resolved" &&
-          (entry.payload as { requestId?: string }).requestId === requestId,
+    for (const [key, held] of heldAnswers) {
+      const asker =
+        [detail, child?.detail].find((thread) => thread?.id === held.threadId) ??
+        away.detail(held.threadId ?? "");
+      if (!asker || question.key === key) continue;
+      const waiting = derivePendingUserInputs(asker.activities).filter(
+        (pending) => pending.requestId === held.requestId,
       );
-      const sending = answering.get(requestId);
+      if (waiting.some((pending) => requestKey(pending) === key)) continue;
+      const ended = asker.activities
+        .filter((entry) => entry.kind === "user-input.resolved")
+        .map((entry) => entry.payload as EndedQuestion)
+        .filter((end) => end.requestId === held.requestId);
+      const sending = answering.get(key);
       // A send still out may yet deliver it; its failure settles again.
-      if (!over || sending === "sending") continue;
-      heldAnswers.delete(requestId);
-      answering.delete(requestId);
-      const status = (over.payload as { requestStatus?: string }).requestStatus;
+      if (waiting.length + ended.length === 0 || sending === "sending") continue;
+      heldAnswers.delete(key);
+      answering.delete(key);
+      // One asked since under its id says nothing of how this one ended.
+      const status = ended.findLast(
+        ({ requestId, askedAt }) =>
+          !askedAt || requestKey({ requestId, createdAt: askedAt }) === key,
+      )?.requestStatus;
       if (sending !== "sent" && status && status !== "resolved") giveBack(asker.id, held);
     }
+    followAway();
+  };
+
+  /** Reads the threads not shown whose row no longer waits on a question half answered here. */
+  const followAway = () => {
+    const ids = new Set<string>();
+    for (const [key, { threadId, typed, selections, comments, files }] of heldAnswers) {
+      if (!threadId || threadId === detail?.id || threadId === child?.threadId) continue;
+      if (![typed, selections, comments, files].some(hasAny)) continue;
+      const row = shellThread(threadId);
+      if (away.has(threadId) || (row && !row.pendingQuestions?.includes(key))) ids.add(threadId);
+    }
+    away.follow(ids);
   };
 
   /**
@@ -1933,23 +2041,51 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   /** Whether the open question's answer is on its way with the files it had: they stay as they are. */
   const answerIsSent = (): boolean => {
-    if (!answering.has(question.requestId ?? "")) return false;
+    if (!answering.has(question.key ?? "")) return false;
     store.setStatus("The answer is being sent. Its files stay as they are.", "info");
     return true;
   };
 
   const openAnswer = (): AnswerOwner | null => {
     const current = commentedQuestion();
-    const { threadId, requestId } = question;
-    if (!current || !takesMore(current) || !threadId || !requestId) return null;
-    return { threadId, requestId, questionId: current.id };
+    const { threadId, key } = question;
+    if (!current || !takesMore(current) || !threadId || !key) return null;
+    return { threadId, requestKey: key, questionId: current.id };
   };
 
-  const attachToAnswer = (file: DraftFile, to: AnswerOwner): boolean => {
+  const isOpenAnswer = (to: AnswerOwner): boolean => {
     const now = openAnswer();
-    // Asked again, a question can have the id it had.
-    if (now?.requestId !== to.requestId || now.questionId !== to.questionId) return false;
-    if (now.threadId !== to.threadId) return false;
+    return (
+      now?.requestKey === to.requestKey &&
+      now.questionId === to.questionId &&
+      now.threadId === to.threadId
+    );
+  };
+
+  /** The open question's answer reads `text` from here on. */
+  const setAnswerText = (text: string) => {
+    const current = activeQuestion()?.questions[question.questionIndex];
+    const typed = current ? { ...question.typed, [current.id]: text } : question.typed;
+    let selections = question.selections;
+    // Typing an answer of one's own lets go of the picks, as on the desktop.
+    if (current && current.initialAnswer === undefined && text.trim()) {
+      const { [current.id]: _, ...others } = selections;
+      selections = others;
+    }
+    question = { ...question, customAnswer: text, typed, selections };
+    publishUserInput();
+  };
+
+  /** The open answer for a picker that outlives the key that opened it. */
+  const answerField = (to: AnswerOwner): AnswerField => ({
+    text: () => (isOpenAnswer(to) ? question.customAnswer : null),
+    set: (text) => {
+      if (isOpenAnswer(to)) setAnswerText(text);
+    },
+  });
+
+  const attachToAnswer = (file: DraftFile, to: AnswerOwner): boolean => {
+    if (!isOpenAnswer(to)) return false;
     if (answerIsSent()) return true;
     const held = openFiles();
     // The limit is the message's, which carries the files of every question.
@@ -2056,13 +2192,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       });
       return;
     }
-    if (answering.has(pending.requestId)) return;
+    const key = requestKey(pending);
+    if (answering.has(key)) return;
     // The answer stays as written: it is sent when the user asks again, once connected.
     if (options.offline?.()) {
       setQuestion({ selections });
       store.setStatus("Not sent: not connected.", "error");
       return;
     }
+    if (heldBack(questionGuard)) return;
     // An answer cannot be taken back, so it never waits for a file that may yet fail.
     const attached: Record<string, ReadonlyArray<ChatFileAttachment>> = {};
     for (const [id, files] of Object.entries(question.files)) {
@@ -2076,7 +2214,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       attached[id] = uploaded;
     }
     const requestId = pending.requestId;
-    answering.set(requestId, "sending");
+    answering.set(key, "sending");
     store.setStatus("Sending answer…", "busy");
     const threadId = question.threadId ?? detail.id;
     const { answers, context } = withComments(
@@ -2092,9 +2230,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       )
       .then(
         () => {
-          answering.set(requestId, "sent");
+          answering.set(key, "sent");
           // The request may have ended before the MC's reply to the send.
-          if (question.requestId !== requestId) return settleHeld();
+          if (question.key !== key) return settleHeld();
           // Keep the answer until the stream resolves the request; set the
           // panel aside so it cannot be sent twice meanwhile.
           setQuestion({ deferred: true });
@@ -2104,8 +2242,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           else store.setStatus("Answer sent.", "success");
         },
         (error) => {
-          answering.delete(requestId);
-          if (question.requestId !== requestId) settleHeld();
+          answering.delete(key);
+          if (question.key !== key) settleHeld();
           else {
             setQuestion({ deferred: false });
             store.setStatus(`answer failed: ${errorText(error)}`, "error");
@@ -2693,17 +2831,19 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   /** Takes up the question that waits now, and what the user already wrote for it. */
   const syncQuestion = () => {
     const requestId = activeQuestion()?.requestId ?? null;
+    const key = keyOf(activeQuestion());
     const fromChild = requestId !== null && questions.length === 0;
-    if (requestId !== question.requestId || fromChild !== question.fromChild) {
+    if (key !== question.key || fromChild !== question.fromChild) {
       holdAnswer();
-      const held = (requestId ? heldAnswers.get(requestId) : undefined) ?? NO_QUESTION;
-      if (requestId) heldAnswers.delete(requestId);
+      const held = (key ? heldAnswers.get(key) : undefined) ?? NO_QUESTION;
+      if (key) heldAnswers.delete(key);
       question = {
         ...NO_QUESTION,
         requestId,
+        key,
         fromChild,
         // The prompt stays the open thread's until the user takes the subagent's question.
-        deferred: requestId !== null && (fromChild || answering.has(requestId)),
+        deferred: requestId !== null && (fromChild || answering.has(key!)),
         selections: held.selections,
         typed: held.typed,
         comments: held.comments,
@@ -2713,6 +2853,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         ...shownQuestion(activeQuestion(), held.questionIndex, held.typed),
       };
     }
+    // The keys answer none that is set aside.
+    questionGuard.shows(question.deferred ? null : key);
     settleHeld();
   };
 
@@ -2759,6 +2901,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     );
 
     if (prev && prev.detail === next.detail && prev.threadPage === next.threadPage) {
+      if (prev.shell !== next.shell) followAway();
       if (diff.open && callFacts() !== shownCall) publishDiff();
       // The error and Waiting come from the shell row, which changes without the thread.
       const facts = rowFacts();
@@ -2779,7 +2922,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       marked = null;
       found = null;
       pendingOlder = null;
-      approvalIndex = 0;
+      approvalGuard.chose(null);
+      questionGuard.chose(null);
       // Before leaving: that may already bring back this thread's own diff, with its folds.
       foldedFiles = new Map();
       leaveDiff(left.id, left.turns, left.folded);
@@ -2787,13 +2931,28 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       closeImage();
       attachments.forgetFailures();
     }
+    const selected = threadChanged ? null : keyOf(activeApproval());
+    const asked = new Set(approvals.map(requestKey));
     approvals = detail ? derivePendingApprovals(detail.activities) : [];
-    approvalIndex = Math.min(approvalIndex, Math.max(0, approvals.length - 1));
+    // The one selected stays so while others come and go around it.
+    const stays = approvals.findIndex((approval) => requestKey(approval) === selected);
+    approvalIndex =
+      stays >= 0
+        ? stays
+        : Math.min(threadChanged ? 0 : approvalIndex, Math.max(0, approvals.length - 1));
+    approvalGuard.shows(keyOf(activeApproval()));
     // A settled request's id is free again: Claude reuses them. One that can no longer
     // be answered has nothing on its way either.
+    const still = new Map(
+      approvals
+        .filter((approval) => threadChanged || asked.has(requestKey(approval)))
+        .map((approval) => [approval.requestId, approval]),
+    );
+    for (const requestId of failedApprovals.keys()) {
+      if (threadChanged || !still.has(requestId)) failedApprovals.delete(requestId);
+    }
     for (const [requestId, threadId] of answeringApprovals) {
-      const still = approvals.find((approval) => approval.requestId === requestId);
-      if (threadId === detail?.id && (!still || still.notResumable))
+      if (threadId === detail?.id && still.get(requestId)?.notResumable !== false)
         answeringApprovals.delete(requestId);
     }
     questions = detail ? derivePendingUserInputs(detail.activities) : [];
@@ -2859,6 +3018,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         if (approvals.length < 2) return false;
         const delta = action === "approval.next" ? 1 : -1;
         approvalIndex = (approvalIndex + delta + approvals.length) % approvals.length;
+        approvalGuard.chose(requestKey(activeApproval()!));
         publishTimeline();
         publishApprovals();
         return true;
@@ -2886,18 +3046,22 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       }
       case "userInput.answer.set": {
         const text = field(payload, "text");
-        const customAnswer = typeof text === "string" ? text : "";
         const current = activeQuestion()?.questions[question.questionIndex];
         if (current?.allowCustomAnswer === false) return false;
-        const typed = current ? { ...question.typed, [current.id]: customAnswer } : question.typed;
-        let selections = question.selections;
-        // Typing an answer of one's own lets go of the picks, as on the desktop.
-        if (current && current.initialAnswer === undefined && customAnswer.trim()) {
-          const { [current.id]: _, ...others } = selections;
-          selections = others;
-        }
-        question = { ...question, customAnswer, typed, selections };
-        publishUserInput();
+        const before = question.customAnswer;
+        setAnswerText(typeof text === "string" ? text : "");
+        const owner = openAnswer();
+        if (owner) options.onAnswerTyped?.(before, answerField(owner));
+        return true;
+      }
+      case "userInput.skill.remove": {
+        const name = field(payload, "name");
+        const owner = openAnswer();
+        const named = skillsIn(question.customAnswer, offersSkill);
+        // A palette run has no name: it drops the last chip.
+        const gone = typeof name === "string" ? name : named.at(-1);
+        if (!owner || gone === undefined) return false;
+        answerField(owner).set(withoutSkill(question.customAnswer, gone));
         return true;
       }
       // The palette's "Remove last context chip", while the question holds one.
@@ -2918,9 +3082,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         if (activeQuestion()) setQuestion({ deferred: true });
         return true;
       case "userInput.reopen":
-        if (!activeQuestion() || !question.deferred || answering.has(question.requestId!)) {
+        if (!activeQuestion() || !question.deferred || answering.has(question.key!)) {
           return false;
         }
+        questionGuard.chose(question.key);
         setQuestion({ deferred: false });
         return true;
       case "plan.implement":
@@ -3281,6 +3446,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     showReview,
     modelsChanged: () => {
       if (rowFacts() !== shownRow) publishTimeline();
+      if (question.customAnswer.includes("$")) publishUserInput();
     },
     turnInterrupted: (turnId) => {
       interruptedTurns.add(turnId);
@@ -3290,8 +3456,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       holdAnswer();
       return new Map(heldAnswers);
     },
+    forgetThread,
     dispose: () => {
       child?.stop();
+      away.follow(new Set());
       automations.dispose();
       catchUp.stop();
       if (copiedTimer) clearTimeout(copiedTimer);

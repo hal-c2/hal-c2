@@ -18,7 +18,13 @@ Item {
     alignItems: input.rtl ? "flex-end" : "stretch"
 
     Text { text: panel.input.headerLine ?? "" }
-    Text { text: panel.input.questionLine ?? ""; color: Theme.colors.text }
+    // Drawn as a message is, so its links open; a press on one is no answer.
+    TimelineLine {
+        readonly property var drawn: panel.input.drawnQuestion ?? null
+        visible: drawn !== null
+        width: drawn ? drawn.width : 0
+        run: drawn ? TimelineText.runs(drawn.lines, drawn.width)[0] : null
+    }
     Repeater {
         model: panel.input.options
         delegate: Text { text: modelData.line }
@@ -26,6 +32,25 @@ Item {
     Repeater {
         model: panel.input.comments
         delegate: Text { text: modelData; color: Theme.colors.dim }
+    }
+    // The skills the answer names: a click on one drops it from the text.
+    Item {
+        visible: (panel.input.skills ?? []).length > 0
+        flexDirection: "row"
+        height: 1
+        overflow: "hidden"
+        Repeater {
+            model: panel.input.skills
+            delegate: Text {
+                objectName: "answerSkill-" + modelData.name
+                marginRight: 1
+                flexShrink: 0
+                wrapMode: "none"
+                onMouseDown: Shell.dispatch("userInput.skill.remove", { name: modelData.name })
+                Span { text: "× "; color: Theme.colors.accent }
+                Span { text: modelData.label; color: Theme.colors.text }
+            }
+        }
     }
     Repeater {
         model: panel.input.files
