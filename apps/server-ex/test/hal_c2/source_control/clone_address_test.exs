@@ -3,6 +3,22 @@ defmodule HalC2.SourceControl.CloneAddressTest do
 
   alias HalC2.SourceControl.CloneAddress
 
+  # The client suggests a folder by the same rules, tested on the same table.
+  @pages Path.expand(
+           "../../../../../packages/client-runtime/src/operations/repositoryPages.fixture.json",
+           __DIR__
+         )
+  @external_resource @pages
+
+  test "a branch or file page names its repository, and what git may clone stays as it is" do
+    %{"pages" => pages, "addresses" => addresses} = @pages |> File.read!() |> JSON.decode!()
+
+    for [page, repository] <- pages,
+        do: assert(CloneAddress.repository(page) == repository)
+
+    for address <- addresses, do: assert(CloneAddress.repository(address) == address)
+  end
+
   test "an address is switched to the one its host serves the same repository at" do
     for {ssh, https} <- [
           {"git@github.com:acme/shop.git", "https://github.com/acme/shop.git"},

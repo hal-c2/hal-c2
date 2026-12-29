@@ -666,16 +666,27 @@ export const makeTuiSupervisor = (
         }
       });
 
+    /** The last walk left silent addresses out: this one waits for them, as one may only be slow. */
+    let leftSilent = false;
     const runConnection = Effect.gen(function* () {
+      const known = routes();
+      const waits = leftSilent;
+      leftSilent = false;
       const first =
         generation === 0 && attempt === 1
           ? yield* openAt(start, options.orchestrationProtocolVersion)
-          : yield* walkRoutes(routes(), {
+          : yield* walkRoutes(known, {
               probe: check,
               use: openAt,
               ends: (error) =>
                 error._tag === "ConnectionBlockedError" && error.reason === "unsupported",
-            }).pipe(Effect.mapError(walkError));
+              soonAgain: (error) => !waits && error._tag === "ConnectionTransientError",
+            }).pipe(
+              Effect.mapError((failures) => {
+                leftSilent = !waits && failures.length < known.length;
+                return walkError(failures);
+              }),
+            );
       return yield* holding(first, nearer);
     });
 

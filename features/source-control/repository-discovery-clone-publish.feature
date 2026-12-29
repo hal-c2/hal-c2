@@ -859,7 +859,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Upstream #32681: a repository page copied from the browser, such as a branch or file page, was
   # handed to git as is, and the suggested folder was named after the branch.
-  @backlog @mc
+  @mc
   Scenario Outline: A repository page address clones the repository into its own folder
     When the user adds a project by cloning "<page>"
     Then "<repository>" is cloned

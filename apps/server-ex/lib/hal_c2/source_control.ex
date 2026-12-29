@@ -973,12 +973,13 @@ defmodule HalC2.SourceControl do
 
   @doc """
   The URL to clone from, and the repository when it was looked up. A `remoteUrl` is used
-  as it is, unless the user chose the protocol (`CloneAddress`).
+  as it is, unless it is a page of the repository or the user chose the protocol
+  (`CloneAddress`).
   """
   def remote(input) do
     cond do
       is_binary(input["remoteUrl"]) ->
-        case CloneAddress.over(input["remoteUrl"], input["protocol"]) do
+        case CloneAddress.over(CloneAddress.repository(input["remoteUrl"]), input["protocol"]) do
           {:ok, url} -> {:ok, url, nil}
           error -> repository_error(input["provider"] || "unknown", "cloneRepository", error)
         end
