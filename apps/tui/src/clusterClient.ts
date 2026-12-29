@@ -765,6 +765,12 @@ export function makeClusterClient(
     preparePullRequest: (input, projectId) =>
       clientForCheckout(input.cwd, projectId).preparePullRequest(input, projectId),
     reviewDiff: (cwd, ...rest) => clientForPath(cwd).reviewDiff(cwd, ...rest),
+    branchCommits: (cwd, projectId) =>
+      clientForCheckout(cwd, projectId).branchCommits(cwd, projectId),
+    commitDiff: (cwd, sha, ignoreWhitespace, projectId) =>
+      clientForCheckout(cwd, projectId).commitDiff(cwd, sha, ignoreWhitespace, projectId),
+    commitLink: (cwd, url, projectId) =>
+      clientForCheckout(cwd, projectId).commitLink(cwd, url, projectId),
     runGitStackedAction: (input, onProgress, projectId) =>
       clientForCheckout(input.cwd, projectId ?? null).runGitStackedAction(input, onProgress),
     publishRepository: (input, projectId) =>
