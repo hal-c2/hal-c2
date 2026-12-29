@@ -195,7 +195,7 @@ Feature: Terminal input and output
       Then the shell is asked to stop first
       And the shell is killed if it is still running a second later
 
-    @mc @backlog
+    @mc
     Scenario: A shell that stops when asked is not killed and the close does not wait
       Given a running terminal whose shell stops as soon as it is asked
       When a client closes it

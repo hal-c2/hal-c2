@@ -559,17 +559,17 @@ Feature: Recovering from restarts and releasing idle sessions
     Then the subagent and its thread read as stopped
 
   # Upstream #22846: ending a native subagent's turn left the provider turn under it running.
-  # Open in #1187: the MC records no provider turn under a native subagent, and has no
-  # command to stop one subagent.
-  @backlog @mc
-  Scenario Outline: Ending a native subagent's turn also ends its provider turn
-    Given thread "t1" has a provider-native subagent with a running turn
+  # The MC records no provider turn under a native subagent: what it runs reads from the
+  # subagent, its tool calls and its own thread (#1187).
+  @mc
+  Scenario Outline: Ending a native subagent's turn ends what it runs
+    Given thread "t1" has a provider-native subagent running with its own thread
     When <event>
-    Then the subagent's provider turn no longer reads as running
+    Then the subagent, its tool calls and its own thread no longer read as running
 
     Examples:
       | event                                   |
-      | the user stops the subagent             |
+      | the user stops only the subagent        |
       | the user interrupts "t1"                |
       | the MC restarts after it stopped        |
 

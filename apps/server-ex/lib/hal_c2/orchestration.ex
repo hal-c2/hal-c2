@@ -8062,11 +8062,12 @@ defmodule HalC2.Orchestration do
   defp ahead(ids, run_id, among),
     do: ids |> Enum.take_while(&(&1 != run_id)) |> Enum.filter(&(&1 in among))
 
-  # A deleted thread's provider sessions stop in the commit that deletes it; the
-  # dispatcher then stops their processes.
+  # A deleted thread's provider sessions stop in the commit that deletes it, one that
+  # failed too: it can still hold a running provider. The dispatcher then stops their
+  # processes.
   defp deleted_thread("thread.delete", state, at) do
     for session <- StreamState.list(state, "provider-session"),
-        session["status"] not in ["stopped", "error"],
+        session["status"] != "stopped",
         do:
           upsert(
             state,

@@ -3233,7 +3233,12 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
   end
 
   defp native_running(context, thread) do
-    context = context |> World.providers() |> World.named_thread(thread)
+    stops = Path.join(context.mc.home, "stops")
+    World.put_env("FAKE_CLAUDE_STOP_TASKS", stops)
+
+    context =
+      context |> Map.put(:stops, stops) |> World.providers() |> World.named_thread(thread)
+
     claude = %{"modelSelection" => %{"instanceId" => "claudeAgent", "model" => "sonnet"}}
     context = World.dispatch_message(context, thread, "wait for it", claude)
     assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
@@ -3287,6 +3292,58 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     context,
     do: idle_subagent_thread(context)
   )
+
+  # Claude says the task ended as it is asked to stop it; the turn it ran in goes on.
+  step "the user stops only the subagent", context do
+    thread = World.thread_id(context, context.thread)
+    ends = %{"task-agent-own" => %{"tool_use_id" => "agent-own", "status" => "stopped"}}
+    File.write!(context.stops <> ".ends", JSON.encode!(ends))
+    %{"runId" => run} = HalC2.Streams.get(thread, "subagent", context.native_subagent)
+
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "subagent.stop",
+        "threadId" => thread,
+        "runId" => run,
+        "subagentId" => context.native_subagent
+      })
+
+    assert {:ok, _} = reply
+    assert HalC2.Streams.get(thread, "run", run)["status"] == "running"
+    context
+  end
+
+  # Its provider died with the MC.
+  step "the MC restarts after it stopped", context do
+    [{runtime, _}] =
+      Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, context.thread))
+
+    ref = Process.monitor(runtime)
+    Process.exit(runtime, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, :killed}
+    %{context | mc: Mc.restart(context.mc), clients: %{}}
+  end
+
+  step "the subagent, its tool calls and its own thread no longer read as running", context do
+    id = context.native_subagent
+
+    state =
+      World.await_state(context, context.thread, fn state ->
+        state.entities["subagent"][id]["status"] not in ~w(pending running)
+      end)
+
+    # Stopped by itself it reads as cancelled, with its turn as interrupted.
+    for {kind, id} <- [
+          {"subagent", id},
+          {"node", id},
+          {"turn-item", "turn-item:subagent:#{id}"}
+        ] do
+      assert %{"status" => status, "completedAt" => <<_::binary>>} = state.entities[kind][id]
+      assert status in ~w(cancelled interrupted), "#{kind} is #{status}"
+    end
+
+    idle_subagent_thread(context)
+  end
 
   step "the subagent and its thread read as stopped", context do
     context |> stopped_subagent() |> idle_subagent_thread()
