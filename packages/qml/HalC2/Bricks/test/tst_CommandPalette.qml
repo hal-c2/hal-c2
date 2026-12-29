@@ -14,6 +14,9 @@ Item {
     width: 700
     height: 500
 
+    // The tests' own PaletteModel, whose rows a test appends.
+    readonly property var model: PaletteModel
+
     CommandPalette {
         id: palette
     }
@@ -49,18 +52,18 @@ Item {
 
         function show(rows) {
             for (const each of rows)
-                PaletteModel.append(each);
-            PaletteModel.open = true;
+                test.model.append(each);
+            test.model.open = true;
             tryCompare(palette, "opened", true);
             tryVerify(() => textSaying(rows[rows.length - 1].title) !== null);
         }
 
         function cleanup() {
-            PaletteModel.open = false;
+            test.model.open = false;
             tryCompare(palette, "visible", false);
-            PaletteModel.clear();
-            PaletteModel.status = "";
-            PaletteModel.highlighted = 0;
+            test.model.clear();
+            test.model.status = "";
+            test.model.highlighted = 0;
         }
 
         function test_a_row_says_why_it_is_listed() {
@@ -85,11 +88,11 @@ Item {
             show([row("One"), row("Two"), row("Three")]);
             const before = [top("One"), top("Two"), top("Three")];
             const height = palette.height;
-            PaletteModel.status = "Not searched (offline): Desk";
+            test.model.status = "Not searched (offline): Desk";
             tryVerify(() => palette.height > height);
             verify(top("Not searched (offline): Desk") > top("Three"));
             compare([top("One"), top("Two"), top("Three")], before);
-            PaletteModel.status = "";
+            test.model.status = "";
             tryCompare(palette, "height", height);
             compare([top("One"), top("Two"), top("Three")], before);
         }
@@ -101,9 +104,9 @@ Item {
             for (let i = 0; i < 40; ++i)
                 rows.push(row(`Thread ${i}`));
             for (const each of rows)
-                PaletteModel.append(each);
-            PaletteModel.status = "Not searched (offline): Desk";
-            PaletteModel.open = true;
+                test.model.append(each);
+            test.model.status = "Not searched (offline): Desk";
+            test.model.open = true;
             tryCompare(palette, "opened", true);
             tryVerify(() => textSaying("Not searched (offline): Desk") !== null);
             wait(50);
