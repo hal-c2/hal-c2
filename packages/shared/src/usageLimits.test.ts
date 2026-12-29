@@ -633,6 +633,33 @@ describe("pools", () => {
     expect(accounts[0]?.displayName).toBe("claude-team-seat");
   });
 
+  it.each([
+    { on: ["http://hub.test:8317", "http://hub.test:8317"], accounts: 1 },
+    { on: ["http://hub.test:8317", "http://other.test:8317"], accounts: 2 },
+    // A loopback address is each machine's own.
+    { on: ["http://127.0.0.1:8317", "http://127.0.0.1:8317"], accounts: 2 },
+    { on: ["http://localhost:8317", "http://localhost:8317"], accounts: 2 },
+    { on: ["http://[::1]:8317", "http://[::1]:8317"], accounts: 2 },
+  ])("tells the hubs at $on apart by where they are", ({ on, accounts }) => {
+    const seat = {
+      id: "claude-team-seat.json",
+      driver: claude,
+      usageLimits: { checkedAt, windows: [window] },
+    };
+    const input = new Map(
+      on.map((endpoint, index) => [
+        EnvironmentId.make(`env-${index}`),
+        {
+          ...laptop,
+          serverConfig: { usageLimitSources: [{ ...source, endpoint, accounts: [seat] }] },
+        },
+      ]),
+    );
+    const collected = collectLimitAccounts(input);
+    expect(collected).toHaveLength(accounts);
+    expect(new Set(collected.map((account) => account.key)).size).toBe(accounts);
+  });
+
   it("pools windows by id across accounts and orders resets by when they land", () => {
     const input = new Map([
       [

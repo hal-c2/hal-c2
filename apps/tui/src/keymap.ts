@@ -410,8 +410,14 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         chords: ["f"],
       },
       {
+        keys: "C · O",
+        description: "Spaces: make an ordinary page of this one in a Space · open it",
+        chords: ["shift+c", "shift+o"],
+      },
+      {
         keys: "A · s · o · z",
-        description: "Spaces: ask an agent about a page · stop it · open its thread · clear it",
+        description:
+          "Spaces: ask an agent about a page or a deck · stop it · open its thread · clear it",
         chords: ["shift+a", "s", "o", "z"],
       },
       {
@@ -700,6 +706,8 @@ export const KEYMAP_LAYERS = {
     l: "space.link",
     u: "space.update",
     y: "space.export",
+    "shift+c": "space.copyPage",
+    "shift+o": "space.openMadePage",
     w: "space.copyBlock",
     ".": "space.blockMenu",
     tab: "space.indent",

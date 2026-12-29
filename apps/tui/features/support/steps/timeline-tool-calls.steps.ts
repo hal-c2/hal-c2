@@ -1786,7 +1786,14 @@ step("the user asks for the command's details from the banner", async (ctx: Turn
 step("the whole command is shown", async (ctx: TurnWorld) => {
   const [banner, ...rows] = linesOf(lastOf(ctx, "background"));
   expect(banner).toEndWith("▾ hide details");
-  expect(rows.map((row) => row.trim()).join(" ")).toBe(LONG_COMMAND);
+  // The command, and under it the way to the call that launched it.
+  expect(rows.at(-1)!.trim()).toBe("↑ Go to where it was started");
+  expect(
+    rows
+      .slice(0, -1)
+      .map((row) => row.trim())
+      .join(" "),
+  ).toBe(LONG_COMMAND);
   const drawn = (await drawnRows(ctx)).join("\n");
   for (const row of rows) expect(drawn).toContain(row.trim());
   await clickText(ctx, "▾ hide details");
@@ -1798,7 +1805,7 @@ step("no details are offered when the command fits", async (ctx: TurnWorld) => {
   await setBackground(ctx, "bun run dev");
   const [banner, ...rest] = lastOf(ctx, "background").lines;
   expect(rest).toEqual([]);
-  expect(plain(banner!.text)).toBe("● Running: bun run dev");
+  expect(plain(banner!.text)).toBe("● Running: bun run dev · 59s");
   expect(banner!.action).toBeNull();
   expect(await snapshot(ctx)).not.toContain("details");
 });
