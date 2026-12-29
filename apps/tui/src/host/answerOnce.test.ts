@@ -135,7 +135,12 @@ async function inEveryOrder(kind: keyof typeof KINDS, list: News[][], reuses: bo
 }
 
 describe.each(["approval", "question"] as const)("an answer to one %s", (kind) => {
-  it("never answers the next, whatever comes first", () => inEveryOrder(kind, ORDERS, false));
+  // Sixty orders on a whole host take most of the usual five seconds on their own.
+  it(
+    "never answers the next, whatever comes first",
+    () => inEveryOrder(kind, ORDERS, false),
+    30_000,
+  );
 
   // Claude asks again under an answered request's id.
   it("never answers the next under the same id", () =>
