@@ -125,11 +125,12 @@ Feature: How the engine accepts commands
       | answers an approval          |
       | steers with a queued message |
 
-    # No client reorders its queue (upstream #25846): the MC's command is for the agents' tools.
-    @backlog-tui
-    Examples: Not on the terminal
-      | action                       |
-      | reorders the queued messages |
+  # No client reorders its queue (upstream #25846): the MC's command is for the agents' tools.
+  @mc @priority-low
+  Scenario: Reordering the queue on a full disk says what to do
+    Given the MC's database has run out of space
+    When the user reorders the queued messages in "t1"
+    Then the user is told to free disk space and try again
 
   @mc
   Scenario: A side effect that fails is retried with growing delays and then given up
