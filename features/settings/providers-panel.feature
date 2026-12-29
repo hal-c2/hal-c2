@@ -1634,7 +1634,7 @@ Feature: Providers settings panel
 
   # Upstream #23183: Update all and the sidebar's update summary counted environments whose
   # session may not manage providers, and the update then failed for a missing scope.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Update all leaves out environments the user may not manage providers on
     Given "laptop" and "server" both have an outdated Codex
     And the user's session on "server" may not manage providers

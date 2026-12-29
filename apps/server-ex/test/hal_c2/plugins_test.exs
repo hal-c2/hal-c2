@@ -1111,6 +1111,27 @@ defmodule HalC2.PluginsTest do
     refute_received {:tally, _, _}
   end
 
+  # The host over its restart limit restarts `HalC2.Plugins.Supervisor`, its heir with it.
+  # `PullRequests.Wakes`, `UsageLimitSources` and the clients' sockets follow once.
+  test "who follows the host hears it after its supervisor started again" do
+    :ok = stop_supervised(Plugins)
+    start_supervised!(HalC2.Heir)
+    start_supervised!(Plugins)
+    enable_tally()
+    assert [%{"id" => "tally", "status" => "running"}] = Plugins.subscribe(self())
+    assert {:ok, nil} = Plugins.subscribe_topic(self(), "tally", "t")
+
+    :ok = stop_supervised(Plugins)
+    start_supervised!(Plugins)
+    # What it holds now, unasked.
+    assert_receive {:hal_c2_plugins, _, [%{"id" => "tally", "status" => "running"}]}
+
+    Plugins.publish("tally", "t", 1)
+    assert_receive {:hal_c2_plugin_topic, _, "tally", "t", 1}
+    assert {:ok, _} = Plugins.handle("disable", %{"id" => "tally"})
+    assert_receive {:hal_c2_plugins, _, [%{"id" => "tally", "status" => "disabled"}]}
+  end
+
   # A plugin of one file has its id and its kinds from its module, which are known only
   # once it compiled: the update is a plugin still, and the one after it is not.
   test "a plugin file's process runs only its own code, until the file is no plugin" do

@@ -103,6 +103,11 @@ In a trusted project, a new worktree runs the saved action marked to run on work
 skips the script and explains why in the setup details. Import or save the setup action under
 **Settings › Project › Actions** to run it in later worktrees.
 
+An action marked `"runOnSettle": true` in `hal-c2.json` runs in a thread's worktree each time the
+thread settles, for a teardown such as `docker compose down`. One action of a project can have the
+mark, and it needs the same trust and import as a setup action. It runs only in a worktree no other
+open thread uses, never in the main checkout, and is stopped after 30 minutes.
+
 ### Workspace trust
 
 Projects added from a folder or cloned from a repository start **untrusted**. Projects that were
@@ -192,7 +197,9 @@ An agent can register a directory outside its worktree, such as a build folder, 
 terminal client, **Delete registered directories of merged threads** deletes such a directory with
 everything in it once every pull request linked to the thread is merged or closed and the thread has
 no work left. Turning it on also removes those of threads already done. It takes no account of other
-threads or programs using the same directory.
+threads or programs using the same directory. **Registered directories** on the same page says which
+will go and why the others stay. To see what one thread takes on disk in the terminal client, open
+the thread's menu and choose **Thread details…**.
 
 Browser captures and rotated logs have separate retention periods. Expired capture links stop
 working. Current logs, message attachments, and browser profiles are kept.

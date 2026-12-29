@@ -49,6 +49,9 @@ defmodule HalC2.Space.Rpc do
   defp call("page.importMarkdown", %{"spaceId" => s, "markdown" => markdown} = i),
     do: page(Space.import_markdown(s, markdown, i["title"], i["parentPageId"]))
 
+  defp call("page.copy", %{"spaceId" => s, "pageId" => p, "toSpaceId" => to}),
+    do: page(Space.copy_page(s, p, to))
+
   defp call("page.createFromThread", %{"spaceId" => s, "threadId" => t} = i),
     do: page(Space.create_page_from_thread(s, t, i["parentPageId"]))
 
@@ -108,6 +111,15 @@ defmodule HalC2.Space.Rpc do
   defp call("page.dismissAgent", %{"spaceId" => s, "pageId" => p}),
     do: with({:ok, _} <- Space.dismiss_page_agent(s, p), do: {:ok, %{"pageId" => p}})
 
+  defp call("deck.askAgent", %{"spaceId" => s, "deckId" => d, "request" => request} = input),
+    do: agent(Space.ask_deck_agent(s, d, request, Map.take(input, PageAgent.choices())))
+
+  defp call("deck.stopAgent", %{"spaceId" => s, "deckId" => d}),
+    do: agent(Space.stop_page_agent(s, d))
+
+  defp call("deck.dismissAgent", %{"spaceId" => s, "deckId" => d}),
+    do: with({:ok, _} <- Space.dismiss_page_agent(s, d), do: {:ok, %{"deckId" => d}})
+
   defp call("page.schedule.set", %{"spaceId" => s, "pageId" => p} = i)
        when is_map_key(i, "instruction") and is_map_key(i, "cadence"),
        do: page(Schedule.set(s, p, i["instruction"], i["cadence"]))
@@ -150,8 +162,8 @@ defmodule HalC2.Space.Rpc do
   defp call("block.resolveConflict", %{"spaceId" => s, "blockId" => b} = i),
     do: block(Space.resolve_block_conflict(s, b, Map.take(i, ~w(text summary origin))))
 
-  defp call("block.editTable", %{"spaceId" => s, "blockId" => b, "edit" => edit}),
-    do: block(Space.edit_table(s, b, edit))
+  defp call("block.editTable", %{"spaceId" => s, "blockId" => b, "edit" => edit} = i),
+    do: block(Space.edit_table(s, b, edit, i["baseRevision"]))
 
   defp call("block.setChecked", %{"spaceId" => s, "blockId" => b, "checked" => checked}),
     do: block(Space.set_checked(s, b, checked))
@@ -167,8 +179,12 @@ defmodule HalC2.Space.Rpc do
     block(Space.visualize(s, p, request, i["blockId"], after_id))
   end
 
-  defp call("comment.add", %{"spaceId" => s, "pageId" => p, "body" => body} = i),
-    do: comment(Space.add_comment(s, p, i["blockId"], body))
+  # Only a person's comment comes this way, so an agent's own never asks another.
+  defp call("comment.add", %{"spaceId" => s, "pageId" => p, "body" => body} = i) do
+    if PageAgent.asks?(body),
+      do: comment(Space.ask_agent_in_comment(s, p, i["blockId"], body)),
+      else: comment(Space.add_comment(s, p, i["blockId"], body))
+  end
 
   defp call("comment.resolve", %{"spaceId" => s, "commentId" => c}),
     do: comment(Space.resolve_comment(s, c))
@@ -230,12 +246,13 @@ defmodule HalC2.Space.Rpc do
 
   @methods ~w(list create rename delete page.create page.rename page.move page.trash
     page.restore page.delete page.publish page.unpublish page.exportMarkdown page.importMarkdown
-    page.createFromThread page.openFile page.syncFile files.list files.scan
+    page.copy page.createFromThread page.openFile page.syncFile files.list files.scan
     page.history page.version page.restoreVersion search page.links links.dead
     page.schedule.set page.schedule.setEnabled page.schedule.runNow page.schedule.remove
     page.askAgent page.agentTarget page.stopAgent page.dismissAgent block.insert block.update block.setChecked
     block.resolveConflict block.editTable block.move block.delete block.visualize comment.add comment.resolve comment.reopen
     deck.create deck.createFromPage deck.rename deck.trash deck.restore deck.delete
+    deck.askAgent deck.stopAgent deck.dismissAgent
     slide.insert slide.update slide.move slide.delete image.add image.generate image.trash
     image.restore image.delete image.providers)
 

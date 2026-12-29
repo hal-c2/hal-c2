@@ -5008,6 +5008,37 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  # hal-c2#4372
+  describe "a follow-up to a child whose worktree could not be set up" do
+    setup do
+      delegate("completed")
+      setup = %{"workspacePreparation" => %{"type" => "worktree", "baseRef" => "main"}}
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cr", 1, "failed", Map.put(setup, "completedAt", @at)),
+          run("q1", 2, "queued", %{"queueHeld" => true})
+        ])
+
+      %{setup: setup}
+    end
+
+    test "has its status say nothing starts until the setup is retried" do
+      assert {:ok, %{"worktreeMissing" => true, "workState" => "idle", "next" => next}} =
+               Delegation.task_status("p", "task")
+
+      assert next =~ "hal_c2_queue_resume"
+      assert next =~ "delegate_task"
+    end
+
+    test "is only waiting while the setup runs again", %{setup: setup} do
+      {:ok, _} = HalC2.Streams.commit("c", :thread, [run("cr", 1, "preparing", setup)])
+
+      assert {:ok, status} = Delegation.task_status("p", "task")
+      refute Map.has_key?(status, "worktreeMissing")
+    end
+  end
+
   # hal-c2#3188: a child the MC goes on with at its limit's reset is not done yet.
   describe "a child stopped by a usage limit" do
     setup %{tmp_dir: dir} do

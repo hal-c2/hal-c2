@@ -7,8 +7,10 @@ import {
   type OrchestrationV2TurnItem,
 } from "@hal-c2/contracts";
 import type { PendingBackgroundWorkTask } from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
+import * as DateTime from "effect/DateTime";
 
 import { subagentStateKey, subagentStateWord } from "./agentStates.ts";
+import { printable, visibleControls } from "./controlCharacters.ts";
 
 type Task = Pick<OrchestrationV2Subagent, "id" | "childThreadId" | "status">;
 type NotificationItem = Extract<OrchestrationV2TurnItem, { type: "notification" }>;
@@ -203,10 +205,36 @@ export function workflowMembers<
     }));
 }
 
-/** Background work, with the listed subagent it is when it is one. */
-export type TuiBackgroundTask = PendingBackgroundWorkTask & { readonly subagentId?: string };
+/**
+ * Background work, with the listed subagent it is when it is one. Any other has what the call
+ * that launched it says, once that call is loaded: when it began and the command it runs.
+ */
+export type TuiBackgroundTask = PendingBackgroundWorkTask & {
+  readonly subagentId?: string;
+  readonly launchId?: string;
+  readonly startedAt?: string;
+  readonly command?: string;
+};
 
-/** Names the subagent behind each background task, by the row or the provider's id it runs as. */
+/** Whether background work goes by this turn item, or by the provider's id for it. */
+export const isLaunchOf = (
+  taskId: string,
+  item: { readonly id?: unknown; readonly nativeItemRef?: unknown },
+): boolean =>
+  item.id === taskId ||
+  (item.nativeItemRef as { readonly nativeId?: unknown } | null | undefined)?.nativeId === taskId;
+
+/** The whole command a call runs; a monitor has it in its input. */
+function launchedCommand(item: OrchestrationV2TurnItem): string | null {
+  const input = "input" in item ? item.input : null;
+  const command =
+    item.type === "dynamic_tool"
+      ? (input as { readonly command?: unknown } | null)?.command
+      : input;
+  return typeof command === "string" && command.trim() !== "" ? visibleControls(command) : null;
+}
+
+/** Finds what is behind each background task, by the turn item or the provider's id it runs as. */
 export function namedBackgroundTasks(
   tasks: ReadonlyArray<PendingBackgroundWorkTask>,
   projection: {
@@ -214,14 +242,12 @@ export function namedBackgroundTasks(
     readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
   },
 ): ReadonlyArray<TuiBackgroundTask> {
-  if (tasks.length === 0 || projection.subagents.length === 0) return tasks;
+  if (tasks.length === 0) return tasks;
   const listed = onePerWorker(projection.subagents);
-  return tasks.map((task) => {
-    const row = projection.turnItems.findLast(
-      (item) =>
-        item.type === "subagent" &&
-        (item.id === task.taskId || item.nativeItemRef?.nativeId === task.taskId),
-    );
+  return tasks.map((raw) => {
+    const task =
+      raw.description === undefined ? raw : { ...raw, description: printable(raw.description) };
+    const row = projection.turnItems.findLast((item) => isLaunchOf(task.taskId, item));
     const known = projection.subagents.find(
       (agent) =>
         (row?.type === "subagent" && row.subagentId === agent.id) ||
@@ -234,7 +260,15 @@ export function namedBackgroundTasks(
           agent.id === known.id ||
           (agent.childThreadId !== null && agent.childThreadId === known.childThreadId),
       );
-    return shown ? { ...task, subagentId: shown.id } : task;
+    if (shown) return { ...task, subagentId: shown.id };
+    if (!row || row.type === "subagent") return task;
+    const command = launchedCommand(row);
+    return {
+      ...task,
+      launchId: row.id,
+      ...(row.startedAt ? { startedAt: DateTime.formatIso(row.startedAt) } : {}),
+      ...(command === null ? {} : { command }),
+    };
   });
 }
 

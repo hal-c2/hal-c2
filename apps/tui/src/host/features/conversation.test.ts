@@ -38,6 +38,17 @@ describe("fileReferences", () => {
     ]);
   });
 
+  it("takes the images on the MC's machine, one on a share included", () => {
+    const text =
+      "![](<C:/Users/ana/fox.png>) ![b](<file://host/share/b.png>) [c](<file://host/c.png>)";
+    expect(fileReferences(text)).toEqual([
+      { path: "C:/Users/ana/fox.png", line: null },
+      { path: String.raw`\\host\share\b.png`, line: null },
+    ]);
+    // Neither is a file of the project's own.
+    expect(filePaths(text)).toEqual([]);
+  });
+
   it("leaves out URLs and bare paths without a line", () => {
     expect(fileReferences("Read [it](https://example.com/a.md) and README.md")).toEqual([]);
     expect(
@@ -51,6 +62,8 @@ describe("editing a file the conversation names as a page", () => {
     const dispatched: Array<{ action: string; payload: unknown }> = [];
     const kit = {
       store: { getState: () => ({ detail: { messages: [{ text: "See [it](docs/guide.md)." }] } }) },
+      state: new Map([["userInput", {}]]),
+      nowMs: () => 0,
       workspace: () => workspace,
       citations: () => [],
       status: () => {},
@@ -106,6 +119,8 @@ describe("opening a file the conversation names", () => {
     const rows: unknown[] = [];
     const kit = {
       store: { getState: () => ({ detail }) },
+      state: new Map([["userInput", {}]]),
+      nowMs: () => 0,
       workspace: () => ({ cwd: "/w" }),
       citations: () => [],
       dispatch: (_action: string, payload: unknown) => rows.push(payload) > 0,

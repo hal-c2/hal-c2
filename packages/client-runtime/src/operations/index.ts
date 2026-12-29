@@ -13,6 +13,7 @@ export {
   interruptThreadTurn,
   interruptibleThreadRun,
   linkThreadPullRequest,
+  unlinkThreadPullRequest,
   markThreadUnread,
   reorderActiveThread,
   respondToThreadApproval,

@@ -10,7 +10,8 @@ defmodule HalC2.Steps.Timeline.Markdown do
 
   alias HalC2.StreamState
   alias HalC2.Test.CallTrace
-  alias HalC2.Test.Mc.World
+  alias HalC2.Test.Mc
+  alias HalC2.Test.Mc.{Host, World}
 
   # A stand-in Windows host (`os_type`): the project is a folder of this machine's own
   # disk, as `C:\\work\\shop` is of a Windows one's.
@@ -73,6 +74,32 @@ defmodule HalC2.Steps.Timeline.Markdown do
   step "the machine running the MC never opens a connection to {string}",
        %{args: [host]} = context do
     untouched(context, host)
+  end
+
+  # The project has a folder named `~` with a file of that path too, which is not the one.
+  step ~r/^a reply links media as "~\/(?<path>[^"]+)"$/, %{args: [path]} = context do
+    context = World.working_thread(context, World.current(context))
+    home = Path.join(Host.home(context), path)
+    decoy = Path.join([World.project(context).root, "~", path])
+
+    for {file, bytes} <- [{home, "the home's"}, {decoy, "the project's"}] do
+      File.mkdir_p!(Path.dirname(file))
+      File.write!(file, bytes)
+    end
+
+    Map.put(context, :linked, "~/" <> path)
+  end
+
+  step "the media is requested", context do
+    {media, context} = media(context, context.linked)
+    Map.put(context, :media, media)
+  end
+
+  step "the path expands to the environment's home before project-relative resolution",
+       context do
+    assert {:ok, %{"relativeUrl" => url}} = context.media
+    assert Mc.http(context.mc, :get, url) == {200, "the home's"}
+    context
   end
 
   defp ask(context, path) do

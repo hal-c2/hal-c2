@@ -54,6 +54,12 @@ export const TerminalOpenInput = Schema.Struct({
   rows: Schema.optional(TerminalRowsSchema),
   env: Schema.optional(TerminalEnvSchema),
   providerInstanceId: Schema.optional(ProviderInstanceId),
+  /**
+   * The terminal is for an action with `stopOnSettle`: the shell this starts is stopped,
+   * with what it started, when the thread settles. A shell that already runs is not marked,
+   * and false takes the mark off one that is.
+   */
+  stopOnSettle: Schema.optional(Schema.Boolean),
 });
 export type TerminalOpenInput = typeof TerminalOpenInput.Type;
 
@@ -65,6 +71,8 @@ export const TerminalAttachInput = Schema.Struct({
   rows: Schema.optional(TerminalRowsSchema),
   env: Schema.optional(TerminalEnvSchema),
   providerInstanceId: Schema.optional(ProviderInstanceId),
+  /** As `TerminalOpenInput.stopOnSettle`. */
+  stopOnSettle: Schema.optional(Schema.Boolean),
   restartIfNotRunning: Schema.optional(Schema.Boolean),
   /**
    * The client will acknowledge the snapshots and output it has handled, and is held

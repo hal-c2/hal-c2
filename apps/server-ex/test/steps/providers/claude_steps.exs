@@ -8657,6 +8657,10 @@ defmodule HalC2.Steps.Providers.Claude do
       })
 
     World.await_latest_run(context, @thread, "interrupted")
+    let_go(context)
+  end
+
+  defp let_go(context) do
     [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
     ref = Process.monitor(runtime)
     assert :ok = GenServer.call(runtime, :release)
@@ -10913,9 +10917,11 @@ defmodule HalC2.Steps.Providers.Claude do
 
   step "the raw name like {string} is not shown", context do
     items = mcp_items(context)
-    # Without Claude's own name for it, a title made from the tool's part of the name.
-    assert %{"title" => "Firecrawl map"} = items["mcp-map"]
-    refute Map.has_key?(items["mcp-map"], "toolSource")
+    # Without Claude's own names for them, both are made from the tool's name.
+    assert %{
+             "title" => "Firecrawl map",
+             "toolSource" => %{"key" => "mcp:firecrawl", "name" => "Firecrawl"}
+           } = items["mcp-map"]
 
     for {_id, item} <- items, do: refute(item["title"] =~ ~r/mcp__/i)
     context
@@ -12257,6 +12263,50 @@ defmodule HalC2.Steps.Providers.Claude do
     context = World.launch_on(context, @thread, "claudeAgent", "before the clear")
     World.await_runs(context, @thread, ["completed"])
     Map.put(context, :cleared_session, native_session(context))
+  end
+
+  step "its project's folder was changed since", context do
+    Map.put(context, :moved_to, World.move_project(context))
+  end
+
+  step "the user sends the moved thread a message", context do
+    World.post_message(context, @thread, "where are we")
+    World.await_runs(context, @thread, ["completed", "completed"])
+    context
+  end
+
+  step "Claude continues the conversation in the project's current folder", context do
+    said = List.last(World.replies(context, @thread))
+    assert said =~ "history False earlier [before the clear"
+    assert native_session(context) in sessions_in(context.moved_to)
+    context
+  end
+
+  step "the messages after it continue there too", context do
+    session = native_session(context)
+    # A new process each time, as after a while without a message.
+    let_go(context)
+    World.post_message(context, @thread, "where are we")
+    World.await_runs(context, @thread, ["completed", "completed", "completed"])
+
+    assert List.last(World.replies(context, @thread)) =~
+             "earlier [before the clear | where are we"
+
+    assert native_session(context) == session
+    assert sessions_in(context.moved_to) == [session]
+    context
+  end
+
+  # The sessions Claude keeps for `folder`.
+  defp sessions_in(folder) do
+    [
+      System.fetch_env!("CLAUDE_CONFIG_DIR"),
+      "projects",
+      HalC2.PortableSessions.claude_folder(folder)
+    ]
+    |> Path.join()
+    |> File.ls!()
+    |> Enum.map(&Path.rootname/1)
   end
 
   # The same, reverted to its first turn first: the /clear turn starts at that turn's message.

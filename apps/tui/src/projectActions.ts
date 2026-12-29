@@ -81,6 +81,8 @@ export function projectActionFromFile(id: string, fileScript: HalC2ProjectFileSc
     ...(fileScript.previewUrl
       ? { previewUrl: fileScript.previewUrl, autoOpenPreview: fileScript.autoOpenPreview ?? false }
       : {}),
+    ...(fileScript.runOnSettle ? { runOnSettle: true } : {}),
+    ...(fileScript.stopOnSettle ? { stopOnSettle: true } : {}),
   } as ProjectScript;
 }
 

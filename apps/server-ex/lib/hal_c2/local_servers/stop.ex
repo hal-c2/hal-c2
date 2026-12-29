@@ -36,7 +36,7 @@ defmodule HalC2.LocalServers.Stop do
       when is_binary(thread) and is_integer(port) and is_integer(pid) and is_binary(started) do
     with :ok <- supported(),
          {:ok, targets} <- look(thread, port, pid, started),
-         :ok <- stop(thread, targets) do
+         :ok <- stop(fn -> targets end, &again(thread, &1)) do
       {:ok, nil}
     else
       {:error, reason} -> error(reason)
@@ -46,6 +46,42 @@ defmodule HalC2.LocalServers.Stop do
   end
 
   def request(_input), do: error(:invalid)
+
+  @doc """
+  Ends what was started in `terminal` of `thread`, whether or not it holds a port or its
+  parent still runs, and returns once it has. The terminal's shell stays, for the terminal
+  to close.
+  """
+  @spec started_in(String.t(), String.t()) :: :ok | {:error, :still_running}
+  def started_in(thread, terminal), do: stop_in(thread, terminal, fn _pid, _facts -> true end)
+
+  @doc """
+  `started_in/2` for a terminal that closed: what runs under a shell belongs to a terminal
+  opened since, and stays.
+  """
+  @spec left_by(String.t(), String.t()) :: :ok | {:error, :still_running}
+  def left_by(thread, terminal) do
+    stop_in(thread, terminal, fn pid, facts ->
+      shells = Enum.map(facts.shells, & &1.pid)
+      not Enum.any?(Owner.ancestors(pid, facts), &(&1 in shells))
+    end)
+  end
+
+  defp stop_in(thread, terminal, also?) do
+    if LocalServers.owners?(),
+      do: stop(fn -> in_terminal(thread, terminal, also?) end),
+      else: :ok
+  end
+
+  defp in_terminal(thread, terminal, also?) do
+    starts = Host.module().started(Map.keys(Host.module().table()))
+    facts = Owner.facts()
+
+    for {pid, owner} <- Owner.find(Map.keys(starts), facts),
+        owner == {:thread, thread, terminal},
+        not protected?(pid, facts) and also?.(pid, facts),
+        do: {pid, starts[pid]}
+  end
 
   defp error(reason) do
     {:error,
@@ -79,7 +115,10 @@ defmodule HalC2.LocalServers.Stop do
     end
   end
 
-  defp stop(thread, targets) do
+  # `look` names the processes to end; what is left of them, with what `again` finds then,
+  # is killed.
+  defp stop(look, again \\ nil) do
+    targets = look.()
     signal(targets, :TERM)
 
     case await(targets, Application.get_env(:hal_c2, :local_servers_stop_ms, @asked_ms)) do
@@ -88,7 +127,7 @@ defmodule HalC2.LocalServers.Stop do
 
       left ->
         # What was the thread's at the first look still is, even if what told so has ended.
-        targets = Enum.uniq(left ++ again(thread, left))
+        targets = Enum.uniq(left ++ if(again, do: again.(left), else: look.()))
         signal(targets, :KILL)
         if await(targets, @killed_ms) == [], do: :ok, else: {:error, :still_running}
     end
