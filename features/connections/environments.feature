@@ -548,7 +548,8 @@ Feature: Managing environments on a client
       | ..       | rejected |
 
   # Upstream #35589: a timed-out SSH command discarded the stdout and stderr printed before the timeout.
-  @backlog @mc
+  # The MC runs git over SSH, and asks GitHub over it whether a key is taken.
+  @mc
   Scenario: A timed-out SSH command preserves the output printed before the deadline
     Given the MC runs a command on a remote host over SSH that prints diagnostics and then hangs
     When the SSH command times out

@@ -88,6 +88,14 @@ Feature: Side chats beside a thread
     Then the side chat's next turn asks before it acts
     And "Plan billing" stays in full access
 
+  # The MC's part of the scenario above.
+  @mc
+  Scenario: Switching a side chat's permission mode leaves its thread's alone
+    Given a side chat of "Plan billing" was started in full access
+    When the side chat is switched to supervised
+    Then the next turn of the side chat waits for the user before it acts
+    And the next turn of "Plan billing" runs in full access
+
   # Upstream #32315: a side chat took the thread's stored settings, not ones changed in its composer but not yet sent.
   @backlog-desktop @backlog-mobile @shared @mobile
   Scenario: A side chat starts with the settings its thread's composer would send
@@ -127,6 +135,15 @@ Feature: Side chats beside a thread
     When the user chooses "Bring back" in the side chat
     Then the side chat's work goes with the next message of "Plan billing"
     And while "Plan billing" runs, "Bring back" is unavailable and the MC refuses it
+
+  # The MC's part of the scenario above: a client that still offers it is refused.
+  @mc
+  Scenario: The MC refuses to bring a side chat back into a thread at work
+    Given a side chat of "Plan billing" has an answer
+    When "Plan billing" starts a turn as the side chat is brought back
+    Then the MC refuses it because "Plan billing" is not idle
+    And its next message has nothing of the side chat
+    And the side chat can be brought back once "Plan billing" is done
 
   # Upstream #26901
   @mc

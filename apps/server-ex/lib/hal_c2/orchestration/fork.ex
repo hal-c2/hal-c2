@@ -250,6 +250,7 @@ defmodule HalC2.Orchestration.Fork do
          :ok <- SideChat.answered(fork, thread, run),
          :ok <- mergeable(fork, run) do
       at = command["createdAt"] || Entities.now()
+      hook(:merging, parent_id)
 
       HalC2.Streams.transact(parent_id, :thread, fn state ->
         waiting = for merge <- Handoff.merges_waiting(state), do: merge["id"]
@@ -732,8 +733,8 @@ defmodule HalC2.Orchestration.Fork do
 
   defp create(kind, id, entity), do: {kind, id, Patch.diff(nil, entity)}
 
-  # Tests act at a stage of a fork: `{module, function, args}`, called with the stage and
-  # the source thread's id.
+  # Tests act at a stage of a fork or a merge-back: `{module, function, args}`, called with
+  # the stage and the id of the thread forked from or merged into.
   defp hook(stage, id) do
     case Application.get_env(:hal_c2, :fork_hook) do
       {m, f, a} -> apply(m, f, a ++ [stage, id])

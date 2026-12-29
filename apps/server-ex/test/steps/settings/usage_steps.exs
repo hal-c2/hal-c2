@@ -303,6 +303,52 @@ defmodule HalC2.Steps.Settings.Usage do
     })
   end
 
+  step "Claude Code has history at standard and Fast speed, and a turn whose cost it reported itself",
+       context do
+    context = usage(context)
+
+    write(
+      claude_dir(context),
+      "a.jsonl",
+      claude_line(1, 100, cached: 500) <>
+        claude_line(2, 200, speed: "fast") <> claude_line(3, 100, cost: 0.25)
+    )
+
+    context
+  end
+
+  step "each speed's cost is split by token type, and the parts add up to the model's cost",
+       context do
+    assert [%{"costUsd" => cost, "costParts" => parts}] = context.summary["buckets"]
+    {speeds, rest} = Map.split(parts, ["standard", "fast", "ultrafast"])
+
+    # `@rates` lists no Fast price for this model, so its Fast turn costs the standard one.
+    expected = %{
+      "standard" => %{
+        "uncachedInputUsd" => 10 * 0.000003,
+        "cachedInputUsd" => 500 * 0.0000003,
+        "outputUsd" => 100 * 0.000015
+      },
+      "fast" => %{"uncachedInputUsd" => 10 * 0.000003, "outputUsd" => 200 * 0.000015}
+    }
+
+    assert Map.keys(speeds) == Map.keys(expected)
+
+    for {speed, costs} <- expected do
+      assert Map.keys(speeds[speed]) == Map.keys(costs)
+      for {type, usd} <- costs, do: assert_in_delta(speeds[speed][type], usd, 1.0e-12)
+    end
+
+    split = for {_, costs} <- speeds, {_, usd} <- costs, do: usd
+    assert_in_delta Enum.sum(split) + Enum.sum(Map.values(rest)), cost, 1.0e-12
+    context
+  end
+
+  step "the reported cost is named as not split", context do
+    assert [%{"costParts" => %{"unsplitUsd" => 0.25}}] = context.summary["buckets"]
+    context
+  end
+
   step "the summary has tokens, cache savings and estimated cost per model", context do
     buckets = context.summary["buckets"]
 
@@ -806,7 +852,8 @@ defmodule HalC2.Steps.Settings.Usage do
         "usage" => %{
           "input_tokens" => 10,
           "cache_read_input_tokens" => opts[:cached] || 0,
-          "output_tokens" => output
+          "output_tokens" => output,
+          "speed" => opts[:speed]
         }
       }
     }) <> "\n"

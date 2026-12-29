@@ -24,6 +24,24 @@ defmodule HalC2.Steps.Files.FileExplorer do
     list(context, project, %{"directoryPath" => dir})
   end
 
+  step "{string} on a Linux or macOS environment has the folder {string} holding {string}",
+       %{args: [project, folder, file]} = context do
+    write(World.project(context, project).root, "#{folder}/#{file}")
+    context
+  end
+
+  step "the user expands {string} in the file explorer", %{args: [folder]} = context do
+    context = list(context, "shop", %{"directoryPath" => ""})
+    assert {:ok, %{"entries" => entries}} = context.reply
+    assert %{"kind" => "directory"} = Enum.find(entries, &(&1["path"] == folder))
+    list(context, "shop", %{"directoryPath" => folder})
+  end
+
+  step "{string} is listed inside {string}", %{args: [file, folder]} = context do
+    assert context.listing == ["#{folder}/#{file}"]
+    context
+  end
+
   step "a client lists the top folder of {string}", %{args: [project]} = context do
     list(context, project, %{"directoryPath" => ""})
   end

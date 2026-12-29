@@ -65,6 +65,14 @@ Feature: Usage and limits
       When a client asks for the usage summary
       Then the summary has tokens, cache savings and estimated cost per model
 
+    # The clients' half is "Cost breaks down by token type and speed" below.
+    @mc
+    Scenario: The summary splits each cost by speed and token type
+      Given Claude Code has history at standard and Fast speed, and a turn whose cost it reported itself
+      When a client asks for the usage summary
+      Then each speed's cost is split by token type, and the parts add up to the model's cost
+      And the reported cost is named as not split
+
     # Upstream #22443: Muse Code history was not counted.
     @backlog @mc @plugin-muse @priority-low
     Scenario: Muse Code history counts in usage
@@ -890,7 +898,7 @@ Feature: Usage and limits
       When the user types "t"
       Then the Usage page still shows cost
 
-  # The MC prices each turn by token type and speed, but its usage buckets carry only the sum.
+  # The MC's half passes: "The summary splits each cost by speed and token type" above.
   @backlog @shared
   Scenario: Cost breaks down by token type and speed
     When the user opens the Usage tab

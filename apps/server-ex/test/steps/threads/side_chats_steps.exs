@@ -161,6 +161,71 @@ defmodule HalC2.Steps.Threads.SideChats do
     context
   end
 
+  step "a side chat of {string} was started in full access", %{args: [thread]} = context do
+    context = context |> talked(thread) |> set_mode(thread, "full access") |> open(@side)
+    context = ask(context, @side, @question)
+    assert turn_mode(context) == "full access"
+    context
+  end
+
+  step "the side chat is switched to supervised", context do
+    set_mode(context, @side, "supervised")
+  end
+
+  step "the next turn of the side chat waits for the user before it acts", context do
+    World.post_message(context, @side, "approve the clamp")
+    assert %{"kind" => "command"} = World.await_request(context, @side)
+    assert turn_mode(context) == "supervised"
+    # Nothing of the command it asks about was done.
+    refute File.exists?(Path.join(World.project(context).root, "x"))
+    context
+  end
+
+  step "the next turn of {string} runs in full access", %{args: [thread]} = context do
+    assert World.thread(context, thread)["runtimeMode"] == "full-access"
+    context = ask(context, thread, "say it again")
+    assert turn_mode(context, thread) == "full access"
+    context
+  end
+
+  # --- brought back into its thread ---------------------------------------------------------
+
+  step "a side chat of {string} has an answer", %{args: [thread]} = context do
+    context |> talked(thread) |> open(@side) |> ask(@side, @question)
+  end
+
+  # The turn begins once the MC has found the answer, before the thread is given it.
+  step "{string} starts a turn as the side chat is brought back", %{args: [thread]} = context do
+    test = self()
+    World.put_app_env(:fork_hook, {__MODULE__, :start_turn, [test, context, thread]})
+    result = bring_back(context, thread)
+    World.put_app_env(:fork_hook, nil)
+    assert_received :turn_started
+    Map.put(context, :brought_back, result)
+  end
+
+  step "the MC refuses it because {string} is not idle", %{args: [thread]} = context do
+    assert {:error, message} = context.brought_back
+    assert message =~ World.thread_id(context, thread)
+    assert message =~ "must be idle with an empty queue"
+    context
+  end
+
+  step "its next message has nothing of the side chat", context do
+    context = stop_turn(context, context.parent)
+    context = ask(context, context.parent, "go on")
+    refute prompt(context) =~ @question
+    context
+  end
+
+  step "the side chat can be brought back once {string} is done", %{args: [thread]} = context do
+    assert {:ok, _} = bring_back(context, thread)
+    context = ask(context, thread, "and now?")
+    assert prompt(context) =~ "<merged_work>"
+    assert prompt(context) =~ @question
+    context
+  end
+
   # --- what its first message shows -------------------------------------------------------
 
   step "a parent thread has prior turns and is currently running a turn", context do
@@ -465,9 +530,42 @@ defmodule HalC2.Steps.Threads.SideChats do
     context
   end
 
-  # The mode the side chat's latest turn was started in, as Codex was told it.
-  defp turn_mode(context) do
-    own = provider_thread(context, @side)
+  @doc false
+  # The `:fork_hook` of a merge-back (`HalC2.Orchestration.Fork`).
+  def start_turn(test, context, thread, :merging, _id) do
+    World.post_message(context, thread, "wait here")
+    World.await_running(context, thread)
+    send(test, :turn_started)
+  end
+
+  def start_turn(_test, _context, _thread, _stage, _id), do: :ok
+
+  defp bring_back(context, thread) do
+    HalC2.Orchestration.dispatch(%{
+      "type" => "thread.merge_back",
+      "commandId" => "cmd-#{System.unique_integer([:positive])}",
+      "sourceThreadId" => World.thread_id(context, @side),
+      "targetThreadId" => World.thread_id(context, thread),
+      "sourcePoint" => %{"type" => "latest_stable"}
+    })
+  end
+
+  defp stop_turn(context, thread) do
+    assert {:ok, _} =
+             HalC2.Orchestration.dispatch(%{
+               "type" => "run.interrupt",
+               "commandId" => "cmd-#{System.unique_integer([:positive])}",
+               "threadId" => World.thread_id(context, thread),
+               "runId" => World.latest_run(context, thread)["id"]
+             })
+
+    World.await_idle(context, thread)
+    context
+  end
+
+  # The mode the latest turn was started in, as Codex was told it.
+  defp turn_mode(context, title \\ @side) do
+    own = provider_thread(context, title)
 
     %{"approvalPolicy" => approval, "sandboxPolicy" => %{"type" => sandbox}} =
       context

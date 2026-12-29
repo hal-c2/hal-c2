@@ -419,9 +419,11 @@ defmodule HalC2.Usage.Pricing do
   defp without_level(key, _bare), do: key
 
   @doc """
-  `{cost_usd, cost_source, cache_savings_usd}` for one record at `speed` ("fast" or
+  `{cost_usd, cost_source, cache_savings_usd, parts}` for one record at `speed` ("fast" or
   "ultrafast"; anything else is the standard tier, as is a tier the model has no rate
-  for), `one_hour` of its cache writes being kept for an hour. A prompt above one of the
+  for), `one_hour` of its cache writes being kept for an hour. `parts` is what the cost is
+  the sum of, `{uncached_input, cached_input, cache_creation, output}` in USD, or nil for a
+  reported cost, which is known only as a total, and for no cost. A prompt above one of the
   model's context sizes costs that size's rates throughout. A record that sums `requests`
   goes by their average prompt; when nobody knows how many (nil), no size applies. A
   reported cost wins unless the model has a custom price, which applies as entered
@@ -446,17 +448,18 @@ defmodule HalC2.Usage.Pricing do
 
     cond do
       override == nil and is_number(reported) ->
-        {reported, "providerReported", savings}
+        {reported, "providerReported", savings, nil}
 
       rate == nil ->
-        {0, "unpriced", savings}
+        {0, "unpriced", savings, nil}
 
       true ->
         {input, out, cache_read, cache_creation, cache_hour} = rate
         one_hour = min(one_hour, creation)
 
-        {uncached * input + cached * cache_read + (creation - one_hour) * cache_creation +
-           one_hour * cache_hour + output * out, "modelPriced", savings}
+        written = (creation - one_hour) * cache_creation + one_hour * cache_hour
+        parts = {uncached * input, cached * cache_read, written, output * out}
+        {parts |> Tuple.to_list() |> Enum.sum(), "modelPriced", savings, parts}
     end
   end
 

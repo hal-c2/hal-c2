@@ -349,7 +349,7 @@ Feature: Exploring project files
 
   # Upstream #23398: on Linux and macOS a backslash in a folder's name was read as a separator,
   # so the folder opened empty or failed to list.
-  @mc @shared @backlog-mc @backlog-desktop @backlog-mobile
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A folder with a backslash in its name lists its files on Linux and macOS
     Given "shop" on a Linux or macOS environment has the folder "<folder>" holding "q3-notes.md"
     When the user expands "<folder>" in the file explorer
