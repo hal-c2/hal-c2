@@ -157,8 +157,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Claimed desktop/mobile scenarios are selected by their runners
+      - name: Claimed desktop/mobile scenarios are selected by their runners, each step by one definition
         run: python3 mise-tasks/features/check
+
+      - name: The ledger check reads the Rust step definitions
+        run: python3 mise-tasks/_lib/rust_steps.test.py
 
       # Here because this job runs on every change, with a checkout and nothing to install.
       - name: An interrupted desktop install keeps an installed desktop
