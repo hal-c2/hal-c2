@@ -104,6 +104,7 @@ export function createSpaceAgents(options: {
         runtimeMode: input.runtimeMode,
         interactionMode: input.interactionMode,
         ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
+        ...(input.context ? { context: input.context } : {}),
       });
       return null;
     },

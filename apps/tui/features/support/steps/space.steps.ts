@@ -2174,6 +2174,29 @@ const CHOICES: Record<string, (ctx: SpaceWorld) => Promise<void>> = {
     expect(prompt(ctx).context?.workspace).toBe("ask runs in docs ▾");
   },
   'the image "sketch.png"': (ctx) => attachImage(ctx, "sketch.png"),
+  // As a user does it: "Attach a file…", then the path of a file of this machine.
+  'the file "notes.pdf"': async (ctx) => {
+    await runPaletteCommand(ctx, "Attach a file…");
+    const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hal-c2-tui-file-"));
+    ctx.cleanups.push(() => NodeFS.rmSync(folder, { recursive: true, force: true }));
+    NodeFS.writeFileSync(NodePath.join(folder, "notes.pdf"), "%PDF-1.7");
+    await answer(ctx, NodePath.join(folder, "notes.pdf"));
+    expect(prompt(ctx).attachments.map(({ name, failed }) => [name, failed])).toEqual([
+      ["notes.pdf", false],
+    ]);
+  },
+  'a mention of the thread "Work"': async (ctx) => {
+    await typeText(ctx, "@");
+    await settle(ctx);
+    await typeText(ctx, "Work");
+    await chooseInPicker(ctx, "Work");
+    expect(prompt(ctx).text).toBe("@agent ");
+    expect(
+      prompt(ctx)
+        .contexts.map(({ label }) => label)
+        .join(),
+    ).toContain("Work");
+  },
   'a mention of "README.md"': async (ctx) => {
     await typeText(ctx, "@");
     await settle(ctx);
@@ -2221,6 +2244,19 @@ const ASKED: Record<string, (ctx: SpaceWorld, ask: Record<string, any>) => void>
     expect(ask.attachments).toEqual([
       expect.objectContaining({ type: "image", name: "sketch.png" }),
     ]),
+  'the file "notes.pdf"': (_ctx, ask) =>
+    expect(ask.attachments).toEqual([
+      expect.objectContaining({ type: "file", id: "pending-1", name: "notes.pdf" }),
+    ]),
+  'a mention of the thread "Work"': (ctx, ask) => {
+    const { id } = threadNamed(ctx, "Work");
+    expect(ask.context.records).toEqual([
+      expect.objectContaining({ kind: "thread", threadId: id, title: "Work" }),
+    ]);
+    expect(ask.request).toContain(
+      `(hal-c2-context://v1/thread/${ask.context.records[0].contextId})`,
+    );
+  },
   'a mention of "README.md"': (_ctx, ask) => expect(ask.request).toBe("@README.md tidy this"),
   'the skill "review"': (_ctx, ask) => expect(ask.request).toBe("$review tidy this"),
 };
@@ -2230,8 +2266,8 @@ step(/^the agent's thread of "([^"]*)" has (.+)$/, (ctx: SpaceWorld, page: strin
   if (!check) throw new Error(`no way to read ${choice} from an ask`);
   const ask = lastAsk(ctx, page);
   check(ctx, ask);
-  // The words after @agent are what is asked.
-  expect(ask.request).toEndWith("tidy this");
+  // The words after @agent are what is asked, with a link to each thread under them.
+  expect(ask.request.split("\n\n")[0]).toEndWith("tidy this");
 });
 
 const ENTRIES: Record<string, (ctx: SpaceWorld) => Promise<void>> = {

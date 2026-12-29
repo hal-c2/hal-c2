@@ -4787,8 +4787,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     try {
       const ask = ASK_PREFIX.exec(input.text);
       if (ask) return await agents.submit(input.text.slice(ask[0].length), input);
-      if (input.attachments.length > 0) {
-        return "Images go with an ask: start the prompt with @agent.";
+      if (input.attachments.length > 0 || input.mentions) {
+        return "Files and threads go with an ask: start the prompt with @agent.";
       }
       const chart = VISUALIZE_PREFIX.exec(input.text);
       if (chart) {
@@ -4830,6 +4830,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     promptSignature = signature;
     const shared = {
       title: page?.title || UNTITLED,
+      machineId: machines.of(spaceId ?? "").machine?.id ?? null,
       agentActive,
       defaultProjectId: agentTarget,
       // The page's machine runs the ask, in a project of its own.

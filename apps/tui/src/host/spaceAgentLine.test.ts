@@ -1,12 +1,20 @@
 import { describe, expect, test } from "bun:test";
 
-import { threadWait } from "./spaceAgentLine.ts";
+import { agentLine, type SpaceAgent, threadWait } from "./spaceAgentLine.ts";
 
 const quiet = {
   id: "t1" as Parameters<typeof threadWait>[0]["id"],
   hasPendingApprovals: false,
   hasPendingUserInput: false,
 };
+
+test("a thread the request mentions is named, on one line and without its link", () => {
+  const request = "tidy this\n\n[Work](hal-c2-context://v1/thread/thread_t1)";
+  const agent = { deckId: "d1", threadId: "t9", status: "running", request };
+  expect(agentLine(agent as unknown as SpaceAgent, [])).toStartWith(
+    "An agent is working on “tidy this “Work”” · s stops",
+  );
+});
 
 describe("what a thread asks of the user", () => {
   test("nothing, while its row has no request", () => {
