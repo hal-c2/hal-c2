@@ -2376,10 +2376,11 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
 
   defp linking(context, link) do
     url = Map.fetch!(@links, link)
-    context = github(context, [%{"args" => ["repos/acme"], "stdout" => %{"title" => "T"}}])
-    glab = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "glab"), "glab")
-    File.ln_s!(@fake_gh, glab)
-    World.put_app_env(:glab_command, glab)
+
+    context =
+      context
+      |> github([%{"args" => ["repos/acme"], "stdout" => %{"title" => "T"}}])
+      |> gitlab()
 
     rules = [
       %{
@@ -2828,15 +2829,23 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
 
   # A pull request's text as the "Create PR" action asks for it. A project whose remote is on
   # another host (`context.forge`, its URL) pushes to a local bare repository but names the
-  # host in its URL, and `gh` is the fake: the host kind reaches the template the real way.
+  # host in its URL, and `gh` and `glab` are the fakes, of a host with no request open for
+  # the branch: the host kind reaches the template the real way.
   defp pull_request(%{forge: url} = context) do
     extra = Map.get(context, :git_extra, %{})
+    shop = %{"id" => 10, "path_with_namespace" => "acme/shop"}
+    opened = %{"iid" => 7, "web_url" => "https://gitlab.com/acme/shop/-/merge_requests/7"}
 
     context =
-      github(context, [
+      context
+      |> github([
         %{"args" => ["pr list"], "stdout" => "[]"},
-        %{"args" => ["pr create"], "stdout" => "https://example.test/acme/shop/pull/7\n"}
+        %{"args" => ["pr create"], "stdout" => "https://example.test/acme/shop/pull/7\n"},
+        %{"cmd" => "glab", "args" => ["projects/acme%2Fshop"], "stdout" => shop},
+        %{"cmd" => "glab", "args" => ["merge_requests?state=opened"], "stdout" => []},
+        %{"cmd" => "glab", "args" => ["--method POST"], "stdout" => opened}
       ])
+      |> gitlab()
 
     root = root(context)
     bare = HalC2.Test.Mc.tmp_dir(context.mc, "remote")
@@ -3160,6 +3169,16 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
     end)
 
     Map.put(context, :gh_log, log)
+  end
+
+  # `glab` answers from the rules of `github/2` that name it, signed in nowhere.
+  defp gitlab(context) do
+    dir = HalC2.Test.Mc.tmp_dir(context.mc, "glab")
+    glab = Path.join(dir, "glab")
+    File.ln_s!(@fake_gh, glab)
+    World.put_os_env("GLAB_CONFIG_DIR", dir)
+    World.put_app_env(:glab_command, glab)
+    context
   end
 
   defp gh_endpoints(context) do
