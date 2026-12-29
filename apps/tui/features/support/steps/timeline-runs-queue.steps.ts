@@ -37,18 +37,23 @@ import {
   type TurnWorld,
 } from "../turnWorld.ts";
 import {
+  clickObject,
   findObject,
   geometry,
+  pasteBytes,
   pasteText,
   pressKey,
   settle as settleWorld,
   snapshot,
+  type World,
 } from "../world.ts";
+import type { TimelineLine } from "../../../src/host/timelineState.ts";
 import { formatUpcomingTimestamp } from "../../../src/timestampFormat.ts";
 import { PNG } from "./appearance.steps.ts";
 import { callsTo, composer } from "./composer.steps.ts";
-import { chooseInPicker, runPaletteCommand, select } from "./controls.steps.ts";
+import { chooseInPicker, closeClient, runPaletteCommand, select } from "./controls.steps.ts";
 import { steerInto } from "./queue-steer.steps.ts";
+import { attachByPath, endUpload, holdUploads, type UploadWorld } from "./uploads.steps.ts";
 
 // --- How a message reached the agent -------------------------------------------------
 
@@ -59,17 +64,20 @@ const INTENTS: Record<string, string> = {
 };
 
 // The MC records the intent on the message's user_message turn item.
-step(/^the user's message was (.+)$/, async (ctx: TurnWorld, how: string) => {
-  const inputIntent = INTENTS[how];
-  if (!inputIntent) throw new Error(`unknown way a message reaches the agent: ${how}`);
-  const run = await startRun(ctx);
-  await addItem(ctx, "user_message", {
-    id: `item:${run}`,
-    messageId: `message:${run}`,
-    text: "Add tax to the cart",
-    inputIntent,
-  });
-});
+step(
+  /^the user's message was (?!answered by an attempt)(.+)$/,
+  async (ctx: TurnWorld, how: string) => {
+    const inputIntent = INTENTS[how];
+    if (!inputIntent) throw new Error(`unknown way a message reaches the agent: ${how}`);
+    const run = await startRun(ctx);
+    await addItem(ctx, "user_message", {
+      id: `item:${run}`,
+      messageId: `message:${run}`,
+      text: "Add tax to the cart",
+      inputIntent,
+    });
+  },
+);
 
 step("the message is marked {string}", async (ctx: TurnWorld, marker: string) => {
   // The row's own text: the screen wraps a long marker inside the bubble.
@@ -407,6 +415,71 @@ step(
     await findText(ctx, "additional text");
     expect(findBar(ctx)).toMatchObject({ count: "No matches" });
     expect(markedMatch(ctx)).toBeNull();
+  },
+);
+
+// Upstream #33298. The second waits for its file, so the MC has none of its images yet.
+step(
+  "two queued messages each have several images and one is still being saved",
+  async (ctx: WordlessWorld & UploadWorld) => {
+    // The Background's client draws no images.
+    await closeClient(ctx);
+    await openForImages(ctx, '"cart.png" and "total.png"', false);
+    ctx.loadImages!();
+    await startRun(ctx);
+    await sendOnlyImages(ctx, "queued", 1);
+    holdUploads(ctx);
+    await attachByPath(ctx, "schema.sql");
+    for (let pasted = 0; pasted < 3; pasted += 1) await pasteBytes(ctx, PNG, "image/png");
+    expect(composer(ctx).attachments).toHaveLength(4);
+    await pressKey(ctx, "Enter");
+    await settleWorld(ctx);
+    expect(callsTo(ctx, "sendReply")).toEqual([]);
+  },
+);
+
+/** The images of the message on its way, as it draws them. */
+const sendingTiles = (ctx: World) =>
+  (itemsOf(ctx, "message").at(-1)!.lines as unknown as TimelineLine[]).flatMap(({ tiles }) => [
+    ...(tiles ?? []),
+  ]);
+
+step(
+  "the user opens an image from the message still being saved",
+  async (ctx: WordlessWorld & UploadWorld) => {
+    const tiles = sendingTiles(ctx);
+    expect(tiles).toHaveLength(3);
+    await clickObject(ctx, `imageTile-${tiles[1]!.id}`);
+    expect(hostState(ctx, "mode")).toBe("imagePreview");
+  },
+);
+
+step(
+  "the viewer offers only images from that message",
+  async (ctx: WordlessWorld & UploadWorld) => {
+    const own = sendingTiles(ctx).map(({ id }) => id);
+    const seen = async (at: number) => {
+      await snapshot(ctx);
+      expect(hostState(ctx, "imageViewer")).toMatchObject({
+        id: own[at],
+        position: `${at + 1} of 3`,
+        note: null,
+      });
+      expect(findObject(ctx, "imageViewerImage").get("status")).toBe("ready");
+    };
+    await seen(1);
+    await pressKey(ctx, "Right");
+    await seen(2);
+    // Saved while the viewer is open, it still steps through the same images.
+    await endUpload(ctx, (upload) => upload.resolve("pending-schema"));
+    expect(callsTo(ctx, "sendReply")).toHaveLength(1);
+    await pressKey(ctx, "Right");
+    await seen(0);
+    // Its machine was never asked for what it did not have.
+    const asked = callsTo(ctx, "getAttachmentUrl").map(({ args }) => args[0]);
+    expect(asked.filter((id) => own.includes(String(id)))).toEqual([]);
+    await pressKey(ctx, "Escape");
+    expect(hostState(ctx, "imageViewer")).toBeNull();
   },
 );
 

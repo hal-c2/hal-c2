@@ -416,6 +416,45 @@ describe("makeV3Session", () => {
     }),
   );
 
+  it.effect("tells the user's own keybinding rules apart from the defaults", () =>
+    Effect.gen(function* () {
+      const rule = { key: "ctrl+shift+n", command: "chat.new" };
+      // The MC keeps any command it is given; one of a later release is still the user's.
+      const later = { key: "ctrl+shift+y", command: "chat.fromTheFuture", when: "!terminalFocus" };
+      const socket = {
+        subscribe: (_shape: unknown, listener: (frame: ShapeFrame) => void) => {
+          queueMicrotask(() => {
+            const config = { ...CONFIG, keybindingRules: [rule] };
+            listener({ t: "config", mc: "hal_c2@here", config });
+            listener({ t: "config.keybindings", rules: [rule, { key: 1 }, later] });
+            listener({ t: "config.keybindings", rules: [] });
+          });
+          return () => {};
+        },
+      } as unknown as ClusterSocket;
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+
+      const events = yield* session.client[WS_METHODS.subscribeServerConfig]({} as never).pipe(
+        Stream.take(3),
+        Stream.runCollect,
+      );
+
+      const told = Array.from(events, (event) =>
+        event.type === "snapshot"
+          ? event.config
+          : event.type === "keybindingsUpdated"
+            ? event.payload
+            : null,
+      );
+      expect(told.map((config) => config?.keybindingRules as unknown)).toEqual([
+        [rule],
+        [rule, later],
+        [],
+      ]);
+      for (const config of told) expect(config!.keybindings.length).toBeGreaterThan(1);
+    }),
+  );
+
   it.effect("follows who else is on a page, by the page's own shape", () =>
     Effect.gen(function* () {
       const shapes: Array<{ readonly type: string }> = [];

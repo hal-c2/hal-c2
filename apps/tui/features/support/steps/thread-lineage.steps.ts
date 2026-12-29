@@ -1,6 +1,7 @@
 // threads/fork-and-lineage.feature and threads/titles.feature: what the user does to a fork
 // from its row's menu. Merging it back is asked for first, and what the MC refused is said
 // until the next try; a fork's new title is made on the MC and shown when its row has it.
+// timeline/plans-and-subagents.feature: going to a fork that the list leaves out, and back.
 import { expect } from "bun:test";
 
 import { threadKey } from "../../../src/host/sidebarState.ts";
@@ -16,8 +17,10 @@ import {
   ui,
   type EnvThread,
 } from "../environment.ts";
+import { thread as baseThread } from "../fakeClient.ts";
 import {
   chooseMenuItem,
+  clickText,
   contextMenu,
   fromMenu,
   listedRow,
@@ -26,14 +29,17 @@ import {
   statusText,
   threadRows,
 } from "../threadUi.ts";
-import { thread } from "../fakeClient.ts";
+import { linesOf, shownItems } from "../turnWorld.ts";
 import { pressKey, snapshot, type World } from "../world.ts";
-import { runPaletteCommand } from "./controls.steps.ts";
+import { chooseInPicker, runPaletteCommand } from "./controls.steps.ts";
 import { restart } from "./project-filter.steps.ts";
 
 interface LineageWorld extends World {
   refusal?: string;
   tried?: number;
+  /** How many threads were opened before the user's own click, and which it opened. */
+  opened?: number;
+  loaded?: string[];
   again?: () => Promise<void>;
   /** What the next attempt waits for. */
   answers?: Promise<void>;
@@ -166,7 +172,7 @@ const COPY = "Plan billing fork";
 
 /** What the panes say of the parent of the thread `id`, opened. */
 async function parentShown(ctx: World, id: string) {
-  ctx.fake!.emitThread({ ...thread(), id: id as never });
+  ctx.fake!.emitThread({ ...baseThread(), id: id as never });
   ctx.host!.dispatch("thread.open", { key: threadKey(id) });
   await flush(ctx);
   ctx.host!.dispatch("agents.show", null);
@@ -236,3 +242,76 @@ step("the fork is not listed as a subagent of any thread", async (ctx: LineageWo
     screen: false,
   });
 });
+
+step(
+  "{string} has the idle fork {string}, which the sidebar does not list",
+  async (ctx: LineageWorld, title: string, fork: string) => {
+    const source = addThread(ctx, title, { latestTurn: DONE });
+    const child = forkOf(ctx, fork, source, { latestTurn: DONE, settledOverride: "settled" });
+    // A subagent too, for "loads only its own thread".
+    addThread(ctx, "Tax tests", {
+      projectId: source.projectId,
+      lineage: { ...child.lineage!, relationshipToParent: "subagent" },
+    });
+    // The MC leaves an old settled thread out of the list until it is asked for.
+    const environment = env(ctx);
+    environment.threads = environment.threads.filter((thread) => thread !== child);
+    environment.leftOut = [child];
+    await ui(ctx);
+    ctx.fake!.override("readSettledThreads", async (ask) => {
+      expect(ask).toMatchObject({ projectIds: [source.projectId], plugin: false });
+      const found = env(ctx).leftOut!;
+      change(ctx, (next) => {
+        next.threads.push(...found);
+        next.leftOut = [];
+      });
+      return found.map((thread) => thread.id);
+    });
+    expect(listedRow(ctx, fork)).toBeUndefined();
+  },
+);
+
+step(
+  "the user opens {string} from the threads linked to {string}",
+  async (ctx: LineageWorld, fork: string, title: string) => {
+    ctx.opened = ctx.fake!.subscribedThreadIds.length;
+    await selectThread(ctx, title);
+    // From the row's menu with the mouse, and from the palette with the keyboard.
+    await fromMenu(ctx, title, "Linked threads…");
+    expect(await snapshot(ctx)).toContain(`threads linked to “${title}”`);
+    await pressKey(ctx, "Escape");
+    await runPaletteCommand(ctx, "Linked threads…");
+    expect(await snapshot(ctx)).toContain(`threads linked to “${title}”`);
+    // Nothing older is read until the user asks for it.
+    expect(env(ctx).leftOut).toHaveLength(1);
+    await chooseInPicker(ctx, "Look through older settled threads");
+    await flush(ctx);
+    ctx.loaded = ctx.fake!.subscribedThreadIds.slice(ctx.opened);
+    await chooseInPicker(ctx, fork);
+    const { id } = threadNamed(ctx, fork);
+    expect(ctx.fake!.subscribedThreadIds.at(-1)).toBe(id);
+    ctx.fake!.emitThread({ ...baseThread(), id, title: fork } as never);
+    await flush(ctx);
+  },
+);
+
+step(
+  "it still links back to {string} and can merge back",
+  async (ctx: LineageWorld, title: string) => {
+    const fork = threadNamed(ctx, "Try coupons");
+    expect(ctx.host!.state.get("page")).toMatchObject({ threadId: fork.id, title: fork.title });
+    expect(linesOf(shownItems(ctx)[0]!)).toEqual([`↳ Fork of ${title}`]);
+    await runPaletteCommand(ctx, "Merge back into its source…");
+    expect(await snapshot(ctx)).toContain(`merge “${fork.title}” back into “${title}”`);
+    await pressKey(ctx, "Escape");
+    await clickText(ctx, `Fork of ${title}`);
+    expect(ctx.host!.state.get("page")).toMatchObject({ title });
+  },
+);
+
+step(
+  "opening {string} loads only its own thread, not its forks and subagents",
+  (ctx: LineageWorld, title: string) => {
+    expect(new Set(ctx.loaded)).toEqual(new Set([threadNamed(ctx, title).id]));
+  },
+);

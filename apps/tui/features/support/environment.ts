@@ -142,6 +142,8 @@ export interface Environment {
   machines: EnvMachine[];
   /** Threads that moved to a machine with no client here, and where each went (clusterClient.ts). */
   movedAway: Array<{ id: string; movedTo: { label: string; environmentId: string } }>;
+  /** Settled threads the shell leaves out until they are asked for (`readSettledThreads`). */
+  leftOut?: EnvThread[];
   /** How each machine is doing, by label; one not named is idle. */
   loads: Record<string, EnvLoad>;
   /** The home MC's settings document and its version (`hal-c2.readSettings`). */
@@ -288,6 +290,13 @@ function snapshotOf(environment: Environment): OrchestrationShellSnapshot {
       ? { machines: environment.machines.map((machine) => ({ ...machine })) }
       : {}),
     ...(environment.movedAway.length > 0 ? { movedAway: [...environment.movedAway] } : {}),
+    ...(environment.leftOut?.length
+      ? {
+          settledLeftOut: [...Map.groupBy(environment.leftOut, (thread) => thread.projectId)].map(
+            ([projectId, threads]) => ({ projectId, plugin: false, count: threads.length }),
+          ),
+        }
+      : {}),
     updatedAt: new Date().toISOString(),
   } as unknown as OrchestrationShellSnapshot;
 }
@@ -337,7 +346,7 @@ export function autoSettleSweep(ctx: World): void {
 
 const errorFor = (reason: string) => Promise.reject(new Error(reason));
 
-function installClient(ctx: World): void {
+export function installClient(ctx: World): void {
   const environment = env(ctx);
   const update = (id: unknown, patch: (thread: EnvThread) => void): Promise<void> => {
     const thread = environment.threads.find((candidate) => candidate.id === id);
@@ -363,7 +372,6 @@ function installClient(ctx: World): void {
             threadVisitedTracking: environment.visitedTracking,
           },
         },
-        keybindings: environment.keybindings,
       }) as never,
     renameThread: (id, title) =>
       update(id, (thread) => {
@@ -474,6 +482,7 @@ function installClient(ctx: World): void {
       return thread.id as never;
     },
   });
+  fake.settings.resolvedKeybindings = environment.keybindings;
   fake.override("subscribeConfig", (onConfig) => {
     const capabilities = { threadTitleRegeneration: true };
     if (environment.makesTitles)

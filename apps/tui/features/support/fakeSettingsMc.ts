@@ -12,12 +12,17 @@ import type {
   ResourceTelemetrySnapshot,
   ProviderAuthState,
   ProviderInstallState,
+  SavedKeybindingRule,
   ScheduledTask,
   ServerSettings,
   SpacePresenceViewer,
   StoreSpaceStatus,
 } from "@hal-c2/contracts";
 
+import {
+  compileResolvedKeybindingsConfig,
+  mergeWithDefaultKeybindings,
+} from "@hal-c2/shared/keybindings";
 import type { EntityStreamFrame } from "@hal-c2/client-runtime/state/stream-entities";
 
 import type { TuiSettingsClient, UsageLimitsSnapshot } from "../../src/settingsClient.ts";
@@ -94,6 +99,12 @@ export interface FakeSettingsMc {
   readonly usageLimitWatchers: () => number;
   /** The themes this machine publishes; set them, then `emitEnvironmentThemes`. */
   environmentThemes: ReadonlyArray<EnvironmentTheme>;
+  /** The shortcuts the user saved on the MC, as any client saved them. */
+  keybindingRules: ReadonlyArray<SavedKeybindingRule>;
+  /** Shortcuts as the MC resolves them, beside those of `keybindingRules`. */
+  resolvedKeybindings: ReadonlyArray<unknown>;
+  /** Tell whoever follows the shortcuts what `keybindingRules` holds now. */
+  readonly emitKeybindings: () => void;
   /** Tell whoever follows the published themes what `environmentThemes` holds now. */
   readonly emitEnvironmentThemes: () => void;
   /** The settings last pushed, which a new theme subscriber starts from. */
@@ -210,6 +221,19 @@ export function fakeSettingsMc(): FakeSettingsMc {
   const settingsWatchers = new Set<(settings: ServerSettings) => void>();
   const providerWatchers = new Map<(providers: ReadonlyArray<any>) => void, string | undefined>();
   const configWatchers = new Map<(config: any) => void, string>();
+  const keybindingWatchers = new Set<
+    Parameters<NonNullable<TuiSettingsClient["subscribeKeybindings"]>>[0]
+  >();
+  // As the client decodes them: the rules, and those merged with the desktop's defaults.
+  const keybindings = () => ({
+    keybindings: [
+      ...mergeWithDefaultKeybindings(
+        compileResolvedKeybindingsConfig(fake.keybindingRules as never),
+      ),
+      ...(fake.resolvedKeybindings as never[]),
+    ],
+    keybindingRules: fake.keybindingRules,
+  });
   const themeWatchers = new Set<(themes: ReadonlyArray<EnvironmentTheme>) => void>();
   const openShellWatchers = new Set<(state: OpenShellOperationState) => void>();
   const storeWatchers = new Set<{
@@ -248,6 +272,11 @@ export function fakeSettingsMc(): FakeSettingsMc {
           watcher.onStatus(fake.storeSpace.get(environmentId) ?? null);
     },
     storeSpaceWatchers: () => [...storeWatchers].map((watcher) => watcher.environmentId),
+    keybindingRules: [],
+    resolvedKeybindings: [],
+    emitKeybindings: () => {
+      for (const watcher of keybindingWatchers) watcher(keybindings());
+    },
     environmentThemes: [],
     emitEnvironmentThemes: () => {
       for (const watcher of themeWatchers) watcher(fake.environmentThemes);
@@ -418,6 +447,14 @@ export function fakeSettingsMc(): FakeSettingsMc {
         if (said) onConfig(structuredClone(said) as any);
         return () => {
           configWatchers.delete(onConfig);
+        };
+      },
+      // Like the config stream, a subscriber gets the shortcuts at once.
+      subscribeKeybindings: (onKeybindings) => {
+        keybindingWatchers.add(onKeybindings);
+        onKeybindings(keybindings());
+        return () => {
+          keybindingWatchers.delete(onKeybindings);
         };
       },
       // Like the config stream, a subscriber gets the published set at once.

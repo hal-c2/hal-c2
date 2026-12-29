@@ -80,3 +80,35 @@ describe("the Settings load balancing hint", () => {
     expect(hint(() => null)).toBe("in the palette");
   });
 });
+
+describe("the Settings list of saved shortcuts", () => {
+  it("is told in full, however narrow the pane or long the keys", () => {
+    const why = "Show / hide the terminal: unavailable, a terminal does not send this key";
+    const shown = (width: number) =>
+      buildTuiSettingsState({
+        active: true,
+        detail: null,
+        vcsStatus: null,
+        cluster: { status: null, error: null, invite: null } as unknown as TuiClusterState,
+        loadBalancing: null,
+        keyGroups: [
+          {
+            title: "Saved shortcuts",
+            inFull: true,
+            bindings: [{ keys: "Ctrl+Shift+PageDown", description: why }],
+          },
+        ],
+        width,
+      }).groups.at(-1)!.rows;
+    for (const width of [50, 66, 120]) {
+      const rows = shown(width);
+      expect(rows.map((row) => row.value).join(" ")).toBe(why);
+      expect(rows.map((row) => row.label).join("")).toBe("Ctrl+Shift+PageDown");
+      // Border, padding and scroll bar take the pane's other columns.
+      for (const row of rows)
+        expect(row.line.chunks.map((chunk) => chunk.text).join("").length).toBeLessThanOrEqual(
+          width - 5,
+        );
+    }
+  });
+});

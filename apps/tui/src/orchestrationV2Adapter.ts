@@ -935,9 +935,13 @@ function withPrompt(item: OrchestrationV2TurnItem, projection: OrchestrationV2Th
   return sent?.text ? { ...item, prompt: printable(sent.text) } : item;
 }
 
+/** An item's place in the timeline; a fork shows its source's items too, which count their own. */
+const placeOf = (item: OrchestrationV2TurnItem) => `${item.runId}:${item.ordinal}`;
+
 function presentActivity(
   projected: OrchestrationV2ThreadProjection["visibleTurnItems"][number],
   projection: OrchestrationV2ThreadProjection,
+  messageAt: ReadonlyMap<string, string> = new Map(),
 ): OrchestrationThreadActivity | null {
   // A request's answers go back to the MC as they are, so what draws them cleans them.
   const item =
@@ -948,6 +952,7 @@ function presentActivity(
   if (kind === null) return null;
   const createdAt =
     nullableIso(item.startedAt) ?? nullableIso(item.completedAt) ?? iso(item.updatedAt);
+  const aboveMessageId = item.type === "handoff" ? messageAt.get(placeOf(item)) : undefined;
   return {
     id: item.id as unknown as OrchestrationThreadActivity["id"],
     tone:
@@ -962,7 +967,10 @@ function presentActivity(
     kind: kind as OrchestrationThreadActivity["kind"],
     summary: itemSummary(item) as OrchestrationThreadActivity["summary"],
     // The call's own fields, made safe to draw, which a settled group's summary reads.
-    payload: { ...itemPayload(item, projection), turnItem: withPrompt(item, projection) },
+    payload: {
+      ...itemPayload(item, projection),
+      turnItem: aboveMessageId ? { ...item, aboveMessageId } : withPrompt(item, projection),
+    },
     turnId: item.runId as unknown as OrchestrationThreadActivity["turnId"],
     sequence: projected.position,
     createdAt,
@@ -1047,7 +1055,8 @@ export function turnOpeningOf(
     projection.providerTurns.some((turn) => turn.runAttemptId === attempt.id);
   if (opened)
     return projection.turnItems.findLast(
-      (item) => item.runId === run.id && item.type !== "user_message",
+      // The MC marks a handoff before the agent has the turn.
+      (item) => item.runId === run.id && item.type !== "user_message" && item.type !== "handoff",
     )
       ? null
       : "thinking";
@@ -1447,6 +1456,12 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   const changes = selectionChanges(projection.turnItems);
   const ranOn = ranOnInstance(projection.runs);
   const intents = new Map<string, TuiMessageIntent>();
+  // The message at each place: a handoff the MC gave the same one goes above it.
+  const messageAt = new Map(
+    projection.visibleTurnItems.flatMap(({ item }) =>
+      item.type === "user_message" ? [[placeOf(item), item.messageId as string] as const] : [],
+    ),
+  );
   // When a message that did not start its turn at once reached the agent: one that waited in
   // the queue keeps the time it was queued as its own.
   const wentOut = new Map<string, string>();
@@ -1717,7 +1732,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     activities: [
       ...projection.visibleTurnItems.flatMap((item) => {
         if (stoppedCompactions.has(item.item.runId ?? "") && isInterruptRow(item.item)) return [];
-        const activity = presentActivity(item, projection);
+        const activity = presentActivity(item, projection, messageAt);
         return activity === null ? [] : [activity];
       }),
       ...storedNoticeActivities(projection),

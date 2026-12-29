@@ -38,7 +38,7 @@ import { type CommandOutput, parseCommandOutput, parseToolResult } from "../comm
 import { clip, oneLine } from "../format.ts";
 import { relativeTime, resolveThreadStatus, THEME, visibleWokeAt, type Palette } from "../theme.ts";
 import { rewindableMessages, rewindPoint, whyNoRewind, whyNoRoom } from "../rewind.ts";
-import { drawnMessageText, type TuiThreadExtras } from "../orchestrationV2Adapter.ts";
+import { drawnMessageText, isSideChat, type TuiThreadExtras } from "../orchestrationV2Adapter.ts";
 import { otherLabel, sentByOther } from "../sentByOthers.ts";
 import { revertableCheckpoints } from "../timeline.ts";
 import {
@@ -657,14 +657,18 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     return labelled.label(url);
   };
   const threadEffort = (threadId: string) => effortName(shellThread(threadId)?.modelSelection);
-  /** The thread the open one is a subagent of, from the thread list's lineage. */
+  /**
+   * The thread the open one is a subagent or a fork of, from the thread list's lineage. A
+   * fork outlives its source, so it names one that can still be opened.
+   */
   const parentThread = () => {
     const lineage = detail ? shellThread(detail.id)?.lineage : null;
-    if (lineage?.relationshipToParent !== "subagent" || !lineage.parentThreadId) return null;
-    return {
-      threadId: lineage.parentThreadId,
-      title: threadTitle(lineage.parentThreadId) ?? "its parent thread",
-    };
+    const threadId = lineage?.parentThreadId;
+    if (!lineage?.relationshipToParent || !threadId || isSideChat({ lineage })) return null;
+    const fork = lineage.relationshipToParent === "fork";
+    namedThreads.add(threadId);
+    const title = fork ? openableTitle(threadId) : (threadTitle(threadId) ?? "its parent thread");
+    return title === null ? null : { threadId, title, fork };
   };
 
   /** The error the thread's shell row reports for its latest run. */
@@ -882,7 +886,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const attachment = group?.images[group.index];
     const wasOpen = imageViewer !== null;
     if (group && attachment) {
-      const { image, draws } = attachments.get(attachment.id);
+      const { image, draws } = attachments.get(attachment.id, "image", attachment);
       imageViewer = buildImageViewerState({
         attachment,
         image: image ?? (draws ? "loading" : "unavailable"),
@@ -896,14 +900,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   };
 
   const openImage = (id: unknown) => {
-    if (typeof id !== "string" || !attachments.get(id).draws) return;
+    if (typeof id !== "string") return;
     const group = imageGroup(
       timelineRows(),
       id,
       (row) => view.expandedFolds.has(row.id) === startsOpen(row.turnId),
       workspaceRoot(),
     );
-    if (!group) return;
+    const image = group?.images[group.index];
+    if (!image || !attachments.get(id, "image", image).draws) return;
     viewImage(group);
     options.setMode("imagePreview");
   };
@@ -1123,12 +1128,29 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     return null;
   };
 
+  /** The calls whose output the opened details of background work show. */
+  const detailedLaunches = (): ReadonlyArray<string> => {
+    const work = timeline?.items.findLast((item) => item.kind === "background");
+    const opened = new Set(work?.lines.map((row) => row.opened?.id));
+    const tasks =
+      (detail as (OrchestrationThread & TuiThreadExtras) | null)?.pendingBackgroundTasks ?? [];
+    return tasks.flatMap(({ taskId, launchId, printed }) =>
+      printed && launchId && opened.has(`background:${taskId}`) ? [launchId] : [],
+    );
+  };
+
+  const syncDetails = () => {
+    for (const id of detailedLaunches()) syncCommand(id);
+  };
+
+  const showsOutput = (id: string) => view.openCommands.has(id) || detailedLaunches().includes(id);
+
   /**
    * Fetches an opened command's output when what the thread says of it moved: more
    * printed, or it ended. While it prints, at most every `COMMAND_OUTPUT_MS`.
    */
   const syncCommand = (id: string) => {
-    if (!detail || !view.openCommands.has(id)) return;
+    if (!detail || !showsOutput(id)) return;
     const item = callItem(id);
     const key = `${String(item?.status)}:${String(item?.outputSize ?? "")}`;
     const held = commandOutputs.get(id);
@@ -1138,7 +1160,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const fetchNow = () => {
       const current = commandOutputs.get(id);
       if (current) current.timer = null;
-      if (!detail || !view.openCommands.has(id)) return;
+      if (!detail || !showsOutput(id)) return;
       const latest = callItem(id);
       const latestKey = `${String(latest?.status)}:${String(latest?.outputSize ?? "")}`;
       const threadId = detail.id;
@@ -1194,6 +1216,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       if (held?.timer) clearTimeout(held.timer);
       commandOutputs.delete(id);
       setView({ openCommands: open });
+      syncDetails();
       return;
     }
     open.add(id);
@@ -1457,15 +1480,17 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     });
   };
 
-  const timelineRows = (): ReadonlyArray<TimelineRow> =>
-    detail
+  const timelineRows = (): ReadonlyArray<TimelineRow> => {
+    const shown = withOutgoing();
+    return shown
       ? deriveTimelineEntries(
-          detail.messages,
-          detail.activities,
-          detail.latestTurn ?? null,
+          shown.messages,
+          shown.activities,
+          shown.latestTurn ?? null,
           page?.partialTurn ?? null,
         )
       : [];
+  };
 
   /** Whether a turn starts open: it was cut off, or it is the last one and failed. */
   const startsOpen = (turnId: string) =>
@@ -3108,6 +3133,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
     for (const id of view.openCommands) syncCommand(id);
     publishTimeline();
+    syncDetails();
     settleOlderPage();
     settleStart();
     settleFollowing();
@@ -3315,6 +3341,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       }
       case "timeline.workGroup.toggle":
         setView({ expandedGroups: toggled(view.expandedGroups, String(field(payload, "id"))) });
+        syncDetails();
         return true;
       case "timeline.launch.show":
         showLaunch(String(field(payload, "taskId")));

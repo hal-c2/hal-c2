@@ -55,19 +55,27 @@ const words = (text: string) =>
     .filter(Boolean);
 
 /**
- * The models a search names: each word typed, of two characters or more, starts a word of
- * the model's or its provider's name. A shorter search is for files alone.
+ * Whether a search names something: each word typed, of two characters or more, starts a word
+ * of its name. A shorter search is for files alone.
  */
+export function namedBy(query: string): (name: string) => boolean {
+  const typed = words(query);
+  if (typed.length === 0 || typed.some((word) => word.length < 2)) return () => false;
+  return (name) => {
+    const named = words(name);
+    return typed.every((word) => named.some((candidate) => candidate.startsWith(word)));
+  };
+}
+
+/** The models a search names, by their own name or their provider's. */
 export function matchModels(
   mentions: ReadonlyArray<ModelMention>,
   query: string,
 ): ReadonlyArray<ModelMention> {
-  const typed = words(query);
-  if (typed.length === 0 || typed.some((word) => word.length < 2)) return [];
-  return mentions.filter(({ name, provider, token }) => {
-    const named = words(`${name} ${provider} ${token.slice("model:".length)}`);
-    return typed.every((word) => named.some((candidate) => candidate.startsWith(word)));
-  });
+  const names = namedBy(query);
+  return mentions.filter(({ name, provider, token }) =>
+    names(`${name} ${provider} ${token.slice("model:".length)}`),
+  );
 }
 
 /** What may be a model's reference, by its shape; only one that is on offer is shown as one. */
