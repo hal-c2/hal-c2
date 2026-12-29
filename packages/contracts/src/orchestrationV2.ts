@@ -1923,6 +1923,12 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   /** True when the latest run was an automatic wake (the agent resuming on its own); omitted otherwise. */
   latestRunAutomatic: Schema.optional(Schema.Boolean),
   /**
+   * What started the latest run when the user did not: `monitor`, `background_command`,
+   * `background_task`, `delegated_task`, `pull_request`, `scheduled_task`, `usage_limit` or
+   * `restart`; omitted otherwise. A string, so a client reads a kind it does not know as some wake.
+   */
+  latestRunWokenBy: Schema.optional(Schema.String),
+  /**
    * True while a task the thread delegated has not ended, its result has not reached the thread,
    * or the thread's goal waits for one (`goalWaits`); omitted otherwise.
    */

@@ -101,9 +101,7 @@ defmodule HalC2.Projection.Shell do
     |> Map.take(@optional_fields)
     |> json()
     |> Map.merge(error)
-    |> Map.merge(
-      if automatic_run?(state, latest_run), do: %{"latestRunAutomatic" => true}, else: %{}
-    )
+    |> Map.merge(woken(state, latest_run))
     |> Map.merge(
       if HalC2.Orchestration.Delegation.owes?(state), do: %{"owedResults" => true}, else: %{}
     )
@@ -256,17 +254,45 @@ defmodule HalC2.Projection.Shell do
   def cancelled_unstarted?(run),
     do: get(run, "status") == "cancelled" and get(run, "startedAt") == nil
 
-  # The latest run answers a message the MC sent for the agent (a notification, a delegated
-  # result), a wake rather than something the user wrote. Present only when true.
-  defp automatic_run?(_state, nil), do: false
+  # What the row says of a latest run the user did not send. `latestRunAutomatic`: it answers
+  # a message the MC sent for the agent (a notification, a delegated result).
+  # `latestRunWokenBy`: what started it, where the message tells. Each only when there is
+  # something to say.
+  defp woken(_state, nil), do: %{}
 
-  defp automatic_run?(state, run) do
+  defp woken(state, run) do
     case StreamState.get(state, "message")[get(run, "userMessageId")] do
       %{} = message ->
-        get(message, "notification") != nil or get(message, "delegatedCompletion") != nil
+        automatic? =
+          get(message, "notification") != nil or get(message, "delegatedCompletion") != nil
+
+        Map.merge(
+          if(automatic?, do: %{"latestRunAutomatic" => true}, else: %{}),
+          case woken_by(message) do
+            nil -> %{}
+            kind -> %{"latestRunWokenBy" => kind}
+          end
+        )
 
       _ ->
-        false
+        %{}
+    end
+  end
+
+  # A restart's continuation is told by its id: its notification says `background_task`, for
+  # the TUIs that refuse a kind they do not know (`HalC2.Orchestration.Recovery`). A run the
+  # user resumed keeps the fields of the message it continues, and is the user's own.
+  defp woken_by(message) do
+    source = get(get(message, "notification") || %{}, "source") || %{}
+
+    cond do
+      String.starts_with?(get(message, "id") || "", "message:restart-continuation:") -> "restart"
+      get(message, "resumedRunId") != nil -> nil
+      get(message, "usageLimitContinuationOfRunId") != nil -> "usage_limit"
+      get(message, "scheduledTaskId") != nil -> "scheduled_task"
+      get(message, "delegatedCompletion") != nil -> "delegated_task"
+      get(source, "kind") == "system" -> nil
+      true -> get(source, "kind")
     end
   end
 
