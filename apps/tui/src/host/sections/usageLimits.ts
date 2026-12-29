@@ -372,6 +372,9 @@ export function usageLimitsSection(
               .join(" · "),
           });
           for (const member of window.members) {
+            const restores = window.resets.find(
+              (reset) => reset.member === member,
+            )?.restoresPercent;
             items.push({
               kind: "note",
               indent: 2,
@@ -381,6 +384,7 @@ export function usageLimitsSection(
                 `${remainingPercent(member.window)}% left`,
                 member.weeklySpent ? "weekly allowance spent" : null,
                 formatResetsIn(member.window, now),
+                restores && window.members.length > 1 ? `restores ${restores}% of the pool` : null,
               ]
                 .filter(Boolean)
                 .join(" · "),
