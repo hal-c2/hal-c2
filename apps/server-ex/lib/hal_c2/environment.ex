@@ -613,7 +613,11 @@ defmodule HalC2.Environment do
       "settings" => HalC2.SecretProviders.client_view(HalC2.Settings.settings()),
       "serverTime" => DateTime.to_iso8601(DateTime.utc_now(:millisecond))
     }
+    |> put_freeze(HalC2.Freezes.latest())
   end
+
+  defp put_freeze(config, nil), do: config
+  defp put_freeze(config, freeze), do: Map.put(config, "lastFreeze", freeze)
 
   # An export URL only when an exporter named one (already redacted by it).
   defp put_url(config, _key, url) when url in [nil, ""], do: config

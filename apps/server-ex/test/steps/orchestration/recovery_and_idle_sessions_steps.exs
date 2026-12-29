@@ -641,8 +641,15 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     assert %{"status" => "interrupted", "completedAt" => completed} = run
     assert is_binary(completed)
 
-    for kind <- ~w(run-attempt provider-turn node) do
-      entities = HalC2.StreamState.list(state, kind)
+    # The continuation the restart starts has an attempt and nodes of its own.
+    for {kind, field, id} <- [
+          {"run-attempt", "runId", run["id"]},
+          {"provider-turn", "runAttemptId", run["activeAttemptId"]},
+          {"node", "runId", run["id"]}
+        ] do
+      entities =
+        for entity <- HalC2.StreamState.list(state, kind), entity[field] == id, do: entity
+
       assert entities != [], "no #{kind}"
       assert Enum.all?(entities, &(&1["status"] == "interrupted")), inspect({kind, entities})
     end
@@ -742,7 +749,9 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
       assert Registry.lookup(HalC2.Streams.Registry, World.thread_id(context, title)) == []
     end
 
-    assert %{"status" => "interrupted"} = World.latest_run(context, thread)
+    assert %{"status" => "interrupted"} =
+             World.state(context, thread).entities["run"][context.running]
+
     context
   end
 

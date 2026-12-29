@@ -353,7 +353,7 @@ Feature: Connection health
     Then the user is told HAL-C2 on "leftbook" was too busy to answer
 
   # Upstream #22213: only stalls of 5 seconds or more, and only for 5 minutes after them.
-  @backlog @mc
+  @mc
   Scenario Outline: A host reports a freeze only when it was long and recent
     Given "leftbook" froze for <length> seconds <ago> minutes ago
     When a client reconnects to "leftbook"

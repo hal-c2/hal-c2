@@ -189,6 +189,28 @@ defmodule HalC2.Paths do
   end
 
   @doc """
+  How many bytes the disk of the folder `dir` has free for this user, or `nil` when the
+  machine does not say.
+  """
+  # `df` answers in kilobyte blocks.
+  @spec free_space(Path.t()) :: non_neg_integer | nil
+  def free_space(dir) do
+    case HalC2.Executable.cmd("df", ["-Pk", dir], stderr_to_stdout: true) do
+      {out, 0} ->
+        with [_header, line | _] <- String.split(out, "\n", trim: true),
+             [_, _, _, avail | _] <- String.split(line),
+             {kb, ""} <- Integer.parse(avail),
+             do: kb * 1024,
+             else: (_ -> nil)
+
+      _ ->
+        nil
+    end
+  rescue
+    _ -> nil
+  end
+
+  @doc """
   Replaces the file at `path` with `content` and `mode`, through a new file beside
   it renamed over it: a reader, or a crash, sees the old file or the new one whole,
   and a link at `path` is replaced rather than written through. The new file is

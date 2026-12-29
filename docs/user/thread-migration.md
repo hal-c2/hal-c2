@@ -57,6 +57,11 @@ file whose attachment or terminal names reach outside where they belong, or when
 of the same name with other contents is already on this machine; an import that fails part way
 removes what it copied.
 
+Before it writes anything, an import copies the machine's database to `before-import.sqlite` in the
+[data directory](./install.md#where-hal-c2-keeps-its-files) and tells you where that is. Only you
+can read the copy. It is as large as your history, so a big one takes a few minutes, and an import
+without room for it is refused. The next import replaces it; delete it when you no longer want it.
+
 ## Looking at the old transcript
 
 Your old install's data directory is untouched, so it is already your recovery copy:

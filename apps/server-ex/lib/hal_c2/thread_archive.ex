@@ -371,11 +371,13 @@ defmodule HalC2.ThreadArchive do
   @doc """
   Imports the archive at `path`; see `import_archive/2`. The files it carries are
   written to this machine's disk a piece at a time as the file is read, so a large
-  thread file is not held in memory.
+  thread file is not held in memory. A file that checks out is imported once a copy of
+  this machine's store was kept (`HalC2.Import.StoreCopy`), and the notes say where.
   """
   @spec import_file(Path.t(), keyword) :: {:ok, map} | {:error, String.t()}
   def import_file(path, opts \\ []) do
     path = Path.expand(path)
+    opts = Keyword.put(opts, :keep_copy, true)
     dir = scratch()
 
     try do
@@ -483,6 +485,7 @@ defmodule HalC2.ThreadArchive do
   `opts[:replace]` true lets the archive replace this MC's copy of the thread,
   which a move back uses; otherwise a thread that is already here is refused.
   `opts[:move]` is the move that brought it from the MC `opts[:from]` (`HalC2.ThreadMove`).
+  `opts[:keep_copy]` true keeps a copy of the store from before the import.
   """
   @spec import_archive(binary | map, keyword) :: {:ok, map} | {:error, String.t()}
   def import_archive(data, opts \\ []) do
@@ -490,10 +493,21 @@ defmodule HalC2.ThreadArchive do
          :ok <- not_kept(archive),
          :ok <- not_here(archive, opts),
          :ok <- no_clash(archive),
-         {:ok, project} <- resolve_project(archive, opts[:project]) do
-      write(archive, project, opts)
+         {:ok, project} <- resolve_project(archive, opts[:project]),
+         {:ok, copy_notes} <- keep_copy(opts[:keep_copy]),
+         {:ok, result} <- write(archive, project, opts) do
+      {:ok, Map.update!(result, :notes, &(&1 ++ copy_notes))}
     end
   end
+
+  defp keep_copy(true) do
+    with {:ok, path} <- HalC2.Import.StoreCopy.keep() do
+      {:ok,
+       ["A copy of #{label()}'s data from before the import is at #{path}. Only you can read it."]}
+    end
+  end
+
+  defp keep_copy(_), do: {:ok, []}
 
   # A thread its plugin keeps on its machine (`stays/1`) is not taken in either, for an
   # MC from before plugins kept their threads sends it on: by its mark, or by the

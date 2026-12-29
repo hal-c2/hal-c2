@@ -1399,6 +1399,7 @@ defmodule HalC2.Test.Mc.World do
     )
 
     put_env("ANDROID_HOME", sdk)
+    put_env("SERVE_EMU_FFMPEG", Path.join(support, "fake_ffmpeg.sh"))
     Mc.ensure(HalC2.Settings)
     context
   end
