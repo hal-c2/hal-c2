@@ -15,6 +15,10 @@
       "types": "./src/advertisedEndpoint.ts",
       "import": "./src/advertisedEndpoint.ts"
     },
+    "./attachmentKind": {
+      "types": "./src/attachmentKind.ts",
+      "import": "./src/attachmentKind.ts"
+    },
     "./git": {
       "types": "./src/git.ts",
       "import": "./src/git.ts"

@@ -593,12 +593,13 @@ defmodule HalC2.Subprocess.Durable do
     Process.put(@last, {checkpoint, snapshot.runtime})
     send(self(), :flush)
 
-    # `text_at` is the old VM's monotonic time, which means nothing here: kept, it would
-    # hold back every paragraph until this VM had been up as long as that one.
+    # `text_at` and `heard_at` are the old VM's monotonic time, which means nothing here:
+    # kept, they would hold back every paragraph until this VM had been up as long as that
+    # one.
     state
     |> Map.put(field, channel)
     |> Map.put(:flush_timer, nil)
-    |> Map.delete(:text_at)
+    |> Map.drop([:text_at, :heard_at])
     |> HalC2.Orchestration.TurnWriter.rearm_retry()
   end
 

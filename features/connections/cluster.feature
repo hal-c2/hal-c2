@@ -778,7 +778,7 @@ Feature: Clustering one person's machines
     Then the first gives it the new version over the cluster
     And the second moves to it and connects without anyone pairing with it
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A member on another version says so where the cluster is listed
     Given the cluster lists a connected member that runs another HAL-C2 version
     When the user looks at the cluster in settings

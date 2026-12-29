@@ -6,11 +6,12 @@ import { expect } from "bun:test";
 
 import type { ScheduledTask } from "@hal-c2/contracts";
 
+import { IMAGES_COPIED } from "../../../src/host/copiedImages.ts";
 import { step } from "../../steps.ts";
 import { thread as baseThread } from "../fakeClient.ts";
 import { mc, sectionState } from "../settingsWorld.ts";
 import { findBar, markedMatch, openSearchable, type FindWorld } from "../threadSearch.ts";
-import { click, clickText, palette } from "../threadUi.ts";
+import { click, clickText, palette, statusText } from "../threadUi.ts";
 import { hostState } from "../threadWorld.ts";
 import {
   addItem,
@@ -306,6 +307,22 @@ step(
     expect(screen.slice(screen.indexOf(`${open} ·`))).toContain("9:58 AM");
     await clickOffered(ctx, "⧉ Copy");
     expect(ctx.clipboard).toEqual([ctx.sent!.text]);
+
+    // Without words it is its images that are copied, to attach again when pasted.
+    const image = { type: "image", id: "att-cart", name: "cart.png", mimeType: "image/png" };
+    Object.assign(
+      ctx.turns!.messages.find(({ id }) => id === ctx.sent!.id)!,
+      {
+        text: "",
+        attachments: [{ ...image, sizeBytes: 2048 }],
+      },
+    );
+    await sync(ctx);
+    await settle(ctx);
+    ctx.clipboard!.length = 0;
+    await clickOffered(ctx, "✓ Copied");
+    expect(ctx.clipboard).toEqual(["![cart.png](attachment:att-cart)"]);
+    expect(statusText(ctx)).toBe(IMAGES_COPIED);
   },
 );
 

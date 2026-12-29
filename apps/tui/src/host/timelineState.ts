@@ -44,6 +44,7 @@ import {
   formatUpcomingTimestamp,
   timeZoneName,
 } from "../timestampFormat.ts";
+import { pathLine } from "../controlCharacters.ts";
 import { fileGlyph, fileTypeColor, STATUS_ICONS, TOOL_ICONS } from "../icons.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import { AGENT_STATES } from "../agentStates.ts";
@@ -116,6 +117,15 @@ import { callInputRows } from "./callInput.ts";
 import { compactingLabel, HANDOFF_PENDING } from "../timelineMarks.ts";
 import { inItsLanguage, outputRows } from "./outputRows.ts";
 import { quoteLines, quoteWidth } from "./quoteLines.ts";
+import {
+  fileCard,
+  isCard,
+  placeSent,
+  SENDING,
+  type SentAttachment,
+  sentGlyph,
+  sentName,
+} from "./sentAttachments.ts";
 import { findMatch, wrappedRow } from "./findText.ts";
 import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
 
@@ -430,8 +440,12 @@ export interface TimelineInput {
   readonly cannotResume?: (instanceId: string) => boolean;
   /** The next message goes to another provider than the one the thread last ran on. */
   readonly handoffPending?: boolean;
-  /** The thread this one is a subagent of. */
-  readonly parent?: { readonly threadId: string; readonly title: string } | null;
+  /** The thread this one is a subagent or a fork of. */
+  readonly parent?: {
+    readonly threadId: string;
+    readonly title: string;
+    readonly fork: boolean;
+  } | null;
   /** Width of the conversation pane (border and padding included). */
   readonly paneWidth: number;
   readonly nowMs: number;
@@ -686,6 +700,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
     launchHeld: (task) =>
       task.launchId !== undefined ||
       (input.hasOlderTurns && (task.taskType === "monitor" || isCommandTask(task))),
+    subagents: (detail as OrchestrationThread & TuiThreadExtras).subagents ?? [],
     nowMs: input.nowMs,
     timestampFormat: input.timestampFormat ?? "locale",
     withMeta: repliesWithMeta(detail),
@@ -727,7 +742,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
         [
           line(
             styled(
-              chunk("↳ Subagent of ", { fg: palette.dim }),
+              chunk(input.parent.fork ? "↳ Fork of " : "↳ Subagent of ", { fg: palette.dim }),
               chunk(input.parent.title, { fg: palette.accent }),
             ),
             "thread.open",
@@ -964,6 +979,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
             palette,
             keyName,
             input.agentName,
+            input.waitingOnBackground === true,
           ),
         }
       : null,
@@ -1072,7 +1088,7 @@ const clockOf = (task: TuiBackgroundTask, nowMs: number): string => {
   return ran === null ? "" : ` · ${runningFor(ran)}`;
 };
 
-/** A row of background work that opens into more, with the keys to it at its end. */
+/** A row of background work that opens into more (told whether it was cut), with the way in at its end. */
 function openableWork(
   id: string,
   {
@@ -1081,7 +1097,7 @@ function openableWork(
     head,
     tail = "",
   }: { icon?: string; lead?: string; head: string; tail?: string },
-  opened: () => ReadonlyArray<TimelineLine>,
+  opened: (cut: boolean) => ReadonlyArray<TimelineLine>,
   { palette, view, width }: RowContext,
 ): TimelineLine[] {
   const open = view.expandedGroups.has(id);
@@ -1099,18 +1115,49 @@ function openableWork(
     "timeline.workGroup.toggle",
     { id },
   );
-  return open ? [row, ...opened()] : [row];
+  if (!open) return [row];
+  const below = opened(said !== `${lead}${head}`);
+  return [{ ...row, opened: { id, rows: below.length } }, ...below];
 }
 
-/** What background work runs, whole, and the way to the call that launched it. */
-function launchLines(task: TuiBackgroundTask, whole: string | null, ctx: RowContext) {
+/**
+ * What background work runs, whole (after what it is called, where its row had to cut that),
+ * what it printed so far, the subagent that started it and the way to the call that launched it.
+ */
+function launchLines(
+  task: TuiBackgroundTask,
+  whole: string | null,
+  cut: boolean,
+  ctx: RowContext,
+): TimelineLine[] {
   const { palette, width } = ctx;
-  const rows = whole === null ? [] : wrapCells(whole, Math.max(8, width - 4), COMMAND_DETAIL_ROWS);
-  const more = rows.length > COMMAND_DETAIL_ROWS ? ["… more lines"] : [];
+  const dim = (words: string) => line(styled(chunk(`    ${words}`, { fg: palette.dim })));
+  const wrapped = (text: string) => {
+    const rows = wrapCells(text, Math.max(8, width - 4), COMMAND_DETAIL_ROWS);
+    const more = rows.length > COMMAND_DETAIL_ROWS ? ["… more lines"] : [];
+    return [...rows.slice(0, COMMAND_DETAIL_ROWS), ...more].map(dim);
+  };
+  const title = workTitle(task);
+  const output =
+    task.printed && task.launchId
+      ? (printedRows(ctx.commandOutput(task.launchId), ctx) ?? []).map((row) => line(row))
+      : [];
+  const starter = ctx.subagents.find((agent) => agent.id === task.startedBy);
   return [
-    ...[...rows.slice(0, COMMAND_DETAIL_ROWS), ...more].map((row) =>
-      line(styled(chunk(`    ${row}`, { fg: palette.dim }))),
-    ),
+    ...(cut && title !== undefined && !whole?.startsWith(title) ? wrapped(title) : []),
+    ...(whole === null ? [] : wrapped(whole)),
+    ...(output.length > 0 ? [dim("Printed so far:"), ...output] : []),
+    ...(starter
+      ? [
+          starter.childThreadId
+            ? line(
+                styled(chunk(`    ↳ Started by ${agentTitle(starter)}`, { fg: palette.accent })),
+                "thread.open",
+                { key: threadKey(starter.childThreadId) },
+              )
+            : dim(`Started by ${agentTitle(starter)}`),
+        ]
+      : []),
     ...(ctx.launchHeld(task)
       ? [
           line(
@@ -1153,7 +1200,7 @@ function taskLines(task: TuiBackgroundTask, ctx: RowContext): TimelineLine[] {
   return openableWork(
     `background:${task.taskId}`,
     { lead: kind, head: about, tail: clock },
-    () => launchLines(task, task.command ?? null, ctx),
+    (cut) => launchLines(task, task.command ?? null, cut, ctx),
     ctx,
   );
 }
@@ -1217,11 +1264,14 @@ function workLeftRunning(
   return rows.map((row, index) =>
     index > 0
       ? row
-      : line(row.text, row.action, row.payload, {
-          action: only ? "agents.stop" : "composer.interrupt",
-          payload: only ? { id: only.id } : null,
-          text: styled(chunk("■ Stop", { fg: palette.error })),
-        }),
+      : {
+          ...row,
+          right: {
+            action: only ? "agents.stop" : "composer.interrupt",
+            payload: only ? { id: only.id } : null,
+            text: styled(chunk("■ Stop", { fg: palette.error })),
+          },
+        },
   );
 }
 
@@ -1272,7 +1322,8 @@ const COMMAND_DETAIL_ROWS = 200;
 
 /**
  * "Running: <command>" for a command a finished turn left behind. One the row cannot say
- * whole (too wide, or cut by the MC) opens into the command as the agent ran it.
+ * whole (too wide, or cut by the MC), or that printed something or has a subagent behind it,
+ * opens into the command as the agent ran it and the rest of what is known.
  */
 function runningCommandLines(
   task: TuiBackgroundTask,
@@ -1283,12 +1334,13 @@ function runningCommandLines(
   const head = `● Running: ${name}`;
   const tail = clockOf(task, nowMs);
   const whole = task.command ?? name;
-  if (whole.trim() === name && Bun.stringWidth(head + tail) <= width - STOP_CELLS)
+  const said = whole.trim() === name && Bun.stringWidth(head + tail) <= width - STOP_CELLS;
+  if (said && !task.printed && !task.startedBy)
     return [line(styled(chunk(`${head}${tail}`, { fg: palette.dim })))];
   return openableWork(
     `background:${task.taskId}`,
     { head, tail },
-    () => launchLines(task, whole, ctx),
+    (cut) => launchLines(task, whole, cut, ctx),
     ctx,
   );
 }
@@ -1296,7 +1348,8 @@ function runningCommandLines(
 /**
  * The working row: the turn's time, or "Stopping" from the user's Stop until the turn really
  * ends (upstream #27252 `presentRunStop`), saying so once the agent left the Stop unanswered.
- * A turn with nothing left but its subagents names them, and one the agent has shown nothing of
+ * A turn with nothing left but its subagents names them, one that only waits on another thread
+ * (the MC holds a running turn for nothing else) says so, and one the agent has shown nothing of
  * says what it waits on: the workspace, the provider, or the agent's first thought.
  */
 function workingText(
@@ -1305,6 +1358,7 @@ function workingText(
   palette: Palette,
   keyName: KeyNameOf,
   agentName: string | undefined,
+  waitsOnThread: boolean,
 ): StyledText {
   if (stop?.unresponsive) {
     return styled(
@@ -1325,15 +1379,17 @@ function workingText(
   const named = awaitedSubagents === 1 ? "a subagent" : `${awaitedSubagents} subagents`;
   const doing = awaitedSubagents
     ? `Waiting on ${named}`
-    : startingAs === "preparing"
-      ? AGENT_STATES.preparing.word
-      : opening === "thinking"
-        ? "Thinking"
-        : opening
-          ? ["Starting", opening === "startingProvider" ? agentName : null]
-              .filter(Boolean)
-              .join(" ")
-          : null;
+    : waitsOnThread
+      ? "Waiting on another thread"
+      : startingAs === "preparing"
+        ? AGENT_STATES.preparing.word
+        : opening === "thinking"
+          ? "Thinking"
+          : opening
+            ? ["Starting", opening === "startingProvider" ? agentName : null]
+                .filter(Boolean)
+                .join(" ")
+            : null;
   if (doing) {
     const time = elapsed === null ? "" : ` · ${formatWorkingTimer(elapsed)}`;
     return styled(
@@ -1482,6 +1538,8 @@ interface RowContext {
   readonly commandOutput: (itemId: string) => CommandOutput | { readonly failed: true } | null;
   /** Whether the call that launched background work can be shown: it is loaded, or may be further up. */
   readonly launchHeld: (task: TuiBackgroundTask) => boolean;
+  /** The thread's workers, as the agents panel lists them. */
+  readonly subagents: ReadonlyArray<TuiSubagent>;
   readonly nowMs: number;
   readonly timestampFormat: TimestampFormat;
   /** The replies that end a settled turn, which carry its time and actions. */
@@ -1511,12 +1569,7 @@ const ATTACHMENT_TAIL_MIN = 8;
 /** Room a user bubble keeps for an attachment line's link/state tail. */
 const ATTACHMENT_TAIL_WIDTH = 28;
 
-type ImageAttachment = {
-  readonly type?: string;
-  readonly id: string;
-  readonly name: string;
-  readonly sizeBytes: number;
-};
+type ImageAttachment = SentAttachment;
 type FileAttachment = ImageAttachment & { readonly type: "file"; readonly mimeType: string };
 
 /**
@@ -1540,11 +1593,13 @@ function fileKind(file: Pick<FileAttachment, "name" | "mimeType">): string {
   return (extension ?? subtype ?? file.mimeType).toUpperCase();
 }
 
-const FILE_GLYPH = "▤";
+/** `PDF · 2.0 MB`. */
+const fileDetails = (file: FileAttachment) =>
+  `${fileKind(file)} · ${attachmentSize(file.sizeBytes)}`;
 
 /** `▤ name · PDF · 2.0 MB`: what a sent file is called. */
 export function fileLabel(file: FileAttachment): string {
-  return `${FILE_GLYPH} ${file.name} · ${fileKind(file)} · ${attachmentSize(file.sizeBytes)}`;
+  return `${sentGlyph(file)} ${sentName(file)} · ${file.sending ? SENDING : fileDetails(file)}`;
 }
 
 /**
@@ -1575,15 +1630,16 @@ function sentMarker(message: object, agentName: string): string | null {
 export function attachmentLabel(attachment: Pick<ImageAttachment, "name" | "sizeBytes">): string {
   // An attachment with no size to tell shows just its name: a tool call's image, whose id is
   // all the MC lists, and any other that arrives without one (it used to claim 1 KB).
-  if (attachment.sizeBytes <= 0) return `${TOOL_ICONS.imageView.glyph} ${attachment.name}`;
-  return `${TOOL_ICONS.imageView.glyph} ${attachment.name} · ${attachmentSize(Math.max(1024, attachment.sizeBytes))}`;
+  const label = `${TOOL_ICONS.imageView.glyph} ${pathLine(attachment.name)}`;
+  if (attachment.sizeBytes <= 0) return label;
+  return `${label} · ${attachmentSize(Math.max(1024, attachment.sizeBytes))}`;
 }
 
 /** What a sent attachment is called in its row; a kind this build does not know, just its name. */
 function attachmentRowLabel(attachment: ImageAttachment | FileAttachment): string {
   if (attachment.type === "file") return fileLabel(attachment as FileAttachment);
   if (attachment.type === "image") return attachmentLabel(attachment);
-  return `${FILE_GLYPH} ${(attachment as { name: string }).name}`;
+  return `▤ ${pathLine((attachment as { name: string }).name)}`;
 }
 
 /** The attachment's link part: its URL, or why there is none yet. */
@@ -1627,8 +1683,12 @@ function attachmentLines(
     return [line(styled(chunk(attachmentRowLabel(attachment), { fg: ctx.palette.dim })))];
   }
   const file = attachment.type === "file";
-  const { link, image } = ctx.attachments(attachment.id, file ? "file" : "image");
   const label = file ? fileLabel(attachment as FileAttachment) : attachmentLabel(attachment);
+  if (attachment.sending) {
+    const shown = file ? label : `${label} · ${SENDING}`;
+    return [line(styled(chunk(clip(shown, lineWidth), { fg: ctx.palette.dim })))];
+  }
+  const { link, image } = ctx.attachments(attachment.id, file ? "file" : "image", attachment);
   const linkText = attachmentLinkText(link);
   const tail = image ? `click image to expand · ${linkText}` : linkText;
   const tailWidth = Math.max(ATTACHMENT_TAIL_MIN, lineWidth - Bun.stringWidth(label) - 2);
@@ -1666,17 +1726,18 @@ function wordlessImageLines(
   const columnsOf = (pixels: number) =>
     Math.min(maxWidth, Math.max(1, Math.round(pixels / cellPixels.width)));
   const rowsOf = (pixels: number) => Math.max(1, Math.round(pixels / cellPixels.height));
-  const drawn = images.filter(({ id }) => ctx.attachments(id, "image").draws);
-  const tile = ({ id, name }: ImageAttachment, columns: number, rows: number): TimelineTile => ({
-    id,
-    name,
-    source: ctx.attachments(id, "image").image?.source ?? null,
+  const previewOf = (image: ImageAttachment) => ctx.attachments(image.id, "image", image);
+  const drawn = images.filter((image) => previewOf(image).draws);
+  const tile = (image: ImageAttachment, columns: number, rows: number): TimelineTile => ({
+    id: image.id,
+    name: image.name,
+    source: previewOf(image).image?.source ?? null,
     columns,
     rows,
   });
   const rows: TimelineTile[][] = [];
   if (drawn.length === 1) {
-    const { image } = ctx.attachments(drawn[0]!.id, "image");
+    const { image } = previewOf(drawn[0]!);
     const pixels = image
       ? Math.max(TILE_MIN_WIDTH_PX, (image.imageWidth / image.imageHeight) * TILE_HEIGHT_PX)
       : TILE_LOADING_WIDTH_PX;
@@ -1723,10 +1784,29 @@ function foldedImageLines(rows: ReadonlyArray<FoldableRow>, ctx: RowContext): Ti
   ];
 }
 
-const drawnWidth = ({ text, tiles }: TimelineLine): number =>
-  tiles
-    ? tiles.reduce((sum, { columns }) => sum + columns, tiles.length - 1)
-    : Bun.stringWidth(plainText(text));
+const drawnWidth = (drawn: TimelineLine): number =>
+  drawn.tiles
+    ? drawn.tiles.reduce((sum, { columns }) => sum + columns, drawn.tiles.length - 1)
+    : partsWidth(drawn);
+
+/** What a message is sent with outside its bubble: images side by side, videos, and cards. */
+function sentLines(
+  sent: ReadonlyArray<ImageAttachment | FileAttachment>,
+  width: number,
+  ctx: RowContext,
+): TimelineLine[] {
+  const images = sent.filter(({ type }) => type === "image");
+  return [
+    ...(images.length > 0 ? wordlessImageLines(images, width, ctx) : []),
+    ...sent
+      .filter(({ type }) => type !== "image")
+      .flatMap((file) =>
+        isCard(file)
+          ? fileCard(file, fileDetails(file as FileAttachment), width, ctx.palette)
+          : attachmentLines(file, width, ctx),
+      ),
+  ];
+}
 
 function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext, burst: Burst): void {
   if (row.kind === "notice") {
@@ -1866,12 +1946,20 @@ function pushFoldable(
     const longest = rawBody
       .split("\n")
       .reduce((max, text) => Math.max(max, Bun.stringWidth(text)), 1);
+    const other = sentByOther(message);
+    // What another agent or an automation sent is one bubble; a kind of its own stays in it too.
+    const { above, inside, alone, voices } =
+      other === null
+        ? placeSent(images, body !== "" || quotes.length > 0)
+        : body === "" && quotes.length === 0 && images.every(({ type }) => type === "image")
+          ? { above: [], inside: [], alone: images, voices: [] }
+          : { above: [], inside: images, alone: [], voices: [] };
     const attachmentMinWidth =
-      images.length > 0
+      inside.length > 0
         ? Math.min(
             maxBubble,
             Math.max(
-              images.reduce(
+              inside.reduce(
                 (max, attachment) => Math.max(max, Bun.stringWidth(attachmentRowLabel(attachment))),
                 0,
               ) +
@@ -1882,7 +1970,6 @@ function pushFoldable(
           )
         : 1;
     // A message another agent sent says which thread it came from, and opens it.
-    const other = sentByOther(message);
     const senderThreadId = other
       ? undefined
       : (message as { senderThreadId?: string }).senderThreadId;
@@ -1977,19 +2064,18 @@ function pushFoldable(
       );
     const { lines: bodyLines, row: markedRow } =
       body === "" ? { lines: [], row: 0 } : markedLines(message.id, innerWidth, ctx, drawBody);
-    // Images sent without words stand on their own, with no bubble behind them.
-    const onlyImages =
-      body === "" && quotes.length === 0 && images.every(({ type }) => type === "image");
+    // What was sent without words stands on its own, with no bubble behind it.
+    const bare = alone.length > 0;
     const quoted = quotes.flatMap((quote, index) =>
       quoteLines(quote, innerWidth, palette).map(({ text, rtl }) => ({
         ...line(text, "citation.open", { messageId: message.id, index }),
         ...(rtl && { rtl }),
       })),
     );
-    const imageLines = onlyImages
-      ? wordlessImageLines(images, maxBubble, ctx)
+    const imageLines = bare
+      ? sentLines(alone, maxBubble, ctx)
       : beside(
-          images.flatMap((attachment) => attachmentLines(attachment, Math.max(8, innerWidth), ctx)),
+          inside.flatMap((attachment) => attachmentLines(attachment, Math.max(8, innerWidth), ctx)),
         );
     const head = [
       ...(waiting && queued ? [queuedLine(waiting, queued, palette)] : []),
@@ -2005,17 +2091,26 @@ function pushFoldable(
         : []),
       ...(byHalC2 ? [line(styled(chunk(byHalC2, { fg: palette.dim })))] : []),
       ...imageLines,
-      ...(imageLines.length > 0 && !onlyImages && rawBody.length + quotes.length > 0
+      ...(imageLines.length > 0 && !bare && rawBody.length + quotes.length > 0
         ? [line(styled(chunk("")))]
         : []),
     ];
     const collapsed = canCollapse && !expanded;
     const shown = collapsed ? clipRows(bodyLines, innerWidth) : bodyLines;
+    const marginTop = burst?.after ? 0 : 1;
+    /** What it was sent with that has a place outside its bubble. */
+    const apart = (key: string, lines: TimelineLine[], boxed: boolean, top: number) => {
+      const wide = Math.max(...lines.map(drawnWidth)) + (boxed ? 4 : 0);
+      const placed = { align: "right", boxed, marginTop: top } as const;
+      items.push(item(key, "message", Math.min(maxBubble, wide), lines, placed));
+    };
+    if (above.length > 0)
+      apart(`media:${message.id}`, sentLines(above, maxBubble, ctx), false, marginTop);
     items.push(
       item(
         row.id,
         "message",
-        onlyImages
+        bare
           ? Math.min(
               maxBubble,
               Math.max(
@@ -2039,8 +2134,8 @@ function pushFoldable(
         ],
         {
           align: "right",
-          boxed: !onlyImages,
-          marginTop: burst?.after ? 0 : 1,
+          boxed: !bare,
+          marginTop: above.length > 0 ? 0 : marginTop,
           // Under the border and what stands above the text.
           ...(markedRow === null
             ? {}
@@ -2055,6 +2150,8 @@ function pushFoldable(
         },
       ),
     );
+    for (const voice of voices)
+      apart(`voice:${voice.id}`, attachmentLines(voice, maxBubble - 4, ctx), true, 0);
     if (outgoing) return;
     const stamp = stampLine(message.createdAt, ctx);
     items.push(
@@ -2918,7 +3015,7 @@ function openedCallLines(
   const head = line(text, "command.toggle", { id });
   if (!ctx.view.openCommands.has(id)) return [head];
   const output = ctx.commandOutput(id);
-  const printed = output !== null && "lines" in output ? output : null;
+  const empty = output !== null && "lines" in output && output.lines.length === 0;
   const given = callInputRows(
     item,
     Math.max(8, ctx.width - 6),
@@ -2926,22 +3023,10 @@ function openedCallLines(
     ctx.palette,
     text.chunks.map((part) => part.text).join(""),
   );
-  if (printed?.lines.length === 0 && images.length === 0 && !working && given.length === 0)
-    return [line(text)];
+  if (empty && images.length === 0 && !working && given.length === 0) return [line(text)];
   const said = (words: string) => [styled(chunk(`    ${words}`, { fg: ctx.palette.dim }))];
-  const body = printed?.lines.length
-    ? outputRows(
-        inItsLanguage(printed, ctx.codeColours, ctx.palette),
-        Math.max(8, ctx.width - 6),
-        ctx.palette,
-      )
-    : output === null
-      ? said("Loading output…")
-      : !printed
-        ? said("Output unavailable")
-        : images.length > 0 || !working
-          ? []
-          : said("No output yet");
+  const body =
+    printedRows(output, ctx) ?? (images.length > 0 || !working ? [] : said("No output yet"));
   const below = [
     ...given.map((row) => line(row)),
     ...body.map((row) => line(row)),
@@ -2951,6 +3036,24 @@ function openedCallLines(
   ];
   const rows = below.reduce((sum, row) => sum + (row.image?.rows ?? 1), 0);
   return [{ ...head, opened: { id, rows } }, ...below];
+}
+
+/** What the MC holds of a call's output as rows, or why there are none; null when it printed nothing. */
+function printedRows(
+  output: ReturnType<RowContext["commandOutput"]>,
+  { codeColours, palette, width }: RowContext,
+): ReadonlyArray<StyledText> | null {
+  if (output === null || !("lines" in output))
+    return [
+      styled(
+        chunk(output === null ? "    Loading output…" : "    Output unavailable", {
+          fg: palette.dim,
+        }),
+      ),
+    ];
+  return output.lines.length === 0
+    ? null
+    : outputRows(inItsLanguage(output, codeColours, palette), Math.max(8, width - 6), palette);
 }
 
 /** A search's per-file results that carry a count or snippet, as "file  preview". */

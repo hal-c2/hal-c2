@@ -13,7 +13,7 @@
 #   apps/desktop-qt/tests/native/tst_Features.cpp (runs these scenarios against a fake MC)
 #   files/adding-projects.feature owns the add-project invitation itself. The phone opens on its
 #   thread list (mobile/home-and-thread-list.feature) and the terminal client asks the user to
-#   pick a thread (tui/layout.feature), so these are the desktop's.
+#   pick a thread (tui/layout.feature), so these are the desktop's, save the one tagged @shared.
 
 Feature: A window with no thread lands on a new thread
   With no thread open the desktop does what the web's start page does: once the MC has
@@ -58,7 +58,7 @@ Feature: A window with no thread lands on a new thread
       When the MC deletes the thread "t3"
       Then the window shows a new draft in "proj-1"
 
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: Going elsewhere before the threads have loaded is not undone by the landing
       Given the threads have not loaded yet
       When the user opens Settings

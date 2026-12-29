@@ -583,7 +583,7 @@ Feature: Streaming the agent's reply
 
   # Upstream #28221: a paragraph the agent finished stayed hidden until the next one began, so a
   # pause in a long turn left the last finished paragraph unseen.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-mc
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A finished paragraph shows once the agent pauses
     Given the agent has written a paragraph and stopped writing mid-turn
     When about 800 milliseconds pass with nothing new

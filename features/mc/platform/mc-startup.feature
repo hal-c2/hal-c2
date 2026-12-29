@@ -286,6 +286,13 @@ Feature: Starting the MC
     When the MC restarts on another port
     Then it reports the same environment id
 
+  # An empty file was an id: every later start reported "", which no client can pair with.
+  @mc
+  Scenario: An environment id whose first write was cut short is made again
+    Given the MC's environment id file is empty, its first write cut short
+    When the MC starts and later restarts
+    Then it made itself an environment id at the first start and reports it after the second
+
   @mc
   Scenario: The environment label defaults to the host name
     Given no label is configured

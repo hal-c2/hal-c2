@@ -782,20 +782,7 @@ defmodule HalC2.Steps.Settings.Storage do
     sentinel = managed(context, "sentinel")
     File.mkdir_p!(sentinel)
     File.touch!(sentinel, System.os_time(:second) - 7_200)
-    test = self()
-    handler = {__MODULE__, :session_stopped, test}
-    event = [:hal_c2, :storage_cleanup, :session_stopped]
-    :telemetry.attach(handler, event, fn _, _, receipt, _ -> send(test, receipt) end, nil)
-
-    try do
-      :ok = HalC2.Orchestration.release_session(context.stopping)
-      # The stop's receipt, sent once the sweep it started, if any, is done.
-      id = context.stopping
-      assert_receive %{thread_id: ^id}, 30_000
-    after
-      :telemetry.detach(handler)
-    end
-
+    stop_session(context.stopping)
     Map.put(context, :sentinel, sentinel)
   end
 
@@ -805,6 +792,57 @@ defmodule HalC2.Steps.Settings.Storage do
       for %{"kind" => "unused", "path" => path} <- HalC2.StorageCleanup.report(), do: path
 
     assert context.sentinel in reported == (sweeps == "sweeps storage on its own")
+    context
+  end
+
+  # --- features/threads/archive-delete.feature: a deleted thread's subagents ------------
+
+  # Both subagents are at work: each has a running run and its agent's session open.
+  step "{string} and the subagents it started are the only threads using its worktree",
+       %{args: [title]} = context do
+    context = context |> World.start_storage_cleanup() |> World.worktree_thread(title)
+    context = Map.put(context, :subagents, ["First subagent", "Second subagent"])
+
+    Enum.reduce(context.subagents, context, fn subagent, context ->
+      context =
+        context
+        |> share(subagent, "subagent", title)
+        |> World.add_run(subagent, "running", nil, %{"id" => "run-#{subagent}"})
+
+      ExUnit.Callbacks.start_supervised!({Session, World.thread_id(context, subagent)},
+        id: subagent
+      )
+
+      context
+    end)
+  end
+
+  step "the user chose to always remove orphaned worktrees", context do
+    World.update_settings(context, %{"storageCleanup" => %{"worktreeOnDelete" => true}})
+  end
+
+  # Each subagent's run ends before its session does, so what a sweep finds in between
+  # is an idle thread whose session is open. No sweep is asked for once the work ends.
+  step "the worktree is removed once its subagents are no longer working", context do
+    [first, last] = context.subagents
+    path = context.worktree.path
+    World.sweep_storage(context)
+    assert kept_reason(context) == "Thread is running or has pending work"
+
+    for subagent <- [first, last] do
+      assert File.dir?(path)
+
+      World.put_entity(context, subagent, "run", "run-#{subagent}", %{
+        "s" => %{"status" => "completed", "completedAt" => World.iso_from_now(0)}
+      })
+
+      World.sweep_storage(context)
+      assert File.dir?(path)
+      stop_session(World.thread_id(context, subagent))
+    end
+
+    refute File.exists?(path)
+    assert outcome(context)["outcome"] == "removed"
     context
   end
 
@@ -2469,6 +2507,22 @@ defmodule HalC2.Steps.Settings.Storage do
     end
   end
 
+  # Stops the thread's agent session and waits for the stop's receipt, sent once the
+  # sweep it started, if any, is done.
+  defp stop_session(id) do
+    test = self()
+    handler = {__MODULE__, :session_stopped, test}
+    event = [:hal_c2, :storage_cleanup, :session_stopped]
+    :telemetry.attach(handler, event, fn _, _, receipt, _ -> send(test, receipt) end, nil)
+
+    try do
+      :ok = HalC2.Orchestration.release_session(id)
+      assert_receive %{thread_id: ^id}, 30_000
+    after
+      :telemetry.detach(handler)
+    end
+  end
+
   # The last sweep's result for the scenario's worktree, and why it kept it.
   defp outcome(context) do
     path = Path.expand(context.worktree.path)
@@ -2653,20 +2707,8 @@ defmodule HalC2.Steps.Settings.Storage do
 
   # A provider session for `thread_id`, as a live runtime registers it, until the scenario ends.
   defp live_session(thread_id) do
-    test = self()
-
-    pid =
-      spawn(fn ->
-        {:ok, _} = Registry.register(HalC2.Codex.Registry, thread_id, nil)
-        send(test, :registered)
-        Process.sleep(:infinity)
-      end)
-
-    receive do
-      :registered -> :ok
-    after
-      5_000 -> flunk("the session did not register")
-    end
+    {:ok, pid} =
+      Agent.start(fn -> {:ok, _} = Registry.register(HalC2.Codex.Registry, thread_id, nil) end)
 
     ExUnit.Callbacks.on_exit(fn -> Process.exit(pid, :kill) end)
     pid

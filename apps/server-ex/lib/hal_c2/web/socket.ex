@@ -857,6 +857,11 @@ defmodule HalC2.Web.Socket do
         method == "terminal.resize" ->
           {HalC2.Terminal, :resize, [payload || %{}, socket]}
 
+        # One client answers a program's questions for all who show the terminal. An older
+        # MC passes over who writes.
+        method == "terminal.write" ->
+          {HalC2.Rpc, :handle, [method, Map.put(payload || %{}, :client, socket)]}
+
         true ->
           {HalC2.Rpc, :handle, [method, payload || %{}]}
       end

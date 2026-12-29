@@ -235,6 +235,26 @@ describe("the subagents behind background work", () => {
     expect(task!.command).toContain("tail -f ");
   });
 
+  it("say what a command printed and which listed subagent started it", () => {
+    const command = (fields: object) =>
+      item({
+        id: "call-1",
+        type: "command_execution",
+        input: "npm run dev",
+        parentItemId: "row-1",
+        ...fields,
+      });
+    const known = (fields: object) =>
+      namedBackgroundTasks([{ taskId: "call-1" }], {
+        subagents,
+        turnItems: [...turnItems, command(fields)],
+      })[0];
+    expect(known({ outputSize: 12 })).toMatchObject({ printed: true, startedBy: "follow-up" });
+    for (const fields of [{ outputSize: 0 }, {}]) expect(known(fields)!.printed).toBeUndefined();
+    for (const parentItemId of [null, "gone"])
+      expect(known({ parentItemId })!.startedBy).toBeUndefined();
+  });
+
   it("are what the turn waits on only when nothing else is", () => {
     expect(awaitedWorkers(named("row-1", "toolu_1"), subagents)).toEqual([followUp, native]);
     expect(awaitedWorkers(named("row-1", "row-1"), subagents)).toEqual([followUp]);

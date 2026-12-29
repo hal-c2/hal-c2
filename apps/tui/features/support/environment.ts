@@ -113,6 +113,8 @@ export interface EnvThread {
     relationshipToParent: "subagent" | "fork" | null;
     sideChat?: boolean;
   };
+  /** The request its MC is making a new title for (`thread.title.regenerate`). */
+  titleRegeneration?: { requestId: string } | null;
 }
 
 /** The id the fake environment's server config reports for itself. */
@@ -129,6 +131,8 @@ export interface Environment {
   autoSettleOptOut: boolean;
   /** The server keeps what the user has seen (`capabilities.threadVisitedTracking`). */
   visitedTracking: boolean;
+  /** The server makes titles anew (`capabilities.threadTitleRegeneration`), as its config says. */
+  makesTitles?: boolean;
   /** The server keeps project pins and archives (`capabilities.projectOrganization`). */
   projectOrganization: boolean;
   defaultThreadEnvMode: ThreadEnvMode | null;
@@ -138,6 +142,8 @@ export interface Environment {
   machines: EnvMachine[];
   /** Threads that moved to a machine with no client here, and where each went (clusterClient.ts). */
   movedAway: Array<{ id: string; movedTo: { label: string; environmentId: string } }>;
+  /** Settled threads the shell leaves out until they are asked for (`readSettledThreads`). */
+  leftOut?: EnvThread[];
   /** How each machine is doing, by label; one not named is idle. */
   loads: Record<string, EnvLoad>;
   /** The home MC's settings document and its version (`hal-c2.readSettings`). */
@@ -284,6 +290,13 @@ function snapshotOf(environment: Environment): OrchestrationShellSnapshot {
       ? { machines: environment.machines.map((machine) => ({ ...machine })) }
       : {}),
     ...(environment.movedAway.length > 0 ? { movedAway: [...environment.movedAway] } : {}),
+    ...(environment.leftOut?.length
+      ? {
+          settledLeftOut: [...Map.groupBy(environment.leftOut, (thread) => thread.projectId)].map(
+            ([projectId, threads]) => ({ projectId, plugin: false, count: threads.length }),
+          ),
+        }
+      : {}),
     updatedAt: new Date().toISOString(),
   } as unknown as OrchestrationShellSnapshot;
 }
@@ -333,7 +346,7 @@ export function autoSettleSweep(ctx: World): void {
 
 const errorFor = (reason: string) => Promise.reject(new Error(reason));
 
-function installClient(ctx: World): void {
+export function installClient(ctx: World): void {
   const environment = env(ctx);
   const update = (id: unknown, patch: (thread: EnvThread) => void): Promise<void> => {
     const thread = environment.threads.find((candidate) => candidate.id === id);
@@ -469,6 +482,12 @@ function installClient(ctx: World): void {
       change(ctx, () => {});
       return thread.id as never;
     },
+  });
+  fake.override("subscribeConfig", (onConfig) => {
+    const capabilities = { threadTitleRegeneration: true };
+    if (environment.makesTitles)
+      onConfig({ environment: { environmentId: ENVIRONMENT_ID, capabilities } } as never);
+    return () => {};
   });
   fake.override("interrupt", async (id) => {
     await update(id, (thread) => {

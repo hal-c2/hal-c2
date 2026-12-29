@@ -78,6 +78,11 @@ export interface TuiMachine {
   readonly freshSessions?: boolean;
 }
 
+export interface OpenRequest {
+  readonly id: string;
+  readonly kind: ChildRequestKind;
+}
+
 export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "snoozedAt"> &
   Pick<OrchestrationV2ThreadShell, "lineage"> & {
     // Always present (null when unset) so client-runtime's snooze helpers accept it.
@@ -113,6 +118,12 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly lastVisitedAt?: string | null;
     /** When the work it is doing began; see `continueWorkingSince` for work that wakes it. */
     readonly workingSince?: string | null;
+    /** All it waits on the user for, newest first, then what its subagents do; absent for none. */
+    readonly openRequests?: ReadonlyArray<OpenRequest>;
+    /** Its latest run was a wake, not something the user wrote. */
+    readonly latestRunAutomatic?: boolean;
+    /** A monitor its agent set still runs, and wakes it with each line. */
+    readonly monitored?: boolean;
     /** It waits on a secret, which only the user can give. */
     readonly hasPendingSecret?: boolean;
     /** What a delegated subagent, at any depth, asks: its thread has no row to say it on. */
@@ -251,9 +262,16 @@ export function waitsOnBackground(
   return !(thread.status === "failed" && thread.lastErrorClass === "usage_limit");
 }
 
+const openRequestsOf = (requests: ReturnType<typeof userRequests>): ReadonlyArray<OpenRequest> =>
+  requests.map(({ id, kind, secret }) => ({
+    id,
+    kind: secret ? "secret" : kind === "user_input" ? "input" : "approval",
+  }));
+
 export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiThreadShell {
   const startingAs = startingState(thread.activityRunStatus ?? thread.status);
   const requests = userRequests(thread);
+  const openRequests = openRequestsOf(requests);
   const questions = requests.filter((request) => request.kind === "user_input");
   return {
     id: thread.id,
@@ -299,6 +317,11 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
       : { latestUserAuthoredMessageAt: nullableIso(thread.latestUserAuthoredMessageAt) }),
     hasPendingApprovals: requests.length > questions.length,
     hasPendingUserInput: questions.length > 0,
+    ...(openRequests.length === 0 ? {} : { openRequests }),
+    ...(thread.latestRunAutomatic ? { latestRunAutomatic: true } : {}),
+    ...((thread.runningBackgroundTasks ?? []).some((task) => task.taskType === "monitor")
+      ? { monitored: true }
+      : {}),
     ...(questions.some((request) => request.secret) ? { hasPendingSecret: true } : {}),
     ...(questions[0]
       ? {
@@ -410,6 +433,7 @@ export function withChildRequests(
   if (asking.length === 0) return threads;
   const byId = new Map(threads.map((thread) => [thread.id as string, thread]));
   const requests = new Map<string, TuiThreadShell>();
+  const asked = new Map<string, ReadonlyArray<OpenRequest>>();
   const kindOf = (child: TuiThreadShell): ChildRequestKind =>
     child.hasPendingApprovals ? "approval" : child.hasPendingSecret ? "secret" : "input";
   const first: ReadonlyArray<ChildRequestKind> = ["approval", "secret", "input"];
@@ -421,13 +445,24 @@ export function withChildRequests(
       owner = byId.get(owner.lineage.parentThreadId ?? "");
     }
     if (!owner || isSubagentThread(owner)) continue;
+    // A question of its own is its starter's agent's to answer.
+    const ofUser = (child.openRequests ?? []).filter(({ kind }) => kind !== "input");
+    if (ofUser.length > 0) asked.set(owner.id, [...(asked.get(owner.id) ?? []), ...ofUser]);
     const known = requests.get(owner.id);
     if (!known || first.indexOf(kindOf(child)) < first.indexOf(kindOf(known))) {
       requests.set(owner.id, child);
     }
   }
-  return threads.map((thread) => {
-    const child = requests.get(thread.id);
+  return threads.map((row) => {
+    const child = requests.get(row.id);
+    // Not those it has already: the rows of several machines come through here twice.
+    const ofChildren = (asked.get(row.id) ?? []).filter(
+      ({ id }) => !row.openRequests?.some((known) => known.id === id),
+    );
+    const thread =
+      ofChildren.length > 0
+        ? { ...row, openRequests: [...(row.openRequests ?? []), ...ofChildren] }
+        : row;
     const own = !thread.childRequest && (thread.hasPendingApprovals || thread.hasPendingUserInput);
     if (!child || own || thread.childRequest?.threadId === child.id) return thread;
     const kind = kindOf(child);
@@ -898,9 +933,13 @@ function withPrompt(item: OrchestrationV2TurnItem, projection: OrchestrationV2Th
   return sent?.text ? { ...item, prompt: printable(sent.text) } : item;
 }
 
+/** An item's place in the timeline; a fork shows its source's items too, which count their own. */
+const placeOf = (item: OrchestrationV2TurnItem) => `${item.runId}:${item.ordinal}`;
+
 function presentActivity(
   projected: OrchestrationV2ThreadProjection["visibleTurnItems"][number],
   projection: OrchestrationV2ThreadProjection,
+  messageAt: ReadonlyMap<string, string> = new Map(),
 ): OrchestrationThreadActivity | null {
   // A request's answers go back to the MC as they are, so what draws them cleans them.
   const item =
@@ -911,6 +950,7 @@ function presentActivity(
   if (kind === null) return null;
   const createdAt =
     nullableIso(item.startedAt) ?? nullableIso(item.completedAt) ?? iso(item.updatedAt);
+  const aboveMessageId = item.type === "handoff" ? messageAt.get(placeOf(item)) : undefined;
   return {
     id: item.id as unknown as OrchestrationThreadActivity["id"],
     tone:
@@ -925,7 +965,10 @@ function presentActivity(
     kind: kind as OrchestrationThreadActivity["kind"],
     summary: itemSummary(item) as OrchestrationThreadActivity["summary"],
     // The call's own fields, made safe to draw, which a settled group's summary reads.
-    payload: { ...itemPayload(item, projection), turnItem: withPrompt(item, projection) },
+    payload: {
+      ...itemPayload(item, projection),
+      turnItem: aboveMessageId ? { ...item, aboveMessageId } : withPrompt(item, projection),
+    },
     turnId: item.runId as unknown as OrchestrationThreadActivity["turnId"],
     sequence: projected.position,
     createdAt,
@@ -1010,7 +1053,8 @@ export function turnOpeningOf(
     projection.providerTurns.some((turn) => turn.runAttemptId === attempt.id);
   if (opened)
     return projection.turnItems.findLast(
-      (item) => item.runId === run.id && item.type !== "user_message",
+      // The MC marks a handoff before the agent has the turn.
+      (item) => item.runId === run.id && item.type !== "user_message" && item.type !== "handoff",
     )
       ? null
       : "thinking";
@@ -1410,6 +1454,12 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   const changes = selectionChanges(projection.turnItems);
   const ranOn = ranOnInstance(projection.runs);
   const intents = new Map<string, TuiMessageIntent>();
+  // The message at each place: a handoff the MC gave the same one goes above it.
+  const messageAt = new Map(
+    projection.visibleTurnItems.flatMap(({ item }) =>
+      item.type === "user_message" ? [[placeOf(item), item.messageId as string] as const] : [],
+    ),
+  );
   // When a message that did not start its turn at once reached the agent: one that waited in
   // the queue keeps the time it was queued as its own.
   const wentOut = new Map<string, string>();
@@ -1680,7 +1730,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     activities: [
       ...projection.visibleTurnItems.flatMap((item) => {
         if (stoppedCompactions.has(item.item.runId ?? "") && isInterruptRow(item.item)) return [];
-        const activity = presentActivity(item, projection);
+        const activity = presentActivity(item, projection, messageAt);
         return activity === null ? [] : [activity];
       }),
       ...storedNoticeActivities(projection),

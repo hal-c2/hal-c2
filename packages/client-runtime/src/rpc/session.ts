@@ -65,6 +65,11 @@ export interface RpcSession {
   readonly probe: Effect.Effect<void, ConnectionAttemptError>;
   readonly closed: Effect.Effect<never, ConnectionAttemptError>;
   /**
+   * Whether a command sent over this session's connection, to any environment on it, is still
+   * running: its result is lost if the connection closes now. Only protocol-3 sessions say.
+   */
+  readonly busy?: () => boolean;
+  /**
    * Calls a method only an MC serves (`hal-c2.*`, outside the RPC contract); it
    * fails with the MC's message. Absent on a TypeScript server's session.
    */

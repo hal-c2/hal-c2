@@ -16,6 +16,7 @@ import {
   linesOf,
   NOW_MS,
   settleRun,
+  type ShownLine,
   shownItems,
   startRun,
   sync,
@@ -153,6 +154,63 @@ step("it is not queued as a turn of its own", async (ctx: TurnWorld) => {
   }
   expect(await snapshot(ctx)).not.toContain("⏸ queued");
   expect(recorded(ctx, "sendQueuedNow")).toEqual([]);
+});
+
+// --- A follow-up while the thread runs /compact -----------------------------------------------
+
+step("the user's follow-up behaviour is to steer", async (ctx: TurnWorld) => {
+  // The MC's setting, as "follow-ups steer" above: the TUI has none.
+  await adopt(ctx);
+});
+
+step('{string} is running "/compact"', async (ctx: TurnWorld) => {
+  await startRun(ctx, 20);
+  Object.assign((await turns(ctx)).messages.at(-1)!, { text: "/compact" });
+  await addItem(ctx, "compaction", { driver: "codex", status: "running" });
+  let position = 0;
+  // The MC queues whatever is sent while the thread compacts, a steer too.
+  ctx.fake!.override("sendReply", async (_thread: unknown, text: unknown) => {
+    await queueRun(ctx, String(text), ++position, 0);
+    return undefined;
+  });
+});
+
+// The TUI's modifier is a command of its own: Enter leaves the choice to the MC, "Queue
+// message" asks for the queue.
+step(
+  "the user writes a follow-up, with or without the steer modifier held",
+  async (ctx: TurnWorld) => {
+    await typeIntoPrompt(ctx, "Also check the docs");
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    await typeIntoPrompt(ctx, "Then the changelog");
+    await runPaletteCommand(ctx, "Queue message");
+    await settle(ctx);
+  },
+);
+
+step("the composer's send action queues it", async (ctx: TurnWorld) => {
+  expect(recorded(ctx, "sendReply").map((args) => [args[1], args[6]])).toEqual([
+    ["Also check the docs", undefined],
+    ["Then the changelog", "queue"],
+  ]);
+  for (const text of ["Also check the docs", "Then the changelog"]) {
+    const [row, ...more] = rowsOf(ctx, text);
+    expect(more).toEqual([]);
+    // Its controls are parts of its first line.
+    const lines = row!.lines
+      .flatMap((line) => [line, ...((line as { parts?: ShownLine[] }).parts ?? [])])
+      .map((part) => plain(part.text))
+      .join("\n");
+    expect(lines).toContain("⏸ queued");
+    // It waits for the compaction, or skips it: it cannot go into that turn.
+    expect(lines).toContain("⏩ Skip compaction and send");
+    expect(lines).not.toContain(STEERED);
+  }
+  // The compaction runs on, and the prompt is free for the next message.
+  expect(recorded(ctx, "interrupt")).toEqual([]);
+  expect(hostState(ctx, "composer")).toMatchObject({ isRunning: true, text: "" });
+  expect(await snapshot(ctx)).toContain("Compacting for");
 });
 
 // --- A steer sent while the worktree is set up ----------------------------------------------
@@ -341,10 +399,10 @@ step(
     expect((current.attachments as Array<{ name: string }>).map((a) => a.name)).toEqual([
       "shot.png",
     ]);
-    // It shows as the running request, with its image.
-    const rows = rowsOf(ctx, "start over with tests first");
-    expect(rows.length).toBeGreaterThan(0);
-    expect(rows.flatMap(linesOf).some((row) => row.includes("shot.png"))).toBe(true);
+    // It shows as the running request, its image above it.
+    expect(rowsOf(ctx, "start over with tests first").length).toBeGreaterThan(0);
+    const image = itemsOf(ctx, "message").find(({ key }) => key === `media:${current.id}`)!;
+    expect(linesOf(image).some((row) => row.includes("shot.png"))).toBe(true);
   },
 );
 

@@ -995,6 +995,106 @@ defmodule HalC2.StoreTest do
     end
   end
 
+  describe "a disk that takes no more" do
+    import ExUnit.CaptureLog
+
+    setup do
+      assert {:ok, 1} = Store.append([{:thread, "t1", [change("t1")]}])
+      :ok = Store.put_meta("k", "before")
+      %{store: Process.whereis(Store)}
+    end
+
+    # More than any page the file has free.
+    defp too_big, do: Base.encode64(:crypto.strong_rand_bytes(400_000))
+
+    defp pragma(store, pragma) do
+      :sys.replace_state(store, fn state ->
+        :ok = Sqlite3.execute(state.db, "PRAGMA #{pragma}")
+        state
+      end)
+    end
+
+    # What the write answers, with what the user is told of it.
+    defp refused(write) do
+      {answer, log} = with_log(write)
+      assert {:error, _} = answer
+      {HalC2.StoreFailure.told(answer)["message"], log}
+    end
+
+    test "full, it refuses a write and the store carries on", %{path: path, store: store} do
+      big = too_big()
+      # No page past those it has: SQLite raises the limit to the file's own size.
+      pragma(store, "max_page_count = 1")
+
+      {told, log} = refused(fn -> Store.put_meta("k", big) end)
+      assert told =~ "out of disk space"
+      assert log =~ "database or disk is full"
+      refute log =~ "before"
+
+      assert {told, _} = refused(fn -> Store.put_receipt("r", big, "provisional") end)
+      assert told =~ "out of disk space"
+
+      patch = %{"s" => %{"id" => "t1", "text" => big}}
+
+      assert {told, _} =
+               refused(fn -> Store.append([{:thread, "t1", [{"thread", "t1", patch}]}]) end)
+
+      assert told =~ "out of disk space"
+
+      assert Process.whereis(Store) == store
+      assert Store.metas(path, "") |> Map.take(["k", "r"]) == %{"k" => "before"}
+
+      pragma(store, "max_page_count = 1000000")
+      assert :ok = Store.put_meta("k", "after")
+      assert :ok = Store.put_receipt("r", "outcome", "provisional")
+      assert {:ok, 2} = Store.append([{:thread, "t1", [change("t1")]}])
+      assert %{"k" => "after", "r" => "outcome"} = Store.metas(path, "")
+    end
+
+    test "read-only, it refuses a write and the store carries on", %{path: path, store: store} do
+      :ok = Store.put_shell(Store, "t1", 1, {"thread", %{"id" => "t1"}})
+      pragma(store, "query_only = ON")
+
+      for write <- [
+            fn -> Store.put_meta("k", "after") end,
+            fn -> Store.delete_meta("k") end,
+            fn -> Store.put_receipt("k", "after", "before") end,
+            fn -> Store.drop_projections("t1") end,
+            fn -> Store.reclaim(10) end
+          ] do
+        assert {told, _} = refused(write)
+        assert told =~ "may not write its database"
+      end
+
+      assert Process.whereis(Store) == store
+      assert Store.meta(path, "k") == "before"
+      assert [{"t1", "thread", _}] = Store.list_shell(path)
+
+      pragma(store, "query_only = OFF")
+      assert :ok = Store.drop_projections("t1")
+      assert [] = Store.list_shell(path)
+      assert :ok = Store.delete_meta("k")
+      assert Store.meta(path, "k") == nil
+      assert {:ok, _} = Store.reclaim(10)
+    end
+
+    test "read-only, the compactor leaves the space for its next run", %{store: store} do
+      compactor =
+        start_supervised!({Store.Compactor, store: Store, notify: self(), after: nil})
+
+      pragma(store, "query_only = ON")
+
+      capture_log(fn ->
+        send(compactor, :reclaim)
+        assert_receive {:error, "attempt to write a readonly database"}, 5_000
+      end)
+
+      pragma(store, "query_only = OFF")
+      send(compactor, :reclaim)
+      assert_receive {:reclaimed, 0}, 5_000
+    end
+  end
+
   describe "a rebuild of a sidebar row under a lock that outlasts the retry" do
     import ExUnit.CaptureLog
 

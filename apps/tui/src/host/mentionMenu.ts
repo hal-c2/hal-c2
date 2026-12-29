@@ -3,8 +3,8 @@ import type { ProjectEntry } from "@hal-c2/contracts";
 import { pathLine } from "../controlCharacters.ts";
 import type { PickRequest, PickUpdate } from "./composerState.ts";
 
-// The "@" menu: the workspace's files and folders as the MC finds them, under what else a
-// mention can name (a model, "@agent" on a page). The MC searches, so a large workspace is
+// The "@" menu: the workspace's files and folders as the MC finds them, among what else a
+// mention can name (a model, "@agent" on a page, another thread). The MC searches, so a large workspace is
 // never listed whole.
 
 type Option = PickRequest["options"][number];
@@ -22,7 +22,9 @@ export interface MentionMenu {
   readonly search: (query: string, limit: number) => Promise<ReadonlyArray<ProjectEntry>>;
   /** What is listed above the files for a search. */
   readonly above: (query: string) => ReadonlyArray<Option>;
-  /** Takes a file's mention (`@path`), or the value of an option from `above`. */
+  /** What is listed under the files, once they are found: a file typed fast is never lost to it. */
+  readonly below: (query: string) => ReadonlyArray<Option>;
+  /** Takes a file's mention (`@path`), or the value of an option from `above` or `below`. */
   readonly onChoose: (value: string) => void;
 }
 
@@ -36,7 +38,7 @@ const fileOption = ({ path, kind }: ProjectEntry): Option => ({
  * the field still holds what was asked; until then the files found last are narrowed here,
  * so nothing is offered that does not match what is typed.
  */
-export function openMentionMenu({ pick, search, above, onChoose }: MentionMenu): void {
+export function openMentionMenu({ pick, search, above, below, onChoose }: MentionMenu): void {
   let query = "";
   let files: ReadonlyArray<Option> = [];
   // The search `files` answers, and one that found nothing: a name with nothing behind it.
@@ -50,7 +52,7 @@ export function openMentionMenu({ pick, search, above, onChoose }: MentionMenu):
       answered === query
         ? files
         : files.filter(({ label }) => label.toLowerCase().includes(needle));
-    const options = [...above(query), ...found];
+    const options = [...above(query), ...found, ...(answered === query ? below(query) : [])];
     const waiting = options.length === 0 && answered !== query;
     return { options, emptyText, ...(waiting ? { status: "loading" as const } : {}) };
   };

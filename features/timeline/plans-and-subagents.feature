@@ -787,7 +787,7 @@ Feature: Plans and subagents
 
   # Upstream #28995: a start that brings a context handoff is skipped, so a provider swap
   # never shows two rows.
-  @backlog @mc @shared @priority-low
+  @mc @shared @priority-low @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A change of provider is still marked as a context handoff only
     Given the thread's last message was sent with Claude
     When the user sends the next message with Codex
@@ -824,7 +824,7 @@ Feature: Plans and subagents
 
   # Upstream #26333: a handoff from a superseded attempt opened that attempt's fold above the
   # user's message, so the thread read out of order.
-  @backlog @desktop @tui
+  @backlog-desktop @desktop @tui
   Scenario: A context handoff stays outside a superseded attempt's fold
     Given the user's message was answered by an attempt that was superseded and handed off its context
     When the user looks at the thread
@@ -1363,7 +1363,7 @@ Feature: Plans and subagents
 
   # Upstream #26762: opening a thread no longer loads its whole family, and a link to a child
   # the sidebar does not list was disabled.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A child thread the sidebar does not list still opens from its parent
     Given "Fix checkout" has the idle fork "Try coupons", which the sidebar does not list
     When the user opens "Try coupons" from the threads linked to "Fix checkout"

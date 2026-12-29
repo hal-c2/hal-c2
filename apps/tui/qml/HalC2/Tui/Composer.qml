@@ -471,6 +471,7 @@ Item {
                     { name: "linefeed", action: "submit" }
                 ]
                 masked: dock.question.secret === true
+                document: dock.question.document ?? ""
                 placeholderText: dock.question.answerPlaceholder ?? ""
                 placeholderColor: Theme.colors.dim
                 color: Theme.colors.text
@@ -486,6 +487,10 @@ Item {
                 // The field gets Space before the window's shortcut: while nothing is typed it ticks.
                 Keys.onPressed: (event) => {
                     if (event.key === "space") event.accepted = Shell.dispatch("userInput.toggle") === true
+                }
+                // The field drops line breaks, which would change a secret unseen.
+                Keys.onPaste: (event) => {
+                    if (masked) event.accepted = Shell.dispatch("userInput.secret.paste", { text: event.text }) === true
                 }
             }
             Text {

@@ -321,15 +321,17 @@ defmodule HalC2.Shell do
 
   @doc """
   A thread's family as shell rows (`{mc, id, "thread", row}`): its lineage chain
-  root first, then its subagent tree breadth first — what a client that left idle
-  subagents out of its snapshot reads when the thread is opened. Empty when this
-  shell holds no row for the thread.
+  root first, its subagent tree breadth first, then the forks made of it: what a
+  client that left some of them out of its snapshot reads when the thread is opened.
+  A deleted one's row has its `deletedAt`. Empty when this shell holds no row for the
+  thread.
   """
   @spec family(String.t()) :: [{node, String.t(), String.t(), map}]
-  def family(thread_id), do: families(query(kind: "thread"), [thread_id])
+  def family(thread_id), do: families(query(kind: "thread"), [thread_id], true)
 
-  # The families of the threads `ids` among `rows` (`rows/0` tuples), each row once.
-  defp families(rows, ids) do
+  # The families of the threads `ids` among `rows` (`rows/0` tuples), each row once,
+  # `forks?` with the forks made of those threads.
+  defp families(rows, ids, forks? \\ false) do
     by_id = Map.new(rows, fn {{mc, id}, {"thread", row}} -> {id, {mc, id, "thread", row}} end)
 
     children =
@@ -343,7 +345,8 @@ defmodule HalC2.Shell do
     |> Enum.filter(&is_map_key(by_id, &1))
     |> Enum.flat_map(fn id ->
       ancestors = lineage_chain(by_id, id, MapSet.new([id]))
-      ancestors ++ [id] ++ tree(children, [id], MapSet.new([id | ancestors]))
+      forks = for {child, "fork"} <- Map.get(children, id, []), forks?, do: child
+      ancestors ++ [id] ++ tree(children, [id], MapSet.new([id | ancestors])) ++ forks
     end)
     |> Enum.uniq()
     |> Enum.map(&by_id[&1])
@@ -357,7 +360,7 @@ defmodule HalC2.Shell do
 
     * `{:page, shelves, limit}`: the next of the shelf (`HalC2.Shell.Settled.page/4`)
     * `{:search, query}`: those with `query` in their title, with their families
-    * `{:threads, ids}`: these threads, settled or not, with their families
+    * `{:threads, ids}`: these threads, settled or not, with their families and forks
 
   At most #{@settled_most} threads a call, before their families.
   """
@@ -381,7 +384,7 @@ defmodule HalC2.Shell do
         {families(rows, HalC2.Shell.Settled.matching(entries.(), query, @settled_most)), %{}}
 
       {:threads, ids} ->
-        {families(rows, Enum.take(ids, @settled_most)), %{}}
+        {families(rows, Enum.take(ids, @settled_most), true), %{}}
     end
   end
 

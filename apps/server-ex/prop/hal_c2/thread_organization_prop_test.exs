@@ -464,6 +464,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
       thread
       | pinned: true,
         until: nil,
+        unsettled: thread.unsettled or thread.override == "settled",
         override: if(thread.override == "settled", do: "active", else: thread.override)
     }
   end
@@ -718,7 +719,10 @@ defmodule HalC2.ThreadOrganizationPropTest do
 
   defp fresh(_thread, fun, _) when fun in [:snooze, :retry_snooze], do: ["snoozedAt"]
 
-  defp fresh(thread, :pin, _), do: if(thread.pinned, do: [], else: ["pinnedAt"])
+  defp fresh(thread, :pin, _),
+    do:
+      if(thread.pinned, do: [], else: ["pinnedAt"]) ++
+        if(thread.override == "settled", do: ["unsettledAt"], else: [])
 
   defp fresh(thread, :auto_settle_set, [_, false]),
     do: if(thread.auto_off, do: [], else: ["autoSettleDisabledAt"])

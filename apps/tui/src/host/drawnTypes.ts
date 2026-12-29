@@ -195,6 +195,11 @@ export const drawnTypes: Readonly<Record<string, QmlTypeFactory>> = (() => {
             type: "var",
             onChange: () => forgetUndo(this.renderable as TextareaRenderable),
           });
+        if (name === "TextInput")
+          this.defineProperty("document", {
+            type: "var",
+            onChange: () => (this.renderable as TextareaRenderable).editBuffer.clearHistory(),
+          });
         if (!MASKABLE.has(name)) return;
         this.defineProperty("masked", {
           type: "var",

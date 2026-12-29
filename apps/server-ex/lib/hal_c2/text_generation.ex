@@ -38,7 +38,7 @@ defmodule HalC2.TextGeneration do
   alias HalC2.JsonRpc.Connection
   alias HalC2.ProviderUsageLimits.Spent
   alias HalC2.Subprocess.Priority
-  alias HalC2.TextGeneration.Prompts
+  alias HalC2.TextGeneration.{ProjectName, Prompts}
 
   # Text generation defaults: the selection, and each provider's model.
   @default_selection %{
@@ -163,8 +163,10 @@ defmodule HalC2.TextGeneration do
   A thread title: `%{"title", "needsRefinement"}`. From the first message, or,
   with `:previous_title`, from the thread's contents (`Prompts.thread_context/1`).
   Options: `:previous_title`, `:attachments`, `:pull_requests` (the thread's pull
-  request links), `:fork_source` (a fork's source, `Prompts.thread_title/6`),
-  `:project_root` (whose settings apply when `cwd` is not in the project). The
+  request links), `:fork_source` (a fork's source, `Prompts.thread_title/7`),
+  `:project_root` (whose settings apply when `cwd` is not in the project), `:project`
+  (the project's name, which the title leaves out unless the user has title rules of
+  their own). The
   thread's GitHub pull requests, then the GitHub pull requests and issues linked in
   the message, are looked up for the model. An answer that is only the word "title"
   is an error: the writer echoed the schema's key.
@@ -173,6 +175,7 @@ defmodule HalC2.TextGeneration do
     attachments = opts[:attachments] || []
     schema = %{"title" => :string, "needsRefinement" => :boolean}
     project = opts[:project_root] || cwd
+    instructions = settings(project)["threadTitleInstructions"]
 
     with {:ok, selection} <- usable_selection(project, :text),
          linked = linked_context(cwd, message, opts[:pull_requests] || []),
@@ -182,8 +185,9 @@ defmodule HalC2.TextGeneration do
              opts[:previous_title],
              linked,
              attachments,
-             settings(project)["threadTitleInstructions"],
-             opts[:fork_source]
+             instructions,
+             opts[:fork_source],
+             opts[:project]
            ),
          # Titles need only the prompt, not the checkout's configuration.
          {:ok, out} <-
@@ -194,6 +198,12 @@ defmodule HalC2.TextGeneration do
              operation: "a thread title"
            ),
          {:ok, title} <- written_title(out["title"]) do
+      # The user's own rules may ask for the project's name.
+      title =
+        if String.trim(instructions || "") == "",
+          do: ProjectName.leave_out(title, opts[:project]),
+          else: title
+
       {:ok, %{"title" => title, "needsRefinement" => out["needsRefinement"] == true}}
     end
   end

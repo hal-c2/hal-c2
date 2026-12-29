@@ -104,6 +104,26 @@ describe("a message as a draft", () => {
     expect(messageOf({ ...loaded, text: "See the error" }).context).toBeUndefined();
   });
 
+  it("names a thread of another machine by its link alone, and one of its own with a record", () => {
+    const thread = (environmentId: string) =>
+      ({
+        version: 1,
+        contextId: `ctx-${environmentId}`,
+        label: "Cart tax",
+        kind: "thread",
+        title: "Cart tax",
+        environmentId,
+        threadId: "thread-7",
+      }) as unknown as KnownComposerContextRecord;
+    // Two machines can hold the same thread id: only the machine tells them apart.
+    const draft = { text: "Go on from", images: [], contexts: [thread("env-1"), thread("env-2")] };
+    const message = messageOf(draft, [], "env-1");
+    expect(message.text).toContain("hal-c2://thread/env-2/thread-7");
+    expect(message.context?.records.map((record) => record.contextId as string)).toEqual([
+      "ctx-env-1",
+    ]);
+  });
+
   it("is something to send with only a file, and says when a file was taken off", () => {
     const only: DraftContent = { text: "", images: [], stored: content.stored! };
     expect(holdsAnything(only)).toBe(true);

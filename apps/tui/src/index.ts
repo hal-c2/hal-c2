@@ -10,7 +10,7 @@ import { runShell, type ShellApp } from "opentui-qml";
 
 import { bundledAppVersion, resolveAppVersion } from "./appVersion.ts";
 import { connectTui } from "./clusterClient.ts";
-import { createEnvironments } from "./environments.ts";
+import { createEnvironments, savedAddresses } from "./environments.ts";
 import { watchOuterColours } from "./terminalColours.ts";
 import { detectInlineImageTransport, inlineImageProtocol } from "./terminalGraphics.ts";
 import { createHost, type KeptText } from "./host/host.ts";
@@ -26,6 +26,7 @@ import { COLOUR_THEME_FILE, fileColourTheme } from "./host/colourThemeSetting.ts
 import { fileProjectFolders, PROJECT_FOLDERS_FILE } from "./host/projectFoldersSetting.ts";
 import { fileProjectFilter, PROJECT_FILTER_FILE } from "./host/projectFilterSetting.ts";
 import { fileWorkingSection, WORKING_SECTION_FILE } from "./host/workingSectionSetting.ts";
+import { fileWelcome, WELCOME_FILE } from "./host/welcomeSetting.ts";
 import { EFFORT_DISPLAY_FILE, fileEffortDisplay } from "./host/effortDisplaySetting.ts";
 import { enginePluginPort, filePluginStore, PLUGIN_RECORDS_FILE } from "./host/plugins.ts";
 import {
@@ -87,7 +88,7 @@ async function resolveConnection() {
     args.url === undefined
       ? await findLocalMc(places)
       : await connectRemoteMc({ ...places, url: args.url });
-  return { mc, places };
+  return { mc, places, targeted: args.url !== undefined };
 }
 
 /** How long an environment that is not connected gets to answer before it counts as offline. */
@@ -224,6 +225,7 @@ async function main(): Promise<void> {
     if (key.ctrl && key.name === "c") handleExit();
   };
 
+  const { targeted } = connection;
   let current = connection.mc;
   /** Ends the run of the current environment, and starts one on the target. */
   let open: (target: McTarget) => void = () => {};
@@ -245,14 +247,19 @@ async function main(): Promise<void> {
     const { promise: left, resolve: leave } = Promise.withResolvers<McTarget | null>();
     open = leave;
     void done.then(() => leave(null));
-    const { origin, bearerToken, environmentId, orchestrationProtocolVersion } = current;
+    const target = current;
+    const { origin, bearerToken, environmentId, orchestrationProtocolVersion } = target;
     const client = connectTui({
       origin,
       bearerToken,
       environmentId,
       orchestrationProtocolVersion,
-      mintSocketUrl: makeHttpSocketTicketMinter({ origin, bearerToken }),
-      describe: () => describeMc(origin),
+      mintSocketUrl: (at) => makeHttpSocketTicketMinter(at)(),
+      describe: (at) => describeMc(at.origin),
+      ...savedAddresses(target, connection.places),
+      onRoute: ({ origin, bearerToken }) => {
+        if (current.environmentId === environmentId) current = { ...current, origin, bearerToken };
+      },
       logPath,
     });
     renderer.keyInput.on("keypress", quitWhileShellLoads);
@@ -264,7 +271,9 @@ async function main(): Promise<void> {
       client,
       environments,
       kept: kept.get(environmentId),
-      origin,
+      get origin() {
+        return current.origin;
+      },
       size: { columns: renderer.width, rows: renderer.height },
       onQuit: handleExit,
       log: appendLog,
@@ -309,6 +318,8 @@ async function main(): Promise<void> {
       timestampFormat: fileTimestampFormat(NodePath.join(configDir, TIMESTAMP_FORMAT_FILE)),
       effortDisplay: fileEffortDisplay(NodePath.join(configDir, EFFORT_DISPLAY_FILE)),
       workingSection: fileWorkingSection(NodePath.join(configDir, WORKING_SECTION_FILE)),
+      // Started for a machine the user named, it goes there, not to the Welcome page.
+      ...(targeted ? {} : { welcome: fileWelcome(NodePath.join(configDir, WELCOME_FILE)) }),
       projectFilter: fileProjectFilter(
         NodePath.join(configDir, PROJECT_FILTER_FILE),
         environmentId,

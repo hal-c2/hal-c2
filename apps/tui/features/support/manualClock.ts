@@ -96,6 +96,10 @@ export function manualClock(
   };
 }
 
+/** Runs `effect` with `clock` as its time. */
+export const runOnClock = <A, E>(effect: Effect.Effect<A, E>, clock: ManualClock): Promise<A> =>
+  Effect.runPromise(Effect.provideContext(effect, clock.services));
+
 /** Runs what the client starts on `clock`; its connection keeps the real one. */
 export const onClock = (runtime: TuiRuntime, clock: ManualClock): TuiRuntime =>
   new Proxy(runtime, {

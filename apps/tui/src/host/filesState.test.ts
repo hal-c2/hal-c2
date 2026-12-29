@@ -50,6 +50,40 @@ function viewerOf(file: TuiFileText | ((path: string) => TuiFileText | null)) {
   return { files, said, copied, written, listed, menus, state: () => state };
 }
 
+describe("a file sent in the thread", () => {
+  const sent = { name: "src/notes.md", text: "See [the app](src/app.ts)" };
+
+  it("is only read: no edit, no editor, no link and no path of the project's", async () => {
+    const { files, state, said, menus, written, listed } = viewerOf({
+      contents: START,
+      truncated: false,
+    });
+    files.dispatch("files.document", sent);
+    expect(state()).toMatchObject({ open: true, project: "", viewer: { path: "src/notes.md" } });
+    expect(files.target()).toBeNull();
+    for (const action of ["files.editor.open", "files.openInEditor", "files.links"])
+      files.dispatch(action, undefined);
+    await files.settled();
+    expect(state()?.viewer).toMatchObject({ path: "src/notes.md", editing: false });
+    expect(said.map(({ text }) => text)).toContain(
+      "A file sent in a message can't be edited here.",
+    );
+    expect([menus, written, listed]).toEqual([[], [], []]);
+    files.dispatch("files.back", undefined);
+    expect(state()?.open).toBe(false);
+  });
+
+  it("does not take the place of an edit begun while it was on its way", async () => {
+    const { files, state, said } = viewerOf({ contents: START, truncated: false });
+    files.dispatch("files.view", { path: "src/app.ts" });
+    await files.settled();
+    files.dispatch("files.editor.open", undefined);
+    files.dispatch("files.document", sent);
+    expect(state()?.viewer?.path).toBe("src/app.ts");
+    expect(said.at(-1)?.text).toBe("Close src/app.ts first: it has your edit.");
+  });
+});
+
 describe("a file opened alone", () => {
   const alone = { path: "src/app.ts", alone: true };
 
