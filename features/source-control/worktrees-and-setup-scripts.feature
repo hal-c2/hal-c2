@@ -982,14 +982,14 @@ Feature: Worktrees and setup scripts
     Then the temporary branch name still starts with "team/"
 
   # Upstream #35769: restored worktrees find pushed thread work on a non-origin remote.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Recreating a worktree recovers pushed work from the primary remote
     Given a thread's worktree and branch are gone and its only remote is "upstream"
     When the user restores the worktree
     Then the branch starts at its pushed tip on "upstream"
 
   # Upstream #25472: setup scripts complete with shell line editors.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A Bash line editor lets worktree setup finish
     Given the worktree uses Bash with a multiline command editor enabled
     When its multiline setup script succeeds
@@ -1003,7 +1003,7 @@ Feature: Worktrees and setup scripts
     Then the branches become "feat/search", "feat/search-1" and "feat/search-2" in some order
 
   # Upstream #31882: setup script output no longer shows stray bytes of escape sequences.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Setup output omits terminal control sequences
     Given a setup script uses cursor save and restore and curly underline formatting
     When the user reads its output

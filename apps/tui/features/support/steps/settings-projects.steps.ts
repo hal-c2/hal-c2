@@ -44,6 +44,7 @@ step(
       current: true,
       removable: false,
       extendable: false,
+      learned: [],
     };
     const environments = { list: async () => [here] } as unknown as Environments;
     ctx.hostOptions = { ...ctx.hostOptions, environments };

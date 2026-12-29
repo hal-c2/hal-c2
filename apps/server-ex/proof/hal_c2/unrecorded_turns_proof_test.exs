@@ -38,8 +38,8 @@ defmodule HalC2.UnrecordedTurnsProofTest do
     model: "unrecorded_turns.maude",
     module: "UNRECORDED-TURNS",
     check: "UNRECORDED-TURNS-PROPS",
-    # The deadlock search from init(4, true, empty) takes over 300 s alone on a fast
-    # machine, and a runner is several times slower.
+    # The searches from init(4, true, empty) take up to 350 s alone on a fast machine, and
+    # a runner is several times slower.
     timeout: 1_800_000,
     code: [
       {:exports, HalC2.Orchestration.Unrecorded},
@@ -249,7 +249,7 @@ defmodule HalC2.UnrecordedTurnsProofTest do
   # restarts at most `faults` times, and each provider turn ends once. A depth of 50 is past the
   # longest path at four faults, so each bounded search sees every state.
   @depth 50
-  @faults ~w(fail crash watch-crash restart)
+  @spent "UNRECORDED-TURNS-SPENT"
 
   # init(faults, a user's stop of r1, parts of the fix switched off, a goal, or a retry
   # past its window).
@@ -269,13 +269,15 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       refute_reachable(proof, unquote(init), "wrong", depth: @depth)
     end
 
-    # The longest search by far is a shard, which CI runs as a job of its own.
-    if init == "init(4, true, empty)" do
-      @tag shard: :four_faults
-    end
-
     test "nothing is left waiting, from #{init}", %{proof: proof} do
-      refute_deadlock(proof, unquote(init), "quiet", besides: @faults)
+      refute_deadlock(proof, unquote(init), "quiet", spent: @spent)
+    end
+  end
+
+  # The search above does see a run left waiting: with TurnWatch not trying again, one is.
+  test "without TurnWatch trying a refused end again, a run is left waiting", %{proof: proof} do
+    assert_raise ExUnit.AssertionError, ~r/gets stuck short of quiet/, fn ->
+      refute_deadlock(proof, "init(2, true, off(noRetry))", "quiet", spent: @spent)
     end
   end
 

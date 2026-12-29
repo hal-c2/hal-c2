@@ -15,6 +15,7 @@ import { parseThreadLink, type ThreadLink } from "../../threadLinks.ts";
 import { threadKey } from "../sidebarState.ts";
 import { isImageFile } from "../fileImage.ts";
 import { linkedFile, type FileLink } from "../styledText.ts";
+import type { Selection } from "../../sidebar.logic.ts";
 import { shellSummary } from "../../store.ts";
 import type { TuiConnectionState, TuiPageState } from "../host.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
@@ -245,6 +246,31 @@ export function createConversationFeature(kit: FeatureKit): Feature {
     kit.status("Thread opened.", "success");
   };
 
+  /**
+   * A thread opened while nobody could say where it is: once its MC is back and says there is
+   * no such thread, the user is taken back to what they had open, unless they left it already.
+   */
+  const leaveIfMissing = async (link: ThreadLink, back: Selection | null) => {
+    const asking = new AbortController();
+    const mine = {
+      from: here(),
+      end: () => {
+        look = null;
+        asking.abort();
+      },
+    };
+    look = mine;
+    const found = await kit.client
+      .findThread(link.threadId as ThreadId, link.environmentId, asking.signal)
+      .catch(() => "unanswered" as const);
+    if (look !== mine) return;
+    mine.end();
+    // A draft begun meanwhile is somewhere else too.
+    if (found !== "missing" || here() !== mine.from) return;
+    kit.store.leaveMissing(back);
+    kit.status("Thread no longer available.", "warning");
+  };
+
   const openThreadLink = (url: string): boolean => {
     const link = parseThreadLink(url);
     if (!link) return false;
@@ -265,10 +291,13 @@ export function createConversationFeature(kit: FeatureKit): Feature {
           : `Thread on another machine: ${away.label} can't be reached from here.`,
         "warning",
       );
-    } else if ((kit.state.get("connection") as TuiConnectionState).state === "reconnecting")
+    } else if ((kit.state.get("connection") as TuiConnectionState).state === "reconnecting") {
       // Nobody can say where it is now: it opens with what is held of it, and loads later.
+      const back = kit.store.getState().selection;
       kit.dispatch("thread.open", { key: threadKey(link.threadId), unlisted: true });
-    else void kit.track(lookForThread(link));
+      // Not tracked: the answer is as far away as the connection.
+      void leaveIfMissing(link, back);
+    } else void kit.track(lookForThread(link));
     return true;
   };
 

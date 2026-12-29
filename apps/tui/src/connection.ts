@@ -60,6 +60,7 @@ import {
   type UploadChatImageAttachment,
   type UserInputAttachments,
   type ServerConfig,
+  type ServerDirectEndpoint,
   type VcsListRefsResult,
   type VcsStatusResult,
   type VcsSwitchRefResult,
@@ -161,6 +162,7 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -178,6 +180,7 @@ import * as Socket from "effect/unstable/socket/Socket";
 import { createAttachmentImageCache } from "./attachmentImages.ts";
 import { makeTuiSettingsClient, type TuiSettingsClient, uploadToMc } from "./settingsClient.ts";
 import { FILES_ELSEWHERE, hostedHere, type LocalPath, thisMachineId } from "./thisMachine.ts";
+import { type McAddress, routeRank, type WalkFailure, walkRoutes } from "./routes.ts";
 import type { ImagePreview } from "@hal-c2/opentui-image";
 import {
   presentTuiShell,
@@ -232,17 +235,27 @@ export interface TuiOptions {
   readonly origin: string;
   /** Long-lived bearer token used for HTTP authorization on the connection. */
   readonly bearerToken: string;
-  /** Mint a fresh, fully-formed websocket URL (with a short-lived ticket). */
-  readonly mintSocketUrl: () => Promise<string>;
+  /** Mint a fresh, fully-formed websocket URL (with a short-lived ticket) at an address. */
+  readonly mintSocketUrl: (at: McAddress) => Promise<string>;
   /** File the Effect runtime logs to (Ink owns stdout, so never log there). */
   readonly logPath: string;
   /** Longest pause before the first retry after a drop (1 second); later ones back off from it. */
   readonly reconnectDelay?: Duration.Input;
   /**
-   * What the MC says of itself, read before every retry: one that came back on a protocol
-   * this client does not speak is not connected to until that changes.
+   * What the MC at an address says of itself, read before every retry and before another
+   * address is used: one on a protocol this client does not speak is not connected to until
+   * that changes, and one of another environment is not sent the session.
    */
-  readonly describe?: () => Promise<ExecutionEnvironmentDescriptor>;
+  readonly describe?: (at: McAddress) => Promise<ExecutionEnvironmentDescriptor>;
+  /**
+   * Every address of the environment, the nearest first, as they are now. A retry tries them
+   * all, and a connection over one moves to a nearer one that answers. Only `origin` without.
+   */
+  readonly routes?: () => ReadonlyArray<McRoute>;
+  /** Called with the address of each connection before anything uses it. */
+  readonly onRoute?: (at: McRoute) => void;
+  /** Called with the addresses the MC reports over a connection. */
+  readonly onEndpoints?: (at: McRoute, endpoints: ReadonlyArray<ServerDirectEndpoint>) => void;
   /** The MC's environment id from its descriptor; a protocol-3 session addresses it. */
   readonly environmentId: string;
   /** The MC's wire protocol from its descriptor. */
@@ -262,6 +275,14 @@ const TUI_LABEL = "HAL-C2";
 const RECONNECT_DELAY = Duration.seconds(1);
 /** A connection that held this long was a good one: the waits start over after it. */
 const STEADY_AFTER_MS = 30_000;
+/** How often a connection looks for a nearer address. */
+const NEARER_EVERY_MS = 60_000;
+/** The longest a nearer address that keeps silent goes unasked, up from two minutes. */
+const NEARER_AT_MOST_MS = 30 * 60_000;
+/** How long the connection left for a nearer one stays, and how often it is looked at after that. */
+const HANDOVER_MS = 60_000;
+/** The longest it stays for a command that is still running, such as a push with a long hook. */
+const HANDOVER_AT_MOST_MS = 60 * 60_000;
 
 /** Trim a free-text field, returning a branded value or null when empty. */
 const toNullableTrimmed = (value: string | null) => {
@@ -429,6 +450,34 @@ const attemptError = (error: unknown): ConnectionAttemptError => {
   });
 };
 
+/** An address of the environment; a lower `rank` is nearer. */
+export interface McRoute extends McAddress {
+  readonly rank: number;
+}
+
+/** A session with what it was opened over: an address, or the home MC's session. */
+interface Opened {
+  readonly session: RpcSession;
+  readonly prepared: Option.Option<PreparedConnection>;
+  readonly scope: Scope.Closeable;
+  readonly at?: McRoute;
+  readonly over?: RpcSession;
+}
+
+/**
+ * Why no address could be used. A session the MC turned down waits for the user, unless an
+ * address that signs in with another one may still answer.
+ */
+const walkError = (failures: WalkFailure<McRoute, ConnectionAttemptError>) => {
+  const passing = failures.filter(({ error }) => error._tag === "ConnectionTransientError");
+  const blocked = failures.find(
+    ({ route, error }) =>
+      error._tag === "ConnectionBlockedError" &&
+      !passing.some((other) => other.route.bearerToken !== route.bearerToken),
+  );
+  return (blocked ?? passing[0] ?? failures[0]!).error;
+};
+
 /**
  * A minimal {@link EnvironmentSupervisor} for the TUI. It maintains a single
  * connection to the MC, re-minting a fresh websocket URL on every (re)connect
@@ -439,6 +488,9 @@ const attemptError = (error: unknown): ConnectionAttemptError => {
  * Failed attempts back off (`retryDelay`). One the MC turned down is "blocked": a protocol
  * this client does not speak is only looked at again, and a refused session waits for the
  * user (`retryNow`, or pairing again).
+ *
+ * The MC is only sent the session after it named its environment: at the first attempt the
+ * caller has just asked it, and every later one asks again (`describe`).
  */
 export const makeTuiSupervisor = (
   options: Omit<TuiOptions, "logPath" | "via">,
@@ -446,7 +498,8 @@ export const makeTuiSupervisor = (
 ) =>
   Effect.gen(function* () {
     const factory = yield* RpcSessionFactory;
-    const { origin } = options;
+    const { origin, bearerToken } = options;
+    const start: McRoute = { origin, bearerToken, rank: routeRank(origin) };
     const environmentId = EnvironmentId.make(options.environmentId);
 
     const target = new PrimaryConnectionTarget({
@@ -468,10 +521,11 @@ export const makeTuiSupervisor = (
     /** Set while a failed connection waits for its next attempt; completing it ends the wait. */
     let waiting: Deferred.Deferred<void> | null = null;
 
-    const connected = (session: RpcSession) =>
+    const connected = ({ session, prepared }: Opened) =>
       Effect.gen(function* () {
         connectedAt = yield* Clock.currentTimeMillis;
         generation += 1;
+        yield* SubscriptionRef.set(preparedRef, prepared);
         yield* SubscriptionRef.set(sessionRef, Option.some(session));
         yield* SubscriptionRef.set(stateRef, {
           ...CONNECTING_STATE,
@@ -480,66 +534,188 @@ export const makeTuiSupervisor = (
           attempt,
           generation,
         });
-        // `closed` fails when the socket drops; that unwinds the attempt's scope.
-        return yield* session.closed;
+      });
+
+    /** Opens a session in a scope of its own, which ends with the attempt's at the latest. */
+    const opening = <R>(open: Effect.Effect<Omit<Opened, "scope">, unknown, R>) =>
+      Effect.gen(function* () {
+        const scope = yield* Scope.fork(yield* Effect.scope);
+        const opened = yield* open.pipe(
+          Scope.provide(scope),
+          Effect.onError(() => Scope.close(scope, Exit.void)),
+        );
+        return { ...opened, scope };
+      });
+
+    /** Closes a connection that was left, once what was asked over it is answered. */
+    const leaving = ({ session, scope }: Opened) =>
+      Effect.gen(function* () {
+        for (let waited = 0; waited < HANDOVER_AT_MOST_MS; waited += HANDOVER_MS) {
+          yield* Effect.sleep(HANDOVER_MS);
+          if (!session.busy?.()) break;
+        }
+        yield* Scope.close(scope, Exit.void);
+      });
+
+    /**
+     * Holds a connection until it closes. One `successor` opens takes its place without a
+     * gap: consumers move to the new session, and the old one closes behind them.
+     */
+    const holding = <R>(
+      first: Opened,
+      successor: (held: Opened) => Effect.Effect<Opened, never, R>,
+    ) =>
+      Effect.gen(function* () {
+        for (let held = first; ;) {
+          yield* connected(held);
+          // `closed` fails when the socket drops; that unwinds the attempt's scope.
+          const next = yield* Effect.raceFirst(held.session.closed, successor(held));
+          yield* Effect.forkScoped(leaving(held));
+          held = next;
+        }
+      });
+
+    const routes = () => {
+      const known = options.routes?.() ?? [];
+      return known.length > 0 ? known : [start];
+    };
+
+    /** The protocol of the MC at an address, once it said it is this environment's. */
+    const check = (at: McRoute) =>
+      Effect.gen(function* () {
+        const { describe } = options;
+        if (describe === undefined) return options.orchestrationProtocolVersion;
+        const said = yield* Effect.tryPromise({ try: () => describe(at), catch: attemptError });
+        if (said.environmentId !== environmentId) {
+          return yield* new ConnectionTransientError({
+            reason: "endpoint-unavailable",
+            detail: `Another environment now answers at ${at.origin}.`,
+          });
+        }
+        const blocked = orchestrationProtocolCompatibilityError(said);
+        if (blocked !== null) return yield* blocked;
+        return said.orchestrationProtocolVersion;
+      });
+
+    /** When a nearer address that was silent is asked again, by origin, and the wait after that. */
+    const quiet = new Map<string, { readonly until: number; readonly wait: number }>();
+
+    const openAt = (at: McRoute, protocol: number | undefined) =>
+      opening(
+        Effect.gen(function* () {
+          const socketUrl = yield* Effect.tryPromise({
+            try: () => options.mintSocketUrl(at),
+            catch: (cause) => cause,
+          });
+          const prepared: PreparedConnection = {
+            environmentId,
+            label: TUI_LABEL,
+            httpBaseUrl: at.origin,
+            socketUrl,
+            httpAuthorization: { _tag: "Bearer", token: at.bearerToken },
+            target,
+            ...(protocol === undefined ? {} : { orchestrationProtocolVersion: protocol }),
+          };
+          const session = yield* factory.connect(prepared);
+          yield* session.ready;
+          quiet.delete(at.origin);
+          options.onRoute?.(at);
+          const { onEndpoints } = options;
+          if (onEndpoints !== undefined) {
+            // Each whole config the MC sends says its addresses as they are then.
+            yield* session.subscribeServerConfig({}).pipe(
+              Stream.runForEach((event) =>
+                Effect.sync(() => {
+                  const reported = event.type === "snapshot" && event.config.directEndpoints;
+                  if (reported) onEndpoints(at, reported);
+                }),
+              ),
+              Effect.ignoreCause,
+              Effect.forkScoped,
+            );
+          }
+          return { session, prepared: Option.some(prepared), at };
+        }),
+      ).pipe(Effect.mapError(attemptError));
+
+    /** A connection over a nearer address than the one in use, whenever one answers. */
+    const nearer = ({ at }: Opened) =>
+      Effect.gen(function* () {
+        if (options.routes === undefined) return yield* Effect.never;
+        for (;;) {
+          yield* Effect.sleep(NEARER_EVERY_MS);
+          const now = yield* Clock.currentTimeMillis;
+          const due = routes().filter(
+            ({ origin, rank }) =>
+              rank < at!.rank && origin !== at!.origin && now >= (quiet.get(origin)?.until ?? 0),
+          );
+          const walked = yield* Effect.result(walkRoutes(due, { probe: check, use: openAt }));
+          if (walked._tag === "Success") return walked.success;
+          for (const { route } of walked.failure) {
+            const wait = Math.min(
+              (quiet.get(route.origin)?.wait ?? NEARER_EVERY_MS) * 2,
+              NEARER_AT_MOST_MS,
+            );
+            quiet.set(route.origin, { until: now + wait, wait });
+          }
+        }
       });
 
     const runConnection = Effect.gen(function* () {
-      let protocol = options.orchestrationProtocolVersion;
-      const { describe } = options;
-      if (describe !== undefined && (generation > 0 || attempt > 1)) {
-        const descriptor = yield* Effect.tryPromise({ try: describe, catch: (cause) => cause });
-        const blocked = orchestrationProtocolCompatibilityError(descriptor);
-        if (blocked !== null) return yield* blocked;
-        protocol = descriptor.orchestrationProtocolVersion;
-      }
-      const socketUrl = yield* Effect.tryPromise({
-        try: () => options.mintSocketUrl(),
-        catch: (cause) => cause,
-      });
-      const prepared: PreparedConnection = {
-        environmentId,
-        label: TUI_LABEL,
-        httpBaseUrl: origin,
-        socketUrl,
-        httpAuthorization: { _tag: "Bearer", token: options.bearerToken },
-        target,
-        ...(protocol === undefined ? {} : { orchestrationProtocolVersion: protocol }),
-      };
-      yield* SubscriptionRef.set(preparedRef, Option.some(prepared));
-      const session = yield* factory.connect(prepared);
-      yield* session.ready;
-      return yield* connected(session);
+      const first =
+        generation === 0 && attempt === 1
+          ? yield* openAt(start, options.orchestrationProtocolVersion)
+          : yield* walkRoutes(routes(), {
+              probe: check,
+              use: openAt,
+              ends: (error) =>
+                error._tag === "ConnectionBlockedError" && error.reason === "unsupported",
+            }).pipe(Effect.mapError(walkError));
+      return yield* holding(first, nearer);
     });
 
     // A cluster member: a session for this environment over each of the home MC's.
-    const followConnection = (via: EnvironmentSupervisor["Service"]) =>
-      Effect.gen(function* () {
-        const current = yield* SubscriptionRef.get(via.session);
-        const homeSession = Option.isSome(current)
-          ? current.value
-          : yield* SubscriptionRef.changes(via.session).pipe(
-              Stream.filter(Option.isSome),
-              Stream.map((value) => value.value),
-              Stream.runHead,
-              Effect.map(Option.getOrThrow),
-            );
-        const homePrepared = yield* SubscriptionRef.get(via.prepared);
-        if (Option.isSome(homePrepared)) {
-          yield* SubscriptionRef.set(
-            preparedRef,
-            Option.some({ ...homePrepared.value, environmentId, target }),
-          );
-        }
-        if (homeSession.forEnvironment === undefined) {
-          return yield* Effect.fail(new Error("the MC does not reach other environments"));
-        }
-        const session = yield* homeSession
-          .forEnvironment(environmentId)
-          .pipe(Effect.raceFirst(homeSession.closed));
-        yield* session.ready;
-        return yield* connected(session);
+    const followConnection = (via: EnvironmentSupervisor["Service"]) => {
+      const homeSessions = SubscriptionRef.changes(via.session).pipe(
+        Stream.filter(Option.isSome),
+        Stream.map((value) => value.value),
+      );
+      const nextHome = (last?: RpcSession) =>
+        homeSessions.pipe(
+          Stream.filter((session) => session !== last),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+      const openOver = (homeSession: RpcSession) =>
+        opening(
+          Effect.gen(function* () {
+            const homePrepared = yield* SubscriptionRef.get(via.prepared);
+            const prepared = Option.map(homePrepared, (home) => ({
+              ...home,
+              environmentId,
+              target,
+            }));
+            if (homeSession.forEnvironment === undefined) {
+              return yield* Effect.fail(new Error("the MC does not reach other environments"));
+            }
+            const session = yield* homeSession
+              .forEnvironment(environmentId)
+              .pipe(Effect.raceFirst(homeSession.closed));
+            yield* session.ready;
+            return { session, prepared, over: homeSession };
+          }),
+        );
+      return Effect.gen(function* () {
+        const first = yield* openOver(yield* nextHome());
+        // Home moved to a nearer address: so does this. One that cannot waits for the old to close.
+        return yield* holding(first, ({ over }) =>
+          nextHome(over).pipe(
+            Effect.flatMap(openOver),
+            Effect.catchCause(() => Effect.never),
+          ),
+        );
       });
+    };
 
     // What a member cannot wait out: home reconnecting, or a machine of the cluster coming back.
     const homeNews =
@@ -1291,8 +1467,12 @@ interface WarmThread extends WarmSubscriptionRef<EnvironmentThreadState> {
 /** Number of recently-viewed threads whose live state we keep warm (LRU). */
 const THREAD_WARM_LIMIT = 8;
 
-/** `own` is false for another machine of the cluster, reached through the MC at `origin`. */
-export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): TuiClient {
+/** `own` is false for another machine of the cluster, reached through the MC now at `origin`. */
+export function makeTuiClient(
+  runtime: TuiRuntime,
+  origin: () => string = () => "",
+  own = true,
+): TuiClient {
   const attachmentImages = createAttachmentImageCache();
   // oxlint-disable-next-line hal-c2/no-global-process-runtime -- @hal-c2/shared/hostProcess imports node:sea, which the Bun-run TUI lacks.
   const hostPlatform = process.platform;
@@ -1740,7 +1920,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         .catch((error: unknown) => {
           throw uploadAddressError(error);
         });
-      await uploadToMc(new URL(relativeUrl, origin || undefined), await read(), file.mimeType);
+      await uploadToMc(new URL(relativeUrl, origin() || undefined), await read(), file.mimeType);
       return attachmentId;
     },
 
@@ -2101,7 +2281,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       ]);
       if (!config) return { problem: FILES_ELSEWHERE };
       const theirs = config.environment.platform.machineId;
-      if (!hostedHere({ ours, theirs, own, origin })) return { problem: FILES_ELSEWHERE };
+      if (!hostedHere({ ours, theirs, own, origin: origin() })) return { problem: FILES_ELSEWHERE };
       if (environmentId === undefined) return { path };
       const answer = await runtime
         .runPromise(
@@ -2253,7 +2433,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           }).pipe(
             Effect.map((result) => {
               try {
-                return new URL(result.relativeUrl, origin || undefined).toString();
+                return new URL(result.relativeUrl, origin() || undefined).toString();
               } catch {
                 return result.relativeUrl;
               }

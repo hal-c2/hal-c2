@@ -238,7 +238,7 @@ Feature: Linking pull requests to threads
     Then "Cart totals" stays linked to pull request 42
 
   # Upstream #17365: pull request links stay while a reconnect changes the thread's details
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A linked pull request stays shown through a reconnect
     Given "Cart totals" is linked to pull request 42
     When the client reconnects and the thread's title or status has changed meanwhile
@@ -246,7 +246,7 @@ Feature: Linking pull requests to threads
 
   # Upstream #22832: a draft marked ready, or ready turned back to draft, changes nothing else
   # about the pull request, and the sidebar kept showing the old status.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: The sidebar shows a linked pull request leaving draft
     Given "Cart totals" is linked to pull request 42, a draft
     When pull request 42 is marked ready for review

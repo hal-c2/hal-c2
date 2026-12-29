@@ -41,6 +41,7 @@ import {
   type Palette,
 } from "../theme.ts";
 import { scopeNames } from "./projectCheckouts.ts";
+import { pullRequestMark } from "./sidebarPullRequest.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
 import { drawnLabel } from "./textDirection.ts";
 
@@ -369,6 +370,18 @@ function rowLines(
   const trailing = idle ? time : threadStatusText(status, workNowMs);
   const trailingFg = idle ? palette.dim : ansi(status.color);
   const threadTitle = (room: number) => padClip(drawnLabel(row.thread.title, room), room);
+  const pullRequest = pullRequestMark(row.thread.pullRequests, palette);
+  /** The title in `room` cells, with the pull request at the end of what a short one leaves. */
+  const titleLine = (room: number) => {
+    const ending = pullRequest === null ? "" : ` ${pullRequest.text}`;
+    if (!pullRequest || Bun.stringWidth(row.thread.title) + ending.length > room) {
+      return [chunk(threadTitle(room), { fg: palette.text })];
+    }
+    return [
+      chunk(threadTitle(room - ending.length), { fg: palette.text }),
+      chunk(ending, { fg: pullRequest.fg }),
+    ];
+  };
   // Under the title, in words: a mark alone would not say what the machine is short of.
   const heavy = heavyUseWords(row.thread.heavyUse);
   const heavyLines = (indent: number, width = innerWidth) =>
@@ -389,7 +402,7 @@ function rowLines(
         chunk("  "),
         dot,
         chunk(` ${markText}`, { fg: palette.dim }),
-        chunk(threadTitle(Math.max(1, room)), { fg: palette.text }),
+        ...titleLine(Math.max(1, room)),
         chunk(` ${trailing}`, { fg: trailingFg }),
       ),
       ...heavyLines(6),
@@ -402,7 +415,7 @@ function rowLines(
         marker,
         dot,
         chunk(` ${markText}`, { fg: palette.dim }),
-        chunk(threadTitle(titleBudget), { fg: palette.text }),
+        ...titleLine(titleBudget),
         chunk(` ${time}`, { fg: palette.dim }),
       ),
       ...heavyLines(4),
@@ -413,8 +426,10 @@ function rowLines(
   const { projectTitle } = row;
   const { branch } = row.thread;
   // "project · branch" sits under the title, two cells past the dot. The project keeps at most
-  // half the line and the branch takes the rest, losing its middle as the desktop's does.
-  const detailWidth = Math.max(1, contentWidth - 4);
+  // half the line and the branch takes the rest, losing its middle as the desktop's does. The
+  // thread's pull request ends the line.
+  const ending = pullRequest === null ? "" : ` ${clip(pullRequest.text, contentWidth - 5)}`;
+  const detailWidth = Math.max(1, contentWidth - 4 - ending.length);
   const project = branch ? clip(projectTitle, Math.floor(detailWidth / 2)) : projectTitle;
   const branchBudget = detailWidth - Bun.stringWidth(project) - 3;
   const detail = branch
@@ -430,7 +445,10 @@ function rowLines(
       chunk(threadTitle(textBudget), { fg: palette.text, bold: true }),
       chunk(` ${trailing}`, { fg: trailingFg }),
     ),
-    styled(chunk(`    ${padClip(detail, detailWidth)}`, { fg: palette.dim })),
+    styled(
+      chunk(`    ${padClip(detail, detailWidth)}`, { fg: palette.dim }),
+      ...(pullRequest ? [chunk(ending, { fg: pullRequest.fg })] : []),
+    ),
     ...heavyLines(4, contentWidth),
     styled(),
   ];
