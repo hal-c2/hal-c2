@@ -5683,7 +5683,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     fields = if "content" in cleared, do: Map.put_new(fields, "output", ""), else: fields
 
     status =
-      if entry.done and NativeSubagent.cut_short?(sub, native), do: "interrupted", else: status
+      if Map.get(entry, :done, false) and NativeSubagent.cut_short?(sub, native),
+        do: "interrupted",
+        else: status
 
     {call, images} = child_images(call, type, changed["content"], sub.child)
     fields = Map.merge(fields, images)
