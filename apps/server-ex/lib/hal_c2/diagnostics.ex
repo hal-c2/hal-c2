@@ -1132,6 +1132,33 @@ defmodule HalC2.Diagnostics do
     _ -> nil
   end
 
+  @doc """
+  The machine's load over the last minute, to a tenth, or nil where the system does not say,
+  and its CPU count.
+  """
+  # Reviewed: a constant path; `:host_root` is a test's.
+  # sobelow_skip ["Traversal.FileModule"]
+  @spec load() :: {float | nil, pos_integer}
+  def load do
+    text =
+      case :os.type() do
+        {:unix, :darwin} -> HalC2.Command.run("sysctl", ["-n", "vm.loadavg"], timeout: 2_000)
+        _ -> File.read(Path.join(host_root(), "proc/loadavg"))
+      end
+
+    text =
+      case text do
+        {:ok, %{stdout: out}} -> String.trim_leading(out, "{ ")
+        {:ok, out} -> out
+        _ -> ""
+      end
+
+    case Float.parse(text) do
+      {load, _} -> {Float.round(load, 1), processors()}
+      :error -> {nil, processors()}
+    end
+  end
+
   # The CPU use and count of the machine, or of what a cgroup's limit leaves of it.
   defp cpu(nil), do: {cpu_utilization(), processors()}
 
