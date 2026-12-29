@@ -51,7 +51,8 @@ defmodule HalC2.ThreadOrganizationPropTest do
   Archiving or settling an idle thread, or a turn's end settling it, stops
   every provider session it has, saying "Thread archived." or "Thread settled.", and
   leaves no runtime of it running; the session's stop is an outcome only, so a settled
-  thread stays settled.
+  thread stays settled. Deleting a thread stops every session it has and its runtime as
+  well, a session whose record says it failed included (upstream #34199).
 
   A snooze carries a command id, and the MC can stop while it is recorded: inside the
   store's transaction, which leaves nothing, or after the commit and before its
@@ -293,6 +294,10 @@ defmodule HalC2.ThreadOrganizationPropTest do
         ) ++
         if(running == [], do: [], else: [{6, {:call, __MODULE__, :interrupt, [oneof(running)]}}]) ++
         if(ran == [], do: [], else: [{3, {:call, __MODULE__, :archive_waiting, [oneof(ran)]}}]) ++
+        if(finished == [],
+          do: [],
+          else: [{2, {:call, __MODULE__, :delete_failed, [oneof(finished)]}}]
+        ) ++
         if(delegating == [],
           do: [],
           else: [
@@ -340,6 +345,9 @@ defmodule HalC2.ThreadOrganizationPropTest do
   # with no turn running, which boot recovery would end.
   def precondition(%{threads: threads}, {:call, _, fun, [tid, _]}) when fun in [:send, :wake],
     do: match?(%{running: false, status: s} when s != :deleted, threads[tid])
+
+  def precondition(%{threads: threads}, {:call, _, :delete_failed, [tid]}),
+    do: match?(%{status: s, ran: true} when s != :deleted, threads[tid])
 
   def precondition(%{threads: threads}, {:call, _, :decide, [tid, _]}),
     do: match?(%{status: s} when s != :deleted, threads[tid])
@@ -482,7 +490,9 @@ defmodule HalC2.ThreadOrganizationPropTest do
   defp organized(thread, fun, _) when fun in [:visit, :mark_unread], do: thread
 
   defp organized(thread, :unarchive, _), do: %{thread | status: :live}
-  defp organized(thread, :delete, _), do: %{thread | status: :deleted, running: false}
+
+  defp organized(thread, fun, _) when fun in [:delete, :delete_failed],
+    do: %{thread | status: :deleted, running: false}
 
   # A message brings the thread back: no override, no snooze, and when it was settled,
   # a record of when it was unsettled.
@@ -727,7 +737,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
     do: ["archivedAt"]
 
   defp fresh(%{status: :deleted}, :delete, _), do: []
-  defp fresh(_thread, :delete, _), do: ["deletedAt"]
+  defp fresh(_thread, fun, _) when fun in [:delete, :delete_failed], do: ["deletedAt"]
 
   defp fresh(thread, fun, _) when fun in [:send, :wake],
     do: if(thread.override == "settled", do: ["unsettledAt"], else: [])
@@ -827,6 +837,13 @@ defmodule HalC2.ThreadOrganizationPropTest do
         do: [{tid, released?(tid, before[tid], now[tid], "Thread archived.")} | checks],
         else: checks
 
+    # A deleted thread holds no session and no runtime either, whatever its session's
+    # record said.
+    checks =
+      if fun in [:delete, :delete_failed] and expected == :ok,
+        do: [{tid, let_go?(tid, now[tid])} | checks],
+        else: checks
+
     # So does one settled, by the user, the MC or the end of its turn: its live session
     # stops saying why, and the session's stop, an outcome only, leaves it settled.
     checks =
@@ -909,11 +926,17 @@ defmodule HalC2.ThreadOrganizationPropTest do
         end
       end)
 
-    runtime? =
-      Enum.any?(Registry.lookup(HalC2.Codex.Registry, tid), fn {pid, _} -> Process.alive?(pid) end)
-
-    stopped? and not runtime?
+    stopped? and not runtime?(tid)
   end
+
+  defp let_go?(tid, now),
+    do:
+      Enum.all?(now.sessions, fn {_, {status, _}} -> status == "stopped" end) and
+        not runtime?(tid)
+
+  defp runtime?(tid),
+    do:
+      Enum.any?(Registry.lookup(HalC2.Codex.Registry, tid), fn {pid, _} -> Process.alive?(pid) end)
 
   # The real thread's organization against the model: its values, which stamps are
   # set, the stamps the command did not set anew kept from before, and a sidebar row
@@ -1178,6 +1201,26 @@ defmodule HalC2.ThreadOrganizationPropTest do
 
   def unarchive(tid), do: organize(tid, "thread.unarchive")
   def delete(tid), do: organize(tid, "thread.delete")
+
+  # A thread whose session's record says it failed, as one from T3 Code can, while its
+  # runtime lives on, is deleted.
+  def delete_failed(tid) do
+    observe(fn ->
+      failed = %{"s" => %{"status" => "error", "lastError" => "The provider failed."}}
+
+      {:ok, _} =
+        HalC2.Streams.commit(
+          tid,
+          :thread,
+          for(
+            session <- StreamState.list(current(tid), "provider-session"),
+            do: {"provider-session", session["id"], failed}
+          )
+        )
+
+      Orchestration.dispatch(%{"type" => "thread.delete", "threadId" => tid})
+    end)
+  end
 
   # Sent as `Settlement` sends it: judged on the row as it is now.
   def auto_settle(tid) do
