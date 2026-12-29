@@ -360,7 +360,7 @@ Feature: Forking threads and merging work back
     Then "Disconnect agent session" is not offered
 
   # Upstream #23753: a merge back or disconnect that failed showed nothing; it now shows the error, and a retry clears it.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A lineage action that fails says why
     Given the MC rejects the next attempt to <action> "Try Stripe"
     When the user chooses to <action> "Try Stripe"

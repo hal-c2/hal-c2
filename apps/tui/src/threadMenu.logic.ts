@@ -15,6 +15,8 @@ export type ThreadContextMenuAction =
   | "woke-dismiss"
   | "mark-unread"
   | "rename"
+  | "regenerate-title"
+  | "merge-back"
   | "details"
   | "copy-path"
   | "copy-branch"
@@ -29,6 +31,7 @@ export type ThreadContextMenuAction =
 export const FIND_IN_THREAD_LABEL = "Find in thread";
 export const MOVE_THREAD_LABEL = "Move to another machine…";
 export const DETAILS_MENU_LABEL = "Thread details…";
+export const MERGE_BACK_LABEL = "Merge back into its source…";
 export const AUTO_SETTLE_MENU_LABEL = "Auto-settle behavior…";
 
 export function buildThreadContextMenuItems(input: {
@@ -51,6 +54,10 @@ export function buildThreadContextMenuItems(input: {
   readonly canMove?: boolean;
   /** The thread's machine says what its directories take (`threadDirectories`). */
   readonly hasDetails?: boolean;
+  /** The thread's machine makes titles anew; `making` while it does. */
+  readonly regenerateTitle?: "offered" | "making" | null;
+  /** The thread is a fork, so what it did can go to the thread it came from. */
+  readonly isFork?: boolean;
   /** The menu is the open thread's title's, so it can find text in the thread. */
   readonly canFind?: boolean;
 }): ReadonlyArray<ContextMenuItem<ThreadContextMenuAction>> {
@@ -83,6 +90,16 @@ export function buildThreadContextMenuItems(input: {
       label: "Rename thread",
       separatorBefore: input.settlementSupported || input.autoSettleOptOutSupported === true,
     },
+    ...(input.regenerateTitle
+      ? [
+          {
+            id: "regenerate-title" as const,
+            label: input.regenerateTitle === "making" ? "Regenerating title…" : "Regenerate title",
+            disabled: input.regenerateTitle === "making",
+          },
+        ]
+      : []),
+    ...(input.isFork ? [{ id: "merge-back" as const, label: MERGE_BACK_LABEL }] : []),
     ...snooze,
     ...(input.woke ? [{ id: "woke-dismiss" as const, label: "Dismiss woke" }] : []),
     ...(input.canMarkUnread ? [{ id: "mark-unread" as const, label: "Mark unread" }] : []),

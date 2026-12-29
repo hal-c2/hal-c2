@@ -16,7 +16,12 @@ import { clip } from "../format.ts";
 import { limitedRun } from "../limitedThread.ts";
 import type { Row } from "../sidebar.logic.ts";
 import { mayBeSnoozed, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
-import { organizeProjects, type ProjectPinning, projectScopes } from "./projectCheckouts.ts";
+import {
+  organizeProjects,
+  type ProjectPinning,
+  projectScopes,
+  threadMachineId,
+} from "./projectCheckouts.ts";
 import { type Store } from "../store.ts";
 import { threadLink, threadReference } from "../threadLinks.ts";
 import type { TimestampFormat } from "../timestampFormat.ts";
@@ -27,6 +32,8 @@ import {
   FIND_IN_THREAD_LABEL,
   type ThreadContextMenuAction,
 } from "../threadMenu.logic.ts";
+import { forkSource, MERGE_BACK_ACTION } from "./features/mergeBack.ts";
+import { REGENERATE_TITLE_ACTION, regeneratesTitles } from "./features/threadTitles.ts";
 import { HEAVY_STOP_ACTION } from "./heavyRuns.ts";
 import type { TuiMode, TuiSize } from "./layoutState.ts";
 import type { PaletteCommand } from "./paletteState.ts";
@@ -95,6 +102,8 @@ export interface ThreadActionsContext {
   readonly size: () => TuiSize;
   /** The rows the sidebar shows now (for the menu's section-aware items). */
   readonly rows: () => ReadonlyArray<Row>;
+  /** A new try takes back the error `key`'s last one left; the result says why this one failed. */
+  readonly attempt: (key: string) => (error: string) => void;
   readonly setMode: (mode: TuiMode) => void;
   /** The mode to return to when a menu or prompt closes. */
   readonly restingMode: () => TuiMode;
@@ -182,10 +191,15 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       ?.workspaceRoot ||
     null;
 
-  const report = (promise: Promise<unknown>, success: string, failure: string) => {
+  const report = (
+    promise: Promise<unknown>,
+    success: string,
+    failure: string,
+    failed = (text: string) => store.setStatus(text, "error"),
+  ) => {
     void promise.then(
       () => store.setStatus(success, "success"),
-      (error: unknown) => store.setStatus(`${failure}: ${errorText(error)}`, "error"),
+      (error: unknown) => failed(`${failure}: ${errorText(error)}`),
     );
   };
 
@@ -293,6 +307,13 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       canFind: find && ctx.canFind(),
       hasDetails: hasDetails(thread),
       heavyStop: ctx.heavyStop?.(thread) ?? null,
+      regenerateTitle:
+        ctx.facts && regeneratesTitles(ctx.facts, machineIdOf(thread))
+          ? thread.titleRegeneration == null
+            ? "offered"
+            : "making"
+          : null,
+      isFork: forkSource(thread) !== null,
     });
     menuAt = { x, y, threadId: thread.id };
     showMenu(thread, items, menuAt, null);
@@ -332,8 +353,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
   };
 
   /** The machine a thread is on; undefined on this one. */
-  const machineIdOf = (thread: TuiThreadShell) =>
-    store.getState().shell?.projects.find(({ id }) => id === thread.projectId)?.machineId;
+  const machineIdOf = (thread: TuiThreadShell) => threadMachineId(store.getState().shell, thread);
   const hasDetails = (thread: TuiThreadShell) =>
     ctx.facts !== undefined && saysDirectories(ctx.facts, machineIdOf(thread));
 
@@ -483,6 +503,10 @@ export function createThreadActions(ctx: ThreadActionsContext) {
           threadKey: threadKey(thread.id),
           title: thread.title,
         });
+      case "regenerate-title":
+        return ctx.dispatch(REGENERATE_TITLE_ACTION, { key: threadKey(thread.id) });
+      case "merge-back":
+        return ctx.dispatch(MERGE_BACK_ACTION, { key: threadKey(thread.id) });
       case "details":
         return openDetails(thread);
       case "copy-path": {
@@ -936,8 +960,11 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       }
       case "thread.stop": {
         const thread = threadFromPayload(payload);
-        if (thread)
-          report(client.stopSession(thread.id as never), "Session stopped.", "Stop failed");
+        if (thread) {
+          const failed = ctx.attempt(`thread.stop:${thread.id}`);
+          store.setStatus("Stopping the session…");
+          report(client.stopSession(thread.id as never), "Session stopped.", "Stop failed", failed);
+        }
         return true;
       }
       case "thread.retry-workspace": {

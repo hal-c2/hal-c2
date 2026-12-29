@@ -549,6 +549,7 @@ export function createHost(given: HostOptions): Host {
     },
     pick: (request) => composer!.pick(request),
     copy: (text) => options.copyToClipboard?.(text) === true,
+    fail: (text) => store.setStatus(text, "error"),
     say: (text, kind) => store.setStatus(text, kind),
   });
 
@@ -628,6 +629,7 @@ export function createHost(given: HostOptions): Host {
       pluginParts.listed,
       next.workingShelf,
       next.projectFolders ? next.closedFolders : null,
+      next.projectOrder,
     );
 
   // Republish a key only when what it is derived from changed, so bindings
@@ -887,6 +889,7 @@ export function createHost(given: HostOptions): Host {
       prev.projectScopeIds !== next.projectScopeIds ||
       prev.workingShelf !== next.workingShelf ||
       prev.projectFolders !== next.projectFolders ||
+      prev.projectOrder !== next.projectOrder ||
       prev.closedFolders !== next.closedFolders ||
       prev.focusedFolder !== next.focusedFolder
     ) {
@@ -993,12 +996,18 @@ export function createHost(given: HostOptions): Host {
     !composer?.draft()
       ? "diff"
       : "compose";
-  /** The draft's sidebar row: only a draft with a project and content is listed. */
+  /**
+   * The draft's sidebar row: only a draft with a project and content is listed, until the
+   * thread it becomes is.
+   */
   const sidebarDraft = () => {
     const draft = composer?.draft();
-    return draft?.projectId
-      ? { draftId: draft.draftId, projectId: draft.projectId, listed: draft.hasContent }
-      : null;
+    if (!draft?.projectId) return null;
+    const made =
+      draft.threadId !== null &&
+      store.getState().shell?.threads.some(({ id }) => id === draft.threadId) === true;
+    const listed = draft.hasContent && !made;
+    return { draftId: draft.draftId, projectId: draft.projectId, listed };
   };
 
   /** The thread whose conversation is on screen, the one find works on. */
@@ -2469,6 +2478,7 @@ export function createHost(given: HostOptions): Host {
     facts: machineFacts,
     after,
     pinning,
+    attempt: statusLog.attempt,
     dispatch: (action, payload) => void dispatch(action, payload),
   });
 
@@ -2478,6 +2488,8 @@ export function createHost(given: HostOptions): Host {
       client,
       store,
       machines,
+      facts: machineFacts,
+      offline: () => offline(),
       keepsOrganization,
       state,
       mode: () => mode,
@@ -2488,6 +2500,7 @@ export function createHost(given: HostOptions): Host {
       textWidth: () => Math.max(8, popoverViewport().width - 6),
       ask: (spec) => ask.ask(spec),
       status: (text, kind) => store.setStatus(text, kind),
+      attempt: statusLog.attempt,
       keyName,
       keymapOverrides: keymapOverrides,
       copy: (text) => options.copyToClipboard?.(text) === true,

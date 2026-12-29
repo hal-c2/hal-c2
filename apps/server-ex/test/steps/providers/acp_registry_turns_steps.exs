@@ -118,7 +118,7 @@ defmodule HalC2.Steps.Providers.AcpRegistryTurns do
     assert [_first | tries] = prompts(context)
     assert [{_session, text}] = Enum.uniq(tries)
     assert text =~ "look here instead"
-    assert [_] = Acp.launches(context, "acme")
+    assert [_] = Acp.session_launches(context, "acme")
     assert Acp.assistant_text(thread(context)) == "Hello from acme\nHello from acme"
     assert for(%{"type" => "error"} = item <- items(context), do: item) == []
     context
@@ -228,7 +228,7 @@ defmodule HalC2.Steps.Providers.AcpRegistryTurns do
     assert [_, %{"status" => "completed"}] = Acp.await_runs(thread(context), 2)
     assert [{session, _}, {session, text}] = prompts(context)
     assert text =~ "are you there"
-    assert [_] = Acp.launches(context, "acme")
+    assert [_] = Acp.session_launches(context, "acme")
     assert Acp.assistant_text(thread(context)) =~ "Hello from acme"
     context
   end
@@ -240,8 +240,7 @@ defmodule HalC2.Steps.Providers.AcpRegistryTurns do
     ctx = acme(context, %{"logEnv" => ["HAL_C2_THREAD_ID"]})
     ctx = Enum.reduce([one, two], ctx, &Acp.launch(&2, &1, "acme", "hello"))
     for title <- [one, two], do: Acp.await_runs(ctx.threads[title], 1)
-    root = World.project(ctx).root
-    assert [_, _] = Enum.filter(Acp.launches(ctx, "acme"), &(&1["cwd"] == root))
+    assert [_, _] = Acp.session_launches(ctx, "acme")
     ctx
   end
 
@@ -357,7 +356,7 @@ defmodule HalC2.Steps.Providers.AcpRegistryTurns do
 
   step "a new Copilot process reloads the thread's saved session and runs the message", context do
     assert [_, %{"status" => "completed"}] = Acp.await_runs(thread(context), 2)
-    assert [first, second] = Acp.launches(context, "copilot")
+    assert [first, second] = Acp.session_launches(context, "copilot")
     assert first["pid"] != second["pid"]
 
     assert [%{"pid" => pid, "params" => params}] =
@@ -378,7 +377,7 @@ defmodule HalC2.Steps.Providers.AcpRegistryTurns do
     failed_with!(context, context.copilot_error, "-32603")
     say(context, "hello")
     assert [_, %{"status" => "completed"}] = Acp.await_runs(thread(context), 2)
-    assert [_] = Acp.launches(context, "copilot")
+    assert [_] = Acp.session_launches(context, "copilot")
     assert [{session, _}, {session, "hello"}] = prompts(context)
     context
   end
@@ -505,7 +504,7 @@ defmodule HalC2.Steps.Providers.AcpRegistryTurns do
     # The thread says what the turn ran without, once.
     assert [notice] = notices(context)
     assert notice =~ "would not set Effort to medium (option not set)"
-    assert [_] = Acp.launches(context, "acme")
+    assert [_] = Acp.session_launches(context, "acme")
     context
   end
 
