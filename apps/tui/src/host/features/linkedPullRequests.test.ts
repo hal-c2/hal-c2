@@ -25,7 +25,8 @@ function card(pullRequests: ReadonlyArray<ThreadPullRequestLink>) {
         published += 1;
       },
     },
-  } as unknown as Pick<FeatureKit, "store" | "state">);
+    hostPluginOff: () => null,
+  } as unknown as Pick<FeatureKit, "store" | "state" | "hostPluginOff">);
   linked.sync();
   return { ...linked, open, shown: () => shown, published: () => published };
 }
