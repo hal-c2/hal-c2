@@ -3762,6 +3762,26 @@ defmodule HalC2.Steps.Providers.Pi do
     context
   end
 
+  step "a Pi extension's {word} notification {string} appears in the thread",
+       %{args: [level, text]} = context do
+    notice = %{"method" => "notify", "message" => text, "notifyType" => level}
+    context = event_thread(context, [%{"uiEmit" => notice}, %{"text" => "Done."}], "notify me")
+    assert [%{"message" => ^text}] = items(context, "system_notice")
+    context
+  end
+
+  step("the notice is marked as information", context, do: marked(context, "info"))
+  step("the notice is marked as a warning, in orange", context, do: marked(context, "warning"))
+
+  # Clients draw a notice by its tone, a warning in orange. A `level` would make it an error.
+  defp marked(context, tone) do
+    assert [%{"tone" => ^tone, "origin" => "extension"} = notice] =
+             items(context, "system_notice")
+
+    refute Map.has_key?(notice, "level")
+    context
+  end
+
   step "a Pi extension sends the notification {string}", %{args: [text]} = context do
     event_thread(
       context,

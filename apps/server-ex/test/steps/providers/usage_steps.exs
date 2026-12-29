@@ -2666,17 +2666,37 @@ defmodule HalC2.Steps.Providers.Usage do
 
   # Midnight UTC of the first day of the last-seven-days window.
   defp window_start do
-    Date.add(Date.utc_today(), -6)
-    |> DateTime.new!(~T[00:00:00])
-    |> DateTime.to_unix(:millisecond)
+    Date.add(today(), -6) |> DateTime.new!(~T[00:00:00]) |> DateTime.to_unix(:millisecond)
   end
 
-  defp now, do: System.system_time(:millisecond)
+  defp now, do: System.system_time(:millisecond) - from_midnight()
 
-  defp noon(days_ago),
-    do:
-      DateTime.new!(Date.add(Date.utc_today(), -days_ago), ~T[12:00:00])
-      |> DateTime.to_unix(:millisecond)
+  # Usage is counted per day, so records minutes apart belong to two days around midnight
+  # UTC. A scenario that starts within ten minutes of one tells its time as before it:
+  # whatever it calls minutes ago, and the scenario itself, then fall on one day.
+  @day_ms 86_400_000
+  @margin_ms 10 * 60_000
+  defp from_midnight do
+    with nil <- Process.get({__MODULE__, :from_midnight}) do
+      into_day = rem(System.system_time(:millisecond), @day_ms)
+
+      back =
+        cond do
+          into_day < @margin_ms -> into_day + @margin_ms
+          into_day > @day_ms - @margin_ms -> into_day - (@day_ms - 2 * @margin_ms)
+          true -> 0
+        end
+
+      Process.put({__MODULE__, :from_midnight}, back)
+      back
+    end
+  end
+
+  defp today, do: now() |> DateTime.from_unix!(:millisecond) |> DateTime.to_date()
+
+  defp noon(days_ago) do
+    Date.add(today(), -days_ago) |> DateTime.new!(~T[12:00:00]) |> DateTime.to_unix(:millisecond)
+  end
 
   defp day(ms),
     do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_date() |> Date.to_iso8601()
