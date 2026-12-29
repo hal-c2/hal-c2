@@ -5,7 +5,6 @@
 // quoting and copying go by; only what is drawn is reordered.
 import type { TextChunk } from "@opentui/core";
 
-import { printable } from "../controlCharacters.ts";
 import { clip } from "../format.ts";
 import { chunk, type StyledText } from "./styledText.ts";
 
@@ -338,26 +337,6 @@ export const proseChunks = (text: string): TextChunk[] =>
     .split(/(```[^]*?(?:```|$)|`[^`\n]+`)/)
     .filter((part) => part !== "")
     .map((part) => (part.startsWith("`") ? { ...chunk(part), code: true } : chunk(part)));
-
-/**
- * Plain text that has right-to-left words in it, on at most `most` rows of `room` cells: one
- * with more to say ends in an ellipsis, where it is read to.
- */
-export function drawnRows(text: string, room: number, most: number): string[] {
-  const parts = proseChunks(printable(text).trimEnd());
-  const rtl = readsRtl(parts);
-  const rows = rowsOf(cellsOf(parts, rtl), Math.max(1, room));
-  if (rows.length > most) {
-    const last = rows[most - 1]!;
-    while (last.length > 0 && width(last) + 2 > room) last.pop();
-    last.push(...cellsOf([chunk(" …")], rtl));
-  }
-  return rows.slice(0, most).map((row) =>
-    drawnRow(row, room, rtl)
-      .map((part) => part.text)
-      .join(""),
-  );
-}
 
 /** A label of one line, cut to `room` cells at its end, in the order the terminal is to show it. */
 export function drawnLabel(label: string, room: number): string {

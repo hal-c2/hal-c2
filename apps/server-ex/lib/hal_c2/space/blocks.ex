@@ -57,6 +57,7 @@ defmodule HalC2.Space.Blocks do
   @generated "generated"
 
   @lists ~w(bullet numbered checklist)
+  @base_revision "baseRevision is a block's revision, 0 or more."
   @start "A numbered item's start is a number from 0 to 999999999, or null for 1."
   @alert "A callout's alert is note, tip, important, warning or caution, or null for none."
   @label "A footnote's label is a word with no spaces or brackets, such as 1 or note."
@@ -380,7 +381,7 @@ defmodule HalC2.Space.Blocks do
 
   defp merged(_block, %{"baseRevision" => base} = _changes)
        when not is_nil(base) and not (is_integer(base) and base >= 0),
-       do: {:error, :invalid, "baseRevision is a block's revision, 0 or more."}
+       do: {:error, :invalid, @base_revision}
 
   defp merged(_block, changes), do: {:ok, changes}
 
@@ -450,19 +451,41 @@ defmodule HalC2.Space.Blocks do
     end)
   end
 
-  @doc "Edits the table of a table block as `HalC2.Space.Table.edit/2` does."
-  def edit_table(state, id, edit, author) do
+  @doc """
+  Edits the table of a table block as `HalC2.Space.Table.edit/2` does. An edit names its
+  row and column by where they are, so one made from a `base` revision the block is no
+  longer at is refused as a `:conflict`: another row may be there now. With no base it
+  edits the table as it is.
+  """
+  def edit_table(state, id, edit, base, author) do
     change(state, id, author, fn
-      %{"kind" => "table", "table" => table} ->
-        case Table.edit(table, edit) do
-          {:ok, table} -> {:ok, %{"table" => table, "text" => Table.markdown(table)}}
+      %{"kind" => "table", "table" => table} = block ->
+        with :ok <- at_revision(block, base),
+             {:ok, table} <- Table.edit(table, edit) do
+          {:ok, %{"table" => table, "text" => Table.markdown(table)}}
+        else
           {:error, message} -> {:error, :invalid, message}
+          refused -> refused
         end
 
       _ ->
         {:error, :invalid, "Only a table's cells can be edited."}
     end)
   end
+
+  defp at_revision(_block, nil), do: :ok
+
+  defp at_revision(block, base) when is_integer(base) and base >= 0 do
+    if base == revision(block),
+      do: :ok,
+      else:
+        {:error, :conflict,
+         "This table changed since revision #{base} (it is at #{revision(block)}), so its " <>
+           "rows and columns may be elsewhere and nothing was written. Read it again and " <>
+           "make the edit where it belongs now."}
+  end
+
+  defp at_revision(_block, _base), do: {:error, :invalid, @base_revision}
 
   defp text_change(_block, nil), do: {:ok, %{}}
 
@@ -724,9 +747,31 @@ defmodule HalC2.Space.Blocks do
     with {:ok, _} <- Pages.fetch_live(state, page_id),
          :ok <- on_page(state, block_id, page_id),
          {:ok, body} <- body(body) do
-      at = Entities.now()
+      new_comment(page_id, block_id, body, author, %{})
+    end
+    |> Pages.refused()
+  end
 
-      comment = %{
+  @doc """
+  Answers the comment `id`: a comment of its own, on the same block, whose `replyTo` names
+  the comment that began the thread. It is as resolved as that one is.
+  """
+  def reply(state, id, body, author) do
+    with {:ok, comment} <- fetch_comment(state, id),
+         {:ok, first} <- fetch_comment(state, comment["replyTo"] || id),
+         {:ok, _} <- Pages.fetch_live(state, first["pageId"]),
+         {:ok, body} <- body(body) do
+      fields = %{"replyTo" => first["id"], "resolvedAt" => first["resolvedAt"]}
+      new_comment(first["pageId"], first["blockId"], body, author, fields)
+    end
+    |> Pages.refused()
+  end
+
+  defp new_comment(page_id, block_id, body, author, fields) do
+    at = Entities.now()
+
+    comment =
+      %{
         "id" => HalC2.Environment.uuid4(),
         "pageId" => page_id,
         "blockId" => block_id,
@@ -736,27 +781,39 @@ defmodule HalC2.Space.Blocks do
         "createdAt" => at,
         "updatedAt" => at
       }
+      |> Map.merge(fields)
 
-      {[{"comment", comment["id"], Patch.diff(nil, comment)}], {:ok, comment}}
-    end
-    |> Pages.refused()
+    {[{"comment", comment["id"], Patch.diff(nil, comment)}], {:ok, comment}}
   end
 
   def resolve(state, id), do: set_resolved(state, id, Entities.now())
   def reopen(state, id), do: set_resolved(state, id, nil)
 
-  # Resolving a resolved comment (or reopening an open one) changes nothing.
+  # Resolving a resolved comment (or reopening an open one) changes nothing. The comment
+  # that began a thread takes its answers with it.
   defp set_resolved(state, id, at) do
-    with %{} = comment <- StreamState.get(state, "comment")[id] || not_found("comment", id),
+    with {:ok, comment} <- fetch_comment(state, id),
          {:ok, _} <- Pages.fetch_live(state, comment["pageId"]) do
-      if comment["resolvedAt"] == nil == (at == nil) do
-        {[], {:ok, comment}}
-      else
-        next = %{comment | "resolvedAt" => at, "updatedAt" => Entities.now()}
-        {[{"comment", id, Patch.diff(comment, next)}], {:ok, next}}
-      end
+      now = Entities.now()
+      answers = for c <- StreamState.list(state, "comment"), c["replyTo"] == id, do: c
+
+      changes =
+        for c <- [comment | answers],
+            c["resolvedAt"] == nil != (at == nil),
+            next = %{c | "resolvedAt" => at, "updatedAt" => now},
+            do: {{"comment", c["id"], Patch.diff(c, next)}, next}
+
+      reply = Enum.find_value(changes, comment, fn {_, next} -> next["id"] == id && next end)
+      {Enum.map(changes, &elem(&1, 0)), {:ok, reply}}
     end
     |> Pages.refused()
+  end
+
+  defp fetch_comment(state, id) do
+    case StreamState.get(state, "comment")[id] do
+      nil -> not_found("comment", id)
+      comment -> {:ok, comment}
+    end
   end
 
   # --- helpers ----------------------------------------------------------------------

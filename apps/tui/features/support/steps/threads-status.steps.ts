@@ -40,7 +40,7 @@ import { workingRow } from "./timeline-streaming.steps.ts";
 
 type Fields = Partial<Record<string, unknown>>;
 
-interface StatusWorld extends TurnWorld {
+export interface StatusWorld extends TurnWorld {
   /** The thread the scenario is about. */
   about?: string;
 }
@@ -437,7 +437,7 @@ step("its row reads Done and unread, not Waiting", async (ctx: StatusWorld) => {
 const DEV_SERVER = "bun run dev";
 
 /** The agent's session lists what still runs once its turn is over. */
-async function leaveRunning(ctx: StatusWorld, tasks: ReadonlyArray<Fields>) {
+export async function leaveRunning(ctx: StatusWorld, tasks: ReadonlyArray<Fields>) {
   const fixture = await turns(ctx);
   fixture.thread = { ...fixture.thread, activeProviderThreadId: "provider-thread-1" };
   fixture.providerThreads = [

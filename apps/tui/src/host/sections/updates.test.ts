@@ -10,7 +10,12 @@ import { fakeClient } from "../../../features/support/fakeClient.ts";
 import type { TuiClient } from "../../connection.ts";
 import { createHost } from "../host.ts";
 import type { TuiSettingsSectionState } from "../settingsSections.ts";
-import { LOST_UPDATE_MS, serverUpdateScopeReason, type TuiUpdateNotice } from "./updates.ts";
+import {
+  LOST_UPDATE_MS,
+  manualUpdateCommand,
+  serverUpdateScopeReason,
+  type TuiUpdateNotice,
+} from "./updates.ts";
 
 describe("serverUpdateScopeReason", () => {
   it("requires both access:write and terminal:operate", () => {
@@ -31,6 +36,35 @@ describe("serverUpdateScopeReason", () => {
     );
     expect(serverUpdateScopeReason(null)).toBeNull();
     expect(serverUpdateScopeReason(undefined)).toBeNull();
+  });
+});
+
+describe("manualUpdateCommand", () => {
+  const on = (installation: string | undefined, os: string, arch: string) =>
+    manualUpdateCommand(
+      { ...(installation ? { installation } : {}), platform: { os, arch } } as never,
+      "1.4.0",
+    );
+
+  it("updates a source checkout and starts a release file anywhere else, saying which", () => {
+    expect(on("checkout", "windows", "x64")).toEqual({
+      command: "git pull && mise run mc:reload",
+      updates: true,
+    });
+    const relaunch = on("unknown", "darwin", "arm64");
+    expect(relaunch?.updates).toBe(false);
+    expect(relaunch?.command).toStartWith(
+      "curl -fLO https://github.com/hal-c2/hal-c2/releases/download/v1.4.0/hal-c2-mc-1.4.0-darwin-arm64 ",
+    );
+    // A kind this client does not know, and a server from before they were told.
+    expect(on("homebrew", "darwin", "arm64")).toEqual(relaunch);
+    expect(on(undefined, "darwin", "arm64")).toEqual(relaunch);
+  });
+
+  it("has no command for a machine without a release file, or one that has not said", () => {
+    expect(on("unknown", "darwin", "x64")).toBeNull();
+    expect(on("unknown", "windows", "x64")).toBeNull();
+    expect(manualUpdateCommand(undefined, "1.4.0")).toBeNull();
   });
 });
 
@@ -174,6 +208,8 @@ describe("TUI server update scope gating", () => {
       sessionScopes: ["orchestration:read", "orchestration:operate"],
       localCapabilities: {},
     });
+    fake.settings.configs.set("", { environment: { installation: "checkout" } });
+    fake.settings.emitConfig("");
     await host.settled();
     const notice = host.state.get("updateNotice") as TuiUpdateNotice | null;
     expect(notice?.blockedReason).toBeUndefined();
@@ -182,7 +218,19 @@ describe("TUI server update scope gating", () => {
     expect(pageWords(page)).toContain("server 1.3.0 → 1.4.0 · Copy update command");
     host.dispatch("section.activate", { id: "server-local" });
     await host.settled();
-    expect(copied).toEqual(["npx hal-c2@1.4.0"]);
+    expect(copied).toEqual(["git pull && mise run mc:reload"]);
+    expect((host.state.get("status") as { text: string }).text).toBe(
+      "Update command copied. Run `git pull && mise run mc:reload` in the checkout server runs from.",
+    );
+
+    // It says something else of itself while the page is open.
+    fake.settings.configs.set("", {
+      environment: { installation: "homebrew", platform: { os: "windows", arch: "x64" } },
+    });
+    fake.settings.emitConfig("");
+    expect(pageWords(await openUpdates(host))).toContain(
+      "server 1.3.0 → 1.4.0 · Update it by hand on that machine",
+    );
     expect(fake.settings.callsTo("server.updateServer")).toEqual([]);
   });
 
@@ -311,11 +359,11 @@ describe("how another machine's server updates", () => {
     expect(words()).toContain("laptop 1.3.0 → 1.4.0 · Update server");
   });
 
-  it("offers the command when the machine cannot say", async () => {
+  it("offers no command for a machine that says neither how it updates nor what it is", async () => {
     const { fake, host } = boot();
     fake.settings.capabilitiesOf = () => null;
     expect(pageWords(await openUpdates(host))).toContain(
-      "laptop 1.3.0 → 1.4.0 · Copy update command",
+      "laptop 1.3.0 → 1.4.0 · Update it by hand on that machine",
     );
   });
 
@@ -357,7 +405,7 @@ describe("how another machine's server updates", () => {
 
     asked.resolve({});
     await host.settled();
-    expect(words(host)).toContain("laptop 1.3.1 → 1.4.0 · Copy update command");
+    expect(words(host)).toContain("laptop 1.3.1 → 1.4.0 · Update it by hand on that machine");
   });
 
   it("does not say a machine is back before it tells its new version", async () => {

@@ -3,6 +3,7 @@ import { describe, expect, it } from "bun:test";
 import type { OrchestrationThread } from "@hal-c2/contracts";
 import {
   composerControls,
+  effortName,
   getReasoningEffort,
   interactionModeLabel,
   runtimeModeLabel,
@@ -62,5 +63,22 @@ describe("composerControls", () => {
       model: null,
       reasoning: null,
     });
+  });
+});
+
+describe("effortName", () => {
+  const named = (id: string, value: unknown) => effortName({ options: [{ id, value }] } as never);
+
+  it("words the effort under any of the ids the MC sends it by", () => {
+    expect(named("reasoningEffort", "high")).toBe("High");
+    expect(named("effort", "xhigh")).toBe("Extra High");
+    expect(named("reasoning_effort", "low")).toBe("Low");
+  });
+
+  it("names none for a model without one, and draws no control characters", () => {
+    expect(effortName(null)).toBeNull();
+    expect(named("fastMode", true)).toBeNull();
+    expect(named("effort", "")).toBeNull();
+    expect(named("effort", "max\u001b[2J")).not.toContain("\u001b");
   });
 });

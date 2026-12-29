@@ -15,7 +15,8 @@ import { drawnMessageText } from "../../orchestrationV2Adapter.ts";
 import { parseThreadLink, type ThreadLink } from "../../threadLinks.ts";
 import { IMAGES_COPIED, onlyImages } from "../copiedImages.ts";
 import { threadKey } from "../sidebarState.ts";
-import { fileLink, type FileLink } from "../styledText.ts";
+import { isImageFile } from "../fileImage.ts";
+import { linkedFile, type FileLink } from "../styledText.ts";
 import { shellSummary } from "../../store.ts";
 import type { TuiConnectionState, TuiPageState } from "../host.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
@@ -23,13 +24,13 @@ import { openMergeRequestChanges } from "./mergeRequestChanges.ts";
 
 /** A Markdown link's destination, else a path with an extension standing on its own, and its line. */
 const FILE_MENTION =
-  /\]\((?:<([^<>\n]*)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+"[^"\n]*")?\)|(?<![\w/.:-])((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+)(?::(\d+)|(?![\w/]))/g;
+  /(?:(!)\[[^[\]\n]*)?\]\((?:<([^<>\n]*)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+"[^"\n]*")?\)|(?<![\w/.:-])((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+)(?::(\d+)|(?![\w/]))/g;
 
 /** The files a message links to, and the paths it writes out, in order. */
 const mentions = (text: string) =>
-  [...text.matchAll(FILE_MENTION)].flatMap(([, angled, url, path, line]) => {
+  [...text.matchAll(FILE_MENTION)].flatMap(([, image, angled, url, path, line]) => {
     if (path === undefined) {
-      const file = fileLink(angled ?? url!);
+      const file = linkedFile({ image, angled, url });
       return file ? [{ ...file, linked: true }] : [];
     }
     const at = line === undefined ? null : Number(line);
@@ -52,7 +53,7 @@ export const filePaths = (text: string): string[] => [
   ...new Set(
     mentions(text)
       .map((file) => file.path)
-      .filter((path) => !/^(?:\.\.\/|[~/]|[A-Za-z]:)/.test(path)),
+      .filter((path) => !/^(?:\.\.\/|[~/\\]|[A-Za-z]:)/.test(path)),
   ),
 ];
 
@@ -69,6 +70,12 @@ const LOOK_MS = 10_000;
  */
 export function createConversationFeature(kit: FeatureKit): Feature {
   const messages = () => kit.store.getState().detail?.messages ?? [];
+  /** What names files, the newest first: a question the agent waits on, then the messages. */
+  const texts = () => {
+    const { question } = kit.state.get("userInput") as { question?: string };
+    const asked = { text: question ?? "", createdAt: new Date(kit.nowMs()).toISOString() };
+    return [asked, ...messages().toReversed()];
+  };
 
   /** What copying gives: the user's own words as they wrote them, a reply as the agent did. */
   const copied = (message: ReturnType<typeof messages>[number]) => {
@@ -379,15 +386,13 @@ export function createConversationFeature(kit: FeatureKit): Feature {
     const activities = kit.store.getState().detail?.activities ?? [];
     const cwd = kit.workspace()?.cwd;
     const entered = cwd ? enteredCheckouts(activities, cwd) : () => [];
-    const references = messages()
-      .toReversed()
-      .flatMap((message) =>
-        fileReferences(message.text).map((reference) => ({
-          ...reference,
-          // The agent names files as seen from the checkout it entered.
-          checkouts: entered(message.createdAt),
-        })),
-      );
+    const references = texts().flatMap((message) =>
+      fileReferences(message.text).map((reference) => ({
+        ...reference,
+        // The agent names files as seen from the checkout it entered.
+        checkouts: entered(message.createdAt),
+      })),
+    );
     type Reference = (typeof references)[number];
     const named = (one: Reference, other: Reference) =>
       one.path === other.path && one.line === other.line;
@@ -416,7 +421,9 @@ export function createConversationFeature(kit: FeatureKit): Feature {
         const chosen = unique[Number(at)];
         if (!chosen) return;
         const { path, line, checkouts } = chosen;
-        kit.dispatch("file.edit", { path, line, checkouts });
+        // No editor of theirs draws an image: the file viewer does.
+        if (isImageFile(path)) kit.dispatch("files.view", { path, line, linked: true });
+        else kit.dispatch("file.edit", { path, line, checkouts });
       },
     });
   };
@@ -430,13 +437,7 @@ export function createConversationFeature(kit: FeatureKit): Feature {
   /** A file the conversation names, opened as a page of a Space (the newest first). */
   const openInSpace = () => {
     const projectId = homeProject();
-    const paths = [
-      ...new Set(
-        messages()
-          .toReversed()
-          .flatMap((message) => filePaths(message.text)),
-      ),
-    ];
+    const paths = [...new Set(texts().flatMap((message) => filePaths(message.text)))];
     if (projectId === null) {
       kit.status(
         "This thread's project is on another machine: its files are edited as pages there.",

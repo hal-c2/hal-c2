@@ -16,9 +16,9 @@ interface LinkedWorld extends World {
   switchBack?: () => Promise<void>;
 }
 
-const linked = (ctx: World) => ctx.host!.state.get("pullRequests") as LinkedPullRequests;
+export const linked = (ctx: World) => ctx.host!.state.get("pullRequests") as LinkedPullRequests;
 
-const link = (
+export const link = (
   number: number,
   url: string,
   snapshot: Partial<NonNullable<ThreadPullRequestLink["snapshot"]>> = {},
@@ -41,7 +41,7 @@ const link = (
     },
   }) as unknown as ThreadPullRequestLink;
 
-const threadOn = (title: string, pullRequest: ThreadPullRequestLink): ThreadIn => ({
+export const threadOn = (title: string, pullRequest: ThreadPullRequestLink): ThreadIn => ({
   id: `t-${pullRequest.number}`,
   title,
   branch: `feature/${pullRequest.number}`,

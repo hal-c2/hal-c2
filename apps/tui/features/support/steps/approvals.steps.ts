@@ -3,6 +3,7 @@
 import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 import { expect } from "bun:test";
 
+import { ANSWER_GAP_MS } from "../../../src/host/answerGuard.ts";
 import type { MarkdownLine } from "../../../src/host/styledText.ts";
 import { THEME } from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
@@ -354,6 +355,8 @@ step("an answer still waits while the connection is lost", async (ctx: AnswerWor
   expect(hostState(ctx, "status").text).toBe("Not sent: not connected.");
   expect(hostState(ctx, "userInput").customAnswer).toBe("origin");
   ctx.fake!.emitConnection("connected");
+  // By now the press is not one meant for the question before.
+  ctx.nowMs = (ctx.nowMs ?? Date.now()) + ANSWER_GAP_MS;
   await settle();
   await pressKey(ctx, "Enter");
   await settle();
@@ -1056,13 +1059,15 @@ step(
 );
 
 step("the user reads the answer in history", async (ctx: AnswerWorld) => {
+  // The question's row opens into the whole answer.
+  await clickText(ctx, `Which database?  ${TYPED_XML}`);
   ctx.historyScreen = await snapshot(ctx);
-  expect(ctx.historyScreen).toContain("Which database? →");
 });
 
 step("the typed XML remains and the provider's context envelope is hidden", (ctx: AnswerWorld) => {
   const screen = ctx.historyScreen!;
-  expect(screen).toContain(`Which database? → ${TYPED_XML} src/auth.ts L10-14`);
+  const rows = screen.split("\n").map((row) => row.trim());
+  expect(rows.some((row) => row.includes(` ${TYPED_XML} src/auth.ts L10-14`))).toBe(true);
   // Neither the link that carries the comment nor the record behind it.
   expect(screen).not.toContain("hal-c2-context");
   expect(screen).not.toContain("review_comment");

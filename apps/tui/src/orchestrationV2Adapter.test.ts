@@ -24,6 +24,7 @@ import {
   type TuiQueuedMessage,
   type TuiThreadExtras,
 } from "./orchestrationV2Adapter.ts";
+import { threadTransitions } from "./host/notificationsState.ts";
 import { drawnPlanMarkdown } from "./proposedPlan.ts";
 
 const now = DateTime.makeUnsafe("2026-08-11T10:00:00.000Z");
@@ -257,6 +258,42 @@ describe("orchestration V2 TUI presentation", () => {
     const lost = present(child("a", "b", "command"), child("b", "a", null));
     expect(lost.childRequest).toBeUndefined();
     expect(lost.hasPendingApprovals).toBe(false);
+  });
+
+  it("marks an approval that waits under a newer question, and the other way round", () => {
+    const at = (minute: number) => DateTime.makeUnsafe(`2026-07-15T10:0${minute}:00.000Z`);
+    const asks = (kind: string, minute: number) =>
+      ({ id: `ask-${minute}`, kind, createdAt: at(minute) }) as never;
+    // As the MC sends them: the newest first, and alone as the one request.
+    const present = (...requests: never[]) =>
+      presentTuiShell({
+        schemaVersion: 1,
+        snapshotSequence: 1,
+        projects: [project],
+        threads: [shell({ pendingRuntimeRequest: requests[0]!, pendingRuntimeRequests: requests })],
+        archivedThreads: [],
+      }).threads[0]!;
+    const key = (minute: number) => `ask-${minute} ${DateTime.formatIso(at(minute))}`;
+    const under = present(asks("user_input", 3), asks("command", 2), asks("user_input", 1));
+    expect(under).toMatchObject({
+      hasPendingApprovals: true,
+      hasPendingUserInput: true,
+      pendingUserInputAt: DateTime.formatIso(at(3)),
+      pendingQuestions: [key(3), key(1)],
+    });
+    expect(mayBeSnoozed(under, "2026-07-15T12:00:00.000Z")).toBe(false);
+    expect(present(asks("command", 2), asks("user_input", 1))).toMatchObject({
+      hasPendingApprovals: true,
+      hasPendingUserInput: true,
+      pendingUserInputAt: DateTime.formatIso(at(1)),
+    });
+    // Answering the question that covered the approval is no news of the approval.
+    expect(threadTransitions([under], [present(asks("command", 2))])).toEqual([]);
+    // A sign-in the MC renews by itself is nobody's to answer.
+    expect(present(asks("auth_refresh", 2), asks("user_input", 1))).toMatchObject({
+      hasPendingApprovals: false,
+      hasPendingUserInput: true,
+    });
   });
 
   it("keeps a row's working time across runs until the user writes or it comes to rest", () => {
@@ -680,6 +717,76 @@ describe("orchestration V2 TUI presentation", () => {
       ["planned", false],
       ["continued", true],
     ]);
+  });
+
+  it("says HAL-C2 sent a restart's prompt an older MC stored as an agent's, naming no agent", () => {
+    const message = (id: string, fields: object) => ({
+      id,
+      threadId,
+      runId: null,
+      role: "user",
+      text: id,
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: "agent",
+      creationSource: "server",
+      ...fields,
+    });
+    const { messages } = presentTuiThread({
+      ...projection(),
+      messages: [message("resumed", {}), message("sent", { senderThreadId: "thread:child" })],
+    } as never);
+    expect(
+      messages.map((entry) => (entry as { sentByHalC2?: boolean }).sentByHalC2 ?? false),
+    ).toEqual([true, false]);
+  });
+
+  it("draws neither a restart's prompt nor a model change with their control characters", () => {
+    const run = RunId.make("run-1");
+    const notification = {
+      source: { kind: "system" },
+      outcome: "updated",
+      summary: "HAL-C2 restarted and resumed this turn",
+    };
+    const base = projection();
+    const [visible] = base.visibleTurnItems;
+    const items = [
+      { ...visible!.item, id: "notice", type: "notification", ...notification },
+      {
+        ...visible!.item,
+        id: "typed",
+        type: "user_message",
+        messageId: "typed",
+        selectionChange: "High \u001b[31m→ Low",
+      },
+    ];
+    const message = {
+      threadId,
+      runId: run,
+      role: "user",
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const shown = presentTuiThread({
+      ...base,
+      turnItems: items,
+      visibleTurnItems: items.map((item, position) => ({ ...visible!, position, item })),
+      messages: [
+        { ...message, id: "m1", text: "Continue \u001b]52;c;eA==\u0007here", notification },
+        { ...message, id: "typed", text: "Go", createdBy: "user" },
+      ],
+    } as never);
+    const { turnItem } = shown.activities.find((entry) => (entry.id as string) === "notice")!
+      .payload as { turnItem: { prompt: string } };
+    expect(turnItem.prompt).toStartWith("Continue ");
+    const { selectionChange } = shown.messages.at(-1) as { selectionChange?: string };
+    expect(selectionChange).toStartWith("High ");
+    for (const text of [turnItem.prompt, selectionChange!])
+      for (const character of ["\u001b", "\u0007"]) expect(text).not.toContain(character);
   });
 
   it("names the model that answered a run on its replies when it is not the pick", () => {
@@ -1279,7 +1386,7 @@ describe("a question's activity", () => {
     };
     const detail = presentTuiThread({
       ...base,
-      runtimeRequests: [{ id: "request-1", status: "cancelled" }],
+      runtimeRequests: [{ id: "request-1", status: "cancelled", createdAt: now }],
       turnItems: [item],
       visibleTurnItems: [{ ...base.visibleTurnItems[0]!, item }],
     } as never);

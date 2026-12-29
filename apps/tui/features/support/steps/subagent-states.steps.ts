@@ -39,9 +39,9 @@ import {
   subagentRow,
 } from "./timeline-subagents.steps.ts";
 
-const ago = (seconds: number) => time(NOW_MS - seconds * 1000);
+export const ago = (seconds: number) => time(NOW_MS - seconds * 1000);
 const openThreadId = (ctx: TurnWorld) => hostState(ctx, "page").threadId as string;
-const shownLines = (ctx: TurnWorld) => shownItems(ctx).flatMap(linesOf);
+export const shownLines = (ctx: TurnWorld) => shownItems(ctx).flatMap(linesOf);
 const agentRows = (ctx: TurnWorld): ReadonlyArray<TuiAgentRow> => hostState(ctx, "agents").rows;
 
 /** The panel's row of `title` (a member's is indented), drawn as the host built it. */
@@ -93,7 +93,7 @@ async function aSecondPasses(ctx: TurnWorld) {
   await settle();
 }
 
-const setSubagent = async (ctx: TurnWorld, id: string, fields: Record<string, unknown>) => {
+export const setSubagent = async (ctx: TurnWorld, id: string, fields: Record<string, unknown>) => {
   const { subagents } = await turns(ctx);
   const index = subagents.findIndex((agent) => agent.id === id);
   subagents[index] = { ...subagents[index], ...fields };
@@ -101,14 +101,14 @@ const setSubagent = async (ctx: TurnWorld, id: string, fields: Record<string, un
 };
 
 /** A subagent's own thread, streamed by the same client beside its parent's. */
-function ownThread(ctx: TurnWorld, child: { readonly id: string; readonly title: string }) {
+export function ownThread(ctx: TurnWorld, child: { readonly id: string; readonly title: string }) {
   const world: TurnWorld = { ...ctx, thread: { ...baseThread(), ...child } as never };
   delete world.turns;
   return world;
 }
 
 /** What a scenario's stops and members act on. */
-interface StateWorld extends AskingWorld {
+export interface StateWorld extends AskingWorld {
   /** The subagent "it" is, in a scenario about one. */
   title?: string;
   /** The threads of a workflow's members. */
@@ -387,7 +387,7 @@ step("the question can still be answered on the subagent's own thread", async (c
 // --- stopping one subagent ------------------------------------------------------------------
 
 /** A subagent Claude runs inside its own turn, listed and on the timeline. */
-async function addClaudeSubagent(
+export async function addClaudeSubagent(
   ctx: TurnWorld,
   n: number,
   title: string,
@@ -416,7 +416,12 @@ async function addClaudeSubagent(
 }
 
 /** The MC records how a subagent ended, on the list and on its card. */
-async function subagentEnds(ctx: TurnWorld, n: number, status: string, result: string | null) {
+export async function subagentEnds(
+  ctx: TurnWorld,
+  n: number,
+  status: string,
+  result: string | null,
+) {
   await setItem(ctx, `card-${n}`, { status, result, completedAt: ago(0) });
   await setSubagent(ctx, `claude-task-${n}`, {
     status,
@@ -427,7 +432,7 @@ async function subagentEnds(ctx: TurnWorld, n: number, status: string, result: s
 }
 
 /** The line of the timeline showing the subagent `title`. */
-const cardOf = (ctx: TurnWorld, title: string) =>
+export const cardOf = (ctx: TurnWorld, title: string) =>
   shownLines(ctx).find((line) => line.startsWith("◈") && line.includes(title));
 
 step("a subagent that HAL-C2 started is running", async (ctx: StateWorld) => {
@@ -601,7 +606,11 @@ const PHASES = [
 ];
 
 /** A workflow Claude runs in the turn, as the subagent that carries its members. */
-async function startWorkflow(ctx: TurnWorld, members: ReadonlyArray<Member>, phases = PHASES) {
+export async function startWorkflow(
+  ctx: TurnWorld,
+  members: ReadonlyArray<Member>,
+  phases = PHASES,
+) {
   // Room for every member's three lines.
   ctx.rows = 50;
   ctx.columns = 130;
@@ -630,7 +639,10 @@ const workflowOf = async (ctx: TurnWorld) =>
   (await turns(ctx)).subagents[0]!.workflow as { agents: ReadonlyArray<Member> };
 
 /** The MC records what became of the workflow's members. */
-const setMembers = async (ctx: TurnWorld, change: (member: Member) => Record<string, unknown>) => {
+export const setMembers = async (
+  ctx: TurnWorld,
+  change: (member: Member) => Record<string, unknown>,
+) => {
   const workflow = await workflowOf(ctx);
   await setSubagent(ctx, "claude-task-1", {
     workflow: {
@@ -641,7 +653,7 @@ const setMembers = async (ctx: TurnWorld, change: (member: Member) => Record<str
 };
 
 /** Open a listed worker's thread with Enter, and let the MC stream it. */
-async function openMember(ctx: TurnWorld, title: string, thread: TurnWorld) {
+export async function openMember(ctx: TurnWorld, title: string, thread: TurnWorld) {
   if (hostState(ctx, "mode") !== "agents") await openPanel(ctx);
   await highlight(ctx, title);
   await pressKey(ctx, "Enter");
@@ -651,13 +663,26 @@ async function openMember(ctx: TurnWorld, title: string, thread: TurnWorld) {
 }
 
 /** A member's thread: the prompt the workflow gave it. */
-async function memberThread(ctx: TurnWorld, index: number, prompt: string) {
+export async function memberThread(ctx: TurnWorld, index: number, prompt: string) {
   const { agents } = await workflowOf(ctx);
   const thread = ownThread(ctx, { id: `thread-member-${index}`, title: agents[index]!.label });
   await startRun(thread, 60);
   Object.assign((await turns(thread)).messages.at(-1)!, { text: prompt });
   await sync(thread);
   return thread;
+}
+
+/** The MC ends a call it never heard of again with its member (claude/thread_runtime.ex). */
+async function finishMember(ctx: TurnWorld, member: TurnWorld) {
+  const { items } = await turns(member);
+  items.forEach((item, index) => {
+    if (item.status === "running")
+      items[index] = { ...item, status: "interrupted", completedAt: ago(0) };
+  });
+  await settleRun(member, "completed", 60);
+  await setMembers(ctx, ({ label }) =>
+    label === member.thread!.title ? { state: "completed", completedAt: epoch(0) } : {},
+  );
 }
 
 step("Claude runs a workflow with two phases", (ctx: TurnWorld) =>
@@ -984,7 +1009,7 @@ step(
       driver: "claudeAgent",
       status: "running",
     });
-    expect(await snapshot(ctx)).toContain("Compacting context");
+    expect(await snapshot(ctx)).toContain("Compacting for");
     // Send now stops the compaction's run and starts the message's (thread_runtime.ex).
     await addItem(ctx, "run_interrupt_request", { message: "Interrupt requested" });
     await setItem(ctx, "compaction", { status: "cancelled", title: "Context compaction stopped" });
@@ -1186,7 +1211,9 @@ step(
   },
 );
 
-step("{string} finishes", async (ctx: TurnWorld, _title: string) => {
+step("{string} finishes", async (ctx: StateWorld, title: string) => {
+  const member = ctx.members?.find(({ thread }) => thread!.title === title);
+  if (member) return finishMember(ctx, member);
   await setItem(ctx, "card", {
     status: "completed",
     result: "12 tests added",

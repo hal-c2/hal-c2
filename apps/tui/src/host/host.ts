@@ -58,6 +58,7 @@ import { createAddProjectController } from "./addProjectState.ts";
 import { createAsk } from "./askState.ts";
 import { createFeatures, type FeatureOptions } from "./features/index.ts";
 import { createClientActivity } from "./clientActivity.ts";
+import { withFreshRefs } from "./freshRefs.ts";
 import { createClusterController, NO_CLUSTER_STATE } from "./clusterState.ts";
 import { createComposer, type KeptDrafts } from "./composerState.ts";
 import { createCopiedImages } from "./copiedImages.ts";
@@ -82,6 +83,7 @@ import { memoryWorkingSection, type WorkingSectionStore } from "./workingSection
 import { TIMESTAMP_FORMAT_LABELS, TIMESTAMP_FORMATS } from "../timestampFormat.ts";
 import { createFilesController, type TuiFilesState } from "./filesState.ts";
 import { createCodeColours } from "./codeColours.ts";
+import { createMachineFacts } from "./machineFacts.ts";
 import { createMermaidDiagrams } from "./mermaidDiagrams.ts";
 import { threadWait } from "./spaceAgentLine.ts";
 import { createSpaceController } from "./spaceState.ts";
@@ -112,6 +114,7 @@ import { buildTuiSettingsState } from "./settingsState.ts";
 import { buildTuiSidebarState, idFromKey, projectKey, threadKey } from "./sidebarState.ts";
 import { createSourceControl, SOURCE_CONTROL_PANEL } from "./sourceControl.ts";
 import { AGENTS_PANEL, createAgentsPanel } from "./agentsPanel.ts";
+import { createHeavyRuns } from "./heavyRuns.ts";
 import { buildStatusRow } from "./statusState.ts";
 import {
   createTerminalController,
@@ -412,6 +415,7 @@ const payloadField = (payload: unknown, field: string): unknown =>
 const SHOWN_WITH_THE_THREADS = new Set([
   "thread.open",
   "thread.new",
+  "newThread.open",
   "section.open",
   "settings.open",
   "settings.importSessions",
@@ -432,9 +436,10 @@ export function createHost(given: HostOptions): Host {
   const options: HostOptions = { ...given, copyToClipboard: copiedImages.copyText };
   const { log } = options;
   const client = forgettingDeletedThreads(
-    leavingOutRemovedProjects(options.client),
+    withFreshRefs(leavingOutRemovedProjects(options.client)),
     () => store.getState().shell?.threads ?? [],
     (threadId) => {
+      threadView.forgetThread(threadId);
       composer?.forgetThread(threadId);
       terminal.forgetThread(threadId);
     },
@@ -513,6 +518,7 @@ export function createHost(given: HostOptions): Host {
     pluginTabs: NO_PLUGIN_TABS,
     pluginExtras: NO_PLUGIN_EXTRAS,
     plannerHeader: null,
+    heavyUse: null,
     reviewHeader: null,
     problems: { items: [] },
     connection: { state: "connecting" } satisfies TuiConnectionState,
@@ -557,6 +563,11 @@ export function createHost(given: HostOptions): Host {
   // This machine and the rest of its cluster, read again whenever the MC says a machine came,
   // went or changed and whenever a connection comes up (`followMachines`).
   const machines = createMachineList(client);
+  const machineFacts = createMachineFacts({
+    client,
+    machines,
+    openStorage: () => dispatch("section.open", { id: "storage" }),
+  });
   const machineReads = new Set<Promise<unknown>>();
   const followMachines = () => {
     const read = machines.read().catch(() => undefined);
@@ -650,6 +661,7 @@ export function createHost(given: HostOptions): Host {
     mcNowMs: mcClock.nowMs,
     timestampFormat: () => timestampFormat,
     environmentId: () => environmentId,
+    otherAlerts: machineFacts.alerts,
     inlineImages: (options.inlineImages ?? null) !== null,
     ...(options.cellPixels ? { cellPixels: options.cellPixels } : {}),
     // The image preview fills the conversation pane (ImageLightbox).
@@ -661,9 +673,12 @@ export function createHost(given: HostOptions): Host {
     paneReplacedChanged: () => publishLayout(),
     openFile: (path) => void files.dispatch("files.view", { path, alone: true }),
     onQuestionChange: () => composer?.sync(),
+    onAnswerTyped: (before, answer) => composer?.answerTyped(before, answer),
+    offersSkill: (name) => composer?.offersSkill(name) ?? false,
     agentName: (instanceId) => composer?.agentName(instanceId),
     modelLabel: (reference) => composer?.modelLabel(reference) ?? null,
     cannotResume: (instanceId) => composer?.cannotResume(instanceId) ?? false,
+    handsOff: (detail) => composer?.handsOff(detail) ?? false,
     rewind: () => composer?.rewind,
     giveBack: (threadId, text, records, files) =>
       composer?.giveBack(threadId, text, records, files),
@@ -817,6 +832,7 @@ export function createHost(given: HostOptions): Host {
       workNowMs: mcClock.homeNowMs(),
       settlementSupported,
       draft: sidebarDraft(),
+      waitingDrafts: composer?.waitingDrafts() ?? [],
       viewportRows: Math.max(1, resolveSidebarListViewport(box.rows) - sidebarReserved),
       scrollTop,
       followSelection: follow,
@@ -912,6 +928,8 @@ export function createHost(given: HostOptions): Host {
     }
     sourceControl.publish(prev, next);
     agents.publish(prev, next);
+    if (!prev || prev.shell !== next.shell || prev.selection !== next.selection)
+      heavyRuns.publish();
     if (!prev || prev.detail !== next.detail || prev.vcsStatus !== next.vcsStatus) {
       publishSettings();
     }
@@ -1060,6 +1078,15 @@ export function createHost(given: HostOptions): Host {
     },
     copyToClipboard: options.copyToClipboard,
   });
+  const mayOperate = async () => {
+    const scopes = await client.getSessionScopes?.();
+    return !scopes || effectiveScopes(scopes).has("orchestration:operate");
+  };
+  const track = (request: Promise<unknown>) => {
+    const done = () => void requests.delete(request);
+    requests.add(request);
+    request.then(done, done);
+  };
   const agents = createAgentsPanel({
     store,
     state,
@@ -1085,15 +1112,18 @@ export function createHost(given: HostOptions): Host {
     interruptibleRun: (threadId) => client.interruptibleRun(ThreadId.make(threadId)),
     stopWithoutRun: (threadId) => client.stopWithoutRun(ThreadId.make(threadId)),
     stopSubagent: (threadId, ...rest) => client.stopSubagent(ThreadId.make(threadId), ...rest),
-    mayOperate: async () => {
-      const scopes = await client.getSessionScopes?.();
-      return !scopes || effectiveScopes(scopes).has("orchestration:operate");
-    },
-    track: (request) => {
-      const done = () => void requests.delete(request);
-      requests.add(request);
-      request.then(done, done);
-    },
+    mayOperate,
+    track,
+  });
+  const heavyRuns = createHeavyRuns({
+    client,
+    store,
+    state,
+    menu: (spec) => composer!.pick(spec),
+    offline: () => offline(),
+    mayOperate,
+    track,
+    keyName,
   });
 
   /** The selected thread's terminal and file workspace: its worktree, else the project root. */
@@ -1484,6 +1514,7 @@ export function createHost(given: HostOptions): Host {
       : null,
     appVersion: options.appVersion ?? null,
     after,
+    facts: machineFacts,
     usageView: options.usageView ?? memoryUsageView(),
     connected: () => connectionPhase === "connected",
     diagrams,
@@ -1597,6 +1628,7 @@ export function createHost(given: HostOptions): Host {
     ask: (spec) => ask.ask(spec),
     onUploads: () => threadView.uploadsChanged(),
     onModels: () => threadView.modelsChanged(),
+    openProvider: (instanceId) => dispatch("section.open", { id: "providers", instanceId }),
     startsFresh,
     inlineImages: (options.inlineImages ?? null) !== null,
     env: options.env ?? { VISUAL: process.env.VISUAL, EDITOR: process.env.EDITOR },
@@ -1688,6 +1720,7 @@ export function createHost(given: HostOptions): Host {
     // load-balancing entries.
     extraCommands: () => [
       ...threadActions.paletteCommands(),
+      ...heavyRuns.commands(),
       ...threadView.paletteCommands(),
       ...detailCommands({
         panelOpen: rightPanel === SOURCE_CONTROL_PANEL,
@@ -1862,6 +1895,14 @@ export function createHost(given: HostOptions): Host {
     if (action === "thread.new" && offline()) {
       store.setStatus("The environment is offline.", "error");
       return true;
+    }
+    // A draft is written where the conversation is: whatever has that place gives it up.
+    if (action === "thread.new" || action === "newThread.open") {
+      if (settingsOpen) dispatch("settings.close");
+      if (sections!.isOpen()) {
+        sections!.close();
+        setMode(restingMode());
+      }
     }
     // A paste the composer does not take (plain text) is inserted by the prompt.
     if (action === "composer.paste") return composer!.dispatch(action, payload);
@@ -2353,9 +2394,15 @@ export function createHost(given: HostOptions): Host {
       default:
         // The feature areas first: they take over `link.open` from the thread view.
         if (ask.dispatch(action, payload) || features.dispatch(action, payload)) return true;
+        if (
+          action.startsWith("notification.") &&
+          machineFacts.dispatch(action, (payload as { id?: unknown } | null)?.id)
+        )
+          return true;
         if (threadView.dispatch(action, payload)) return true;
         if (sourceControl.dispatch(action, payload)) return true;
         if (agents.dispatch(action, payload)) return true;
+        if (heavyRuns.dispatch(action, payload)) return true;
         if (files.dispatch(action, payload) || addProject.dispatch(action, payload)) return true;
         if (space.dispatch(action, payload)) return true;
         if (cluster.dispatch(action, payload)) return true;
@@ -2399,8 +2446,11 @@ export function createHost(given: HostOptions): Host {
     canMove: move.available,
     move: move.start,
     resume: (thread) => void composer!.dispatch("composer.run.resume", { threadId: thread.id }),
+    heavyStop: heavyRuns.offered,
     canFind: () => findableThread() !== null,
     find: () => void dispatch("thread.find.open"),
+    facts: machineFacts,
+    after,
     pinning,
     dispatch: (action, payload) => void dispatch(action, payload),
   });
@@ -2458,6 +2508,12 @@ export function createHost(given: HostOptions): Host {
       ...options.features,
     },
   );
+
+  // What a machine says of itself shows in the alerts and in what a thread's menu offers.
+  machineFacts.follow(() => {
+    threadView.alertsChanged();
+    palette.sync();
+  });
 
   // The composer loads the new-thread defaults itself; this is the settlement flag.
   const configAskedAt = Date.parse(now());
@@ -2675,6 +2731,7 @@ export function createHost(given: HostOptions): Host {
       await terminal.settled();
       await threadView.settled();
       await cluster.settled();
+      await threadActions.settled();
       while (machineReads.size > 0) await Promise.allSettled(machineReads);
       await features.settled();
       await sections!.settled();
@@ -2709,6 +2766,7 @@ export function createHost(given: HostOptions): Host {
       unsubscribeConnection();
       cancelDropNotice?.();
       unsubscribeCluster();
+      machineFacts.dispose();
       unsubscribe();
       terminal.dispose();
       space.dispose();

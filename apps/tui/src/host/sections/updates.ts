@@ -1,7 +1,9 @@
 import { lostUnanswered } from "@hal-c2/client-runtime/rpc";
+import type { ServerConfig } from "@hal-c2/contracts";
 import { compareSemverVersions, parseSemver } from "@hal-c2/shared/semver";
 
 import type { TuiClient } from "../../connection.ts";
+import type { MachineFacts } from "../machineFacts.ts";
 import type { MutedThreadsStore } from "../mutedThreads.ts";
 import type { PaletteCommand } from "../paletteState.ts";
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
@@ -65,8 +67,32 @@ export function serverIsBehind(appVersion: string | null, serverVersion: string 
   );
 }
 
-/** The command for a server that cannot update itself. */
-export const manualUpdateCommand = (targetVersion: string): string => `npx hal-c2@${targetVersion}`;
+/** The machines a release has a single-file MC for (`.github/release-platforms.json`). */
+const MC_FILES: Readonly<Record<string, string>> = {
+  "linux/x64": "linux-x64",
+  "linux/arm64": "linux-arm64",
+  "darwin/arm64": "darwin-arm64",
+};
+
+/**
+ * The command for a server that cannot update itself, by how it was installed. Only a source
+ * checkout is known to be brought up to date by one; anywhere else it starts the release from
+ * a file of its own, which leaves what is installed as it is (`updates: false`). Null when the
+ * release has no file for the machine, or the machine has not said what it is.
+ */
+export function manualUpdateCommand(
+  environment: Pick<ServerConfig["environment"], "installation" | "platform"> | undefined,
+  targetVersion: string,
+): { readonly command: string; readonly updates: boolean } | null {
+  if (environment?.installation === "checkout") {
+    return { command: "git pull && mise run mc:reload", updates: true };
+  }
+  const platform = MC_FILES[`${environment?.platform?.os}/${environment?.platform?.arch}`];
+  if (platform === undefined) return null;
+  const file = `hal-c2-mc-${targetVersion}-${platform}`;
+  const url = `https://github.com/hal-c2/hal-c2/releases/download/v${targetVersion}/${file}`;
+  return { command: `curl -fLO ${url} && chmod +x ${file} && ./${file}`, updates: false };
+}
 
 /** How a server behind this app can be brought up to it. */
 export type UpdatePath = "update" | "desktop" | "desktop-manual" | "command" | "unknown";
@@ -266,6 +292,7 @@ export function updatesSection(
   options: {
     readonly appVersion: string | null;
     readonly updated: () => void;
+    readonly facts: MachineFacts;
     /** Runs something after a wait, until the returned function calls it off. */
     readonly after: (ms: number, run: () => void) => () => void;
   },
@@ -282,9 +309,29 @@ export function updatesSection(
     () => sessionScopes === null || effectiveScopes(sessionScopes).has("providers:manage"),
   );
   let stopFollowingProviders: (() => void) | undefined;
+  let stopFollowingFacts: (() => void) | undefined;
   let generation = 0;
 
   const behind = (machine: Machine) => serverIsBehind(appVersion, machine.version);
+
+  /** The row of a server that cannot update itself: the command to run on its machine. */
+  const byHand = (machine: Machine, base: string, target: string) => {
+    const manual = manualUpdateCommand(options.facts.environment(machine), target);
+    if (manual === null) return { value: `${base} · Update it by hand on that machine` };
+    const { command, updates } = manual;
+    const where = updates
+      ? `Run \`${command}\` in the checkout ${machine.label} runs from.`
+      : `Run \`${command}\` on ${machine.label}. It runs a copy of its own and does not update the installed MC.`;
+    const name = updates ? "update command" : "relaunch command";
+    return {
+      value: `${base} · Copy ${name}`,
+      run: () => {
+        if (host.copyToClipboard(command)) {
+          host.status(`${name[0]!.toUpperCase()}${name.slice(1)} copied. ${where}`, "success");
+        } else host.status(where, "info");
+      },
+    };
+  };
 
   /**
    * One-line reason why `server.updateServer` cannot start on `machine`, or
@@ -595,18 +642,7 @@ export function updatesSection(
             : path === "unknown"
               ? { value: `${base} · Checking how it updates…` }
               : path === "command"
-                ? {
-                    value: `${base} · Copy update command`,
-                    run: () => {
-                      const command = manualUpdateCommand(target);
-                      if (host.copyToClipboard(command)) {
-                        host.status(
-                          `Update command copied. Run \`${command}\` on ${machine.label}.`,
-                          "success",
-                        );
-                      } else host.status(`Run \`${command}\` on ${machine.label}.`, "info");
-                    },
-                  }
+                ? byHand(machine, base, target)
                 : path === "desktop-manual"
                   ? {
                       value: `${base} · Update the desktop app on that machine to update this server.`,
@@ -680,6 +716,8 @@ export function updatesSection(
         }
       }
       providers.open();
+      stopFollowingFacts?.();
+      stopFollowingFacts = options.facts.follow(host.refresh);
       stopFollowingProviders?.();
       stopFollowingProviders = client.subscribeProviders?.((next) =>
         providers.told(next as unknown as ReadonlyArray<WireProviderUpdate>),
@@ -698,6 +736,8 @@ export function updatesSection(
       stopFollowingConnection = null;
       for (const id of waits.keys()) callOffWait(id);
       away.clear();
+      stopFollowingFacts?.();
+      stopFollowingFacts = undefined;
       stopFollowingProviders?.();
       stopFollowingProviders = undefined;
       providers.close();

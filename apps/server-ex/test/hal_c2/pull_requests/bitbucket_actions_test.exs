@@ -7,6 +7,7 @@ defmodule HalC2.PullRequests.BitbucketActionsTest do
   use ExUnit.Case, async: false
 
   alias HalC2.PullRequests.Bitbucket
+  alias HalC2.SourceControl.HostGate
   alias HalC2.Test.{FakeBitbucketPull, FakeHttp}
 
   @project %{kind: "bitbucket", host: "bitbucket.org", repository: "acme/shop", root: "."}
@@ -273,6 +274,23 @@ defmodule HalC2.PullRequests.BitbucketActionsTest do
 
     assert {:ok, %{"state" => "open", "checks" => checks}} = Bitbucket.checks(@project, 7)
     assert Enum.map(checks, & &1["status"]) == ~w(success failure cancelled pending neutral)
+  end
+
+  test "one opened while a rate limit pauses the background reads is read, and they stay paused" do
+    HalC2.Test.Mc.ensure(HostGate)
+    limited = fn -> {{:limited, 60_000}, :limited} end
+    now = fn -> System.monotonic_time(:millisecond) end
+    assert :limited = HostGate.run("bitbucket.org", :background, limited, now)
+    %{until: until} = HostGate.state("bitbucket.org")
+
+    fake = serve()
+    assert %{"title" => "Cart totals", "headSha" => @head, "additions" => 7} = detail()
+    assert {:ok, %{"checks" => [%{"name" => "Build"}]}} = Bitbucket.checks(@project, 7)
+
+    asked = FakeHttp.requests(fake.log)
+    assert %{{"acme/shop", 7} => {:error, :unreadable}} = Bitbucket.summaries([{"acme/shop", 7}])
+    assert FakeHttp.requests(fake.log) == asked
+    assert %{until: ^until} = HostGate.state("bitbucket.org")
   end
 
   test "a Bitbucket Server is not asked" do

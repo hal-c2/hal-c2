@@ -80,6 +80,10 @@ export interface PartialTurn {
 export const isStandaloneNotice = (entry: WorkLogEntry | null): boolean =>
   entry?.item?.type === "system_notice" && entry.item.origin === "extension";
 
+/** A question the user answered: what was settled, not work the turn did, so it stands on its own. */
+export const isAnsweredQuestion = (entry: WorkLogEntry | null | undefined): boolean =>
+  entry?.item?.type === "user_input_request" && Boolean(entry.item.questionAnswer);
+
 /** A subagent still at work, whose card stays in view until it ends. */
 const isWorkingSubagent = (entry: WorkLogEntry | null): boolean =>
   entry?.item?.type === "subagent" &&
@@ -309,7 +313,12 @@ export function deriveTimelineEntries(
       by: "work",
       // Why a turn failed, and what an extension told the user, stay in view after it
       // settles; the rest of its work folds.
-      stays: entry.tone === "error" || isStandaloneNotice(entry) || isWorkingSubagent(entry),
+      // What the user answered stays too: it was settled, not worked on.
+      stays:
+        entry.tone === "error" ||
+        isStandaloneNotice(entry) ||
+        isAnsweredQuestion(entry) ||
+        isWorkingSubagent(entry),
       message: null,
       entry,
     })),
@@ -398,6 +407,8 @@ export function deriveTimelineEntries(
       // The next fold's row stands before its item; this item's own is drawn already.
       if (cursor > index && folds.has(next.id)) break;
       if (isStandaloneNotice(next.entry)) break;
+      const alone = isAnsweredQuestion(next.entry) || isAnsweredQuestion(group[0]);
+      if (group.length > 0 && alone) break;
       group.push(next.entry);
       cursor += 1;
     }

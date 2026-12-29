@@ -505,7 +505,10 @@ step("the user lists pull requests for {string}", async (ctx: World, repository:
 step("only pull requests for {string} appear", async (ctx: World, repository: string) => {
   const wanted = world(ctx).repositories[repository]!;
   const other = Object.entries(world(ctx).repositories).find(([name]) => name !== repository)![1];
-  expect(select(ctx).options.map((option) => option.label)).toEqual(
+  // Its last row is not a pull request: it widens the list.
+  const { options } = select(ctx);
+  expect(options.at(-1)?.label).toBe("Closed and merged too…");
+  expect(options.slice(0, -1).map((option) => option.label)).toEqual(
     wanted.map((entry) => `#${entry.number} ${entry.title}`),
   );
   const screen = await settle(ctx);

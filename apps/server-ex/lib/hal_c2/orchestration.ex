@@ -3839,7 +3839,7 @@ defmodule HalC2.Orchestration do
       |> Entities.thread(at)
       |> Map.merge(workspace_fields(strategy))
       # A delegated task's thread is a subagent of the thread that asked for it.
-      |> Map.merge(Map.take(input, ["lineage", "spacePage"]))
+      |> Map.merge(Map.take(input, ["lineage", "spacePage", "spaceDeck"]))
       |> then(&if(mark = opts[:plugin], do: Map.put(&1, "plugin", mark), else: &1))
       |> then(&if(titling, do: Map.put(&1, "titleRegeneration", titling), else: &1))
 
@@ -8305,9 +8305,8 @@ defmodule HalC2.Orchestration do
   # Why nothing in the thread's queue may start: the worktree that could not be made.
   # One still being made holds nothing back for the user to resume.
   defp awaited(state, thread_id) do
-    if AwaitedWorktree.missing?(state, StreamState.get(state, "thread")[thread_id]) and
-         not Enum.any?(StreamState.list(state, "run"), &(&1["status"] == "preparing")),
-       do: @no_worktree
+    if AwaitedWorktree.stuck?(state, StreamState.get(state, "thread")[thread_id]),
+      do: @no_worktree
   end
 
   # Why `queued-run.start` did not start `run_id` (`decide_next/3` said idle). The

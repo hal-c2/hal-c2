@@ -606,7 +606,7 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #24655: a second Install pressed before the first had started got the first one's
   # answer, so it looked started while nothing installed, and showed the first one's error.
-  @backlog @shared @plugin-antigravity
+  @backlog-desktop @backlog-mobile @shared @plugin-antigravity
   Scenario: Installing two provider instances at once starts both
     Given the Antigravity instances "work" and "personal" are not installed
     When the user installs "work" and then "personal" before "work" has started
@@ -662,6 +662,19 @@ Feature: Provider setup, updates and sign-in
     When the user copies the update command
     Then the command updates that installation rather than starting a cached copy
     And an install it cannot identify copies a relaunch command saying that it does not update the installed MC
+
+  # What a client chooses that command by.
+  @mc
+  Scenario Outline: The MC says how it was installed
+    Given the MC was started from <place>
+    When a client asks the MC for its configuration
+    Then the MC says its installation is "<kind>"
+
+    Examples:
+      | place                                | kind     |
+      | where the release installer puts it  | release  |
+      | a release that was put anywhere else | unknown  |
+      | a source checkout                    | checkout |
 
   # Upstream #15501: both update icons open the version details
   @backlog @shared @priority-low

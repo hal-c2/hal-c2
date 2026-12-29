@@ -24,6 +24,8 @@ import {
   type PullRequestReviewerRequestInput,
   type PullRequestDetail,
   type PullRequestDiffInput,
+  type PullRequestLinkedThreadsResult,
+  type PullRequestListState,
   type PullRequestListEntry,
   type PullRequestListProjectError,
   type PullRequestProviderSummary,
@@ -35,10 +37,17 @@ import {
   type SourceControlPublishRepositoryInput,
   type SourceControlPublishRepositoryResult,
   type ThreadId,
+  type ThreadPullRequestLink,
   type VcsCreateWorktreeResult,
   type VcsStatusResult,
 } from "@hal-c2/contracts";
-import { deleteProject, updateProject } from "@hal-c2/client-runtime/operations";
+import {
+  deleteProject,
+  linkThreadPullRequest,
+  unlinkThreadPullRequest,
+  updateProject,
+  watchThreadPullRequest,
+} from "@hal-c2/client-runtime/operations";
 import { EnvironmentSupervisor } from "@hal-c2/client-runtime/connection";
 import { request } from "@hal-c2/client-runtime/rpc";
 import * as Effect from "effect/Effect";
@@ -47,6 +56,11 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import type { TuiRuntime } from "./connection.ts";
 import { fetchPullRequestDiff, readPullRequestDiff } from "./pullRequestCode.ts";
+
+export type PullRequestLinkTarget = Pick<
+  ThreadPullRequestLink,
+  "host" | "repository" | "number" | "url"
+>;
 
 /** A listing as the terminal needs it: rows, projects the MC could not read, and hosts it cannot reach. */
 export interface PullRequestListing {
@@ -97,14 +111,18 @@ export interface TuiFeatureClient {
   readonly refreshVcsStatus: (cwd: string, projectId?: ProjectId) => Promise<VcsStatusResult>;
   /** Create a branch and, by default, switch the checkout to it (`vcs.createRef`). */
   readonly createRef: (cwd: string, refName: string) => Promise<string>;
-  /** A new worktree on a new branch off `baseRef`; the server picks its path (`vcs.createWorktree`). */
+  /**
+   * A new worktree on a new branch off `baseRef`; the server picks its path (`vcs.createWorktree`).
+   * In a cluster `projectId` says whose checkout `cwd` is, here and in `removeWorktree`.
+   */
   readonly createWorktree: (
     cwd: string,
     baseRef: string,
     newRef: string,
+    projectId?: string,
   ) => Promise<VcsCreateWorktreeResult["worktree"]>;
   /** Remove a worktree's folder; its branch stays (`vcs.removeWorktree`). */
-  readonly removeWorktree: (cwd: string, path: string) => Promise<void>;
+  readonly removeWorktree: (cwd: string, path: string, projectId?: string) => Promise<void>;
   readonly initRepository: (cwd: string) => Promise<void>;
   /**
    * A pull request from a URL, a `gh pr checkout` line or `#number` (`git.resolvePullRequest`).
@@ -125,8 +143,26 @@ export interface TuiFeatureClient {
     },
     projectId: string | null,
   ) => Promise<GitPreparePullRequestThreadResult>;
-  /** The project's open pull requests (`pullRequests.list`), with what the MC could not read. */
-  readonly listPullRequests: (projectId: ProjectId) => Promise<PullRequestListing>;
+  /**
+   * The project's pull requests (`pullRequests.list`), the open ones unless told otherwise, with
+   * what the MC could not read. `query` has the hosts that can search text find more; one that
+   * can't answers unnarrowed, so its rows are left out.
+   */
+  readonly listPullRequests: (
+    projectId: ProjectId,
+    options?: { readonly state?: PullRequestListState; readonly query?: string },
+  ) => Promise<PullRequestListing>;
+  /** The threads working on a pull request (`pullRequests.linkedThreads`). */
+  readonly linkedThreads: (ref: PullRequestRef) => Promise<PullRequestLinkedThreadsResult>;
+  /** Links the pull request to the thread, whose news then wakes it (`thread.pull-request.link`). */
+  readonly linkPullRequest: (threadId: ThreadId, link: PullRequestLinkTarget) => Promise<void>;
+  readonly unlinkPullRequest: (threadId: ThreadId, link: PullRequestLinkTarget) => Promise<void>;
+  /** Starts or ends the watch on one already linked (`thread.pull-request-link.notify`). */
+  readonly watchPullRequest: (
+    threadId: ThreadId,
+    link: PullRequestLinkTarget,
+    watching: boolean,
+  ) => Promise<void>;
   /** One pull request with what its host and this viewer allow (`pullRequests.detail`). */
   readonly pullRequestDetail: (ref: PullRequestRef) => Promise<PullRequestDetail>;
   /** Its changes, every file with its line counts (`POST /api/pull-requests/diff`). */
@@ -294,15 +330,50 @@ export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
           ...(input.threadId ? { threadId: input.threadId } : {}),
         }),
       ),
-    listPullRequests: (projectId) =>
+    listPullRequests: (projectId, { state = "open", query } = {}) =>
       runtime.runPromise(
-        request(WS_METHODS.pullRequestsList, { state: "open", projectId }).pipe(
-          Effect.map(({ entries, errors, providers }) => ({
-            entries,
-            errors,
-            providers: providers.filter((provider) => !provider.configured),
-          })),
+        request(WS_METHODS.pullRequestsList, {
+          state,
+          projectId,
+          ...(query ? { query: text(query.slice(0, 200).trim()) } : {}),
+        }).pipe(
+          Effect.map(({ entries, errors, providers }) => {
+            const unsearched = new Set(
+              providers.filter((each) => !each.searchesOnHost).map((each) => each.host),
+            );
+            return {
+              entries: query ? entries.filter((entry) => !unsearched.has(entry.host)) : entries,
+              errors,
+              providers: providers.filter((provider) => !provider.configured),
+            };
+          }),
         ),
+      ),
+    linkedThreads: (ref) => runtime.runPromise(request(WS_METHODS.pullRequestsLinkedThreads, ref)),
+    linkPullRequest: (threadId, { host, repository, number, url }) =>
+      runtime.runPromise(
+        linkThreadPullRequest({
+          threadId,
+          host,
+          repository,
+          number,
+          url,
+          source: "manual",
+        }).pipe(Effect.asVoid),
+      ),
+    unlinkPullRequest: (threadId, { host, repository, number }) =>
+      runtime.runPromise(
+        unlinkThreadPullRequest({ threadId, host, repository, number }).pipe(Effect.asVoid),
+      ),
+    watchPullRequest: (threadId, { host, repository, number }, watching) =>
+      runtime.runPromise(
+        watchThreadPullRequest({
+          threadId,
+          host,
+          repository,
+          number,
+          notify: watching ? null : [],
+        }).pipe(Effect.asVoid),
       ),
     pullRequestDetail: (ref) => runtime.runPromise(request(WS_METHODS.pullRequestsDetail, ref)),
     pullRequestDiff: async (ref) => {

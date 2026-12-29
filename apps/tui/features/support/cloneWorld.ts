@@ -5,7 +5,7 @@ import type { ProjectCloneSnapshot, VcsRef } from "@hal-c2/contracts";
 
 import type { fakeClient } from "./fakeClient.ts";
 
-const listRefsResult = (isRepo: boolean, refs: ReadonlyArray<VcsRef>) => ({
+export const listRefsResult = (isRepo: boolean, refs: ReadonlyArray<VcsRef>) => ({
   refs,
   isRepo,
   hasPrimaryRemote: isRepo,

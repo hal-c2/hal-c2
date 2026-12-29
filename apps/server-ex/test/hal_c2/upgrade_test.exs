@@ -33,6 +33,22 @@ defmodule HalC2.UpgradeTest do
     root
   end
 
+  test "how the MC was installed is told from where its release is", %{tmp_dir: dir} do
+    release = Path.join(HalC2.Paths.data_dir(), "release")
+    File.mkdir_p!(release)
+    link = Path.join(dir, "link")
+    File.ln_s!(release, link)
+    on_exit(fn -> Application.delete_env(:hal_c2, :release_root) end)
+
+    assert Upgrade.installation() == "checkout"
+
+    for {root, kind} <- [{release, "release"}, {link, "release"}, {dir, "unknown"}] do
+      Application.put_env(:hal_c2, :release_root, root)
+      assert Upgrade.installation() == kind
+      assert HalC2.Environment.descriptor()["installation"] == kind
+    end
+  end
+
   test "this platform's release goes in place; another's code goes in place or restarts",
        %{tmp_dir: dir} do
     running = Map.merge(@manifest, %{"releaseUpgrades" => true, "platform" => Upgrade.platform()})

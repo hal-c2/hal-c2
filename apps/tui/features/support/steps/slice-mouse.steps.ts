@@ -103,6 +103,7 @@ const KEY: Record<string, string> = {
   "composer.queue.resume": "leader.run.q",
   "composer.forceStop": "leader.run.x",
   "composer.run.resume": "leader.run.r",
+  "thread.heavy.stop": "leader.run.h",
   "agents.parent": "agents.parent",
   // Ctrl+PageDown / Ctrl+PageUp cycle the plugin page tabs.
   "pluginTabs.select": "tabs.next",
@@ -110,12 +111,14 @@ const KEY: Record<string, string> = {
 /** A palette entry: a command that dispatches this action is defined. */
 const PALETTE: Record<string, string> = {
   "composer.fresh.dismiss": "composer.fresh.dismiss",
+  "newThread.open": "newThread.open",
   "composer.attachment.remove": "composer.attachment.remove",
   "composer.attachment.retry": "composer.attachment.retry",
   "composer.branchPicker.toggle": "composer.branchPicker.toggle",
   "composer.workspacePicker.toggle": "composer.workspacePicker.toggle",
   "composer.optionsPicker.toggle": "composer.optionsPicker.toggle",
   "composer.reference.remove": "composer.reference.remove",
+  "userInput.skill.remove": "userInput.skill.remove",
   "composer.context.remove": "composer.context.remove",
   "composer.citation.remove": "composer.citation.remove",
   "composer.fallback.useDefault": "composer.fallback.useDefault",

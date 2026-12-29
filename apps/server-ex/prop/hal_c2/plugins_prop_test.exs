@@ -39,7 +39,9 @@ defmodule HalC2.PluginsPropTest do
   courier does) that each plugin holds until the test releases it, check that a
   package's code compiles without enabling it (`plugins.compile`: what runs and is
   loaded must be as it was, whatever the code does as it compiles), kill the host
-  itself (what its last scan found must still read while it is down), restart Settings
+  itself (what its last scan found must still read while it is down) or its whole
+  supervisor, as the host over its restart limit does (who follows a topic still hears
+  it), restart Settings
   and edit the document by hand (the host is still its watcher, so it hears the edit), break settings.json and mend it (a document the MC cannot read refuses every
   save: enabling, disabling and saving settings answer `ServerSettingsError` and change
   nothing, and a new version's dropped permissions stay granted), and write the settings
@@ -123,7 +125,7 @@ defmodule HalC2.PluginsPropTest do
     File.write!(Path.join(home, "outside.txt"), "outside every package")
     File.mkdir_p!(plugins_dir())
     Process.put({__MODULE__, :marks}, {Path.join(home, "marks.log"), 0})
-    HalC2.Prop.start_services([HalC2.Settings, Plugins])
+    HalC2.Prop.start_services([HalC2.Heir, HalC2.Settings, Plugins])
     sync()
     Process.put({__MODULE__, :clients}, %{0 => Client.start(), 1 => Client.start()})
     Process.register(self(), Packages.probe())
@@ -217,6 +219,7 @@ defmodule HalC2.PluginsPropTest do
         {2, {:call, __MODULE__, :inbox, [client()]}},
         {1, {:call, __MODULE__, :kill_client, [client()]}},
         {1, {:call, __MODULE__, :kill_plugins, []}},
+        {1, {:call, __MODULE__, :restart_supervisor, []}},
         {1, {:call, __MODULE__, :stale_worker, [held]}},
         {if(only_loaded_stays?(state), do: 25, else: 1),
          {:call, __MODULE__, :update_in_place, []}},
@@ -729,6 +732,9 @@ defmodule HalC2.PluginsPropTest do
   # its last scan found (stays, node types, flows) is still read while it is down.
   defp act(s, {:call, _, :kill_plugins, []}),
     do: {scan(%{s | held: %{}}), {:exactly, {:scanned_kept, true}}}
+
+  defp act(s, {:call, _, :restart_supervisor, []}),
+    do: {scan(%{s | held: %{}}), {:exactly, :ok}}
 
   # Settings starts again with its watchers, so nothing changes, and the host hears the
   # next edit (`hand_disable`).
@@ -2066,6 +2072,13 @@ defmodule HalC2.PluginsPropTest do
     before = scanned()
     down = kill_host()
     {{:scanned_kept, down == before}, observe()}
+  end
+
+  # The application's supervisor starts the host's again, heir and runs with it.
+  def restart_supervisor do
+    HalC2.Prop.stop_service(Plugins)
+    HalC2.Prop.start_service(Plugins)
+    {:ok, observe()}
   end
 
   # What the host's last scan found, as read while it is down.

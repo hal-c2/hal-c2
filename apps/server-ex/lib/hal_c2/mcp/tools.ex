@@ -15,7 +15,7 @@ defmodule HalC2.Mcp.Tools do
 
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Projection.Timeline
-  alias HalC2.Orchestration.Entities
+  alias HalC2.Orchestration.{AwaitedWorktree, Entities}
 
   @implemented ~w(hal_c2_thread_list hal_c2_thread_read hal_c2_thread_send hal_c2_thread_wait hal_c2_thread_interrupt
                   hal_c2_thread_search hal_c2_environment_read hal_c2_environment_preferences_update
@@ -43,7 +43,7 @@ defmodule HalC2.Mcp.Tools do
               hal_c2_environment_read hal_c2_project_list hal_c2_project_read
               list_scheduled_tasks run_scheduled_task_now orchestrator_capabilities
               hal_c2_page_list hal_c2_page_read hal_c2_page_search hal_c2_page_links
-              hal_c2_space_dead_links)
+              hal_c2_space_dead_links hal_c2_deck_read)
   @preview HalC2.Mcp.Preview.names()
   @devices HalC2.Mcp.Devices.names()
 
@@ -71,7 +71,7 @@ defmodule HalC2.Mcp.Tools do
                 hal_c2_queue_list hal_c2_queue_read list_thread_pull_requests
                 list_pull_request_subscriptions
                 hal_c2_page_list hal_c2_page_read hal_c2_page_search
-                hal_c2_page_links hal_c2_space_dead_links send_to_user
+                hal_c2_page_links hal_c2_space_dead_links hal_c2_deck_read send_to_user
                 hal_c2_directory_list hal_c2_drive_list)
 
   @doc "The read-only tools' Claude names, of those this MC advertises."
@@ -1862,14 +1862,15 @@ defmodule HalC2.Mcp.Tools do
     state = stream(thread_id)
 
     case StreamState.get(state, "run")[run_id] || run do
-      %{"status" => "queued"} = run -> queued(state, run)
+      %{"status" => "queued"} = run -> queued(state, thread_id, run)
       run -> %{"status" => run["status"]}
     end
   end
 
   defp waiting(_thread_id, _run), do: %{}
 
-  defp queued(state, run) do
+  defp queued(state, thread_id, run) do
+    stuck = AwaitedWorktree.stuck?(state, StreamState.get(state, "thread")[thread_id])
     runs = StreamState.list(state, "run")
     queued = runs |> Enum.filter(&(&1["status"] == "queued"))
     active = Enum.find(runs, &(&1["status"] in ~w(preparing starting running waiting)))
@@ -1895,7 +1896,12 @@ defmodule HalC2.Mcp.Tools do
       "activeRunId" => active && active["id"],
       "activeRunStartedAt" => active && (active["startedAt"] || active["createdAt"]),
       "blockedOn" => blocked && %{"requestId" => blocked["id"], "kind" => blocked["kind"]},
-      "next" => queued_next(run, blocked)
+      "worktreeMissing" => if(stuck, do: true),
+      "next" =>
+        if(stuck,
+          do: HalC2.Orchestration.Delegation.worktree_missing_next(),
+          else: queued_next(run, blocked)
+        )
     }
     |> Map.reject(fn {_key, value} -> value == nil end)
   end

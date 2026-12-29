@@ -1113,7 +1113,7 @@ Feature: Threads that work on or link pull requests
 
   # The MC: passing checks wake only a thread whose watch asked for that; checks that pass again
   # after failing always do.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: An agent can watch a pull request and be woken
     Given a thread linked to a pull request
     When the agent calls subscribe_pull_request, or the user picks Watch for changes
@@ -1235,14 +1235,14 @@ Feature: Threads that work on or link pull requests
     Then the child thread starts with no pull request links
 
   # Upstream #33214: a watch holds a thread while checks are pending.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A thread stays in Working between wakes while checks run
     Given a thread whose agent ended its turn while watching a pull request
     When checks are still running and nothing has woken it yet
     Then the thread stays in Working with a "Waiting" status and does not settle by itself
     And it returns to the inbox when the checks finish, the watch ends, the pull request merges or closes, the agent asks a question, or the run fails
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: The composer names the pull request a waiting thread watches
     Given a thread whose only wait is a watch on pull request 17627
     When the user opens the thread
@@ -1293,7 +1293,7 @@ Feature: Threads that work on or link pull requests
     And a pull request from another repository acts through that repository's project
 
   # Upstream #33389: reject PR watches when hosting dependencies are unavailable.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A watch requires the tools to read the pull request
     Given the MC has no glab command
     When an agent asks to watch a GitLab merge request
@@ -1315,14 +1315,14 @@ Feature: Threads that work on or link pull requests
     Then the thread keeps waiting for checks on the new head
 
   # Upstream #35768: fork PR worktrees no longer fail when a local branch owns the t3code/pr-<n> prefix.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A fork checkout avoids branch prefix collisions
     Given a local branch already owns the prefix intended for a fork pull request
     When the user opens the pull request in a worktree
     Then the worktree uses a free branch name and preserves the existing branch
 
   # Upstream #27853: PR checkout respects restricted fetch mappings.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Checking out a pull request preserves restricted fetch rules
     Given a GitHub remote fetches only selected branches excluding the pull request branch
     When the user checks out that pull request

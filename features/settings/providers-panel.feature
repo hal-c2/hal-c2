@@ -1415,7 +1415,7 @@ Feature: Providers settings panel
 
     # Upstream #34858: toggling a provider or saving provider settings waited behind an in-flight
     # update of another provider.
-    @mc @desktop @backlog-mc
+    @mc @desktop
     Scenario: Toggling a provider or saving its settings does not wait for another provider's update
       Given "Codex" is currently running a provider update
       When the user disables "Claude" or saves a setting on "Claude"
@@ -1634,7 +1634,7 @@ Feature: Providers settings panel
 
   # Upstream #23183: Update all and the sidebar's update summary counted environments whose
   # session may not manage providers, and the update then failed for a missing scope.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Update all leaves out environments the user may not manage providers on
     Given "laptop" and "server" both have an outdated Codex
     And the user's session on "server" may not manage providers

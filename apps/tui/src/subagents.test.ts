@@ -5,6 +5,7 @@ import type {
   OrchestrationV2SubagentWorkflow,
   OrchestrationV2TurnItem,
 } from "@hal-c2/contracts";
+import * as DateTime from "effect/DateTime";
 
 import {
   awaitedWorkers,
@@ -214,6 +215,24 @@ describe("the subagents behind background work", () => {
       "native",
       undefined,
     ]);
+  });
+
+  it("have the launch of anything else, without the control characters an agent wrote", () => {
+    const launch = item({
+      id: "call-1",
+      type: "dynamic_tool",
+      toolName: "Monitor",
+      input: { command: "tail -f \u001b[2Jlog" },
+      nativeItemRef: { nativeId: "toolu_9" },
+      startedAt: DateTime.makeUnsafe("2026-12-28T10:00:00.000Z"),
+    });
+    const [task] = namedBackgroundTasks(
+      [{ taskId: "toolu_9", taskType: "monitor", description: "Watch\u001b[2J it" }],
+      { subagents, turnItems: [launch] },
+    );
+    expect(task).toMatchObject({ launchId: "call-1", startedAt: "2026-12-28T10:00:00.000Z" });
+    expect(`${task!.description}${task!.command}`).not.toContain("\u001b");
+    expect(task!.command).toContain("tail -f ");
   });
 
   it("are what the turn waits on only when nothing else is", () => {

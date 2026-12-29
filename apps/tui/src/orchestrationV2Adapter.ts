@@ -16,7 +16,7 @@ import {
   type ThreadPluginMark,
 } from "@hal-c2/contracts";
 import { deriveThreadCheckpointSummaries } from "@hal-c2/client-runtime/state/thread-checkpoints";
-import { canSnooze } from "@hal-c2/client-runtime/state/thread-settled";
+import { canSnooze, userRequests } from "@hal-c2/client-runtime/state/thread-settled";
 import {
   deriveLatestThreadRun,
   deriveThreadRuntime,
@@ -38,6 +38,7 @@ import {
 import { printable, printableEntity } from "./controlCharacters.ts";
 import { withCodexFileCitations } from "./codexFileCitations.ts";
 import { servedModelName } from "./modelNames.ts";
+import { requestKey } from "./requestKey.ts";
 import { otherSenderOf } from "./sentByOthers.ts";
 import { withoutUltrathinkPrefix } from "./models.ts";
 import {
@@ -49,6 +50,7 @@ import {
   type TuiBackgroundTask,
   type WorkflowMember,
 } from "./subagents.ts";
+import { ranOnInstance, selectionChanges } from "./timelineMarks.ts";
 import { thoughtPreview } from "./thoughtPreview.ts";
 
 import { callFailed, halC2ToolOf, type TurnItemRecord } from "./toolSummary.ts";
@@ -88,6 +90,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly snoozedAt: string | null;
     /** When the question it waits on was asked: a snooze set since then holds over it. */
     readonly pendingUserInputAt?: string | null;
+    /** The `requestKey` of every question it waits on. */
+    readonly pendingQuestions?: ReadonlyArray<string>;
     /** Set while the user has turned automatic settlement off for the thread. */
     readonly autoSettleDisabledAt?: string | null;
     /** Why the latest run failed, its class, and when a usage limit resets. */
@@ -128,6 +132,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly startingAs?: StartingState;
     /** The plugin that started it, such as a code review. */
     readonly plugin?: ThreadPluginMark | null;
+    /** What its agent keeps using a lot of; absent while nothing is, and from an older MC. */
+    readonly heavyUse?: OrchestrationV2ThreadShell["heavyUse"];
     /** The label of the machine it lives on, when the shell spans several. */
     readonly machine?: string;
   };
@@ -256,26 +262,17 @@ export function waitsOnBackground(
   return !(thread.status === "failed" && thread.lastErrorClass === "usage_limit");
 }
 
-/** A provider's token refresh is a client's to answer, so it is not among them. */
-const openRequestsOf = (thread: OrchestrationV2ThreadShell): ReadonlyArray<OpenRequest> =>
-  (thread.pendingRuntimeRequests ?? [thread.pendingRuntimeRequest]).flatMap((request) =>
-    request === null || request.kind === "auth_refresh"
-      ? []
-      : [
-          {
-            id: request.id,
-            kind: request.secret
-              ? ("secret" as const)
-              : request.kind === "user_input"
-                ? ("input" as const)
-                : ("approval" as const),
-          },
-        ],
-  );
+const openRequestsOf = (requests: ReturnType<typeof userRequests>): ReadonlyArray<OpenRequest> =>
+  requests.map(({ id, kind, secret }) => ({
+    id,
+    kind: secret ? "secret" : kind === "user_input" ? "input" : "approval",
+  }));
 
 export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiThreadShell {
-  const openRequests = openRequestsOf(thread);
   const startingAs = startingState(thread.activityRunStatus ?? thread.status);
+  const requests = userRequests(thread);
+  const openRequests = openRequestsOf(requests);
+  const questions = requests.filter((request) => request.kind === "user_input");
   return {
     id: thread.id,
     projectId: thread.projectId,
@@ -318,24 +315,27 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     ...(thread.latestUserAuthoredMessageAt === undefined
       ? {}
       : { latestUserAuthoredMessageAt: nullableIso(thread.latestUserAuthoredMessageAt) }),
-    hasPendingApprovals:
-      thread.pendingRuntimeRequest !== null &&
-      thread.pendingRuntimeRequest.kind !== "user_input" &&
-      thread.pendingRuntimeRequest.kind !== "auth_refresh",
-    hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input",
+    hasPendingApprovals: requests.length > questions.length,
+    hasPendingUserInput: questions.length > 0,
     ...(openRequests.length === 0 ? {} : { openRequests }),
     ...(thread.latestRunAutomatic ? { latestRunAutomatic: true } : {}),
     ...((thread.runningBackgroundTasks ?? []).some((task) => task.taskType === "monitor")
       ? { monitored: true }
       : {}),
-    ...(thread.pendingRuntimeRequest?.secret ? { hasPendingSecret: true } : {}),
-    ...(thread.pendingRuntimeRequest?.kind === "user_input"
-      ? { pendingUserInputAt: iso(thread.pendingRuntimeRequest.createdAt) }
+    ...(questions.some((request) => request.secret) ? { hasPendingSecret: true } : {}),
+    ...(questions[0]
+      ? {
+          pendingUserInputAt: iso(questions[0].createdAt),
+          pendingQuestions: questions.map(({ id, createdAt }) =>
+            requestKey({ requestId: id, createdAt: iso(createdAt) }),
+          ),
+        }
       : {}),
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
     backgroundLiveness: (thread.pendingBackgroundTasks?.length ?? 0) > 0 ? "working" : null,
     ...(waitsOnBackground(thread) ? { waitingOnBackground: true } : {}),
     ...(thread.goalStatus ? { goalStatus: thread.goalStatus } : {}),
+    ...(thread.heavyUse ? { heavyUse: thread.heavyUse } : {}),
     ...(thread.lastVisitedAt === undefined
       ? {}
       : { lastVisitedAt: nullableIso(thread.lastVisitedAt) }),
@@ -418,9 +418,12 @@ export const isOwnThread = (thread: {
  * has one: `childRequest` offers it there. Only an approval or a secret marks that thread as
  * needing the user, since its agent can answer a question; one whose subagent ended is left to
  * the subagent's own thread. The thread's own request comes first, then an approval, a secret
- * and a question.
+ * and a question. The rows of several machines go through it again once they are together: a
+ * subagent can run on another machine than its parent.
  */
-function withChildRequests(threads: ReadonlyArray<TuiThreadShell>): ReadonlyArray<TuiThreadShell> {
+export function withChildRequests(
+  threads: ReadonlyArray<TuiThreadShell>,
+): ReadonlyArray<TuiThreadShell> {
   const asking = threads.filter(
     (thread) =>
       isSubagentThread(thread) &&
@@ -452,11 +455,16 @@ function withChildRequests(threads: ReadonlyArray<TuiThreadShell>): ReadonlyArra
   }
   return threads.map((row) => {
     const child = requests.get(row.id);
-    const ofChildren = asked.get(row.id);
-    const thread = ofChildren
-      ? { ...row, openRequests: [...(row.openRequests ?? []), ...ofChildren] }
-      : row;
-    if (!child || thread.hasPendingApprovals || thread.hasPendingUserInput) return thread;
+    // Not those it has already: the rows of several machines come through here twice.
+    const ofChildren = (asked.get(row.id) ?? []).filter(
+      ({ id }) => !row.openRequests?.some((known) => known.id === id),
+    );
+    const thread =
+      ofChildren.length > 0
+        ? { ...row, openRequests: [...(row.openRequests ?? []), ...ofChildren] }
+        : row;
+    const own = !thread.childRequest && (thread.hasPendingApprovals || thread.hasPendingUserInput);
+    if (!child || own || thread.childRequest?.threadId === child.id) return thread;
     const kind = kindOf(child);
     return {
       ...thread,
@@ -523,6 +531,11 @@ const isThinking = (item: Extract<OrchestrationV2TurnItem, { type: "reasoning" }
 function reasoningLabel(item: Extract<OrchestrationV2TurnItem, { type: "reasoning" }>): string {
   return isThinking(item) ? "Thinking" : thoughtPreview(item.text ?? "", "Thought");
 }
+
+/** When it was asked, which tells it from an earlier request that had its id. */
+const askedAt = (
+  request: OrchestrationV2ThreadProjection["runtimeRequests"][number] | undefined,
+): { askedAt?: string } => (request ? { askedAt: iso(request.createdAt) } : {});
 
 /** How an answered approval ended, as its row's status (a pending one carries none). */
 function approvalOutcome(
@@ -764,6 +777,7 @@ function itemPayload(
         requestId: item.requestId,
         requestKind: item.requestKind,
         detail: item.prompt,
+        ...askedAt(request),
         ...approvalOutcome(request),
         // What the user told the agent when declining (the request keeps it too).
         ...(item.feedback ? { feedback: item.feedback } : {}),
@@ -778,7 +792,10 @@ function itemPayload(
     }
     case "todo_list": {
       const plan = projection.plans.find((candidate) => candidate.id === item.planId);
+      const run = projection.runs.find((candidate) => candidate.id === item.runId);
       return {
+        // Whose list it is: another provider the thread goes on with does not work on it.
+        ...(run ? { providerInstanceId: run.providerInstanceId } : {}),
         explanation: plan?.kind === "todo_list" ? printableEntity(plan.explanation ?? null) : null,
         plan:
           plan?.kind === "todo_list"
@@ -797,6 +814,7 @@ function itemPayload(
         requestId: item.requestId,
         // How it ended tells an answer from a stopped or expired question; the item's
         // own status may only be its run's.
+        ...askedAt(request),
         ...(request ? { requestStatus: request.status } : {}),
         questions: item.questions.map((question) => ({
           ...question,
@@ -818,7 +836,7 @@ function itemPayload(
       return item.workerThreadId
         ? {
             title: itemSummary(item),
-            detail: item.detail,
+            detail: [item.selectionChange, item.detail].filter(Boolean).join(" · ") || undefined,
             icon: "subagent",
             status:
               item.outcome === "failed"
@@ -828,7 +846,12 @@ function itemPayload(
                   : status,
             childThreadId: item.workerThreadId,
           }
-        : { title: itemSummary(item), status, data: item };
+        : {
+            title: itemSummary(item),
+            status,
+            data: item,
+            ...(item.selectionChange ? { detail: item.selectionChange } : {}),
+          };
     }
     case "system_notice": {
       // A titled notice's row shows its title, so the message moves to the detail.
@@ -897,6 +920,15 @@ function itemActivityKind(
   return item.status === "running" || item.status === "waiting" ? "tool.updated" : "tool.completed";
 }
 
+/** HAL-C2's own notice (a restart) with the prompt the agent received, which its row opens into. */
+function withPrompt(item: OrchestrationV2TurnItem, projection: OrchestrationV2ThreadProjection) {
+  if (item.type !== "notification" || item.source.kind !== "system") return item;
+  const sent = projection.messages.find(
+    (message) => message.runId === item.runId && message.notification?.source.kind === "system",
+  );
+  return sent?.text ? { ...item, prompt: printable(sent.text) } : item;
+}
+
 function presentActivity(
   projected: OrchestrationV2ThreadProjection["visibleTurnItems"][number],
   projection: OrchestrationV2ThreadProjection,
@@ -924,7 +956,7 @@ function presentActivity(
     kind: kind as OrchestrationThreadActivity["kind"],
     summary: itemSummary(item) as OrchestrationThreadActivity["summary"],
     // The call's own fields, made safe to draw, which a settled group's summary reads.
-    payload: { ...itemPayload(item, projection), turnItem: item },
+    payload: { ...itemPayload(item, projection), turnItem: withPrompt(item, projection) },
     turnId: item.runId as unknown as OrchestrationThreadActivity["turnId"],
     sequence: projected.position,
     createdAt,
@@ -974,10 +1006,14 @@ export interface TuiThreadExtras {
    * request waits for an answer (`message.dispatch` with `manualContinuationOfRunId`).
    */
   readonly resumableRunId?: string;
+  /** The MC kept the folder as it was before the thread's first turn, so a rewind can go there. */
+  readonly rewindsToStart?: boolean;
   /** The provider instance that had taken that run's request; absent while none had. */
   readonly resumableTakenBy?: string;
   /** The latest refused host a sandbox notice still offers to allow (`^X w`). */
   readonly allowableHost?: { readonly itemId: string; readonly host: string };
+  /** The provider instance the latest run went to; absent before the first one. */
+  readonly ranOnInstance?: string;
   /** The thread's workers (delegated tasks and provider subagents), for the agents panel. */
   readonly subagents?: ReadonlyArray<TuiSubagent>;
 }
@@ -1402,6 +1438,8 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   const freshFrom = new Set(
     projection.runs.flatMap((run) => (run.freshSession ? [run.userMessageId as string] : [])),
   );
+  const changes = selectionChanges(projection.turnItems);
+  const ranOn = ranOnInstance(projection.runs);
   const intents = new Map<string, TuiMessageIntent>();
   // When a message that did not start its turn at once reached the agent: one that waited in
   // the queue keeps the time it was queued as its own.
@@ -1629,12 +1667,16 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       updatedAt: iso(message.updatedAt),
       // Another agent's thread sent this message (a subagent reporting to its parent).
       ...(message.senderThreadId ? { senderThreadId: message.senderThreadId } : {}),
-      // HAL-C2 sent this itself (the /compact of an idle Claude thread, or going on once a
-      // usage limit reset, which the MC writes as the user's).
+      // HAL-C2 sent this itself (the /compact of an idle Claude thread, going on once a usage
+      // limit reset, which the MC writes as the user's, or an older MC's going on after a
+      // restart, which it wrote as an agent's though no agent sent it).
       ...(message.role === "user" &&
-      (message.createdBy === "system" || message.usageLimitContinuationOfRunId !== undefined)
+      (message.createdBy === "system" ||
+        message.usageLimitContinuationOfRunId !== undefined ||
+        (message.createdBy === "agent" && sender === null))
         ? { sentByHalC2: true }
         : {}),
+      ...(changes.has(message.id) ? { selectionChange: printable(changes.get(message.id)!) } : {}),
       ...(intents.has(message.id) ? { intent: intents.get(message.id)! } : {}),
       ...(wentOut.has(message.id) ? { wentOutAt: wentOut.get(message.id)! } : {}),
       ...(freshFrom.has(message.id) ||
@@ -1691,6 +1733,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
         : []),
     ],
     ...(workingFrom ? { workingSince: workingFrom } : {}),
+    ...(ranOn === null ? {} : { ranOnInstance: ranOn }),
     ...(pendingBackgroundTasks.length > 0 ? { pendingBackgroundTasks } : {}),
     ...(providerThread?.goal
       ? {
@@ -1752,6 +1795,15 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
         }
       : {}),
     ...allowableHostExtras(projection),
+    // The one `revertThreadCheckpoint` takes for turn 0.
+    ...(projection.checkpoints.some(
+      (checkpoint) =>
+        checkpoint.ordinalWithinScope === 0 &&
+        checkpoint.appRunOrdinal === null &&
+        checkpoint.status === "ready",
+    )
+      ? { rewindsToStart: true }
+      : {}),
     checkpoints: deriveThreadCheckpointSummaries(projection).flatMap((checkpoint) =>
       checkpoint.status === "stale"
         ? []

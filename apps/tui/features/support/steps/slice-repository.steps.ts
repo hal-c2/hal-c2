@@ -28,7 +28,8 @@ const callsTo = (ctx: World, method: string) =>
   ctx.fake!.calls.filter((call) => call.method === method).map((call) => [...call.args]);
 
 export async function command(ctx: World, title: string) {
-  await ready(ctx);
+  // Another world may have booted the client already, on threads of its own.
+  await (ctx.app ? settle(ctx) : ready(ctx));
   await chooseCommand(ctx, title);
   await settle(ctx);
 }
@@ -120,7 +121,7 @@ step("the user creates a worktree for {string}", async (ctx: World, branch: stri
 });
 
 step("the worktree is listed", async (ctx: World) => {
-  expect(callsTo(ctx, "createWorktree")).toEqual([[CWD, "feature/tax", "fix/login"]]);
+  expect(callsTo(ctx, "createWorktree")).toEqual([[CWD, "feature/tax", "fix/login", "p1"]]);
   const path = `${CWD}-worktrees/fix-login`;
   expect(statusText(ctx)).toBe(`Worktree for fix/login at ${path}.`);
   await command(ctx, "Worktrees…");
@@ -144,7 +145,7 @@ step("removing it deletes the worktree and keeps the branch", async (ctx: World)
   });
   await pick(ctx, "Remove the worktree");
   // The folder is what goes: one request, naming the path.
-  expect(callsTo(ctx, "removeWorktree")).toEqual([[CWD, path]]);
+  expect(callsTo(ctx, "removeWorktree")).toEqual([[CWD, path, "p1"]]);
   expect(statusText(ctx)).toBe(`Removed the worktree at ${path}; fix/login is kept.`);
   await command(ctx, "Worktrees…");
   expect(select(ctx).options.map((option) => option.label)).toEqual(["＋ New worktree…"]);

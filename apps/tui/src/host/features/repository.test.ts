@@ -35,6 +35,8 @@ async function openActions(
     title: "Add tax",
     headBranch: "tax",
     baseBranch: "main",
+    url: "https://github.com/acme/shop/pull/42",
+    state: "open",
     isDraft: false,
   };
   const kit = {
@@ -69,13 +71,13 @@ async function openActions(
       requestReviewers: async (input: unknown) => void ran.push(input),
       ...client,
     },
-    store: { getState: () => ({ vcsStatus: null }) },
+    store: { getState: () => ({ vcsStatus: null, selection: null }) },
     workspace: () => ({ projectId: "p1", cwd: "/repo" }),
     menu: (spec: Menu) => {
       menus.push(spec);
       return onUpdate;
     },
-    state: { set: () => {} },
+    state: { get: () => null, set: () => {} },
     status: (text: string) => statuses.push(text),
     track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
     ...over,
@@ -85,7 +87,7 @@ async function openActions(
   };
   createRepositoryFeature(kit).dispatch("repo.pullRequestActions", null);
   await settle();
-  menus.at(-1)!.onChoose("42");
+  menus.at(-1)!.onChoose(menus.at(-1)!.options[0]!.value);
   await settle();
   return { menus, statuses, ran, settle };
 }
@@ -170,6 +172,7 @@ describe("pull request actions", () => {
           }),
         },
         state: {
+          get: () => null,
           set: (key: string, value: { rows: typeof rows }) => {
             if (key === "pullRequests") rows = value.rows;
           },
@@ -255,12 +258,15 @@ describe("pull request actions", () => {
   it("says why an action is missing when the host did not report the permission", async () => {
     const notice = "GitHub did not report which access you have on this repository.";
     const some = await openActions({ actions: ["close"], notice });
-    expect(some.menus.at(-1)!.options.map((option) => option.value)).toEqual(["close"]);
+    expect(some.menus.at(-1)!.options.map((option) => option.value)).toEqual([
+      "close",
+      "threads-on-it",
+    ]);
     expect(some.statuses.at(-1)).toContain(notice);
 
-    // With nothing left to offer, the empty answer says it too.
+    // With no action allowed, going on with it in a thread is still offered, and why still said.
     const none = await openActions({ actions: [], notice });
-    expect(none.menus).toHaveLength(1);
+    expect(none.menus.at(-1)!.options.map((option) => option.value)).toEqual(["threads-on-it"]);
     expect(none.statuses.at(-1)).toContain(notice);
   });
 });
@@ -271,7 +277,7 @@ it("says why publishing stops when the checkout's machine cannot say who is sign
     client: { discoverSourceControl: () => Promise.reject(new Error("studio is away")) },
     store: { getState: () => ({ vcsStatus: null }) },
     workspace: () => ({ projectId: "p1", cwd: "/repo" }),
-    state: { set: () => {} },
+    state: { get: () => null, set: () => {} },
     status: (text: string, kind: string) => statuses.push([text, kind]),
     track: <T>(promise: Promise<T>) => promise,
   } as unknown as FeatureKit;
@@ -371,7 +377,7 @@ describe("menus of a checkout's refs", () => {
         },
         store: { getState: () => ({ vcsStatus: null }) },
         workspace: () => ({ projectId: "p1", cwd: "/repo" }),
-        state: { set: () => {} },
+        state: { get: () => null, set: () => {} },
         status: (text: string) => statuses.push(text),
         track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
       } as unknown as FeatureKit;
@@ -423,7 +429,7 @@ describe("a branch out in another checkout", () => {
         cwd,
       }),
       menu: (spec: Menu) => void menus.push(spec),
-      state: { set: () => {} },
+      state: { get: () => null, set: () => {} },
       status: () => {},
       track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
     } as unknown as FeatureKit;
@@ -444,5 +450,102 @@ describe("a branch out in another checkout", () => {
 
   it("takes the thread back to the project's folder for the branch that is out there", async () => {
     expect(await pick("x", WORKTREE)).toEqual([{ branch: "x", worktreePath: null }]);
+  });
+});
+
+describe("the worktrees of a project on several machines", () => {
+  type Row = Menu["options"][number] & { description: string; disabled?: boolean };
+  /** Its worktree menu for the laptop's checkout; `answer` settles what the server lists. */
+  const open = async () => {
+    const theirs = Promise.withResolvers<unknown>();
+    const removed: unknown[][] = [];
+    const pending: Array<Promise<unknown>> = [];
+    const menus: Array<Menu & { onClose?: () => void }> = [];
+    const updates: Row[][] = [];
+    const refs = (name: string) => ({ refs: [{ name, worktreePath: `/trees/${name}` }] });
+    const project = (id: string, machine: string, canonicalKey: string) => ({
+      id,
+      title: "shop",
+      machine,
+      machineId: machine,
+      // The same folder on each: only the project says whose it is.
+      workspaceRoot: "/src/shop",
+      repositoryIdentity: { canonicalKey },
+    });
+    const kit = {
+      client: {
+        listRefs: (_cwd: string, _query: unknown, projectId: string) =>
+          projectId === "p-laptop" ? Promise.resolve(refs("tax")) : theirs.promise,
+        followRefs: () => () => {},
+        removeWorktree: async (...args: unknown[]) => void removed.push(args),
+      },
+      store: {
+        getState: () => ({
+          vcsStatus: { isRepo: true, refName: "main" },
+          shell: {
+            projects: [
+              project("p-laptop", "laptop", "github.com/acme/shop"),
+              project("p-server", "server", "github.com/acme/shop"),
+              project("p-other", "server", "gitlab.com/acme/shop"),
+            ],
+          },
+        }),
+      },
+      workspace: () => ({ threadId: "t1", projectId: "p-laptop", cwd: "/src/shop" }),
+      menu: (spec: Menu) => {
+        menus.push(spec);
+        return ({ options }: { options: Row[] }) => updates.push(options);
+      },
+      status: () => {},
+      state: { get: () => null, set: () => {} },
+      track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
+    } as unknown as FeatureKit;
+    const settle = async () => {
+      while (pending.length > 0) await pending.shift();
+      await theirs.promise.catch(() => {});
+      await Promise.resolve();
+    };
+    createRepositoryFeature(kit).dispatch("repo.worktrees", null);
+    await pending.shift();
+    return { menus, updates, removed, refs, theirs, settle };
+  };
+  const rows = (options: ReadonlyArray<{ label: string }>) =>
+    (options as Row[]).slice(1).map(({ label, description }) => [label, description]);
+
+  it("shows this machine's at once and the other's when it answers, and removes one where it is", async () => {
+    const { menus, updates, removed, refs, theirs, settle } = await open();
+    expect(rows(menus[0]!.options)).toEqual([["tax", "laptop · /trees/tax"]]);
+    // The same branch in the same folder on both machines.
+    theirs.resolve(refs("tax"));
+    await settle();
+    expect(updates).toHaveLength(1);
+    expect(rows(updates[0]!)).toEqual([
+      ["tax", "laptop · /trees/tax"],
+      ["tax", "server · /trees/tax"],
+    ]);
+    menus[0]!.onChoose(updates[0]![2]!.value);
+    menus.at(-1)!.onChoose("remove");
+    expect(removed).toEqual([["/src/shop", "/trees/tax", "p-server"]]);
+  });
+
+  it("says why another machine's could not be read, in a row that opens nothing", async () => {
+    const { menus, updates, theirs, settle } = await open();
+    theirs.reject(new Error("server is away"));
+    await settle();
+    expect(updates[0]![2]).toMatchObject({
+      label: "server · /src/shop",
+      description: "Not read: server is away",
+      disabled: true,
+    });
+    menus[0]!.onChoose(updates[0]![2]!.value);
+    expect(menus).toHaveLength(1);
+  });
+
+  it("leaves a closed list alone when the other machine answers late", async () => {
+    const { menus, updates, refs, theirs, settle } = await open();
+    menus[0]!.onClose!();
+    theirs.resolve(refs("login"));
+    await settle();
+    expect(updates).toEqual([]);
   });
 });

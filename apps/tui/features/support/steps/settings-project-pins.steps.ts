@@ -109,11 +109,15 @@ async function pickers(ctx: World): Promise<Record<string, string[]>> {
   return offered;
 }
 
+/**
+ * A title given twice is a project on two machines. A scheduled task is made on this one, which
+ * does not know the other's checkout, so there it is offered once.
+ */
 const inEveryPicker = (titles: string[]) => ({
   filter: titles,
   newThread: titles,
   palette: titles,
-  scheduledTasks: titles,
+  scheduledTasks: [...new Set(titles)],
 });
 
 step(

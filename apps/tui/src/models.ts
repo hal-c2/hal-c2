@@ -7,7 +7,7 @@ import type {
   ProviderOptionSelection,
   ServerProvider,
 } from "@hal-c2/contracts";
-import { isProviderAvailable } from "@hal-c2/contracts";
+import { isProviderAvailable, PROVIDER_DISPLAY_NAMES } from "@hal-c2/contracts";
 import {
   buildProviderOptionSelectionsFromDescriptors,
   createModelSelection,
@@ -15,6 +15,7 @@ import {
   getProviderOptionDescriptors,
 } from "@hal-c2/shared/model";
 
+import { printable } from "./controlCharacters.ts";
 import { modelButtonName, modelFullName } from "./modelNames.ts";
 
 // Flatten the server config's providers into a flat, selectable model list for the
@@ -50,6 +51,13 @@ export function modelSourceLabel(providerLabel: string, subProvider: string | un
   return sub.startsWith(providerLabel) ? sub : `${providerLabel} · ${sub}`;
 }
 
+/** The account as the user knows it. */
+export const providerName = (provider: ServerProvider): string =>
+  provider.displayName ??
+  PROVIDER_DISPLAY_NAMES[provider.driver] ??
+  provider.driver ??
+  provider.instanceId;
+
 export function flattenModelOptions(providers: ReadonlyArray<ServerProvider>): ModelOption[] {
   const options: ModelOption[] = [];
   for (const provider of providers) {
@@ -75,6 +83,30 @@ export function flattenModelOptions(providers: ReadonlyArray<ServerProvider>): M
     }
   }
   return options;
+}
+
+/** A model of a provider whose installed version is too old to run it, and the version that does. */
+export interface ModelBehindUpdate {
+  readonly instanceId: string;
+  readonly label: string;
+  readonly providerLabel: string;
+  readonly minVersion: string;
+}
+
+/** The models the usable providers would offer once they are updated. */
+export function modelsBehindUpdates(
+  providers: ReadonlyArray<ServerProvider>,
+): ReadonlyArray<ModelBehindUpdate> {
+  return providers
+    .filter((provider) => provider.enabled !== false && isProviderAvailable(provider))
+    .flatMap((provider) =>
+      (provider.updateRequiredModels ?? []).map((model) => ({
+        instanceId: provider.instanceId,
+        label: printable(model.name),
+        providerLabel: printable(provider.displayName ?? provider.driver ?? provider.instanceId),
+        minVersion: printable(model.minVersion),
+      })),
+    );
 }
 
 export interface ReasoningChoice {

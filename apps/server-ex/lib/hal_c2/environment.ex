@@ -30,6 +30,7 @@ defmodule HalC2.Environment do
       "label" => label(),
       "platform" => platform(),
       "serverVersion" => version(),
+      "installation" => HalC2.Upgrade.installation(),
       "orchestrationProtocolVersion" => @protocol,
       # Commands are resolved against the thread on the MC, so clients need not
       # read the projection before sending.
@@ -72,6 +73,8 @@ defmodule HalC2.Environment do
         # Quota plugins report as usage limit sources (`HalC2.UsageLimitSources`).
         "usageLimitSources" => true,
         "storageCleanup" => true,
+        # `hal-c2.threadDirectories` (`HalC2.DirectorySizes`).
+        "threadDirectories" => true,
         # Releases move to a new version in place, or restart into it (`HalC2.Upgrade`).
         "serverSelfUpdateProgress" => HalC2.Upgrade.capability() != nil,
         "projectWorktreeCleanup" => true,
@@ -548,11 +551,11 @@ defmodule HalC2.Environment do
       with {:error, detail} <- HalC2.Acp.Antigravity.refresh_models(id),
            do: Logger.warning("refreshing Antigravity models (#{id}) failed: #{detail}")
     else
-      HalC2.Acp.reload(id)
+      HalC2.Acp.refresh(id)
     end
   end
 
-  defp read_agent(id, false), do: HalC2.Acp.reload(id)
+  defp read_agent(id, false), do: HalC2.Acp.refresh(id)
 
   defp antigravity_account?(id) do
     HalC2.Acp.driver(id) == "antigravity" and HalC2.Acp.enabled?(id) and
@@ -588,6 +591,7 @@ defmodule HalC2.Environment do
       "availableEditors" => found["availableEditors"],
       "remoteOpenTargets" => found["remoteOpenTargets"],
       "directEndpoints" => HalC2.Web.direct_endpoints(),
+      "lowDrives" => HalC2.Drives.low(),
       # Export is a plugin's job: what the running trace exporters say of
       # themselves (`HalC2.Plugins.trace_export_status/0`), or no export at all.
       "observability" =>

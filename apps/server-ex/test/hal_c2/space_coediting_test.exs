@@ -300,6 +300,39 @@ defmodule HalC2.SpaceCoeditingTest do
     assert read_block(s, p, block["id"])["text"] == "The person's words."
   end
 
+  describe "a table's edit" do
+    setup %{space: s, page: p} do
+      spec = %{"kind" => "table", "table" => %{"rows" => [["Step"], ["MC"], ["QML"]]}}
+      {:ok, table} = Space.insert_block(s, p, spec)
+      above = %{"type" => "insertRow", "at" => 1}
+      {:ok, _} = Space.edit_table(s, table["id"], above, table["revision"])
+      %{table: table, edit: %{"type" => "setCell", "row" => 2, "column" => 0, "text" => "TUI"}}
+    end
+
+    defp rows(space, page, table), do: read_block(space, page, table["id"])["table"]["rows"]
+
+    test "made before a row went in above is refused", context do
+      %{space: s, page: p, table: table, edit: edit} = context
+      before = read_block(s, p, table["id"])
+
+      for base <- [table["revision"], before["revision"] + 1] do
+        assert {:error, :conflict, message} = Space.edit_table(s, table["id"], edit, base)
+        assert message =~ "changed since revision #{base}"
+      end
+
+      assert {:error, :invalid, _} = Space.edit_table(s, table["id"], edit, "1")
+      assert read_block(s, p, table["id"]) == before
+      assert {:ok, _} = Space.edit_table(s, table["id"], edit, before["revision"])
+      assert rows(s, p, table) == [["Step"], [""], ["TUI"], ["QML"]]
+    end
+
+    test "with no base revision still writes, as older clients do", context do
+      %{space: s, page: p, table: table, edit: edit} = context
+      assert {:ok, _} = Space.edit_table(s, table["id"], edit)
+      assert rows(s, p, table) == [["Step"], [""], ["TUI"], ["QML"]]
+    end
+  end
+
   test "an edit with no base revision still writes, as older clients do", %{space: s, page: p} do
     block = block!(s, p, "Before.")
     assert {:ok, edited} = Space.edit_block(s, block["id"], %{"text" => "After."})

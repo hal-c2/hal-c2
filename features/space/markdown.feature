@@ -575,6 +575,28 @@ Feature: GitHub Markdown in a page
         | MC   | Ada   |
         """
 
+    # An edit names its row by where it is, so one from an older table could land on another.
+    @mc
+    Scenario: A cell edited from an older read of the table is refused
+      Given the page "Plan" imported from:
+        """
+        # Plan
+
+        | Step | Owner |
+        | ---- | ----- |
+        | MC   | Ada   |
+        | QML  | Grace |
+        """
+      And the user has read the table of "Plan"
+      When another device adds a row above "QML" in the table of "Plan"
+      And the user changes the "Owner" of "QML" to "Barbara" in the table they read
+      Then the user is told the table changed since they read it
+      And the table of "Plan" has the rows:
+        | Step | Owner |
+        | MC   | Ada   |
+        |      |       |
+        | QML  | Grace |
+
     @mc
     Scenario: A cell can hold formatting and an escaped pipe
       Given the page "Plan" imported from:
@@ -1507,7 +1529,9 @@ Feature: GitHub Markdown in a page
       And nothing is fetched until the user asks to see it
 
     # https://github.com/hal-c2/hal-c2/issues/878
-    @backlog @mc @shared
+    # The MC serves it (`assets.createUrl` of a `space-page-image`). The terminal shows it as it
+    # does every image of a page: in the pane, once the user asks to see it.
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario: An image beside the file is shown from the project
       Given a page that is a project file holding an image beside it
       When the user opens the page

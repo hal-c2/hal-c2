@@ -26,8 +26,8 @@ import { ScheduledTaskRunStatus, ScheduledTaskTimedUpsertSchedule } from "./sche
  * read them from streams, the same subscribe/resume path as projects and threads:
  * `SPACES_STREAM_ID` holds one `space` entity per Space and one `projectSpace` per project
  * whose files were opened as pages (`SpaceProjectSpace`), and `spaceStreamId(id)` holds that
- * Space's `page`, `block`, `comment`, `image`, `site`, `deck`, `slide` and `pageAgent`
- * entities. The RPCs below change them. An image's bytes are never on a stream: fetch them on
+ * Space's `page`, `block`, `comment`, `image`, `site`, `deck`, `slide`, `pageAgent`
+ * and `deckAgent` entities. The RPCs below change them. An image's bytes are never on a stream: fetch them on
  * demand from the address `assets.createUrl` signs for a `space-image`.
  */
 export const SPACES_STREAM_ID = "spaces";
@@ -380,6 +380,11 @@ export const SpaceComment = Schema.Struct({
   blockId: Schema.NullOr(SpaceBlockId),
   author: SpaceAuthor,
   body: TrimmedNonEmptyString,
+  /**
+   * The comment this one answers, which began the thread; none on that one itself.
+   * Resolving or reopening the first comment does the same to its answers.
+   */
+  replyTo: Schema.optional(SpaceCommentId),
   resolvedAt: Schema.NullOr(IsoDateTime),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -392,6 +397,12 @@ export const SpaceDeck = Schema.Struct({
   title: TrimmedNonEmptyString,
   /** Set while the deck is in the trash. */
   trashedAt: Schema.NullOr(IsoDateTime),
+  /**
+   * Who made the deck, and who last renamed it or deleted a slide of it; its slides name
+   * who changed them. None on one from before they were kept.
+   */
+  createdBy: Schema.optional(SpaceAuthor),
+  updatedBy: Schema.optional(SpaceAuthor),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -406,6 +417,8 @@ export const SpaceSlide = Schema.Struct({
   body: Schema.String,
   /** Sorts the deck's slides as `SpaceBlock.order` sorts a page's blocks. */
   order: Schema.String,
+  createdBy: Schema.optional(SpaceAuthor),
+  updatedBy: Schema.optional(SpaceAuthor),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -580,6 +593,18 @@ export const SpacePageImportMarkdownInput = Schema.Struct({
 });
 export type SpacePageImportMarkdownInput = typeof SpacePageImportMarkdownInput.Type;
 
+/**
+ * Copies a live page into a Space, its own or another, as an ordinary page: its words and
+ * the Space images it shows, not its comments. The copy of a page that is a file is not
+ * one, and the file stays as it is.
+ */
+export const SpacePageCopyInput = Schema.Struct({
+  spaceId: SpaceId,
+  pageId: SpacePageId,
+  toSpaceId: SpaceId,
+});
+export type SpacePageCopyInput = typeof SpacePageCopyInput.Type;
+
 // Project files as pages
 
 /**
@@ -628,6 +653,19 @@ export const SpaceFilesListResult = Schema.Struct({
         Schema.Struct({ spaceId: SpaceId, pageId: SpacePageId, title: Schema.String }),
       ),
     }),
+  ),
+  /**
+   * The project's pages whose file is gone, apart from `files`, where every row is a file
+   * a client may open. Left out by an older MC.
+   */
+  missing: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        relativePath: Schema.String,
+        kind: SpaceFileKind,
+        page: Schema.Struct({ spaceId: SpaceId, pageId: SpacePageId, title: Schema.String }),
+      }),
+    ),
   ),
   /** The project's Space, where its files' pages are; null before one was opened. */
   spaceId: Schema.NullOr(SpaceId),
@@ -804,6 +842,12 @@ export const SpaceBlockEditTableInput = Schema.Struct({
   spaceId: SpaceId,
   blockId: SpaceBlockId,
   edit: SpaceTableEdit,
+  /**
+   * The block revision the edit's row and column were read from. Named, an edit of a
+   * table that changed since is refused as a `conflict`, for its rows and columns may be
+   * elsewhere. Left out, it edits the table as it is.
+   */
+  baseRevision: Schema.optional(NonNegativeInt),
 });
 export type SpaceBlockEditTableInput = typeof SpaceBlockEditTableInput.Type;
 
@@ -834,6 +878,11 @@ export type SpaceBlockDeleteResult = typeof SpaceBlockDeleteResult.Type;
 
 // Comments
 
+/**
+ * A `body` that starts with `@agent` also asks an agent to do what it says, as the page's
+ * prompt does: it runs like an ask that chose nothing, and answers in the comment's thread.
+ * Refused, with no comment written, while another agent works on the page.
+ */
 export const SpaceCommentAddInput = Schema.Struct({
   spaceId: SpaceId,
   pageId: SpacePageId,
@@ -861,33 +910,49 @@ export const SpacePageAgentStatus = Schema.Literals([
 ]);
 export type SpacePageAgentStatus = typeof SpacePageAgentStatus.Type;
 
-/** A `pageAgent` entity, keyed by its page: the agent asked last on that page. */
-export const SpacePageAgent = Schema.Struct({
-  id: SpacePageId,
-  pageId: SpacePageId,
+// What a page and a deck say of their agent alike. While it waits for the user its status
+// stays `running`, and its thread's row carries the question (`pendingRuntimeRequest`).
+const spaceAgentFields = {
   /** An ordinary thread, which the page links to. */
   threadId: ThreadId,
   request: Schema.String,
   status: SpacePageAgentStatus,
-  /** Set when the agent ends: whether page history holds an edit of its thread. */
-  edited: Schema.Boolean,
   /** Why it failed, or why it stopped when the user did not stop it. */
   error: Schema.NullOr(Schema.String),
   startedAt: IsoDateTime,
   endedAt: Schema.NullOr(IsoDateTime),
   /** Which start of its MC took the ask; none on one from before there were tokens. */
   boot: Schema.optional(Schema.NullOr(Schema.String)),
+};
+
+/** A `pageAgent` entity, keyed by its page: the agent asked last on that page. */
+export const SpacePageAgent = Schema.Struct({
+  id: SpacePageId,
+  pageId: SpacePageId,
+  /** The comment that asked it, whose thread it answers in; none when the page's prompt did. */
+  commentId: Schema.optional(SpaceCommentId),
+  /** Set when the agent ends: whether page history holds an edit of its thread. */
+  edited: Schema.Boolean,
+  ...spaceAgentFields,
 });
 export type SpacePageAgent = typeof SpacePageAgent.Type;
+
+/** A `deckAgent` entity, keyed by its deck: the agent asked last on that deck. */
+export const SpaceDeckAgent = Schema.Struct({
+  id: SpaceDeckId,
+  deckId: SpaceDeckId,
+  /** Whether its thread changed the deck, set as it does. */
+  edited: Schema.Boolean,
+  ...spaceAgentFields,
+});
+export type SpaceDeckAgent = typeof SpaceDeckAgent.Type;
 
 /**
  * An ask from a page's prompt, which is the timeline's prompt: what it may choose is what a
  * thread's first turn may. Each choice left out is made as for an older client, which sends
  * none: the project `space.page.agentTarget` names and the model a new thread there would use.
  */
-export const SpacePageAskAgentInput = Schema.Struct({
-  spaceId: SpaceId,
-  pageId: SpacePageId,
+const spaceAskFields = {
   /** What the agent should do; a leading `@agent` is not part of it. */
   request: Schema.String,
   /** The project the agent's thread runs in, at its own checkout. */
@@ -900,8 +965,25 @@ export const SpacePageAskAgentInput = Schema.Struct({
   attachments: Schema.optional(Schema.Array(Schema.Union([UploadChatAttachment, ChatAttachment]))),
   /** As a turn's message carries them: mentions, skills and the other context records. */
   context: Schema.optional(OrchestrationMessageContext),
+};
+
+export const SpacePageAskAgentInput = Schema.Struct({
+  spaceId: SpaceId,
+  pageId: SpacePageId,
+  ...spaceAskFields,
 });
 export type SpacePageAskAgentInput = typeof SpacePageAskAgentInput.Type;
+
+/** `space.deck.askAgent`: an ask on a slide deck, as `space.page.askAgent` is on a page. */
+export const SpaceDeckAskAgentInput = Schema.Struct({
+  spaceId: SpaceId,
+  deckId: SpaceDeckId,
+  ...spaceAskFields,
+});
+export type SpaceDeckAskAgentInput = typeof SpaceDeckAskAgentInput.Type;
+
+export const SpaceDeckAgentResult = Schema.Struct({ agent: SpaceDeckAgent });
+export type SpaceDeckAgentResult = typeof SpaceDeckAgentResult.Type;
 
 /** `space.page.agentTarget`: where an ask that picks no project would run, for the prompt to show. */
 export const SpacePageAgentTargetInput = Schema.Struct({});
@@ -1098,8 +1180,9 @@ export const SpaceDeckRenameInput = Schema.Struct({
 export type SpaceDeckRenameInput = typeof SpaceDeckRenameInput.Type;
 
 /**
- * Names one deck for `space.deck.trash`, `space.deck.restore` and `space.deck.delete`.
- * Only a deck in the trash can be deleted; its slides go with it.
+ * Names one deck for `space.deck.trash`, `space.deck.restore`, `space.deck.delete`,
+ * `space.deck.stopAgent` and `space.deck.dismissAgent`. Only a deck in the trash can be
+ * deleted; its slides go with it.
  */
 export const SpaceDeckRef = Schema.Struct({ spaceId: SpaceId, deckId: SpaceDeckId });
 export type SpaceDeckRef = typeof SpaceDeckRef.Type;

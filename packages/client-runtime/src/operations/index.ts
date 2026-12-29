@@ -12,6 +12,8 @@ export {
   forceStopThreadRun,
   interruptThreadTurn,
   interruptibleThreadRun,
+  linkThreadPullRequest,
+  unlinkThreadPullRequest,
   markThreadUnread,
   reorderActiveThread,
   respondToThreadApproval,
@@ -34,5 +36,6 @@ export {
   updateProject,
   updateThreadMetadata,
   visitThread,
+  watchThreadPullRequest,
 } from "./commands.ts";
 export { selectionStaleRefusal, type SelectionStale } from "./selectionStale.ts";
