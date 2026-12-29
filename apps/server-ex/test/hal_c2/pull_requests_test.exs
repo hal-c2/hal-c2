@@ -790,7 +790,50 @@ defmodule HalC2.PullRequestsTest do
 
     left_out = %{"host" => "gitlab.com", "projectIds" => ["other"], "state" => "open"}
     assert listed.(Map.merge(notes, left_out)) == []
+
+    # Nor when it is on another host: another connection was asked about it.
+    for ids <- [[], ["other"]] do
+      left_out = %{"host" => "bitbucket.org", "projectIds" => ids, "state" => "open"}
+      assert listed.(Map.merge(notes, left_out)) == []
+    end
+
     assert listed.(%{"host" => "bitbucket.org", "state" => "open"}) == []
+  end
+
+  test "a server on a port of its own is told apart in a listing", %{dir: dir} do
+    glab = Path.join(dir, "glab")
+    File.ln_s!(@fake_gh, glab)
+    Application.put_env(:hal_c2, :glab_command, glab)
+    on_exit(fn -> Application.delete_env(:hal_c2, :glab_command) end)
+
+    rules!(dir, [
+      %{"args" => ["api", "merge_requests"], "stdout" => []},
+      %{"args" => ["api", "user"], "stdout" => %{"username" => "ada"}}
+    ])
+
+    project!(dir, "notes", "https://gitlab.acme.test:8443/acme/notes.git")
+    asked = %{"projectId" => "notes", "state" => "open"}
+    list = fn host -> PullRequests.list(Map.put(asked, "host", host)) end
+
+    # By its server, and as `providers` names it.
+    for host <- ["gitlab.acme.test:8443", "gitlab.acme.test"] do
+      assert {:ok, %{"errors" => [], "providers" => [%{"host" => "gitlab.acme.test"}]}} =
+               list.(host)
+    end
+
+    said =
+      "No gitlab.acme.test:9000 repository remote was detected for notes, whose remote is on " <>
+        "gitlab.acme.test:8443. Use a project cloned from gitlab.acme.test:9000, or point this " <>
+        "one's origin there."
+
+    # However it is typed, and as one pull request there is refused.
+    assert {:ok, %{"providers" => [], "errors" => [%{"message" => ^said}]}} =
+             list.(" GitLab.Acme.test:9000")
+
+    ref = %{"host" => "GitLab.Acme.test:9000", "repository" => "acme/notes", "number" => 7}
+
+    assert {:error, %{"message" => ^said}} =
+             PullRequests.detail(Map.put(ref, "projectId", "notes"))
   end
 
   # The pipeline's jobs are read after the merge request, so a push in between makes

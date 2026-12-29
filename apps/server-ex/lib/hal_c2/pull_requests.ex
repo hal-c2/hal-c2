@@ -2948,25 +2948,32 @@ defmodule HalC2.PullRequests do
       Enum.reject(@public_hosts, fn public -> Enum.any?(projects, &(&1.host == public.host)) end)
   end
 
-  # Worktrees of one repository are separate projects; each repository is read once.
+  # Worktrees of one repository are separate projects; each repository is read once. The host
+  # is a project's as `providers` names it, without the port of its server, or that server.
   defp workspace(input) do
-    host = input["host"] && String.downcase(input["host"])
+    host = asked_host(input["host"])
 
-    projects()
-    |> Enum.filter(fn p ->
-      (input["projectId"] == nil or p.id == input["projectId"]) and
-        (input["projectIds"] == nil or p.id in input["projectIds"]) and
-        (host == nil or p.host == host)
-    end)
+    for(
+      p <- projects(),
+      asked_for?(p, input),
+      host == nil or p.host == host or on_host?(p, host),
+      do: on_server(p, host)
+    )
     |> Enum.uniq_by(&key/1)
   end
 
-  # The one project a listing asked for, when it is not on the host asked for with it: an
-  # empty answer would read as a repository without pull requests.
-  defp not_on_host([], %{"projectId" => id, "host" => host}) when is_binary(host) do
-    with %{} = project <- Enum.find(projects(), &(&1.id == id)),
-         true <- project.host != String.downcase(host),
-         said when said != nil <- no_remote(project, host) do
+  defp asked_for?(project, input) do
+    (input["projectId"] == nil or project.id == input["projectId"]) and
+      (input["projectIds"] == nil or project.id in input["projectIds"])
+  end
+
+  # The one project a listing asked for, when that left nothing to list because it is not on
+  # the host asked for with it: an empty answer would read as a repository without pull
+  # requests. One that `projectIds` leaves out is another connection's to tell of.
+  defp not_on_host([], %{"projectId" => id, "host" => host} = input)
+       when is_binary(id) and is_binary(host) do
+    with %{} = project <- Enum.find(projects(), &asked_for?(&1, input)),
+         said when said != nil <- no_remote(project, asked_host(host)) do
       [%{error(project, said, said) | "message" => said}]
     else
       _ -> []
@@ -2974,6 +2981,10 @@ defmodule HalC2.PullRequests do
   end
 
   defp not_on_host(_workspace, _input), do: []
+
+  # A host as a client names it, in the one spelling it is compared and shown in.
+  defp asked_host(nil), do: nil
+  defp asked_host(host), do: host |> String.trim() |> String.downcase()
 
   # Why nothing on `host` can be read through `project`, or through any project when nil. Nil
   # for a host whose name does not tell its kind. The host is named itself where its kind
@@ -2988,7 +2999,7 @@ defmodule HalC2.PullRequests do
       if project,
         do:
           missing <>
-            "#{project.title}, whose remote is on #{project.host}. " <>
+            "#{project.title}, whose remote is on #{web_authority(project) || project.host}. " <>
             "Use a project cloned from #{name}, or point this one's origin there.",
         else: missing <> "any project on this machine. Add a project cloned from #{name}."
     end
@@ -3321,7 +3332,7 @@ defmodule HalC2.PullRequests do
   defp project_for(ref, kinds, all) do
     own = Enum.find(all, &(&1.id == ref["projectId"]))
     repository = String.trim(ref["repository"] || "")
-    host = ref["host"] && ref["host"] |> String.trim() |> String.downcase()
+    host = asked_host(ref["host"])
 
     project =
       cond do

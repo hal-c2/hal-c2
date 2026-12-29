@@ -106,10 +106,10 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewBitbucket do
     context
   end
 
-  # Bitbucket keeps listing a deleted comment, without what it said.
+  # Bitbucket keeps listing a deleted comment. Whatever it still says is not shown.
   step "a Bitbucket reply whose parent comment was deleted", context do
     conversation(context, [
-      remark(1, "", Map.put(@on_line, "deleted", true)),
+      remark(1, "Why this rate?", Map.put(@on_line, "deleted", true)),
       remark(2, "I disagree.", reply_to(1)),
       remark(3, "Ship it.")
     ])
