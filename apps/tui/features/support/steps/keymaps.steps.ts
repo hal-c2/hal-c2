@@ -9,14 +9,14 @@ import { expect } from "bun:test";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { ThreadId } from "@hal-c2/contracts";
+import { ThreadId, type SavedKeybindingRule } from "@hal-c2/contracts";
 
 import { KEYMAP_LAYERS } from "../../../src/keymap.ts";
 import { step } from "../../steps.ts";
 import { shell } from "../fakeClient.ts";
 import { rebindingByName, unbindingByName } from "../keyNames.ts";
 import { hasMcPlugins, openPluginPage } from "../mcPluginWorld.ts";
-import { chooseRow } from "../settingsWorld.ts";
+import { chooseRow, mc } from "../settingsWorld.ts";
 import {
   configDir,
   expectProblem,
@@ -262,6 +262,27 @@ step(
 
 step("pressing {string} does not start a new thread", async (ctx: KeymapWorld, key: string) => {
   expect(await press(ctx, key)).not.toContain("thread.new");
+});
+
+// --- the shortcuts saved on the MC -----------------------------------------------------------------
+
+step(
+  "the user bound {string} to {string} on the desktop app",
+  (ctx: KeymapWorld, key: string, command: string) => {
+    planKeymaps(ctx);
+    mc(ctx).keybindingRules = [{ key, command } as SavedKeybindingRule];
+  },
+);
+
+step("the user connects the TUI to the same environment", async (ctx: KeymapWorld) => {
+  await startKeymaps(ctx);
+});
+
+step("pressing {string} in the TUI starts a new thread", async (ctx: KeymapWorld, key: string) => {
+  expect(ctx.host!.state.get("mode")).toBe("compose");
+  expect(await press(ctx, key)).toEqual(["thread.new"]);
+  expect(ctx.host!.state.get("mode")).toBe("newThread");
+  expect(ctx.host!.state.get("page")).toMatchObject({ kind: "draft" });
 });
 
 step("both {string} and {string} quit", async (ctx: KeymapWorld, first: string, second: string) => {

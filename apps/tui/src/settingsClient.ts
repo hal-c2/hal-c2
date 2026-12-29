@@ -155,6 +155,15 @@ export interface TuiSettingsClient {
     onProviders?: (providers: ReadonlyArray<ServerProvider>) => void,
   ) => () => void;
   /**
+   * The user's keybindings: as they are on each (re)connection, then whenever any client
+   * changes them. `keybindingRules` are the rules the user saved, which the machines of a
+   * cluster share; `keybindings` holds the desktop's defaults too. Absent on a client of
+   * its own making (a test's), which has none.
+   */
+  readonly subscribeKeybindings?: (
+    onKeybindings: (config: Pick<ServerConfig, "keybindings" | "keybindingRules">) => void,
+  ) => () => void;
+  /**
    * The themes this machine publishes (its `themes` folder): the whole set on
    * each (re)connection, then whenever a file is added, changed or removed.
    * The same stream carries the settings naming its default theme.
@@ -453,6 +462,17 @@ export function makeTuiSettingsClient(
               }
               if (event.type === "settingsUpdated") onSettings(event.payload.settings);
               if (event.type === "providerStatuses") onProviders?.(event.payload.providers);
+            }),
+          ),
+        ),
+      ),
+    subscribeKeybindings: (onKeybindings) =>
+      drain(
+        subscribe(WS_METHODS.subscribeServerConfig, {}).pipe(
+          Stream.tap((event) =>
+            Effect.sync(() => {
+              if (event.type === "snapshot") onKeybindings(event.config);
+              if (event.type === "keybindingsUpdated") onKeybindings(event.payload);
             }),
           ),
         ),

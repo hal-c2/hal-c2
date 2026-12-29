@@ -9,6 +9,7 @@ import {
   KEYBINDING_GROUPS,
   DEFAULT_KEY_NAMES,
   type KeyNameOf,
+  type KeyBinding,
   type KeyBindingGroup,
 } from "../keymap.ts";
 import { loadBalancingSummary } from "../loadBalancing.ts";
@@ -66,15 +67,27 @@ const row = (label: string, value: string, width: number): TuiSettingsRow => ({
   ),
 });
 
-const keyRow = (keys: string, description: string, width: number): TuiSettingsRow => ({
-  label: keys,
-  value: description,
-  keys: true,
-  line: styled(
-    chunk(`  ${keys.padEnd(KEY_COLUMN)}`, { fg: THEME.accent }),
-    chunk(clip(description, valueColumns(width)), { fg: THEME.text }),
-  ),
-});
+/** The keys in their column; longer ones run past it and stay a space off the text. */
+const keyCell = (keys: string) => (keys.length < KEY_COLUMN ? keys.padEnd(KEY_COLUMN) : `${keys} `);
+
+/** A shortcut and what it does: on one row, or `inFull` on as many as the text needs. */
+const keyRows = (
+  { keys, description }: KeyBinding,
+  inFull: boolean,
+  width: number,
+): TuiSettingsRow[] => {
+  const cell = keyCell(keys);
+  const size = valueColumns(width + KEY_COLUMN - cell.length);
+  return (inFull ? wrapWords(description, size) : [clip(description, size)]).map((value, line) => ({
+    label: line === 0 ? keys : "",
+    value,
+    keys: true,
+    line: styled(
+      chunk(`  ${line === 0 ? cell : " ".repeat(cell.length)}`, { fg: THEME.accent }),
+      chunk(value, { fg: THEME.text }),
+    ),
+  }));
+};
 
 /** A value too long to clip (an invite link), broken over as many rows as it needs. */
 const wrappedRows = (label: string, value: string, width: number): TuiSettingsRow[] => {
@@ -233,7 +246,7 @@ export function buildTuiSettingsState(input: {
       })),
       ...(input.keyGroups ?? KEYBINDING_GROUPS).map((group) => ({
         title: group.title,
-        rows: group.bindings.map((binding) => keyRow(binding.keys, binding.description, width)),
+        rows: group.bindings.flatMap((binding) => keyRows(binding, group.inFull ?? false, width)),
       })),
     ],
   };

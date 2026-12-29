@@ -190,6 +190,7 @@ const UNRECORDED = new Set([
   "subscribeResourceTelemetry",
   "subscribeUsageLimits",
   "subscribeServerSettings",
+  "subscribeKeybindings",
   "subscribeProviders",
   "subscribeConfig",
   "subscribeEnvironmentThemes",
