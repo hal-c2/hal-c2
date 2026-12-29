@@ -255,14 +255,15 @@ defmodule HalC2.PullRequests.ViewedMarks do
     end
   end
 
-  # A file the commit was said not to have is asked about each time: GitLab says the same of
-  # a commit it does not have yet.
+  # Only a version is kept. A file the commit was said not to have (`""`) is asked about each
+  # time, as GitLab says the same of a commit it does not have yet, and so is one GitLab did
+  # not answer about, which `revisions` leaves out.
   defp remember({nil, _now}, _commit, _paths, _revisions, _before, _token), do: :ok
 
   defp remember({key, now}, commit, paths, revisions, before, token) do
     asked =
       for path <- Enum.reverse(paths),
-          oid = revisions[path],
+          oid = Map.get(revisions, path, ""),
           oid != "",
           do: {path, oid}
 

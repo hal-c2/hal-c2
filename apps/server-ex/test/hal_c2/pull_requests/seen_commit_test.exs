@@ -321,6 +321,23 @@ defmodule HalC2.PullRequests.SeenCommitTest do
       assert length(versions_asked()) == 2
     end
 
+    test "asks GitLab again for a file it did not answer about" do
+      start_supervised!(HalC2.PullRequests.Reads)
+      # One of the two is remembered, so the other's answer is what is missing.
+      assert {:ok, nil} = mark("gitlab", [{"README.md", true}], Pull.commit(1))
+      files = [{"lib/tax.ex", true}, {"README.md", true}]
+      Pull.fail(:unanswered)
+      assert refusal(mark("gitlab", files, Pull.commit(1))) =~ "GitLab did not say"
+      assert {:ok, nil} = mark("gitlab", files, Pull.commit(1))
+      assert [_, unanswered, again] = versions_asked()
+      assert unanswered =~ "lib/tax.ex"
+      assert again =~ "lib/tax.ex"
+      refute again =~ "README.md"
+
+      # Marked at the version it had, so what changed it since shows.
+      assert marks("gitlab") == %{"lib/tax.ex" => "dismissed", "README.md" => "viewed"}
+    end
+
     test "is not marked on GitLab when it cannot say what that commit had" do
       {:ok, nil} = mark("gitlab", [{"README.md", true}], Pull.commit(1))
       Pull.fail(:unanswered)
