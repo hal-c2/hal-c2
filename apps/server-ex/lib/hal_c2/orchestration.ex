@@ -4415,7 +4415,8 @@ defmodule HalC2.Orchestration do
         started(
           thread_id,
           run_id,
-          HalC2.Settings.provider_off(Map.get(turn, :project_id), turn.ids.instance)
+          HalC2.Settings.provider_off(Map.get(turn, :project_id), turn.ids.instance) ||
+            Limits.turn_refusal(turn.runtime_mode)
         )
 
       {:error, _} = error ->
@@ -4648,7 +4649,9 @@ defmodule HalC2.Orchestration do
 
       with %{} = run <- StreamState.get(state, "run")[run_id],
            true <- retries?(state, thread, run),
-           # A run whose provider was turned off meanwhile would only fail once ready.
+           # A run whose provider was turned off meanwhile would only fail once ready, as
+           # one above what the machine's policy allows.
+           nil <- Limits.turn_refusal(thread["runtimeMode"]),
            nil <-
              HalC2.Settings.provider_off(
                thread["projectId"],

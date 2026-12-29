@@ -927,7 +927,6 @@ defmodule HalC2.Acp.ThreadRuntime do
     {:noreply, if(is_binary(task), do: grok(state, {:ended, task, status, %{}}), else: state)}
   end
 
-  # A wait asked for before v27 did not say what it was for.
   def handle_info({:json_rpc, _conn, {:reply, :within_cap, reply}}, state) do
     with {:error, reason} <- reply,
          do: Logger.warning("could not lower the agent's mode: #{redacted(state.agent, reason)}")
@@ -935,6 +934,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     {:noreply, state}
   end
 
+  # A wait asked for before v27 did not say what it was for.
   def handle_info({:grok_wait, {:waited, task}}, state),
     do: handle_info({:grok_wait, {:waited, task, state.grok_work.owed[task]}}, state)
 
