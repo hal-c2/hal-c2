@@ -186,8 +186,8 @@ export interface DraftMessage {
  * reference link, after what was typed; the record itself (the terminal output, the diff
  * lines and the note) rides on the message. A quoted reply is only a link, which holds all
  * of it (the desktop's way), and so is a picked file. `uploaded` are the draft's files as the MC has them.
- * A thread that is not on `machine`, where the message goes, is only its link too: a record
- * would tell the agent to read a history that its MC does not have.
+ * A thread that is not on `machine`, where the message goes, is only its link too: an MC
+ * from before it could read other machines' threads would send the agent on a search.
  */
 export function messageOf(
   draft: DraftContent,

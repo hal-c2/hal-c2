@@ -700,4 +700,86 @@ defmodule HalC2.Steps.Orchestration.McpThreadToolsListRead do
       task != nil and fun.(task)
     end)
   end
+
+  # --- threads on the cluster's other machines ----------------------------------------
+
+  step "the second MC has a thread {string} where the user said {string}",
+       %{args: [title, text]} = context do
+    root = Path.join(context.mc.home, "elsewhere")
+    File.mkdir_p!(root)
+    id = "th-elsewhere-#{System.unique_integer([:positive])}"
+    on_second = &:erpc.call(context.peer, &1, &2, &3, 60_000)
+    :ok = on_second.(HalC2.Test.Machines, :create_project, ["p-elsewhere", "Elsewhere", root])
+
+    {:ok, _} =
+      on_second.(HalC2.Orchestration, :dispatch, [
+        %{
+          "type" => "thread.create",
+          "threadId" => id,
+          "projectId" => "p-elsewhere",
+          "title" => title,
+          "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}
+        }
+      ])
+
+    message = %{"id" => "m1", "threadId" => id, "role" => "user", "text" => text}
+    item = %{"id" => "u1", "threadId" => id, "type" => "user_message", "messageId" => "m1"}
+
+    {:ok, _} =
+      on_second.(HalC2.Streams, :commit, [
+        id,
+        :thread,
+        [{"message", "m1", %{"s" => message}}, {"turn-item", "u1", %{"s" => item}}]
+      ])
+
+    :ok = on_second.(HalC2.Streams, :flush_shell, [id])
+    put_in(context, [:threads, title], id)
+  end
+
+  step "{string} had a thread {string} when it was last seen",
+       %{args: [label, title]} = context do
+    id = "th-offline-#{System.unique_integer([:positive])}"
+
+    {mc, _} =
+      Enum.find(HalC2.Shell.environments(), fn {_mc, d} -> d["label"] == label end)
+
+    row = %{"id" => id, "title" => title, "projectId" => "p-studio", "deletedAt" => nil}
+    send(HalC2.Shell, {:nodeup, mc})
+    GenServer.cast(HalC2.Shell, {:peer_rows, mc, {"e1", 1}, 0, [{id, {"thread", row}, 1}], true})
+    send(HalC2.Shell, {:nodedown, mc})
+    _ = HalC2.Shell.online_mcs()
+    put_in(context, [:threads, title], id)
+  end
+
+  step ~r/^the agent of "(?<caller>[^"]+)" reads (?:the second MC|"[^"]+")'s "(?<title>[^"]+)"$/,
+       %{args: [caller, title]} = context do
+    args = %{"threadId" => World.thread_id(context, title)}
+    Map.put(context, :mcp_result, World.mcp_tool(context, caller, "hal_c2_thread_read", args))
+  end
+
+  step "it receives {string} as a message of the user", %{args: [text]} = context do
+    assert {:ok, %{"items" => items}} = context.mcp_result
+    assert [%{"type" => "user_message", "text" => ^text, "position" => 0}] = items
+    context
+  end
+
+  step "the answer says the thread is on the second MC, and links to it there", context do
+    assert {:ok, %{"thread" => thread}} = context.mcp_result
+    second = :erpc.call(context.peer, HalC2.Environment, :descriptor, [])
+    assert thread["machine"] == second["label"]
+    assert thread["environmentId"] == second["environmentId"]
+
+    assert thread["threadLink"] =~
+             "hal-c2://thread/#{second["environmentId"]}/#{thread["threadId"]}"
+
+    context
+  end
+
+  step "it is told {string} can't be reached, not that the thread doesn't exist",
+       %{args: [label]} = context do
+    assert {:error, "thread_unreachable", message} = context.mcp_result
+    assert message =~ "#{label} can't be reached"
+    refute message =~ "not found"
+    context
+  end
 end
