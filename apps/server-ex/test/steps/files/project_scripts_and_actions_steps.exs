@@ -9,11 +9,16 @@ defmodule HalC2.Steps.Files.ProjectScriptsAndActions do
   and, when `context.bun_holds`, waits for a line on its terminal first. The agent
   is the fake Codex app server. Setup progress arrives as `HalC2.WorktreeSetup`
   snapshots, kept in order under `context.setup_snapshots`.
+
+  In the scenarios about a thread that settles, `bun dev` runs a dev server with a worker
+  (`HalC2.Test.FakeServer`), which outlives the terminal it runs in unless it is stopped.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
+  alias HalC2.Orchestration.Settlement
   alias HalC2.StreamState
+  alias HalC2.Test.FakeServer
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
@@ -191,7 +196,188 @@ defmodule HalC2.Steps.Files.ProjectScriptsAndActions do
     context
   end
 
+  # --- a thread that settles ----------------------------------------------------------
+
+  @settling "Fix checkout"
+
+  step "{string} of {string} runs in the thread's worktree when the thread settles",
+       %{args: [name, project]} = context do
+    action = script(name, "bun " <> World.slug(name), %{"runOnWorktreeCreate" => false})
+    put_script(context, project, Map.put(action, "runOnSettle", true))
+  end
+
+  step "no action of {string} runs when a thread settles", %{args: [project]} = context do
+    context = put_script(context, project, script("Teardown", "bun teardown", %{}))
+    refute Enum.any?(context.scripts, & &1["runOnSettle"])
+    context
+  end
+
+  step "a thread in {string} works on a worktree", %{args: [project]} = context do
+    context |> settle_services() |> World.worktree_thread(@settling, project)
+  end
+
+  step "a thread in {string} works on the main checkout", %{args: [project]} = context do
+    context |> settle_services() |> World.create_thread(@settling, project)
+  end
+
+  step "a thread in {string} on a worktree settles", %{args: [project]} = context do
+    context |> settle_services() |> World.worktree_thread(@settling, project) |> settle()
+  end
+
+  step("the thread settles by the user's hand", context, do: settle(context))
+  step("the thread settles automatically", context, do: settle_after(context, 3))
+  step("the thread settles automatically after a day", context, do: settle_after(context, 1))
+
+  step "{string} runs in the thread's worktree", %{args: [name]} = context do
+    assert [{ran, cwd}] = ran(context)
+    assert ran == World.slug(name)
+    assert real(cwd) == real(context.worktree.path)
+    context
+  end
+
+  step("nothing runs", context, do: nothing_ran(context))
+  step("no action runs", context, do: nothing_ran(context))
+
+  step "{string} of {string} is set to stop when its thread settles",
+       %{args: [name, project]} = context do
+    put_script(context, project, script(name, "bun dev", %{"stopOnSettle" => true}))
+  end
+
+  # As a client runs an action: in a terminal it opens for it, saying what the action asks.
+  step "the user ran {string} in a thread of {string}, and its dev server is running",
+       %{args: [name, project]} = context do
+    server = FakeServer.open()
+
+    context =
+      context
+      |> Map.put(:bun_dev, FakeServer.command(server, ["--worker"]))
+      |> settle_services()
+      |> World.create_thread(@settling, project)
+
+    action = Enum.find(context.scripts, &(&1["name"] == name))
+    context = run_in_terminal(context, "action", action["command"], %{"stopOnSettle" => true})
+    server = FakeServer.await(server, 2)
+
+    others = FakeServer.open()
+    context = run_in_terminal(context, "users", FakeServer.command(others), %{})
+    Map.merge(context, %{server: server, others: FakeServer.await(others)})
+  end
+
+  step "{string}'s terminal and the processes it started are stopped", context do
+    # Each ends its connection to the test as it ends.
+    for index <- [0, 1],
+        do: assert([%{"event" => "term"}] = FakeServer.said(context.server, index))
+
+    refute "action" in running_terminals(context)
+    context
+  end
+
+  step "its output can still be read", context do
+    {snapshot, context} = World.call!(context, "terminal.open", terminal(context, "action"))
+    assert snapshot["history"] =~ "ready on port 3000"
+    context
+  end
+
+  step "a terminal the user opened in that thread keeps running", context do
+    assert "users" in running_terminals(context)
+    assert FakeServer.received(context.others) == []
+    FakeServer.stop(context.others)
+    context
+  end
+
   # --- helpers -----------------------------------------------------------------------
+
+  defp settle(context) do
+    {{:ok, _}, context} =
+      World.dispatch(context, %{
+        "type" => "thread.settle",
+        "threadId" => World.thread_id(context, @settling)
+      })
+
+    await_settle_actions()
+    context
+  end
+
+  # The thread's last message is a day older than the setting allows.
+  defp settle_after(context, days) do
+    Mc.ensure({Settlement, interval: nil})
+    {settings, version} = HalC2.Settings.get()
+    changed = Map.put(settings, "sidebarAutoSettleAfterDays", days)
+    {:ok, _} = HalC2.Settings.put(changed, version)
+    at = World.iso_from_now(-World.days(days + 1))
+
+    context =
+      context
+      |> World.patch_thread(@settling, %{"createdAt" => at})
+      |> World.add_message(@settling, "user", "Ship it", at)
+
+    :ok = Settlement.sweep()
+    id = World.thread_id(context, @settling)
+    World.await_row(id, &(&1["settledOverride"] == "settled"))
+    await_settle_actions()
+    context
+  end
+
+  # What follows a settle runs under `HalC2.Streams.Tasks`, started by the time the settle
+  # is answered; it ends once the project's action has.
+  defp await_settle_actions do
+    case Task.Supervisor.children(HalC2.Streams.Tasks) do
+      [] ->
+        :ok
+
+      tasks ->
+        for ref <- Enum.map(tasks, &Process.monitor/1) do
+          receive do
+            {:DOWN, ^ref, _, _, _} -> :ok
+          after
+            HalC2.Test.Wait.ms() -> flunk("what follows the settle never ended")
+          end
+        end
+
+        await_settle_actions()
+    end
+  end
+
+  # The fake `bun`'s runs: each one's argument and the folder it ran in.
+  defp ran(context) do
+    for file <- File.ls!(context.bun_log),
+        do:
+          {Path.rootname(file),
+           context.bun_log |> Path.join(file) |> File.read!() |> String.trim()}
+  end
+
+  defp nothing_ran(context) do
+    assert ran(context) == []
+    id = World.thread_id(context, @settling)
+    assert {:ok, %{"terminalIds" => []}} = HalC2.Terminal.list(%{"threadId" => id})
+    context
+  end
+
+  defp settle_services(context) do
+    World.provider_services()
+    setup_services(context)
+  end
+
+  defp terminal(context, id) do
+    %{
+      "threadId" => World.thread_id(context, @settling),
+      "terminalId" => id,
+      "cwd" => World.project(context, "shop").root
+    }
+  end
+
+  defp run_in_terminal(context, id, command, fields) do
+    input = terminal(context, id)
+    {_, context} = World.call!(context, "terminal.open", Map.merge(input, fields))
+    line = Map.put(input, "data", command <> "\n")
+    {_, context} = World.call!(context, "terminal.write", line)
+    context
+  end
+
+  defp running_terminals(context) do
+    thread = World.thread_id(context, @settling)
+    Registry.select(HalC2.Terminal.Registry, [{{{thread, :"$1"}, :_, :_}, [], [:"$1"]}])
+  end
 
   defp script(name, command, fields) do
     Map.merge(
@@ -246,6 +432,10 @@ defmodule HalC2.Steps.Files.ProjectScriptsAndActions do
     #!/bin/sh
     pwd > #{sh(log)}/"$1".cwd
     #{if context[:bun_holds], do: "read _", else: ""}
+    if [ "$1" = dev ]; then
+      echo "ready on port 3000"
+      exec nohup sh -c #{sh("exec " <> (context[:bun_dev] || "true"))} >/dev/null 2>&1
+    fi
     exit #{sh(context[:bun_exit] || 0)}
     """)
 

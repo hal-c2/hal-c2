@@ -146,6 +146,42 @@ defmodule HalC2.SettingsTest do
     assert JSON.decode!(File.read!(path)) == Map.put(current, "other", true)
   end
 
+  test "a client that makes a second default action run on settle takes it from the first" do
+    action = &%{"id" => &1, "name" => &1, "command" => "x", "runOnSettle" => true}
+    {:ok, _} = put(%{"defaultProjectScripts" => [action.("a")]})
+    {:ok, _} = put(%{"defaultProjectScripts" => [action.("a"), action.("b")]})
+    {settings, _} = Settings.get()
+
+    assert [false, true] =
+             for(script <- settings["defaultProjectScripts"], do: script["runOnSettle"])
+  end
+
+  # What was chosen is told from what the client had, not from what the file has by now.
+  test "a client's choice of settle action wins over one the file got meanwhile", %{path: path} do
+    action = &%{"id" => &1, "name" => &1, "command" => "x", "runOnSettle" => &2}
+    {:ok, _} = put(%{"defaultProjectScripts" => [action.("a", true), action.("b", false)]})
+    edited = %{"defaultProjectScripts" => [action.("a", false), action.("b", true)]}
+    File.write!(path, JSON.encode!(edited))
+
+    {:ok, _} = put(%{"defaultProjectScripts" => [action.("a", true), action.("b", true)]})
+
+    assert %{"defaultProjectScripts" => [%{"runOnSettle" => false}, %{"runOnSettle" => true}]} =
+             JSON.decode!(File.read!(path))
+  end
+
+  test "a settle action the MC saves wins over one the file got meanwhile", %{path: path} do
+    action = &%{"id" => &1, "name" => &1, "command" => "x", "runOnSettle" => &2}
+    {:ok, _} = put(%{"defaultProjectScripts" => [action.("a", false), action.("b", true)]})
+    edited = %{"defaultProjectScripts" => [action.("a", true), action.("b", false)]}
+    File.write!(path, JSON.encode!(edited))
+
+    chosen = [action.("a", true), action.("b", true)]
+    {:ok, _} = Settings.update(&Map.put(&1, "defaultProjectScripts", chosen))
+
+    assert %{"defaultProjectScripts" => [%{"runOnSettle" => false}, %{"runOnSettle" => true}]} =
+             JSON.decode!(File.read!(path))
+  end
+
   # The secret goes from the store; the file the user edited or removed stays theirs.
   describe "secrets taken out by hand are forgotten, not written about," do
     setup %{tmp_dir: dir} do

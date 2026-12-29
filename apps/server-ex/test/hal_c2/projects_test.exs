@@ -192,6 +192,22 @@ defmodule HalC2.ProjectsTest do
                "starting with a letter or digit."
   end
 
+  test "a client that makes a second action run on settle takes it from the first",
+       %{tmp_dir: dir} do
+    action =
+      &%{"id" => &1, "name" => &1, "command" => "x", "icon" => "play", "runOnSettle" => &2}
+
+    update = %{"type" => "project.update", "projectId" => "p1"}
+
+    {:ok, _} =
+      Projects.mutate(%{"type" => "project.create", "projectId" => "p1", "workspaceRoot" => dir})
+
+    {:ok, _} = Projects.mutate(Map.put(update, "scripts", [action.("a", true)]))
+
+    assert {:ok, %{"scripts" => [%{"runOnSettle" => false}, %{"runOnSettle" => true}]}} =
+             Projects.mutate(Map.put(update, "scripts", [action.("a", true), action.("b", true)]))
+  end
+
   # Scripts saved before an update checked their shape are no shape at all;
   # repairing such a project by clearing its scripts must not crash.
   test "a project whose saved scripts are not maps can still be updated", %{tmp_dir: dir} do

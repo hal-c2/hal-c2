@@ -22,6 +22,8 @@ pub struct Script {
     pub r#async: Option<bool>,
     pub preview_url: String,
     pub auto_open_preview: bool,
+    pub run_on_settle: bool,
+    pub stop_on_settle: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -172,6 +174,8 @@ fn read(root: &Json) -> Result<File, ()> {
                 r#async: optional_bool(entry, "async")?,
                 preview_url: trimmed(entry, "previewUrl", false, 0)?,
                 auto_open_preview: optional_bool(entry, "autoOpenPreview")?.unwrap_or(false),
+                run_on_settle: optional_bool(entry, "runOnSettle")?.unwrap_or(false),
+                stop_on_settle: optional_bool(entry, "stopOnSettle")?.unwrap_or(false),
             });
         }
     }
@@ -209,6 +213,8 @@ mod tests {
                 r#async: Some(true),
                 preview_url: String::new(),
                 auto_open_preview: false,
+                run_on_settle: false,
+                stop_on_settle: false,
             }
         );
         let dev = &file.scripts[1];
