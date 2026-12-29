@@ -368,7 +368,7 @@ Popup {
             textFormat: Text.PlainText
             color: Theme.palette.color("textMuted", "#a1a1aa")
             font.pixelSize: Theme.type.caption.size
-            leftPadding: 4
+            leftPadding: 8
             elide: Text.ElideRight
         }
     }
