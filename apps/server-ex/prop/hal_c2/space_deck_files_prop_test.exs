@@ -390,11 +390,15 @@ defmodule HalC2.SpaceDeckFilesPropTest do
     lines = was.text |> plain() |> String.split("\n")
     part = Enum.at(parts, at)
 
-    if part.raw == "" do
+    # An empty slide a client added at the end is not in the file yet.
+    if part == nil or part.raw == "" do
       List.delete_at(Enum.map(parse(now.text), & &1.raw), at) ==
         List.delete_at(Enum.map(parts, & &1.raw), at)
     else
       above = lines |> Enum.take(part.from) |> Enum.map_join(&(&1 <> "\n"))
+      # The blank lines above a slide's words go with the last of them.
+      emptied? = match?(%{raw: ""}, Enum.at(parse(now.text), at))
+      above = if emptied?, do: String.trim_trailing(above, "\n"), else: above
       next = Enum.at(parts, at + 1)
       # A blank line may come in above a `---` right under the slide.
       tight? = Enum.at(lines, part.to, "") != "" or part.to >= length(lines)
