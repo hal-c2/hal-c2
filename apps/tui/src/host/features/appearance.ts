@@ -9,7 +9,8 @@ import {
   setEnvironmentTheme,
 } from "../../theme.ts";
 import { defaultThemeToApply, type ColourThemeStore } from "../colourThemeSetting.ts";
-import type { Feature, FeatureKit } from "./kit.ts";
+import { DEFAULT_PROJECT_ORDER, PROJECT_ORDERS } from "../projectFoldersSetting.ts";
+import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
 /**
  * How the client looks: its colour theme (the terminal's own by default, the
@@ -118,6 +119,13 @@ export function createAppearanceFeature(kit: FeatureKit, saved: ColourThemeStore
     });
   };
 
+  const setProjectOrder = (value: unknown) => {
+    const order = PROJECT_ORDERS.find((entry) => entry.value === value);
+    if (!order) return;
+    kit.store.setProjectOrder(order.value);
+    kit.status(`Project order → ${order.label}`, "success");
+  };
+
   const stopThemes = kit.client.subscribeEnvironmentThemes(
     (themes) => {
       followPublished(themes);
@@ -143,9 +151,27 @@ export function createAppearanceFeature(kit: FeatureKit, saved: ColourThemeStore
         keywords: "settings thread list folders projects",
         action: "projectFolders.toggle",
       },
-      // Folders by project have no Working section to show or hide.
+      // Folders by project have an order, and no Working section to show or hide.
       ...(kit.store.getState().projectFolders
-        ? []
+        ? [
+            {
+              id: "projectOrder.pick",
+              title: "Change project order…",
+              keywords: "settings thread list folders sort projects",
+              action: "projectOrder.pick",
+            },
+            ...(kit.store.getState().projectOrder === DEFAULT_PROJECT_ORDER
+              ? []
+              : [
+                  {
+                    id: "projectOrder.reset",
+                    title: "Restore the default project order",
+                    keywords: "settings thread list folders sort reset defaults",
+                    action: "projectOrder.set",
+                    payload: { order: DEFAULT_PROJECT_ORDER },
+                  },
+                ]),
+          ]
         : [
             {
               id: "workingSection.toggle",
@@ -193,6 +219,20 @@ export function createAppearanceFeature(kit: FeatureKit, saved: ColourThemeStore
     dispatch: (action, payload) => {
       if (action === "theme.choose") {
         chooseTheme((payload as { id: string }).id);
+        return true;
+      }
+      if (action === "projectOrder.pick") {
+        const { projectOrder } = kit.store.getState();
+        kit.menu({
+          title: "project order",
+          options: PROJECT_ORDERS,
+          index: PROJECT_ORDERS.findIndex(({ value }) => value === projectOrder),
+          onChoose: setProjectOrder,
+        });
+        return true;
+      }
+      if (action === "projectOrder.set") {
+        setProjectOrder(payloadField(payload, "order"));
         return true;
       }
       if (action !== "theme.pick") return false;

@@ -80,6 +80,8 @@ import {
 import type { ProjectFilterStore } from "./projectFilterSetting.ts";
 import type { ProjectFoldersStore } from "./projectFoldersSetting.ts";
 import { memoryWorkingSection, type WorkingSectionStore } from "./workingSectionSetting.ts";
+import { createAgentSetup, type AgentSetup } from "./agentSetup.ts";
+import { memoryWelcome, type WelcomeStore } from "./welcomeSetting.ts";
 import { TIMESTAMP_FORMAT_LABELS, TIMESTAMP_FORMATS } from "../timestampFormat.ts";
 import { createFilesController, type TuiFilesState } from "./filesState.ts";
 import { createCodeColours } from "./codeColours.ts";
@@ -244,6 +246,8 @@ export interface HostOptions {
   readonly effortDisplay?: EffortDisplayStore;
   /** Where this device keeps whether busy threads fold into the Working section (default: this run only). */
   readonly workingSection?: WorkingSectionStore;
+  /** Whether this device has been through the Welcome page (default: it has). */
+  readonly welcome?: WelcomeStore;
   /** Where this device keeps the projects the thread list is filtered to (default: this run only). */
   readonly projectFilter?: ProjectFilterStore;
   /** Where this device keeps whether threads list by project folder, and the closed ones (default: this run only). */
@@ -455,6 +459,7 @@ export function createHost(given: HostOptions): Host {
     ...(options.projectFolders ? { projectFolders: options.projectFolders } : {}),
   });
   const workingSections = options.workingSection ?? memoryWorkingSection();
+  const welcomes = options.welcome ?? memoryWelcome(false);
   store.setWorkingShelf(workingSections.load());
   const colourThemes = options.colourTheme ?? memoryColourTheme();
   // A published theme is painted later, once the environment offers it.
@@ -549,6 +554,7 @@ export function createHost(given: HostOptions): Host {
     },
     pick: (request) => composer!.pick(request),
     copy: (text) => options.copyToClipboard?.(text) === true,
+    fail: (text) => store.setStatus(text, "error"),
     say: (text, kind) => store.setStatus(text, kind),
   });
 
@@ -628,6 +634,7 @@ export function createHost(given: HostOptions): Host {
       pluginParts.listed,
       next.workingShelf,
       next.projectFolders ? next.closedFolders : null,
+      next.projectOrder,
     );
 
   // Republish a key only when what it is derived from changed, so bindings
@@ -887,6 +894,7 @@ export function createHost(given: HostOptions): Host {
       prev.projectScopeIds !== next.projectScopeIds ||
       prev.workingShelf !== next.workingShelf ||
       prev.projectFolders !== next.projectFolders ||
+      prev.projectOrder !== next.projectOrder ||
       prev.closedFolders !== next.closedFolders ||
       prev.focusedFolder !== next.focusedFolder
     ) {
@@ -904,6 +912,7 @@ export function createHost(given: HostOptions): Host {
         ),
       );
     }
+    if (prev?.shell == null && next.shell !== null && welcomes.isFresh()) queueMicrotask(greet);
     if (!prev || prev.status !== next.status || prev.statusKind !== next.statusKind) {
       statusLog.note({ kind: next.statusKind, text: next.status });
       state.set("status", { kind: next.statusKind, text: next.status } satisfies TuiStatusState);
@@ -950,6 +959,23 @@ export function createHost(given: HostOptions): Host {
   };
 
   /**
+   * The first look at a new installation's workspace: an empty one gets the Welcome page, and
+   * one with work in it has no need of it, now or later.
+   */
+  const greet = () => {
+    const { shell } = store.getState();
+    if (shell === null) return;
+    const settled = shell.settledLeftOut ?? [];
+    if (shell.projects.length + shell.threads.length + settled.length > 0) {
+      return welcomes.markDone();
+    }
+    // Whoever is on the way somewhere already gets there; the page comes next time.
+    const busy = settingsOpen || filesOpen || spaceOpen || composer?.draft() != null;
+    if (busy || (mode !== "compose" && mode !== "list")) return;
+    dispatch("section.open", { id: "welcome", first: true });
+  };
+
+  /**
    * "compose" means the prompt has the keys: the new-thread draft's when one
    * is open, else an open question when one waits.
    */
@@ -993,12 +1019,18 @@ export function createHost(given: HostOptions): Host {
     !composer?.draft()
       ? "diff"
       : "compose";
-  /** The draft's sidebar row: only a draft with a project and content is listed. */
+  /**
+   * The draft's sidebar row: only a draft with a project and content is listed, until the
+   * thread it becomes is.
+   */
   const sidebarDraft = () => {
     const draft = composer?.draft();
-    return draft?.projectId
-      ? { draftId: draft.draftId, projectId: draft.projectId, listed: draft.hasContent }
-      : null;
+    if (!draft?.projectId) return null;
+    const made =
+      draft.threadId !== null &&
+      store.getState().shell?.threads.some(({ id }) => id === draft.threadId) === true;
+    const listed = draft.hasContent && !made;
+    return { draftId: draft.draftId, projectId: draft.projectId, listed };
   };
 
   /** The thread whose conversation is on screen, the one find works on. */
@@ -1209,15 +1241,20 @@ export function createHost(given: HostOptions): Host {
     now,
     after,
   });
+  // A sign-in or an install runs in the drawer in the selected thread's place.
+  const setup: AgentSetup = createAgentSetup({ client, terminal: () => terminal });
   // The terminal fills the `layout.drawer` slot; the layout sizes it.
   const terminal = createTerminalController({
     keyName,
     client,
     store,
-    thread: selectedWorkspace,
+    thread: () => setup.thread() ?? selectedWorkspace(),
     width: () => layout.mainWidth,
     rows: () => layout.drawer.rows,
-    layoutChanged: () => publishLayout(),
+    layoutChanged: () => {
+      publishLayout();
+      setup.drawerChanged();
+    },
     isFocused: () => mode === "terminal",
     setFocused: (focused) => {
       if (focused) setMode("terminal");
@@ -1527,6 +1564,7 @@ export function createHost(given: HostOptions): Host {
     usageView: options.usageView ?? memoryUsageView(),
     connected: () => connectionPhase === "connected",
     diagrams,
+    welcome: { store: welcomes, setup },
     serverUpdated: () => updateNotice.check(),
     // An action runs in the open thread's workspace, so only for a thread of its project.
     runProjectAction: (projectId, script) =>
@@ -2469,6 +2507,7 @@ export function createHost(given: HostOptions): Host {
     facts: machineFacts,
     after,
     pinning,
+    attempt: statusLog.attempt,
     dispatch: (action, payload) => void dispatch(action, payload),
   });
 
@@ -2478,6 +2517,8 @@ export function createHost(given: HostOptions): Host {
       client,
       store,
       machines,
+      facts: machineFacts,
+      offline: () => offline(),
       keepsOrganization,
       state,
       mode: () => mode,
@@ -2488,6 +2529,7 @@ export function createHost(given: HostOptions): Host {
       textWidth: () => Math.max(8, popoverViewport().width - 6),
       ask: (spec) => ask.ask(spec),
       status: (text, kind) => store.setStatus(text, kind),
+      attempt: statusLog.attempt,
       keyName,
       keymapOverrides: keymapOverrides,
       copy: (text) => options.copyToClipboard?.(text) === true,

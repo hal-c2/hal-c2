@@ -11,6 +11,7 @@ import { createContextFeature } from "./context.ts";
 import { createConversationFeature } from "./conversation.ts";
 import { createEditorFeature, type EditorOptions } from "./editor.ts";
 import { createIssueTrackerFeature } from "./issueTracker.ts";
+import { createMergeBackFeature } from "./mergeBack.ts";
 import { createPlannerFeature } from "./planner.ts";
 import { createReviewsFeature } from "./reviews.ts";
 import { createKeysFeature } from "./keys.ts";
@@ -21,6 +22,7 @@ import { createScriptPreviewsFeature } from "./scriptPreviews.ts";
 import { createSecretCardFeature } from "./secretCard.ts";
 import { createServerFeature } from "./server.ts";
 import { createTokenEconomizerFeature } from "./tokenEconomizer.ts";
+import { createThreadTitlesFeature } from "./threadTitles.ts";
 import type { Feature, FeatureKit } from "./kit.ts";
 import { createWorkspaceFeature } from "./workspace.ts";
 
@@ -64,6 +66,8 @@ export function createFeatures(
     createKeysFeature(kit, options),
     createArchiveFeature(kit),
     createConversationFeature(kit),
+    createThreadTitlesFeature(kit),
+    createMergeBackFeature(kit),
     createPlansFeature(kit, { downloadsDir }),
     createAttachmentsFeature(kit, { downloadsDir }),
     createServerFeature(kit),

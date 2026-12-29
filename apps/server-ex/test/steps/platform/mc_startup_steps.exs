@@ -665,8 +665,6 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   end
 
   step "the MC started once and recorded its environment id", context do
-    # A fresh process: nothing cached from an earlier MC in this VM.
-    :persistent_term.erase({HalC2.Environment, :id})
     context = %{context | mc: Mc.restart(context.mc), clients: %{}}
 
     {200, _, %{"environmentId" => id}} =
@@ -678,11 +676,32 @@ defmodule HalC2.Steps.Platform.NodeStartup do
 
   step "the MC restarts on another port", context do
     old_port = context.mc.port
-    # A new process reads its identity from the home again.
-    :persistent_term.erase({HalC2.Environment, :id})
     mc = Mc.restart(%{context.mc | port: 0})
     assert mc.port != old_port
     %{context | mc: mc, clients: %{}}
+  end
+
+  step "the MC's environment id file is empty, its first write cut short", context do
+    path = Path.join(Paths.data_dir(), "environment-id")
+    Mc.stop(context.mc)
+    File.write!(path, "")
+    Map.put(context, :environment_id_file, path)
+  end
+
+  step "the MC starts and later restarts", context do
+    started = Mc.restart(context.mc)
+    %{context | mc: Mc.restart(started), clients: %{}} |> Map.put(:first_start, started)
+  end
+
+  step "it made itself an environment id at the first start and reports it after the second",
+       context do
+    assert {200, _, %{"environmentId" => id}} =
+             Mc.request(context.mc, :get, "/.well-known/hal-c2/environment")
+
+    assert id =~ ~r/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+    assert id == context.first_start.environment
+    assert File.read!(context.environment_id_file) == id
+    context
   end
 
   step "it reports the same environment id", context do

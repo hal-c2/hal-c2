@@ -38,10 +38,14 @@ export function createStatusLog(ctx: {
   readonly pick: (request: PickRequest) => void;
   /** Put text on the system clipboard; false when the terminal cannot. */
   readonly copy: (text: string) => boolean;
+  /** Sets the status line to an error, which comes back through `note`. */
+  readonly fail: (text: string) => void;
   /** Sets the status line (never an error: that would pin). */
   readonly say: (text: string, kind: "info" | "success" | "warning") => void;
 }) {
   let pinned: string | null = null;
+  /** What the last try of an action failed with, by its key (`attempt`). */
+  const failures = new Map<string, string>();
   const history: StatusErrorEntry[] = [];
   ctx.state.set("statusError", null);
 
@@ -60,6 +64,10 @@ export function createStatusLog(ctx: {
     return true;
   };
 
+  const withdraw = (text: string) => {
+    if (pinned === text) dismiss();
+  };
+
   return {
     /** Every status the store reports, in order; only errors are kept. */
     note: (status: { readonly kind: StatusKind; readonly text: string }) => {
@@ -74,8 +82,19 @@ export function createStatusLog(ctx: {
       publish();
     },
     /** The error no longer holds: it is unpinned if it still is, and stays in the history. */
-    withdraw: (text: string) => {
-      if (pinned === text) dismiss();
+    withdraw,
+    /**
+     * A try of the action `key` names: takes back the error its last one left, and returns
+     * how to say what this one fails with.
+     */
+    attempt: (key: string): ((text: string) => void) => {
+      const last = failures.get(key);
+      failures.delete(key);
+      if (last !== undefined) withdraw(last);
+      return (text) => {
+        failures.set(key, text);
+        ctx.fail(text);
+      };
     },
     commands: (): PaletteCommand[] => [
       ...(pinned === null
