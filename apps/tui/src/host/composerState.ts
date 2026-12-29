@@ -123,6 +123,7 @@ import { withoutFileLinks } from "../fileMentions.ts";
 import { parseThreadReference } from "../threadLinks.ts";
 import {
   matchModels,
+  namedBy,
   modelChip,
   modelMentions,
   modelsIn,
@@ -174,6 +175,7 @@ import {
   holdsAnything,
   mergeDrafts,
   messageOf,
+  threadsElsewhere,
   withoutAttachment,
   withoutSent,
   type Draft,
@@ -754,6 +756,11 @@ const SCOPE_IDS = "\n";
 const NEW_TARGET = "new";
 // The new thread's project picker's last option.
 const ADD_PROJECT = "__add-project__";
+
+/** Before a thread's id in the "@" menu: no file's mention and no model's starts so. */
+const THREAD_VALUE = "thread:";
+/** How many threads one "@" search lists. */
+const MOST_THREADS = 20;
 
 const threadTarget = (threadId: string) => `thread:${threadId}`;
 
@@ -2087,11 +2094,17 @@ export function createComposer(options: ComposerOptions): Composer {
       token: model.token,
       label: modelChip(model),
     }));
-    const contexts = (draft.contexts ?? []).map((record) => ({
-      id: record.contextId as string,
-      kind: record.kind as string,
-      label: clip(record.label, 32),
-    }));
+    const elsewhere = page ? [] : threadsElsewhere(draft, promptMachine());
+    const contexts = (draft.contexts ?? []).map((record) => {
+      const away = elsewhere.find((thread) => thread === record);
+      return {
+        id: record.contextId as string,
+        kind: record.kind as string,
+        label: away
+          ? `${clip(record.label, 24)} · ${clip(machineLabel(away.environmentId), 16)}`
+          : clip(record.label, 32),
+      };
+    });
     const citations = (draft.citations ?? []).map(({ id, citation }) => ({
       id,
       label: clip(`“${citation.comment ?? citation.text}”`.replace(/\s+/g, " "), 32),
@@ -2108,7 +2121,9 @@ export function createComposer(options: ComposerOptions): Composer {
           ? "editing queued message · Esc to cancel"
           : failedUpload
             ? `${failedUpload} ↻ uploads it again.`
-            : ((key === null ? undefined : resumeRefusal(key, detail)) ?? providerNotice(model));
+            : ((key === null ? undefined : resumeRefusal(key, detail)) ??
+              providerNotice(model) ??
+              elsewhereNotice(elsewhere));
     // Wrapped to the box by word, so the way to fix it is never cut off.
     const noticeRoom = Math.max(8, surfaceWidth - 6);
     const noticeLines: string[] = [];
@@ -4054,10 +4069,11 @@ export function createComposer(options: ComposerOptions): Composer {
     const sent = draftFor(NEW_TARGET);
     const { text, images, files = [] } = sent;
     const typed = text.trim();
-    const { context, ...referencing } = messageOf({
-      ...EMPTY_DRAFT,
-      contexts: sent.contexts ?? [],
-    });
+    const { context, ...referencing } = messageOf(
+      { ...EMPTY_DRAFT, contexts: sent.contexts ?? [] },
+      [],
+      promptMachine(),
+    );
     const message = [typed, referencing.text].filter(Boolean).join("\n\n");
     const modelSelection = newModel();
     const invalid = validateNewThread({
@@ -4073,11 +4089,6 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     if (!project || !modelSelection) return;
-    const away = referencedAway(sent, machineOf(project));
-    if (away) {
-      store.setStatus(`Not sent: ${away}`, "error");
-      return;
-    }
     // Everything the request says is settled now: while the thread is placed, the
     // user may open another draft or change a setting.
     const atSubmit = settings;
@@ -4261,27 +4272,44 @@ export function createComposer(options: ComposerOptions): Composer {
   /** The machine a thread is on, by its id in the cluster; this environment outside one. */
   const threadMachine = (threadId: string): string | null => {
     const { shell } = store.getState();
-    const label = shell?.threads.find((thread) => thread.id === threadId)?.machine;
-    const id = shell?.machines?.find((machine) => machine.label === label)?.id;
+    const row = shell?.threads.find((thread) => thread.id === threadId);
+    // Two machines may share a label, so the project's machine says it first.
+    const project = shell?.projects.find((candidate) => candidate.id === row?.projectId);
+    const id =
+      project?.machineId ?? shell?.machines?.find((machine) => machine.label === row?.machine)?.id;
     const home = shell?.machines?.[0]?.id;
     // Home is named the same whether or not the environment is in a cluster (`machineOf`).
     return id === undefined || id === home ? (options.environmentId?.() ?? home ?? null) : id;
+  };
+
+  /** The machine the prompt's message goes to. */
+  const promptMachine = (): string | null => {
+    if (!newDraft) return threadMachine(store.getState().selection?.id ?? "");
+    const project = newProject();
+    return project ? machineOf(project) : null;
+  };
+
+  const machineLabel = (id: string): string => {
+    const machines = store.getState().shell?.machines;
+    const named =
+      machines?.find((machine) => machine.id === id) ??
+      (id === options.environmentId?.() ? machines?.[0] : undefined);
+    return (named && oneLine(plainLines(named.label)).trim()) || "another machine";
+  };
+
+  /** What the agent gets of the referenced threads its MC cannot read. */
+  const elsewhereNotice = (threads: ReturnType<typeof threadsElsewhere>): string | null => {
+    const [first, ...more] = threads;
+    if (!first) return null;
+    return more.length === 0
+      ? `“${first.label}” is on ${machineLabel(first.environmentId)}: the agent gets its title and link, not its history.`
+      : `${threads.length} threads are on other machines: the agent gets their titles and links, not their history.`;
   };
 
   /** The machine, unless it is this environment. */
   const awayOn = (machine: string | null): string | null => {
     const home = options.environmentId?.() ?? store.getState().shell?.machines?.[0]?.id;
     return !machine || machine === home ? null : machine;
-  };
-
-  /** Why a thread the draft references cannot go with it to `machine`, whose agent reads it; or null. */
-  const referencedAway = (draft: DraftContent, machine: string | null): string | null => {
-    const away = (draft.contexts ?? []).find(
-      (record) => record.kind === "thread" && record.environmentId !== machine,
-    );
-    return away
-      ? `${away.label} is a thread on another machine. Remove it from the prompt, then send.`
-      : null;
   };
 
   /**
@@ -4293,8 +4321,6 @@ export function createComposer(options: ComposerOptions): Composer {
     const travelled = new Set(
       detail.messages.flatMap((message) => (message.attachments ?? []).map((file) => file.id)),
     );
-    const away = referencedAway(draft, here);
-    if (away) return away;
     const left = (draft.stored ?? []).filter(
       ({ attachment, heldBy }) =>
         heldBy !== null && heldBy !== here && !travelled.has(attachment.id),
@@ -4512,7 +4538,7 @@ export function createComposer(options: ComposerOptions): Composer {
         const again = !first;
         first = false;
         store.setStatus("Sending reply…", "busy");
-        await transmit(to, messageOf(content, uploaded), {
+        await transmit(to, messageOf(content, uploaded, threadMachine(to.id)), {
           declines: declines && !again,
           dispatchMode: declines && again ? "steer" : dispatchMode,
           reply: { held, ids, startsOver, waited: true },
@@ -4633,7 +4659,7 @@ export function createComposer(options: ComposerOptions): Composer {
       publish();
       return;
     }
-    const message = messageOf(draft);
+    const message = messageOf(draft, [], threadMachine(detail.id));
     const { text, attachments } = message;
     const files = draft.files ?? [];
     // "/usage-limits" is answered here, from what the MC knows: no turn runs for it.
@@ -4992,7 +5018,7 @@ export function createComposer(options: ComposerOptions): Composer {
       store.setStatus(WAIT_FOR_UPLOADS, "warning");
       return;
     }
-    const { text, attachments, context } = messageOf(edit, uploaded);
+    const { text, attachments, context } = messageOf(edit, uploaded, promptMachine());
     const parts = editChanges(edit, editing.original).parts
       ? {
           messageId: editing.messageId as MessageId,
@@ -5409,34 +5435,39 @@ export function createComposer(options: ComposerOptions): Composer {
     }
   };
 
-  /**
-   * A pasted reference to a thread the prompt's agent can read becomes the message's context.
-   * Any other stays the link it is.
-   */
-  const pasteThread = (text: string): boolean => {
-    const link = parseThreadReference(text);
-    const key = target();
-    if (!link || !key || openPage() || (!newDraft && (options.question?.() ?? null) !== null))
-      return false;
-    const { shell } = store.getState();
-    const found = linkedThreads(shell, options.environmentId?.() ?? null)(link);
-    if (found.kind !== "listed") return false;
-    const project = newProject();
-    const machine = newDraft
-      ? project && machineOf(project)
-      : threadMachine(store.getState().selection?.id ?? "");
-    const contextId = `thread_${link.threadId}`;
-    if (machine !== threadMachine(link.threadId) || !/^[\w-]{1,128}$/.test(contextId)) return false;
+  /** The threads an "@" search names, latest first; none on a page, whose text is all it keeps. */
+  const mentionableThreads = (query: string): ReadonlyArray<TuiThreadShell> => {
+    if (openPage()) return [];
+    const { shell, selection } = store.getState();
+    const names = namedBy(query);
+    return (shell?.threads ?? [])
+      .filter(
+        (thread) =>
+          names(thread.title) &&
+          !thread.archivedAt &&
+          thread.lineage?.relationshipToParent !== "subagent" &&
+          (newDraft !== null || thread.id !== selection?.id),
+      )
+      .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, MOST_THREADS);
+  };
+
+  /** Puts a listed thread on the draft, whichever of the cluster's machines it is on. */
+  const referenceThread = (key: string, thread: Pick<TuiThreadShell, "id" | "title">): boolean => {
+    const environmentId = threadMachine(thread.id);
+    const away = awayOn(environmentId);
+    const contextId = `thread_${thread.id}${away ? `_${away}` : ""}`;
+    if (!environmentId || !/^[\w-]{1,128}$/.test(contextId)) return false;
     const label =
-      truncate(oneLine(plainLines(found.thread.title)), COMPOSER_CONTEXT_LABEL_MAX_CHARS - 3) ||
+      truncate(oneLine(plainLines(thread.title)), COMPOSER_CONTEXT_LABEL_MAX_CHARS - 3) ||
       "Untitled thread";
     const record = {
       version: 1,
       contextId,
       kind: "thread",
       label,
-      environmentId: machine,
-      threadId: link.threadId,
+      environmentId,
+      threadId: thread.id,
       title: label,
     } as KnownComposerContextRecord;
     setDraft(key, (draft) => ({
@@ -5447,6 +5478,16 @@ export function createComposer(options: ComposerOptions): Composer {
       ],
     }));
     return true;
+  };
+
+  /** A pasted reference to a thread in the list becomes the message's; any other stays a link. */
+  const pasteThread = (text: string): boolean => {
+    const link = parseThreadReference(text);
+    const key = target();
+    if (!link || !key || openPage() || (!newDraft && (options.question?.() ?? null) !== null))
+      return false;
+    const found = linkedThreads(store.getState().shell, options.environmentId?.() ?? null)(link);
+    return found.kind === "listed" && referenceThread(key, found.thread);
   };
 
   /**
@@ -5641,10 +5682,28 @@ export function createComposer(options: ComposerOptions): Composer {
             value: model.token,
           })),
         ],
-        onChoose: (value) =>
-          value.startsWith("@") && !(asking && value === "@agent")
-            ? completeTrigger("@", value, value.slice(1))
-            : completeTrigger("@", value),
+        below: (query) =>
+          mentionableThreads(query).map((thread) => ({
+            label: oneLine(plainLines(thread.title)),
+            description: thread.machine
+              ? `Thread on ${machineLabel(threadMachine(thread.id) ?? "")}`
+              : "Thread",
+            value: `${THREAD_VALUE}${thread.id}`,
+          })),
+        onChoose: (value) => {
+          const picked = value.startsWith(THREAD_VALUE)
+            ? rowOf(value.slice(THREAD_VALUE.length))
+            : undefined;
+          const key = target();
+          if (picked && key && referenceThread(key, picked)) {
+            setDraft(key, (draft) => ({ ...draft, text: draft.text.replace(/@$/, "") }));
+            options.onTextCompleted?.(draftFor(key).text);
+          } else if (value.startsWith(THREAD_VALUE)) {
+            store.setStatus("That thread is no longer in the list.", "warning");
+          } else if (value.startsWith("@") && !(asking && value === "@agent")) {
+            completeTrigger("@", value, value.slice(1));
+          } else completeTrigger("@", value);
+        },
       });
       return;
     }
