@@ -105,6 +105,8 @@ const KEY: Record<string, string> = {
   "composer.run.resume": "leader.run.r",
   "thread.heavy.stop": "leader.run.h",
   "agents.parent": "agents.parent",
+  // Tab goes to the request a click on its label shows.
+  "userInput.card.show": "userInput.nextQuestion",
   // Ctrl+PageDown / Ctrl+PageUp cycle the plugin page tabs.
   "pluginTabs.select": "tabs.next",
 };
@@ -121,8 +123,6 @@ const PALETTE: Record<string, string> = {
   "userInput.skill.remove": "userInput.skill.remove",
   "userInput.signIn.open": "userInput.signIn.open",
   "userInput.reference": "userInput.reference",
-  // Tab goes to the request a click on its label shows.
-  "userInput.card.show": "userInput.nextQuestion",
   "composer.context.remove": "composer.context.remove",
   "composer.citation.remove": "composer.citation.remove",
   "composer.fallback.useDefault": "composer.fallback.useDefault",
