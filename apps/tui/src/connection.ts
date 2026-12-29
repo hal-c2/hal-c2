@@ -968,6 +968,19 @@ const isMissingFile = (error: unknown): boolean =>
   "message" in error &&
   /: (enoent|enotdir)$/.test(String(error.message));
 
+/** Whose something is that the merged list names (`TuiClient.machineOf`). */
+export interface MachineOfKey {
+  readonly client: TuiClient;
+  /** What its own MC calls it. */
+  readonly id: string;
+  /** The machine, or null for the one this client is paired with. */
+  readonly machine: {
+    readonly id: string;
+    readonly label: string;
+    readonly online: boolean;
+  } | null;
+}
+
 /** What adding a project asks of the machine it is added on. */
 export type ProjectAdder = Pick<
   TuiClient,
@@ -979,6 +992,13 @@ export type ProjectAdder = Pick<
   | "createNewProject"
   | "getServerConfig"
 >;
+
+/** The threads with a message that has the words searched for, each with the words around them. */
+export interface MessageSearch {
+  readonly matches: ReadonlyArray<{ readonly threadId: string; readonly snippet: string }>;
+  /** The machines that could not be searched, by name. */
+  readonly unasked: ReadonlyArray<string>;
+}
 
 export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly hostPlatform: NodeJS.Platform;
@@ -1157,6 +1177,12 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
    * as the merged list does. Absent on a client of one MC, which adds them itself.
    */
   readonly onMachine?: (environmentId: string) => ProjectAdder;
+  /**
+   * The machine of what the merged list calls `key` (`<environment id>:<its id>` on another
+   * machine), with its client and its own id for it. Ask again before each use: a machine that
+   * left and came back has a new client. Absent on a client of one MC.
+   */
+  readonly machineOf?: (key: string) => MachineOfKey;
   readonly createThread: (input: TuiCreateThreadInput) => Promise<ThreadId>;
   readonly implementPlan: (
     thread: Pick<OrchestrationThread, "id" | "runtimeMode">,
@@ -1346,6 +1372,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly searchThread: (
     input: OrchestrationV2SearchThreadInput,
   ) => Promise<OrchestrationV2SearchThreadResult>;
+  /** Find threads by what was said in them, on every machine that can be asked. */
+  readonly searchMessages: (query: string) => Promise<MessageSearch>;
   /** The selectable models reported by the server's configured providers. */
   readonly listModels: () => Promise<ModelOption[]>;
   /**
@@ -2273,6 +2301,13 @@ export function makeTuiClient(
 
     searchThread: (input) =>
       runtime.runPromise(request(ORCHESTRATION_V2_WS_METHODS.searchThread, input)),
+
+    searchMessages: (query) =>
+      runtime.runPromise(
+        request(ORCHESTRATION_V2_WS_METHODS.searchThreads, { query }).pipe(
+          Effect.map(({ matches }) => ({ matches, unasked: [] })),
+        ),
+      ),
 
     getFullThreadDiff: (threadId, toTurnCount) =>
       runtime.runPromise(

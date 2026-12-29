@@ -40,6 +40,7 @@ import {
   visibleWokeAt,
   type Palette,
 } from "../theme.ts";
+import { findAll } from "./findText.ts";
 import { scopeNames } from "./projectCheckouts.ts";
 import { pullRequestMark } from "./sidebarPullRequest.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
@@ -294,6 +295,23 @@ function toSidebarThread(
   };
 }
 
+/** The part of a message's words that `room` cells hold, with what `query` finds of them in it. */
+export function saidAround(said: string, query: string, room: number): string {
+  if (Bun.stringWidth(said) <= room) return said;
+  const longest = query.split(/\s+/).toSorted((a, b) => b.length - a.length)[0]!;
+  const found = [query, longest]
+    .map((words) => findAll(said, words))
+    .find(({ count }) => count > 0);
+  if (!found) return clip(said, room);
+  const { from, to } = found.place(0);
+  if (Bun.stringWidth(said.slice(0, to)) < room) return clip(said, room);
+  // Two words before it say what it is about, where they leave it whole.
+  const lead = said.slice(0, from).match(/(?:\S+\s+){0,2}$/)![0];
+  const start =
+    Bun.stringWidth(lead + said.slice(from, to)) + 2 <= room ? from - lead.length : from;
+  return clip(`…${said.slice(start)}`, room);
+}
+
 /** The lines of one list row, as the sidebar draws them at `innerWidth` cells. */
 function rowLines(
   row: Row,
@@ -303,6 +321,7 @@ function rowLines(
   workNowMs: number,
   palette: Palette,
   markOf: (thread: TuiThreadShell) => string | null,
+  query: string,
 ): StyledText[] {
   const nowMs = Date.parse(now);
   const hidesHeavy =
@@ -311,6 +330,9 @@ function rowLines(
       : null;
   if (row.kind === "section") {
     const fg = row.section === "snoozed" || selected ? palette.accent : palette.dim;
+    // Only a filter lists it, and nothing folds it.
+    if (row.section === "messages")
+      return [styled(chunk(`${selected ? "▌" : " "}   ${row.title} ─`, { fg }))];
     const count = row.expanded ? "" : ` (${row.count})`;
     return [
       styled(
@@ -409,6 +431,7 @@ function rowLines(
     ];
   }
   if (!cardSection(row.section)) {
+    const room = Math.max(1, innerWidth - 4);
     const titleBudget = Math.max(1, innerWidth - 4 - time.length - 1 - markText.length);
     return [
       styled(
@@ -418,6 +441,9 @@ function rowLines(
         ...titleLine(titleBudget),
         chunk(` ${time}`, { fg: palette.dim }),
       ),
+      ...(row.said === undefined
+        ? []
+        : [styled(chunk(`    ${saidAround(row.said, query, room)}`, { fg: palette.dim }))]),
       ...heavyLines(4),
     ];
   }
@@ -467,6 +493,7 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
     active: [],
     snoozed: [],
     settled: [],
+    messages: [],
   };
   let settledTotal = 0;
   const focusedFolder = input.rows.find(
@@ -489,6 +516,7 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
       workNowMs,
       palette,
       input.markOf ?? (() => null),
+      input.filter,
     );
     switch (row.kind) {
       case "thread": {

@@ -1763,7 +1763,7 @@ Feature: Delegating tasks to subagents
     And the task starts on "muse-wonder-1.0"
 
   # Upstream #33420: a run an agent stopped read "Stopped by user".
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A run an agent stops says an agent stopped it
     Given the agent of "lead" stops the run of "worker" with the reason "superseded"
     When the user looks at the run of "worker"

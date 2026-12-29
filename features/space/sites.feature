@@ -319,7 +319,7 @@ Feature: A page or slide deck published as a site
 
   Rule: The page's images go into the site as they were
 
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario: A site shows the page's images
       Given the page "Roadmap" has an image
       When the user publishes the page "Roadmap" as a site
@@ -366,7 +366,7 @@ Feature: A page or slide deck published as a site
 
   Rule: A slide deck is published as a page is
 
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario: The user publishes a slide deck
       When the user publishes the deck "Kickoff" as a site
       Then the browser steps through the slides

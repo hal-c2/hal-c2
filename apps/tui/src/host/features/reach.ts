@@ -206,6 +206,7 @@ export function createReachFeature(kit: FeatureKit): Feature {
             },
           ];
         }
+        if (row.section === "messages") return [];
         return [
           {
             id: `reach.shelf.${row.section}`,

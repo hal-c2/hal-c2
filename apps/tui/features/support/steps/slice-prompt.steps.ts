@@ -8,6 +8,7 @@ import type { TuiComposerState, TuiSelectState } from "../../../src/host/compose
 import { step } from "../../steps.ts";
 import { objectRows } from "../design.ts";
 import { PROVIDERS } from "../fakeClient.ts";
+import { vcsStatus } from "../gitWorld.ts";
 import { chooseCommand, clickText } from "../threadUi.ts";
 import { message, timelineText, updateThread, type ThreadWorld } from "../threadWorld.ts";
 import { findObject, pressKey, settle, typeText, type World } from "../world.ts";
@@ -184,43 +185,45 @@ step(
 
 const folderSkill = (folder: string) => `${folder.split("/").pop()}-deploy`;
 
-// The thread's provider has no skills of its own; the MC reads each folder's when asked.
+/** The thread's provider has no skills of its own; the MC reads each folder's when asked. */
+async function skillsInFolders(ctx: World, folders: ReadonlyArray<string>) {
+  let providers = PROVIDERS.map((provider) =>
+    provider.instanceId === "codex"
+      ? { ...provider, skills: [], slashCommands: [], workspaceSnapshots: [] }
+      : provider,
+  ) as unknown as ServerProvider[];
+  ctx.fake!.server.providers = providers;
+  ctx.fake!.override(
+    "getServerConfig",
+    async () =>
+      ({
+        settings: ctx.fake!.server.settings,
+        providers,
+      }) as never,
+  );
+  ctx.fake!.settings.on("server.refreshProviders", (payload) => {
+    const { instanceId, cwd } = payload as { instanceId: string; cwd: string };
+    if (!folders.includes(cwd)) return { providers };
+    const snapshot = {
+      cwd,
+      checkedAt: "2026-11-11T12:00:00Z",
+      slashCommands: [],
+      skills: [{ name: folderSkill(cwd), path: `${cwd}/.codex/skills/deploy`, enabled: true }],
+    };
+    providers = providers.map((provider) =>
+      provider.instanceId === instanceId
+        ? { ...provider, workspaceSnapshots: [...(provider.workspaceSnapshots ?? []), snapshot] }
+        : provider,
+    ) as ServerProvider[];
+    return { providers };
+  });
+  await chooseCommand(ctx, "Refresh providers");
+  await settle(ctx);
+}
+
 step(
   /^the provider reports different skills for "([^"]+)" and for "([^"]+)"$/,
-  async (ctx: World, ...folders: string[]) => {
-    let providers = PROVIDERS.map((provider) =>
-      provider.instanceId === "codex"
-        ? { ...provider, skills: [], slashCommands: [], workspaceSnapshots: [] }
-        : provider,
-    ) as unknown as ServerProvider[];
-    ctx.fake!.server.providers = providers;
-    ctx.fake!.override(
-      "getServerConfig",
-      async () =>
-        ({
-          settings: ctx.fake!.server.settings,
-          providers,
-        }) as never,
-    );
-    ctx.fake!.settings.on("server.refreshProviders", (payload) => {
-      const { instanceId, cwd } = payload as { instanceId: string; cwd: string };
-      if (!folders.includes(cwd)) return { providers };
-      const snapshot = {
-        cwd,
-        checkedAt: "2026-11-11T12:00:00Z",
-        slashCommands: [],
-        skills: [{ name: folderSkill(cwd), path: `${cwd}/.codex/skills/deploy`, enabled: true }],
-      };
-      providers = providers.map((provider) =>
-        provider.instanceId === instanceId
-          ? { ...provider, workspaceSnapshots: [...(provider.workspaceSnapshots ?? []), snapshot] }
-          : provider,
-      ) as ServerProvider[];
-      return { providers };
-    });
-    await chooseCommand(ctx, "Refresh providers");
-    await settle(ctx);
-  },
+  (ctx: World, ...folders: string[]) => skillsInFolders(ctx, folders),
 );
 
 step(
@@ -241,6 +244,34 @@ step(/^only the skills reported for "([^"]+)" are offered$/, (ctx: World, folder
   expect(ctx.fake!.settings.callsTo("server.refreshProviders").map((call) => call.payload)).toEqual(
     [{ instanceId: "codex", cwd: folder }],
   );
+});
+
+const REMOVED_WORKTREE = "/worktrees/fix-cart";
+const PROJECT_FOLDER = "/workspace/project-one";
+
+// The MC says a worktree whose folder is gone is no checkout, and has nothing to read in it.
+step("the thread's worktree was removed", async (ctx: World) => {
+  ctx.fake!.setVcsStatus(vcsStatus());
+  await skillsInFolders(ctx, [PROJECT_FOLDER]);
+  ctx.fake!.emitThread({ ...ctx.fake!.currentThread("t1")!, worktreePath: REMOVED_WORKTREE });
+  await settle(ctx);
+  ctx.fake!.setVcsStatus(vcsStatus({ isRepo: false, refName: null }));
+  await settle(ctx);
+});
+
+step('the user types "$" in the composer', async (ctx: World) => {
+  await typeText(ctx, "$");
+  await settle(ctx);
+});
+
+step("the project's skills are offered", async (ctx: World) => {
+  const skill = `$${folderSkill(PROJECT_FOLDER)}`;
+  expect(select(ctx)).toMatchObject({ open: true, title: "skills" });
+  expect(labels(ctx)).toEqual([skill]);
+  await chooseInPicker(ctx, skill);
+  expect(composer(ctx).text).toBe(`${skill} `);
+  // The thread keeps its worktree, which the MC makes again before the next turn.
+  expect(ctx.fake!.currentThread("t1")!.worktreePath).toBe(REMOVED_WORKTREE);
 });
 
 // --- Chips ---------------------------------------------------------------------------

@@ -123,6 +123,30 @@ describe("changes to a block", () => {
     expect(sent[1]!.input.depth).toBe(5);
   });
 
+  test("in two Spaces whose blocks share an id wait for and build on their own", async () => {
+    const { edits, sent, stored } = setup();
+    const deeper = (spaceId: string, depth: number) =>
+      edits.change(
+        block({ depth }),
+        (now) => ({ method: "update", input: { depth: (now.depth ?? 0) + 1 } }),
+        { machineId: "m1", spaceId },
+      );
+    stored.clear();
+    deeper("s1", 0);
+    deeper("env2:s1", 4);
+    // Neither waits for the other.
+    expect(sent.map(({ input }) => [input.spaceId, input.depth])).toEqual([
+      ["s1", 1],
+      ["env2:s1", 5],
+    ]);
+    sent[0]!.land();
+    await settle();
+    deeper("env2:s1", 4);
+    sent[1]!.fail("refused");
+    await settle();
+    expect(sent[2]!.input).toMatchObject({ spaceId: "env2:s1", depth: 5 });
+  });
+
   test("a refused one does not hold up the next", async () => {
     const { sent, deeper, said } = setup();
     deeper();

@@ -37,6 +37,7 @@ import {
 } from "./agentStates.ts";
 import { printable, printableEntity } from "./controlCharacters.ts";
 import { withCodexFileCitations } from "./codexFileCitations.ts";
+import { oneLine, plainLines } from "./format.ts";
 import { servedModelName } from "./modelNames.ts";
 import { requestKey } from "./requestKey.ts";
 import { otherSenderOf } from "./sentByOthers.ts";
@@ -933,9 +934,13 @@ function withPrompt(item: OrchestrationV2TurnItem, projection: OrchestrationV2Th
   return sent?.text ? { ...item, prompt: printable(sent.text) } : item;
 }
 
+/** An item's place in the timeline; a fork shows its source's items too, which count their own. */
+const placeOf = (item: OrchestrationV2TurnItem) => `${item.runId}:${item.ordinal}`;
+
 function presentActivity(
   projected: OrchestrationV2ThreadProjection["visibleTurnItems"][number],
   projection: OrchestrationV2ThreadProjection,
+  messageAt: ReadonlyMap<string, string> = new Map(),
 ): OrchestrationThreadActivity | null {
   // A request's answers go back to the MC as they are, so what draws them cleans them.
   const item =
@@ -946,6 +951,7 @@ function presentActivity(
   if (kind === null) return null;
   const createdAt =
     nullableIso(item.startedAt) ?? nullableIso(item.completedAt) ?? iso(item.updatedAt);
+  const aboveMessageId = item.type === "handoff" ? messageAt.get(placeOf(item)) : undefined;
   return {
     id: item.id as unknown as OrchestrationThreadActivity["id"],
     tone:
@@ -960,7 +966,10 @@ function presentActivity(
     kind: kind as OrchestrationThreadActivity["kind"],
     summary: itemSummary(item) as OrchestrationThreadActivity["summary"],
     // The call's own fields, made safe to draw, which a settled group's summary reads.
-    payload: { ...itemPayload(item, projection), turnItem: withPrompt(item, projection) },
+    payload: {
+      ...itemPayload(item, projection),
+      turnItem: aboveMessageId ? { ...item, aboveMessageId } : withPrompt(item, projection),
+    },
     turnId: item.runId as unknown as OrchestrationThreadActivity["turnId"],
     sequence: projected.position,
     createdAt,
@@ -1045,7 +1054,8 @@ export function turnOpeningOf(
     projection.providerTurns.some((turn) => turn.runAttemptId === attempt.id);
   if (opened)
     return projection.turnItems.findLast(
-      (item) => item.runId === run.id && item.type !== "user_message",
+      // The MC marks a handoff before the agent has the turn.
+      (item) => item.runId === run.id && item.type !== "user_message" && item.type !== "handoff",
     )
       ? null
       : "thinking";
@@ -1064,6 +1074,12 @@ export interface TuiRunStop {
   readonly unresponsive: boolean;
 }
 
+/** Who stopped the latest turn (`latestTurn`), when an agent did. */
+export interface AgentStop {
+  readonly stoppedBy: "agent";
+  readonly stopReason?: string;
+}
+
 /** The stop asked of a run that still works (its `run_interrupt_request`), if there is one. */
 export function runStopOf(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">,
@@ -1080,6 +1096,29 @@ export function runStopOf(
         runId: request.runId!,
         unresponsive: request.unresponsiveAt !== undefined,
       };
+}
+
+/** An agent's stop of the run and why, unless the user had to force the stop it asked for. */
+function agentStop(
+  { turnItems }: Pick<OrchestrationV2ThreadProjection, "turnItems">,
+  runId: string,
+): AgentStop | null {
+  const asked = turnItems.findLast(
+    (item) => item.type === "run_interrupt_request" && item.runId === runId,
+  );
+  if (asked?.type !== "run_interrupt_request" || asked.stoppedBy !== "agent") return null;
+  // The request keeps who asked first; only the result says that the user forced it.
+  const forced = turnItems.some(
+    (item) =>
+      item.type === "run_interrupt_result" &&
+      item.runId === runId &&
+      item.message.startsWith("Force stopped by user"),
+  );
+  if (forced) return null;
+  // What the MC writes where the agent gave no reason.
+  const reason =
+    asked.message === "Interrupt requested" ? "" : oneLine(plainLines(asked.message)).trim();
+  return { stoppedBy: "agent", ...(reason === "" ? {} : { stopReason: reason }) };
 }
 
 /**
@@ -1445,6 +1484,12 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
   const changes = selectionChanges(projection.turnItems);
   const ranOn = ranOnInstance(projection.runs);
   const intents = new Map<string, TuiMessageIntent>();
+  // The message at each place: a handoff the MC gave the same one goes above it.
+  const messageAt = new Map(
+    projection.visibleTurnItems.flatMap(({ item }) =>
+      item.type === "user_message" ? [[placeOf(item), item.messageId as string] as const] : [],
+    ),
+  );
   // When a message that did not start its turn at once reached the agent: one that waited in
   // the queue keeps the time it was queued as its own.
   const wentOut = new Map<string, string>();
@@ -1624,6 +1669,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
             assistantMessageId: latestRun.assistantMessageId,
             // A run the MC cut off says which (the timeline names it, not the user).
             ...(latestRun.cutOffBy === undefined ? {} : { cutOffBy: latestRun.cutOffBy }),
+            ...(latestRun.status === "interrupted" ? agentStop(projection, latestRun.runId) : {}),
             ...(latestRun.sourcePlanRef === undefined
               ? {}
               : {
@@ -1715,7 +1761,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     activities: [
       ...projection.visibleTurnItems.flatMap((item) => {
         if (stoppedCompactions.has(item.item.runId ?? "") && isInterruptRow(item.item)) return [];
-        const activity = presentActivity(item, projection);
+        const activity = presentActivity(item, projection, messageAt);
         return activity === null ? [] : [activity];
       }),
       ...storedNoticeActivities(projection),

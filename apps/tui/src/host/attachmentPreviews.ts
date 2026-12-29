@@ -4,6 +4,7 @@ import type { ImagePreview } from "@hal-c2/opentui-image";
 import { attachmentMimeType } from "@hal-c2/shared/attachmentKind";
 
 import type { TuiClient } from "../connection.ts";
+import type { SentAttachment } from "./sentAttachments.ts";
 
 /** The name and type an attachment was sent with. */
 interface ServedAs {
@@ -28,12 +29,13 @@ export interface AttachmentPreview {
 export interface AttachmentPreviews {
   /**
    * What the timeline shows for an attachment; starts resolving it the first time. Its link
-   * serves a `file` under the name and type it was sent with.
+   * serves a `file` under the name and type it was sent with. One whose message is still
+   * on its way is never asked for: it shows what the draft drew.
    */
   readonly get: (
     attachmentId: string,
     kind?: "image" | "file",
-    file?: Partial<ServedAs>,
+    file?: Partial<ServedAs> & Pick<SentAttachment, "sending" | "preview">,
   ) => AttachmentPreview;
   /**
    * The attachments are being shown anew (another thread opened): forget
@@ -155,6 +157,10 @@ export function createAttachmentPreviews(options: {
 
   return {
     get: (attachmentId, kind = "image", file) => {
+      if (file?.sending) {
+        const image = (options.inlineImages && file.preview) || null;
+        return { link: PENDING, image, draws: image !== null };
+      }
       const entry = entries.get(attachmentId) ?? start(attachmentId, kind, file);
       if (entry.resolvedAt !== null && nowMs() - entry.resolvedAt >= ATTACHMENT_LINK_TTL_MS) {
         resolve(attachmentId, entry);

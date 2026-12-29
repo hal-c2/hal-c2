@@ -12,17 +12,14 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { type ServerProvider, type SpaceAuthor, ThreadId } from "@hal-c2/contracts";
 
+import { makeClusterClient } from "../../../src/clusterClient.ts";
 import { createHost, type Host } from "../../../src/host/host.ts";
 import { flattenModelOptions } from "../../../src/models.ts";
 import type { TuiComposerState, TuiSelectState } from "../../../src/host/composerState.ts";
 import type { TuiFilesState } from "../../../src/host/filesState.ts";
 import { memoryMutedThreads } from "../../../src/host/mutedThreads.ts";
-import {
-  SITE_BEHIND_HINT,
-  SITE_LOCAL_ONLY_HINT,
-  type TuiSpaceRow,
-  type TuiSpaceState,
-} from "../../../src/host/spaceState.ts";
+import { type TuiSpaceRow, type TuiSpaceState } from "../../../src/host/spaceState.ts";
+import { SITE_BEHIND_HINT, SITE_LOCAL_ONLY_HINT } from "../../../src/host/spaceSites.ts";
 import type { TuiClient } from "../../../src/connection.ts";
 import { THEME } from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
@@ -31,11 +28,13 @@ import {
   addThread,
   change,
   env,
+  type EnvProject,
+  installClient,
   projectNamed,
   threadNamed,
   ui,
 } from "../environment.ts";
-import { fakeClient, PROVIDERS, thread } from "../fakeClient.ts";
+import { fakeClient, PROVIDERS, shell, thread } from "../fakeClient.ts";
 import {
   BROKEN_FLOWCHART,
   GROWN_FLOWCHART,
@@ -69,6 +68,8 @@ interface SpaceWorld extends World, MermaidWorld {
   /** Page ids by title, kept so a Then can name pages deleted for good. */
   pageIds?: Map<string, string>;
   second?: Host;
+  /** Another machine of the cluster, with the project it has instead of this one. */
+  theirs?: { readonly label: string; readonly project: EnvProject; readonly mc: FakeSpaceMc };
   /** The deck an agent was last asked on. */
   askedDeck?: string;
   /** The page whose history the scenario last opened. */
@@ -422,6 +423,40 @@ step("the page {string} is open on the device {string}", (ctx: SpaceWorld, title
 step("the device {string} opens the page {string}", async (ctx: SpaceWorld, device, title) => {
   mc(ctx).deviceOn(pageId(ctx, title), device);
   await settle(ctx);
+});
+
+/** The block the other device is at: the second of two, so its mark is not on every block. */
+const THEIR_BLOCK = "Written elsewhere";
+const deviceAt = async (ctx: SpaceWorld, device: string, title: string, typing: boolean) => {
+  seedBlock(ctx, title, "paragraph", "Left alone");
+  seedBlock(ctx, title, "paragraph", THEIR_BLOCK);
+  await openPage(ctx, title);
+  mc(ctx).deviceAt(pageId(ctx, title), device, mc(ctx).blockNamed(THEIR_BLOCK).id, typing);
+  await settle(ctx);
+};
+/** The marks the page shows of others, each with the words of the block it is at. */
+const marksOf = (ctx: SpaceWorld) =>
+  pane(ctx).rows.flatMap((row) => {
+    const [text, mark] = words(row).split("  ◂ ");
+    return mark === undefined ? [] : [[text!.replace(/^▌ /, ""), mark]];
+  });
+
+step("the device {string} selects a block on the page {string}", (ctx: SpaceWorld, device, title) =>
+  deviceAt(ctx, device, title, false),
+);
+
+step("someone types in a block on the device {string}", (ctx: SpaceWorld, device: string) =>
+  deviceAt(ctx, device, "Roadmap", true),
+);
+
+step("the page marks that block with {string}", async (ctx: SpaceWorld, device: string) => {
+  expect(marksOf(ctx)).toEqual([[THEIR_BLOCK, `${device} is here`]]);
+  expect(await settle(ctx)).toContain(`${THEIR_BLOCK}  ◂ ${device} is here`);
+});
+
+step("the page shows {string} is typing there", async (ctx: SpaceWorld, device: string) => {
+  expect(marksOf(ctx)).toEqual([[THEIR_BLOCK, `${device} is typing…`]]);
+  expect(await settle(ctx)).toContain(`${THEIR_BLOCK}  ◂ ${device} is typing…`);
 });
 
 const deviceGone = async (ctx: SpaceWorld, device: string) => {
@@ -1074,7 +1109,7 @@ step(
 step(
   "{string} shows it updates every day at {string}",
   async (ctx: SpaceWorld, page: string, time) => {
-    expect(await updateRow(ctx, page, "when")).toStartWith(`${time} every day`);
+    expect(await updateRow(ctx, page, "when")).toStartWith(`Daily at ${time}`);
   },
 );
 step("{string} shows when it next runs", async (ctx: SpaceWorld, page: string) => {
@@ -2456,6 +2491,57 @@ step("the user publishes the page {string} over Tailscale", async (ctx: SpaceWor
   await press(ctx, "P");
 });
 
+/** The site the open page or deck gives the link of, as a browser with that link has it. */
+const siteShown = (ctx: SpaceWorld) => {
+  const link = siteRowsOf(pane(ctx)).find((text) => text.startsWith("Site: "));
+  expect(link).toBeDefined();
+  const site = mc(ctx).siteAt(link!.slice("Site: ".length));
+  expect(site).toBeDefined();
+  return site!;
+};
+
+step("the page {string} has an image", (ctx: SpaceWorld, title: string) => {
+  const { id } = mc(ctx).seedImage(currentSpaceId(ctx), "cat.png");
+  mc(ctx).run("space.block.insert", {
+    spaceId: currentSpaceId(ctx),
+    pageId: seedPage(ctx, title),
+    kind: "image",
+    text: "A cat",
+    imageId: id,
+  });
+});
+
+step("the browser shows the image", async (ctx: SpaceWorld) => {
+  await openPage(ctx, "Roadmap");
+  const { snapshot, pictures } = siteShown(ctx);
+  const { id } = mc(ctx).imageNamed("cat.png");
+  expect(snapshot.blocks).toContainEqual(expect.objectContaining({ kind: "image", imageId: id }));
+  expect(pictures).toEqual([expect.objectContaining({ imageId: id })]);
+});
+
+step("the user publishes the deck {string} as a site", async (ctx: SpaceWorld, title: string) => {
+  // Two slides to step through.
+  for (const slide of ["Why", "When"]) {
+    mc(ctx).run("space.slide.insert", {
+      spaceId: currentSpaceId(ctx),
+      deckId: seedDeck(ctx, title),
+      title: slide,
+      body: `${slide}, in short`,
+      ...(slide === "When" ? { afterSlideId: mc(ctx).slideNamed("Why").id } : {}),
+    });
+  }
+  await openDeck(ctx, title);
+  expect(pane(ctx).title).not.toContain("published");
+  await press(ctx, "L");
+  expect(pane(ctx).title).toBe(`deck · ${title} · published`);
+});
+
+step("the browser steps through the slides", (ctx: SpaceWorld) => {
+  const shown = siteShown(ctx).snapshot.slides as Array<{ title: string; body: string }>;
+  expect(shown.map(({ title, body }) => [title, body])).toEqual(slideTable(pane(ctx).rows));
+  expect(shown.map(({ title }) => title)).toEqual(expect.arrayContaining(["Why", "When"]));
+});
+
 step("the page {string} is published as a site", (ctx: SpaceWorld, title: string) => {
   mc(ctx).run("space.page.publish", {
     spaceId: currentSpaceId(ctx),
@@ -2927,6 +3013,51 @@ step("the user leaves the presenter", (ctx: SpaceWorld) => press(ctx, "Esc"));
 step("nothing is being presented", async (ctx: SpaceWorld) => {
   await settle(ctx);
   expect(pane(ctx).view).not.toBe("present");
+});
+
+/** The pane draws the Space's image of that name, fetched from where the MC signed it. */
+async function imageIsDrawn(ctx: SpaceWorld, name: string) {
+  await settle(ctx);
+  expect(pane(ctx).title).toBe(`image · ${name}`);
+  expect(recorded(ctx, "getAttachmentImage").at(-1)![1]).toBe(
+    `http://mc.test/api/assets/signed/${name}`,
+  );
+  const drawn = findObject(ctx, "spaceImage");
+  expect(drawn.get("visible")).toBe(true);
+  expect(Number(drawn.get("width"))).toBeGreaterThan(0);
+}
+
+step("the user puts an image on the slide {string}", async (ctx: SpaceWorld, title: string) => {
+  ctx.hostOptions = { ...ctx.hostOptions, inlineImages: "direct", origin: "http://mc.test" };
+  mc(ctx).seedImage(currentSpaceId(ctx), "fox.png");
+  await openSlide(ctx, title);
+  ctx.fake!.override("getAttachmentImage", async () => {
+    return { source: new Uint8Array([1]), imageWidth: 80, imageHeight: 40 } as ImagePreview;
+  });
+  await press(ctx, "i");
+  await choose(ctx, "fox.png");
+});
+
+// In the deck beside its text, and while presenting, where it is drawn once asked for.
+step("the slide {string} shows the image", async (ctx: SpaceWorld, title: string) => {
+  await openSlide(ctx, title);
+  const slide = mc(ctx).slideNamed(title);
+  const image = mc(ctx).imageNamed("fox.png");
+  expect(slide.imageId).toBe(image.id);
+  const withImage = pane(ctx).rows.filter((row) => row.text.trim() === "[image: fox.png]");
+  expect(withImage.map((row) => row.key)).toEqual([`slide:${slide.id}`]);
+  await press(ctx, "i");
+  await choose(ctx, "See it");
+  await imageIsDrawn(ctx, "fox.png");
+  await press(ctx, "Esc");
+  expect(pane(ctx).view).toBe("deck");
+  await press(ctx, "p");
+  await settle(ctx);
+  expect(pane(ctx).rows.map((row) => row.text)).toContain("[image: fox.png] · v shows it");
+  await press(ctx, "v");
+  await imageIsDrawn(ctx, "fox.png");
+  await press(ctx, "Esc");
+  expect(pane(ctx).view).toBe("present");
 });
 
 step("the user is told the deck has no slides", async (ctx: SpaceWorld) => {
@@ -3500,7 +3631,11 @@ step("the user scrolls the page past it and back", async (ctx: SpaceWorld) => {
 const EDIT_AS_A_PAGE = "Edit as a page";
 const EDIT_PROJECTS_COPY = "Edit the project's copy as a page";
 const filesPane = (ctx: World) => ctx.host!.state.get("files") as TuiFilesState;
-const projectId = (ctx: World, title: string) => projectNamed(ctx, title).id;
+/** What the client calls the project: by its machine too when that is another one. */
+const projectId = (ctx: SpaceWorld, title: string) =>
+  ctx.theirs?.project.title === title
+    ? `env-${ctx.theirs.label}:${ctx.theirs.project.id}`
+    : projectNamed(ctx, title).id;
 
 /** The client runs, its file browser reading the project folders the MC holds. */
 async function startWithFiles(ctx: SpaceWorld) {
@@ -3808,10 +3943,11 @@ async function sidebar(ctx: SpaceWorld) {
   await settle(ctx);
 }
 
-const sectionRow = (ctx: World, project: string) =>
+const sectionRow = (ctx: SpaceWorld, project: string) =>
   pane(ctx).rows.find((row) => row.key === `project:${projectId(ctx, project)}`);
 
-const expanded = (ctx: World, project: string) => words(sectionRow(ctx, project)!).startsWith("▾");
+const expanded = (ctx: SpaceWorld, project: string) =>
+  words(sectionRow(ctx, project)!).startsWith("▾");
 
 async function toggleSection(ctx: SpaceWorld, project: string, open: boolean) {
   await sidebar(ctx);
@@ -3821,10 +3957,10 @@ async function toggleSection(ctx: SpaceWorld, project: string, open: boolean) {
   expect(expanded(ctx, project)).toBe(open);
 }
 
-const folderRow = (ctx: World, project: string, path: string) =>
+const folderRow = (ctx: SpaceWorld, project: string, path: string) =>
   pane(ctx).rows.find((row) => row.key === `folder:${projectId(ctx, project)}|${path}`);
 
-const folderOpen = (ctx: World, project: string, path: string) =>
+const folderOpen = (ctx: SpaceWorld, project: string, path: string) =>
   words(folderRow(ctx, project, path)!).startsWith("▾");
 
 /** Enter on the folder's row when it is not already `open`. */
@@ -3840,7 +3976,8 @@ async function toggleFolder(ctx: SpaceWorld, project: string, path: string, open
 /** Opens a file's page from its project's section, expanding it and its folders on the way. */
 async function openFromSection(ctx: SpaceWorld, project: string, path: string) {
   await sidebar(ctx);
-  const title = env(ctx).projects.find((candidate) => candidate.id === project)!.title;
+  const { title } =
+    env(ctx).projects.find((candidate) => candidate.id === project) ?? ctx.theirs!.project;
   await toggleSection(ctx, title, true);
   // A file that is gone is named by its whole path, for its folders may be gone too.
   const gone = pane(ctx).rows.find((row) => row.key.startsWith(`gone:${project}|`));
@@ -3874,8 +4011,60 @@ step(
 step("the sidebar's project sections are {string}", async (ctx: SpaceWorld, names: string) => {
   await sidebar(ctx);
   const sections = listed(pane(ctx).rows, "project").map((text) => text.slice(2));
-  expect(sections).toEqual(list(names));
+  // Another machine's says whose it is.
+  const { theirs } = ctx;
+  const heads = list(names).map((name) =>
+    theirs?.project.title === name ? `${name} · ${theirs.label}` : name,
+  );
+  expect(sections).toEqual(heads);
 });
+
+step("the project {string} is on another connected environment", async (ctx: SpaceWorld, title) => {
+  const label = "desktop";
+  const project = projectNamed(ctx, title);
+  change(ctx, ({ projects }) => projects.splice(projects.indexOf(project), 1));
+  const theirs = fakeSpaceMc({
+    cwdOf: () => null,
+    titleOf: () => null,
+    agentThreadId: () => "their-thread",
+    hasProject: (id) => id === project.id,
+  });
+  for (const [path, text] of mc(ctx).projectFilesOf(project.id)) {
+    theirs.writeProjectFile(project.id, path, text);
+  }
+  ctx.theirs = { label, project, mc: theirs };
+  const there = fakeClient({ shellSnapshot: shell([], [project] as never) });
+  theirs.attach(there.settings);
+  installClient(ctx);
+  ctx.fake!.cluster.members = [
+    { id: `env-${label}`, label, addresses: [`${label}:47730`], self: false, connected: true },
+  ] as never;
+  ctx.hostClient = makeClusterClient(ctx.fake!.client, () => there.client);
+  await start(ctx);
+  there.connect();
+  await settle(ctx);
+});
+
+step(
+  "picking {string} in the section of {string} edits it on that environment",
+  async (ctx: SpaceWorld, path: string, project: string) => {
+    const { label, mc: there, project: theirs } = ctx.theirs!;
+    expect(theirs.title).toBe(project);
+    await openFromSection(ctx, projectId(ctx, project), path);
+    expect(pane(ctx).title).toBe(`page · Guide · on ${label}`);
+    await selectRow(ctx, `block:${there.blockNamed("Install it.").id}`);
+    await press(ctx, "e");
+    await answer(ctx, "Install it there.");
+    expect(listed(pane(ctx).rows, "block")).toContain("Install it there.");
+    // That MC has the edit on the file's page, which it writes to the file (an `@mc` scenario's).
+    const guide = there.pageNamed("Guide");
+    expect(guide.file).toMatchObject({ projectId: theirs.id, path });
+    expect(there.blocksOf(guide.id).map((block) => block.text)).toContain("Install it there.");
+    // This machine's MC has the same path under the same id, and was asked for none of it.
+    expect(mc(ctx).projectFilesOf(theirs.id).has(path)).toBe(true);
+    expect(() => mc(ctx).pageNamed("Guide")).toThrow();
+  },
+);
 
 step("the section of {string} is collapsed", async (ctx: SpaceWorld, project: string) => {
   await sidebar(ctx);

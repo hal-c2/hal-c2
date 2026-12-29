@@ -3,7 +3,7 @@ import { type SpaceBlock, WS_METHODS } from "@hal-c2/contracts";
 import { oneLine } from "../format.ts";
 import type { PickRequest } from "./composerState.ts";
 import type { SpaceBlockChange } from "./spaceEdits.ts";
-import { MOVED, type SpaceField } from "./spaceFields.ts";
+import { MOVED, type SpaceField, tableChange } from "./spaceFields.ts";
 import { findColumn, findRow, type Grid } from "./spaceTable.ts";
 
 /** An alert's name and colour, as GitHub gives them. A callout without one is a plain quote. */
@@ -92,7 +92,7 @@ function tableVerbs(
   const columnNames = shown[0]!.map((cell, index) => oneLine(cell) || `Column ${index + 1}`);
   const edit = (now: SpaceBlock, make: (rows: Grid) => object | null): SpaceBlockChange => {
     const made = make(now.table?.rows ?? []);
-    return made ? { method: WS_METHODS.spaceBlockEditTable, input: { edit: made } } : MOVED;
+    return made ? tableChange(now, made) : MOVED;
   };
   const at = (type: string, find: typeof findRow, line: number, by: number) =>
     options.change(block, (now) =>

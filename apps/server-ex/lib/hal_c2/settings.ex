@@ -100,7 +100,8 @@ defmodule HalC2.Settings do
   @doc """
   The settings as they apply to one project: its `projectSettingsOverrides` entry
   over the environment's values. A model
-  override on a disabled provider falls back to the environment's.
+  override on a disabled provider falls back to the environment's, and so does a default
+  model the user hid, which stays stored for when they show it again.
   """
   def for_project(project_id), do: resolve(settings(), project_id)
 
@@ -131,6 +132,10 @@ defmodule HalC2.Settings do
 
         key in ~w(textGenerationModelSelection defaultModelSelection) and is_map(value) and
             not provider_on?(settings, project_id, value["instanceId"]) ->
+          acc
+
+        key == "defaultModelSelection" and
+            HalC2.Settings.ModelPreferences.hidden?(settings, value) ->
           acc
 
         true ->

@@ -894,7 +894,8 @@ Feature: Project files edited as pages
   # The Space sidebar has the Space's own pages, then a section for each project on the
   # Space's MC whose Space files list is not empty: every such project, with nothing to
   # pin or set up, since a project with Markdown is what the user would look for, and one
-  # without has nothing to show. A project on another MC is not shown yet (#860). Sections
+  # without has nothing to show. A project on another MC of the cluster has a section too,
+  # named with its machine, in the TUI; not yet on the desktop and the phone (#860). Sections
   # start collapsed, so a Space with many projects still opens on its own pages, and each
   # client remembers which the user expanded. Folders in a section do the same, so a
   # project with many folders shows its top level first, except that a file opened as a
@@ -1055,34 +1056,36 @@ Feature: Project files edited as pages
       When the user shows the page "Guide"
       Then the page "Guide" shows "From an editor."
 
-    # Each client follows only its own MC's projects and Spaces (#860).
     # The desktop's Space view shows only its own MC's Spaces (#865).
     # The phone's Space screen shows only its own MC's Spaces too (#860).
-    # The TUI's Space pane lists only its own MC's projects as sections (#860).
-    @backlog-desktop @backlog-mobile @backlog-tui
+    @backlog-desktop @backlog-mobile
     Scenario: A project on another machine shows as a section from that machine
       Given the project "shop" is on another connected environment
       When the user is in the Space "Research"
       Then the sidebar's project sections are "shop"
       And picking "docs/guide.md" in the section of "shop" edits it on that environment
 
-  # A deck from a file of slides, and an image that follows its file, are kinds the spaces
-  # section will take once these pass (#853).
-  @mc @shared @backlog
+  # The spaces section says a file is a deck or an image; a scan proposes pages alone. The
+  # clients do not open them yet (#853).
+  @mc @shared
   Rule: Other kinds of Space file
 
+    # The slides are the parts of the file between its --- lines.
+    @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: A Markdown file of slides opens as a deck
       Given the spaces section of "shop" is set to "slides/*.md deck"
       And "shop" has the file "slides/launch.md" reading "# Launch\n\n---\n\n# Why"
       When the user opens "slides/launch.md" of "shop"
       Then the deck "Launch" has the slides "Launch, Why"
 
+    @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: An image file opens as an image that follows the file
       Given the spaces section of "shop" is set to "assets/*.png image"
       And "shop" has the image file "assets/logo.png"
       When the user opens "assets/logo.png" of "shop"
       Then the images of the Space of "shop" are "logo.png"
 
+    @backlog
     Scenario: A published file-backed page is a site that follows the file
       Given "shop" has the file "docs/guide.md" reading "# Guide\n\nInstall it."
       And the user has opened "docs/guide.md" of "shop"

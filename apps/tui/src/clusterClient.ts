@@ -574,6 +574,32 @@ export function makeClusterClient(
     getFileChangeDiff: (threadId, itemId) =>
       clientForThread(threadId).getFileChangeDiff(threadId, itemId),
     searchThread: (input) => clientForThread(input.threadId).searchThread(input),
+    // Each machine searches its own threads; one out of reach is named, and hides no other's.
+    searchMessages: async (query) => {
+      const others = (status?.members ?? []).map(({ id, label }) => ({
+        label,
+        machine: members.get(id),
+      }));
+      const [here, ...there] = await Promise.allSettled([
+        home.searchMessages(query),
+        ...others.map(async ({ machine }) => {
+          if (!machine?.connected) throw new Error("not connected");
+          return machine.client.searchMessages(query);
+        }),
+      ]);
+      const answers = [here!, ...there].flatMap((one) =>
+        one.status === "fulfilled" ? [one.value] : [],
+      );
+      if (here!.status === "rejected" && answers.length === 0) throw here!.reason;
+      const silent = others.flatMap(({ label }, at) =>
+        there[at]!.status === "rejected" ? [label] : [],
+      );
+      return {
+        matches: answers.flatMap(({ matches }) => matches),
+        unasked:
+          here!.status === "rejected" ? [status?.label ?? "this machine", ...silent] : silent,
+      };
+    },
     listPreviews: (threadId) => clientForThread(threadId).listPreviews(threadId),
     openPreview: (threadId, url) => clientForThread(threadId).openPreview(threadId, url),
     refreshPreview: (threadId, tabId) => clientForThread(threadId).refreshPreview(threadId, tabId),
@@ -685,6 +711,14 @@ export function makeClusterClient(
       checkout
         ? clientForCheckout(checkout.cwd, checkout.projectId).discoverSourceControl()
         : home.discoverSourceControl(),
+    machineOf: (key) => {
+      const { client, projectId } = projectOwner(key);
+      const machineId = machineOfProject(key);
+      const label = labels.get(machineId);
+      if (label === undefined) return { client: home, id: key, machine: null };
+      const online = members.get(machineId)?.connected ?? false;
+      return { client, id: projectId, machine: { id: machineId, label, online } };
+    },
     onMachine: (environmentId) => {
       if (!labels.has(environmentId)) return home;
       const client =
@@ -725,8 +759,8 @@ export function makeClusterClient(
     // Its config comes in on the member's own socket: the MC has no method that reads it.
     getServerConfig: (cwd, projectId) =>
       (cwd === undefined ? home : clientForCheckout(cwd, projectId ?? null)).getServerConfig(),
-    localPathFor: async (path) => {
-      const owner = clientForPath(path);
+    localPathFor: async (path, environmentId) => {
+      const owner = environmentId === undefined ? clientForPath(path) : clientOn(environmentId);
       if (owner === home) return home.localPathFor(path);
       const id = [...members.values()].find((machine) => machine.client === owner)?.id;
       const local = await owner.localPathFor(path);
@@ -742,6 +776,31 @@ export function makeClusterClient(
           client.dispose(),
         ),
       );
+    },
+  };
+}
+
+/**
+ * `client` for the files of the project `projectId` names: they are on that project's machine,
+ * whatever else is on screen, though a folder of the same path be on several. Null leaves each
+ * path to the machine `client` finds it on.
+ */
+export function filesOnMachine(client: TuiClient, projectId: () => string | null): TuiClient {
+  const at = () => {
+    const id = projectId();
+    return id === null ? undefined : client.machineOf?.(id);
+  };
+  const owner = () => at()?.client ?? client;
+  return {
+    ...client,
+    listEntries: (cwd) => owner().listEntries(cwd),
+    searchFiles: (cwd, query) => owner().searchFiles(cwd, query),
+    readFile: (cwd, path) => owner().readFile(cwd, path),
+    readFileBase64: (cwd, path) => owner().readFileBase64(cwd, path),
+    writeFile: (cwd, path, contents) => owner().writeFile(cwd, path, contents),
+    localPathFor: (path) => {
+      const machine = at()?.machine;
+      return machine ? client.localPathFor(path, machine.id) : owner().localPathFor(path);
     },
   };
 }

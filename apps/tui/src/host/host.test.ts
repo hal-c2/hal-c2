@@ -21,6 +21,7 @@ import {
 import { LEADER_ACTIONS } from "../keymap.ts";
 import { REPORT_ANSWER_MS } from "./clientActivity.ts";
 import { createHost } from "./host.ts";
+import { memoryMutedThreads } from "./mutedThreads.ts";
 
 const NOW = "2026-07-14T00:00:00.000Z";
 
@@ -667,6 +668,26 @@ describe("sandboxed composer", () => {
     connect();
     await host.idle();
     expect(get("composer").sandboxed).toBe(false);
+    host.destroy();
+  });
+});
+
+describe("removing a machine from the cluster", () => {
+  it("forgets which of its project sections were open, once the MC has removed it", async () => {
+    const sections = memoryMutedThreads(["env2:p1", "env3:p1"]);
+    const { host, connect, override } = boot(140, { projectSections: sections });
+    connect();
+    await host.idle();
+    override("clusterRemove", async () => {
+      throw new Error("The machine could not be reached.");
+    });
+    host.dispatch("cluster.remove", { id: "env2" });
+    await host.idle();
+    expect(sections.load()).toEqual(["env2:p1", "env3:p1"]);
+    override("clusterRemove", async () => ({ clustered: true, members: [] }) as never);
+    host.dispatch("cluster.remove", { id: "env2" });
+    await host.idle();
+    expect(sections.load()).toEqual(["env3:p1"]);
     host.destroy();
   });
 });

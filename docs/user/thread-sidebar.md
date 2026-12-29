@@ -42,6 +42,10 @@ viewing. `mod+z` triggers the most recent Undo when no text field is focused; se
 In the terminal client, **Undo settle** in the command palette brings back the thread
 you settled last, to the place it had.
 
+In the terminal client, **Linked threads…** in a thread's menu or the command palette goes
+to the thread it was forked from and to its own forks, side chats and subagents, including
+settled ones the list does not show.
+
 On desktop, you can also drag files from your computer onto any thread row:
 the thread opens and the files are attached in its composer, ready for
 your next message. The same per-message file limits apply as when attaching
@@ -189,6 +193,10 @@ The linked pull request participates in automatic settlement.
 On desktop, open the command palette with `Cmd/Ctrl+K` or **Search** in
 the sidebar to search threads across connected environments by title, project,
 branch or linked pull request.
+
+In the terminal client, press `Ctrl+F` and type part of a title, a project's name or a branch.
+From two characters on, threads whose messages have those words are listed too, under
+**In messages**, on every connected machine of your cluster. `Enter` opens the selected thread.
 
 To find text in the open thread on desktop, press `Cmd/Ctrl+F` or choose **Find in thread**
 in the command palette. `Return` goes to the next match and `Shift+Return` to the previous

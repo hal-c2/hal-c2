@@ -62,6 +62,17 @@ defmodule HalC2.Space.Images do
     {[{"image", id, Patch.diff(nil, image)}], {:ok, image}}
   end
 
+  @doc "The image as the project's file it is says now (`HalC2.Space.Files`)."
+  def follow(state, id, fields) do
+    case get(state, id) do
+      nil ->
+        Pages.refused(not_found(id))
+
+      image ->
+        if Map.merge(image, fields) == image, do: {[], {:ok, image}}, else: update(image, fields)
+    end
+  end
+
   def trash(state, id) do
     with {:ok, image} <- fetch_live(state, id) do
       update(image, %{"trashedAt" => Entities.now()})

@@ -22,6 +22,7 @@ import {
   KeybindingValue,
   KeybindingWhen,
   ResolvedKeybindingsConfig,
+  SavedKeybindingRule,
 } from "./keybindings.ts";
 import { EditorId, FileManagerRevealKind, RemoteOpenTarget } from "./editor.ts";
 import { ModelCapabilities } from "./model.ts";
@@ -800,6 +801,8 @@ export const ServerConfig = Schema.Struct({
   cwd: FolderPath,
   keybindingsConfigPath: TrimmedNonEmptyString,
   keybindings: ResolvedKeybindingsConfig,
+  /** The user's own rules, which `keybindings` holds merged with the defaults. */
+  keybindingRules: Schema.optionalKey(ForwardCompatibleArray(SavedKeybindingRule)),
   issues: ServerConfigIssues,
   providers: ServerProviders,
   // Editor ids grow over time; drop ones this build does not know rather than
@@ -921,6 +924,7 @@ export type ServerConfigUpdatedPayload = typeof ServerConfigUpdatedPayload.Type;
 
 export const ServerConfigKeybindingsUpdatedPayload = Schema.Struct({
   keybindings: ResolvedKeybindingsConfig,
+  keybindingRules: Schema.optionalKey(ForwardCompatibleArray(SavedKeybindingRule)),
   issues: ServerConfigIssues,
 });
 export type ServerConfigKeybindingsUpdatedPayload =

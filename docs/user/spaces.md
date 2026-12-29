@@ -146,6 +146,11 @@ stays on the page or the deck, on this device, even after you close the terminal
 again, `w` copies it and `d` drops it. The last 20 are kept. When the page itself is gone, its text
 waits in the Space's list of pages, to copy or drop.
 
+The terminal client marks the block another of your devices is at, and says when someone is typing
+in it. Your other devices see the same of you.
+
 The terminal client shows an image on a page as text. Press `Enter` on it to see the image, if your
-terminal can draw images; an image from the web is fetched only then. Its page prompt attaches
+terminal can draw images; an image from the web is fetched only then. A slide can carry one of the
+Space's images: `i` on the slide picks it, shows it or takes it off. The slide names the image, and
+`v` opens it on its own while you present; `Esc` goes back to the slide. The page prompt attaches
 images but no other files, and has no stash, vim keys or rich text.

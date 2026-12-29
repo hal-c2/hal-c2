@@ -9,6 +9,7 @@ import {
 import { projectScriptRuntimeEnv } from "@hal-c2/shared/projectScripts";
 import { createComputed, createPropertyMap, createRoot, type PropertyMap } from "opentui-qml";
 
+import { filesOnMachine } from "../clusterClient.ts";
 import type { TuiClient, TuiConnectionPhase } from "../connection.ts";
 import {
   projectLabel,
@@ -33,11 +34,12 @@ import {
   reboundLayers,
   type KeyNameOf,
 } from "../keymap.ts";
-import { PROJECT_ACTION_RUN_PREFIX, projectActionKeymap } from "../projectActions.ts";
+import { PROJECT_ACTION_RUN_PREFIX } from "../projectActions.ts";
 import type { EditorCommand } from "../promptEditor.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import {
   createStore,
+  saidFor,
   shellSummary,
   soleProjectScope,
   type StatusKind,
@@ -635,6 +637,7 @@ export function createHost(given: HostOptions): Host {
       next.workingShelf,
       next.projectFolders ? next.closedFolders : null,
       next.projectOrder,
+      saidFor(next),
     );
 
   // Republish a key only when what it is derived from changed, so bindings
@@ -891,6 +894,7 @@ export function createHost(given: HostOptions): Host {
       prev.showSettledPluginThreads !== next.showSettledPluginThreads ||
       prev.selection !== next.selection ||
       prev.filter !== next.filter ||
+      prev.messageMatches !== next.messageMatches ||
       prev.projectScopeIds !== next.projectScopeIds ||
       prev.workingShelf !== next.workingShelf ||
       prev.projectFolders !== next.projectFolders ||
@@ -1289,7 +1293,7 @@ export function createHost(given: HostOptions): Host {
     if (!pin) return null;
     return { label: pin.label, run: () => void dispatch("project.pin", { projectId }) };
   };
-  /** This MC's own projects: the Spaces here open only their files. */
+  /** This MC's own projects. */
   const homeProjects = () => {
     const shell = store.getState().shell;
     const home = shell?.machines?.[0]?.id;
@@ -1301,9 +1305,11 @@ export function createHost(given: HostOptions): Host {
   // of the thread's (a Space page's file).
   let filesProject: string | null = null;
   let filesFor: { readonly projectId: string; readonly cwd: string } | null = null;
+  // That project, for as long as the browser is open on it.
+  let filesPinned: string | null = null;
   // The file browser and viewer take the conversation pane's place.
   const files = createFilesController({
-    client,
+    client: filesOnMachine(client, () => filesFor?.projectId ?? filesPinned),
     diagrams,
     codeColours,
     cwd: () => filesFor?.cwd ?? selectedWorkspace()?.cwd ?? null,
@@ -1324,12 +1330,11 @@ export function createHost(given: HostOptions): Host {
     width: () => layout.chatWidth,
     setOpen: (open) => {
       filesOpen = open;
+      filesPinned = (open && filesFor?.projectId) || null;
       if (open) {
         space.close();
         filesProject = filesFor?.projectId ?? selectedWorkspace()?.projectId ?? null;
-        if (filesProject !== null && homeProjects().some((p) => p.id === filesProject)) {
-          space.refreshSpaceFiles(filesProject);
-        }
+        if (filesProject !== null) space.refreshSpaceFiles(filesProject);
       }
       publishLayout();
       if (open) setMode("files");
@@ -1414,23 +1419,20 @@ export function createHost(given: HostOptions): Host {
       dispatch("thread.open", { key: threadKey(threadId) });
     },
     projects: () => {
-      const home = new Set(homeProjects());
       const { pickable, archived } = organizeProjects(store.getState().shell?.projects ?? []);
       return [
-        ...pickable.map((project) => ({ project, archived: false })),
-        ...archived.map((project) => ({ project, archived: true })),
-      ].flatMap(({ project, archived }) =>
-        home.has(project) ? [{ id: project.id, title: project.title, archived }] : [],
-      );
+        ...pickable.map(({ id, title }) => ({ id, title, archived: false })),
+        ...archived.map(({ id, title }) => ({ id, title, archived: true })),
+      ];
     },
     ...(options.projectSections ? { projectSections: options.projectSections } : {}),
     machineId: () => environmentId,
     nowMs: () => Date.parse(now()),
     ...(options.spaceDrafts ? { drafts: options.spaceDrafts } : {}),
     showFile: (projectId, path) => {
-      const project = homeProjects().find((entry) => entry.id === projectId);
+      const project = store.getState().shell?.projects.find((entry) => entry.id === projectId);
       if (!project) {
-        store.setStatus("The page's project is not on this machine.", "error");
+        store.setStatus("The page's project is on no machine this client reaches now.", "error");
         return;
       }
       space.close();
@@ -1487,6 +1489,7 @@ export function createHost(given: HostOptions): Host {
     setMode: (next) => setMode(next),
     restingMode,
     copyToClipboard: options.copyToClipboard,
+    removed: space.machineRemoved,
     publish: (next) => {
       state.set("cluster", next);
       if (settingsOpen) publishSettings();
@@ -1611,7 +1614,7 @@ export function createHost(given: HostOptions): Host {
     const path = files.target();
     const projectId = filesProject;
     if (path === null || projectId === null) return [];
-    const project = homeProjects().find((entry) => entry.id === projectId);
+    const project = store.getState().shell?.projects.find((entry) => entry.id === projectId);
     // Offered for what the MC lists in the project's own folder, which is what opens:
     // a page follows the project's copy, never a thread's worktree.
     if (!project || !space.isSpaceFile(projectId, path)) return [];
@@ -2589,8 +2592,6 @@ export function createHost(given: HostOptions): Host {
       publishSidebar();
       // Thread links name an environment: which one is ours changes how they read.
       threadView.sync(store.getState(), store.getState());
-      // The shortcuts the user gave project actions join the client's own chords.
-      state.set("projectActionKeys", projectActionKeymap(config.keybindings ?? []));
     },
     () => {
       // Defaults stay usable while disconnected or on an older server.

@@ -397,6 +397,41 @@ defmodule HalC2.SpaceTest do
       assert deck_agent(ctx.space, deck) == nil
     end
 
+    # A stop sent as the agent ended, or from a client that had not seen the next ask.
+    test "a stop or a dismissal naming an ask that is over leaves the one there now", ctx do
+      page = page!(ctx.space, "Roadmap")
+      {:ok, %{"id" => deck}} = Space.create_deck(ctx.space, "Launch")
+
+      for {on, ask, agent} <- [
+            {page, &PageAgent.ask/5, &page_agent/2},
+            {deck, &PageAgent.ask_deck/5, &deck_agent/2}
+          ] do
+        ask = fn -> ask.(ctx.space, on, "tidy", %{}, ctx.target) end
+        now = fn -> agent.(ctx.space, on) end
+        over = "That agent's work was already over. Nothing was changed."
+        since = "Another agent was asked here since. Nothing was changed."
+
+        {:ok, %{"threadId" => first}} = ask.()
+        # It has no thread yet, so a stop of it is a stop at once.
+        assert {:ok, _} = Space.stop_page_agent(ctx.space, on, first)
+        assert %{"status" => "stopped"} = stopped = now.()
+        assert Space.stop_page_agent(ctx.space, on, first) == {:error, :invalid, over}
+        assert now.() == stopped
+
+        {:ok, %{"threadId" => second}} = ask.()
+        assert Space.stop_page_agent(ctx.space, on, first) == {:error, :invalid, over}
+        assert Space.dismiss_page_agent(ctx.space, on, first) == {:error, :invalid, since}
+        assert %{"status" => "running", "threadId" => ^second} = now.()
+
+        # Naming none means whichever is there, as before.
+        assert {:ok, _} = Space.stop_page_agent(ctx.space, on)
+        assert %{"status" => "stopped"} = now.()
+        assert Space.dismiss_page_agent(ctx.space, on, first) == {:error, :invalid, since}
+        assert {:ok, _} = Space.dismiss_page_agent(ctx.space, on, second)
+        assert now.() == nil
+      end
+    end
+
     test "a deck in the trash or not there has no agent", ctx do
       {:ok, %{"id" => deck}} = Space.create_deck(ctx.space, "Launch")
       {:ok, _} = Space.trash_deck(ctx.space, deck)
@@ -411,6 +446,62 @@ defmodule HalC2.SpaceTest do
     defp deck_agent(space, deck) do
       {:ok, state} = Space.state(space)
       HalC2.StreamState.get(state, "deckAgent")[deck]
+    end
+  end
+
+  describe "an agent's slide tools" do
+    defp tool(name, args) do
+      caller = %{thread_id: "t1", row: %{"activeRunId" => "r1"}}
+      HalC2.Mcp.Tools.Pages.run(name, args, caller)
+    end
+
+    defp image!(space, name) do
+      {:ok, image} = Space.add_image(space, upload(), name)
+      image["id"]
+    end
+
+    test "put an image of the Space on a slide, take it off, and take no other", %{space: space} do
+      {:ok, %{"id" => deck}} = Space.create_deck(space, "Launch")
+      image = image!(space, "cat.png")
+      {:ok, other} = Space.create("Other")
+      foreign = image!(other["id"], "dog.png")
+      trashed = image!(space, "old.png")
+      {:ok, _} = Space.trash_image(space, trashed)
+      ref = %{"spaceId" => space, "deckId" => deck}
+
+      assert {:ok, %{"slides" => [slide], "images" => images}} = tool("hal_c2_deck_read", ref)
+      assert images == [%{"id" => image, "name" => "cat.png"}]
+
+      set =
+        &tool("hal_c2_deck_slide_update", %{
+          "spaceId" => space,
+          "slideId" => slide["id"],
+          "imageId" => &1
+        })
+
+      shown = fn -> with {:ok, %{slides: [slide | _]}} <- Space.deck(space, deck), do: slide end
+
+      assert {:ok, _} = set.(image)
+      assert %{"imageId" => ^image, "title" => ""} = shown.()
+      assert shown.()["updatedBy"]["threadId"] == "t1"
+
+      for id <- [foreign, trashed, "nowhere"] do
+        assert {:error, "invalid_request", _} = set.(id)
+        assert shown.()["imageId"] == image
+      end
+
+      assert {:ok, _} = set.(nil)
+      assert shown.()["imageId"] == nil
+
+      # As a new slide may from the start.
+      insert =
+        &tool("hal_c2_deck_slide_insert", Map.merge(ref, %{"title" => "New", "imageId" => &1}))
+
+      assert {:ok, _} = insert.(image)
+      assert {:error, "invalid_request", _} = insert.(foreign)
+
+      assert {:ok, %{slides: [_, %{"title" => "New", "imageId" => ^image}]}} =
+               Space.deck(space, deck)
     end
   end
 

@@ -280,6 +280,32 @@ describe("who else is on the page", () => {
     expect(t.onPage.size).toBe(0);
   });
 
+  test("the others on the page are told which block the user is at, and that they type in it", async () => {
+    const t = inResearch([
+      page("p1", "Roadmap"),
+      block("b1", "p1", "Ship it", "i"),
+      block("b2", "p1", "Later", "j"),
+    ]);
+    t.select("page:p1");
+    t.controller.dispatch("space.activate", {});
+    const told = () => t.calls.filter(({ method }) => method === "space.presence.update");
+    t.select("block:b2");
+    expect(told()).toEqual([]);
+    t.tellPage[0]!([{ type: "user", devices: ["Phone"] }]);
+    const at = { spaceId: "s1", pageId: "p1", blockId: "b2" };
+    expect(told().map(({ payload }) => payload)).toEqual([{ ...at, typing: false }]);
+    t.reply("space.presence.update", {});
+    await Bun.sleep(0);
+    t.controller.dispatch("space.edit", {});
+    expect(told()).toHaveLength(1);
+    t.asks.at(-1)!.onEdit!();
+    expect(told().at(-1)!.payload).toEqual({ ...at, typing: true });
+    t.reply("space.presence.update", {});
+    await Bun.sleep(0);
+    t.asks.at(-1)!.onClose!();
+    expect(told().at(-1)!.payload).toEqual({ ...at, typing: false });
+  });
+
   test("closing the pane leaves the page and forgets who was on it", () => {
     const t = onRoadmap();
     t.tellPage[0]!([{ type: "user", devices: ["Phone"] }]);
@@ -1347,11 +1373,11 @@ describe("project files", () => {
     expect(t.statuses.at(-1)).toBe("docs/guide.md is the page “Guide”.");
   });
 
-  test("a project of another machine is not asked of this MC", async () => {
+  test("a project no machine lists is not asked of this MC", async () => {
     const t = setup();
     t.controller.dispatch("space.openProjectFile", { projectId: "env2:p9", paths: ["a.md"] });
     await t.controller.settled();
-    expect(t.statuses.at(-1)).toStartWith("That project is on another machine");
+    expect(t.statuses.at(-1)).toStartWith("That project is on no machine");
     expect(t.calls).toEqual([]);
   });
 
@@ -2511,6 +2537,135 @@ describe("a page's blocks", () => {
       blockId: "under",
       depth: 2,
     });
+  });
+
+  const GRID = [
+    ["Name", "Role"],
+    ["Ada", "Lead"],
+    ["Bo", "Dev"],
+  ];
+  const TABLE = kinded("t", "a", { kind: "table", table: { rows: GRID, align: [] }, revision: 4 });
+  const pickLabel = (t: ReturnType<typeof setup>, label: string) => {
+    const menu = t.menus.at(-1)!;
+    menu.onChoose(menu.options.find((option) => option.label === label)!.value);
+  };
+  const editCell = (t: ReturnType<typeof setup>) => {
+    t.select("block:t");
+    t.controller.dispatch("space.blockMenu", {});
+    pickLabel(t, "Change a cell…");
+    t.menus.at(-1)!.onChoose("2");
+    t.menus.at(-1)!.onChoose("1");
+  };
+
+  test("a cell and a row are placed in the table as it is when the edit lands, at that revision", async () => {
+    const t = onPage([TABLE]);
+    editCell(t);
+    const rows = [GRID[0]!, ["Cy", "Ops"], ...GRID.slice(1)];
+    t.send(
+      "space:s1",
+      events([11, "block", "t", { s: { table: { rows, align: [] }, revision: 5 } }]),
+    );
+    t.asks.at(-1)!.onSubmit("Design");
+    expect(input(t, "space.block.editTable")).toEqual([
+      {
+        spaceId: "s1",
+        blockId: "t",
+        edit: { type: "setCell", row: 3, column: 1, text: "Design" },
+        baseRevision: 5,
+      },
+    ]);
+    // A second edit waits for the first, and is made from what it stored.
+    t.controller.dispatch("space.blockMenu", {});
+    pickLabel(t, "Add a row…");
+    t.menus.at(-1)!.onChoose("1");
+    expect(input(t, "space.block.editTable")).toHaveLength(1);
+    const stored = { ...TABLE[2], table: { rows, align: [] }, revision: 6 };
+    t.reply("space.block.editTable", { block: stored });
+    await settle();
+    expect(input(t, "space.block.editTable").at(-1)).toMatchObject({
+      edit: { type: "insertRow", at: 2 },
+      baseRevision: 6,
+    });
+  });
+
+  test("a cell refused because the table changed keeps what was typed, says why, and is tried on the new table", async () => {
+    const t = onPage([TABLE]);
+    editCell(t);
+    t.asks.at(-1)!.onSubmit("Design");
+    const why = "This table changed since revision 4 (it is at 5).";
+    t.refuse("space.block.editTable", new Error(why));
+    await settle();
+    expect(t.statuses.at(-1)).toBe(why);
+    expect(t.texts("draft")[0]).toContain("Design");
+    const rows = [...GRID.slice(0, 1), ["Cy", "Ops"], ...GRID.slice(1)];
+    t.send(
+      "space:s1",
+      events([11, "block", "t", { s: { table: { rows, align: [] }, revision: 5 } }]),
+    );
+    t.select(t.view().rows.find((row) => row.kind === "draft")!.key);
+    t.controller.dispatch("space.activate", {});
+    expect(t.asks.at(-1)!.value).toBe("Design");
+    t.asks.at(-1)!.onSubmit("Design");
+    expect(input(t, "space.block.editTable").at(-1)).toMatchObject({
+      edit: { type: "setCell", row: 3, column: 1, text: "Design" },
+      baseRevision: 5,
+    });
+  });
+
+  const inIllustrated = () => {
+    const t = setup("http://mc.test", { drawsImages: true });
+    t.controller.dispatch("space.open", {});
+    t.send("spaces", snapshot(1, [space("s1", "Research")]));
+    t.select("space:s1");
+    t.controller.dispatch("space.activate", {});
+    const [kind, id, fields] = slide("a", "Intro", "a", "Hello");
+    const fox = { id: "i1", spaceId: "s1", name: "fox.png", prompt: null, trashedAt: null };
+    t.send(
+      "space:s1",
+      snapshot(10, [
+        deck("d1", "Pitch"),
+        [kind, id, { ...fields, imageId: "i1" }],
+        slide("b", "Plan", "b"),
+        ["image", "i1", fox],
+      ]),
+    );
+    t.select("deck:d1");
+    t.controller.dispatch("space.activate", {});
+    return t;
+  };
+
+  test("a slide's image is drawn when asked for, and Esc goes back to where it was asked", async () => {
+    const t = inIllustrated();
+    expect(t.view().rows.map((row) => row.text.trim())).toContain("[image: fox.png]");
+    t.controller.dispatch("space.present", {});
+    await settle();
+    expect(t.fetched).toEqual([]);
+    t.controller.dispatch("space.images", {});
+    t.reply("assets.createUrl", { relativeUrl: "/signed/fox.png" });
+    await settle();
+    expect([t.view().view, ...t.fetched]).toEqual(["image", "http://mc.test/signed/fox.png"]);
+    t.controller.dispatch("space.back", {});
+    expect(t.view().view).toBe("present");
+    t.controller.dispatch("space.next", {});
+    t.controller.dispatch("space.images", {});
+    expect(t.view().view).toBe("present");
+    expect(t.statuses.at(-1)).toStartWith("This slide has no image");
+  });
+
+  test("a slide or a deck deleted while its image is on show is not gone back to", () => {
+    const t = inIllustrated();
+    t.controller.dispatch("space.present", {});
+    t.controller.dispatch("space.images", {});
+    t.send("space:s1", events([11, "slide", "a", { d: true }]));
+    expect(t.view().view).toBe("image");
+    t.controller.dispatch("space.back", {});
+    expect([t.view().view, t.view().rows[0]!.text]).toEqual(["present", "Plan"]);
+    const gone = inIllustrated();
+    gone.select("slide:a");
+    gone.controller.dispatch("space.press", { key: "slide:a" });
+    expect(gone.view().view).toBe("image");
+    gone.send("space:s1", events([11, "deck", "d1", { d: true }]));
+    expect(gone.view().view).toBe("pages");
   });
 
   test("an image is fetched by a second click, never by one that only selects it", async () => {

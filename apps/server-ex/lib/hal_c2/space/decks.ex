@@ -41,7 +41,7 @@ defmodule HalC2.Space.Decks do
   @doc "A new deck with one blank slide."
   def create(_state, space_id, title, author) do
     with {:ok, title} <- title(title) do
-      made(space_id, title, [%{"title" => "", "body" => ""}], author)
+      make(space_id, title, [%{"title" => "", "body" => ""}], author)
     end
     |> Pages.refused()
   end
@@ -49,24 +49,26 @@ defmodule HalC2.Space.Decks do
   @doc "A new deck copied from the live page `page_id`, one slide per section."
   def create_from_page(state, space_id, page_id, author) do
     with {:ok, page} <- Pages.fetch_live(state, page_id) do
-      made(space_id, page["title"], sections(state, page), author)
+      make(space_id, page["title"], sections(state, page), author)
     end
     |> Pages.refused()
   end
 
-  defp made(space_id, title, specs, author) do
+  @doc "A new deck of the slides `specs`, with `extra` fields."
+  def make(space_id, title, specs, author, extra \\ %{}) do
     at = Entities.now()
 
-    deck = %{
-      "id" => HalC2.Environment.uuid4(),
-      "spaceId" => space_id,
-      "title" => title,
-      "trashedAt" => nil,
-      "createdBy" => author,
-      "updatedBy" => author,
-      "createdAt" => at,
-      "updatedAt" => at
-    }
+    deck =
+      Map.merge(extra, %{
+        "id" => HalC2.Environment.uuid4(),
+        "spaceId" => space_id,
+        "title" => title,
+        "trashedAt" => nil,
+        "createdBy" => author,
+        "updatedBy" => author,
+        "createdAt" => at,
+        "updatedAt" => at
+      })
 
     {slides, _} = new_slides(deck["id"], specs, nil, nil, author)
     changes = for slide <- slides, do: {"slide", slide["id"], Patch.diff(nil, slide)}
@@ -189,6 +191,13 @@ defmodule HalC2.Space.Decks do
     |> Pages.refused()
   end
 
+  @doc "The changes that put new slides of `specs` after `after_id`, a slide of the deck or nil."
+  def insert_all(state, deck_id, specs, after_id, author) do
+    {:ok, low, high} = place(state, deck_id, after_id, nil)
+    {slides, _} = new_slides(deck_id, specs, low, high, author)
+    for slide <- slides, do: {"slide", slide["id"], Patch.diff(nil, slide)}
+  end
+
   @doc """
   Changes what `fields` gives of a slide's title, body and `imageId`: the live image of the
   Space it shows, nil to show none.
@@ -259,8 +268,8 @@ defmodule HalC2.Space.Decks do
         "updatedAt" => at
       }
 
-      slide = if id = spec["imageId"], do: Map.put(slide, "imageId", id), else: slide
-      {slide, order}
+      optional = spec |> Map.take(~w(imageId form)) |> Map.reject(&(elem(&1, 1) == nil))
+      {Map.merge(slide, optional), order}
     end)
   end
 

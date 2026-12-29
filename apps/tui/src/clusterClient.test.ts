@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import type { ClusterStatus } from "@hal-c2/contracts";
 
-import { makeClusterClient } from "./clusterClient.ts";
+import { filesOnMachine, makeClusterClient } from "./clusterClient.ts";
 import {
   makeTuiClient,
   type OrchestrationShellSnapshot,
@@ -79,6 +79,11 @@ function machine(name: string, status?: () => ClusterStatus) {
     searchThread: (input: { readonly threadId: string; readonly query: string }) => {
       calls.push(`searchThread ${input.threadId} ${input.query}`);
       return Promise.resolve({ totalMatches: 0 });
+    },
+    searchMessages: (query: string) => {
+      calls.push(`searchMessages ${query}`);
+      const matches = [{ threadId: `on-${name}`, snippet: query }];
+      return local.answers.then(() => ({ matches, unasked: [] }));
     },
     getServerConfig: () => {
       calls.push("getServerConfig");
@@ -305,7 +310,7 @@ const PAIRED_MC = "is about the MC this client is paired with, not a thread or p
 const HOME_ON_PURPOSE: Partial<Record<keyof TuiClient, string>> = {
   hostPlatform: "is the machine this client runs on",
   uploadToMc: "goes to the address an MC signed",
-  subscribeSpacePresence: "the MC this client is paired with serves the Spaces it shows",
+  subscribeSpacePresence: "is asked of the client `machineOf` finds for the page",
   mcCall: NAMES_ITS_MACHINE,
   mcRead: NAMES_ITS_MACHINE,
   subscribeScheduledTasks: NAMES_ITS_MACHINE,
@@ -331,6 +336,7 @@ const HOME_ON_PURPOSE: Partial<Record<keyof TuiClient, string>> = {
   updateProvider: PAIRED_MC,
   getSessionScopes: PAIRED_MC,
   subscribeServerSettings: PAIRED_MC,
+  subscribeKeybindings: PAIRED_MC,
   subscribeEnvironmentThemes: PAIRED_MC,
   subscribeUsageLimits: PAIRED_MC,
   subscribeConfig: NAMES_ITS_MACHINE,
@@ -587,6 +593,21 @@ describe("makeClusterClient", () => {
 
     expect(desktop.calls).toEqual(["interrupt beta", "searchThread beta cart"]);
     expect(laptop.calls).toEqual(["interrupt alpha"]);
+  });
+
+  it("Given a cluster with a machine out of reach, when messages are searched, then the others answer and it is named", async () => {
+    const { laptop, desktop, client } = await clustered();
+    const search = async () => {
+      const { matches, unasked } = await client.searchMessages("cart");
+      return { found: matches.map(({ threadId }) => threadId), unasked };
+    };
+    expect(await search()).toEqual({ found: ["on-laptop", "on-desktop"], unasked: ["server"] });
+
+    desktop.local.answers = Promise.reject(new Error("no answer"));
+    expect(await search()).toEqual({ found: ["on-laptop"], unasked: ["desktop", "server"] });
+
+    laptop.local.answers = Promise.reject(new Error("no answer here"));
+    await expect(client.searchMessages("cart")).rejects.toThrow("no answer here");
   });
 
   it("Given two machines that left settled threads out, when they are read, then each reads its own", async () => {
@@ -1270,6 +1291,52 @@ describe("makeClusterClient", () => {
 
     desktop.pushTerminals({ type: "remove", ...id });
     expect(told.at(-1)).toEqual({ type: "remove", ...id });
+  });
+
+  it("Given a project or Space by the merged list's name for it, when its machine is asked for, then it is that machine's client and own id, as it is now", async () => {
+    const { laptop, client, desktop, setStatus } = await clustered();
+    const { machineOf } = client;
+    expect(machineOf!("p1")).toEqual({ client: laptop.client, id: "p1", machine: null });
+    const theirs = machineOf!("env-desktop:p1");
+    expect(theirs).toMatchObject({
+      id: "p1",
+      machine: { id: "env-desktop", label: "desktop", online: true },
+    });
+    expect(theirs.client).toBe(desktop.client);
+    expect(machineOf!("env-server:p1").machine).toMatchObject({ label: "server", online: false });
+    // An id with a colon of its own is this machine's unless a machine is called that.
+    expect(machineOf!("odd:p1")).toMatchObject({ id: "odd:p1", machine: null });
+
+    setStatus(cluster([member("env-desktop", "workstation", false)]));
+    await client.clusterStatus();
+    expect(machineOf!("env-desktop:p1").machine).toMatchObject({
+      label: "workstation",
+      online: false,
+    });
+    setStatus(cluster([]));
+    await client.clusterStatus();
+    const left = machineOf!("env-desktop:p1");
+    expect(left).toMatchObject({ id: "p1", machine: { label: "workstation", online: false } });
+    await expect(left.client.mcCall("space.list", {})).rejects.toThrow("has left the cluster.");
+  });
+
+  it("Given projects at the same path on two machines, when a file of one is written or opened, then it is that project's machine's", async () => {
+    const { laptop, desktop, client } = await clustered();
+    laptop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], []));
+    desktop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], []));
+    let project: string | null = "env-desktop:p1";
+    const files = filesOnMachine(client, () => project);
+
+    await files.writeFile("/src/shop", "a.md", "words");
+    await files.localPathFor("/src/shop");
+    expect(desktop.calls.splice(0)).toEqual(["writeFile /src/shop a.md", "localPathFor /src/shop"]);
+    expect(laptop.calls).toEqual([]);
+
+    project = "p1";
+    await files.writeFile("/src/shop", "a.md", "words");
+    await files.localPathFor("/src/shop");
+    expect(laptop.calls).toEqual(["writeFile /src/shop a.md", "localPathFor /src/shop"]);
+    expect(desktop.calls).toEqual([]);
   });
 
   it("Given every request the client can make, when one is not sent to the machine it is about, then it is listed here with why", () => {

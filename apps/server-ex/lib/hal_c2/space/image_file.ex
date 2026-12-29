@@ -120,6 +120,29 @@ defmodule HalC2.Space.ImageFile do
     end
   end
 
+  @doc """
+  The image a project's file is (`HalC2.Space.Files`), its links followed by the caller:
+  `{:ok, bytes, file}`, or a refusal. `put/2` keeps those bytes.
+  """
+  def load(source), do: read(source)
+
+  @doc "Keeps `bytes`, which `load/1` read, as the image `id`'s: a reader sees the old or the new."
+  # `path/1` is a uuid the MC made.
+  # sobelow_skip ["Traversal.FileModule"]
+  def put(id, bytes) do
+    waiting = path(id) <> ".part"
+
+    with :ok <- File.mkdir_p(Attachments.dir()),
+         :ok <- File.write(waiting, bytes),
+         :ok <- File.rename(waiting, path(id)) do
+      :ok
+    else
+      _ ->
+        File.rm(waiting)
+        {:error, :invalid, "That image could not be kept."}
+    end
+  end
+
   @doc "Where the picture `id` of a published site is kept."
   def kept(id), do: Path.join(Attachments.dir(), "space_site_#{id}.image")
 

@@ -1617,7 +1617,7 @@ Feature: Tool calls and file changes
     Then that video fills only the window
   # Upstream #33647: the background-work banner gained a Details action for a background command
   # that outlives its turn: description, command, state, captured output and the subagent.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A background command's details show what it is and what it printed
     Given the agent started a background command that outlived its turn
     When the user opens the command's details from the background-work banner
