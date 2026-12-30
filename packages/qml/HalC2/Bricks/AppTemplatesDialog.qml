@@ -26,6 +26,7 @@ Dialog {
 
     property var optionValues: ({})
     property string lastTemplateId: ""
+    property bool syncedOpen: false
     property bool showInstallBar: false
 
     objectName: "appTemplatesDialog"
@@ -146,7 +147,8 @@ Dialog {
 
     function syncOpenState() {
         if (shouldBeOpen) {
-            if (!opened) {
+            if (!syncedOpen) {
+                syncedOpen = true;
                 appNameField.text = "";
                 promptField.text = "";
                 lastTemplateId = selectedTemplate?.id ?? "";
@@ -154,7 +156,8 @@ Dialog {
                 open();
                 appNameField.forceActiveFocus();
             }
-        } else if (opened) {
+        } else if (syncedOpen || visible || opened) {
+            syncedOpen = false;
             lastTemplateId = "";
             close();
         }
@@ -166,6 +169,7 @@ Dialog {
     }
 
     onShouldBeOpenChanged: syncOpenState()
+    onClosed: syncedOpen = false
 
     onSelectedTemplateChanged: {
         const nextId = selectedTemplate?.id ?? "";

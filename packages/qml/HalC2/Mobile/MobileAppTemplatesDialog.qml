@@ -23,6 +23,7 @@ Dialog {
 
     property var optionValues: ({})
     property string lastTemplateId: ""
+    property bool syncedOpen: false
 
     objectName: "mobileAppTemplatesDialog"
     modal: true
@@ -133,14 +134,16 @@ Dialog {
 
     function syncOpenState() {
         if (shouldBeOpen) {
-            if (!opened) {
+            if (!syncedOpen) {
+                syncedOpen = true;
                 nameField.text = "";
                 promptArea.text = "";
                 lastTemplateId = selectedTemplate?.id ?? "";
                 resetOptionDefaults(selectedTemplate, false);
                 open();
             }
-        } else if (opened) {
+        } else if (syncedOpen || visible || opened) {
+            syncedOpen = false;
             lastTemplateId = "";
             close();
         }
@@ -152,6 +155,7 @@ Dialog {
     }
 
     onShouldBeOpenChanged: syncOpenState()
+    onClosed: syncedOpen = false
 
     onSelectedTemplateChanged: {
         const nextId = selectedTemplate?.id ?? "";
