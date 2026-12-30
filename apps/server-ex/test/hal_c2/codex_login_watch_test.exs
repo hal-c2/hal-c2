@@ -162,4 +162,8 @@ defmodule HalC2.Codex.LoginWatchTest do
   test "it does not run without an interval", %{watch: watch} do
     assert LoginWatch.start_link(Keyword.put(watch, :interval, false)) == :ignore
   end
+
+  test "an upgrade replaces a check fun of the old code with the default" do
+    assert {:ok, %{check: nil}} = LoginWatch.code_change(nil, %{check: fn _ -> :ok end}, [])
+  end
 end

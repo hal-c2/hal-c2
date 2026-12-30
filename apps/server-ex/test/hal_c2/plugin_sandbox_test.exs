@@ -361,4 +361,11 @@ defmodule HalC2.PluginSandboxTest do
                Sandbox.run_node("pure-demo", "Probe.Sum", %{"a" => 1}, %{"b" => 2}, %{})
     end
   end
+
+  test "an upgrade takes the directory back out of the old command fun" do
+    dir = System.tmp_dir!()
+    old = %{command: fn -> {:ok, [dir]} end, now: fn -> 0 end}
+
+    assert {:ok, %{dir: ^dir, command: nil, now: nil}} = Sandbox.code_change(nil, old, [])
+  end
 end

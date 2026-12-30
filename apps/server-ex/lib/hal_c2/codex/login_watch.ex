@@ -36,7 +36,9 @@ defmodule HalC2.Codex.LoginWatch do
         {:ok,
          %{
            interval: interval,
-           check: Keyword.get(opts, :check, &check/1),
+           # No check is the real one (`handle_info(:look, …)`): a stored anonymous
+           # fun would point into the code a hot load purges.
+           check: Keyword.get(opts, :check),
            tasks: tasks,
            task: nil,
            seen: look()
@@ -46,6 +48,12 @@ defmodule HalC2.Codex.LoginWatch do
         :ignore
     end
   end
+
+  # A state from before the check had a default holds an anonymous fun of the
+  # code this load purges; calling it would crash the server.
+  @impl true
+  def code_change(_old, state, _extra),
+    do: {:ok, Map.put(state, :check, HalC2.Upgrade.kept_fun(state[:check]))}
 
   @impl true
   def handle_info(:look, %{task: nil} = state) do
@@ -57,7 +65,8 @@ defmodule HalC2.Codex.LoginWatch do
         {:noreply, %{state | seen: now}}
 
       changed ->
-        task = Task.Supervisor.async_nolink(state.tasks, fn -> state.check.(changed) end)
+        check = state.check || (&check/1)
+        task = Task.Supervisor.async_nolink(state.tasks, fn -> check.(changed) end)
         {:noreply, %{state | seen: now, task: task.ref}}
     end
   end

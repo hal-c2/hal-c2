@@ -1705,6 +1705,19 @@ defmodule HalC2.Devices do
     {:ok, %{state | view: with_hosts(view, state)}}
   end
 
+  # Before Simlock pools the state had none, and the first handover after a hot
+  # load crashed this server on the missing key. A state that gains pools here
+  # asks for them again, as a started server does.
+  @impl true
+  def code_change(_old, state, _extra) do
+    if is_map_key(state, :pools) do
+      {:ok, state}
+    else
+      GenServer.cast(Simlock, :publish)
+      {:ok, Map.put(state, :pools, @no_pools)}
+    end
+  end
+
   @impl true
   def handle_call({:subscribe, pid, ref}, _from, state) do
     watchers = HalC2.Watchers.add(state.watchers, pid, ref)

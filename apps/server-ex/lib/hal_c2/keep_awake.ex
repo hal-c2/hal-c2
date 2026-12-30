@@ -103,7 +103,9 @@ defmodule HalC2.KeepAwake do
     :ok = HalC2.Settings.watch(self())
 
     state = %{
-      schedule: Keyword.get(opts, :schedule, &Process.send_after(self(), &1, &2)),
+      # No scheduler is the real one (`timer/3`): a stored anonymous fun would
+      # point into the code a hot load purges and die with it.
+      schedule: Keyword.get(opts, :schedule),
       on: on?(HalC2.Settings.settings()),
       working: working(),
       port: nil,
@@ -120,6 +122,13 @@ defmodule HalC2.KeepAwake do
 
     {:ok, update(state)}
   end
+
+  # A state from before the scheduler had a default holds an anonymous fun of the
+  # code this load purges; calling it would crash the server. One named by its
+  # module and function survives a purge and is kept.
+  @impl true
+  def code_change(_old, state, _extra),
+    do: {:ok, Map.put(state, :schedule, HalC2.Upgrade.kept_fun(state[:schedule]))}
 
   @impl true
   def handle_call(:holding?, _from, state), do: {:reply, state.port != nil, state}
@@ -203,7 +212,11 @@ defmodule HalC2.KeepAwake do
 
   defp timer(state, name, after_ms) do
     ref = make_ref()
-    state.schedule.({name, ref}, after_ms)
+
+    if state.schedule,
+      do: state.schedule.({name, ref}, after_ms),
+      else: Process.send_after(self(), {name, ref}, after_ms)
+
     Map.put(state, name, ref)
   end
 

@@ -285,4 +285,9 @@ defmodule HalC2.MachineFilesTest do
     assert MachineFiles.local_path(HalC2.Environment.id(), "/home/me/a.ts") ==
              {:ok, "/home/me/a.ts"}
   end
+
+  test "an upgrade replaces an environments fun of the old code with the default" do
+    assert {:ok, %{environments: nil}} =
+             MachineFiles.code_change(nil, %{environments: fn -> [] end}, [])
+  end
 end

@@ -167,7 +167,9 @@ defmodule HalC2.Mermaid do
     {:ok,
      %{
        tasks: tasks,
-       draw: Keyword.get(opts, :draw, &draw/1),
+       # No draw is the real one (`start_next/1`): a stored anonymous fun would
+       # point into the code a hot load purges.
+       draw: Keyword.get(opts, :draw),
        limit: Keyword.get(opts, :limit, 2),
        cache_size: Keyword.get(opts, :cache_size, 256),
        timeout: Keyword.get(opts, :timeout, 15_000),
@@ -185,6 +187,12 @@ defmodule HalC2.Mermaid do
        running: %{}
      }}
   end
+
+  # A state from before the draw had a default holds an anonymous fun of the
+  # code this load purges; calling it would crash the server.
+  @impl true
+  def code_change(_old, state, _extra),
+    do: {:ok, Map.put(state, :draw, HalC2.Upgrade.kept_fun(state[:draw]))}
 
   @impl true
   def handle_call({:render, request}, from, state),
@@ -267,7 +275,7 @@ defmodule HalC2.Mermaid do
   defp start_next(state) do
     with true <- map_size(state.running) < state.limit,
          {{:value, {key, request, _ref}}, queued} <- :queue.out(state.queued) do
-      draw = state.draw
+      draw = state.draw || (&draw/1)
       task = Task.Supervisor.async_nolink(state.tasks, fn -> draw.(request) end)
       timer = Process.send_after(self(), {:too_long, task.ref}, state.timeout)
       running = Map.put(state.running, task.ref, {key, task.pid, timer})

@@ -31,6 +31,9 @@ defmodule HalC2.Acp.Antigravity.TurnRecord do
   # An executor Antigravity could not construct (its MCP load failed, #4457): the one
   # line up to the stack that follows it, told in its own words rather than ours.
   @executor_error ~r/(?:failed to construct executor: \P{Cc}+|MCP load failed\P{Cc}+)/u
+  # Its checkpoint validation found no channel for a checkpoint this conversation
+  # holds, so the invocation never started.
+  @checkpoint_lost "could not find doneCh for checkpoint"
 
   # Details come as a Go map (`reason:QUOTA_EXHAUSTED`) or as JSON (`"reason": "QUOTA_…"`).
   @quota ~r/\breason"?\s*:\s*"?QUOTA_EXHAUSTED\b/
@@ -122,28 +125,46 @@ defmodule HalC2.Acp.Antigravity.TurnRecord do
         }
 
       {nil, _} ->
-        case executor_error(text) do
-          nil ->
-            Logger.warning(
-              "Antigravity stopped a turn with an error HAL-C2 does not recognise: " <>
-                excerpt(text)
-            )
+        own_error(text)
+    end
+  end
 
-            %{
-              "class" => "provider_error",
-              "message" => "Antigravity stopped this turn because of an error.",
-              "code" => nil,
-              "retryable" => nil
-            }
+  # An error of Antigravity's own making, told as far as it can be: a checkpoint it
+  # lost track of by name, an executor it could not construct in its words, and
+  # anything else only in the log.
+  defp own_error(text) do
+    cond do
+      text =~ @checkpoint_lost ->
+        %{
+          "class" => "provider_error",
+          "message" =>
+            "Antigravity lost track of this conversation's checkpoint and stopped " <>
+              "the turn. Send a message to continue, or start a fresh session if it " <>
+              "happens again.",
+          "code" => nil,
+          "retryable" => nil
+        }
 
-          detail ->
-            %{
-              "class" => "provider_error",
-              "message" => "Antigravity stopped this turn because of an error: #{detail}",
-              "code" => nil,
-              "retryable" => nil
-            }
-        end
+      detail = executor_error(text) ->
+        %{
+          "class" => "provider_error",
+          "message" => "Antigravity stopped this turn because of an error: #{detail}",
+          "code" => nil,
+          "retryable" => nil
+        }
+
+      true ->
+        Logger.warning(
+          "Antigravity stopped a turn with an error HAL-C2 does not recognise: " <>
+            excerpt(text)
+        )
+
+        %{
+          "class" => "provider_error",
+          "message" => "Antigravity stopped this turn because of an error.",
+          "code" => nil,
+          "retryable" => nil
+        }
     end
   end
 

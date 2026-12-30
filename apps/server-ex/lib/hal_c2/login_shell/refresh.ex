@@ -35,11 +35,19 @@ defmodule HalC2.LoginShell.Refresh do
   def init(opts) do
     {:ok,
      %{
-       read: Keyword.get(opts, :read, &read_path/0),
+       # No read is the real one (`start/1`): a stored anonymous fun would point
+       # into the code a hot load purges.
+       read: Keyword.get(opts, :read),
        variable: Keyword.get(opts, :variable, "PATH"),
        waiting: []
      }}
   end
+
+  # A state from before the read had a default holds an anonymous fun of the
+  # code this load purges; calling it would crash the server.
+  @impl true
+  def code_change(_old, state, _extra),
+    do: {:ok, Map.put(state, :read, HalC2.Upgrade.kept_fun(state[:read]))}
 
   @impl true
   def handle_call(:refresh, from, %{waiting: waiting} = state) do
@@ -56,6 +64,8 @@ defmodule HalC2.LoginShell.Refresh do
 
   # A process of its own, so the server goes on taking callers while the shell starts.
   defp start(%{read: read, variable: variable}) do
+    read = read || (&read_path/0)
+
     spawn_monitor(fn ->
       if path = read.() do
         current = System.get_env(variable)

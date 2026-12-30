@@ -241,4 +241,8 @@ defmodule HalC2.MermaidTest do
                Mermaid.draw(request("flowchart TD\n  A[Start --> B\n"))
     end
   end
+
+  test "an upgrade replaces a draw fun of the old code with the default" do
+    assert {:ok, %{draw: nil}} = Mermaid.code_change(nil, %{draw: fn _ -> :ok end}, [])
+  end
 end

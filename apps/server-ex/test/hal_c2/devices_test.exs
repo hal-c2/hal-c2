@@ -1419,6 +1419,17 @@ defmodule HalC2.DevicesTest do
     File.chmod!(path, 0o755)
   end
 
+  # State from before Simlock pools has no `pools`, and the first pools handover
+  # after a hot load crashed this server (and Simlock with it) on the missing key.
+  test "an upgrade gives state from before pools the empty pools" do
+    assert {:ok, %{pools: pools}} = HalC2.Devices.code_change(nil, %{view: %{}}, [])
+    assert pools["supports"] == false
+    assert pools["devices"] == []
+
+    assert {:ok, %{pools: %{"devices" => [%{}]}}} =
+             HalC2.Devices.code_change(nil, %{pools: %{"devices" => [%{}]}}, [])
+  end
+
   defp read_until(socket, marker, acc) do
     if acc =~ marker do
       acc
