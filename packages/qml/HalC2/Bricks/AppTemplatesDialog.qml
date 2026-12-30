@@ -240,7 +240,7 @@ Dialog {
             Layout.fillWidth: true
             implicitHeight: installCol.implicitHeight + 16
             radius: 8
-            color: Theme.palette.color("surfaceSubtle", "#18181b")
+            color: Theme.palette.color("surfaceRaised", "#18181b")
             border.color: Theme.palette.color("border", "#27272a")
 
             ColumnLayout {
@@ -396,8 +396,8 @@ Dialog {
                         implicitHeight: cardCol.implicitHeight + 20
                         radius: 8
                         color: selected
-                            ? Theme.palette.color("accentSubtle", "#1e293b")
-                            : Theme.palette.color("surfaceSubtle", "#141418")
+                            ? Qt.alpha(Theme.palette.color("accent", "#60a5fa"), 0.14)
+                            : Theme.palette.color("surfaceRaised", "#141418")
                         border.color: selected
                             ? Theme.palette.color("accent", "#60a5fa")
                             : Theme.palette.color("border", "#27272a")
@@ -502,7 +502,7 @@ Dialog {
                             Layout.fillWidth: true
                             implicitHeight: stackCol.implicitHeight + 16
                             radius: 8
-                            color: Theme.palette.color("surfaceSubtle", "#141418")
+                            color: Theme.palette.color("surfaceRaised", "#141418")
                             border.color: Theme.palette.color("border", "#27272a")
 
                             ColumnLayout {

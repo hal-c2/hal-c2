@@ -204,8 +204,8 @@ Dialog {
                         implicitHeight: itemCol.implicitHeight + 16
                         radius: 8
                         color: selected
-                            ? Theme.palette.color("accentSubtle", "#1e293b")
-                            : Theme.palette.color("surfaceSubtle", "#141418")
+                            ? Qt.alpha(Theme.palette.color("accent", "#60a5fa"), 0.14)
+                            : Theme.palette.color("surfaceRaised", "#141418")
                         border.color: selected
                             ? Theme.palette.color("accent", "#60a5fa")
                             : Theme.palette.color("border", "#27272a")
