@@ -151,6 +151,7 @@ defmodule HalC2.Templates.Zip do
       ssl: [
         verify: :verify_peer,
         cacerts: :public_key.cacerts_get(),
+        depth: 4,
         customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]
       ]
     ]
@@ -158,7 +159,18 @@ defmodule HalC2.Templates.Zip do
 
   defp cancel(ref) do
     :httpc.cancel_request(ref)
-    :ok
+    flush(ref)
+  end
+
+  # Drain messages httpc may have queued before the cancel reached it.
+  defp flush(ref) do
+    receive do
+      {:http, {^ref, _}} -> flush(ref)
+      {:http, {^ref, _, _}} -> flush(ref)
+      {:http, {^ref, _, _, _}} -> flush(ref)
+    after
+      0 -> :ok
+    end
   end
 
   defp too_big(url), do: {:error, "#{url} is larger than the template zip limit."}

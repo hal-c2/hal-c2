@@ -89,7 +89,7 @@ ColumnLayout {
         id: addProjectDialog
     }
 
-    AppTemplatesDialog {
+    MobileAppTemplatesDialog {
         id: appTemplatesDialog
     }
 

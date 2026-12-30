@@ -131,7 +131,7 @@ Dialog {
         });
     }
 
-    onShouldBeOpenChanged: {
+    function syncOpenState() {
         if (shouldBeOpen) {
             if (!opened) {
                 nameField.text = "";
@@ -145,6 +145,13 @@ Dialog {
             close();
         }
     }
+
+    Component.onCompleted: {
+        if (shouldBeOpen)
+            Qt.callLater(syncOpenState);
+    }
+
+    onShouldBeOpenChanged: syncOpenState()
 
     onSelectedTemplateChanged: {
         const nextId = selectedTemplate?.id ?? "";
