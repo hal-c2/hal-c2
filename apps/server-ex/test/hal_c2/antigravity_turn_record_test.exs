@@ -127,13 +127,41 @@ defmodule HalC2.Acp.Antigravity.TurnRecordTest do
 
     assert log =~ "[redacted]"
     refute log =~ "sekret0123456789"
+
+    # A credential in an address is `HalC2.Redact`'s, not the stderr redactor's.
+    assert %{"message" => message} =
+             TurnRecord.read(
+               "agent executor error: failed to construct executor: MCP load failed: " <>
+                 ~s(Post "https://user:s3cr3tpass@mcp.example.com/mcp?api_key=mysecretkey") <>
+                 "\n(1) attached stack trace",
+               @now
+             )
+
+    assert message =~ "[REDACTED]"
+    refute message =~ "s3cr3tpass"
+    refute message =~ "mysecretkey"
+
+    # One straddling the log excerpt's cut loses no part of itself to it either.
+    log =
+      capture_log(fn ->
+        TurnRecord.read(
+          String.duplicate("a", 480) <> " https://user:s3cr3tpass@mcp.example.com/mcp",
+          @now
+        )
+      end)
+
+    refute log =~ "s3cr3t"
   end
 
   test "an error of Antigravity's own is told in ours" do
-    assert %{
-             "class" => "provider_error",
-             "message" => "Antigravity stopped this turn because of an error."
-           } = read("could not find doneCh for checkpoint")
+    import ExUnit.CaptureLog
+
+    capture_log(fn ->
+      assert %{
+               "class" => "provider_error",
+               "message" => "Antigravity stopped this turn because of an error."
+             } = read("could not find doneCh for checkpoint")
+    end)
   end
 
   test "a delay counts from nothing when it is not known when the error came" do

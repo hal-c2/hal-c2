@@ -153,7 +153,8 @@ defmodule HalC2.Acp.Antigravity.TurnRecord do
            detail
            |> String.trim()
            |> String.trim_trailing("�")
-           |> HalC2.Acp.Stderr.redact(),
+           |> HalC2.Acp.Stderr.redact()
+           |> HalC2.Redact.text(),
          true <- detail != "",
          do: String.slice(detail, 0, 500),
          else: (_ -> nil)
@@ -165,6 +166,7 @@ defmodule HalC2.Acp.Antigravity.TurnRecord do
     text
     |> String.replace(~r/\p{Cc}+/u, " ")
     |> HalC2.Acp.Stderr.redact()
+    |> HalC2.Redact.text()
     |> String.trim()
     |> String.slice(0, 500)
   end
