@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { FolderPath, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 /**
  * The manifest version this HAL-C2 understands. A template package whose
@@ -255,7 +255,7 @@ export const TemplateCreateAppInput = Schema.Struct({
   /** User's plain-language description of what app they want to build. */
   prompt: Schema.optionalKey(Schema.String),
   /** Optional parent or target folder; when omitted, MC creates under `<data>/projects/<slug>`. */
-  directory: Schema.optionalKey(TrimmedNonEmptyString),
+  directory: Schema.optionalKey(FolderPath),
   /** Values for options declared in `manifest.options`. */
   options: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
   /** Whether to run `mise trust` / `mise install` / `mise skills sync` during creation. */
@@ -272,7 +272,7 @@ export type TemplateBootstrapStepResult = typeof TemplateBootstrapStepResult.Typ
 
 export const TemplateCreateAppResult = Schema.Struct({
   projectId: TrimmedNonEmptyString,
-  workspaceRoot: TrimmedNonEmptyString,
+  workspaceRoot: FolderPath,
   title: TrimmedNonEmptyString,
   templateId: TrimmedNonEmptyString,
   /** Composed prompt combining template instructions, chosen options, and user instructions. */
