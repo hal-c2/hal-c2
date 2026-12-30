@@ -16,7 +16,7 @@ defmodule HalC2.Templates.Scaffold do
        build instructions.
   """
 
-  alias HalC2.{NewProjects, Paths, Projects}
+  alias HalC2.{Executable, NewProjects, Paths, Projects}
   alias HalC2.Orchestration.UserFacingErrors
 
   @max_name 120
@@ -449,50 +449,53 @@ defmodule HalC2.Templates.Scaffold do
 
   # sobelow_skip ["Traversal.FileModule"]
   defp claim_folder(name, dir) when is_binary(dir) do
-    trimmed = String.trim(dir)
-
     cond do
-      trimmed == "" ->
-        claim_folder(name, nil)
-
-      String.contains?(trimmed, <<0>>) ->
+      String.contains?(dir, <<0>>) ->
         {:error, "Invalid directory path."}
 
+      String.trim(dir) == "" ->
+        claim_folder(name, nil)
+
       true ->
-        expanded = Path.expand(trimmed)
-
-        case File.stat(expanded) do
-          {:error, :enoent} ->
-            with :ok <- File.mkdir_p(Path.dirname(expanded)),
-                 :ok <- File.mkdir(expanded) do
-              {:ok, expanded, true}
-            else
-              {:error, reason} ->
-                {:error, "Could not create directory #{expanded}: #{inspect(reason)}"}
-            end
-
-          {:ok, %File.Stat{type: :directory}} ->
-            case File.ls(expanded) do
-              {:ok, []} ->
-                claim_existing_empty_dir(expanded)
-
-              {:ok, _} ->
-                {:error, "Target directory #{expanded} already exists and is not empty."}
-
-              {:error, reason} ->
-                {:error, "Could not inspect directory: #{inspect(reason)}"}
-            end
-
-          {:ok, _} ->
-            {:error, "Target path #{expanded} exists and is not a directory."}
-
-          {:error, reason} ->
-            {:error, "Could not access directory #{expanded}: #{inspect(reason)}"}
+        with {:ok, expanded} <- Projects.validate_new_folder(dir) do
+          claim_validated_folder(expanded)
         end
     end
   end
 
   defp claim_folder(_name, _), do: {:error, "directory must be a path string."}
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp claim_validated_folder(expanded) do
+    case File.stat(expanded) do
+      {:error, :enoent} ->
+        with :ok <- File.mkdir_p(Path.dirname(expanded)),
+             :ok <- File.mkdir(expanded) do
+          {:ok, expanded, true}
+        else
+          {:error, reason} ->
+            {:error, "Could not create directory #{expanded}: #{inspect(reason)}"}
+        end
+
+      {:ok, %File.Stat{type: :directory}} ->
+        case File.ls(expanded) do
+          {:ok, []} ->
+            claim_existing_empty_dir(expanded)
+
+          {:ok, _} ->
+            {:error, "Target directory #{expanded} already exists and is not empty."}
+
+          {:error, reason} ->
+            {:error, "Could not inspect directory: #{inspect(reason)}"}
+        end
+
+      {:ok, _} ->
+        {:error, "Target path #{expanded} exists and is not a directory."}
+
+      {:error, reason} ->
+        {:error, "Could not access directory #{expanded}: #{inspect(reason)}"}
+    end
+  end
 
   # sobelow_skip ["Traversal.FileModule"]
   defp claim_existing_empty_dir(expanded) do
@@ -1012,7 +1015,7 @@ defmodule HalC2.Templates.Scaffold do
       commands == [] ->
         []
 
-      is_nil(System.find_executable("mise")) ->
+      is_nil(Executable.find("mise")) ->
         skipped_bootstrap(folder, manifest, effects, "mise is not installed on this machine.")
 
       true ->
@@ -1054,7 +1057,7 @@ defmodule HalC2.Templates.Scaffold do
   end
 
   defp run_cmd(program, args, cd, timeout_ms) do
-    case System.find_executable(program) do
+    case Executable.find(program) do
       nil ->
         {:error, "#{program} is not installed on this machine."}
 

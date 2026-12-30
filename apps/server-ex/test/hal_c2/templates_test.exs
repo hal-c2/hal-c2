@@ -602,6 +602,74 @@ defmodule HalC2.TemplatesTest do
              Rpc.handle("templates.install", %{"attachmentId" => attachment_id})
   end
 
+  @tag :tmp_dir
+  test "enforces Projects folder path rules upfront when creating an app", %{tmp_dir: dir} do
+    # 1. Existing empty directory with a trailing space is preserved verbatim
+    spaced = Path.join(dir, "spaced ")
+    File.mkdir_p!(spaced)
+
+    assert {:ok, created} =
+             Rpc.handle("templates.createApp", %{
+               "templateId" => "desktop-app",
+               "name" => "Spaced App",
+               "directory" => spaced,
+               "runBootstrap" => false
+             })
+
+    assert created["workspaceRoot"] == spaced
+    assert File.exists?(Path.join(spaced, "mise.toml"))
+    refute File.exists?(Path.join(dir, "spaced"))
+
+    # 2. Relative directory is refused upfront without creating anything in CWD
+    assert {:error, %{"_tag" => "TemplateCreateError", "message" => rel_msg}} =
+             Rpc.handle("templates.createApp", %{
+               "templateId" => "desktop-app",
+               "name" => "Rel App",
+               "directory" => "relative-template-app",
+               "runBootstrap" => false
+             })
+
+    assert rel_msg =~ "absolute path"
+
+    # 3. MC's own data_dir is refused upfront before creating or writing anything
+    mc_dir = HalC2.Paths.data_dir()
+    existed_before? = File.exists?(mc_dir)
+
+    assert {:error, %{"_tag" => "TemplateCreateError", "message" => mc_msg}} =
+             Rpc.handle("templates.createApp", %{
+               "templateId" => "desktop-app",
+               "name" => "MC Own Dir App",
+               "directory" => mc_dir,
+               "runBootstrap" => false
+             })
+
+    assert mc_msg =~ "MC's own directories"
+    assert File.exists?(mc_dir) == existed_before?
+
+    # 4. Already-owned empty project folder is refused upfront without writing files
+    owned_empty = Path.join(dir, "owned-empty")
+    File.mkdir_p!(owned_empty)
+
+    assert {:ok, _} =
+             Projects.mutate(%{
+               "type" => "project.create",
+               "projectId" => "p-owned-empty",
+               "title" => "Owned Empty",
+               "workspaceRoot" => owned_empty
+             })
+
+    assert {:error, %{"_tag" => "TemplateCreateError", "message" => owned_msg}} =
+             Rpc.handle("templates.createApp", %{
+               "templateId" => "desktop-app",
+               "name" => "Dup App",
+               "directory" => owned_empty,
+               "runBootstrap" => false
+             })
+
+    assert owned_msg =~ "already belongs to project"
+    assert File.ls!(owned_empty) == []
+  end
+
   defp start_zip_server(bytes) do
     test = self()
 
