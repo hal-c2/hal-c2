@@ -1553,8 +1553,13 @@ export function createHost(given: HostOptions): Host {
       return { width, maxRows: Math.max(4, maxRows) };
     },
     setOpen: (open) => setMode(open ? "project" : restingMode()),
-    // The new project opens on a new-thread draft.
-    openDraft: (projectId) => dispatch("thread.new", { projectKey: projectKey(projectId) }),
+    // The new project opens on a new-thread draft (pre-filled when created from a template).
+    openDraft: (projectId, initialPrompt) => {
+      dispatch("thread.new", { projectKey: projectKey(projectId) });
+      if (initialPrompt && initialPrompt.length > 0) {
+        dispatch("composer.text.set", { text: initialPrompt });
+      }
+    },
     publish: (next) => state.set("addProject", next),
   });
   // The cluster: status in settings, invite / join / remove / switch off from the palette.

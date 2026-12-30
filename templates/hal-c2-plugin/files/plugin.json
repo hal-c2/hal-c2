@@ -1,0 +1,21 @@
+{
+  "id": "{{appSlug}}",
+  "name": "{{appName}}",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "description": "{{appName}} plugin for HAL-C2.",
+  "mc": {
+    "entry": "mc/plugin.ex"
+  },
+  "contributes": {
+    "pages": [
+      {
+        "id": "main",
+        "title": "{{appName}}",
+        "qml": "ui/Page.qml"
+      }
+    ]
+  },
+  "permissions": [],
+  "settingsSchema": []
+}

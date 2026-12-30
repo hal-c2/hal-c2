@@ -466,3 +466,246 @@ describe("the add project base directory", () => {
     expect(flow.state().query).toBe("~/");
   });
 });
+
+describe("creating an app from a template", () => {
+  it("walks template -> app name -> prompt, calls createAppFromTemplate, and prefills draft", async () => {
+    let state!: TuiAddProjectState;
+    const projects: Array<{ id: string; workspaceRoot: string }> = [];
+    const opened: Array<{ projectId: string; initialPrompt?: string | undefined }> = [];
+    const createCalls: Array<Record<string, unknown>> = [];
+
+    const controller = createAddProjectController({
+      client: {
+        hostPlatform: "linux",
+        getServerConfig: async () => ({ settings: { addProjectBaseDirectory: "/work" } }),
+        discoverSourceControl: async () => ({
+          versionControlSystems: [],
+          sourceControlProviders: [],
+        }),
+        browseFilesystem: async () => ({ parentPath: "/", entries: [] }),
+        listTemplates: async () => ({
+          templates: [
+            {
+              id: "finance",
+              name: "Finance & Accounting",
+              version: "0.1.0",
+              description: "Double-entry ledger and invoices with ljos-office.",
+              category: "finance",
+              tags: ["elixir", "ash", "ljos-office"],
+              source: "bundled",
+              builtin: true,
+              installDir: "/templates/finance",
+              stack: {
+                summary: "Elixir + Ash + ljos-office + ljos-charts",
+                language: "Elixir",
+                framework: "Ash",
+                ui: "Ljós UI + ljos-office",
+              },
+              mise: { tools: { elixir: "1.18", erlang: "27" }, tasks: {} },
+              skills: [{ source: "github:olafura/skills", names: ["make-it-right"] }],
+              options: [],
+              instructions: {
+                summary: "Use double-entry accounting.",
+                promptPlaceholder: "Describe your bookkeeping workflow…",
+              },
+            },
+          ],
+          errors: [],
+        }),
+        createAppFromTemplate: async (input: Record<string, unknown>) => {
+          createCalls.push(input);
+          const projectId = "proj-acme-ledger";
+          projects.push({ id: projectId, workspaceRoot: "/work/acme-ledger" });
+          return {
+            projectId,
+            workspaceRoot: "/work/acme-ledger",
+            title: "Acme Ledger",
+            templateId: "finance",
+            initialPrompt: `Build Acme Ledger: ${String(input.prompt ?? "")}`,
+            bootstrap: [],
+          };
+        },
+      } as unknown as AddProjectControllerOptions["client"],
+      store: {
+        getState: () => ({ shell: { projects }, projectScopeIds: [] }),
+        setStatus: () => {},
+        followProject: () => {},
+      } as unknown as Store,
+      machines: () => [{ id: null, label: "" }],
+      openConnections: () => {},
+      currentProject: () => null,
+      foldsCase: () => false,
+      viewport: () => ({ width: 80, maxRows: 40 }),
+      setOpen: () => {},
+      openDraft: (projectId, initialPrompt) => opened.push({ projectId, initialPrompt }),
+      publish: (next) => (state = next),
+    });
+
+    expect(controller.commands().map((cmd) => cmd.action)).toContain("project.add.template");
+
+    controller.dispatch("project.add", null);
+    await controller.settled();
+    expect(state.rows.map((r) => r.title)).toContain("New app from template");
+
+    const templateSource = state.rows.find((r) => r.title === "New app from template")!;
+    controller.dispatch("project.add.select", { index: templateSource.index });
+    await controller.settled();
+    expect(state.step).toBe("template");
+    expect(state.rows).toHaveLength(1);
+    expect(state.rows[0]?.title).toContain("Finance & Accounting");
+
+    controller.dispatch("project.add.activate", null);
+    expect(state.step).toBe("templateName");
+
+    controller.dispatch("project.add.input", { text: "Acme Ledger" });
+    controller.dispatch("project.add.activate", null);
+    expect(state.step).toBe("templatePrompt");
+    expect(state.placeholder).toContain("bookkeeping");
+
+    controller.dispatch("project.add.input", { text: "Track invoices and monthly cashflow" });
+    controller.dispatch("project.add.activate", null);
+    await controller.settled();
+
+    expect(createCalls).toEqual([
+      {
+        templateId: "finance",
+        name: "Acme Ledger",
+        prompt: "Track invoices and monthly cashflow",
+      },
+    ]);
+    expect(opened).toEqual([
+      {
+        projectId: "proj-acme-ledger",
+        initialPrompt: "Build Acme Ledger: Track invoices and monthly cashflow",
+      },
+    ]);
+    expect(state.open).toBe(false);
+  });
+
+  it("lets the user pick template options such as a cloud provider before naming the app", async () => {
+    const createCalls: Array<Record<string, unknown>> = [];
+    const projects: Array<{ id: string; workspaceRoot: string }> = [];
+    let state!: TuiAddProjectState;
+
+    const controller = createAddProjectController({
+      client: {
+        hostPlatform: "linux",
+        getServerConfig: async () => ({ settings: { addProjectBaseDirectory: "/work" } }),
+        discoverSourceControl: async () => ({ providers: [] }),
+        listTemplates: async () => ({
+          templates: [
+            {
+              id: "web-app",
+              name: "Web App",
+              version: "1.0.0",
+              description: "Elixir + ljos-web",
+              category: "web",
+              tags: ["elixir", "ljos-web"],
+              stack: { summary: "Elixir + Ash + ljos-web" },
+              options: [
+                {
+                  key: "include-ash",
+                  label: "Include Ash Framework",
+                  type: "boolean",
+                  default: true,
+                },
+                {
+                  key: "cloud-provider",
+                  label: "Cloud provider subscription",
+                  type: "choice",
+                  default: "none",
+                  choices: [
+                    { value: "none", label: "None (run locally first)" },
+                    {
+                      value: "fly",
+                      label: "Fly.io",
+                      description: "Deploy on Fly Machines",
+                      instructions: "Target Fly.io with fly.toml.",
+                    },
+                  ],
+                },
+              ],
+              source: "bundled",
+              bundled: true,
+              status: "ready",
+              error: null,
+              revision: "rev-1",
+            },
+          ],
+        }),
+        createAppFromTemplate: async (input: Record<string, unknown>) => {
+          createCalls.push(input);
+          const projectId = "proj-cloud-app";
+          projects.push({ id: projectId, workspaceRoot: "/work/cloud-app" });
+          return {
+            projectId,
+            workspaceRoot: "/work/cloud-app",
+            title: "Cloud App",
+            templateId: "web-app",
+            initialPrompt: "Build Cloud App on Fly.io",
+            bootstrap: [],
+          };
+        },
+      } as unknown as AddProjectControllerOptions["client"],
+      store: {
+        getState: () => ({ shell: { projects }, projectScopeIds: [] }),
+        setStatus: () => {},
+        followProject: () => {},
+      } as unknown as Store,
+      machines: () => [{ id: null, label: "" }],
+      openConnections: () => {},
+      currentProject: () => null,
+      foldsCase: () => false,
+      viewport: () => ({ width: 80, maxRows: 40 }),
+      setOpen: () => {},
+      openDraft: () => {},
+      publish: (next) => (state = next),
+    });
+
+    controller.dispatch("project.add.template", null);
+    await controller.settled();
+    expect(state.step).toBe("template");
+
+    // Pick template → opens templateOptions step
+    controller.dispatch("project.add.activate", null);
+    expect(state.step).toBe("templateOptions");
+    expect(state.rows[0]?.title).toBe("Continue →");
+
+    // Toggle boolean option (index 1)
+    controller.dispatch("project.add.select", { index: 1 });
+    expect(state.step).toBe("templateOptions");
+    expect(state.rows[1]?.title).toContain("Disabled");
+
+    // Open cloud-provider choice picker (index 2)
+    controller.dispatch("project.add.select", { index: 2 });
+    expect(state.step).toBe("templateOptionChoice");
+    expect(state.rows.map((r) => r.title)).toContain("[ ] Fly.io");
+
+    // Pick Fly.io (index 1) → returns to templateOptions
+    controller.dispatch("project.add.select", { index: 1 });
+    expect(state.step).toBe("templateOptions");
+    expect(state.rows[2]?.title).toContain("Fly.io");
+
+    // Continue → templateName → templatePrompt → submit
+    controller.dispatch("project.add.select", { index: 0 });
+    expect(state.step).toBe("templateName");
+    controller.dispatch("project.add.input", { text: "Cloud App" });
+    controller.dispatch("project.add.activate", null);
+    expect(state.step).toBe("templatePrompt");
+    controller.dispatch("project.add.input", { text: "A SaaS booking app" });
+    controller.dispatch("project.add.activate", null);
+    await controller.settled();
+
+    expect(createCalls).toEqual([
+      {
+        templateId: "web-app",
+        name: "Cloud App",
+        prompt: "A SaaS booking app",
+        options: {
+          "include-ash": false,
+          "cloud-provider": "fly",
+        },
+      },
+    ]);
+  });
+});

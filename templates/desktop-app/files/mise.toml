@@ -1,0 +1,34 @@
+[settings]
+experimental = true
+
+[tools]
+erlang = "29.0"
+elixir = "1.20.2-otp-29"
+rust = "stable"
+
+[skills]
+phased-delivery = "github:olafura/skills"
+ljos-ui = "github:hal-c2/ljos-ui"
+
+[tasks.setup]
+description = "Install toolchains, skills, and project dependencies"
+run = """
+mise install
+mise skills sync
+if [ -f mix.exs ]; then mix deps.get; fi
+"""
+
+[tasks.check]
+description = "Run formatting, tests, and Ljós UI checks"
+run = """
+if [ -f mix.exs ]; then mix format --check-formatted && mix test; fi
+if command -v ljos >/dev/null 2>&1 && [ -f ui/Main.ljos ]; then ljos check ui/Main.ljos; fi
+"""
+
+[tasks.test]
+description = "Run the automated test suite"
+run = "mix test"
+
+[tasks.dev]
+description = "Start the desktop app in live-reload development mode"
+run = "ljos dev ui/Main.ljos"

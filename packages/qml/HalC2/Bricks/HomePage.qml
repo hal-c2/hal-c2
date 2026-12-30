@@ -49,12 +49,22 @@ Rectangle {
         }
     }
 
+    // Secondary CTA so newcomers with no projects yet can jump straight into App Templates.
+    ShellButton {
+        objectName: "homeNewFromTemplate"
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: message.y + message.height + Theme.space.sm
+        visible: !home.opening && !home.waiting && !home.failed && !home.hasProjects
+        text: qsTr("New app from template")
+        onClicked: Shell.dispatch("templates.open", {})
+    }
+
     // The window's connection: first in line for it while home waits on it,
     // then under home's message in a window with no other place. As wide as
     // home leaves, its icon alone where that is less than its word's.
     Item {
         anchors.horizontalCenter: parent.horizontalCenter
-        y: message.y + (home.waiting ? 0 : message.height + Theme.space.sm)
+        y: message.y + (home.waiting ? 0 : message.height + Theme.space.sm + (!home.failed && !home.hasProjects ? 44 : 0))
         width: connection.width
         height: connection.height
         visible: !home.opening

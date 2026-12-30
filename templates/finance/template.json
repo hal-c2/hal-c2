@@ -1,0 +1,126 @@
+{
+  "schemaVersion": 1,
+  "id": "finance",
+  "name": "Finance & Accounting",
+  "version": "1.0.0",
+  "description": "Double-entry ledgers, budgets, invoicing, financial reports, and embedded spreadsheet/document editing using Elixir, Ash, ljos-office, and ljos-charts.",
+  "category": "business",
+  "tags": ["elixir", "ash", "ljos", "ljos-web", "ljos-office", "ljos-charts", "finance"],
+  "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2" },
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "stack": {
+    "summary": "Elixir + Ash + ljos-office + ljos-charts",
+    "runtime": "Elixir 1.20 / OTP 29, Rust & Node 24",
+    "framework": "Ash Framework (double-entry accounting & audit trail)",
+    "ui": "Ljós UI / ljos-web + ljos-office + Ljos.Charts",
+    "libraries": ["ash", "decimal", "ljos-office", "ljos-charts", "ljos-components"]
+  },
+  "mise": {
+    "tools": {
+      "erlang": "29.0",
+      "elixir": "1.20.2-otp-29",
+      "node": "24",
+      "pnpm": "latest",
+      "rust": "stable"
+    },
+    "tasks": {
+      "setup": "mise install && mise skills sync",
+      "check": "mix format --check-formatted && mix test",
+      "test": "mix test",
+      "dev": "mix run --no-halt"
+    },
+    "skills": {
+      "phased-delivery": "github:olafura/skills",
+      "ljos-ui": "github:hal-c2/ljos-ui"
+    },
+    "setupCommands": ["mise trust", "mise install", "mise skills sync"]
+  },
+  "instructions": {
+    "system": "You are building a Finance & Accounting application with Elixir, Ash Framework, `Decimal` (never floating-point!) for all monetary amounts, `ljos-office` (`https://github.com/hal-c2/ljos-office`) for spreadsheet models, financial statements, and invoice/report documents, and `ljos-charts` for cash-flow and budget visualizations. Enforce balanced double-entry journal postings (debits == credits per currency), immutable audit logs (corrections via reversing entries, never silent deletes), and clean tests verified by `mise run check`.",
+    "promptPlaceholder": "Describe the finance workflow you want (bookkeeping, budgeting, invoicing, expense tracking, financial modeling)...",
+    "promptHint": "Tell HAL-C2 whether this is for personal finance, a small business, or a finance team, and what reports or spreadsheets you need.",
+    "examplePrompts": [
+      "A small-business bookkeeping and invoicing app with bank CSV reconciliation, P&L reports, and Excel/ODS export via ljos-office",
+      "A household and startup cash-flow planner with monthly budgets, recurring bills, and 12-month forecast charts",
+      "An expense approval and reimbursement workspace with receipt attachments, ledger export, and tax-category summaries"
+    ]
+  },
+  "options": [
+    {
+      "key": "surface",
+      "label": "App surface",
+      "description": "Target native desktop, browser web app, or both.",
+      "type": "choice",
+      "choices": [
+        { "value": "both", "label": "Desktop & Web (Ljós + ljos-web)" },
+        { "value": "desktop", "label": "Desktop only (Ljós UI)" },
+        { "value": "web", "label": "Web only (ljos-web)" }
+      ],
+      "default": "both"
+    },
+    {
+      "key": "include-office",
+      "label": "Include ljos-office spreadsheets & documents",
+      "description": "Embed LibreOfficeKit-backed spreadsheet & report editing via hal-c2/ljos-office.",
+      "type": "boolean",
+      "default": true,
+      "instructions": "Integrate `hal-c2/ljos-office` so users can open, edit, and export spreadsheets (`.xlsx`/`.ods`) and invoice/statement documents directly inside the app."
+    },
+    {
+      "key": "cloud-provider",
+      "label": "Cloud provider subscription",
+      "description": "Select a cloud provider you use to include tailored hosting, encrypted ledger backups, and receipt/document storage instructions.",
+      "type": "choice",
+      "choices": [
+        {
+          "value": "none",
+          "label": "None (local private ledger)",
+          "description": "Keep all financial data private on this machine with local encrypted backups.",
+          "instructions": "Keep all financial ledgers, receipts, and spreadsheets local-only with zero cloud accounts required. Provide one-click encrypted backup archive export and restore."
+        },
+        {
+          "value": "fly",
+          "label": "Fly.io",
+          "description": "Host on Fly.io with managed Postgres snapshots and private networking.",
+          "instructions": "Target **Fly.io** (`Dockerfile` + `fly.toml`, `/healthz`, Fly Postgres with point-in-time recovery, encrypted receipt attachments, `fly secrets set`, and `mise run deploy`).",
+          "miseTools": { "flyctl": "latest" }
+        },
+        {
+          "value": "aws",
+          "label": "Amazon Web Services (AWS)",
+          "description": "Deploy on ECS/App Runner with encrypted RDS, S3 Object Lock receipts, and KMS.",
+          "instructions": "Target **AWS**: deploy Elixir release on ECS Fargate / App Runner with encrypted **Amazon RDS (PostgreSQL)**, store receipts & exported statements in **Amazon S3** with server-side encryption (SSE-KMS) and optional versioning/retention, and manage secrets via **AWS Secrets Manager**.",
+          "miseTools": { "awscli": "latest" }
+        },
+        {
+          "value": "gcp",
+          "label": "Google Cloud (GCP)",
+          "description": "Deploy on Cloud Run with Cloud SQL automated backups and GCS receipt storage.",
+          "instructions": "Target **Google Cloud (GCP)**: deploy Elixir release on **Cloud Run** (`$PORT`) with **Cloud SQL (PostgreSQL)** automated backups, encrypted **Google Cloud Storage** bucket for receipts/invoices, and **Secret Manager**."
+        },
+        {
+          "value": "azure",
+          "label": "Microsoft Azure",
+          "description": "Deploy on Azure Container Apps with Azure PostgreSQL, Blob Storage, and Key Vault.",
+          "instructions": "Target **Microsoft Azure**: deploy on **Azure Container Apps** with **Azure Database for PostgreSQL** automated backups, immutable/versioned **Azure Blob Storage** for receipts and statements, and **Azure Key Vault**."
+        },
+        {
+          "value": "hetzner",
+          "label": "Hetzner Cloud",
+          "description": "EU-hosted VPS with Caddy HTTPS and encrypted backups to Hetzner Storage Box.",
+          "instructions": "Target **Hetzner Cloud**: include `Dockerfile` + `compose.prod.yml` (Elixir + PostgreSQL + Caddy TLS) and automated encrypted off-box backups (e.g., `restic` / `pg_dump` encrypted) to **Hetzner Storage Box** or **Hetzner Object Storage**.",
+          "miseTools": { "hcloud": "latest" }
+        },
+        {
+          "value": "cloudflare",
+          "label": "Cloudflare",
+          "description": "Store receipts/invoices in R2 and protect the finance app with Cloudflare Access.",
+          "instructions": "Target **Cloudflare** alongside the Elixir backend: store receipts, PDFs, and spreadsheets in **Cloudflare R2** (server-side or app-level encryption) and protect web access behind **Cloudflare Access** + **Cloudflare Tunnel**."
+        }
+      ],
+      "default": "none"
+    }
+  ],
+  "filesDir": "files"
+}

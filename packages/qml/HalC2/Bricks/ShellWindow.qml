@@ -188,6 +188,8 @@ Window {
 
     ProjectRenameDialog {}
 
+    AppTemplatesDialog {}
+
     ConfirmDialog {
         touch: root.touch
     }

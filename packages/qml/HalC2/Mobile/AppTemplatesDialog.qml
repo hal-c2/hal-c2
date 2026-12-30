@@ -1,0 +1,316 @@
+import QtQuick
+import QtQuick.Controls.Material
+import QtQuick.Layouts
+import HalC2.Shell
+
+// Mobile touch-friendly App Templates picker & creator driven by `Shell.state.appTemplates`.
+Dialog {
+    id: dialog
+
+    readonly property var model: Shell.state.appTemplates ?? null
+    readonly property bool shouldBeOpen: model?.open === true
+    readonly property var templates: model?.filteredTemplates ?? []
+    readonly property string selectedId: model?.selectedId ?? ""
+    readonly property var selectedTemplate: {
+        const list = model?.templates ?? [];
+        for (let i = 0; i < list.length; i++) {
+            if (list[i].id === selectedId)
+                return list[i];
+        }
+        return templates.length > 0 ? templates[0] : null;
+    }
+
+    property var optionValues: ({})
+
+    objectName: "mobileAppTemplatesDialog"
+    parent: Overlay.overlay
+    modal: true
+    anchors.centerIn: parent
+    width: Math.min(460, (parent?.width ?? 420) - 24)
+    height: Math.min(680, (parent?.height ?? 720) - 48)
+    padding: 16
+    closePolicy: Popup.CloseOnEscape
+    title: qsTr("New app from template")
+
+    function resetOptionDefaults(tpl) {
+        const defaults = {};
+        const opts = tpl?.options ?? [];
+        for (let i = 0; i < opts.length; i++) {
+            const opt = opts[i];
+            const key = opt.key ?? opt.id;
+            if (!key)
+                continue;
+            if (opt.default !== undefined && opt.default !== null)
+                defaults[key] = opt.default;
+            else if (opt.type === "boolean")
+                defaults[key] = false;
+            else if (opt.type === "choice" && (opt.choices ?? []).length > 0)
+                defaults[key] = opt.choices[0].value;
+            else
+                defaults[key] = "";
+        }
+        optionValues = defaults;
+    }
+
+    function setOptionValue(key, value) {
+        const next = Object.assign({}, optionValues);
+        next[key] = value;
+        optionValues = next;
+    }
+
+    function selectedChoiceFor(opt) {
+        if (!opt || opt.type !== "choice")
+            return null;
+        const key = opt.key ?? opt.id;
+        const val = optionValues[key];
+        const choices = opt.choices ?? [];
+        for (let i = 0; i < choices.length; i++) {
+            if (choices[i].value === val)
+                return choices[i];
+        }
+        return choices.length > 0 ? choices[0] : null;
+    }
+
+    function submitCreate() {
+        if (!selectedTemplate || model?.creating === true)
+            return;
+        Shell.dispatch("templates.create", {
+            templateId: selectedTemplate.id,
+            name: nameField.text,
+            prompt: promptArea.text,
+            options: optionValues
+        });
+    }
+
+    onShouldBeOpenChanged: {
+        if (shouldBeOpen) {
+            if (!opened) {
+                nameField.text = "";
+                promptArea.text = "";
+                resetOptionDefaults(selectedTemplate);
+                open();
+            }
+        } else if (opened) {
+            close();
+        }
+    }
+
+    onSelectedTemplateChanged: resetOptionDefaults(selectedTemplate)
+    onRejected: Shell.dispatch("templates.close")
+
+    contentItem: ColumnLayout {
+        spacing: 10
+
+        Label {
+            visible: (dialog.model?.error ?? "").length > 0
+            Layout.fillWidth: true
+            text: dialog.model?.error ?? ""
+            color: "#f87171"
+            wrapMode: Text.Wrap
+        }
+
+        ScrollView {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+
+            ColumnLayout {
+                width: parent.width - 8
+                spacing: 10
+
+                Label {
+                    text: qsTr("1. Choose a template")
+                    font.weight: Font.DemiBold
+                    color: Theme.palette.color("text", "#e4e4e7")
+                }
+
+                Repeater {
+                    model: dialog.templates
+
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property bool selected: modelData.id === dialog.selectedId
+                        Layout.fillWidth: true
+                        implicitHeight: itemCol.implicitHeight + 16
+                        radius: 8
+                        color: selected
+                            ? Theme.palette.color("accentSubtle", "#1e293b")
+                            : Theme.palette.color("surfaceSubtle", "#141418")
+                        border.color: selected
+                            ? Theme.palette.color("accent", "#60a5fa")
+                            : Theme.palette.color("border", "#27272a")
+
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: Shell.dispatch("templates.select", { id: modelData.id })
+                        }
+
+                        ColumnLayout {
+                            id: itemCol
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            spacing: 2
+
+                            Label {
+                                text: modelData.name ?? modelData.id
+                                font.weight: Font.DemiBold
+                                color: Theme.palette.color("text", "#e4e4e7")
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: modelData.stack?.summary ?? modelData.description ?? ""
+                                font.pixelSize: 12
+                                color: Theme.palette.color("textMuted", "#a1a1aa")
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+                }
+
+                Label {
+                    visible: (dialog.selectedTemplate?.options ?? []).length > 0
+                    text: qsTr("2. Options & cloud provider")
+                    font.weight: Font.DemiBold
+                    color: Theme.palette.color("text", "#e4e4e7")
+                }
+
+                Repeater {
+                    model: dialog.selectedTemplate?.options ?? []
+
+                    delegate: ColumnLayout {
+                        id: mobileOptBlock
+                        required property var modelData
+                        readonly property string optKey: modelData.key ?? modelData.id ?? ""
+                        readonly property var activeChoice: dialog.selectedChoiceFor(modelData)
+                        Layout.fillWidth: true
+                        spacing: 4
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: mobileOptBlock.modelData.label ?? mobileOptBlock.optKey
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                            color: Theme.palette.color("text", "#e4e4e7")
+                            wrapMode: Text.Wrap
+                        }
+
+                        Label {
+                            visible: (mobileOptBlock.modelData.description ?? "").length > 0
+                            Layout.fillWidth: true
+                            text: mobileOptBlock.modelData.description ?? ""
+                            font.pixelSize: 12
+                            color: Theme.palette.color("textMuted", "#a1a1aa")
+                            wrapMode: Text.Wrap
+                        }
+
+                        Flow {
+                            visible: mobileOptBlock.modelData.type === "choice"
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Repeater {
+                                model: mobileOptBlock.modelData.choices ?? []
+                                delegate: MobileButton {
+                                    required property var modelData
+                                    text: modelData.label ?? modelData.value
+                                    subtle: dialog.optionValues[mobileOptBlock.optKey] !== modelData.value
+                                    onClicked: dialog.setOptionValue(mobileOptBlock.optKey, modelData.value)
+                                }
+                            }
+                        }
+
+                        Label {
+                            visible: mobileOptBlock.modelData.type === "choice"
+                                && ((mobileOptBlock.activeChoice?.description ?? "").length > 0
+                                    || (mobileOptBlock.activeChoice?.instructions ?? "").length > 0)
+                            Layout.fillWidth: true
+                            text: {
+                                const c = mobileOptBlock.activeChoice;
+                                if (!c) return "";
+                                const desc = c.description ?? "";
+                                const badge = (c.instructions ?? "").length > 0
+                                    ? qsTr("Tailored instructions included.")
+                                    : "";
+                                return desc.length > 0 && badge.length > 0 ? (desc + " · " + badge) : (desc || badge);
+                            }
+                            font.pixelSize: 11
+                            color: Theme.palette.color("accent", "#93c5fd")
+                            wrapMode: Text.Wrap
+                        }
+
+                        Switch {
+                            visible: mobileOptBlock.modelData.type === "boolean"
+                            checked: dialog.optionValues[mobileOptBlock.optKey] === true
+                            text: checked ? qsTr("Enabled") : qsTr("Disabled")
+                            onToggled: dialog.setOptionValue(mobileOptBlock.optKey, checked)
+                        }
+
+                        MobileTextField {
+                            visible: mobileOptBlock.modelData.type === "text"
+                            Layout.fillWidth: true
+                            placeholderText: mobileOptBlock.modelData.placeholder ?? ""
+                            text: String(dialog.optionValues[mobileOptBlock.optKey] ?? "")
+                            onTextEdited: dialog.setOptionValue(mobileOptBlock.optKey, text)
+                        }
+                    }
+                }
+
+                Label {
+                    text: (dialog.selectedTemplate?.options ?? []).length > 0
+                        ? qsTr("3. Name your app")
+                        : qsTr("2. Name your app")
+                    font.weight: Font.DemiBold
+                    color: Theme.palette.color("text", "#e4e4e7")
+                }
+
+                MobileTextField {
+                    id: nameField
+                    objectName: "mobileTemplateAppName"
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("e.g. Family Budget")
+                }
+
+                Label {
+                    text: (dialog.selectedTemplate?.options ?? []).length > 0
+                        ? qsTr("4. What should we build?")
+                        : qsTr("3. What should we build?")
+                    font.weight: Font.DemiBold
+                    color: Theme.palette.color("text", "#e4e4e7")
+                }
+
+                TextArea {
+                    id: promptArea
+                    objectName: "mobileTemplatePrompt"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 110
+                    wrapMode: TextArea.Wrap
+                    placeholderText: dialog.selectedTemplate?.instructions?.promptPlaceholder
+                        ?? qsTr("Describe the app you want in plain language…")
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            MobileButton {
+                text: qsTr("Cancel")
+                subtle: true
+                onClicked: dialog.reject()
+            }
+
+            Item { Layout.fillWidth: true }
+
+            MobileButton {
+                objectName: "mobileTemplateCreate"
+                text: dialog.model?.creating === true ? qsTr("Creating…") : qsTr("Create app")
+                enabled: dialog.selectedTemplate !== null
+                    && dialog.model?.creating !== true
+                    && nameField.text.trim().length > 0
+                onClicked: dialog.submitCreate()
+            }
+        }
+    }
+}

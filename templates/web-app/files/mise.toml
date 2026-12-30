@@ -1,0 +1,36 @@
+[settings]
+experimental = true
+
+[tools]
+erlang = "29.0"
+elixir = "1.20.2-otp-29"
+node = "24"
+pnpm = "latest"
+
+[skills]
+phased-delivery = "github:olafura/skills"
+ljos-ui = "github:hal-c2/ljos-ui"
+
+[tasks.setup]
+description = "Install toolchains, skills, and project dependencies"
+run = """
+mise install
+mise skills sync
+if [ -f mix.exs ]; then mix deps.get; fi
+if [ -f web/package.json ]; then pnpm --dir web install; fi
+"""
+
+[tasks.check]
+description = "Run backend and web checks"
+run = """
+if [ -f mix.exs ]; then mix format --check-formatted && mix test; fi
+if [ -f web/package.json ]; then pnpm --dir web test; fi
+"""
+
+[tasks.test]
+description = "Run backend tests"
+run = "mix test"
+
+[tasks.dev]
+description = "Start the backend and ljos-web dev server"
+run = "if [ -f web/package.json ]; then pnpm --dir web dev; else mix run --no-halt; fi"

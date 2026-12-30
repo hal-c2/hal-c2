@@ -1,0 +1,33 @@
+[settings]
+experimental = true
+
+[tools]
+erlang = "29.0"
+elixir = "1.20.2-otp-29"
+node = "24"
+pnpm = "latest"
+rust = "stable"
+
+[skills]
+phased-delivery = "github:olafura/skills"
+ljos-ui = "github:hal-c2/ljos-ui"
+
+[tasks.setup]
+description = "Install toolchains, skills, and project dependencies"
+run = """
+mise install
+mise skills sync
+if [ -f mix.exs ]; then mix deps.get; fi
+"""
+
+[tasks.check]
+description = "Run formatting and financial invariant tests"
+run = "if [ -f mix.exs ]; then mix format --check-formatted && mix test; fi"
+
+[tasks.test]
+description = "Run test suite"
+run = "mix test"
+
+[tasks.dev]
+description = "Run the finance app in development mode"
+run = "mix run --no-halt"
