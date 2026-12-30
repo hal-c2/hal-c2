@@ -12,6 +12,8 @@ defmodule HalC2.Acp.Antigravity.TurnRecord do
   session's own file or cannot be read leaves the turn as Antigravity answered it.
   """
 
+  require Logger
+
   alias Exqlite.Sqlite3
   alias HalC2.Acp.Antigravity
 
@@ -25,6 +27,10 @@ defmodule HalC2.Acp.Antigravity.TurnRecord do
   # The ways the runtimes write a refused request, the last without the status's name.
   @api_error ~r/Error (\d{3}), Message: ((?:(?!, Status: |Error \d{3}, Message: ).)+), Status: ([A-Z_]+|\d{3}[^,\n]*)/s
   @coded_error ~r/(?:(?<![A-Z_])([A-Z_]+)|request failed) \(code (\d{3})\): (\P{Cc}+)/u
+
+  # An executor Antigravity could not construct (its MCP load failed, #4457): the one
+  # line up to the stack that follows it, told in its own words rather than ours.
+  @executor_error ~r/(?:failed to construct executor: \P{Cc}+|MCP load failed\P{Cc}+)/u
 
   # Details come as a Go map (`reason:QUOTA_EXHAUSTED`) or as JSON (`"reason": "QUOTA_…"`).
   @quota ~r/\breason"?\s*:\s*"?QUOTA_EXHAUSTED\b/
@@ -116,13 +122,45 @@ defmodule HalC2.Acp.Antigravity.TurnRecord do
         }
 
       {nil, _} ->
-        %{
-          "class" => "provider_error",
-          "message" => "Antigravity stopped this turn because of an error.",
-          "code" => nil,
-          "retryable" => nil
-        }
+        case executor_error(text) do
+          nil ->
+            Logger.warning(
+              "Antigravity stopped a turn with an error HAL-C2 does not recognise: " <>
+                excerpt(text)
+            )
+
+            %{
+              "class" => "provider_error",
+              "message" => "Antigravity stopped this turn because of an error.",
+              "code" => nil,
+              "retryable" => nil
+            }
+
+          detail ->
+            %{
+              "class" => "provider_error",
+              "message" => "Antigravity stopped this turn because of an error: #{detail}",
+              "code" => nil,
+              "retryable" => nil
+            }
+        end
     end
+  end
+
+  defp executor_error(text) do
+    with [detail] <- Regex.run(@executor_error, text),
+         detail = detail |> String.trim() |> String.trim_trailing("�"),
+         true <- detail != "",
+         do: String.slice(detail, 0, 500),
+         else: (_ -> nil)
+  end
+
+  # A short printable lead of `text`, for the log line a generic message cannot carry.
+  defp excerpt(text) do
+    text
+    |> String.replace(~r/\p{Cc}+/u, " ")
+    |> String.trim()
+    |> String.slice(0, 500)
   end
 
   defp limit(message, error, text, now_ms) do

@@ -93,6 +93,19 @@ defmodule HalC2.Acp.Antigravity.TurnRecordTest do
              )
   end
 
+  # hal-c2/hal-c2#4457: an executor that could not load MCP must not read as opaque.
+  test "a failed executor construction is told in its own words" do
+    error =
+      ~s(failed to construct executor: MCP load failed for hal-c2: sending "notifications/roots/list_changed": Bad Request)
+
+    assert %{"class" => "provider_error", "message" => message} =
+             TurnRecord.read("agent executor error: #{error}\n(1) attached stack trace", @now)
+
+    assert message =~ "MCP load failed for hal-c2"
+    assert message =~ "notifications/roots/list_changed"
+    refute message =~ "attached stack trace"
+  end
+
   test "an error of Antigravity's own is told in ours" do
     assert %{
              "class" => "provider_error",
