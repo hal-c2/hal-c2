@@ -1887,6 +1887,14 @@ defmodule HalC2.Acp.ThreadRuntime do
         ended?(result) ->
           {:noreply, dropped(state)}
 
+        # The dropped conversation's runtime goes with it: a connection holding no
+        # session can never be kept, and the next turn launches another anyway.
+        match?(%{"code" => "checkpoint_lost"}, recorded) ->
+          conn = state.conn
+          state = dropped(state)
+          if conn, do: Connection.stop(conn)
+          {:noreply, state}
+
         # Its next prompt starts Copilot again, on the thread's saved session.
         status == "failed" and HalC2.Acp.copilot?(state.agent) and
             PromptErrors.session_lost?(result) ->
@@ -4269,7 +4277,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         Orchestration.upsert(stream, "provider-thread", ids.provider_thread, fn thread ->
           thread
           |> left_goal(nil)
-          |> Map.delete("nativeThreadRef")
+          |> Map.put("nativeThreadRef", nil)
         end)
       ]
     end)

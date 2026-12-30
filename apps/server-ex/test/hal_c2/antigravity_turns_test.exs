@@ -200,17 +200,12 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
       assert %{"code" => "checkpoint_lost"} = failure()
 
       [thread] = entities("provider-thread")
-      assert get_in(thread, ["nativeThreadRef", "nativeId"]) == nil
+      # The key stays, nulled: clients decode it as a required nullable field.
+      assert %{"nativeThreadRef" => nil} = thread
 
       record(fake, [])
       assert %{"status" => "completed"} = finished_turn("m2")
-
-      news =
-        for line <- File.stream!(Path.join(fake, "log.jsonl")),
-            %{"recv" => %{"method" => "session/new"}} <- [JSON.decode!(line)],
-            do: line
-
-      assert length(news) == 2
+      assert length(session_news(fake)) == 2
 
       [thread] = entities("provider-thread")
       assert is_binary(get_in(thread, ["nativeThreadRef", "nativeId"]))
@@ -219,9 +214,16 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
     test "fails only the turn that recorded it", %{fake: fake} do
       record(fake, [[14, "work"], [17, @spent]])
       assert %{"status" => "failed"} = finished_turn("m1")
+
+      # Any other recorded failure keeps its conversation: only a lost checkpoint
+      # drops it.
+      [thread] = entities("provider-thread")
+      assert is_binary(get_in(thread, ["nativeThreadRef", "nativeId"]))
+
       # Nothing recorded for the second: the session's last step is still the error.
       record(fake, [])
       assert %{"status" => "completed"} = finished_turn("m2")
+      assert length(session_news(fake)) == 1
     end
 
     test "is not read through a link put in its place", %{fake: fake} do
@@ -290,6 +292,20 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
       assert %{"class" => "usage_limit"} = failure()
       # When the error came is not known, so neither is the reset it counts from there.
       assert failure()["resetAt"] == nil
+    end
+
+    test "a silent turn whose checkpoint was lost drops the conversation", %{fake: fake} do
+      lost = "agent executor error: could not find doneCh for checkpoint"
+      hold = %{"waitFile" => "release"}
+      steps = [%{"recordSteps" => [[17, lost]]}, %{"text" => "Recorded."}, hold]
+      turns(fake, steps)
+      start_turn()
+      await(fn -> Enum.any?(entities("turn-item"), &(&1["type"] == "assistant_message")) end)
+      silent()
+      assert %{"code" => "checkpoint_lost"} = failure()
+
+      [thread] = entities("provider-thread")
+      assert %{"nativeThreadRef" => nil} = thread
     end
 
     test "is not timed out by the limit of an earlier turn", %{fake: fake} do
@@ -371,6 +387,13 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
     config = path |> File.read!() |> JSON.decode!()
     turns = [%{"match" => "work", "steps" => steps}]
     File.write!(path, JSON.encode!(Map.put(config, "turns", turns)))
+  end
+
+  # The `session/new`s the agent was asked for, from the fake's log of what it got.
+  defp session_news(fake) do
+    for line <- File.stream!(Path.join(fake, "log.jsonl")),
+        %{"recv" => %{"method" => "session/new"}} <- [JSON.decode!(line)],
+        do: line
   end
 
   defp record(fake, steps),
