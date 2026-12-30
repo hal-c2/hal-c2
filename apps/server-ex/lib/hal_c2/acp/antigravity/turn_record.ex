@@ -149,16 +149,22 @@ defmodule HalC2.Acp.Antigravity.TurnRecord do
 
   defp executor_error(text) do
     with [detail] <- Regex.run(@executor_error, text),
-         detail = detail |> String.trim() |> String.trim_trailing("�"),
+         detail =
+           detail
+           |> String.trim()
+           |> String.trim_trailing("�")
+           |> HalC2.Acp.Stderr.redact(),
          true <- detail != "",
          do: String.slice(detail, 0, 500),
          else: (_ -> nil)
   end
 
-  # A short printable lead of `text`, for the log line a generic message cannot carry.
+  # A short printable lead of `text`, for the log line a generic message cannot carry:
+  # redacted before it is cut, as redaction can change its length.
   defp excerpt(text) do
     text
     |> String.replace(~r/\p{Cc}+/u, " ")
+    |> HalC2.Acp.Stderr.redact()
     |> String.trim()
     |> String.slice(0, 500)
   end

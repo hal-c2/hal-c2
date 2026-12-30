@@ -88,6 +88,25 @@ defmodule HalC2.McpCancelledCallTest do
     assert results() == 1
   end
 
+  # The same, from a client of MCP 2026-07-28: its call carries `_meta` and no
+  # session, and its bare `notifications/cancelled` still releases the wait (#4457).
+  test "cancelled statelessly while its task runs, it hands the task to a message",
+       %{auth: auth} do
+    call = delegate_stateless(auth, 1)
+    {waiter, task_id} = held()
+
+    cancel_stateless(auth, 2)
+    assert Registry.lookup(Delegation.Waits, task_id) != []
+
+    cancel_stateless(auth, 1)
+    release(waiter)
+    assert %{"completedAt" => nil, "waitEnded" => true} = Task.await(call, wait())
+
+    end_child(task_id)
+    assert delivery(task_id)["state"] == "delivered"
+    assert results() == 1
+  end
+
   test "cancelled, it no longer keeps the child's questions from the caller", %{auth: auth} do
     call = delegate(auth, 1)
     {waiter, task_id} = held()
@@ -248,6 +267,46 @@ defmodule HalC2.McpCancelledCallTest do
   defp post(auth, session, message) do
     body = JSON.encode!(Map.put(message, "jsonrpc", "2.0"))
     HalC2.Mcp.handle_request(auth, %{"mcp-session-id" => session}, body)
+  end
+
+  defp delegate_stateless(auth, id) do
+    meta = %{
+      "io.modelcontextprotocol/protocolVersion" => "2026-07-28",
+      "io.modelcontextprotocol/clientCapabilities" => %{}
+    }
+
+    headers = %{
+      "mcp-protocol-version" => "2026-07-28",
+      "mcp-method" => "tools/call",
+      "mcp-name" => "delegate_task"
+    }
+
+    body =
+      JSON.encode!(%{
+        "jsonrpc" => "2.0",
+        "id" => id,
+        "method" => "tools/call",
+        "params" => Map.put(delegation(), "_meta", meta)
+      })
+
+    Task.async(fn ->
+      {200, _, %{"result" => %{"structuredContent" => answer}}} =
+        HalC2.Mcp.handle_request(auth, headers, body)
+
+      answer
+    end)
+  end
+
+  defp cancel_stateless(auth, id) do
+    body =
+      JSON.encode!(%{
+        "jsonrpc" => "2.0",
+        "method" => "notifications/cancelled",
+        "params" => %{"requestId" => id, "reason" => "interrupted"}
+      })
+
+    assert {202, _, nil} =
+             HalC2.Mcp.handle_request(auth, %{"mcp-protocol-version" => "2026-07-28"}, body)
   end
 
   defp held do

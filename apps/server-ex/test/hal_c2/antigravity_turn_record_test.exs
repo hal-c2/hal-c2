@@ -106,6 +106,29 @@ defmodule HalC2.Acp.Antigravity.TurnRecordTest do
     refute message =~ "attached stack trace"
   end
 
+  test "a credential in an error is neither shown nor logged" do
+    import ExUnit.CaptureLog
+
+    assert %{"message" => message} =
+             TurnRecord.read(
+               "agent executor error: failed to construct executor: MCP load failed " <>
+                 "with Bearer abcdef0123456789token\n(1) attached stack trace",
+               @now
+             )
+
+    assert message =~ "[redacted]"
+    refute message =~ "abcdef0123456789token"
+
+    log =
+      capture_log(fn ->
+        assert %{"message" => "Antigravity stopped this turn because of an error."} =
+                 TurnRecord.read("agent executor error: x-api-key: sekret0123456789", @now)
+      end)
+
+    assert log =~ "[redacted]"
+    refute log =~ "sekret0123456789"
+  end
+
   test "an error of Antigravity's own is told in ours" do
     assert %{
              "class" => "provider_error",
