@@ -16,7 +16,7 @@ defmodule HalC2.Templates.Scaffold do
        build instructions.
   """
 
-  alias HalC2.{Executable, NewProjects, Paths, Projects}
+  alias HalC2.{Command, Executable, NewProjects, Paths, Projects}
   alias HalC2.Orchestration.UserFacingErrors
 
   @max_name 120
@@ -43,7 +43,7 @@ defmodule HalC2.Templates.Scaffold do
       vars = template_vars(name, manifest, options, effects)
 
       case write_project(folder, template_dir, manifest, vars, prompt, effects) do
-        {:ok, _written_files} ->
+        {:ok, written_files} ->
           # Run bootstrap before git init so synced skill files are captured in
           # the initial commit rather than leaving the fresh workspace dirty.
           bootstrap =
@@ -85,17 +85,17 @@ defmodule HalC2.Templates.Scaffold do
                    )}
 
                 {:error, reason} ->
-                  rollback(folder, created_dir?)
+                  rollback(folder, created_dir?, written_files, true)
                   {:error, reason}
               end
 
             {:error, reason} ->
-              rollback(folder, created_dir?)
+              rollback(folder, created_dir?, written_files, true)
               {:error, reason}
           end
 
-        {:error, reason} ->
-          rollback(folder, created_dir?)
+        {:error, reason, written_files} ->
+          rollback(folder, created_dir?, written_files, false)
           {:error, reason}
       end
     end
@@ -423,28 +423,23 @@ defmodule HalC2.Templates.Scaffold do
   # sobelow_skip ["Traversal.FileModule"]
   defp claim_folder(name, nil) do
     root = NewProjects.root()
+    taken = MapSet.new(Projects.stored_roots())
+    Paths.mkdir_private!(root)
+    base = NewProjects.folder_name(name)
 
-    with :ok <- File.mkdir_p(root) do
-      base = NewProjects.folder_name(name)
-
-      Enum.reduce_while(1..100, {:error, "Could not create a folder for #{name}."}, fn n, acc ->
-        candidate = if n == 1, do: base, else: "#{base}-#{n}"
-        folder = Path.join(root, candidate)
-
-        case File.mkdir(folder) do
-          :ok ->
-            {:halt, {:ok, folder, true}}
-
-          {:error, :eexist} ->
-            {:cont, acc}
-
-          {:error, reason} ->
-            {:halt, {:error, "Could not create project folder: #{inspect(reason)}"}}
-        end
-      end)
-    else
-      {:error, reason} -> {:error, "Could not create projects directory: #{inspect(reason)}"}
-    end
+    1..100
+    |> Stream.map(&Path.join(root, if(&1 == 1, do: base, else: "#{base}-#{&1}")))
+    |> Stream.reject(&(&1 in taken))
+    |> Enum.find_value(fn folder ->
+      case File.mkdir(folder) do
+        :ok -> {:ok, folder, true}
+        {:error, :eexist} -> nil
+        {:error, reason} -> {:error, "Could not create project folder: #{inspect(reason)}"}
+      end
+    end) || {:error, "Could not create a folder for #{name}."}
+  rescue
+    error in File.Error ->
+      {:error, "Could not create projects directory: #{:file.format_error(error.reason)}"}
   end
 
   # sobelow_skip ["Traversal.FileModule"]
@@ -546,75 +541,118 @@ defmodule HalC2.Templates.Scaffold do
           copy_template_tree(src_root, folder, vars)
       end
 
-    with {:ok, copied, raw_placeholders} <- files_from_template,
-         :ok <- patch_copied_files(folder, copied, raw_placeholders, effects) do
-      existing = MapSet.new(copied)
-      extras = generate_fallbacks(manifest, vars, user_prompt, existing, effects)
+    case files_from_template do
+      {:error, reason, partial_copied} ->
+        {:error, reason, partial_copied}
 
-      written_extras =
-        Enum.reduce_while(extras, {:ok, []}, fn {rel, content}, {:ok, acc} ->
-          target = Path.join(folder, rel)
+      {:ok, copied, raw_placeholders} ->
+        case patch_copied_files(folder, copied, raw_placeholders, effects) do
+          {:error, reason} ->
+            {:error, reason, copied}
 
-          with :ok <- File.mkdir_p(Path.dirname(target)),
-               :ok <- File.write(target, content) do
-            {:cont, {:ok, [rel | acc]}}
-          else
-            {:error, reason} ->
-              {:halt, {:error, "Could not write #{rel}: #{inspect(reason)}"}}
-          end
-        end)
+          :ok ->
+            existing = MapSet.new(copied)
+            extras = generate_fallbacks(manifest, vars, user_prompt, existing, effects)
 
-      with {:ok, extra_paths} <- written_extras do
-        {:ok, copied ++ Enum.reverse(extra_paths)}
-      end
+            written_extras =
+              Enum.reduce_while(extras, {:ok, []}, fn {rel, content}, {:ok, acc} ->
+                target = Path.join(folder, rel)
+
+                with :ok <- File.mkdir_p(Path.dirname(target)),
+                     :ok <- File.write(target, content) do
+                  {:cont, {:ok, [rel | acc]}}
+                else
+                  {:error, reason} ->
+                    {:halt,
+                     {:error, "Could not write #{rel}: #{inspect(reason)}",
+                      Enum.reverse([rel | acc])}}
+                end
+              end)
+
+            case written_extras do
+              {:ok, extra_paths} ->
+                {:ok, copied ++ Enum.reverse(extra_paths)}
+
+              {:error, reason, partial_extras} ->
+                {:error, reason, copied ++ partial_extras}
+            end
+        end
     end
   end
 
   # sobelow_skip ["Traversal.FileModule"]
   defp copy_template_tree(src_root, dst_root, vars) do
-    with {:ok, files} <- collect_regular_files(src_root, src_root) do
-      files
-      |> Enum.reduce_while({:ok, [], MapSet.new()}, fn {src, rel}, {:ok, acc, ph_acc} ->
-        dst = Path.join(dst_root, rel)
+    case collect_regular_files(src_root, src_root) do
+      {:error, reason} ->
+        {:error, reason, []}
 
-        with :ok <- File.mkdir_p(Path.dirname(dst)),
-             {:ok, raw} <- File.read(src),
-             out = if(String.valid?(raw), do: render_for_path(rel, raw, vars), else: raw),
-             :ok <- File.write(dst, out) do
-          ph_next =
-            if String.valid?(raw) and String.contains?(raw, "{{optionInstructions}}"),
-              do: MapSet.put(ph_acc, rel),
-              else: ph_acc
+      {:ok, files} ->
+        case Enum.find(files, fn {_src, rel} -> contains_git_segment?(rel) end) do
+          {_src, bad_rel} ->
+            {:error, "Template files cannot contain a .git path (#{bad_rel}).", []}
 
-          {:cont, {:ok, [rel | acc], ph_next}}
-        else
-          {:error, reason} ->
-            {:halt, {:error, "Could not copy template file #{rel}: #{inspect(reason)}"}}
+          nil ->
+            files
+            |> Enum.reduce_while({:ok, [], MapSet.new()}, fn {src, rel}, {:ok, acc, ph_acc} ->
+              dst = Path.join(dst_root, rel)
+
+              with :ok <- File.mkdir_p(Path.dirname(dst)),
+                   {:ok, raw} <- File.read(src),
+                   out = if(String.valid?(raw), do: render_for_path(rel, raw, vars), else: raw),
+                   :ok <- File.write(dst, out) do
+                ph_next =
+                  if String.valid?(raw) and String.contains?(raw, "{{optionInstructions}}"),
+                    do: MapSet.put(ph_acc, rel),
+                    else: ph_acc
+
+                {:cont, {:ok, [rel | acc], ph_next}}
+              else
+                {:error, reason} ->
+                  {:halt,
+                   {:error, "Could not copy template file #{rel}: #{inspect(reason)}",
+                    Enum.reverse([rel | acc])}}
+              end
+            end)
+            |> case do
+              {:ok, paths, ph_set} -> {:ok, Enum.reverse(paths), ph_set}
+              err -> err
+            end
         end
-      end)
-      |> case do
-        {:ok, paths, ph_set} -> {:ok, Enum.reverse(paths), ph_set}
-        err -> err
-      end
     end
+  end
+
+  defp contains_git_segment?(rel) do
+    rel
+    |> Path.split()
+    |> Enum.any?(fn seg -> String.downcase(seg) == ".git" end)
   end
 
   defp render_for_path(rel, content, vars) do
     ext = rel |> Path.extname() |> String.downcase()
 
-    if ext in [".json", ".qml", ".ljos", ".js", ".ts"] do
-      escaped_vars =
-        Map.new(vars, fn {k, v} -> {k, escape_double_quoted(v)} end)
+    cond do
+      ext in [".json", ".qml", ".ljos", ".js", ".ts"] ->
+        escaped_vars = Map.new(vars, fn {k, v} -> {k, escape_double_quoted(v)} end)
+        render_text(content, escaped_vars)
 
-      render_text(content, escaped_vars)
-    else
-      render_text(content, vars)
+      ext in [".ex", ".exs"] ->
+        escaped_vars = Map.new(vars, fn {k, v} -> {k, escape_elixir_double_quoted(v)} end)
+        render_text(content, escaped_vars)
+
+      true ->
+        render_text(content, vars)
     end
   end
 
   defp escape_double_quoted(val) when is_binary(val) do
     encoded = JSON.encode!(val)
     binary_part(encoded, 1, byte_size(encoded) - 2)
+  end
+
+  defp escape_elixir_double_quoted(val) when is_binary(val) do
+    val
+    |> escape_double_quoted()
+    |> String.replace("\#{", "\\\#{")
   end
 
   # sobelow_skip ["Traversal.FileModule"]
@@ -675,13 +713,7 @@ defmodule HalC2.Templates.Scaffold do
   defp ensure_mise_experimental(content, skills) when map_size(skills) == 0, do: content
 
   defp ensure_mise_experimental(content, _skills) do
-    case find_toml_section(String.split(content, "\n"), "settings") do
-      nil ->
-        "[settings]\nexperimental = true\n\n" <> content
-
-      _range ->
-        merge_toml_section(content, "settings", %{"experimental" => true})
-    end
+    merge_toml_section(content, "settings", %{"experimental" => true})
   end
 
   @doc false
@@ -707,7 +739,7 @@ defmodule HalC2.Templates.Scaffold do
         missing =
           additions
           |> Enum.sort()
-          |> Enum.reject(fn {k, _v} -> MapSet.member?(existing_keys, toml_key(k)) end)
+          |> Enum.reject(fn {k, _v} -> MapSet.member?(existing_keys, k) end)
           |> Enum.map(fn {k, v} -> "#{toml_key(k)} = #{JSON.encode!(v)}" end)
 
         case missing do
@@ -743,7 +775,7 @@ defmodule HalC2.Templates.Scaffold do
 
   defp find_toml_section(lines, section) do
     header_re = ~r/^\[#{Regex.escape(section)}\](?:\s*#.*)?$/
-    any_header_re = ~r/^\[[^\]]+\](?:\s*#.*)?$/
+    any_header_re = ~r/^\[\[?[^\]]+\]\]?(?:\s*#.*)?$/
 
     header_idx =
       Enum.find_index(lines, fn line ->
@@ -778,12 +810,29 @@ defmodule HalC2.Templates.Scaffold do
         :none
 
       true ->
-        case Regex.run(~r/^("[^"]+"|[A-Za-z0-9_-]+)\s*=/, trimmed) do
-          [_, key] -> {:ok, key}
+        case Regex.run(~r/^("(?:\\.|[^"\\])+"|'[^']+'|[A-Za-z0-9_-]+)\s*=/, trimmed) do
+          [_, raw_key] -> decode_toml_key(raw_key)
           _ -> :none
         end
     end
   end
+
+  defp decode_toml_key("\"" <> _ = quoted) do
+    case JSON.decode(quoted) do
+      {:ok, key} when is_binary(key) -> {:ok, key}
+      _ -> :none
+    end
+  end
+
+  defp decode_toml_key("'" <> rest) do
+    if String.ends_with?(rest, "'") do
+      {:ok, binary_part(rest, 0, byte_size(rest) - 1)}
+    else
+      :none
+    end
+  end
+
+  defp decode_toml_key(bare), do: {:ok, bare}
 
   # sobelow_skip ["Traversal.FileModule"]
   defp collect_regular_files(dir, root) do
@@ -1057,67 +1106,21 @@ defmodule HalC2.Templates.Scaffold do
   end
 
   defp run_cmd(program, args, cd, timeout_ms) do
-    case Executable.find(program) do
-      nil ->
-        {:error, "#{program} is not installed on this machine."}
+    case Command.run(program, args, cd: cd, timeout: timeout_ms, output: :truncate) do
+      {:ok, %{code: code, stdout: stdout, stderr: stderr}} ->
+        combined =
+          case {stdout, stderr} do
+            {"", s} -> s
+            {s, ""} -> s
+            {out, err} -> out <> "\n" <> err
+          end
 
-      exe ->
-        try do
-          port =
-            Port.open({:spawn_executable, String.to_charlist(exe)}, [
-              :binary,
-              :exit_status,
-              :stderr_to_stdout,
-              args: args,
-              cd: cd
-            ])
+        {:ok, {combined, code}}
 
-          os_pid = with {:os_pid, pid} <- Port.info(port, :os_pid), do: pid
-          deadline = System.monotonic_time(:millisecond) + timeout_ms
-          collect_port(port, os_pid, program, deadline, timeout_ms, [])
-        rescue
-          e in ErlangError -> {:error, Exception.message(e)}
-        end
+      {:error, {_reason, msg}} ->
+        {:error, msg}
     end
   end
-
-  defp collect_port(port, os_pid, program, deadline, timeout_ms, output) do
-    receive do
-      {^port, {:data, chunk}} ->
-        collect_port(port, os_pid, program, deadline, timeout_ms, [output, chunk])
-
-      {^port, {:exit_status, code}} ->
-        {:ok, {IO.iodata_to_binary(output), code}}
-    after
-      max(deadline - System.monotonic_time(:millisecond), 0) ->
-        try do
-          Port.close(port)
-        rescue
-          ArgumentError -> :ok
-        end
-
-        kill_os_pid(os_pid)
-        {:error, "#{program} timed out after #{timeout_ms}ms"}
-    end
-  end
-
-  defp kill_os_pid(pid) when is_integer(pid) do
-    case :os.type() do
-      {:win32, _} ->
-        HalC2.Executable.cmd("taskkill", ["/PID", Integer.to_string(pid), "/T", "/F"],
-          stderr_to_stdout: true
-        )
-
-      _ ->
-        HalC2.Executable.cmd("kill", ["-KILL", Integer.to_string(pid)], stderr_to_stdout: true)
-    end
-
-    :ok
-  rescue
-    _ -> :ok
-  end
-
-  defp kill_os_pid(_), do: :ok
 
   defp parse_safe_mise_command(cmd) when is_binary(cmd) do
     case String.split(String.trim(cmd)) do
@@ -1160,25 +1163,47 @@ defmodule HalC2.Templates.Scaffold do
   end
 
   # sobelow_skip ["Traversal.FileModule"]
-  defp rollback(folder, true) do
+  defp rollback(folder, true, _written_files, _git_created?) do
     Paths.remove_tree(folder)
     :ok
   end
 
-  # `claim_folder/2` only returns `created_dir? = false` when `folder` already
-  # existed and was completely empty, so every child inside it was created by us.
+  # When scaffolding into an existing empty folder, remove only the lock file,
+  # `.git` (if `init_repo/1` ran), the files recorded as written by the
+  # scaffolder, and any empty directories those files lived under. Unrecognized
+  # files created outside the scaffolder are preserved.
   # sobelow_skip ["Traversal.FileModule"]
-  defp rollback(folder, false) do
-    case File.ls(folder) do
-      {:ok, entries} ->
-        for entry <- entries do
-          Paths.remove_tree(Path.join(folder, entry))
-        end
+  defp rollback(folder, false, written_files, git_created?) do
+    release_scaffold_lock(folder)
 
-      {:error, _} ->
-        :ok
+    if git_created? do
+      Paths.remove_tree(Path.join(folder, ".git"))
     end
 
+    Enum.each(written_files, fn rel ->
+      _ = File.rm(Path.join(folder, rel))
+    end)
+
+    written_files
+    |> Enum.flat_map(&ancestor_rel_dirs/1)
+    |> Enum.uniq()
+    |> Enum.sort_by(fn rel -> -length(Path.split(rel)) end)
+    |> Enum.each(fn rel_dir ->
+      _ = File.rmdir(Path.join(folder, rel_dir))
+    end)
+
     :ok
+  end
+
+  defp ancestor_rel_dirs(rel) do
+    case Path.dirname(rel) do
+      "." ->
+        []
+
+      dir ->
+        dir
+        |> Path.split()
+        |> Enum.scan(fn seg, acc -> Path.join(acc, seg) end)
+    end
   end
 end

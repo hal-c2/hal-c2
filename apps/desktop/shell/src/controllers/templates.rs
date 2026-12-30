@@ -67,6 +67,10 @@ impl CatalogState {
     }
 
     pub fn open_for(&mut self, env_id: &str, env_label: &str, preselect: Option<&str>) {
+        if self.environment_id != env_id {
+            self.templates.clear();
+            self.selected_id.clear();
+        }
         self.open = true;
         self.environment_id = env_id.to_owned();
         self.environment_label = env_label.to_owned();
@@ -210,6 +214,7 @@ pub struct AppTemplates {
     active: bool,
     state: CatalogState,
     list_generation: u64,
+    dialog_session: u64,
     pending_created: Option<PendingCreated>,
 }
 
@@ -221,6 +226,7 @@ impl Controller for AppTemplates {
             active: false,
             state: CatalogState::new(),
             list_generation: 0,
+            dialog_session: 0,
             pending_created: None,
         }
     }
@@ -265,6 +271,7 @@ impl Controller for AppTemplates {
             }
             "templates.close" => {
                 self.list_generation = self.list_generation.wrapping_add(1);
+                self.dialog_session = self.dialog_session.wrapping_add(1);
                 self.state.close();
                 self.publish(engine);
                 true
@@ -291,6 +298,11 @@ impl Controller for AppTemplates {
                 if (env_hint.is_some() || self.state.environment_id.is_empty())
                     && let Some((env_id, label)) = resolve_environment(engine, env_hint)
                 {
+                    if self.state.environment_id != env_id {
+                        self.dialog_session = self.dialog_session.wrapping_add(1);
+                        self.state.templates.clear();
+                        self.state.selected_id.clear();
+                    }
                     self.state.environment_id = env_id;
                     self.state.environment_label = label;
                 }
@@ -302,6 +314,11 @@ impl Controller for AppTemplates {
                 if (env_hint.is_some() || self.state.environment_id.is_empty())
                     && let Some((env_id, label)) = resolve_environment(engine, env_hint)
                 {
+                    if self.state.environment_id != env_id {
+                        self.dialog_session = self.dialog_session.wrapping_add(1);
+                        self.state.templates.clear();
+                        self.state.selected_id.clear();
+                    }
                     self.state.environment_id = env_id;
                     self.state.environment_label = label;
                 }
@@ -331,6 +348,10 @@ impl AppTemplates {
         self.bridge.publish(engine, KEY, self.state.to_json());
     }
 
+    fn is_active_session(&self, session: u64, env_id: &str) -> bool {
+        self.state.open && self.dialog_session == session && self.state.environment_id == env_id
+    }
+
     fn open_dialog(&mut self, engine: &Engine, env_hint: Option<&str>, preselect: Option<&str>) {
         let Some((env_id, label)) = resolve_environment(engine, env_hint) else {
             controller::with::<Toasts, _>(engine, |t, e| {
@@ -342,6 +363,7 @@ impl AppTemplates {
             });
             return;
         };
+        self.dialog_session = self.dialog_session.wrapping_add(1);
         self.state.open_for(&env_id, &label, preselect);
         self.publish(engine);
         self.fetch_list(engine, false);
@@ -388,6 +410,8 @@ impl AppTemplates {
                         }
                         Err(err) => {
                             c.state.loading = false;
+                            c.state.templates.clear();
+                            c.state.selected_id.clear();
                             c.state.error = err.message;
                         }
                     }
@@ -435,6 +459,8 @@ impl AppTemplates {
         self.state.clear_pending_unsigned();
         self.publish(engine);
 
+        let session = self.dialog_session;
+        let expected_env = env_id.clone();
         let me = self.me.clone();
         mc.call(
             &env_id,
@@ -443,6 +469,10 @@ impl AppTemplates {
             Box::new(move |engine, result| {
                 me.run(engine, |c, engine| {
                     c.state.installing = false;
+                    if !c.is_active_session(session, &expected_env) {
+                        c.publish(engine);
+                        return;
+                    }
                     match result {
                         Ok(value) => {
                             let id = value
@@ -528,6 +558,8 @@ impl AppTemplates {
         self.state.error.clear();
         self.publish(engine);
 
+        let session = self.dialog_session;
+        let expected_env = env_id.clone();
         let template_id = id.to_owned();
         let me = self.me.clone();
         mc.call(
@@ -537,6 +569,10 @@ impl AppTemplates {
             Box::new(move |engine, result| {
                 me.run(engine, |c, engine| {
                     c.state.installing = false;
+                    if !c.is_active_session(session, &expected_env) {
+                        c.publish(engine);
+                        return;
+                    }
                     match result {
                         Ok(_) => {
                             controller::with::<Toasts, _>(engine, |t, e| {
@@ -639,6 +675,7 @@ impl AppTemplates {
         self.state.error.clear();
         self.publish(engine);
 
+        let session = self.dialog_session;
         let me = self.me.clone();
         let env_for_cb = env_id.clone();
         mc.call(
@@ -648,6 +685,7 @@ impl AppTemplates {
             Box::new(move |engine, result| {
                 me.run(engine, |c, engine| {
                     c.state.creating = false;
+                    let active_session = c.is_active_session(session, &env_for_cb);
                     match result {
                         Ok(value) => {
                             let project_id = value
@@ -686,7 +724,9 @@ impl AppTemplates {
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_owned);
 
-                            c.state.close();
+                            if active_session {
+                                c.state.close();
+                            }
                             c.publish(engine);
 
                             if let Some(warning) = failed_bootstrap.or(commit_error) {
@@ -727,10 +767,12 @@ impl AppTemplates {
                             }
                         }
                         Err(err) => {
-                            c.state.error = err.message.clone();
-                            controller::with::<Toasts, _>(engine, |t, e| {
-                                t.error(e, "Could not create app", &err.message);
-                            });
+                            if active_session {
+                                c.state.error = err.message.clone();
+                                controller::with::<Toasts, _>(engine, |t, e| {
+                                    t.error(e, "Could not create app", &err.message);
+                                });
+                            }
                             c.publish(engine);
                         }
                     }
@@ -881,6 +923,25 @@ mod tests {
             }
         });
         assert_eq!(install_passed_over_reason(&normal_install), None);
+    }
+
+    #[test]
+    fn open_for_clears_stale_catalog_when_environment_changes() {
+        let mut state = CatalogState::new();
+        state.open_for("env-a", "Env A", None);
+        state.apply_list(vec![sample_entry(
+            "desktop-app",
+            "desktop",
+            "Desktop App",
+            &[],
+        )]);
+        assert_eq!(state.templates.len(), 1);
+        assert_eq!(state.selected_id, "desktop-app");
+
+        state.open_for("env-b", "Env B", None);
+        assert!(state.templates.is_empty());
+        assert!(state.selected_id.is_empty());
+        assert_eq!(state.environment_id, "env-b");
     }
 
     #[test]

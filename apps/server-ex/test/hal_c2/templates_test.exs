@@ -670,6 +670,123 @@ defmodule HalC2.TemplatesTest do
     assert File.ls!(owned_empty) == []
   end
 
+  @tag :tmp_dir
+  test "default folder claim skips registered project roots even if deleted on disk" do
+    root = HalC2.NewProjects.root()
+    first = Path.join(root, "ghost-app")
+    File.mkdir_p!(first)
+
+    assert {:ok, _} =
+             Projects.mutate(%{
+               "type" => "project.create",
+               "projectId" => "p-ghost",
+               "title" => "Ghost App",
+               "workspaceRoot" => first
+             })
+
+    File.rm_rf!(first)
+    refute File.exists?(first)
+
+    assert {:ok, res} =
+             Rpc.handle("templates.createApp", %{
+               "templateId" => "desktop-app",
+               "name" => "Ghost App",
+               "runBootstrap" => false
+             })
+
+    assert res["workspaceRoot"] == Path.join(root, "ghost-app-2")
+    assert File.exists?(Path.join(res["workspaceRoot"], "mise.toml"))
+    refute File.exists?(first)
+  end
+
+  @tag :tmp_dir
+  test "rejects template files containing .git segments, escapes Elixir interpolation, and handles TOML edge cases",
+       %{dir: dir} do
+    # 1. Slug validation rejects trailing newline
+    refute HalC2.Templates.Package.valid_slug?("my-template\n")
+
+    # 2. Manual template containing a .GIT path is rejected before writing files
+    manual_dir = Path.join(Templates.templates_dir(), "bad-git-tpl")
+    File.mkdir_p!(Path.join(manual_dir, "files/.GIT"))
+    File.write!(Path.join(manual_dir, "files/README.md"), "# Should not be copied\n")
+    File.write!(Path.join(manual_dir, "files/.GIT/config"), "[core]\n")
+
+    File.write!(
+      Path.join(manual_dir, "template.json"),
+      JSON.encode!(%{
+        "schemaVersion" => 1,
+        "id" => "bad-git-tpl",
+        "name" => "Bad Git Template",
+        "version" => "1.0.0",
+        "description" => "Contains a .GIT folder.",
+        "category" => "other",
+        "stack" => %{"summary" => "Test"},
+        "filesDir" => "files"
+      })
+    )
+
+    assert {:ok, _} = Rpc.handle("templates.rescan", %{})
+
+    target = Path.join(dir, "tpl-git-reject")
+    File.mkdir_p!(target)
+
+    assert {:error, %{"_tag" => "TemplateCreateError", "message" => git_msg}} =
+             Rpc.handle("templates.createApp", %{
+               "templateId" => "bad-git-tpl",
+               "name" => "Bad Git App",
+               "directory" => target,
+               "runBootstrap" => false
+             })
+
+    assert git_msg =~ ".git"
+    assert File.ls!(target) == []
+
+    # 3. Elixir .ex files escape backslashes, double quotes, and #{ interpolation
+    ex_target = Path.join(dir, "tpl-ex-esc")
+    File.mkdir_p!(ex_target)
+
+    assert {:ok, _} =
+             Rpc.handle("templates.createApp", %{
+               "templateId" => "hal-c2-plugin",
+               "name" => ~S[My "#{System.halt()}" \ App],
+               "directory" => ex_target,
+               "runBootstrap" => false
+             })
+
+    plugin_ex = File.read!(Path.join(ex_target, "mc/plugin.ex"))
+    assert {:ok, _ast} = Code.string_to_quoted(plugin_ex)
+    assert plugin_ex =~ ~S[\"\#{System.halt()}\" \\ App]
+
+    # 4. TOML merge: array-table boundary, quoted vs bare key deduplication, top-level key preservation
+    toml = """
+    min_version = "2024.1.0"
+
+    [tools]
+    "erlang" = "29.0"
+    'elixir' = "1.20.2"
+
+    [[hooks]]
+    name = "postinstall"
+    """
+
+    merged =
+      toml
+      |> HalC2.Templates.Scaffold.merge_toml_section("tools", %{
+        "erlang" => "28.0",
+        "elixir" => "1.19.0",
+        "rust" => "stable"
+      })
+      |> HalC2.Templates.Scaffold.merge_toml_section("settings", %{"experimental" => true})
+
+    # Top-level min_version remains before any [section] header
+    assert String.starts_with?(merged, ~s(min_version = "2024.1.0"))
+    # Quoted existing keys are not duplicated; new key inserted before [[hooks]]
+    assert length(Regex.scan(~r/"?erlang"?\s*=/, merged)) == 1
+    assert length(Regex.scan(~r/'?elixir'?\s*=/, merged)) == 1
+    assert merged =~ ~r/rust = "stable"\n\n\[\[hooks\]\]/
+    assert merged =~ "[settings]\nexperimental = true"
+  end
+
   defp start_zip_server(bytes) do
     test = self()
 

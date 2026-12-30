@@ -44,24 +44,61 @@ Dialog {
         onInvoked: dialog.reject()
     }
 
-    function resetOptionDefaults(tpl) {
-        const defaults = {};
+    function defaultForOption(opt) {
+        if (opt.default !== undefined && opt.default !== null)
+            return opt.default;
+        if (opt.type === "boolean")
+            return false;
+        if (opt.type === "choice" && (opt.choices ?? []).length > 0)
+            return opt.choices[0].value;
+        return "";
+    }
+
+    function optionValueIsValid(opt, value) {
+        if (value === undefined || value === null)
+            return false;
+        if (opt.type === "boolean")
+            return typeof value === "boolean";
+        if (opt.type === "choice") {
+            const choices = opt.choices ?? [];
+            for (let i = 0; i < choices.length; i++) {
+                if (choices[i].value === value)
+                    return true;
+            }
+            return false;
+        }
+        return typeof value === "string";
+    }
+
+    function resetOptionDefaults(tpl, preserveExisting) {
+        const next = {};
         const opts = tpl?.options ?? [];
+        const current = preserveExisting === true ? (optionValues ?? {}) : {};
         for (let i = 0; i < opts.length; i++) {
             const opt = opts[i];
             const key = opt.key ?? opt.id;
             if (!key)
                 continue;
-            if (opt.default !== undefined && opt.default !== null)
-                defaults[key] = opt.default;
-            else if (opt.type === "boolean")
-                defaults[key] = false;
-            else if (opt.type === "choice" && (opt.choices ?? []).length > 0)
-                defaults[key] = opt.choices[0].value;
+            if (preserveExisting === true && Object.prototype.hasOwnProperty.call(current, key) && optionValueIsValid(opt, current[key]))
+                next[key] = current[key];
             else
-                defaults[key] = "";
+                next[key] = defaultForOption(opt);
         }
-        optionValues = defaults;
+        const prev = optionValues ?? {};
+        const nextKeys = Object.keys(next);
+        const prevKeys = Object.keys(prev);
+        let changed = nextKeys.length !== prevKeys.length;
+        if (!changed) {
+            for (let i = 0; i < nextKeys.length; i++) {
+                const k = nextKeys[i];
+                if (!Object.prototype.hasOwnProperty.call(prev, k) || prev[k] !== next[k]) {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if (changed)
+            optionValues = next;
     }
 
     function setOptionValue(key, value) {
@@ -100,7 +137,7 @@ Dialog {
                 nameField.text = "";
                 promptArea.text = "";
                 lastTemplateId = selectedTemplate?.id ?? "";
-                resetOptionDefaults(selectedTemplate);
+                resetOptionDefaults(selectedTemplate, false);
                 open();
             }
         } else if (opened) {
@@ -113,7 +150,9 @@ Dialog {
         const nextId = selectedTemplate?.id ?? "";
         if (nextId !== lastTemplateId) {
             lastTemplateId = nextId;
-            resetOptionDefaults(selectedTemplate);
+            resetOptionDefaults(selectedTemplate, false);
+        } else {
+            resetOptionDefaults(selectedTemplate, true);
         }
     }
     onRejected: Shell.dispatch("templates.close")

@@ -25,7 +25,10 @@ if [ -f web/package.json ]; then pnpm --dir web install; fi
 description = "Run backend and web checks"
 run = """
 set -e
-if [ -f mix.exs ]; then mix format --check-formatted && mix test; fi
+if [ -f mix.exs ]; then
+  mix format --check-formatted
+  mix test
+fi
 if [ -f web/package.json ]; then pnpm --dir web test; fi
 """
 

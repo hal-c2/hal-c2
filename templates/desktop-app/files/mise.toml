@@ -24,7 +24,10 @@ if [ -f mix.exs ]; then mix deps.get; fi
 description = "Run formatting, tests, and Ljós UI checks"
 run = """
 set -e
-if [ -f mix.exs ]; then mix format --check-formatted && mix test; fi
+if [ -f mix.exs ]; then
+  mix format --check-formatted
+  mix test
+fi
 if command -v ljos >/dev/null 2>&1 && [ -f ui/Main.ljos ]; then ljos check ui/Main.ljos; fi
 """
 

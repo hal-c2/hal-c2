@@ -205,8 +205,10 @@ When an app is scaffolded, HAL-C2:
 ### File interpolation
 
 Any UTF-8 text file under `files/` can use `{{variable}}` placeholders,
-replaced automatically when an app is created (and automatically escaped for
-quoted strings in `.json`, `.qml`, `.ljos`, `.js`, and `.ts` files):
+replaced automatically when an app is created. Inside double-quoted string
+literals in `.json`, `.qml`, `.ljos`, `.js`, `.ts`, `.ex`, and `.exs` files,
+placeholders are escaped for double-quoted string contents (use double quotes
+rather than single quotes when embedding placeholders in strings):
 
 - `{{appName}}` — Human-readable app name (for example `Acme Ledger`)
 - `{{appSlug}}` — Filesystem/URL slug (`acme-ledger`)

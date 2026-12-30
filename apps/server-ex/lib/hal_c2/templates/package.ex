@@ -8,8 +8,8 @@ defmodule HalC2.Templates.Package do
   """
 
   @schema_version 1
-  @slug ~r/^[a-z][a-z0-9-]*$/
-  @rel_path ~r/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w.\/-]+$/
+  @slug ~r/\A[a-z][a-z0-9-]*\z/
+  @rel_path ~r/\A(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w.\/-]+\z/
   @categories ~w(starter desktop web plugin business communications other)
   @max_slug 64
   @max_path 240

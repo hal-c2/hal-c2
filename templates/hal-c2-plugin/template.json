@@ -24,7 +24,7 @@
     "tasks": {
       "setup": "mise install && mise skills sync",
       "check": "mix format --check-formatted && elixir -e 'Code.compile_file(\"mc/plugin.ex\")'",
-      "package": "rm -rf .dist && mkdir -p .dist/{{appSlug}} && cp -R plugin.json mc ui .dist/{{appSlug}}/ && (cd .dist && zip -r ../{{appSlug}}.zip {{appSlug}})"
+      "package": "rm -rf .dist {{appSlug}}.zip && mkdir -p .dist/{{appSlug}} && cp -R plugin.json mc .dist/{{appSlug}}/ && ([ ! -d ui ] || cp -R ui .dist/{{appSlug}}/) && (cd .dist && zip -r ../{{appSlug}}.zip {{appSlug}})"
     },
     "skills": {
       "phased-delivery": "github:olafura/skills",

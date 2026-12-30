@@ -35,4 +35,11 @@ IO.puts("Plugin OK: #{manifest["id"]} v#{manifest["version"]} (#{length(mc_files
 
 [tasks.package]
 description = "Package plugin into {{appSlug}}.zip with a top-level {{appSlug}}/ directory"
-run = "rm -rf .dist && mkdir -p .dist/{{appSlug}} && cp -R plugin.json mc ui .dist/{{appSlug}}/ && (cd .dist && zip -r ../{{appSlug}}.zip {{appSlug}})"
+run = """
+set -e
+rm -rf .dist {{appSlug}}.zip
+mkdir -p .dist/{{appSlug}}
+cp -R plugin.json mc .dist/{{appSlug}}/
+if [ -d ui ]; then cp -R ui .dist/{{appSlug}}/; fi
+(cd .dist && zip -r ../{{appSlug}}.zip {{appSlug}})
+"""
