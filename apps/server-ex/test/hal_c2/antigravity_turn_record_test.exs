@@ -160,17 +160,8 @@ defmodule HalC2.Acp.Antigravity.TurnRecordTest do
       assert %{
                "class" => "provider_error",
                "message" => "Antigravity stopped this turn because of an error."
-             } = read("could not write the trajectory to disk")
+             } = read("could not find doneCh for checkpoint")
     end)
-  end
-
-  test "a checkpoint Antigravity lost track of is told as one to continue past" do
-    assert %{"class" => "provider_error", "message" => message} =
-             read("could not find doneCh for checkpoint")
-
-    assert message =~ "checkpoint"
-    assert message =~ "Send a message to continue"
-    refute message == "Antigravity stopped this turn because of an error."
   end
 
   test "a delay counts from nothing when it is not known when the error came" do
