@@ -427,14 +427,26 @@ defmodule HalC2.TemplatesTest do
       refute File.exists?(into)
     end
 
+    collision_manifest =
+      JSON.encode!(%{
+        "schemaVersion" => 1,
+        "id" => "col-tpl",
+        "name" => "Collision",
+        "version" => "1.0.0",
+        "description" => "File/dir collision fixture",
+        "stack" => %{"summary" => "Elixir"}
+      })
+
     collision_zip =
       build_zip([
+        {"col-tpl/template.json", collision_manifest},
         {"col-tpl/foo", "regular file"},
         {"col-tpl/foo/bar.txt", "nested under file"}
       ])
 
     into = Path.join(dir, "collision-out")
-    assert {:error, _reason} = HalC2.Templates.Zip.unpack(collision_zip, into)
+    assert {:error, reason} = HalC2.Templates.Zip.unpack(collision_zip, into)
+    assert reason =~ "Could not unpack col-tpl/foo/bar.txt"
     refute File.exists?(into)
   end
 
@@ -600,6 +612,115 @@ defmodule HalC2.TemplatesTest do
     # Unknown / already-consumed attachment returns TemplateInstallError
     assert {:error, %{"_tag" => "TemplateInstallError"}} =
              Rpc.handle("templates.install", %{"attachmentId" => attachment_id})
+  end
+
+  @tag :tmp_dir
+  test "rejects symlinked filesDir (default and custom) at load time and before scaffolding",
+       %{dir: dir} do
+    secret_dir = Path.join(dir, "secrets")
+    File.mkdir_p!(secret_dir)
+    File.write!(Path.join(secret_dir, "signing-key"), "TOP_SECRET")
+
+    # 1. Default `files` is a symlink pointing outside the template package
+    default_link_tpl = Path.join(Templates.templates_dir(), "symlink-default")
+    File.mkdir_p!(default_link_tpl)
+
+    File.write!(
+      Path.join(default_link_tpl, "template.json"),
+      JSON.encode!(bundled_override_manifest("symlink-default", "1.0.0", "Symlink Default"))
+    )
+
+    File.ln_s!(secret_dir, Path.join(default_link_tpl, "files"))
+    assert {:error, _, reason, _} = HalC2.Templates.Package.read(default_link_tpl)
+    assert reason =~ "Symlinks"
+
+    # 2. Custom `filesDir` with a symlinked intermediate directory
+    custom_link_tpl = Path.join(Templates.templates_dir(), "symlink-custom")
+    File.mkdir_p!(custom_link_tpl)
+
+    File.write!(
+      Path.join(custom_link_tpl, "template.json"),
+      JSON.encode!(
+        Map.put(
+          bundled_override_manifest("symlink-custom", "1.0.0", "Symlink Custom"),
+          "filesDir",
+          "nested/assets"
+        )
+      )
+    )
+
+    File.mkdir_p!(Path.join(secret_dir, "assets"))
+    File.ln_s!(secret_dir, Path.join(custom_link_tpl, "nested"))
+    assert {:error, _, reason, _} = HalC2.Templates.Package.read(custom_link_tpl)
+    assert reason =~ "Symlinks"
+
+    # 3. Valid package whose `files` dir is replaced with a symlink after load
+    swapped_tpl = Path.join(Templates.templates_dir(), "swapped-after-load")
+    files_dir = Path.join(swapped_tpl, "files")
+    File.mkdir_p!(files_dir)
+    File.write!(Path.join(files_dir, "hello.txt"), "safe")
+
+    File.write!(
+      Path.join(swapped_tpl, "template.json"),
+      JSON.encode!(bundled_override_manifest("swapped-after-load", "1.0.0", "Swapped"))
+    )
+
+    assert {:ok, manifest, _rev} = HalC2.Templates.Package.read(swapped_tpl)
+    File.rm_rf!(files_dir)
+    File.ln_s!(secret_dir, files_dir)
+
+    target = Path.join(dir, "swapped-out")
+
+    assert {:error, reason} =
+             HalC2.Templates.Scaffold.create(
+               %{manifest: manifest, dir: swapped_tpl, bundled?: false},
+               %{
+                 "name" => "Swapped App",
+                 "directory" => target,
+                 "runBootstrap" => false
+               }
+             )
+
+    assert reason =~ "Symlinks"
+    refute File.exists?(Path.join(target, "signing-key"))
+  end
+
+  @tag :tmp_dir
+  test "rejects symlinked explicit target directory and world-writable non-sticky ancestors",
+       %{dir: dir} do
+    real_dir = Path.join(dir, "real-empty")
+    File.mkdir_p!(real_dir)
+    symlink_target = Path.join(dir, "link-target")
+    File.ln_s!(real_dir, symlink_target)
+
+    assert {:error, %{"_tag" => "TemplateCreateError", "message" => msg}} =
+             Templates.handle("createApp", %{
+               "templateId" => "desktop-app",
+               "name" => "Link Target",
+               "directory" => symlink_target,
+               "runBootstrap" => false
+             })
+
+    assert msg =~ "symbolic link"
+
+    shared_dir = Path.join(dir, "shared-777")
+    File.mkdir_p!(shared_dir)
+    File.chmod!(shared_dir, 0o777)
+
+    on_exit(fn -> File.chmod(shared_dir, 0o755) end)
+
+    shared_target = Path.join(shared_dir, "app")
+
+    assert {:error, %{"_tag" => "TemplateCreateError", "message" => msg}} =
+             Templates.handle("createApp", %{
+               "templateId" => "desktop-app",
+               "name" => "Shared Target",
+               "directory" => shared_target,
+               "runBootstrap" => false
+             })
+
+    assert msg =~ "world-writable"
+    refute File.exists?(shared_target)
   end
 
   @tag :tmp_dir

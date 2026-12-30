@@ -610,19 +610,43 @@ defmodule HalC2.Templates.Package do
   defp validate_choice_item(_, key),
     do: {:error, "Choice option #{key} choices must have non-empty value and label."}
 
+  @doc false
+  # sobelow_skip ["Traversal.FileModule"]
+  def safe_subdir(dir, rel) when is_binary(dir) and is_binary(rel) do
+    with :ok <- check_rel_path(rel, "filesDir"),
+         {:ok, full} <- resolve_inside(dir, rel) do
+      case File.lstat(full) do
+        {:ok, %File.Stat{type: :directory}} ->
+          {:ok, full}
+
+        {:ok, %File.Stat{type: :symlink}} ->
+          {:error, "Symlinks inside template packages are not allowed."}
+
+        _ ->
+          {:error, "filesDir #{inspect(rel)} does not exist in template package."}
+      end
+    end
+  end
+
   # sobelow_skip ["Traversal.FileModule"]
   defp opt_files_dir(nil, dir) do
     default = Path.join(dir, "files")
-    if File.dir?(default), do: {:ok, "files"}, else: {:ok, nil}
+
+    case File.lstat(default) do
+      {:ok, %File.Stat{type: :symlink}} ->
+        {:error, "Symlinks inside template packages are not allowed."}
+
+      {:ok, %File.Stat{type: :directory}} ->
+        {:ok, "files"}
+
+      _ ->
+        {:ok, nil}
+    end
   end
 
   defp opt_files_dir(path, dir) when is_binary(path) do
-    with :ok <- check_rel_path(path, "filesDir") do
-      full = Path.join(dir, path)
-
-      if File.dir?(full),
-        do: {:ok, path},
-        else: {:error, "filesDir #{inspect(path)} does not exist in template package."}
+    with {:ok, _full} <- safe_subdir(dir, path) do
+      {:ok, path}
     end
   end
 

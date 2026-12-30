@@ -72,6 +72,9 @@ impl CatalogState {
             self.selected_id.clear();
         }
         self.open = true;
+        self.loading = false;
+        self.installing = false;
+        self.creating = false;
         self.environment_id = env_id.to_owned();
         self.environment_label = env_label.to_owned();
         self.error.clear();
@@ -84,6 +87,9 @@ impl CatalogState {
 
     pub fn close(&mut self) {
         self.open = false;
+        self.loading = false;
+        self.installing = false;
+        self.creating = false;
         self.error.clear();
         self.pending_unsigned_url.clear();
         self.pending_unsigned_message.clear();
@@ -468,10 +474,10 @@ impl AppTemplates {
             Json::Object(rpc_input),
             Box::new(move |engine, result| {
                 me.run(engine, |c, engine| {
-                    c.state.installing = false;
-                    if !c.is_active_session(session, &expected_env) {
-                        c.publish(engine);
-                        return;
+                    let active_session = c.is_active_session(session, &expected_env);
+                    let same_open_env = c.state.open && c.state.environment_id == expected_env;
+                    if active_session {
+                        c.state.installing = false;
                     }
                     match result {
                         Ok(value) => {
@@ -488,7 +494,7 @@ impl AppTemplates {
                                 .unwrap_or(&id)
                                 .to_owned();
                             let passed_over_reason = install_passed_over_reason(&value);
-                            if !id.is_empty() {
+                            if active_session && !id.is_empty() {
                                 c.state.selected_id = id;
                             }
                             if let Some(reason) = passed_over_reason {
@@ -521,21 +527,29 @@ impl AppTemplates {
                                     );
                                 });
                             }
-                            c.fetch_list(engine, false);
+                            if same_open_env {
+                                c.fetch_list(engine, false);
+                            } else if active_session {
+                                c.publish(engine);
+                            }
                         }
                         Err(err) => {
                             let is_unsigned = err.detail.get("_tag").and_then(Json::as_str)
                                 == Some("TemplateUnsigned");
-                            if is_unsigned && let Some(url) = url_for_prompt {
+                            if active_session && is_unsigned && let Some(url) = url_for_prompt {
                                 c.state.pending_unsigned_url = url;
                                 c.state.pending_unsigned_message = err.message;
                             } else {
-                                c.state.error = err.message.clone();
+                                if active_session {
+                                    c.state.error = err.message.clone();
+                                }
                                 controller::with::<Toasts, _>(engine, |t, e| {
                                     t.error(e, "Template install failed", &err.message);
                                 });
                             }
-                            c.publish(engine);
+                            if active_session {
+                                c.publish(engine);
+                            }
                         }
                     }
                 });
@@ -568,10 +582,10 @@ impl AppTemplates {
             json!({ "id": template_id }),
             Box::new(move |engine, result| {
                 me.run(engine, |c, engine| {
-                    c.state.installing = false;
-                    if !c.is_active_session(session, &expected_env) {
-                        c.publish(engine);
-                        return;
+                    let active_session = c.is_active_session(session, &expected_env);
+                    let same_open_env = c.state.open && c.state.environment_id == expected_env;
+                    if active_session {
+                        c.state.installing = false;
                     }
                     match result {
                         Ok(_) => {
@@ -585,14 +599,20 @@ impl AppTemplates {
                                     3500,
                                 );
                             });
-                            c.fetch_list(engine, false);
+                            if same_open_env {
+                                c.fetch_list(engine, false);
+                            } else if active_session {
+                                c.publish(engine);
+                            }
                         }
                         Err(err) => {
-                            c.state.error = err.message.clone();
+                            if active_session {
+                                c.state.error = err.message.clone();
+                                c.publish(engine);
+                            }
                             controller::with::<Toasts, _>(engine, |t, e| {
                                 t.error(e, "Could not remove template", &err.message);
                             });
-                            c.publish(engine);
                         }
                     }
                 });
@@ -684,8 +704,10 @@ impl AppTemplates {
             Json::Object(rpc_input),
             Box::new(move |engine, result| {
                 me.run(engine, |c, engine| {
-                    c.state.creating = false;
                     let active_session = c.is_active_session(session, &env_for_cb);
+                    if active_session {
+                        c.state.creating = false;
+                    }
                     match result {
                         Ok(value) => {
                             let project_id = value
@@ -769,11 +791,11 @@ impl AppTemplates {
                         Err(err) => {
                             if active_session {
                                 c.state.error = err.message.clone();
-                                controller::with::<Toasts, _>(engine, |t, e| {
-                                    t.error(e, "Could not create app", &err.message);
-                                });
+                                c.publish(engine);
                             }
-                            c.publish(engine);
+                            controller::with::<Toasts, _>(engine, |t, e| {
+                                t.error(e, "Could not create app", &err.message);
+                            });
                         }
                     }
                 });

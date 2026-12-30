@@ -16,8 +16,11 @@ defmodule HalC2.Templates.Scaffold do
        build instructions.
   """
 
+  import Bitwise, only: [band: 2]
+
   alias HalC2.{Command, Executable, NewProjects, Paths, Projects}
   alias HalC2.Orchestration.UserFacingErrors
+  alias HalC2.Templates.Package
 
   @max_name 120
   @max_error 200
@@ -432,9 +435,17 @@ defmodule HalC2.Templates.Scaffold do
     |> Stream.reject(&(&1 in taken))
     |> Enum.find_value(fn folder ->
       case File.mkdir(folder) do
-        :ok -> {:ok, folder, true}
-        {:error, :eexist} -> nil
-        {:error, reason} -> {:error, "Could not create project folder: #{inspect(reason)}"}
+        :ok ->
+          case lock_claimed_dir(folder, true) do
+            {:ok, _, _} = ok -> ok
+            {:error, _} -> nil
+          end
+
+        {:error, :eexist} ->
+          nil
+
+        {:error, reason} ->
+          {:error, "Could not create project folder: #{inspect(reason)}"}
       end
     end) || {:error, "Could not create a folder for #{name}."}
   rescue
@@ -452,7 +463,8 @@ defmodule HalC2.Templates.Scaffold do
         claim_folder(name, nil)
 
       true ->
-        with {:ok, expanded} <- Projects.validate_new_folder(dir) do
+        with {:ok, expanded} <- Projects.validate_new_folder(dir),
+             :ok <- check_explicit_ancestors(expanded) do
           claim_validated_folder(expanded)
         end
     end
@@ -461,21 +473,47 @@ defmodule HalC2.Templates.Scaffold do
   defp claim_folder(_name, _), do: {:error, "directory must be a path string."}
 
   # sobelow_skip ["Traversal.FileModule"]
+  defp check_explicit_ancestors(expanded) do
+    if shared_replaceable_ancestor?(Path.dirname(expanded)) do
+      {:error,
+       "Refusing to scaffold into #{expanded} because an ancestor directory is world-writable without the sticky bit."}
+    else
+      :ok
+    end
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp shared_replaceable_ancestor?(dir) do
+    case File.stat(dir) do
+      {:ok, %File.Stat{type: :directory, mode: mode}}
+      when is_integer(mode) and band(mode, 0o002) != 0 and band(mode, 0o1000) == 0 ->
+        true
+
+      _ ->
+        parent = Path.dirname(dir)
+        if parent == dir, do: false, else: shared_replaceable_ancestor?(parent)
+    end
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
   defp claim_validated_folder(expanded) do
-    case File.stat(expanded) do
+    case File.lstat(expanded) do
       {:error, :enoent} ->
         with :ok <- File.mkdir_p(Path.dirname(expanded)),
              :ok <- File.mkdir(expanded) do
-          {:ok, expanded, true}
+          lock_claimed_dir(expanded, true)
         else
           {:error, reason} ->
             {:error, "Could not create directory #{expanded}: #{inspect(reason)}"}
         end
 
+      {:ok, %File.Stat{type: :symlink}} ->
+        {:error, "Target path #{expanded} must not be a symbolic link."}
+
       {:ok, %File.Stat{type: :directory}} ->
         case File.ls(expanded) do
           {:ok, []} ->
-            claim_existing_empty_dir(expanded)
+            lock_claimed_dir(expanded, false)
 
           {:ok, _} ->
             {:error, "Target directory #{expanded} already exists and is not empty."}
@@ -493,7 +531,7 @@ defmodule HalC2.Templates.Scaffold do
   end
 
   # sobelow_skip ["Traversal.FileModule"]
-  defp claim_existing_empty_dir(expanded) do
+  defp lock_claimed_dir(expanded, created_dir?) do
     lock_path = Path.join(expanded, @scaffold_lock)
 
     case File.open(lock_path, [:write, :exclusive]) do
@@ -502,7 +540,7 @@ defmodule HalC2.Templates.Scaffold do
 
         case File.ls(expanded) do
           {:ok, [@scaffold_lock]} ->
-            {:ok, expanded, false}
+            {:ok, expanded, created_dir?}
 
           {:ok, _} ->
             File.rm(lock_path)
@@ -537,8 +575,10 @@ defmodule HalC2.Templates.Scaffold do
           {:ok, [], MapSet.new()}
 
         rel_dir ->
-          src_root = Path.join(template_dir, rel_dir)
-          copy_template_tree(src_root, folder, vars)
+          case Package.safe_subdir(template_dir, rel_dir) do
+            {:ok, src_root} -> copy_template_tree(src_root, folder, vars)
+            {:error, reason} -> {:error, reason, []}
+          end
       end
 
     case files_from_template do
@@ -559,13 +599,21 @@ defmodule HalC2.Templates.Scaffold do
                 target = Path.join(folder, rel)
 
                 with :ok <- File.mkdir_p(Path.dirname(target)),
-                     :ok <- File.write(target, content) do
+                     :ok <- write_exclusive_file(target, content) do
                   {:cont, {:ok, [rel | acc]}}
                 else
-                  {:error, reason} ->
+                  {:error, :created, reason} ->
                     {:halt,
                      {:error, "Could not write #{rel}: #{inspect(reason)}",
                       Enum.reverse([rel | acc])}}
+
+                  {:error, :not_created, reason} ->
+                    {:halt,
+                     {:error, "Could not write #{rel}: #{inspect(reason)}", Enum.reverse(acc)}}
+
+                  {:error, reason} ->
+                    {:halt,
+                     {:error, "Could not write #{rel}: #{inspect(reason)}", Enum.reverse(acc)}}
                 end
               end)
 
@@ -599,7 +647,7 @@ defmodule HalC2.Templates.Scaffold do
               with :ok <- File.mkdir_p(Path.dirname(dst)),
                    {:ok, raw} <- File.read(src),
                    out = if(String.valid?(raw), do: render_for_path(rel, raw, vars), else: raw),
-                   :ok <- File.write(dst, out) do
+                   :ok <- write_exclusive_file(dst, out) do
                 ph_next =
                   if String.valid?(raw) and String.contains?(raw, "{{optionInstructions}}"),
                     do: MapSet.put(ph_acc, rel),
@@ -607,10 +655,20 @@ defmodule HalC2.Templates.Scaffold do
 
                 {:cont, {:ok, [rel | acc], ph_next}}
               else
-                {:error, reason} ->
+                {:error, :created, reason} ->
                   {:halt,
                    {:error, "Could not copy template file #{rel}: #{inspect(reason)}",
                     Enum.reverse([rel | acc])}}
+
+                {:error, :not_created, reason} ->
+                  {:halt,
+                   {:error, "Could not copy template file #{rel}: #{inspect(reason)}",
+                    Enum.reverse(acc)}}
+
+                {:error, reason} ->
+                  {:halt,
+                   {:error, "Could not copy template file #{rel}: #{inspect(reason)}",
+                    Enum.reverse(acc)}}
               end
             end)
             |> case do
@@ -618,6 +676,24 @@ defmodule HalC2.Templates.Scaffold do
               err -> err
             end
         end
+    end
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp write_exclusive_file(dest, content) do
+    case :file.open(dest, [:write, :exclusive, :binary]) do
+      {:ok, io} ->
+        write_res = :file.write(io, content)
+        close_res = :file.close(io)
+
+        case {write_res, close_res} do
+          {:ok, :ok} -> :ok
+          {{:error, reason}, _} -> {:error, :created, reason}
+          {:ok, {:error, reason}} -> {:error, :created, reason}
+        end
+
+      {:error, reason} ->
+        {:error, :not_created, reason}
     end
   end
 
@@ -672,13 +748,13 @@ defmodule HalC2.Templates.Scaffold do
          not MapSet.member?(raw_placeholders, "AGENTS.md") do
       path = Path.join(folder, "AGENTS.md")
 
-      with {:ok, existing} <- File.read(path) do
-        updated =
-          String.trim_trailing(existing) <>
-            "\n\n## Selected Configuration & Provider Instructions\n\n" <>
-            option_md <> "\n"
-
-        File.write(path, updated)
+      with {:ok, existing} <- File.read(path),
+           updated =
+             String.trim_trailing(existing) <>
+               "\n\n## Selected Configuration & Provider Instructions\n\n" <>
+               option_md <> "\n",
+           :ok <- File.write(path, updated) do
+        :ok
       else
         {:error, reason} -> {:error, "Could not update AGENTS.md: #{inspect(reason)}"}
       end
@@ -694,14 +770,14 @@ defmodule HalC2.Templates.Scaffold do
     if has_additions? and MapSet.member?(copied_set, "mise.toml") do
       path = Path.join(folder, "mise.toml")
 
-      with {:ok, existing} <- File.read(path) do
-        updated =
-          existing
-          |> merge_toml_section("tools", effects.mise_tools)
-          |> merge_toml_section("skills", effects.mise_skills)
-          |> ensure_mise_experimental(effects.mise_skills)
-
-        File.write(path, updated)
+      with {:ok, existing} <- File.read(path),
+           updated =
+             existing
+             |> merge_toml_section("tools", effects.mise_tools)
+             |> merge_toml_section("skills", effects.mise_skills)
+             |> ensure_mise_experimental(effects.mise_skills),
+           :ok <- File.write(path, updated) do
+        :ok
       else
         {:error, reason} -> {:error, "Could not update mise.toml: #{inspect(reason)}"}
       end
