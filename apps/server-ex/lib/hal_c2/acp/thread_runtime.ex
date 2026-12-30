@@ -1353,11 +1353,13 @@ defmodule HalC2.Acp.ThreadRuntime do
   def handle_info({:antigravity_silence, run}, state) do
     case Silence.check(state, run) do
       :stalled ->
+        recorded = TurnRecord.failure(state.turn[:record], nil)
+
         failure =
-          TurnRecord.failure(state.turn[:record], nil) ||
+          recorded ||
             "Antigravity stopped responding, so HAL-C2 stopped it. Send a message to continue."
 
-        {:noreply, stopped_agent(state, failure)}
+        {:noreply, state |> drop_lost_session(recorded) |> stopped_agent(failure)}
 
       state ->
         {:noreply, state}
@@ -1858,6 +1860,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         do: TurnRecord.failure(state.turn[:record], System.system_time(:millisecond))
 
     {status, failure} = if recorded, do: {"failed", recorded}, else: {status, failure}
+    state = drop_lost_session(state, recorded)
 
     # A run the agent itself cancelled (not the user's stop) cancels its subagents.
     cancelled = not state.interrupted and match?({:ok, %{"stopReason" => "cancelled"}}, result)
@@ -4253,6 +4256,28 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     state
   end
+
+  # A conversation whose checkpoint Antigravity lost can never run again: every
+  # later prompt dies in its checkpoint validation before any work. It is dropped
+  # here, recorded and held, so the next turn is decided without one and starts a
+  # new conversation handed the thread (`HalC2.Orchestration.Handoff.plan/6`).
+  defp drop_lost_session(state, %{"code" => "checkpoint_lost"}) do
+    ids = state.turn.ids
+
+    commit(state, fn stream ->
+      [
+        Orchestration.upsert(stream, "provider-thread", ids.provider_thread, fn thread ->
+          thread
+          |> left_goal(nil)
+          |> Map.delete("nativeThreadRef")
+        end)
+      ]
+    end)
+
+    %{state | session_id: nil}
+  end
+
+  defp drop_lost_session(state, _recorded), do: state
 
   # The session the thread resumes from now on, and the directory it was opened in
   # (`started_in/2`).

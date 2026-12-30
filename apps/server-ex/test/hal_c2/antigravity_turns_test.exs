@@ -190,6 +190,32 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
       assert %{"status" => "completed"} = finished_turn("m1")
     end
 
+    # A conversation whose checkpoint Antigravity lost can never run again: every
+    # later prompt dies in its checkpoint validation before any work. It is dropped,
+    # and the next message starts a new one.
+    test "a lost checkpoint drops the conversation instead of resuming it", %{fake: fake} do
+      lost = "agent executor error: could not find doneCh for checkpoint"
+      record(fake, [[14, "work"], [17, lost]])
+      assert %{"status" => "failed"} = finished_turn("m1")
+      assert %{"code" => "checkpoint_lost"} = failure()
+
+      [thread] = entities("provider-thread")
+      assert get_in(thread, ["nativeThreadRef", "nativeId"]) == nil
+
+      record(fake, [])
+      assert %{"status" => "completed"} = finished_turn("m2")
+
+      news =
+        for line <- File.stream!(Path.join(fake, "log.jsonl")),
+            %{"recv" => %{"method" => "session/new"}} <- [JSON.decode!(line)],
+            do: line
+
+      assert length(news) == 2
+
+      [thread] = entities("provider-thread")
+      assert is_binary(get_in(thread, ["nativeThreadRef", "nativeId"]))
+    end
+
     test "fails only the turn that recorded it", %{fake: fake} do
       record(fake, [[14, "work"], [17, @spent]])
       assert %{"status" => "failed"} = finished_turn("m1")

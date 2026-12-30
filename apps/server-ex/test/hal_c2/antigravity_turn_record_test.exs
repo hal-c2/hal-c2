@@ -165,11 +165,11 @@ defmodule HalC2.Acp.Antigravity.TurnRecordTest do
   end
 
   test "a checkpoint Antigravity lost track of is told as one to continue past" do
-    assert %{"class" => "provider_error", "message" => message} =
+    assert %{"class" => "provider_error", "code" => "checkpoint_lost", "message" => message} =
              read("could not find doneCh for checkpoint")
 
     assert message =~ "checkpoint"
-    assert message =~ "Send a message to continue"
+    assert message =~ "next message starts a new conversation"
     refute message == "Antigravity stopped this turn because of an error."
   end
 
