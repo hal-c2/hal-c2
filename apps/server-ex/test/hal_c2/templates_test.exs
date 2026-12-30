@@ -1,12 +1,13 @@
 defmodule HalC2.TemplatesTest do
   use ExUnit.Case, async: false
 
-  alias HalC2.{Projects, Rpc, Templates}
+  alias HalC2.{Attachments, Projects, Rpc, Templates}
 
   setup %{tmp_dir: dir} do
     HalC2.Test.Env.put_app(:data_dir, Path.join(dir, "data"))
     HalC2.Test.Env.put_app(:home, Path.join(dir, "home"))
     HalC2.Test.Env.put_app(:bundled_templates_dir, nil)
+    on_exit(fn -> :persistent_term.erase({Attachments, :secret}) end)
 
     start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
     start_supervised!(HalC2.Streams)
@@ -543,6 +544,109 @@ defmodule HalC2.TemplatesTest do
     assert length(res["bootstrap"]) == 3
     assert Enum.all?(res["bootstrap"], &(&1["status"] == "skipped"))
     assert File.read!(Path.join(target, "mise.toml")) =~ ~s(flyctl = "latest")
+  end
+
+  @tag :tmp_dir
+  test "installs a template via url only when acceptUnsigned is true" do
+    manifest = bundled_override_manifest("url-tpl", "1.0.0", "URL Template")
+    zip = build_zip([{"url-tpl/template.json", JSON.encode!(manifest)}])
+    url = start_zip_server(zip)
+
+    # Without acceptUnsigned, or with acceptUnsigned: false, MC refuses the download
+    assert {:error, %{"_tag" => "TemplateUnsigned"}} =
+             Rpc.handle("templates.install", %{"url" => url})
+
+    assert {:error, %{"_tag" => "TemplateUnsigned"}} =
+             Rpc.handle("templates.install", %{"url" => url, "acceptUnsigned" => false})
+
+    refute Enum.any?(Templates.list(), &(&1["id"] == "url-tpl"))
+
+    # With explicit acceptUnsigned: true, MC downloads, unpacks, and installs the template
+    assert {:ok, %{"template" => entry}} =
+             Rpc.handle("templates.install", %{"url" => url, "acceptUnsigned" => true})
+
+    assert entry["id"] == "url-tpl"
+    assert entry["source"] == "user"
+    assert entry["bundled"] == false
+    assert entry["status"] == "ready"
+  end
+
+  @tag :tmp_dir
+  test "installs a template via attachmentId and deletes the pending attachment" do
+    manifest = bundled_override_manifest("uploaded-tpl", "1.0.0", "Uploaded Template")
+    zip = build_zip([{"uploaded-tpl/template.json", JSON.encode!(manifest)}])
+
+    {:ok,
+     %{"attachmentId" => attachment_id, "relativeUrl" => "/api/attachments/upload/" <> token}} =
+      Attachments.create_upload_url(%{
+        "name" => "uploaded-tpl.zip",
+        "mimeType" => "application/zip",
+        "sizeBytes" => byte_size(zip)
+      })
+
+    assert :ok = Attachments.store(token, zip)
+    assert {:ok, ^zip} = Attachments.read(%{"id" => attachment_id})
+
+    assert {:ok, %{"template" => entry}} =
+             Rpc.handle("templates.install", %{"attachmentId" => attachment_id})
+
+    assert entry["id"] == "uploaded-tpl"
+    assert entry["source"] == "user"
+    assert entry["status"] == "ready"
+
+    # Pending upload is cleaned up after install
+    assert :error = Attachments.read(%{"id" => attachment_id})
+
+    # Unknown / already-consumed attachment returns TemplateInstallError
+    assert {:error, %{"_tag" => "TemplateInstallError"}} =
+             Rpc.handle("templates.install", %{"attachmentId" => attachment_id})
+  end
+
+  defp start_zip_server(bytes) do
+    test = self()
+
+    start_supervised!(
+      {Task,
+       fn ->
+         {:ok, listen} =
+           :gen_tcp.listen(0, [:binary, packet: :raw, active: false, ip: {127, 0, 0, 1}])
+
+         {:ok, port} = :inet.port(listen)
+         send(test, {:zip_server_port, port})
+         serve_zip(listen, bytes)
+       end},
+      id: make_ref()
+    )
+
+    port =
+      receive do
+        {:zip_server_port, port} -> port
+      after
+        5_000 -> raise "zip server did not start"
+      end
+
+    "http://127.0.0.1:#{port}/template.zip"
+  end
+
+  defp serve_zip(listen, bytes) do
+    case :gen_tcp.accept(listen) do
+      {:ok, socket} ->
+        {:ok, _req} = :gen_tcp.recv(socket, 0, 5_000)
+
+        response =
+          "HTTP/1.1 200 OK\r\n" <>
+            "content-type: application/zip\r\n" <>
+            "content-length: #{byte_size(bytes)}\r\n" <>
+            "connection: close\r\n\r\n" <>
+            bytes
+
+        :ok = :gen_tcp.send(socket, response)
+        :gen_tcp.close(socket)
+        serve_zip(listen, bytes)
+
+      {:error, _} ->
+        :ok
+    end
   end
 
   defp bundled_override_manifest(id, version, name) do

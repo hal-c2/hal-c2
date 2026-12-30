@@ -457,22 +457,24 @@ impl AppTemplates {
                                 .and_then(Json::as_str)
                                 .unwrap_or(&id)
                                 .to_owned();
-                            let passed_over = value
-                                .get("passedOver")
-                                .and_then(Json::as_bool)
-                                .unwrap_or(false);
+                            let passed_over_reason = install_passed_over_reason(&value);
                             if !id.is_empty() {
                                 c.state.selected_id = id;
                             }
-                            if passed_over {
+                            if let Some(reason) = passed_over_reason {
+                                let detail = if reason.is_empty() {
+                                    format!(
+                                        "{name} was saved, but the bundled version is newer or equal and remains active."
+                                    )
+                                } else {
+                                    format!("{name} was saved. {reason}")
+                                };
                                 controller::with::<Toasts, _>(engine, |t, e| {
                                     t.show(
                                         e,
                                         "info",
                                         "Bundled template kept",
-                                        &format!(
-                                            "{name} was saved, but the bundled version is newer or equal and remains active."
-                                        ),
+                                        &detail,
                                         None,
                                         5000,
                                     );
@@ -810,6 +812,19 @@ fn resolve_environment(engine: &Engine, hint: Option<&str>) -> Option<(String, S
     })
 }
 
+fn install_passed_over_reason(value: &Json) -> Option<&str> {
+    let passed_over = value
+        .get("template")
+        .and_then(|t| t.get("passedOver"))
+        .filter(|v| !v.is_null())?;
+    Some(
+        passed_over
+            .get("reason")
+            .and_then(Json::as_str)
+            .unwrap_or(""),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -824,6 +839,48 @@ mod tests {
             "stack": { "summary": "Elixir + Ash + Ljós" },
             "tags": tags,
         })
+    }
+
+    #[test]
+    fn detects_passed_over_object_on_install_result() {
+        let with_reason = json!({
+            "template": {
+                "id": "desktop-app",
+                "name": "Desktop App",
+                "passedOver": {
+                    "version": "1.0.0",
+                    "reason": "User template version 1.0.0 is not newer than bundled version 1.0.0."
+                }
+            }
+        });
+        assert_eq!(
+            install_passed_over_reason(&with_reason),
+            Some("User template version 1.0.0 is not newer than bundled version 1.0.0.")
+        );
+
+        let without_reason = json!({
+            "template": {
+                "id": "desktop-app",
+                "passedOver": { "version": "1.0.0" }
+            }
+        });
+        assert_eq!(install_passed_over_reason(&without_reason), Some(""));
+
+        let null_passed_over = json!({
+            "template": {
+                "id": "desktop-app",
+                "passedOver": null
+            }
+        });
+        assert_eq!(install_passed_over_reason(&null_passed_over), None);
+
+        let normal_install = json!({
+            "template": {
+                "id": "my-app",
+                "name": "My App"
+            }
+        });
+        assert_eq!(install_passed_over_reason(&normal_install), None);
     }
 
     #[test]

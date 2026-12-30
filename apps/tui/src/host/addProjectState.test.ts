@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import type { TemplateEntry, TemplateListResult } from "@hal-c2/contracts";
 import * as Option from "effect/Option";
 
 import type { Store } from "../store.ts";
@@ -483,34 +484,38 @@ describe("creating an app from a template", () => {
           sourceControlProviders: [],
         }),
         browseFilesystem: async () => ({ parentPath: "/", entries: [] }),
-        listTemplates: async () => ({
+        listTemplates: async (): Promise<TemplateListResult> => ({
           templates: [
             {
               id: "finance",
               name: "Finance & Accounting",
-              version: "0.1.0",
+              version: "1.0.0",
               description: "Double-entry ledger and invoices with ljos-office.",
-              category: "finance",
+              category: "business",
               tags: ["elixir", "ash", "ljos-office"],
               source: "bundled",
-              builtin: true,
-              installDir: "/templates/finance",
+              bundled: true,
+              status: "ready",
+              error: null,
+              revision: "rev-1",
               stack: {
                 summary: "Elixir + Ash + ljos-office + ljos-charts",
-                language: "Elixir",
+                runtime: "Elixir",
                 framework: "Ash",
                 ui: "Ljós UI + ljos-office",
               },
-              mise: { tools: { elixir: "1.18", erlang: "27" }, tasks: {} },
-              skills: [{ source: "github:olafura/skills", names: ["make-it-right"] }],
+              mise: {
+                tools: { elixir: "1.18", erlang: "27" },
+                tasks: {},
+                skills: { "make-it-right": "github:olafura/skills" },
+              },
               options: [],
               instructions: {
-                summary: "Use double-entry accounting.",
+                system: "Use double-entry accounting.",
                 promptPlaceholder: "Describe your bookkeeping workflow…",
               },
             },
           ],
-          errors: [],
         }),
         createAppFromTemplate: async (input: Record<string, unknown>) => {
           createCalls.push(input);
@@ -592,7 +597,7 @@ describe("creating an app from a template", () => {
         hostPlatform: "linux",
         getServerConfig: async () => ({ settings: { addProjectBaseDirectory: "/work" } }),
         discoverSourceControl: async () => ({ providers: [] }),
-        listTemplates: async () => ({
+        listTemplates: async (): Promise<TemplateListResult> => ({
           templates: [
             {
               id: "web-app",
@@ -714,7 +719,7 @@ describe("creating an app from a template", () => {
     const projects: Array<{ id: string; workspaceRoot: string }> = [];
     const statuses: Array<string> = [];
 
-    const brokenTemplate = {
+    const brokenTemplate: TemplateEntry = {
       id: "broken-tpl",
       name: "Broken Template",
       version: "0.1.0",
@@ -724,17 +729,13 @@ describe("creating an app from a template", () => {
       bundled: false,
       status: "error",
       error: "Missing stack.summary",
+      revision: "rev-broken",
       tags: [],
-      stack: { summary: "" },
+      stack: null,
       options: [],
-      instructions: {
-        system: "",
-        promptPlaceholder: "",
-        suggestedPrompts: [],
-      },
     };
 
-    const textOptionTemplate = {
+    const textOptionTemplate: TemplateEntry = {
       id: "text-opt-tpl",
       name: "Text Opt Template",
       version: "1.0.0",
@@ -743,6 +744,8 @@ describe("creating an app from a template", () => {
       source: "bundled",
       bundled: true,
       status: "ready",
+      error: null,
+      revision: "rev-text",
       tags: [],
       stack: { summary: "Elixir + Ljós" },
       options: [
@@ -757,7 +760,7 @@ describe("creating an app from a template", () => {
       instructions: {
         system: "",
         promptPlaceholder: "",
-        suggestedPrompts: [],
+        examplePrompts: [],
       },
     };
 
@@ -770,9 +773,8 @@ describe("creating an app from a template", () => {
           sourceControlProviders: [],
         }),
         browseFilesystem: async () => ({ parentPath: "/", entries: [] }),
-        listTemplates: async () => ({
+        listTemplates: async (): Promise<TemplateListResult> => ({
           templates: [brokenTemplate, textOptionTemplate],
-          errors: [],
         }),
         createAppFromTemplate: async () => ({
           projectId: "p-1",
