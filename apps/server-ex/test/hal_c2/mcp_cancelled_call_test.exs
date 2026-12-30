@@ -107,6 +107,26 @@ defmodule HalC2.McpCancelledCallTest do
     assert results() == 1
   end
 
+  test "a stateless cancel of one of two waiting calls leaves the other waiting",
+       %{auth: auth} do
+    first = delegate_stateless(auth, 1)
+    {first_waiter, first_task} = held()
+    second = delegate_stateless(auth, 2)
+    {second_waiter, second_task} = held()
+
+    cancel_stateless(auth, 1)
+    release(first_waiter)
+    assert %{"completedAt" => nil, "waitEnded" => true} = Task.await(first, wait())
+    assert Registry.lookup(Delegation.Waits, second_task) != []
+
+    end_child(first_task)
+    assert delivery(first_task)["state"] == "delivered"
+
+    end_child(second_task)
+    release(second_waiter)
+    assert %{"summary" => "all green"} = Task.await(second, wait())
+  end
+
   test "cancelled, it no longer keeps the child's questions from the caller", %{auth: auth} do
     call = delegate(auth, 1)
     {waiter, task_id} = held()
@@ -225,14 +245,14 @@ defmodule HalC2.McpCancelledCallTest do
     end)
   end
 
-  defp delegation do
+  defp delegation(client_request_id \\ "job") do
     %{
       "name" => "delegate_task",
       "arguments" => %{
         "task" => "Check the build",
         "mode" => "wait",
         "timeoutMs" => 600_000,
-        "clientRequestId" => "job"
+        "clientRequestId" => client_request_id
       }
     }
   end
@@ -286,7 +306,7 @@ defmodule HalC2.McpCancelledCallTest do
         "jsonrpc" => "2.0",
         "id" => id,
         "method" => "tools/call",
-        "params" => Map.put(delegation(), "_meta", meta)
+        "params" => Map.put(delegation("job-#{id}"), "_meta", meta)
       })
 
     Task.async(fn ->
