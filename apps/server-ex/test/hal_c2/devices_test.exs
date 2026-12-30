@@ -1419,6 +1419,52 @@ defmodule HalC2.DevicesTest do
     File.chmod!(path, 0o755)
   end
 
+  # State from before Simlock pools has no `pools` — and its view none of their
+  # keys, which `with_pools/2` maps and updates — and the first pools handover
+  # after a hot load crashed this server (and Simlock with it) on the missing keys.
+  test "an upgrade gives state from before pools the empty pools and their view keys" do
+    view = %{
+      "devices" => [],
+      "sessions" => [],
+      "bootingDevices" => [],
+      "hostStatuses" => %{},
+      "revision" => 0
+    }
+
+    no_pools = %{
+      "supports" => false,
+      "hosts" => [],
+      "statuses" => %{},
+      "devices" => [],
+      "sessions" => [],
+      "booting" => []
+    }
+
+    before = %{view: view, settings: %{enabled: true}, watchers: %{}}
+
+    assert {:ok, %{pools: ^no_pools, view: migrated} = state} =
+             HalC2.Devices.code_change(nil, before, [])
+
+    assert migrated["supportsSimlockHosts"] == false
+    assert migrated["simlockHosts"] == []
+    # Simlock is asked only once this server runs again, not while it is suspended.
+    assert_received :publish_pools_after_code_change
+
+    # The handover the upgrade used to crash on now runs on the migrated state.
+    assert {:reply, :ok, %{view: view}} =
+             HalC2.Devices.handle_call({:pools, no_pools}, {self(), make_ref()}, state)
+
+    assert view["supportsSimlockHosts"] == false
+    assert view["revision"] == 1
+
+    after_pools = Map.put(before, :pools, %{"devices" => [%{}]})
+
+    assert {:ok, %{pools: %{"devices" => [%{}]}}} =
+             HalC2.Devices.code_change(nil, after_pools, [])
+
+    refute_received :publish_pools_after_code_change
+  end
+
   defp read_until(socket, marker, acc) do
     if acc =~ marker do
       acc

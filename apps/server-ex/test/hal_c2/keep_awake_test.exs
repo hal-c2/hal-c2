@@ -265,4 +265,15 @@ defmodule HalC2.KeepAwakeTest do
     assert log =~ "hal-c2-no-such-program is not installed"
     assert_received {:timer, {:retry, _}, 5_000}
   end
+
+  # A hot load purges the old beam a stored anonymous fun points into, and the next
+  # timer crashed this server with BadFunctionError (seen on a live `mc:reload`).
+  test "an upgrade replaces a scheduler fun of the old code with the default" do
+    assert {:ok, %{schedule: nil}} =
+             KeepAwake.code_change(nil, %{schedule: fn _, _ -> :ok end}, [])
+
+    external = &Kernel.send/2
+    assert {:ok, %{schedule: ^external}} = KeepAwake.code_change(nil, %{schedule: external}, [])
+    assert {:ok, %{schedule: nil}} = KeepAwake.code_change(nil, %{}, [])
+  end
 end

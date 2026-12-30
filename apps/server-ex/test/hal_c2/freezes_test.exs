@@ -70,4 +70,10 @@ defmodule HalC2.FreezesTest do
     :ok = stop_supervised(Freezes)
     assert Freezes.latest() == nil
   end
+
+  test "an upgrade replaces clock and scheduler funs of the old code with the defaults" do
+    old = %{clock: fn -> {1, 2} end, schedule: fn _, _ -> :ok end, seen: 0, last: nil}
+    assert {:ok, %{clock: nil, schedule: nil, seen: seen}} = Freezes.code_change(nil, old, [])
+    assert is_integer(seen)
+  end
 end

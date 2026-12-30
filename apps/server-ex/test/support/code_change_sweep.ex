@@ -99,7 +99,14 @@ defmodule HalC2.Test.CodeChangeSweep do
     # `sh -c` leaves out the flags the session gives the CLI.
     cat = ["sh", "-c", "cat"]
     {:ok, session} = HalC2.Claude.Session.start_link(command: cat, handler: self())
-    [{connection, HalC2.JsonRpc.Connection}, {session, HalC2.Claude.Session}]
+    # A plugin's sandbox, unbooted: no bundled plugin here ships pure code to run one.
+    {:ok, sandbox} = HalC2.Plugins.Sandbox.start_link({"sweep", HalC2.Paths.data_dir()})
+
+    [
+      {connection, HalC2.JsonRpc.Connection},
+      {session, HalC2.Claude.Session},
+      {sandbox, HalC2.Plugins.Sandbox}
+    ]
   end
 
   # A supervisor's `init/1` runs again in place of a `code_change/3`.
