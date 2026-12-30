@@ -42,13 +42,19 @@ defmodule HalC2.Mcp.Protocol do
     version = meta(request)[@version]
 
     (is_binary(header) and header >= @stateless) or
-      (version != nil and version != @initialized)
+      (is_binary(version) and version >= @stateless)
   end
 
   @doc """
   `:ok` when a stateless request is well formed and its headers say what its body says,
   else `{:error, code, message, data}` for an HTTP 400.
+
+  A notification (no `id`) is always `:ok`: it gets no answer, it need not carry a
+  request's `_meta`, and a 400 for one is fatal to clients that send
+  `notifications/roots/list_changed` or `notifications/cancelled` bare (#4457).
   """
+  def check(request, _headers) when not is_map_key(request, "id"), do: :ok
+
   def check(request, headers) do
     meta = meta(request)
     version = meta[@version]
