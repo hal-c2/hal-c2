@@ -343,9 +343,11 @@ defmodule HalC2.Plugins.Sandbox do
     {:ok, state}
   end
 
+  # Kept as it was captured, there or not just now: a directory restored later
+  # must still find its sandbox able to boot.
   defp captured_dir(fun) when is_function(fun, 0) do
     {:env, env} = :erlang.fun_info(fun, :env)
-    Enum.find(env, &(is_binary(&1) and File.dir?(&1)))
+    Enum.find(env, &is_binary/1)
   end
 
   defp captured_dir(_fun), do: nil
