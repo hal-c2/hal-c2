@@ -1705,15 +1705,24 @@ defmodule HalC2.Devices do
     {:ok, %{state | view: with_hosts(view, state)}}
   end
 
-  # Before Simlock pools the state had none, and the first handover after a hot
-  # load crashed this server on the missing key. A state that gains pools here
-  # asks for them again, as a started server does.
+  # Before Simlock pools the state had none — and its view none of their keys,
+  # which `with_pools/2` maps and updates — and the first handover after a hot
+  # load crashed this server on the missing keys. A state that gains pools here
+  # asks for them again once it runs, as a started server does: Simlock answers
+  # with a call back into this server, which is suspended until then.
   @impl true
   def code_change(_old, state, _extra) do
+    view =
+      state.view
+      |> Map.put_new("supportsSimlockHosts", false)
+      |> Map.put_new("simlockHosts", [])
+
+    state = %{state | view: view}
+
     if is_map_key(state, :pools) do
       {:ok, state}
     else
-      GenServer.cast(Simlock, :publish)
+      send(self(), :publish_pools_after_code_change)
       {:ok, Map.put(state, :pools, @no_pools)}
     end
   end
@@ -1904,6 +1913,12 @@ defmodule HalC2.Devices do
   @impl true
   def handle_info({:hal_c2_settings, _mc, settings}, state),
     do: {:noreply, apply_settings(state, read_settings(settings))}
+
+  # Asked in `code_change/3`, run only once this server is resumed.
+  def handle_info(:publish_pools_after_code_change, state) do
+    GenServer.cast(Simlock, :publish)
+    {:noreply, state}
+  end
 
   def handle_info({:subprocess_lines, _reader, _lines}, %{hub_process: sub} = state)
       when sub != nil do

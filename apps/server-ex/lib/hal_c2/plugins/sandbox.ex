@@ -207,7 +207,10 @@ defmodule HalC2.Plugins.Sandbox do
   The command that runs the sandbox for the pure sources in `dir`, or why it cannot.
   It writes the runner's compiled code under the MC's cache first.
   """
-  @spec command(String.t()) :: {:ok, [String.t()]} | {:error, String.t()}
+  @spec command(String.t() | nil) :: {:ok, [String.t()]} | {:error, String.t()}
+  def command(dir) when not is_binary(dir),
+    do: {:error, "The plugin's directory is missing."}
+
   def command(dir) do
     with {:ok, tools} <- tools(retry: true),
          {:ok, boot} <- boot_file(),

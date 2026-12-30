@@ -368,4 +368,10 @@ defmodule HalC2.PluginSandboxTest do
 
     assert {:ok, %{dir: ^dir, command: nil, now: nil}} = Sandbox.code_change(nil, old, [])
   end
+
+  test "a command for no directory is an error, not a crash" do
+    assert {:error, message} = Sandbox.command(nil)
+    assert message =~ "missing"
+    assert {:error, ^message} = Sandbox.command(:gone)
+  end
 end
