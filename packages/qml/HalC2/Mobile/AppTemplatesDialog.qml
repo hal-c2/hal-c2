@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 import HalC2.Shell
+import HalC2.Bricks
 
 // Mobile touch-friendly App Templates picker & creator driven by `Shell.state.appTemplates`.
 Dialog {
@@ -12,18 +13,18 @@ Dialog {
     readonly property var templates: model?.filteredTemplates ?? []
     readonly property string selectedId: model?.selectedId ?? ""
     readonly property var selectedTemplate: {
-        const list = model?.templates ?? [];
-        for (let i = 0; i < list.length; i++) {
-            if (list[i].id === selectedId)
-                return list[i];
+        for (let i = 0; i < templates.length; i++) {
+            if (templates[i].id === selectedId)
+                return templates[i];
         }
         return templates.length > 0 ? templates[0] : null;
     }
+    readonly property bool selectedReady: (selectedTemplate?.status ?? "ready") === "ready"
 
     property var optionValues: ({})
+    property string lastTemplateId: ""
 
     objectName: "mobileAppTemplatesDialog"
-    parent: Overlay.overlay
     modal: true
     anchors.centerIn: parent
     width: Math.min(460, (parent?.width ?? 420) - 24)
@@ -31,6 +32,17 @@ Dialog {
     padding: 16
     closePolicy: Popup.CloseOnEscape
     title: qsTr("New app from template")
+
+    Overlay.modal: Rectangle {
+        color: Qt.rgba(0, 0, 0, 0.5)
+    }
+
+    background: MobileSurface {}
+
+    SystemBack {
+        active: dialog.opened
+        onInvoked: dialog.reject()
+    }
 
     function resetOptionDefaults(tpl) {
         const defaults = {};
@@ -72,7 +84,7 @@ Dialog {
     }
 
     function submitCreate() {
-        if (!selectedTemplate || model?.creating === true)
+        if (!selectedTemplate || !selectedReady || model?.creating === true)
             return;
         Shell.dispatch("templates.create", {
             templateId: selectedTemplate.id,
@@ -87,15 +99,23 @@ Dialog {
             if (!opened) {
                 nameField.text = "";
                 promptArea.text = "";
+                lastTemplateId = selectedTemplate?.id ?? "";
                 resetOptionDefaults(selectedTemplate);
                 open();
             }
         } else if (opened) {
+            lastTemplateId = "";
             close();
         }
     }
 
-    onSelectedTemplateChanged: resetOptionDefaults(selectedTemplate)
+    onSelectedTemplateChanged: {
+        const nextId = selectedTemplate?.id ?? "";
+        if (nextId !== lastTemplateId) {
+            lastTemplateId = nextId;
+            resetOptionDefaults(selectedTemplate);
+        }
+    }
     onRejected: Shell.dispatch("templates.close")
 
     contentItem: ColumnLayout {
@@ -213,8 +233,10 @@ Dialog {
                                 model: mobileOptBlock.modelData.choices ?? []
                                 delegate: MobileButton {
                                     required property var modelData
+                                    readonly property bool chosen: dialog.optionValues[mobileOptBlock.optKey] === modelData.value
                                     text: modelData.label ?? modelData.value
-                                    subtle: dialog.optionValues[mobileOptBlock.optKey] !== modelData.value
+                                    primary: chosen
+                                    subtle: !chosen
                                     onClicked: dialog.setOptionValue(mobileOptBlock.optKey, modelData.value)
                                 }
                             }
@@ -254,6 +276,15 @@ Dialog {
                             onTextEdited: dialog.setOptionValue(mobileOptBlock.optKey, text)
                         }
                     }
+                }
+
+                Label {
+                    visible: dialog.selectedTemplate !== null && !dialog.selectedReady
+                    Layout.fillWidth: true
+                    text: dialog.selectedTemplate?.error
+                        ?? qsTr("This template package has errors and cannot be used.")
+                    color: "#f87171"
+                    wrapMode: Text.Wrap
                 }
 
                 Label {
@@ -305,8 +336,10 @@ Dialog {
 
             MobileButton {
                 objectName: "mobileTemplateCreate"
+                primary: true
                 text: dialog.model?.creating === true ? qsTr("Creating…") : qsTr("Create app")
                 enabled: dialog.selectedTemplate !== null
+                    && dialog.selectedReady
                     && dialog.model?.creating !== true
                     && nameField.text.trim().length > 0
                 onClicked: dialog.submitCreate()

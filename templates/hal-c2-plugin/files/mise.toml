@@ -14,13 +14,25 @@ description = "Install toolchains and sync agent skills"
 run = "mise install && mise skills sync"
 
 [tasks.check]
-description = "Validate plugin manifest and compile MC module"
+description = "Validate plugin manifest and MC extension sources"
 run = """
+set -e
 elixir -e '
 manifest = "plugin.json" |> File.read!() |> JSON.decode!()
 unless is_binary(manifest["id"]) and manifest["apiVersion"] == 1 do
   raise "Invalid plugin.json"
 end
-IO.puts("Manifest OK: #{manifest["id"]} v#{manifest["version"]}")
+mc_files = Path.wildcard("mc/*.ex")
+if mc_files == [] do
+  raise "Expected at least one MC extension file under mc/*.ex"
+end
+Enum.each(mc_files, fn path ->
+  path |> File.read!() |> Code.string_to_quoted!(file: path)
+end)
+IO.puts("Plugin OK: #{manifest["id"]} v#{manifest["version"]} (#{length(mc_files)} MC file(s))")
 '
 """
+
+[tasks.package]
+description = "Package plugin into {{appSlug}}.zip with a top-level {{appSlug}}/ directory"
+run = "rm -rf .dist && mkdir -p .dist/{{appSlug}} && cp -R plugin.json mc ui .dist/{{appSlug}}/ && (cd .dist && zip -r ../{{appSlug}}.zip {{appSlug}})"

@@ -192,7 +192,20 @@ defmodule HalC2.Steps.Templates.AppTemplates do
   end
 
   step "the user installs a template zip containing a path traversal entry", context do
-    zip = make_zip([{"../escape/template.json", "{}"}])
+    manifest = %{
+      "schemaVersion" => 1,
+      "id" => "valid-root",
+      "name" => "Valid Root",
+      "version" => "1.0.0",
+      "description" => "Contains nested traversal",
+      "stack" => %{"summary" => "Elixir"}
+    }
+
+    zip =
+      make_zip([
+        {"valid-root/template.json", JSON.encode!(manifest)},
+        {"valid-root/files/../../escape.txt", "pwned"}
+      ])
 
     {reply, context} =
       World.call(context, "templates.install", %{"zipBase64" => Base.encode64(zip)})

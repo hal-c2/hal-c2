@@ -1,25 +1,20 @@
-defmodule HalC2.Plugin.{{appModule}} do
+defmodule HalC2Plugins.{{appModule}} do
   @moduledoc """
-  MC plugin entry point for {{appName}}.
+  MC extension module for the {{appName}} HAL-C2 plugin.
+
+  HAL-C2 compiles `mc/*.ex` automatically when the plugin is loaded and
+  dispatches `PluginContext.call(method, input)` requests to `call/3`.
   """
 
-  use GenServer
+  @behaviour HalC2.Plugins.Extension
 
-  def start_link(opts) do
-    GenServer.start_link(__MODULE__, opts)
+  @impl HalC2.Plugins.Extension
+  def call("ping", _input, _context) do
+    {:ok, %{"status" => "ok", "plugin" => "{{appSlug}}"}}
   end
 
-  @impl true
-  def init(opts) do
-    {:ok, %{host: Keyword.get(opts, :host), settings: Keyword.get(opts, :settings, %{})}}
-  end
-
-  @impl true
-  def handle_call({:rpc, "ping", _input}, _from, state) do
-    {:reply, {:ok, %{"status" => "ok", "plugin" => "{{appSlug}}"}}, state}
-  end
-
-  def handle_call({:rpc, method, _input}, _from, state) do
-    {:reply, {:error, "Unknown method: #{method}"}, state}
+  @impl HalC2.Plugins.Extension
+  def call(method, _input, _context) do
+    {:error, "Unknown method: #{method}"}
   end
 end

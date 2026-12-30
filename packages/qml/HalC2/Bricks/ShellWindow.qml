@@ -21,6 +21,7 @@ Window {
     // A finger answers the window's questions, so their controls are a finger
     // high. The phone turns it on.
     property bool touch: false
+    property bool handleAppTemplatesDialog: true
     // Whether the app frames the window: a frameless window's drag handle and
     // buttons are then its own to draw (the layout, and the wizard over it). A
     // root whose system frames the window (Android) turns it off.
@@ -188,7 +189,9 @@ Window {
 
     ProjectRenameDialog {}
 
-    AppTemplatesDialog {}
+    AppTemplatesDialog {
+        active: root.handleAppTemplatesDialog
+    }
 
     ConfirmDialog {
         touch: root.touch

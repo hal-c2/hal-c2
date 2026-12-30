@@ -3,7 +3,8 @@
 //!
 //! Publishes `appTemplates`:
 //! `{ open, environmentId, environmentLabel, loading, creating, installing,
-//!    error, category, query, selectedId, templates }`.
+//!    error, pendingUnsignedUrl, pendingUnsignedMessage, category, query,
+//!    selectedId, templates, filteredTemplates }`.
 //!
 //! Actions:
 //! - `templates.open` `{ environmentId?, templateId? }`
@@ -13,6 +14,7 @@
 //! - `templates.refresh` `{ environmentId? }`
 //! - `templates.rescan` `{ environmentId? }`
 //! - `templates.install` `{ url?, acceptUnsigned?, zipBase64? }`
+//! - `templates.cancelUnsigned`
 //! - `templates.uninstall` `{ id }`
 //! - `templates.create` `{ templateId, name, prompt, options?, runBootstrap? }`
 
@@ -48,6 +50,8 @@ pub struct CatalogState {
     pub creating: bool,
     pub installing: bool,
     pub error: String,
+    pub pending_unsigned_url: String,
+    pub pending_unsigned_message: String,
     pub category: String,
     pub query: String,
     pub selected_id: String,
@@ -67,6 +71,8 @@ impl CatalogState {
         self.environment_id = env_id.to_owned();
         self.environment_label = env_label.to_owned();
         self.error.clear();
+        self.pending_unsigned_url.clear();
+        self.pending_unsigned_message.clear();
         if let Some(id) = preselect.filter(|s| !s.is_empty()) {
             self.selected_id = id.to_owned();
         }
@@ -75,6 +81,13 @@ impl CatalogState {
     pub fn close(&mut self) {
         self.open = false;
         self.error.clear();
+        self.pending_unsigned_url.clear();
+        self.pending_unsigned_message.clear();
+    }
+
+    pub fn clear_pending_unsigned(&mut self) {
+        self.pending_unsigned_url.clear();
+        self.pending_unsigned_message.clear();
     }
 
     pub fn select(&mut self, id: &str) {
@@ -152,6 +165,7 @@ impl CatalogState {
     pub fn ensure_valid_selection(&mut self) {
         let visible = self.filtered_ids();
         if visible.is_empty() {
+            self.selected_id.clear();
             return;
         }
         if !visible.iter().any(|id| id == &self.selected_id) {
@@ -179,6 +193,8 @@ impl CatalogState {
             "creating": self.creating,
             "installing": self.installing,
             "error": self.error,
+            "pendingUnsignedUrl": self.pending_unsigned_url,
+            "pendingUnsignedMessage": self.pending_unsigned_message,
             "category": self.category,
             "query": self.query,
             "selectedId": self.selected_id,
@@ -193,6 +209,7 @@ pub struct AppTemplates {
     me: Me<AppTemplates>,
     active: bool,
     state: CatalogState,
+    list_generation: u64,
     pending_created: Option<PendingCreated>,
 }
 
@@ -203,6 +220,7 @@ impl Controller for AppTemplates {
             me: init.me,
             active: false,
             state: CatalogState::new(),
+            list_generation: 0,
             pending_created: None,
         }
     }
@@ -246,7 +264,13 @@ impl Controller for AppTemplates {
                 true
             }
             "templates.close" => {
+                self.list_generation = self.list_generation.wrapping_add(1);
                 self.state.close();
+                self.publish(engine);
+                true
+            }
+            "templates.cancelUnsigned" => {
+                self.state.clear_pending_unsigned();
                 self.publish(engine);
                 true
             }
@@ -264,7 +288,9 @@ impl Controller for AppTemplates {
             }
             "templates.refresh" => {
                 let env_hint = payload.get("environmentId").and_then(Json::as_str);
-                if let Some((env_id, label)) = resolve_environment(engine, env_hint) {
+                if (env_hint.is_some() || self.state.environment_id.is_empty())
+                    && let Some((env_id, label)) = resolve_environment(engine, env_hint)
+                {
                     self.state.environment_id = env_id;
                     self.state.environment_label = label;
                 }
@@ -273,7 +299,9 @@ impl Controller for AppTemplates {
             }
             "templates.rescan" => {
                 let env_hint = payload.get("environmentId").and_then(Json::as_str);
-                if let Some((env_id, label)) = resolve_environment(engine, env_hint) {
+                if (env_hint.is_some() || self.state.environment_id.is_empty())
+                    && let Some((env_id, label)) = resolve_environment(engine, env_hint)
+                {
                     self.state.environment_id = env_id;
                     self.state.environment_label = label;
                 }
@@ -327,6 +355,10 @@ impl AppTemplates {
         if env_id.is_empty() {
             return;
         }
+        self.list_generation = self.list_generation.wrapping_add(1);
+        let generation = self.list_generation;
+        let expected_env = env_id.clone();
+
         self.state.loading = true;
         self.state.error.clear();
         self.publish(engine);
@@ -342,6 +374,9 @@ impl AppTemplates {
             json!({}),
             Box::new(move |engine, result| {
                 me.run(engine, |c, engine| {
+                    if c.list_generation != generation || c.state.environment_id != expected_env {
+                        return;
+                    }
                     match result {
                         Ok(value) => {
                             let items = value
@@ -374,6 +409,7 @@ impl AppTemplates {
             return;
         }
         let mut rpc_input = Map::new();
+        let mut url_for_prompt: Option<String> = None;
         if let Some(url) = payload.get("url").and_then(Json::as_str).map(str::trim)
             && !url.is_empty()
         {
@@ -381,8 +417,9 @@ impl AppTemplates {
             let accept = payload
                 .get("acceptUnsigned")
                 .and_then(Json::as_bool)
-                .unwrap_or(true);
+                .unwrap_or(false);
             rpc_input.insert("acceptUnsigned".into(), json!(accept));
+            url_for_prompt = Some(url.to_owned());
         } else if let Some(b64) = payload.get("zipBase64").and_then(Json::as_str)
             && !b64.is_empty()
         {
@@ -395,6 +432,7 @@ impl AppTemplates {
 
         self.state.installing = true;
         self.state.error.clear();
+        self.state.clear_pending_unsigned();
         self.publish(engine);
 
         let me = self.me.clone();
@@ -419,26 +457,52 @@ impl AppTemplates {
                                 .and_then(Json::as_str)
                                 .unwrap_or(&id)
                                 .to_owned();
+                            let passed_over = value
+                                .get("passedOver")
+                                .and_then(Json::as_bool)
+                                .unwrap_or(false);
                             if !id.is_empty() {
                                 c.state.selected_id = id;
                             }
-                            controller::with::<Toasts, _>(engine, |t, e| {
-                                t.show(
-                                    e,
-                                    "success",
-                                    "Template installed",
-                                    &format!("{name} is ready to use."),
-                                    None,
-                                    4000,
-                                );
-                            });
+                            if passed_over {
+                                controller::with::<Toasts, _>(engine, |t, e| {
+                                    t.show(
+                                        e,
+                                        "info",
+                                        "Bundled template kept",
+                                        &format!(
+                                            "{name} was saved, but the bundled version is newer or equal and remains active."
+                                        ),
+                                        None,
+                                        5000,
+                                    );
+                                });
+                            } else {
+                                controller::with::<Toasts, _>(engine, |t, e| {
+                                    t.show(
+                                        e,
+                                        "success",
+                                        "Template installed",
+                                        &format!("{name} is ready to use."),
+                                        None,
+                                        4000,
+                                    );
+                                });
+                            }
                             c.fetch_list(engine, false);
                         }
                         Err(err) => {
-                            c.state.error = err.message.clone();
-                            controller::with::<Toasts, _>(engine, |t, e| {
-                                t.error(e, "Template install failed", &err.message);
-                            });
+                            let is_unsigned = err.detail.get("_tag").and_then(Json::as_str)
+                                == Some("TemplateUnsigned");
+                            if is_unsigned && let Some(url) = url_for_prompt {
+                                c.state.pending_unsigned_url = url;
+                                c.state.pending_unsigned_message = err.message;
+                            } else {
+                                c.state.error = err.message.clone();
+                                controller::with::<Toasts, _>(engine, |t, e| {
+                                    t.error(e, "Template install failed", &err.message);
+                                });
+                            }
                             c.publish(engine);
                         }
                     }
@@ -535,6 +599,21 @@ impl AppTemplates {
             self.publish(engine);
             return;
         }
+        if let Some(entry) = self
+            .state
+            .templates
+            .iter()
+            .find(|t| t.get("id").and_then(Json::as_str) == Some(template_id.as_str()))
+            && entry.get("status").and_then(Json::as_str) != Some("ready")
+        {
+            let reason = entry
+                .get("error")
+                .and_then(Json::as_str)
+                .unwrap_or("This template package has errors and cannot be used.");
+            self.state.error = reason.to_owned();
+            self.publish(engine);
+            return;
+        }
         if name.is_empty() {
             self.state.error = "Give your new app a name.".into();
             self.publish(engine);
@@ -585,19 +664,56 @@ impl AppTemplates {
                                 .unwrap_or("")
                                 .to_owned();
 
+                            let failed_bootstrap = value
+                                .get("bootstrap")
+                                .and_then(Json::as_array)
+                                .and_then(|steps| {
+                                    steps.iter().find(|s| {
+                                        s.get("status").and_then(Json::as_str) == Some("failed")
+                                    })
+                                })
+                                .and_then(|s| {
+                                    s.get("message")
+                                        .and_then(Json::as_str)
+                                        .or_else(|| s.get("command").and_then(Json::as_str))
+                                })
+                                .map(str::to_owned);
+                            let commit_error = value
+                                .get("commitError")
+                                .and_then(Json::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned);
+
                             c.state.close();
                             c.publish(engine);
 
-                            controller::with::<Toasts, _>(engine, |t, e| {
-                                t.show(
-                                    e,
-                                    "success",
-                                    "App scaffolded",
-                                    &format!("{title} is ready. Review the prompt and press Send to start building."),
-                                    None,
-                                    5000,
-                                );
-                            });
+                            if let Some(warning) = failed_bootstrap.or(commit_error) {
+                                controller::with::<Toasts, _>(engine, |t, e| {
+                                    t.show(
+                                        e,
+                                        "warning",
+                                        "App scaffolded with warnings",
+                                        &format!(
+                                            "{title} was created, but setup reported: {warning}"
+                                        ),
+                                        None,
+                                        6500,
+                                    );
+                                });
+                            } else {
+                                controller::with::<Toasts, _>(engine, |t, e| {
+                                    t.show(
+                                        e,
+                                        "success",
+                                        "App scaffolded",
+                                        &format!(
+                                            "{title} is ready. Review the prompt and press Send to start building."
+                                        ),
+                                        None,
+                                        5000,
+                                    );
+                                });
+                            }
 
                             if !project_id.is_empty() {
                                 c.open_created_draft(
@@ -729,8 +845,16 @@ mod tests {
         assert_eq!(state.filtered_ids(), vec!["web-app"]);
         assert_eq!(state.selected_id, "web-app");
 
+        state.set_filter(Some("all"), Some("does-not-match-anything"));
+        assert!(state.filtered_ids().is_empty());
+        assert!(state.selected_id.is_empty());
+
+        state.pending_unsigned_url = "https://example.com/tpl.zip".into();
+        state.pending_unsigned_message = "Unsigned package".into();
         state.close();
         assert!(!state.open);
+        assert!(state.pending_unsigned_url.is_empty());
+        assert!(state.pending_unsigned_message.is_empty());
     }
 
     #[derive(Clone, Debug)]

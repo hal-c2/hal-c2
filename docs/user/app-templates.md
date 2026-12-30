@@ -77,8 +77,9 @@ already filled in the composer.
 Like plugins, anyone can share a template package as a `.zip` archive or folder.
 
 - **From the Desktop UI**: Click **Install from URL** in the App Templates
-  catalog, paste an `https://` URL to a `.zip` template archive (or a local
-  `.zip` / folder path on your machine), and click **Install**.
+  catalog, paste an `https://` URL to a `.zip` template archive, and click
+  **Install**. Unsigned remote packages prompt for explicit confirmation before
+  installing.
 - **From disk**: Drop an unpacked template folder (containing `template.json`)
   into `<data-dir>/templates/<template-id>/` and click **Refresh** (or call
   `templates.rescan`).
@@ -87,7 +88,9 @@ Installed user templates are stored in `<data-dir>/templates/<template-id>/`.
 If an installed template has the same `id` as a bundled template and a higher
 semantic version (`version`), the installed version takes precedence. Clicking
 **Uninstall** removes a user-installed template (and restores the bundled
-version if one exists).
+version if one exists). For safety, automatic `mise trust` / `mise install`
+bootstrap runs only for bundled templates; for user-installed templates, review
+the generated `mise.toml` and run `mise trust && mise install` manually.
 
 ## Author a template package
 
@@ -115,14 +118,14 @@ my-template/
   "name": "My Starter",
   "version": "1.0.0",
   "description": "Short summary shown in the catalog.",
-  "category": "general",
+  "category": "web",
   "tags": ["elixir", "ljos", "mise"],
   "stack": {
     "summary": "Elixir + Ash + Ljós + mise",
-    "language": "Elixir",
+    "runtime": "Elixir",
     "framework": "Ash",
     "ui": "Ljós UI",
-    "database": "SQLite"
+    "libraries": ["ash_sqlite"]
   },
   "mise": {
     "tools": {
@@ -172,7 +175,7 @@ my-template/
     }
   ],
   "instructions": {
-    "systemPrompt": "High-level architecture rules injected into the starter prompt.",
+    "system": "High-level architecture rules injected into the starter prompt.",
     "promptPlaceholder": "Describe the app you want to build..."
   }
 }
@@ -201,9 +204,9 @@ When an app is scaffolded, HAL-C2:
 
 ### File interpolation
 
-Any UTF-8 text file under `files/` (and any filename/path segment under
-`files/`) can use `{{variable}}` placeholders, replaced automatically when an
-app is created:
+Any UTF-8 text file under `files/` can use `{{variable}}` placeholders,
+replaced automatically when an app is created (and automatically escaped for
+quoted strings in `.json`, `.qml`, `.ljos`, `.js`, and `.ts` files):
 
 - `{{appName}}` — Human-readable app name (for example `Acme Ledger`)
 - `{{appSlug}}` — Filesystem/URL slug (`acme-ledger`)

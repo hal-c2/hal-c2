@@ -261,7 +261,7 @@ defmodule HalC2.Templates.Zip do
       Enum.any?(entries, fn %{version_made: vm, ext_attr: attr} ->
         host_os = vm >>> 8
         unix_mode = attr >>> 16
-        host_os == 3 and (unix_mode &&& 0o170000) == 0o120000
+        host_os in [3, 19] and (unix_mode &&& 0o170000) == 0o120000
       end)
 
     if has_link?, do: {:error, "Template zip must not contain symbolic links."}, else: :ok
@@ -373,41 +373,57 @@ defmodule HalC2.Templates.Zip do
 
   # sobelow_skip ["Traversal.FileModule"]
   defp write(zip, entries, into, budget) do
-    File.mkdir_p!(into)
+    case File.mkdir_p(into) do
+      :ok ->
+        entries
+        |> Enum.reduce_while({:ok, 0}, fn entry, {:ok, written} ->
+          target = Path.join(into, entry.name)
 
-    entries
-    |> Enum.reduce_while({:ok, 0}, fn entry, {:ok, written} ->
-      target = Path.join(into, entry.name)
+          if String.ends_with?(entry.name, "/") do
+            case File.mkdir_p(target) do
+              :ok ->
+                {:cont, {:ok, written}}
 
-      if String.ends_with?(entry.name, "/") do
-        File.mkdir_p!(target)
-        {:cont, {:ok, written}}
-      else
-        File.mkdir_p!(Path.dirname(target))
-        raw = binary_part(zip, entry.data_offset, entry.comp_size)
-
-        case inflate_bounded(entry.method, raw, budget - written) do
-          {:ok, data} ->
-            cond do
-              byte_size(data) != entry.uncomp_size ->
-                {:halt, {:error, "Zip entry size does not match header."}}
-
-              :erlang.crc32(data) != entry.crc ->
-                {:halt, {:error, "Zip entry CRC mismatch."}}
-
-              true ->
-                File.write!(target, data)
-                {:cont, {:ok, written + byte_size(data)}}
+              {:error, reason} ->
+                {:halt, {:error, "Could not create directory #{entry.name}: #{inspect(reason)}"}}
             end
+          else
+            raw = binary_part(zip, entry.data_offset, entry.comp_size)
 
-          {:error, msg} ->
-            {:halt, {:error, msg}}
+            with :ok <- File.mkdir_p(Path.dirname(target)),
+                 {:ok, data} <- inflate_bounded(entry.method, raw, budget - written),
+                 :ok <- verify_entry_data(data, entry),
+                 :ok <- File.write(target, data) do
+              {:cont, {:ok, written + byte_size(data)}}
+            else
+              {:error, msg} when is_binary(msg) ->
+                {:halt, {:error, msg}}
+
+              {:error, reason} ->
+                {:halt, {:error, "Could not unpack #{entry.name}: #{inspect(reason)}"}}
+            end
+          end
+        end)
+        |> case do
+          {:ok, _} -> :ok
+          err -> err
         end
-      end
-    end)
-    |> case do
-      {:ok, _} -> :ok
-      err -> err
+
+      {:error, reason} ->
+        {:error, "Could not prepare template staging directory: #{inspect(reason)}"}
+    end
+  end
+
+  defp verify_entry_data(data, entry) do
+    cond do
+      byte_size(data) != entry.uncomp_size ->
+        {:error, "Zip entry size does not match header."}
+
+      :erlang.crc32(data) != entry.crc ->
+        {:error, "Zip entry CRC mismatch."}
+
+      true ->
+        :ok
     end
   end
 

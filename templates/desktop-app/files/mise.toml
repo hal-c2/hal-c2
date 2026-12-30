@@ -13,14 +13,17 @@ ljos-ui = "github:hal-c2/ljos-ui"
 [tasks.setup]
 description = "Install toolchains, skills, and project dependencies"
 run = """
+set -e
 mise install
 mise skills sync
+if ! command -v ljos >/dev/null 2>&1; then cargo install --locked --git https://github.com/hal-c2/ljos-ui ljos_cli; fi
 if [ -f mix.exs ]; then mix deps.get; fi
 """
 
 [tasks.check]
 description = "Run formatting, tests, and Ljós UI checks"
 run = """
+set -e
 if [ -f mix.exs ]; then mix format --check-formatted && mix test; fi
 if command -v ljos >/dev/null 2>&1 && [ -f ui/Main.ljos ]; then ljos check ui/Main.ljos; fi
 """

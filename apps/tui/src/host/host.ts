@@ -1555,6 +1555,9 @@ export function createHost(given: HostOptions): Host {
     setOpen: (open) => setMode(open ? "project" : restingMode()),
     // The new project opens on a new-thread draft (pre-filled when created from a template).
     openDraft: (projectId, initialPrompt) => {
+      if (initialPrompt && initialPrompt.length > 0 && composer?.draft()?.hasContent) {
+        dispatch("newThread.cancel");
+      }
       dispatch("thread.new", { projectKey: projectKey(projectId) });
       if (initialPrompt && initialPrompt.length > 0) {
         dispatch("composer.text.set", { text: initialPrompt });

@@ -316,21 +316,27 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     typeof adder().listTemplates === "function" &&
     typeof adder().createAppFromTemplate === "function";
 
-  const templateRows = (): ReadonlyArray<ListedRow> =>
-    matching(
+  const templateRows = (): ReadonlyArray<ListedRow> => {
+    if (templatesCatalog.status !== "ready") return [];
+    return matching(
       templatesCatalog.items.map((template) => {
+        const ready = (template.status ?? "ready") === "ready";
         const stackSummary = template.stack?.summary ?? "";
+        const readyDesc = stackSummary
+          ? `${stackSummary} — ${template.description}`
+          : template.description;
         return {
           kind: "template" as const,
           template,
-          title: `${template.name} (${template.category})`,
-          description: stackSummary
-            ? `${stackSummary} — ${template.description}`
-            : template.description,
-          disabled: false,
+          title: ready ? `${template.name} (${template.category})` : `${template.name} (error)`,
+          description: ready
+            ? readyDesc
+            : (template.error ?? "This template package has errors and cannot be used."),
+          disabled: !ready,
         };
       }),
     );
+  };
 
   const sourceRows = (): ReadonlyArray<ListedRow> => {
     const readiness = buildAddProjectRemoteSourceReadiness(discovery);
@@ -679,13 +685,15 @@ export function createAddProjectController(options: AddProjectControllerOptions)
         ? list.length > 0
           ? "Enter create · Tab options · Esc back"
           : "Enter create · Esc back"
-        : step === "templateName"
-          ? "Enter next · Esc back"
-          : step === "templatePrompt"
-            ? "Enter create app · Esc back"
-            : browsing
-              ? "Enter action · Tab complete · ↓ browse · Esc back"
-              : "Enter action · Tab browse · Esc back";
+        : step === "templateOptionText"
+          ? "Enter save · Esc back"
+          : step === "templateName"
+            ? "Enter next · Esc back"
+            : step === "templatePrompt"
+              ? "Enter create app · Esc back"
+              : browsing
+                ? "Enter action · Tab complete · ↓ browse · Esc back"
+                : "Enter action · Tab browse · Esc back";
     // Two rows per entry, under the field, the header, a note and (cloning) the repository.
     const note =
       refusal ?? (step === "name" ? { text: newProjectPlace(), kind: "dim" as const } : null);
@@ -826,6 +834,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     discovery = null;
     baseDirectory = null;
     publishTo = null;
+    templatesCatalog = { status: "empty", items: [] };
     const asked = target;
     track(
       adder()
@@ -862,7 +871,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     const fn = adder().listTemplates;
     if (!fn) return;
     const asked = target;
-    templatesCatalog = { status: "loading", items: templatesCatalog.items };
+    templatesCatalog = { status: "loading", items: [] };
     publish();
     track(
       fn().then(
@@ -884,6 +893,8 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     );
   };
 
+  let openToTemplates = false;
+
   const openTemplatesStep = () => {
     go({ step: "template" }, "");
     loadTemplates();
@@ -898,8 +909,11 @@ export function createAddProjectController(options: AddProjectControllerOptions)
       store.setStatus("No machine is connected. Connect one to add a project.", "warning");
       return;
     }
-    if (machines.length > 1) go({ step: "machine" }, "");
-    else {
+    if (machines.length > 1) {
+      openToTemplates = startWithTemplates;
+      go({ step: "machine" }, "");
+    } else {
+      openToTemplates = false;
       aim(only);
       if (startWithTemplates && hasTemplates()) openTemplatesStep();
       else go({ step: "source" }, "");
@@ -910,6 +924,7 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   const close = () => {
     if (!flow) return;
     flow = null;
+    openToTemplates = false;
     query = "";
     generation += 1;
     browse = { directoryPath: "", status: "empty", result: null };
@@ -920,9 +935,12 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   /** Selects the project and starts a draft there; false until it is listed. */
   const activate = (projectId: string, initialPrompt?: string): boolean => {
     if (!projects().some((project) => project.id === projectId)) return false;
-    const prompt = initialPrompt ?? pendingInitialPrompt;
-    pendingProjectId = null;
-    pendingInitialPrompt = undefined;
+    const matchesPending = pendingProjectId !== null && projectId === pendingProjectId;
+    const prompt = initialPrompt ?? (matchesPending ? pendingInitialPrompt : undefined);
+    if (matchesPending) {
+      pendingProjectId = null;
+      pendingInitialPrompt = undefined;
+    }
     store.followProject(projectId);
     close();
     options.openDraft(projectId, prompt);
@@ -1150,8 +1168,11 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     const row = list[safeIndex(list.length)];
     if (current.step === "machine") {
       if (row?.kind !== "machine") return;
-      go({ step: "source" }, "");
       aim(row.machine);
+      const goTemplates = openToTemplates && hasTemplates();
+      openToTemplates = false;
+      if (goTemplates) openTemplatesStep();
+      else go({ step: "source" }, "");
       return;
     }
     if (current.step === "name") {
@@ -1165,6 +1186,14 @@ export function createAddProjectController(options: AddProjectControllerOptions)
     }
     if (current.step === "template") {
       if (row?.kind !== "template") return;
+      if (row.disabled) {
+        refuse(
+          row.template.error ?? "This template package has errors and cannot be used.",
+          row.template.error ?? "Template unavailable.",
+          "error",
+        );
+        return;
+      }
       const defaults = defaultTemplateOptions(row.template);
       if (row.template.options.length > 0) {
         go({ step: "templateOptions", template: row.template, options: defaults }, "");

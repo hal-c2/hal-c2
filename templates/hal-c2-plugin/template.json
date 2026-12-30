@@ -24,7 +24,7 @@
     "tasks": {
       "setup": "mise install && mise skills sync",
       "check": "mix format --check-formatted && elixir -e 'Code.compile_file(\"mc/plugin.ex\")'",
-      "package": "zip -r ../{{appSlug}}.zip ."
+      "package": "rm -rf .dist && mkdir -p .dist/{{appSlug}} && cp -R plugin.json mc ui .dist/{{appSlug}}/ && (cd .dist && zip -r ../{{appSlug}}.zip {{appSlug}})"
     },
     "skills": {
       "phased-delivery": "github:olafura/skills",
@@ -33,7 +33,7 @@
     "setupCommands": ["mise trust", "mise install", "mise skills sync"]
   },
   "instructions": {
-    "system": "You are building a HAL-C2 plugin package (`plugin.json` + `mc/plugin.ex` + `ui/Page.qml`). Follow HAL-C2's plugin contract (`apiVersion: 1`, least-privilege `permissions`, relative `PackagePath` entries, typed `settingsSchema`, and `PluginContext` for `call`/`watch` from QML). Keep `mc/plugin.ex` clean, fault-tolerant, and compilable standalone, and ensure `mise run check` succeeds.",
+    "system": "You are building a HAL-C2 plugin package (`plugin.json` + `mc/plugin.ex` + `ui/Page.qml`). Follow HAL-C2's plugin contract (`apiVersion: 1`, least-privilege `permissions`, relative `PackagePath` entries, typed `settings` array, `@behaviour HalC2.Plugins.Extension` with `call/3` in `mc/*.ex`, and `PluginContext` for `call`/`watch` from QML). Do not add an unknown `mc` key to `plugin.json` — HAL-C2 compiles `mc/*.ex` automatically. Package zips must wrap files in a single `<id>/` top-level folder, and `mise run check` must succeed.",
     "promptPlaceholder": "Describe what your HAL-C2 plugin should add (sidebar widget, custom page, background automation, integration)...",
     "promptHint": "Tell HAL-C2 what workflow, integration, or UI panel you want this plugin to provide.",
     "examplePrompts": [
@@ -48,7 +48,9 @@
       "label": "Include full UI page",
       "description": "Adds a dedicated tab page (`ui/Page.qml`) in the HAL-C2 shell.",
       "type": "boolean",
-      "default": true
+      "default": true,
+      "instructions": "Keep `ui/Page.qml` and the `contributes.pages` entry in `plugin.json`, and wire it to `mc/plugin.ex` via `PluginContext.call`.",
+      "instructionsWhenFalse": "Remove `ui/Page.qml` and the `contributes.pages` entry from `plugin.json`, and implement the plugin as a headless MC extension (or sidebar/status contribution as requested)."
     }
   ],
   "filesDir": "files"

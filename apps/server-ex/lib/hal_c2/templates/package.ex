@@ -108,9 +108,17 @@ defmodule HalC2.Templates.Package do
          "contentType" => content_type(rel_path)
        }}
     else
-      {:error, msg} when is_binary(msg) -> {:error, msg}
-      {:error, _} -> {:error, "Template file not found: #{rel_path}"}
-      false -> {:error, "Template file exceeds size limit."}
+      {:ok, %File.Stat{type: type}} ->
+        {:error, "Template file is not a regular file (#{type}): #{rel_path}"}
+
+      {:error, msg} when is_binary(msg) ->
+        {:error, msg}
+
+      {:error, _} ->
+        {:error, "Template file not found: #{rel_path}"}
+
+      false ->
+        {:error, "Template file exceeds size limit."}
     end
   end
 
@@ -260,7 +268,7 @@ defmodule HalC2.Templates.Package do
 
   defp partial_info(%{} = raw, fallback_id) do
     %{
-      id: if(is_binary(raw["id"]) and raw["id"] != "", do: raw["id"], else: fallback_id),
+      id: fallback_id,
       name: if(is_binary(raw["name"]) and raw["name"] != "", do: raw["name"], else: fallback_id),
       version: if(is_binary(raw["version"]), do: raw["version"], else: nil),
       description: if(is_binary(raw["description"]), do: raw["description"], else: ""),

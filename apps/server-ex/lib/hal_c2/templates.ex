@@ -140,8 +140,10 @@ defmodule HalC2.Templates do
 
   def handle("createApp", %{"templateId" => id} = input) when is_binary(id) do
     case fetch_record(String.trim(id)) do
-      {:ok, %{status: :ready, manifest: manifest, dir: dir}} ->
-        case Scaffold.create(%{manifest: manifest, dir: dir}, input) do
+      {:ok, %{status: :ready, manifest: manifest, dir: dir, entry: entry}} ->
+        bundled? = entry["bundled"] == true and entry["source"] == "bundled"
+
+        case Scaffold.create(%{manifest: manifest, dir: dir, bundled?: bundled?}, input) do
           {:ok, result} ->
             {:ok, result}
 
@@ -221,45 +223,67 @@ defmodule HalC2.Templates do
          %{"_tag" => "TemplateInstallError", "message" => "Invalid template id #{inspect(id)}."}}
       else
         dest_root = templates_dir()
-        File.mkdir_p!(dest_root)
         dest = Path.join(dest_root, id)
-        backup = "#{dest}.bak-#{HalC2.Environment.uuid4()}"
-        had_existing? = File.exists?(dest)
 
-        if had_existing?, do: File.rename!(dest, backup)
+        # Dot-prefixed so `list_user_dirs/0` never scans a backup dir if a crash interrupts install,
+        # while staying on the same filesystem as `dest` for atomic `File.rename/2`.
+        backup = Path.join(dest_root, ".bak-#{id}-#{HalC2.Environment.uuid4()}")
 
-        case move_or_copy(unpacked_dir, dest) do
-          :ok ->
-            if had_existing?, do: Paths.remove_tree(backup)
-            scan_into_table()
+        with :ok <- File.mkdir_p(dest_root),
+             {:ok, had_existing?} <- backup_existing(dest, backup) do
+          case move_or_copy(unpacked_dir, dest) do
+            :ok ->
+              if had_existing?, do: Paths.remove_tree(backup)
+              scan_into_table()
 
-            case fetch_record(id) do
-              {:ok, %{entry: entry}} ->
-                {:ok, %{"template" => entry}}
+              case fetch_record(id) do
+                {:ok, %{entry: entry}} ->
+                  {:ok, %{"template" => entry}}
 
-              {:error, :not_found} ->
-                {:error,
-                 %{
-                   "_tag" => "TemplateInstallError",
-                   "message" => "Installed template #{id} could not be loaded."
-                 }}
-            end
+                {:error, :not_found} ->
+                  {:error,
+                   %{
+                     "_tag" => "TemplateInstallError",
+                     "message" => "Installed template #{id} could not be loaded."
+                   }}
+              end
 
-          {:error, reason} ->
-            if had_existing? and File.exists?(backup) do
+            {:error, reason} ->
               Paths.remove_tree(dest)
-              File.rename(backup, dest)
-            end
 
+              if had_existing? and File.exists?(backup) do
+                File.rename(backup, dest)
+              end
+
+              {:error,
+               %{
+                 "_tag" => "TemplateInstallError",
+                 "message" => "Could not place template package: #{inspect(reason)}"
+               }}
+          end
+        else
+          {:error, reason} ->
             {:error,
              %{
                "_tag" => "TemplateInstallError",
-               "message" => "Could not place template package: #{inspect(reason)}"
+               "message" => "Could not prepare template install: #{inspect(reason)}"
              }}
         end
       end
     after
       Paths.remove_tree(staging_root)
+    end
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp backup_existing(dest, backup) do
+    if File.exists?(dest) do
+      case File.rename(dest, backup) do
+        :ok -> {:ok, true}
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      {:ok, false}
     end
   end
 
@@ -357,10 +381,18 @@ defmodule HalC2.Templates do
         {id, merge_candidate(Map.get(bundled, id), Map.get(user, id))}
       end)
 
-    :ets.delete_all_objects(@table)
+    new_ids = MapSet.new(merged, &elem(&1, 0))
 
-    for {id, record} <- merged do
-      :ets.insert(@table, {id, record})
+    # Upsert all current records first, then prune removed ids so concurrent
+    # ETS readers never observe an empty or partially populated catalog.
+    if merged != [] do
+      :ets.insert(@table, merged)
+    end
+
+    existing_ids = :ets.foldl(fn {id, _}, acc -> [id | acc] end, [], @table)
+
+    for id <- existing_ids, not MapSet.member?(new_ids, id) do
+      :ets.delete(@table, id)
     end
 
     :ok

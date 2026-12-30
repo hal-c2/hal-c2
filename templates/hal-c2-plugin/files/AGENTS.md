@@ -4,8 +4,8 @@ Built with the HAL-C2 **Plugin** template (`{{templateId}}` v{{templateVersion}}
 
 ## Layout
 
-- `plugin.json` — plugin manifest (`id: "{{appSlug}}"`, `apiVersion: 1`, permissions, settings, UI contributions)
-- `mc/plugin.ex` — Elixir MC plugin service (`HalC2.Plugin` callbacks)
+- `plugin.json` — plugin manifest (`id: "{{appSlug}}"`, `apiVersion: 1`, `permissions`, `settings`, `contributes`)
+- `mc/plugin.ex` — Elixir MC extension module implementing `@behaviour HalC2.Plugins.Extension` (`call/3`, optional `handle_event/2`, `agent_tools/1`, `observe/2`); MC compiles `mc/*.ex` automatically
 - `ui/Page.qml` — Ljós/QML UI page using `PluginContext`
 - `mise.toml` — toolchain pins, tasks, and agent skills
 
@@ -13,6 +13,7 @@ Built with the HAL-C2 **Plugin** template (`{{templateId}}` v{{templateVersion}}
 
 - `mise run setup` — install tools and sync skills
 - `mise run check` — validate `plugin.json` and check plugin code
+- `mise run package` — build a zip wrapped in a top-level `{{appSlug}}/` directory for installation in HAL-C2
 
 ## Guidelines
 

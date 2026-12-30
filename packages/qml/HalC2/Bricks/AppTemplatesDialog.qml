@@ -10,20 +10,22 @@ import HalC2.Shell
 Dialog {
     id: dialog
 
+    property bool active: true
     readonly property var model: Shell.state.appTemplates ?? null
-    readonly property bool shouldBeOpen: model?.open === true
+    readonly property bool shouldBeOpen: active && (model?.open === true)
     readonly property var templates: model?.filteredTemplates ?? []
     readonly property string selectedId: model?.selectedId ?? ""
     readonly property var selectedTemplate: {
-        const list = model?.templates ?? [];
-        for (let i = 0; i < list.length; i++) {
-            if (list[i].id === selectedId)
-                return list[i];
+        for (let i = 0; i < templates.length; i++) {
+            if (templates[i].id === selectedId)
+                return templates[i];
         }
         return templates.length > 0 ? templates[0] : null;
     }
+    readonly property bool selectedReady: (selectedTemplate?.status ?? "ready") === "ready"
 
     property var optionValues: ({})
+    property string lastTemplateId: ""
     property bool showInstallBar: false
 
     objectName: "appTemplatesDialog"
@@ -79,7 +81,7 @@ Dialog {
     }
 
     function submitCreate() {
-        if (!selectedTemplate || model?.creating === true)
+        if (!selectedTemplate || !selectedReady || model?.creating === true)
             return;
         Shell.dispatch("templates.create", {
             templateId: selectedTemplate.id,
@@ -89,16 +91,20 @@ Dialog {
         });
     }
 
-    function submitInstall() {
-        const url = installUrlField.text.trim();
+    function submitInstall(acceptUnsigned) {
+        const url = acceptUnsigned === true
+            ? (model?.pendingUnsignedUrl ?? "").trim()
+            : installUrlField.text.trim();
         if (url.length === 0 || model?.installing === true)
             return;
         Shell.dispatch("templates.install", {
             url: url,
-            acceptUnsigned: true
+            acceptUnsigned: acceptUnsigned === true
         });
-        installUrlField.text = "";
-        showInstallBar = false;
+        if (acceptUnsigned === true) {
+            installUrlField.text = "";
+            showInstallBar = false;
+        }
     }
 
     onShouldBeOpenChanged: {
@@ -106,17 +112,23 @@ Dialog {
             if (!opened) {
                 appNameField.text = "";
                 promptField.text = "";
+                lastTemplateId = selectedTemplate?.id ?? "";
                 resetOptionDefaults(selectedTemplate);
                 open();
                 appNameField.forceActiveFocus();
             }
         } else if (opened) {
+            lastTemplateId = "";
             close();
         }
     }
 
     onSelectedTemplateChanged: {
-        resetOptionDefaults(selectedTemplate);
+        const nextId = selectedTemplate?.id ?? "";
+        if (nextId !== lastTemplateId) {
+            lastTemplateId = nextId;
+            resetOptionDefaults(selectedTemplate);
+        }
     }
 
     onRejected: Shell.dispatch("templates.close")
@@ -124,42 +136,48 @@ Dialog {
     Overlay.modal: ShellScrim {}
     background: ShellPopoverSurface {}
 
-    header: RowLayout {
-        spacing: 10
-        padding: 20
+    header: Pane {
+        topPadding: 20
+        leftPadding: 20
+        rightPadding: 20
         bottomPadding: 8
+        background: Item {}
 
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 2
+        contentItem: RowLayout {
+            spacing: 10
 
-            Label {
-                text: dialog.title
-                font.pixelSize: Theme.type.title.size
-                font.weight: Font.DemiBold
-                color: Theme.palette.color("text", "#e4e4e7")
-            }
-
-            Label {
-                text: qsTr("Pick a ready-made stack, tell HAL-C2 what to build, and start in one click.")
-                font.pixelSize: Theme.type.caption.size
-                color: Theme.palette.color("textMuted", "#a1a1aa")
-                elide: Text.ElideRight
+            ColumnLayout {
                 Layout.fillWidth: true
+                spacing: 2
+
+                Label {
+                    text: dialog.title
+                    font.pixelSize: Theme.type.title.size
+                    font.weight: Font.DemiBold
+                    color: Theme.palette.color("text", "#e4e4e7")
+                }
+
+                Label {
+                    text: qsTr("Pick a ready-made stack, tell HAL-C2 what to build, and start in one click.")
+                    font.pixelSize: Theme.type.caption.size
+                    color: Theme.palette.color("textMuted", "#a1a1aa")
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
             }
-        }
 
-        ShellButton {
-            objectName: "templatesInstallToggle"
-            text: dialog.showInstallBar ? qsTr("Hide install") : qsTr("Install from URL")
-            onClicked: dialog.showInstallBar = !dialog.showInstallBar
-        }
+            ShellButton {
+                objectName: "templatesInstallToggle"
+                text: dialog.showInstallBar ? qsTr("Hide install") : qsTr("Install from URL")
+                onClicked: dialog.showInstallBar = !dialog.showInstallBar
+            }
 
-        ShellButton {
-            objectName: "templatesRescan"
-            text: qsTr("Refresh")
-            enabled: dialog.model?.loading !== true
-            onClicked: Shell.dispatch("templates.rescan", {})
+            ShellButton {
+                objectName: "templatesRescan"
+                text: qsTr("Refresh")
+                enabled: dialog.model?.loading !== true
+                onClicked: Shell.dispatch("templates.rescan", {})
+            }
         }
     }
 
@@ -168,32 +186,80 @@ Dialog {
 
         // Optional URL installer bar
         Rectangle {
-            visible: dialog.showInstallBar
+            visible: dialog.showInstallBar || (dialog.model?.pendingUnsignedUrl ?? "").length > 0
             Layout.fillWidth: true
-            implicitHeight: installRow.implicitHeight + 16
+            implicitHeight: installCol.implicitHeight + 16
             radius: 8
             color: Theme.palette.color("surfaceSubtle", "#18181b")
             border.color: Theme.palette.color("border", "#27272a")
 
-            RowLayout {
-                id: installRow
+            ColumnLayout {
+                id: installCol
                 anchors.fill: parent
                 anchors.margins: 8
                 spacing: 8
 
-                ShellTextField {
-                    id: installUrlField
-                    objectName: "templatesInstallUrlField"
+                RowLayout {
+                    visible: dialog.showInstallBar
                     Layout.fillWidth: true
-                    placeholderText: qsTr("https://example.com/my-template.zip")
-                    onAccepted: dialog.submitInstall()
+                    spacing: 8
+
+                    ShellTextField {
+                        id: installUrlField
+                        objectName: "templatesInstallUrlField"
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("https://example.com/my-template.zip")
+                        onAccepted: dialog.submitInstall(false)
+                    }
+
+                    ShellButton {
+                        objectName: "templatesInstallSubmit"
+                        text: dialog.model?.installing === true ? qsTr("Installing…") : qsTr("Install")
+                        enabled: dialog.model?.installing !== true && installUrlField.text.trim().length > 0
+                        onClicked: dialog.submitInstall(false)
+                    }
                 }
 
-                ShellButton {
-                    objectName: "templatesInstallSubmit"
-                    text: dialog.model?.installing === true ? qsTr("Installing…") : qsTr("Install")
-                    enabled: dialog.model?.installing !== true && installUrlField.text.trim().length > 0
-                    onClicked: dialog.submitInstall()
+                // Explicit consent prompt when installing an unsigned remote template
+                Rectangle {
+                    visible: (dialog.model?.pendingUnsignedUrl ?? "").length > 0
+                    Layout.fillWidth: true
+                    implicitHeight: unsignedRow.implicitHeight + 14
+                    radius: 6
+                    color: "#3b2f13"
+                    border.color: "#d97706"
+
+                    RowLayout {
+                        id: unsignedRow
+                        anchors.fill: parent
+                        anchors.margins: 7
+                        spacing: 8
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: (dialog.model?.pendingUnsignedMessage ?? "").length > 0
+                                ? dialog.model.pendingUnsignedMessage
+                                : qsTr("This template package is unsigned. Only install templates from sources you trust.")
+                            color: "#fde68a"
+                            font.pixelSize: Theme.type.caption.size
+                            wrapMode: Text.Wrap
+                        }
+
+                        ShellButton {
+                            objectName: "templatesUnsignedCancel"
+                            text: qsTr("Cancel")
+                            subtle: true
+                            onClicked: Shell.dispatch("templates.cancelUnsigned", {})
+                        }
+
+                        ShellButton {
+                            objectName: "templatesUnsignedConfirm"
+                            text: qsTr("Install unsigned anyway")
+                            primary: true
+                            enabled: dialog.model?.installing !== true
+                            onClicked: dialog.submitInstall(true)
+                        }
+                    }
                 }
             }
         }
@@ -217,7 +283,7 @@ Dialog {
                     required property var modelData
                     readonly property bool active: (dialog.model?.category ?? "all") === modelData.id
                     text: modelData.label
-                    highlighted: active
+                    checked: active
                     onClicked: Shell.dispatch("templates.filter", { category: modelData.id })
                 }
             }
@@ -425,6 +491,27 @@ Dialog {
                             }
                         }
 
+                        // Warning if selected template has package errors
+                        Rectangle {
+                            visible: dialog.selectedTemplate !== null && !dialog.selectedReady
+                            Layout.fillWidth: true
+                            implicitHeight: tplErrLabel.implicitHeight + 14
+                            radius: 6
+                            color: "#3f1d24"
+                            border.color: "#dc2626"
+
+                            Label {
+                                id: tplErrLabel
+                                anchors.fill: parent
+                                anchors.margins: 7
+                                text: dialog.selectedTemplate?.error
+                                    ?? qsTr("This template package has errors and cannot be used.")
+                                color: "#fecaca"
+                                font.pixelSize: Theme.type.caption.size
+                                wrapMode: Text.Wrap
+                            }
+                        }
+
                         // App name field
                         Label {
                             text: qsTr("App name")
@@ -479,7 +566,7 @@ Dialog {
                                         delegate: ShellButton {
                                             required property var modelData
                                             text: modelData.label ?? modelData.value
-                                            highlighted: dialog.optionValues[optionBlock.optKey] === modelData.value
+                                            checked: dialog.optionValues[optionBlock.optKey] === modelData.value
                                             onClicked: dialog.setOptionValue(optionBlock.optKey, modelData.value)
                                         }
                                     }
@@ -568,7 +655,10 @@ Dialog {
 
             ShellButton {
                 objectName: "templateUninstallButton"
-                visible: dialog.selectedTemplate !== null && dialog.selectedTemplate.source === "user"
+                visible: dialog.selectedTemplate !== null
+                    && (dialog.selectedTemplate.source === "user"
+                        || (dialog.selectedTemplate.passedOver !== null
+                            && dialog.selectedTemplate.passedOver !== undefined))
                 text: qsTr("Uninstall template")
                 enabled: dialog.model?.installing !== true
                 onClicked: Shell.dispatch("templates.uninstall", { id: dialog.selectedTemplate.id })
@@ -584,9 +674,10 @@ Dialog {
 
             ShellButton {
                 objectName: "templateCreateButton"
-                highlighted: true
+                primary: true
                 text: dialog.model?.creating === true ? qsTr("Creating app…") : qsTr("Create app")
                 enabled: dialog.selectedTemplate !== null
+                    && dialog.selectedReady
                     && dialog.model?.creating !== true
                     && appNameField.text.trim().length > 0
                 onClicked: dialog.submitCreate()

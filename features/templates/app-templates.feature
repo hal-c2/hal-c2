@@ -5,7 +5,7 @@
 #   apps/server-ex/lib/hal_c2/templates/scaffold.ex
 #   apps/desktop/shell/src/controllers/templates.rs
 #   apps/tui/src/host/addProjectState.ts
-@mc @desktop @mobile @tui @shared
+@mc @shared @backlog-desktop @backlog-mobile @backlog-tui
 Feature: App templates catalog and scaffolding
   Anyone using HAL-C2 — including people with no software development
   background — can pick an app template with a pre-chosen stack, mise
@@ -53,27 +53,45 @@ Feature: App templates catalog and scaffolding
     And the returned initial prompt mentions "Configuration & Provider Instructions" and "fly.toml"
 
   @mc
-  Scenario: Installing a third-party template package and removing it
+  Scenario: Installing a third-party template package adds it to the catalog
     Given a running mission control
     When the user installs a valid template package zip for "custom-crm" version "0.3.0"
     Then the app template catalog includes "custom-crm" from source "user" at version "0.3.0"
+
+  @mc
+  Scenario: Uninstalling a third-party template package removes it from the catalog
+    Given a running mission control
+    And the user installs a valid template package zip for "custom-crm" version "0.3.0"
     When the user uninstalls template "custom-crm"
     Then the app template catalog does not include "custom-crm"
 
   @mc
-  Scenario: A user template overrides a bundled template only with a strictly newer version
+  Scenario: A user template at the same version as a bundled template is passed over
     Given a running mission control
     When the user installs a valid template package zip for "desktop-app" version "1.0.0"
     Then template "desktop-app" remains from source "bundled" with a passedOver notice
+
+  @mc
+  Scenario: A user template overrides a bundled template when its version is strictly newer
+    Given a running mission control
     When the user installs a valid template package zip for "desktop-app" version "2.0.0"
     Then template "desktop-app" is from source "user" at version "2.0.0" replacing bundled "1.0.0"
+
+  @mc
+  Scenario: Uninstalling a user override restores the bundled template
+    Given a running mission control
+    And the user installs a valid template package zip for "desktop-app" version "2.0.0"
     When the user uninstalls template "desktop-app"
     Then template "desktop-app" returns to source "bundled" at version "1.0.0"
 
   @mc
-  Scenario: Unsafe template packages and bundled uninstalls are refused
+  Scenario: Unsafe template packages containing path traversal entries are refused
     Given a running mission control
     When the user installs a template zip containing a path traversal entry
     Then the template install is rejected with tag "TemplateInstallError"
+
+  @mc
+  Scenario: Uninstalling a bundled template is refused
+    Given a running mission control
     When the user attempts to uninstall bundled template "desktop-app"
     Then the template uninstall is rejected with tag "TemplateBundled"

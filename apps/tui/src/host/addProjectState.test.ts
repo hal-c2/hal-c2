@@ -708,4 +708,122 @@ describe("creating an app from a template", () => {
       },
     ]);
   });
+
+  it("preserves template launch across machine picker, disables broken templates, and hints text options", async () => {
+    let state!: TuiAddProjectState;
+    const projects: Array<{ id: string; workspaceRoot: string }> = [];
+    const statuses: Array<string> = [];
+
+    const brokenTemplate = {
+      id: "broken-tpl",
+      name: "Broken Template",
+      version: "0.1.0",
+      description: "Invalid manifest",
+      category: "other",
+      source: "user",
+      bundled: false,
+      status: "error",
+      error: "Missing stack.summary",
+      tags: [],
+      stack: { summary: "" },
+      options: [],
+      instructions: {
+        system: "",
+        promptPlaceholder: "",
+        suggestedPrompts: [],
+      },
+    };
+
+    const textOptionTemplate = {
+      id: "text-opt-tpl",
+      name: "Text Opt Template",
+      version: "1.0.0",
+      description: "Has a text option",
+      category: "web",
+      source: "bundled",
+      bundled: true,
+      status: "ready",
+      tags: [],
+      stack: { summary: "Elixir + Ljós" },
+      options: [
+        {
+          key: "region",
+          label: "Region",
+          type: "text",
+          default: "eu-west-1",
+          placeholder: "eu-west-1",
+        },
+      ],
+      instructions: {
+        system: "",
+        promptPlaceholder: "",
+        suggestedPrompts: [],
+      },
+    };
+
+    const makeClient = () =>
+      ({
+        hostPlatform: "linux",
+        getServerConfig: async () => ({ settings: { addProjectBaseDirectory: "/work" } }),
+        discoverSourceControl: async () => ({
+          versionControlSystems: [],
+          sourceControlProviders: [],
+        }),
+        browseFilesystem: async () => ({ parentPath: "/", entries: [] }),
+        listTemplates: async () => ({
+          templates: [brokenTemplate, textOptionTemplate],
+          errors: [],
+        }),
+        createAppFromTemplate: async () => ({
+          projectId: "p-1",
+          workspaceRoot: "/tmp/p-1",
+          title: "Text App",
+          templateId: "text-opt-tpl",
+          initialPrompt: "",
+          bootstrap: [],
+        }),
+      }) as unknown as AddProjectControllerOptions["client"];
+
+    const controller = createAddProjectController({
+      client: makeClient(),
+      store: {
+        getState: () => ({ shell: { projects }, projectScopeIds: [] }),
+        setStatus: (msg: string) => statuses.push(msg),
+        followProject: () => {},
+      } as unknown as Store,
+      machines: () => [
+        { id: "m1", label: "Local" },
+        { id: "m2", label: "Remote" },
+      ],
+      openConnections: () => {},
+      currentProject: () => null,
+      foldsCase: () => false,
+      viewport: () => ({ width: 80, maxRows: 40 }),
+      setOpen: () => {},
+      openDraft: () => {},
+      publish: (next) => (state = next),
+    });
+
+    // Multi-machine open with templates starts at machine picker, then routes to templates
+    controller.dispatch("project.add.template", null);
+    expect(state.step).toBe("machine");
+
+    controller.dispatch("project.add.activate", null);
+    await controller.settled();
+    expect(state.step).toBe("template");
+    expect(state.rows[0]?.disabled).toBe(true);
+    expect(state.rows[0]?.description).toContain("Missing stack.summary");
+
+    // Trying to activate a broken template is refused and stays on template step
+    controller.dispatch("project.add.select", { index: 0 });
+    expect(state.step).toBe("template");
+    expect(statuses.some((s) => s.includes("Missing stack.summary"))).toBe(true);
+
+    // Selecting the ready template opens templateOptions → text option shows dedicated hint
+    controller.dispatch("project.add.select", { index: 1 });
+    expect(state.step).toBe("templateOptions");
+    controller.dispatch("project.add.select", { index: 1 });
+    expect(state.step).toBe("templateOptionText");
+    expect(state.hint).toBe("Enter save · Esc back");
+  });
 });

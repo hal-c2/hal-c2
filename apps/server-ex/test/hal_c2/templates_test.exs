@@ -188,8 +188,13 @@ defmodule HalC2.TemplatesTest do
        %{
          tmp_dir: dir
        } do
-    # Unsafe path traversal zip
-    bad_zip = build_zip([{"../evil/template.json", "{}"}])
+    # Unsafe nested path traversal zip inside an otherwise valid root directory
+    bad_zip =
+      build_zip([
+        {"valid-root/template.json",
+         JSON.encode!(bundled_override_manifest("valid-root", "1.0.0", "Evil"))},
+        {"valid-root/files/../../escape.txt", "pwned"}
+      ])
 
     assert {:error, %{"_tag" => "TemplateInstallError"}} =
              Rpc.handle("templates.install", %{"zipBase64" => Base.encode64(bad_zip)})
@@ -333,6 +338,213 @@ defmodule HalC2.TemplatesTest do
     assert created["initialPrompt"] =~ "aws-deploy"
   end
 
+  @tag :tmp_dir
+  test "user-installed templates skip automatic mise bootstrap even when runBootstrap is true", %{
+    dir: dir
+  } do
+    manifest =
+      "third-party-untrusted"
+      |> bundled_override_manifest("1.0.0", "Third-Party Untrusted")
+      |> Map.put("mise", %{"tools" => %{"elixir" => "1.18"}})
+
+    zip = build_zip([{"third-party-untrusted/template.json", JSON.encode!(manifest)}])
+
+    assert {:ok, _} = Rpc.handle("templates.install", %{"zipBase64" => Base.encode64(zip)})
+
+    target = Path.join(dir, "untrusted-out")
+
+    assert {:ok, created} =
+             Rpc.handle("templates.createApp", %{
+               "templateId" => "third-party-untrusted",
+               "name" => "Untrusted App",
+               "directory" => target,
+               "runBootstrap" => true
+             })
+
+    assert created["bootstrap"] != []
+    assert Enum.all?(created["bootstrap"], &(&1["status"] == "skipped"))
+    assert Enum.any?(created["bootstrap"], &String.contains?(&1["message"], "user-installed"))
+  end
+
+  @tag :tmp_dir
+  test "hal-c2-plugin starter scaffolds a valid plugin manifest and Extension module", %{dir: dir} do
+    target = Path.join(dir, "my-plugin-app")
+
+    assert {:ok, _created} =
+             Rpc.handle("templates.createApp", %{
+               "templateId" => "hal-c2-plugin",
+               "name" => "Sample Helper",
+               "directory" => target,
+               "runBootstrap" => false
+             })
+
+    plugin_json = target |> Path.join("plugin.json") |> File.read!() |> JSON.decode!()
+    refute Map.has_key?(plugin_json, "mc")
+    refute Map.has_key?(plugin_json, "settingsSchema")
+    assert is_list(plugin_json["settings"])
+    assert plugin_json["id"] == "sample-helper"
+
+    mc_plugin = File.read!(Path.join(target, "mc/plugin.ex"))
+    assert mc_plugin =~ "@behaviour HalC2.Plugins.Extension"
+    assert mc_plugin =~ "def call("
+
+    mise = File.read!(Path.join(target, "mise.toml"))
+    assert mise =~ "[tasks.package]"
+    assert mise =~ "sample-helper/"
+  end
+
+  @tag :tmp_dir
+  test "section-aware TOML patching ignores comments and keys in other sections" do
+    initial = """
+    # [tools]
+    [settings]
+    not_found_auto_install = true
+
+    [tasks]
+    flyctl = "echo deploy"
+    """
+
+    patched =
+      initial
+      |> HalC2.Templates.Scaffold.merge_toml_section("settings", %{"experimental" => true})
+      |> HalC2.Templates.Scaffold.merge_toml_section("tools", %{"flyctl" => "latest"})
+
+    # [settings] gets experimental = true inserted inside the existing section.
+    assert patched =~ ~r/\[settings\]\nnot_found_auto_install = true\nexperimental = true/
+    # Comment `# [tools]` is ignored and key `flyctl` in `[tasks]` does not block `[tools]`.
+    assert patched =~ ~r/\n\[tools\]\nflyctl = "latest"\n/
+  end
+
+  @tag :tmp_dir
+  test "Zip.unpack rejects both UNIX (3) and macOS (19) symlink entries and handles file/dir collisions",
+       %{dir: dir} do
+    for host_os <- [3, 19] do
+      symlink_zip = build_symlink_zip("evil-tpl/link", host_os)
+      into = Path.join(dir, "symlink-out-#{host_os}")
+      assert {:error, reason} = HalC2.Templates.Zip.unpack(symlink_zip, into)
+      assert reason =~ "symbolic link"
+      refute File.exists?(into)
+    end
+
+    collision_zip =
+      build_zip([
+        {"col-tpl/foo", "regular file"},
+        {"col-tpl/foo/bar.txt", "nested under file"}
+      ])
+
+    into = Path.join(dir, "collision-out")
+    assert {:error, _reason} = HalC2.Templates.Zip.unpack(collision_zip, into)
+    refute File.exists?(into)
+  end
+
+  @tag :tmp_dir
+  test "templates.file returns TemplateFileNotFound for directory paths instead of raising" do
+    assert {:error, %{"_tag" => "TemplateFileNotFound"}} =
+             Templates.handle("file", %{"id" => "desktop-app", "path" => "files"})
+  end
+
+  @tag :tmp_dir
+  test "broken user manifest with mismatched id stays addressable and uninstallable by directory id" do
+    user_dir = Path.join(Templates.templates_dir(), "mismatched-dir")
+    File.mkdir_p!(user_dir)
+
+    File.write!(
+      Path.join(user_dir, "template.json"),
+      JSON.encode!(%{
+        "schemaVersion" => 1,
+        "id" => "wrong-id",
+        "name" => "Broken",
+        "version" => "1.0.0",
+        "description" => "Mismatched id",
+        "stack" => %{"summary" => "Elixir"}
+      })
+    )
+
+    assert {:ok, %{"templates" => list}} = Templates.handle("rescan", %{})
+    entry = Enum.find(list, &(&1["id"] == "mismatched-dir"))
+    assert entry["status"] == "error"
+    assert entry["error"] =~ "wrong-id"
+
+    assert {:ok, %{"removed" => true}} =
+             Templates.handle("uninstall", %{"id" => "mismatched-dir"})
+  end
+
+  @tag :tmp_dir
+  test "quoted app names are escaped in generated JSON, QML, and Ljos files", %{dir: dir} do
+    target = Path.join(dir, "quoted-plugin")
+
+    assert {:ok, res} =
+             Templates.handle("createApp", %{
+               "templateId" => "hal-c2-plugin",
+               "name" => ~s(Acme "Ledger" \\ Pro),
+               "directory" => target,
+               "runBootstrap" => false
+             })
+
+    plugin_json =
+      res["workspaceRoot"]
+      |> Path.join("plugin.json")
+      |> File.read!()
+      |> JSON.decode!()
+
+    assert plugin_json["name"] == ~s(Acme "Ledger" \\ Pro)
+    assert plugin_json["description"] == ~s(Acme "Ledger" \\ Pro plugin for HAL-C2.)
+
+    page_qml = File.read!(Path.join(res["workspaceRoot"], "ui/Page.qml"))
+    assert page_qml =~ ~s(text: "Acme \\"Ledger\\" \\\\ Pro")
+
+    # Markdown stays unescaped for human readability
+    agents = File.read!(Path.join(res["workspaceRoot"], "AGENTS.md"))
+    assert agents =~ ~s(# Acme "Ledger" \\ Pro)
+  end
+
+  @tag :tmp_dir
+  test "option-supplied miseTools without manifest.mise still populates effective setup commands",
+       %{dir: dir} do
+    manifest = %{
+      "schemaVersion" => 1,
+      "id" => "opt-mise-only",
+      "name" => "Option Mise Only",
+      "version" => "1.0.0",
+      "description" => "No top-level mise block",
+      "stack" => %{"summary" => "Elixir"},
+      "options" => [
+        %{
+          "key" => "deploy",
+          "label" => "Deploy",
+          "type" => "choice",
+          "default" => "fly",
+          "choices" => [
+            %{
+              "value" => "fly",
+              "label" => "Fly.io",
+              "miseTools" => %{"flyctl" => "latest"}
+            }
+          ]
+        }
+      ]
+    }
+
+    zip = build_zip([{"opt-mise-only/template.json", JSON.encode!(manifest)}])
+    assert {:ok, _} = Templates.handle("install", %{"zipBase64" => Base.encode64(zip)})
+
+    target = Path.join(dir, "opt-mise-app")
+
+    assert {:ok, res} =
+             Templates.handle("createApp", %{
+               "templateId" => "opt-mise-only",
+               "name" => "Opt Mise App",
+               "directory" => target,
+               "runBootstrap" => true
+             })
+
+    # User-installed templates skip automatic mise execution, while still
+    # listing the effective default setup commands triggered by option miseTools.
+    assert length(res["bootstrap"]) == 3
+    assert Enum.all?(res["bootstrap"], &(&1["status"] == "skipped"))
+    assert File.read!(Path.join(target, "mise.toml")) =~ ~s(flyctl = "latest")
+  end
+
   defp bundled_override_manifest(id, version, name) do
     %{
       "schemaVersion" => 1,
@@ -348,5 +560,35 @@ defmodule HalC2.TemplatesTest do
     entries = Enum.map(files, fn {name, bin} -> {to_charlist(name), bin} end)
     {:ok, {_name, bytes}} = :zip.create(~c"template.zip", entries, [:memory])
     bytes
+  end
+
+  # Constructs a minimal valid stored zip with a single entry whose central-directory
+  # version_made_by upper byte is `host_os` and Unix external file mode is S_IFLNK (0120777).
+  defp build_symlink_zip(name, host_os) do
+    target = "/etc/passwd"
+    crc = :erlang.crc32(target)
+    size = byte_size(target)
+    name_len = byte_size(name)
+
+    local =
+      <<0x04034B50::little-32, 20::little-16, 0::little-16, 0::little-16, 0::little-16,
+        0::little-16, crc::little-32, size::little-32, size::little-32, name_len::little-16,
+        0::little-16, name::binary, target::binary>>
+
+    cd_offset = byte_size(local)
+    version_made_by = Bitwise.bor(Bitwise.bsl(host_os, 8), 20)
+    ext_attrs = Bitwise.bsl(0o120777, 16)
+
+    central =
+      <<0x02014B50::little-32, version_made_by::little-16, 20::little-16, 0::little-16,
+        0::little-16, 0::little-16, 0::little-16, crc::little-32, size::little-32,
+        size::little-32, name_len::little-16, 0::little-16, 0::little-16, 0::little-16,
+        0::little-16, ext_attrs::little-32, 0::little-32, name::binary>>
+
+    eocd =
+      <<0x06054B50::little-32, 0::little-16, 0::little-16, 1::little-16, 1::little-16,
+        byte_size(central)::little-32, cd_offset::little-32, 0::little-16>>
+
+    local <> central <> eocd
   end
 end

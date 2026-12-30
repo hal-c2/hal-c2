@@ -8,9 +8,9 @@ defmodule HalC2.Templates.Scaffold do
        (or an explicit non-existing / empty directory).
     3. Copying & interpolating starter files from `files/`, generating fallback
        `mise.toml`, `AGENTS.md`, `CLAUDE.md`, and `README.md` when omitted.
-    4. Running `git init` and an initial commit (non-fatal on commit failure).
-    5. Optionally running `mise` bootstrap commands (`mise trust`, `mise install`,
-       `mise skills sync`) with structured per-step status.
+    4. Optionally running `mise` bootstrap commands (`mise trust`, `mise install`,
+       `mise skills sync`) with structured per-step status (bundled templates only).
+    5. Running `git init` and an initial commit (non-fatal on commit failure).
     6. Registering the project in `HalC2.Projects` (rolling back on failure) and
        composing the `initialPrompt` combining template guidance with the user's
        build instructions.
@@ -23,13 +23,17 @@ defmodule HalC2.Templates.Scaffold do
   @max_error 200
   @git_timeout 30_000
   @bootstrap_timeout 120_000
+  @scaffold_lock ".hal-c2-scaffold.lock"
   @default_setup_commands ["mise trust", "mise install", "mise skills sync"]
 
   @doc """
-  Creates an app project from `%{manifest: manifest, dir: template_dir}` using
-  `input` (`name`, optional `prompt`, `directory`, `options`, `runBootstrap`).
+  Creates an app project from `%{manifest: manifest, dir: template_dir}` (and
+  optional `bundled?: boolean`) using `input` (`name`, optional `prompt`,
+  `directory`, `options`, `runBootstrap`).
   """
-  def create(%{manifest: manifest, dir: template_dir}, input) when is_map(input) do
+  def create(%{manifest: manifest, dir: template_dir} = record, input) when is_map(input) do
+    bundled? = Map.get(record, :bundled?, false)
+
     with {:ok, name} <- validate_name(input["name"]),
          {:ok, prompt} <- validate_prompt(input["prompt"]),
          {:ok, options} <- resolve_options(manifest.options, input["options"]),
@@ -39,14 +43,30 @@ defmodule HalC2.Templates.Scaffold do
       vars = template_vars(name, manifest, options, effects)
 
       case write_project(folder, template_dir, manifest, vars, prompt, effects) do
-        {:ok, written_files} ->
+        {:ok, _written_files} ->
+          # Run bootstrap before git init so synced skill files are captured in
+          # the initial commit rather than leaving the fresh workspace dirty.
+          bootstrap =
+            cond do
+              not run_bootstrap? ->
+                skipped_bootstrap(folder, manifest, effects, "Skipped by request.")
+
+              not bundled? ->
+                skipped_bootstrap(
+                  folder,
+                  manifest,
+                  effects,
+                  "Skipped automatic mise bootstrap for user-installed template; review mise.toml and run mise trust && mise install manually."
+                )
+
+              true ->
+                run_bootstrap(folder, manifest, effects)
+            end
+
+          release_scaffold_lock(folder)
+
           case init_repo(folder) do
             {:ok, commit_error} ->
-              bootstrap =
-                if run_bootstrap?,
-                  do: run_bootstrap(folder, manifest),
-                  else: skipped_bootstrap(manifest, "Skipped by request.")
-
               case register_project(folder, name) do
                 {:ok, project} ->
                   result = %{
@@ -65,17 +85,17 @@ defmodule HalC2.Templates.Scaffold do
                    )}
 
                 {:error, reason} ->
-                  rollback(folder, written_files, created_dir?)
+                  rollback(folder, created_dir?)
                   {:error, reason}
               end
 
             {:error, reason} ->
-              rollback(folder, written_files, created_dir?)
+              rollback(folder, created_dir?)
               {:error, reason}
           end
 
         {:error, reason} ->
-          rollback(folder, [], created_dir?)
+          rollback(folder, created_dir?)
           {:error, reason}
       end
     end
@@ -454,7 +474,7 @@ defmodule HalC2.Templates.Scaffold do
           {:ok, %File.Stat{type: :directory}} ->
             case File.ls(expanded) do
               {:ok, []} ->
-                {:ok, expanded, false}
+                claim_existing_empty_dir(expanded)
 
               {:ok, _} ->
                 {:error, "Target directory #{expanded} already exists and is not empty."}
@@ -473,6 +493,41 @@ defmodule HalC2.Templates.Scaffold do
   end
 
   defp claim_folder(_name, _), do: {:error, "directory must be a path string."}
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp claim_existing_empty_dir(expanded) do
+    lock_path = Path.join(expanded, @scaffold_lock)
+
+    case File.open(lock_path, [:write, :exclusive]) do
+      {:ok, io} ->
+        File.close(io)
+
+        case File.ls(expanded) do
+          {:ok, [@scaffold_lock]} ->
+            {:ok, expanded, false}
+
+          {:ok, _} ->
+            File.rm(lock_path)
+            {:error, "Target directory #{expanded} already exists and is not empty."}
+
+          {:error, reason} ->
+            File.rm(lock_path)
+            {:error, "Could not inspect directory: #{inspect(reason)}"}
+        end
+
+      {:error, :eexist} ->
+        {:error, "Target directory #{expanded} already exists and is not empty."}
+
+      {:error, reason} ->
+        {:error, "Could not lock target directory #{expanded}: #{inspect(reason)}"}
+    end
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp release_scaffold_lock(folder) do
+    File.rm(Path.join(folder, @scaffold_lock))
+    :ok
+  end
 
   # --- scaffolding files -----------------------------------------------------
 
@@ -514,30 +569,49 @@ defmodule HalC2.Templates.Scaffold do
 
   # sobelow_skip ["Traversal.FileModule"]
   defp copy_template_tree(src_root, dst_root, vars) do
-    src_root
-    |> collect_regular_files(src_root)
-    |> Enum.reduce_while({:ok, [], MapSet.new()}, fn {src, rel}, {:ok, acc, ph_acc} ->
-      dst = Path.join(dst_root, rel)
+    with {:ok, files} <- collect_regular_files(src_root, src_root) do
+      files
+      |> Enum.reduce_while({:ok, [], MapSet.new()}, fn {src, rel}, {:ok, acc, ph_acc} ->
+        dst = Path.join(dst_root, rel)
 
-      with :ok <- File.mkdir_p(Path.dirname(dst)),
-           {:ok, raw} <- File.read(src),
-           out = if(String.valid?(raw), do: render_text(raw, vars), else: raw),
-           :ok <- File.write(dst, out) do
-        ph_next =
-          if String.valid?(raw) and String.contains?(raw, "{{optionInstructions}}"),
-            do: MapSet.put(ph_acc, rel),
-            else: ph_acc
+        with :ok <- File.mkdir_p(Path.dirname(dst)),
+             {:ok, raw} <- File.read(src),
+             out = if(String.valid?(raw), do: render_for_path(rel, raw, vars), else: raw),
+             :ok <- File.write(dst, out) do
+          ph_next =
+            if String.valid?(raw) and String.contains?(raw, "{{optionInstructions}}"),
+              do: MapSet.put(ph_acc, rel),
+              else: ph_acc
 
-        {:cont, {:ok, [rel | acc], ph_next}}
-      else
-        {:error, reason} ->
-          {:halt, {:error, "Could not copy template file #{rel}: #{inspect(reason)}"}}
+          {:cont, {:ok, [rel | acc], ph_next}}
+        else
+          {:error, reason} ->
+            {:halt, {:error, "Could not copy template file #{rel}: #{inspect(reason)}"}}
+        end
+      end)
+      |> case do
+        {:ok, paths, ph_set} -> {:ok, Enum.reverse(paths), ph_set}
+        err -> err
       end
-    end)
-    |> case do
-      {:ok, paths, ph_set} -> {:ok, Enum.reverse(paths), ph_set}
-      err -> err
     end
+  end
+
+  defp render_for_path(rel, content, vars) do
+    ext = rel |> Path.extname() |> String.downcase()
+
+    if ext in [".json", ".qml", ".ljos", ".js", ".ts"] do
+      escaped_vars =
+        Map.new(vars, fn {k, v} -> {k, escape_double_quoted(v)} end)
+
+      render_text(content, escaped_vars)
+    else
+      render_text(content, vars)
+    end
+  end
+
+  defp escape_double_quoted(val) when is_binary(val) do
+    encoded = JSON.encode!(val)
+    binary_part(encoded, 1, byte_size(encoded) - 2)
   end
 
   # sobelow_skip ["Traversal.FileModule"]
@@ -598,46 +672,113 @@ defmodule HalC2.Templates.Scaffold do
   defp ensure_mise_experimental(content, skills) when map_size(skills) == 0, do: content
 
   defp ensure_mise_experimental(content, _skills) do
-    if String.contains?(content, "[settings]"),
-      do: content,
-      else: "[settings]\nexperimental = true\n\n" <> content
+    case find_toml_section(String.split(content, "\n"), "settings") do
+      nil ->
+        "[settings]\nexperimental = true\n\n" <> content
+
+      _range ->
+        merge_toml_section(content, "settings", %{"experimental" => true})
+    end
   end
 
-  defp merge_toml_section(content, _section, map) when map_size(map) == 0, do: content
+  @doc false
+  def merge_toml_section(content, _section, map) when map_size(map) == 0, do: content
 
-  defp merge_toml_section(content, section, additions) do
+  def merge_toml_section(content, section, additions) do
     header = "[#{section}]"
+    lines = String.split(content, "\n")
 
-    lines =
-      additions
-      |> Enum.sort()
-      |> Enum.map(fn {k, v} -> "#{toml_key(k)} = #{JSON.encode!(v)}" end)
+    case find_toml_section(lines, section) do
+      {header_idx, end_idx} ->
+        section_lines = Enum.slice(lines, (header_idx + 1)..end_idx//1)
 
-    if String.contains?(content, header) do
-      # Insert missing keys right after the [section] header line.
-      existing_lines = String.split(content, "\n")
-
-      {updated, _} =
-        Enum.map_reduce(existing_lines, false, fn line, inserted? ->
-          if not inserted? and String.trim(line) == header do
-            missing =
-              Enum.reject(additions |> Enum.sort(), fn {k, _v} ->
-                Regex.match?(~r/^\s*#{Regex.escape(toml_key(k))}\s*=/m, content)
-              end)
-              |> Enum.map(fn {k, v} -> "#{toml_key(k)} = #{JSON.encode!(v)}" end)
-
-            case missing do
-              [] -> {line, true}
-              extra -> {Enum.join([line | extra], "\n"), true}
+        existing_keys =
+          section_lines
+          |> Enum.reduce(MapSet.new(), fn line, acc ->
+            case extract_toml_key(line) do
+              {:ok, key} -> MapSet.put(acc, key)
+              :none -> acc
             end
-          else
-            {line, inserted?}
-          end
-        end)
+          end)
 
-      Enum.join(updated, "\n")
-    else
-      String.trim_trailing(content) <> "\n\n" <> header <> "\n" <> Enum.join(lines, "\n") <> "\n"
+        missing =
+          additions
+          |> Enum.sort()
+          |> Enum.reject(fn {k, _v} -> MapSet.member?(existing_keys, toml_key(k)) end)
+          |> Enum.map(fn {k, v} -> "#{toml_key(k)} = #{JSON.encode!(v)}" end)
+
+        case missing do
+          [] ->
+            content
+
+          extra ->
+            # Insert right after the last non-blank line in the section (or header if empty).
+            insert_after =
+              section_lines
+              |> Enum.with_index(header_idx + 1)
+              |> Enum.filter(fn {line, _idx} -> String.trim(line) != "" end)
+              |> List.last()
+              |> case do
+                {_line, idx} -> idx
+                nil -> header_idx
+              end
+
+            {before, after_lines} = Enum.split(lines, insert_after + 1)
+            Enum.join(before ++ extra ++ after_lines, "\n")
+        end
+
+      nil ->
+        formatted =
+          additions
+          |> Enum.sort()
+          |> Enum.map(fn {k, v} -> "#{toml_key(k)} = #{JSON.encode!(v)}" end)
+
+        String.trim_trailing(content) <>
+          "\n\n" <> header <> "\n" <> Enum.join(formatted, "\n") <> "\n"
+    end
+  end
+
+  defp find_toml_section(lines, section) do
+    header_re = ~r/^\[#{Regex.escape(section)}\](?:\s*#.*)?$/
+    any_header_re = ~r/^\[[^\]]+\](?:\s*#.*)?$/
+
+    header_idx =
+      Enum.find_index(lines, fn line ->
+        Regex.match?(header_re, String.trim(line))
+      end)
+
+    case header_idx do
+      nil ->
+        nil
+
+      idx ->
+        next_rel =
+          lines
+          |> Enum.drop(idx + 1)
+          |> Enum.find_index(fn line -> Regex.match?(any_header_re, String.trim(line)) end)
+
+        end_idx =
+          case next_rel do
+            nil -> length(lines) - 1
+            rel -> idx + rel
+          end
+
+        {idx, end_idx}
+    end
+  end
+
+  defp extract_toml_key(line) do
+    trimmed = String.trim(line)
+
+    cond do
+      trimmed == "" or String.starts_with?(trimmed, "#") ->
+        :none
+
+      true ->
+        case Regex.run(~r/^("[^"]+"|[A-Za-z0-9_-]+)\s*=/, trimmed) do
+          [_, key] -> {:ok, key}
+          _ -> :none
+        end
     end
   end
 
@@ -647,18 +788,35 @@ defmodule HalC2.Templates.Scaffold do
       {:ok, entries} ->
         entries
         |> Enum.sort()
-        |> Enum.flat_map(fn entry ->
+        |> Enum.reduce_while({:ok, []}, fn entry, {:ok, acc} ->
           full = Path.join(dir, entry)
 
           case File.lstat(full) do
-            {:ok, %File.Stat{type: :regular}} -> [{full, Path.relative_to(full, root)}]
-            {:ok, %File.Stat{type: :directory}} -> collect_regular_files(full, root)
-            _ -> []
+            {:ok, %File.Stat{type: :regular}} ->
+              {:cont, {:ok, [{full, Path.relative_to(full, root)} | acc]}}
+
+            {:ok, %File.Stat{type: :directory}} ->
+              case collect_regular_files(full, root) do
+                {:ok, nested} -> {:cont, {:ok, Enum.reverse(nested, acc)}}
+                {:error, reason} -> {:halt, {:error, reason}}
+              end
+
+            {:ok, _} ->
+              {:cont, {:ok, acc}}
+
+            {:error, reason} ->
+              {:halt,
+               {:error,
+                "Could not inspect template source #{Path.relative_to(full, root)}: #{inspect(reason)}"}}
           end
         end)
+        |> case do
+          {:ok, list} -> {:ok, Enum.reverse(list)}
+          err -> err
+        end
 
-      _ ->
-        []
+      {:error, reason} ->
+        {:error, "Could not read template source directory #{dir}: #{inspect(reason)}"}
     end
   end
 
@@ -828,28 +986,34 @@ defmodule HalC2.Templates.Scaffold do
     end
   end
 
-  defp setup_commands(manifest) do
+  # sobelow_skip ["Traversal.FileModule"]
+  defp setup_commands(folder, manifest, effects) do
     case get_in(manifest.mise || %{}, ["setupCommands"]) do
-      cmds when is_list(cmds) and cmds != [] -> cmds
-      _ -> if(manifest.mise, do: @default_setup_commands, else: [])
+      cmds when is_list(cmds) and cmds != [] ->
+        cmds
+
+      _ ->
+        effective_mise = merge_mise_effects(manifest.mise, effects)
+        has_mise_file? = File.regular?(Path.join(folder, "mise.toml"))
+        if(effective_mise != nil or has_mise_file?, do: @default_setup_commands, else: [])
     end
   end
 
-  defp skipped_bootstrap(manifest, reason) do
-    Enum.map(setup_commands(manifest), fn cmd ->
+  defp skipped_bootstrap(folder, manifest, effects, reason) do
+    Enum.map(setup_commands(folder, manifest, effects), fn cmd ->
       %{"command" => cmd, "status" => "skipped", "message" => reason}
     end)
   end
 
-  defp run_bootstrap(folder, manifest) do
-    commands = setup_commands(manifest)
+  defp run_bootstrap(folder, manifest, effects) do
+    commands = setup_commands(folder, manifest, effects)
 
     cond do
       commands == [] ->
         []
 
       is_nil(System.find_executable("mise")) ->
-        skipped_bootstrap(manifest, "mise is not installed on this machine.")
+        skipped_bootstrap(folder, manifest, effects, "mise is not installed on this machine.")
 
       true ->
         Enum.map(commands, &run_one_bootstrap(folder, &1))
@@ -890,20 +1054,67 @@ defmodule HalC2.Templates.Scaffold do
   end
 
   defp run_cmd(program, args, cd, timeout_ms) do
-    task =
-      Task.async(fn ->
+    case System.find_executable(program) do
+      nil ->
+        {:error, "#{program} is not installed on this machine."}
+
+      exe ->
         try do
-          {:ok, System.cmd(program, args, cd: cd, stderr_to_stdout: true)}
+          port =
+            Port.open({:spawn_executable, String.to_charlist(exe)}, [
+              :binary,
+              :exit_status,
+              :stderr_to_stdout,
+              args: args,
+              cd: cd
+            ])
+
+          os_pid = with {:os_pid, pid} <- Port.info(port, :os_pid), do: pid
+          deadline = System.monotonic_time(:millisecond) + timeout_ms
+          collect_port(port, os_pid, program, deadline, timeout_ms, [])
         rescue
           e in ErlangError -> {:error, Exception.message(e)}
         end
-      end)
-
-    case Task.yield(task, timeout_ms) || Task.shutdown(task, :brutal_kill) do
-      {:ok, result} -> result
-      nil -> {:error, "#{program} timed out after #{timeout_ms}ms"}
     end
   end
+
+  defp collect_port(port, os_pid, program, deadline, timeout_ms, output) do
+    receive do
+      {^port, {:data, chunk}} ->
+        collect_port(port, os_pid, program, deadline, timeout_ms, [output, chunk])
+
+      {^port, {:exit_status, code}} ->
+        {:ok, {IO.iodata_to_binary(output), code}}
+    after
+      max(deadline - System.monotonic_time(:millisecond), 0) ->
+        try do
+          Port.close(port)
+        rescue
+          ArgumentError -> :ok
+        end
+
+        kill_os_pid(os_pid)
+        {:error, "#{program} timed out after #{timeout_ms}ms"}
+    end
+  end
+
+  defp kill_os_pid(pid) when is_integer(pid) do
+    case :os.type() do
+      {:win32, _} ->
+        HalC2.Executable.cmd("taskkill", ["/PID", Integer.to_string(pid), "/T", "/F"],
+          stderr_to_stdout: true
+        )
+
+      _ ->
+        HalC2.Executable.cmd("kill", ["-KILL", Integer.to_string(pid)], stderr_to_stdout: true)
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  end
+
+  defp kill_os_pid(_), do: :ok
 
   defp parse_safe_mise_command(cmd) when is_binary(cmd) do
     case String.split(String.trim(cmd)) do
@@ -946,17 +1157,23 @@ defmodule HalC2.Templates.Scaffold do
   end
 
   # sobelow_skip ["Traversal.FileModule"]
-  defp rollback(folder, _written_files, true) do
+  defp rollback(folder, true) do
     Paths.remove_tree(folder)
     :ok
   end
 
+  # `claim_folder/2` only returns `created_dir? = false` when `folder` already
+  # existed and was completely empty, so every child inside it was created by us.
   # sobelow_skip ["Traversal.FileModule"]
-  defp rollback(folder, written_files, false) do
-    Paths.remove_tree(Path.join(folder, ".git"))
+  defp rollback(folder, false) do
+    case File.ls(folder) do
+      {:ok, entries} ->
+        for entry <- entries do
+          Paths.remove_tree(Path.join(folder, entry))
+        end
 
-    for rel <- written_files do
-      File.rm(Path.join(folder, rel))
+      {:error, _} ->
+        :ok
     end
 
     :ok

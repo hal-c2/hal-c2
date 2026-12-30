@@ -37,7 +37,7 @@
     "setupCommands": ["mise trust", "mise install", "mise skills sync"]
   },
   "instructions": {
-    "system": "You are building a Finance & Accounting application with Elixir, Ash Framework, `Decimal` (never floating-point!) for all monetary amounts, `ljos-office` (`https://github.com/hal-c2/ljos-office`) for spreadsheet models, financial statements, and invoice/report documents, and `ljos-charts` for cash-flow and budget visualizations. Enforce balanced double-entry journal postings (debits == credits per currency), immutable audit logs (corrections via reversing entries, never silent deletes), and clean tests verified by `mise run check`.",
+    "system": "You are building a Finance & Accounting application with Elixir, Ash Framework, `Decimal` (never floating-point!) for all monetary amounts, `ljos-charts` for cash-flow and budget visualizations, and (when `include-office` is enabled) `ljos-office` (`https://github.com/hal-c2/ljos-office`) for spreadsheet models, financial statements, and invoice/report documents. Enforce balanced double-entry journal postings (debits == credits per currency), immutable audit logs (corrections via reversing entries, never silent deletes), and clean tests verified by `mise run check`.",
     "promptPlaceholder": "Describe the finance workflow you want (bookkeeping, budgeting, invoicing, expense tracking, financial modeling)...",
     "promptHint": "Tell HAL-C2 whether this is for personal finance, a small business, or a finance team, and what reports or spreadsheets you need.",
     "examplePrompts": [
