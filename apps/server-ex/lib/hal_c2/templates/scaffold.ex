@@ -438,7 +438,8 @@ defmodule HalC2.Templates.Scaffold do
         :ok ->
           case lock_claimed_dir(folder, true) do
             {:ok, _, _} = ok -> ok
-            {:error, _} -> nil
+            {:error, :contention, _msg} -> nil
+            {:error, :other, msg} -> {:error, msg}
           end
 
         {:error, :eexist} ->
@@ -474,11 +475,17 @@ defmodule HalC2.Templates.Scaffold do
 
   # sobelow_skip ["Traversal.FileModule"]
   defp check_explicit_ancestors(expanded) do
-    if shared_replaceable_ancestor?(Path.dirname(expanded)) do
-      {:error,
-       "Refusing to scaffold into #{expanded} because an ancestor directory is world-writable without the sticky bit."}
-    else
-      :ok
+    case Application.get_env(:hal_c2, :os_type, :os.type()) do
+      {:win32, _} ->
+        :ok
+
+      _ ->
+        if shared_replaceable_ancestor?(expanded) do
+          {:error,
+           "Refusing to scaffold into #{expanded} because the target or an ancestor directory is world-writable without the sticky bit."}
+        else
+          :ok
+        end
     end
   end
 
@@ -501,7 +508,10 @@ defmodule HalC2.Templates.Scaffold do
       {:error, :enoent} ->
         with :ok <- File.mkdir_p(Path.dirname(expanded)),
              :ok <- File.mkdir(expanded) do
-          lock_claimed_dir(expanded, true)
+          case lock_claimed_dir(expanded, true) do
+            {:ok, _, _} = ok -> ok
+            {:error, _kind, msg} -> {:error, msg}
+          end
         else
           {:error, reason} ->
             {:error, "Could not create directory #{expanded}: #{inspect(reason)}"}
@@ -513,7 +523,10 @@ defmodule HalC2.Templates.Scaffold do
       {:ok, %File.Stat{type: :directory}} ->
         case File.ls(expanded) do
           {:ok, []} ->
-            lock_claimed_dir(expanded, false)
+            case lock_claimed_dir(expanded, false) do
+              {:ok, _, _} = ok -> ok
+              {:error, _kind, msg} -> {:error, msg}
+            end
 
           {:ok, _} ->
             {:error, "Target directory #{expanded} already exists and is not empty."}
@@ -544,18 +557,22 @@ defmodule HalC2.Templates.Scaffold do
 
           {:ok, _} ->
             File.rm(lock_path)
-            {:error, "Target directory #{expanded} already exists and is not empty."}
+            if created_dir?, do: _ = File.rmdir(expanded)
+            {:error, :contention, "Target directory #{expanded} already exists and is not empty."}
 
           {:error, reason} ->
             File.rm(lock_path)
-            {:error, "Could not inspect directory: #{inspect(reason)}"}
+            if created_dir?, do: _ = File.rmdir(expanded)
+            {:error, :other, "Could not inspect directory: #{inspect(reason)}"}
         end
 
       {:error, :eexist} ->
-        {:error, "Target directory #{expanded} already exists and is not empty."}
+        if created_dir?, do: _ = File.rmdir(expanded)
+        {:error, :contention, "Target directory #{expanded} already exists and is not empty."}
 
       {:error, reason} ->
-        {:error, "Could not lock target directory #{expanded}: #{inspect(reason)}"}
+        if created_dir?, do: _ = File.rmdir(expanded)
+        {:error, :other, "Could not lock target directory #{expanded}: #{inspect(reason)}"}
     end
   end
 

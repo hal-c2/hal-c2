@@ -100,6 +100,22 @@ impl CatalogState {
         self.pending_unsigned_message.clear();
     }
 
+    pub fn switch_environment(&mut self, env_id: &str, env_label: &str) -> bool {
+        let changed = self.environment_id != env_id;
+        if changed {
+            self.templates.clear();
+            self.selected_id.clear();
+            self.loading = false;
+            self.installing = false;
+            self.creating = false;
+            self.error.clear();
+            self.clear_pending_unsigned();
+        }
+        self.environment_id = env_id.to_owned();
+        self.environment_label = env_label.to_owned();
+        changed
+    }
+
     pub fn select(&mut self, id: &str) {
         if !id.is_empty() {
             self.selected_id = id.to_owned();
@@ -301,33 +317,13 @@ impl Controller for AppTemplates {
             }
             "templates.refresh" => {
                 let env_hint = payload.get("environmentId").and_then(Json::as_str);
-                if (env_hint.is_some() || self.state.environment_id.is_empty())
-                    && let Some((env_id, label)) = resolve_environment(engine, env_hint)
-                {
-                    if self.state.environment_id != env_id {
-                        self.dialog_session = self.dialog_session.wrapping_add(1);
-                        self.state.templates.clear();
-                        self.state.selected_id.clear();
-                    }
-                    self.state.environment_id = env_id;
-                    self.state.environment_label = label;
-                }
+                self.maybe_switch_environment(engine, env_hint);
                 self.fetch_list(engine, false);
                 true
             }
             "templates.rescan" => {
                 let env_hint = payload.get("environmentId").and_then(Json::as_str);
-                if (env_hint.is_some() || self.state.environment_id.is_empty())
-                    && let Some((env_id, label)) = resolve_environment(engine, env_hint)
-                {
-                    if self.state.environment_id != env_id {
-                        self.dialog_session = self.dialog_session.wrapping_add(1);
-                        self.state.templates.clear();
-                        self.state.selected_id.clear();
-                    }
-                    self.state.environment_id = env_id;
-                    self.state.environment_label = label;
-                }
+                self.maybe_switch_environment(engine, env_hint);
                 self.fetch_list(engine, true);
                 true
             }
@@ -350,6 +346,15 @@ impl Controller for AppTemplates {
 }
 
 impl AppTemplates {
+    fn maybe_switch_environment(&mut self, engine: &Engine, env_hint: Option<&str>) {
+        if (env_hint.is_some() || self.state.environment_id.is_empty())
+            && let Some((env_id, label)) = resolve_environment(engine, env_hint)
+            && self.state.switch_environment(&env_id, &label)
+        {
+            self.dialog_session = self.dialog_session.wrapping_add(1);
+        }
+    }
+
     fn publish(&self, engine: &Engine) {
         self.bridge.publish(engine, KEY, self.state.to_json());
     }
@@ -964,6 +969,44 @@ mod tests {
         assert!(state.templates.is_empty());
         assert!(state.selected_id.is_empty());
         assert_eq!(state.environment_id, "env-b");
+    }
+
+    #[test]
+    fn switch_environment_clears_inflight_flags_and_pending_unsigned() {
+        let mut state = CatalogState::new();
+        state.open_for("env-a", "Env A", None);
+        state.apply_list(vec![sample_entry(
+            "desktop-app",
+            "desktop",
+            "Desktop App",
+            &[],
+        )]);
+        state.loading = true;
+        state.installing = true;
+        state.creating = true;
+        state.error = "previous error".into();
+        state.pending_unsigned_url = "https://example.com/tpl.zip".into();
+        state.pending_unsigned_message = "Unsigned archive".into();
+
+        // Same environment preserves in-flight flags and pending confirmation
+        assert!(!state.switch_environment("env-a", "Env A renamed"));
+        assert!(state.installing);
+        assert!(state.creating);
+        assert_eq!(state.pending_unsigned_url, "https://example.com/tpl.zip");
+        assert_eq!(state.environment_label, "Env A renamed");
+
+        // Switching environments resets flags, error, catalog, and pending unsigned state
+        assert!(state.switch_environment("env-b", "Env B"));
+        assert!(!state.loading);
+        assert!(!state.installing);
+        assert!(!state.creating);
+        assert!(state.error.is_empty());
+        assert!(state.pending_unsigned_url.is_empty());
+        assert!(state.pending_unsigned_message.is_empty());
+        assert!(state.templates.is_empty());
+        assert!(state.selected_id.is_empty());
+        assert_eq!(state.environment_id, "env-b");
+        assert_eq!(state.environment_label, "Env B");
     }
 
     #[test]

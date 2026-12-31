@@ -721,6 +721,42 @@ defmodule HalC2.TemplatesTest do
 
     assert msg =~ "world-writable"
     refute File.exists?(shared_target)
+
+    # An existing empty 0o777 non-sticky target directory inside a normal parent is also rejected on POSIX
+    shared_leaf = Path.join(dir, "leaf-777")
+    File.mkdir_p!(shared_leaf)
+    File.chmod!(shared_leaf, 0o777)
+    on_exit(fn -> File.chmod(shared_leaf, 0o755) end)
+
+    assert {:error, %{"_tag" => "TemplateCreateError", "message" => msg}} =
+             Templates.handle("createApp", %{
+               "templateId" => "desktop-app",
+               "name" => "Shared Leaf",
+               "directory" => shared_leaf,
+               "runBootstrap" => false
+             })
+
+    assert msg =~ "world-writable"
+
+    # On Windows Erlang synthesizes 0o040777 for writable directories, so the POSIX mode check is skipped
+    prev_os = Application.get_env(:hal_c2, :os_type)
+    Application.put_env(:hal_c2, :os_type, {:win32, :nt})
+
+    on_exit(fn ->
+      if is_nil(prev_os),
+        do: Application.delete_env(:hal_c2, :os_type),
+        else: Application.put_env(:hal_c2, :os_type, prev_os)
+    end)
+
+    win_target = Path.join(shared_dir, "win-app")
+
+    assert {:ok, %{"workspaceRoot" => ^win_target}} =
+             Templates.handle("createApp", %{
+               "templateId" => "desktop-app",
+               "name" => "Win App",
+               "directory" => win_target,
+               "runBootstrap" => false
+             })
   end
 
   @tag :tmp_dir
