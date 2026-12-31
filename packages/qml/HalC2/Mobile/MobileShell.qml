@@ -20,6 +20,7 @@ ShellWindow {
     id: root
 
     touch: true
+    handleAppTemplatesDialog: root.layout !== "phone"
 
     // Android's back gesture, button or key (SystemBack says how it comes).
     // Off where there is no step back, where the system takes it and leaves

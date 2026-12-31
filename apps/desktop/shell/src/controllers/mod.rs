@@ -66,6 +66,7 @@ pub mod space;
 pub mod stage;
 pub mod storage_settings;
 pub mod store_reclaim;
+pub mod templates;
 pub mod terminals;
 pub mod text_generation;
 pub mod theme;
@@ -296,6 +297,11 @@ pub fn registrations() -> Vec<Registration> {
         Registration::new::<store_reclaim::StoreReclaim>(
             "storeReclaim",
             &["storeReclaim"],
+            Scope::Window,
+        ),
+        Registration::new::<templates::AppTemplates>(
+            "appTemplates",
+            &["appTemplates"],
             Scope::Window,
         ),
         Registration::new::<terminals::Terminals>("terminals", &[], Scope::Window),

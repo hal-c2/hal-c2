@@ -1,0 +1,10 @@
+# The app template packages (templates/<id>/) that ship with every MC, one id per
+# line. HalC2.Templates.Bundled reads this list; the release stages each package
+# into priv/bundled-templates/<id>.
+desktop-app
+web-app
+hal-c2-plugin
+business-intelligence
+finance
+communications
+video-chat

@@ -62,6 +62,10 @@ import {
   type UserInputAttachments,
   type ServerConfig,
   type ServerDirectEndpoint,
+  TEMPLATE_METHODS,
+  type TemplateCreateAppInput,
+  type TemplateCreateAppResult,
+  type TemplateListResult,
   type VcsListRefsResult,
   type VcsStatusResult,
   type VcsSwitchRefResult,
@@ -1006,6 +1010,8 @@ export type ProjectAdder = Pick<
   | "cloneRepository"
   | "createProject"
   | "createNewProject"
+  | "listTemplates"
+  | "createAppFromTemplate"
   | "getServerConfig"
 >;
 
@@ -1206,6 +1212,12 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly createProject: (workspaceRoot: string) => Promise<ProjectId>;
   /** Start a project from just its name, in a new folder the MC makes. */
   readonly createNewProject: (name: string) => Promise<ProjectCreateNewResult>;
+  /** List bundled and installed app templates on the MC. */
+  readonly listTemplates?: () => Promise<TemplateListResult>;
+  /** Scaffold and register a new app project from a template + build instructions. */
+  readonly createAppFromTemplate?: (
+    input: TemplateCreateAppInput,
+  ) => Promise<TemplateCreateAppResult>;
   /**
    * Where a project is added on the machine `environmentId` of a cluster, naming what it adds
    * as the merged list does. Absent on a client of one MC, which adds them itself.
@@ -2051,6 +2063,14 @@ export function makeTuiClient(
       runtime.runPromise(
         request(WS_METHODS.projectsCreateNew, { name: TrimmedNonEmptyString.make(name) }),
       ),
+
+    listTemplates: () =>
+      runtime.runPromise(mcRequest(TEMPLATE_METHODS.list, {})) as Promise<TemplateListResult>,
+
+    createAppFromTemplate: (input) =>
+      runtime.runPromise(
+        mcRequest(TEMPLATE_METHODS.createApp, input),
+      ) as Promise<TemplateCreateAppResult>,
 
     implementPlan: (thread, planId) =>
       runtime.runPromise(

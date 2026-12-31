@@ -453,10 +453,26 @@ fn label_of(engine: &Engine, environment_id: &str) -> String {
 }
 
 /// The sources of the environment, after its settings say where browsing
-/// starts: Local folder, then the clones.
+/// starts: New app from template, Local folder, then the clones.
 fn sources(engine: &Engine, settings: &EnvironmentSettings, environment_id: &str) -> Vec<Choice> {
     settings.set_targets(&[environment_id.to_owned()]);
     let environment = environment_id.to_owned();
+    let tpl_env = environment.clone();
+    let mut from_template = Choice::new("from-template", "New app from template", move |engine| {
+        Bridge::of(engine).dispatch(
+            engine,
+            "templates.open",
+            json!({ "environmentId": tpl_env }),
+        );
+    });
+    from_template.description =
+        "Pick a starter stack (Elixir, Ash, Ljós), describe your app, and start building".into();
+    from_template.terms = [
+        "template", "starter", "new app", "scaffold", "elixir", "ljos",
+    ]
+    .map(String::from)
+    .to_vec();
+
     let mut folder = Choice::new("local-folder", "Local folder", move |engine| {
         let to = environment.clone();
         let options = palette::BrowseOptions {
@@ -471,7 +487,7 @@ fn sources(engine: &Engine, settings: &EnvironmentSettings, environment_id: &str
     folder.description = "Browse a folder on disk".into();
     folder.terms = ["folder", "directory", "browse"].map(String::from).to_vec();
     folder.keep_open = true;
-    let mut choices = vec![folder];
+    let mut choices = vec![from_template, folder];
     choices.extend(project_clone::sources(engine, environment_id));
     choices
 }
