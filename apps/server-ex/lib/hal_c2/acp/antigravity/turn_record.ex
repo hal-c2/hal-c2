@@ -139,9 +139,9 @@ defmodule HalC2.Acp.Antigravity.TurnRecord do
           "class" => "provider_error",
           "message" =>
             "Antigravity lost track of this conversation's checkpoint and stopped " <>
-              "the turn. Send a message to continue, or start a fresh session if it " <>
-              "happens again.",
-          "code" => nil,
+              "the turn. That conversation can no longer run, so the next message " <>
+              "starts a new conversation handed this thread's history.",
+          "code" => "checkpoint_lost",
           "retryable" => nil
         }
 
