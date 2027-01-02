@@ -439,9 +439,6 @@ pub(super) struct VariableDraft {
     gone: HashMap<String, u64>,
     // Counts the edits.
     edits: u64,
-    // The edit the last save sent carries. One before it that is tried again
-    // would put older rows back, so it carries none.
-    sent: Rc<Cell<u64>>,
     // Saved up to this edit, and the environment's settings with it are still
     // to come: the rows stand until they do.
     saved: Option<u64>,
@@ -550,7 +547,6 @@ impl VariableDraft {
         let own = self.rows.iter().filter(|row| edited(row) && !awaiting(row));
         self.gone
             .extend(own.map(|row| (str_at(row, "name").to_owned(), self.edits)));
-        self.sent.set(self.edits);
         self.edits
     }
 
@@ -903,8 +899,8 @@ impl ProviderSettings {
         let of = driver.to_owned();
         let settled = of.clone();
         // What the save was made over, to tell the environment's answer by, and
-        // whether it changes what the environment shows; None when a newer
-        // save carries the rows.
+        // whether it changes what the environment shows; None when it carried
+        // no rows.
         let carried = Rc::new(RefCell::new(None::<(Vec<Json>, bool)>));
         let carry = carried.clone();
         let id = instance_id.to_owned();
@@ -915,9 +911,6 @@ impl ProviderSettings {
                 // Over the settings being written, so what another client
                 // saved since stays.
                 carry.take();
-                if draft.sent.get() != edit {
-                    return instance;
-                }
                 let now = generic_rows(&instance, &of);
                 let Some(environment) = environment_of(&draft.over(&now), &now) else {
                     return instance;

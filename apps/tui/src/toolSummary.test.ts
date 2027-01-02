@@ -3,6 +3,7 @@ import { describe, expect, it } from "bun:test";
 import {
   callFailed,
   commandDisplayText,
+  commandScript,
   summarizeToolCalls,
   workspaceRelative,
 } from "./toolSummary.ts";
@@ -80,5 +81,24 @@ describe("summarizeToolCalls", () => {
     expect(summarizeToolCalls([via("Slack", "integration"), via("Browser", "browser")]).text).toBe(
       "Used Slack and Browser",
     );
+  });
+});
+
+describe("commandScript", () => {
+  it.each([
+    ['/bin/zsh -lc "bun test cart"', "bun test cart"],
+    ["bash -c 'cd app\n  ls *.ts'", "cd app\n  ls *.ts"],
+    // Between double quotes a backslash escapes only what the shell reads there.
+    ['zsh -lc "grep \\d a.txt \\$HOME \\\\ \\`x\\`"', "grep \\d a.txt $HOME \\ `x`"],
+    ['bash -c "one \\\ntwo"', "one two"],
+    // Not certainly a wrapper around one script: all of it is shown.
+    ["bash -c 'echo $0' name", "bash -c 'echo $0' name"],
+    ["bash -lc 'a' && rm b", "bash -lc 'a' && rm b"],
+    ['zsh -lc "echo "hi""', 'zsh -lc "echo "hi""'],
+    ["ssh host -c 'ls'", "ssh host -c 'ls'"],
+    ["fish -c 'ls'", "fish -c 'ls'"],
+    ["bash -c ''", "bash -c ''"],
+  ])("reads %j as %j", (command, script) => {
+    expect(commandScript(command)).toBe(script);
   });
 });

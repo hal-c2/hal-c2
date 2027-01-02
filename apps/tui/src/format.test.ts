@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { breakCells, clip, clipMiddle, padClip, wrapCells } from "./format.ts";
+import { breakCells, clip, clipMiddle, padClip, wrapCells, startOf } from "./format.ts";
 
 describe("clip", () => {
   it("Given text shorter than the width, when clipped, then returns it unchanged", () => {
@@ -115,5 +115,16 @@ describe("breakCells", () => {
   it("Given more rows than the cap, then the last one kept says there is more", () => {
     expect(breakCells("abcdefghij", 3, 2)).toEqual(["abc", "de…"]);
     expect(breakCells("abcdef", 3, 2)).toEqual(["abc", "def"]);
+  });
+});
+
+describe("startOf", () => {
+  it("cuts between characters, and says that it cut", () => {
+    expect(startOf("abc", 3)).toBe("abc");
+    expect(startOf("abcd", 3)).toBe("abc…");
+    expect(startOf("ab😀d", 3)).toBe("ab…");
+    // A family is one character, however many it is made of.
+    expect(startOf(`a${"👨‍👩‍👧"}b`, 5)).toBe("a…");
+    expect(startOf("", 3)).toBe("");
   });
 });

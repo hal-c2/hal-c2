@@ -14,7 +14,8 @@ defmodule HalC2.Projection.Shell do
 
   import HalC2.Projection.JS, only: [get: 2, json: 1, epoch_ms: 1, iso: 1]
 
-  alias HalC2.Orchestration.SecretRequests
+  alias HalC2.Claude.IdleCompaction
+  alias HalC2.Orchestration.{Compact, SecretRequests}
   alias HalC2.Projection.{BackgroundWork, PullRequests, ThreadError, Timeline}
   alias HalC2.{Search, StreamState}
 
@@ -59,8 +60,11 @@ defmodule HalC2.Projection.Shell do
         runs: runs
       ) ++ BackgroundWork.thread_waits(active_run, turn_items)
 
+    # The "/compact" the MC sends to an idle thread is nobody's message (upstream #25122).
     user_messages =
-      state |> StreamState.list("message") |> Enum.filter(&(get(&1, "role") == "user"))
+      state
+      |> StreamState.list("message")
+      |> Enum.filter(&(get(&1, "role") == "user" and not Compact.idle?(get(&1, "id"))))
 
     latest_user_message = latest_by(user_messages, &epoch_ms(get(&1, "updatedAt")))
 
@@ -102,6 +106,26 @@ defmodule HalC2.Projection.Shell do
     |> json()
     |> Map.merge(error)
     |> Map.merge(woken(state, latest_run))
+    |> Map.merge(
+      if activity_run != nil and Compact.unasked?(get(activity_run, "userMessageId")),
+        do: %{"quietActivity" => true},
+        else: %{}
+    )
+    |> Map.merge(
+      case IdleCompaction.offer(state) do
+        %{tokens: tokens, from: from, instance: instance} ->
+          %{
+            "compactOffer" => %{
+              "tokens" => tokens,
+              "from" => iso(from),
+              "providerInstanceId" => instance
+            }
+          }
+
+        nil ->
+          %{}
+      end
+    )
     |> Map.merge(
       if HalC2.Orchestration.Delegation.owes?(state), do: %{"owedResults" => true}, else: %{}
     )
@@ -189,6 +213,25 @@ defmodule HalC2.Projection.Shell do
     })
   end
 
+  @doc """
+  `row` as clients and alerts are told of it. While the MC compacts an idle thread before
+  its prompt cache expires, the row it keeps says that a run is active, which whatever
+  would stop the agent, sweep its files or settle the thread has to know, and that nobody
+  is to be told (`quietActivity`): shown, the thread is at rest.
+  """
+  @spec shown(map) :: map
+  def shown(%{"quietActivity" => true} = row) do
+    row
+    |> Map.delete("quietActivity")
+    |> Map.merge(%{
+      "activeRunId" => nil,
+      "activityRunStatus" => nil,
+      "activityRunStartedAt" => nil
+    })
+  end
+
+  def shown(row), do: row
+
   # Why the goal of the thread's conversation stopped, for a row at rest to say. The rest
   # of the goal is read with the thread. A thread switched to another provider keeps its
   # old conversation until the next run, and has left that one's goal behind.
@@ -227,14 +270,23 @@ defmodule HalC2.Projection.Shell do
   they started: a usage limit's stop stays the thread's latest run until the queue
   resumes, and a thread ends as its last run that started did. A run cancelled after it
   started counts: resuming clears the hold before a run starts. So does one cancelled
-  before it started when the thread has no other. Runs stored without an ordinal fall
-  back to the order they were made (the order of `runs`).
+  before it started when the thread has no other. A compaction the MC started for an
+  idle thread is passed over unless it failed: it is not the thread working, and what
+  its end would say (done, unread, active just now) is of the turn before it. Runs stored
+  without an ordinal fall back to the order they were made (the order of `runs`).
   """
   @spec latest_run([map]) :: map | nil
   def latest_run(runs) do
     runs = runs |> Enum.reverse() |> Enum.reject(&held_never_started?/1)
-    newest(Enum.reject(runs, &cancelled_unstarted?/1)) || newest(runs)
+
+    newest(Enum.reject(runs, &(cancelled_unstarted?(&1) or quiet_compaction?(&1)))) ||
+      newest(runs)
   end
+
+  @doc "Whether `run` is a compaction the MC started for an idle thread, and has not failed."
+  @spec quiet_compaction?(map) :: boolean
+  def quiet_compaction?(run),
+    do: Compact.idle?(get(run, "userMessageId")) and get(run, "status") != "failed"
 
   # The first of equals: of runs stored without an ordinal, the newest.
   defp newest(runs), do: Enum.max_by(runs, &(get(&1, "ordinal") || 0), fn -> nil end)

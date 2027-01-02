@@ -60,6 +60,19 @@ defmodule HalC2.Upgrade do
   def release_root, do: System.get_env("RELEASE_ROOT")
 
   @doc """
+  `fun` when a purge of the code that made it cannot kill it — it names its module
+  and function, so it resolves on the new code — and nil for anything else. A
+  server whose state holds funs runs them through this in `code_change/3` and
+  takes nil for its default, which it must not itself store as an anonymous fun:
+  calling one the purge took crashes the server (`BadFunctionError`).
+  """
+  def kept_fun(fun) when is_function(fun) do
+    if :erlang.fun_info(fun, :type) == {:type, :external}, do: fun
+  end
+
+  def kept_fun(_fun), do: nil
+
+  @doc """
   How this MC was installed, for the descriptor: `"release"` when it runs where the
   published file unpacks it (`rel/hal-c2-mc.sh`), `"checkout"` under `mix`, and `"unknown"`
   for a release something else put in place.

@@ -25,6 +25,7 @@ import {
   type VcsRef,
 } from "@hal-c2/contracts";
 import { selectionStaleRefusal, type SelectionStale } from "@hal-c2/client-runtime/operations";
+import { offeredCompaction, waitsForCompaction } from "@hal-c2/client-runtime/state/compact-offer";
 import { createModelSelection, modelSelectionsEqual } from "@hal-c2/shared/model";
 import { projectDefaultModel, resolveProjectSettings } from "@hal-c2/shared/projectSettings";
 import {
@@ -63,6 +64,7 @@ import {
   countWrappedComposerLines,
 } from "../layout.ts";
 import type { TuiClient, TuiCreateThreadInput, TuiSendIds } from "../connection.ts";
+import { formatTokens } from "../contextWindow.ts";
 import { pathLine, printable } from "../controlCharacters.ts";
 import { clip, oneLine, plainLines, wrapCells } from "../format.ts";
 import { CONTINUE_PROMPT, limitedRun } from "../limitedThread.ts";
@@ -512,6 +514,8 @@ export interface TuiComposerState {
     readonly access: StyledText;
     readonly mode: StyledText;
     readonly compactModel: StyledText;
+    /** "Compact 140k", or "Keep 140k" switched off: what the next message does with a long idle thread. */
+    readonly compact: StyledText | null;
     readonly showOptions: boolean;
     readonly primary: StyledText;
   };
@@ -866,6 +870,8 @@ export interface Composer {
   readonly handsOff: (detail: RunsOn & Pick<TuiThreadExtras, "ranOnInstance">) => boolean;
   /** What the provider of this instance is called; undefined for one this client does not know. */
   readonly agentName: (instanceId: string | null) => string | undefined;
+  /** What the user calls this account; null when its provider has no other to tell it from. */
+  readonly accountName: (instanceId: string) => string | null;
   /** The model a message's reference (`model:claude/opus`) names, by icon and name; null for none. */
   readonly modelLabel: (reference: string) => string | null;
   /** An answer reads other than `before`: a "$" just typed there offers the skills. */
@@ -946,6 +952,8 @@ export interface Composer {
     readonly fallbackFor: string | null;
     /** The next message starts a fresh session. */
     readonly startsFresh: boolean;
+    /** What the compact chip switches to; null without one. */
+    readonly compactChoice: string | null;
   };
 }
 
@@ -1038,6 +1046,8 @@ type ReplyTo = RunsOn &
   Pick<OrchestrationThread, "runtimeMode"> &
   Partial<Pick<OrchestrationThread, "messages">>;
 
+type HistoryChoice = "compact" | "keep";
+
 /** A reply after Enter, with all it takes to send it, to ask again and to give it back. */
 interface SentReply {
   readonly kind: "reply";
@@ -1051,6 +1061,8 @@ interface SentReply {
   readonly dispatchMode: "queue" | undefined;
   /** It starts a fresh session ("/clear"). */
   readonly startsOver: boolean;
+  /** What the user chose of the compaction they were offered before it; null for no offer. */
+  readonly history: HistoryChoice | null;
 }
 
 /** A new thread's first message with files, after Enter. */
@@ -1393,6 +1405,25 @@ export function createComposer(options: ComposerOptions): Composer {
     return own?.some((command) => command.name.toLowerCase() === name) ? null : question;
   };
   const startsFresh = (key: string | null) => key !== null && fresh.has(key) && canStartFresh();
+  /** Threads whose next message goes with the full history, though compacting is offered. */
+  const keepsHistory = new Set<string>();
+  /** What compacting a long idle thread before the prompt's message would summarise, or null. */
+  const compactChip = (): number | null => {
+    const detail = newDraft || openPage() ? null : selectedDetail();
+    const key = target();
+    if (!detail || key === null || startsFresh(key) || draftFor(key).editing || isWorking(detail))
+      return null;
+    return offeredCompaction(rowOf(detail.id)?.compactOffer, activeProvider(), nowMs());
+  };
+  const toggleCompactFirst = () => {
+    const key = target();
+    if (key === null || compactChip() === null) {
+      store.setStatus("There is nothing to compact before this message.", "info");
+      return;
+    }
+    if (!keepsHistory.delete(key)) keepsHistory.add(key);
+    publish();
+  };
   /** Answer "/clear": nothing is sent, and the thread's next message starts over. */
   const armFresh = (key: string) => {
     fresh.add(key);
@@ -2305,6 +2336,8 @@ export function createComposer(options: ComposerOptions): Composer {
     const stops = working && askedBeside(draft) === null;
     const footerWidth = Math.max(1, surfaceWidth - 2);
     const showOptions = footerWidth >= 24;
+    const compacts = compactChip();
+    const keeps = key !== null && keepsHistory.has(key);
     return {
       target: key,
       routeKind: newDraft ? "draft" : "server",
@@ -2388,6 +2421,14 @@ export function createComposer(options: ComposerOptions): Composer {
           chunk(" ▾", { fg: palette.dim }),
         ),
         showOptions,
+        compact:
+          compacts === null
+            ? null
+            : footerChip(
+                keyName("composer.compactFirst.toggle"),
+                `${keeps ? "Keep" : "Compact"} ${formatTokens(compacts)}`,
+                { active: !keeps, muted: keeps },
+              ),
         primary: answering
           ? styled(
               chunk(`▸ ${question?.primary ?? "Submit answer"}`, {
@@ -4517,6 +4558,7 @@ export function createComposer(options: ComposerOptions): Composer {
         readonly held: HeldSend;
         readonly ids: TuiSendIds;
         readonly startsOver: boolean;
+        readonly history: HistoryChoice | null;
         readonly waited: boolean;
         /** It is given back when the MC does not answer in time; told of an answer after that. */
         readonly late?: (taken: boolean) => void;
@@ -4574,6 +4616,7 @@ export function createComposer(options: ComposerOptions): Composer {
             declined ? "steer" : send.dispatchMode,
             send.reply?.ids,
             send.reply?.startsOver || undefined,
+            send.reply?.history === "compact" || undefined,
           ];
         }
         const [, , , selection, , base] = held.asked;
@@ -4621,11 +4664,13 @@ export function createComposer(options: ComposerOptions): Composer {
     declines: boolean,
     dispatchMode: "queue" | undefined,
     startsOver: boolean,
+    history: HistoryChoice | null,
     ids: TuiSendIds,
   ) => {
     uploads.hold();
     // Its own from here on: the message after it goes on in the session it starts.
     if (startsOver) fresh.delete(key);
+    keepsHistory.delete(key);
     setDraft(key, (current) => withoutSent(current, draft));
     const content = draft;
     const held = holdSend(detail);
@@ -4640,6 +4685,7 @@ export function createComposer(options: ComposerOptions): Composer {
         declines,
         dispatchMode,
         startsOver,
+        history,
       }),
     );
   };
@@ -4649,7 +4695,7 @@ export function createComposer(options: ComposerOptions): Composer {
   });
   /** A message to a thread, as `uploads` sends it. */
   const replyMessage = (sent: SentReply): OutgoingMessage => {
-    const { ids, to, key, content, held, declines, dispatchMode, startsOver } = sent;
+    const { ids, to, key, content, held, declines, dispatchMode, startsOver, history } = sent;
     onTheWay.set(ids.messageId, sent);
     // Asked again after a lost connection, the approvals are declined already.
     let first = true;
@@ -4668,7 +4714,7 @@ export function createComposer(options: ComposerOptions): Composer {
         await transmit(to, messageOf(content, uploaded, threadMachine(to.id)), {
           declines: declines && !again,
           dispatchMode: declines && again ? "steer" : dispatchMode,
-          reply: { held, ids, startsOver, waited: true },
+          reply: { held, ids, startsOver, history, waited: true },
         });
         over();
         sayReplySent();
@@ -4677,6 +4723,7 @@ export function createComposer(options: ComposerOptions): Composer {
         over();
         if (deleted.has(key)) return;
         if (startsOver) fresh.add(key);
+        if (history === "keep") keepsHistory.add(key);
         setDraft(key, (current) =>
           current.editing ? giveTo(current, content) : mergeDrafts(content, current),
         );
@@ -4893,6 +4940,12 @@ export function createComposer(options: ComposerOptions): Composer {
     const startsOver = startsFresh(key);
     const declines = dispatchMode !== "queue" && !startsOver;
     const redirects = declines && derivePendingApprovals(detail.activities).length > 0;
+    const history: HistoryChoice | null =
+      compactChip() === null || !waitsForCompaction(text)
+        ? null
+        : keepsHistory.has(key)
+          ? "keep"
+          : "compact";
     const waits =
       uploads.attachments(files) === null || ahead.some(({ lane }) => lane === detail.id);
     // A declined approval cannot be undone, so it never waits for a file that may yet fail.
@@ -4908,7 +4961,8 @@ export function createComposer(options: ComposerOptions): Composer {
     unanswered.delete(key);
     const ids = before && Bun.deepEquals(before.message, message) ? before.ids : sendIds();
     if (files.length > 0 || ahead.length > 0) {
-      sendLater(detail, key, contentOf(draft), redirects, dispatchMode, startsOver, ids);
+      const content = contentOf(draft);
+      sendLater(detail, key, content, redirects, dispatchMode, startsOver, history, ids);
       return true;
     }
     replyPending = true;
@@ -4918,9 +4972,12 @@ export function createComposer(options: ComposerOptions): Composer {
     const held = holdSend(detail);
     const to = detail;
     const content = contentOf(draft);
-    direct = { kind: "reply", ids, to, key, content, held, declines, dispatchMode, startsOver };
+    const how = { declines, dispatchMode, startsOver, history };
+    direct = { kind: "reply", ids, to, key, content, held, ...how };
     const sent = () => {
       if (startsOver) fresh.delete(key);
+      // The choice was for this message; one that failed keeps it.
+      if (history !== null) keepsHistory.delete(key);
       // Clear only what was sent; text typed while sending stays, and goes on where it was.
       setDraft(key, (current) => withoutSent(current, draft));
       const { text: rest } = draftFor(key);
@@ -4940,7 +4997,7 @@ export function createComposer(options: ComposerOptions): Composer {
       transmit(detail, message, {
         declines,
         dispatchMode,
-        reply: { held, ids, startsOver, waited: false, late },
+        reply: { held, ids, startsOver, history, waited: false, late },
       }).then(
         () => {
           replyPending = false;
@@ -6394,6 +6451,9 @@ export function createComposer(options: ComposerOptions): Composer {
       case "composer.fallback.dismiss":
         dismissFallback();
         return true;
+      case "composer.compactFirst.toggle":
+        toggleCompactFirst();
+        return true;
       case "composer.fresh.dismiss":
         dismissFresh();
         return true;
@@ -6794,6 +6854,14 @@ export function createComposer(options: ComposerOptions): Composer {
       const provider = providers.find((candidate) => candidate.instanceId === instanceId);
       return provider && providerName(provider);
     },
+    accountName: (instanceId) => {
+      const account = providers.find((candidate) => candidate.instanceId === instanceId);
+      if (!account) return null;
+      if (providers.filter(({ driver }) => driver === account.driver).length < 2) return null;
+      // One named by its email goes by its id: the email is hidden here.
+      const name = [providerName(account), account.instanceId].find((each) => !each.includes("@"));
+      return name === undefined ? null : plainLines(name);
+    },
     modelLabel: (reference) => {
       const model = namedModels().get(reference);
       return model ? modelChip(model) : null;
@@ -6870,6 +6938,12 @@ export function createComposer(options: ComposerOptions): Composer {
       return {
         fallbackFor: spent ? newThreadModelLabel(spent.model) : null,
         startsFresh: startsFresh(target()),
+        compactChoice:
+          compactChip() === null
+            ? null
+            : keepsHistory.has(target()!)
+              ? "Compact before the next message"
+              : "Keep the full history for the next message",
         newDraft: newDraft !== null,
         waitingDraft: waiting.length > 0,
         page: page !== null,

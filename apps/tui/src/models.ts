@@ -51,6 +51,26 @@ export function modelSourceLabel(providerLabel: string, subProvider: string | un
   return sub.startsWith(providerLabel) ? sub : `${providerLabel} · ${sub}`;
 }
 
+/**
+ * Whether two names are the same model's. A provider may be asked for a family ("opus") and
+ * report the model that answered by its id, with or without the date it was released.
+ */
+export function sameModel(one: string, other: string): boolean {
+  // A larger context window is the same model.
+  const [short, long] = [one, other]
+    .map((name) => name.replace(/\[\w+\]$/, ""))
+    .toSorted((a, b) => a.length - b.length) as [string, string];
+  if (short === long) return true;
+  return (
+    (/^[a-z]+$/.test(short) && long.startsWith(`claude-${short}-`)) ||
+    (long.startsWith(`${short}-`) && /^\d{8}$/.test(long.slice(short.length + 1)))
+  );
+}
+
+/** Whether an effort stated for `chosen` is one of a subagent on `model`, null while that is not known. */
+export const statedFor = (chosen: string, model: string | null): boolean =>
+  model === null || sameModel(chosen, model);
+
 /** The account as the user knows it. */
 export const providerName = (provider: ServerProvider): string =>
   provider.displayName ??

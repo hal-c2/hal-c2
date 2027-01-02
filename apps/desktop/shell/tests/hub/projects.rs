@@ -198,7 +198,8 @@ fn add_project_offers_the_one_online_environments_sources() {
     assert!(commands.is_menu(ADD));
     let choices = commands.choices(&hub.engine, ADD);
     let ids: Vec<_> = choices.iter().map(|c| c.id.as_str()).collect();
-    assert_eq!(ids[0], "local-folder");
+    assert_eq!(ids[0], "from-template");
+    assert_eq!(ids[1], "local-folder");
     assert!(ids.contains(&"clone-url"), "{ids:?}");
     assert_eq!(projects::browse_start(&hub.engine, "env-1"), "~/");
 }
@@ -223,7 +224,8 @@ fn add_project_with_several_environments_asks_which_first() {
         .into_iter()
         .map(|c| c.id)
         .collect();
-    assert_eq!(ids[0], "local-folder");
+    assert_eq!(ids[0], "from-template");
+    assert_eq!(ids[1], "local-folder");
     hub.mc.frame(
         &hub.engine,
         "shell",

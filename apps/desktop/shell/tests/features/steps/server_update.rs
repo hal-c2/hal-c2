@@ -45,6 +45,14 @@ impl Default for Updates {
     }
 }
 
+/// The command that starts `version` on the machine describe_machine tells of.
+fn relaunch_command(version: &str) -> String {
+    let file = format!("hal-c2-mc-{version}-linux-x64");
+    format!(
+        "curl -fLO https://github.com/hal-c2/hal-c2/releases/download/v{version}/{file} && chmod +x {file} && ./{file}"
+    )
+}
+
 /// The brick the scenario is looking at.
 #[derive(Default)]
 struct Shown(Option<Brick>);
@@ -95,13 +103,33 @@ fn describe(world: &World) -> String {
 
 /// Says what `name`'s descriptor offers, the shell connected and
 /// hearing it. self_update: the `serverSelfUpdate` capability, empty
-/// for a checkout.
+/// for a server started by hand.
 fn describe_machine(
     world: &mut World,
     name: &str,
     version: &str,
     self_update: &str,
     desktop_app_update: bool,
+) -> Outcome {
+    describe_installed(
+        world,
+        name,
+        version,
+        self_update,
+        desktop_app_update,
+        ("unknown", "linux", "x64"),
+    )
+}
+
+/// describe_machine for a server that says it was installed as
+/// `installation`, on a machine of `os` and `arch`.
+fn describe_installed(
+    world: &mut World,
+    name: &str,
+    version: &str,
+    self_update: &str,
+    desktop_app_update: bool,
+    (installation, os, arch): (&str, &str, &str),
 ) -> Outcome {
     let mut capabilities = json!({"desktopAppUpdate": desktop_app_update});
     if !self_update.is_empty() {
@@ -110,7 +138,12 @@ fn describe_machine(
     let id = id_of(world, name);
     world.mc.descriptor_fields.insert(
         id.clone(),
-        json!({"serverVersion": version, "capabilities": capabilities}),
+        json!({
+            "serverVersion": version,
+            "capabilities": capabilities,
+            "installation": installation,
+            "platform": {"os": os, "arch": arch},
+        }),
     );
     updates(world).machine = name.to_owned();
     if name == OWN && world.mc.label.is_empty() {
@@ -552,14 +585,68 @@ pub fn register(steps: &mut Steps) {
 
     // The command for a server started by hand.
     steps.step(
+        &format!("{Q} was started by hand from a source checkout"),
+        |world, c, _| {
+            let checkout = ("checkout", "linux", "x64");
+            describe_installed(world, &c[0].clone(), BEHIND, "", true, checkout)
+        },
+    );
+    steps.step(
+        &format!("{Q} was started by hand and does not run from a source checkout"),
+        |world, c, _| describe_machine(world, &c[0].clone(), BEHIND, "", true),
+    );
+    steps.step(
+        &format!("{Q} was started by hand on a machine no release has a file for"),
+        |world, c, _| {
+            let windows = ("unknown", "windows", "x64");
+            describe_installed(world, &c[0].clone(), BEHIND, "", true, windows)
+        },
+    );
+    steps.step(
+        &format!("{Q} offers no command, only to update it by hand on that machine"),
+        |world, c, _| {
+            let brick = action(world, &c[0].clone())?;
+            world.wait_for_with(|w| visible(w, brick, "serverUpdateManual"), describe)?;
+            let words = brick.item(world, "serverUpdateManual")?;
+            expect!(
+                brick.text_of(world, words, "text") == "Update it by hand on that machine."
+                    && !visible(world, brick, "serverUpdateButton"),
+                "{}",
+                describe(world)
+            );
+            // Nor from the palette, or by asking for the command directly.
+            let listed = Commands::of(world.engine())
+                .rows()
+                .into_iter()
+                .any(|row| row.command == "serverUpdates.update" && row.listed);
+            let id = id_of(world, &c[0]);
+            world.dispatch("serverUpdates.copyCommand", json!({"environmentId": id}))?;
+            world.sync()?;
+            expect!(
+                !listed && toast_items(world).is_empty(),
+                "listed in the palette: {listed}; {}",
+                describe(world)
+            );
+            Ok(())
+        },
+    );
+    steps.step(
         &format!("the user copies the update command for {Q}"),
         |world, c, _| {
             ensure_machine(world, &c[0].clone(), "")?;
             let brick = action(world, &c[0].clone())?;
             let button = brick.item(world, "serverUpdateButton")?;
+            // Only a checkout is updated by its command.
+            let updates = machine(world, &c[0])
+                .is_some_and(|machine| machine["commandUpdates"] == json!(true));
+            let wanted = if updates {
+                "Copy update command"
+            } else {
+                "Copy relaunch command"
+            };
             expect!(
                 visible(world, brick, "serverUpdateButton")
-                    && brick.text_of(world, button, "text") == "Copy update command",
+                    && brick.text_of(world, button, "text") == wanted,
                 "{}",
                 describe(world)
             );
@@ -569,7 +656,7 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the command for the matching version is on the clipboard",
         |world, _, _| {
-            let wanted = format!("npx hal-c2@{}", updates(world).app_version);
+            let wanted = relaunch_command(&updates(world).app_version);
             expect!(
                 world.clipboard() == wanted,
                 "the clipboard holds {}",
@@ -582,12 +669,37 @@ pub fn register(steps: &mut Steps) {
         &format!("the user sees an? {Q} toast {Q} saying to run the command on {Q}"),
         |world, c, _| {
             let toast = wait_for_toast(world, &c[1])?;
-            let app_version = updates(world).app_version.clone();
             expect!(
                 toast["type"] == c[0].as_str()
                     && toast["description"]
-                        == format!("Run `npx hal-c2@{app_version}` on {} to update it.", c[2])
-                            .as_str(),
+                        == format!(
+                            "Run `git pull && mise run mc:reload` in the checkout {} runs from.",
+                            c[2]
+                        )
+                        .as_str()
+                    && world.clipboard() == "git pull && mise run mc:reload",
+                "the toast is {}; the clipboard holds {}",
+                show(&toast),
+                world.clipboard()
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!(
+            "the user sees an? {Q} toast {Q} saying it does not update the MC installed on {Q}"
+        ),
+        |world, c, _| {
+            let toast = wait_for_toast(world, &c[1])?;
+            let command = relaunch_command(&updates(world).app_version);
+            expect!(
+                toast["type"] == c[0].as_str()
+                    && toast["description"]
+                        == format!(
+                            "Run `{command}` on {}. It runs a copy of its own and does not update the installed MC.",
+                            c[2]
+                        )
+                        .as_str(),
                 "the toast is {}",
                 show(&toast)
             );

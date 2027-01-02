@@ -583,7 +583,11 @@ export const OrchestrationV2Run = Schema.Struct({
   restartContinuationOfRunId: Schema.optional(RunId),
   /** The run whose message (a steer or restart) interrupted this one to go first. */
   steeredByRunId: Schema.optional(RunId),
-  /** A queued steer's: the run, still preparing, whose turn it joins once that turn starts. */
+  /**
+   * A queued message's: the run it waits for, whose turn it goes to once that turn starts. A
+   * steer joins a run still preparing; a goal command stops that run, or the goal command
+   * queued before it.
+   */
   steersRunId: Schema.optional(RunId),
   sourcePlanRef: Schema.optional(
     Schema.Struct({
@@ -1120,6 +1124,10 @@ export const OrchestrationV2Notification = Schema.Struct({
 });
 export type OrchestrationV2Notification = typeof OrchestrationV2Notification.Type;
 
+/** Why the MC compacted an idle thread: for a message the user sent on returning to it, or before its prompt cache expired. */
+export const OrchestrationV2IdleCompaction = Schema.Literals(["onReturn", "beforeCacheExpires"]);
+export type OrchestrationV2IdleCompaction = typeof OrchestrationV2IdleCompaction.Type;
+
 export const OrchestrationV2ConversationMessage = Schema.Struct({
   notification: Schema.optional(OrchestrationV2Notification),
   // The provider woke its own agent with this message; nobody sent it.
@@ -1143,6 +1151,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   // The provider holds it queued, and the running turn has yet to read it. Not a `steer`
   // of its own, which clients from before this field cannot read.
   steerWaiting: Schema.optional(Schema.Boolean),
+  /** On a `/compact` the MC sent to an idle thread: why. No one wrote it, and its run is not the thread's latest. */
+  idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
   /** Sent as a fresh session: the run it starts opens a new provider conversation. */
   freshSession: Schema.optional(Schema.Boolean),
   // A Resume: the stopped run whose unsent request this message sends again, or, with
@@ -1435,6 +1445,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     text: Schema.String,
     context: Schema.optional(OrchestrationMessageContext),
     attachments: Schema.Array(ChatAttachment),
+    // As the message's.
+    idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -1978,6 +1990,19 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   lastErrorCode: Schema.optional(Schema.NullOr(Schema.String)),
   usageLimitResetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   pendingRuntimeRequest: Schema.NullOr(OrchestrationV2PendingRuntimeRequestSummary),
+  /**
+   * What the thread can be compacted for before the user's next message (`compactFirst`), once it
+   * is `from`: a long Claude conversation whose turn is over. Omitted otherwise. The provider
+   * instance's `idleCompaction` says whether to offer it.
+   */
+  compactOffer: Schema.optional(
+    Schema.Struct({
+      tokens: NonNegativeInt,
+      from: Schema.DateTimeUtc,
+      /** The instance that holds the conversation: a message to another compacts nothing. */
+      providerInstanceId: ProviderInstanceId,
+    }),
+  ),
   // Every pending request, newest first, when `pendingRuntimeRequest` is not the only one:
   // an approval still waits under a question asked since. Absent from older MCs.
   pendingRuntimeRequests: Schema.optional(
@@ -2318,6 +2343,8 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     text: Schema.String,
     context: Schema.optional(OrchestrationMessageContext),
     attachments: Schema.Array(ChatAttachment),
+    // As the message's.
+    idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -3102,6 +3129,11 @@ export const OrchestrationV2Command = Schema.Union([
      * of messages already queued. Only for servers with the `threadFreshSessions` capability.
      */
     freshSession: Schema.optional(Schema.Boolean),
+    /**
+     * The user was offered to compact the long idle thread before this message (the shell's
+     * `compactOffer`) and left it on. The MC compacts first only while that still holds.
+     */
+    compactFirst: Schema.optional(Schema.Boolean),
     /** Resolve untargeted delivery against the server's serialized thread state. */
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
     delegatedCompletion: Schema.optional(

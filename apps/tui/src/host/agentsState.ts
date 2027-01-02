@@ -10,9 +10,10 @@ import {
   subagentStateWord,
 } from "../agentStates.ts";
 import { formatTokens } from "../contextWindow.ts";
-import { clip, padClip } from "../format.ts";
+import { clip, padClip, wrapCells } from "../format.ts";
+import { modelSourceLabel, statedFor } from "../models.ts";
 import type { TuiSubagent } from "../orchestrationV2Adapter.ts";
-import { phaseCounts, workedMs, workflowMembers } from "../subagents.ts";
+import { phaseCounts, subagentPreview, workedMs, workflowMembers } from "../subagents.ts";
 
 /** What a worker is doing, as the panel colours it. */
 export type AgentState =
@@ -39,11 +40,16 @@ export interface TuiAgentRow {
   readonly elapsed: string;
   readonly stateLabel: string;
   /**
-   * " · provider · model" after the state, clipped to what is left; in a
-   * two-line row, " · " and the latest activity instead.
+   * " · provider · account · model" after the state, its end on a line of its own when the
+   * panel is too narrow for it; in a two-line row, " · " and the latest activity instead.
    */
   readonly meta: string;
-  /** Its latest word: progress while it works, its answer once it ended; a member's model. */
+  /** The lines `meta` is drawn on, the state's included. */
+  readonly metaLines: number;
+  /**
+   * Where it works, when that is known not to be its parent's checkout, then its latest word:
+   * progress while it works, its answer once it ended; a member's model. Up to three lines.
+   */
   readonly activity: string;
   /** Its own branch, when it works on another than the thread that started it. */
   readonly branch: string | null;
@@ -52,7 +58,7 @@ export interface TuiAgentRow {
   readonly selected: boolean;
   /** The row's place in `all`, for mouse selection. */
   readonly index: number;
-  /** The lines it is drawn on: three, fewer in a panel too short for one whole worker. */
+  /** The lines it is drawn on: three or more, fewer in a panel too short for one whole worker. */
   readonly lines: number;
 }
 
@@ -78,11 +84,12 @@ export interface TuiAgentsState {
   readonly compact: boolean;
 }
 
-/** Lines one worker takes: title and time, state and model, latest activity. */
+/** Lines one worker takes at least: title and time, state and model, latest activity. */
 export const AGENT_ROW_LINES = 3;
+/** The most lines of its latest activity a worker shows, where the panel has room to spare. */
+const ACTIVITY_LINES = 3;
 
 const LIVE = new Set<TuiSubagent["status"]>(["pending", "running", "waiting"]);
-const PLACEHOLDER = /^Child task ended with status\b/i;
 
 const GLYPHS: Record<AgentState, string> = {
   blocked: "!",
@@ -141,21 +148,35 @@ function modelName(driver: string, model: string): string {
     : named;
 }
 
-/** The effort chosen for each worker's thread and the model it goes with, by child thread id. */
+/** The effort and speed stated for each worker's thread and the model they go with, by child thread id. */
 export type AgentEfforts = ReadonlyMap<string, { readonly model: string; readonly effort: string }>;
 
 /** What a worker runs with; a workflow's member leaves the provider to the workflow's row. */
 function ranWith(
   { driver, model, member, childThreadId }: TuiSubagent,
   efforts?: AgentEfforts,
-): string {
+  account?: string | null,
+): string[] {
   const named = model && modelName(driver, model);
   const chosen = childThreadId ? efforts?.get(childThreadId) : undefined;
   // A provider's own subagent may run another model than the thread that stands for it.
-  const effort = chosen?.model === model ? chosen?.effort : null;
-  return (member ? [named, member.effort, member.speed] : [providerName(driver), named, effort])
-    .filter(Boolean)
-    .join(" · ");
+  const effort = chosen && statedFor(chosen.model, model) ? chosen.effort : null;
+  // An account named after its provider ("Claude Work") says both.
+  const provider = modelSourceLabel(providerName(driver), account ?? undefined).split(" · ");
+  return (member ? [named, member.effort, member.speed] : [...provider, named, effort]).filter(
+    (part) => typeof part === "string" && part !== "",
+  ) as string[];
+}
+
+/** " · Codex · GPT-5.5" after `label`: on two lines, broken between two parts, when one is too short. */
+function metaRows(label: string, parts: ReadonlyArray<string>, width: number): string[] {
+  const joined = parts.map((part) => ` · ${part}`).join("");
+  const room = width - Bun.stringWidth(label);
+  if (Bun.stringWidth(joined) <= room) return [joined];
+  let first = "";
+  let at = 0;
+  while (Bun.stringWidth(`${first} · ${parts[at]}`) <= room) first += ` · ${parts[at++]}`;
+  return [first, clip(parts.slice(at).join(" · "), width)];
 }
 
 /** A provider's name for a subagent as people say it: without its prefix, a Codex task path as words. */
@@ -215,16 +236,20 @@ const isLive = (state: AgentState) =>
  * A workflow member's wait for a slot, phase and counts. The wait leads: with the time beside
  * the title it says when the member ended, and the workflow's row already counts the phases.
  */
-function memberDetail(member: NonNullable<TuiSubagent["member"]>): string {
+function memberDetail(member: NonNullable<TuiSubagent["member"]>): string[] {
   const { phase, toolCalls, totalTokens, waitedMs } = member;
   return [
     waitedMs !== null && waitedMs >= 1000 && `waited ${formatElapsed(waitedMs)}`,
     phase,
     toolCalls !== null && `${toolCalls} tool ${toolCalls === 1 ? "call" : "calls"}`,
     totalTokens !== null && `${formatTokens(totalTokens)} tokens`,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  ].filter((part) => typeof part === "string" && part !== "") as string[];
+}
+
+/** A checkout of its own: the branch it is on, or what the folder is called when that is not known. */
+export interface AgentWorkspace {
+  readonly branch: string | null;
+  readonly label: string;
 }
 
 /** Every worker the panel lists: a workflow's members beside the workflow. */
@@ -236,14 +261,10 @@ export const listedAgents = (agents: ReadonlyArray<TuiSubagent>): ReadonlyArray<
  * A workflow's member has its words in its own thread, and says here what it runs with.
  */
 function activity(agent: TuiSubagent, live: boolean): string {
-  if (agent.member) return ranWith(agent);
-  const words = (text: string | null) => {
-    const trimmed = text?.replace(/\s+/g, " ").trim() ?? "";
-    return PLACEHOLDER.test(trimmed) ? "" : trimmed;
-  };
+  if (agent.member) return ranWith(agent).join(" · ");
   const said = live
-    ? words(agent.progress) || words(agent.result)
-    : words(agent.result) || words(agent.progress);
+    ? subagentPreview(agent.progress) || subagentPreview(agent.result)
+    : subagentPreview(agent.result) || subagentPreview(agent.progress);
   const phases = agent.workflow ? phaseCounts(agent.workflow) : "";
   return [phases, said].filter(Boolean).join(" · ");
 }
@@ -269,8 +290,10 @@ export function buildTuiAgentsState(input: {
   readonly agents: ReadonlyArray<TuiSubagent>;
   /** Pending requests on each worker's own thread, by child thread id. */
   readonly blocks: ReadonlyMap<string, AgentBlock>;
-  /** The branch of each worker's own thread that is not its parent's, by child thread id. */
-  readonly branches?: ReadonlyMap<string, string>;
+  /** Where each worker works that is known to work apart from its parent, by the worker's id. */
+  readonly workspaces?: ReadonlyMap<string, AgentWorkspace>;
+  /** What the account a worker runs on is called, where its provider has several. */
+  readonly accountName?: (instanceId: string) => string | null;
   readonly efforts?: AgentEfforts;
   readonly selectedId: string | null;
   readonly nowMs: number;
@@ -305,63 +328,95 @@ export function buildTuiAgentsState(input: {
 
   // The border and paddingX take four columns; the title and hint lines, two of the rows.
   const inner = Math.max(1, input.width - 4);
-  const fits = (rows: number) => Math.max(1, Math.floor(rows / AGENT_ROW_LINES));
   // Too short for the title, the hint and one worker: the selected worker alone,
   // on the lines inside the border (`lines`), so its state stays in the panel.
   const compact = input.height - 4 < AGENT_ROW_LINES;
-  const lines = compact
-    ? Math.max(0, Math.min(AGENT_ROW_LINES, input.height - 2))
-    : AGENT_ROW_LINES;
-  // An overflowing list gives a line each to "↑ 2 more" and "↓ 1 more".
-  const windowRows = compact
-    ? 1
-    : ordered.length > fits(input.height - 4)
-      ? fits(input.height - 6)
-      : fits(input.height - 4);
-  const start = Math.min(
-    Math.max(0, selectedIndex - windowRows + 1),
-    Math.max(0, ordered.length - windowRows),
-  );
-  const shown = ordered.slice(start, start + windowRows);
+  const compactLines = Math.max(0, Math.min(AGENT_ROW_LINES, input.height - 2));
+  const room = Math.max(0, input.height - 4);
+
+  const drawn = ordered.map(({ agent, block, state }) => {
+    const label = clip(stateLabel(state, block), inner - 2);
+    const account = agent.instanceId ? input.accountName?.(agent.instanceId) : null;
+    const parts = agent.member
+      ? memberDetail(agent.member)
+      : ranWith(agent, input.efforts, account);
+    return { label, parts, meta: metaRows(label, parts, inner - 2) };
+  });
+  const least = (index: number) => AGENT_ROW_LINES - 1 + drawn[index]!.meta.length;
+  const leastOf = (from: number, to: number) => {
+    let sum = 0;
+    for (let index = from; index < to; index += 1) sum += least(index);
+    return sum;
+  };
+  let start = 0;
+  let end = ordered.length;
+  if (compact) {
+    start = Math.min(selectedIndex, ordered.length);
+    end = Math.min(start + 1, ordered.length);
+  } else if (AGENT_ROW_LINES * ordered.length > room) {
+    // An overflowing list gives a line each to "↑ 2 more" and "↓ 1 more". Some are out of sight
+    // either way, so those shown are shown with all they run with.
+    const rows = room - 2;
+    while (start < selectedIndex && leastOf(start, selectedIndex + 1) > rows) start += 1;
+    end = selectedIndex + 1;
+    while (end < ordered.length && leastOf(start, end + 1) <= rows) end += 1;
+  }
+  const shown = ordered.slice(start, end);
   // What the title, the hint and the workers leave of the lines inside the border: a
   // panel too short for the overflow labels drops them, never the selected worker.
-  let spare = compact ? 0 : Math.max(0, input.height - 4 - shown.length * AGENT_ROW_LINES);
+  let spare = compact ? 0 : Math.max(0, room - AGENT_ROW_LINES * shown.length);
   const hiddenAbove = start;
-  const hiddenBelow = Math.max(0, ordered.length - start - shown.length);
+  const hiddenBelow = Math.max(0, ordered.length - end);
   const above = hiddenAbove > 0 && spare > 0 ? hiddenAbove : 0;
   if (above > 0) spare -= 1;
   const below = hiddenBelow > 0 && spare > 0 ? hiddenBelow : 0;
+  if (below > 0) spare -= 1;
+  // The lines left go to what the workers run with, then to what they say, top to bottom.
+  const metaOn = shown.map((_, offset) => {
+    const wanted = drawn[start + offset]!.meta.length - 1;
+    const given = Math.min(wanted, spare);
+    spare -= given;
+    return 1 + given;
+  });
 
-  const rows = shown.map(({ agent, block, state }, offset): TuiAgentRow => {
-    const live = isLive(state);
+  const rows = shown.map(({ agent, state }, offset): TuiAgentRow => {
+    const { label, parts, meta } = drawn[start + offset]!;
+    const workspace = input.workspaces?.get(agent.id);
+    const latest = activity(agent, isLive(state));
+    // The workspace leads: it is what tells the worker's checkout from its parent's.
+    const said = [workspace?.label, latest].filter(Boolean).join(" · ");
     const worked = workedMs(agent, input.nowMs);
     const elapsed = worked === null ? "" : formatElapsed(worked);
-    const label = stateLabel(state, block);
-    const meta = agent.member ? memberDetail(agent.member) : ranWith(agent, input.efforts);
     const title = agent.member ? `└ ${agentTitle(agent)}` : agentTitle(agent);
     const titleWidth = inner - 2 - (elapsed ? Bun.stringWidth(elapsed) + 1 : 0);
-    const labelText = clip(label, inner - 2);
-    const latest = activity(agent, live);
-    const branch = (agent.childThreadId && input.branches?.get(agent.childThreadId)) || null;
+    // Two lines keep the state and the latest word; the model gives way.
+    const onOne = compactLines === 2 && compact && latest ? [latest] : parts;
+    const metaText =
+      metaOn[offset]! < meta.length || onOne !== parts
+        ? [clip(onOne.map((part) => ` · ${part}`).join(""), inner - 2 - Bun.stringWidth(label))]
+        : meta;
+    const words = wrapCells(said, inner - 2, ACTIVITY_LINES);
+    const activityLines =
+      1 + Math.min(spare, Math.max(0, Math.min(ACTIVITY_LINES, words.length) - 1));
+    spare -= activityLines - 1;
     return {
       id: agent.id,
       state,
       glyph: GLYPHS[state],
       title: padClip(title, titleWidth),
       elapsed,
-      stateLabel: labelText,
-      // Two lines keep the state and the latest word; the model gives way.
-      meta: clip(
-        lines === 2 && latest ? ` · ${latest}` : meta && ` · ${meta}`,
-        inner - 2 - Bun.stringWidth(labelText),
-      ),
-      // The branch leads: it is what tells the worker's checkout from its parent's.
-      activity: clip(branch ? `⎇ ${branch}${latest ? ` · ${latest}` : ""}` : latest, inner - 2),
-      branch,
+      stateLabel: label,
+      meta: metaText.join("\n"),
+      metaLines: metaText.length,
+      activity: [
+        ...words.slice(0, activityLines - 1),
+        clip(activityLines === 1 ? said : words.slice(activityLines - 1).join(" "), inner - 2),
+      ].join("\n"),
+      branch: workspace?.branch ?? null,
       childThreadId: agent.childThreadId,
       selected: start + offset === selectedIndex,
       index: start + offset,
-      lines,
+      lines: compact ? compactLines : 1 + metaText.length + activityLines,
     };
   });
 

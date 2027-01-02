@@ -110,7 +110,7 @@ Feature: Searching threads
     When the user types "da"
     Then threads whose messages contain "da" are added below the title matches
 
-  @backlog @desktop
+  @desktop
   Scenario Outline: Threads are found by their linked pull requests
     Given "Fix OAuth loop" is linked to pull request 12 "Rotate refresh tokens" of "acme/app"
     When the user searches threads for "<query>"
@@ -144,7 +144,7 @@ Feature: Searching threads
     When the user searches threads for "#12"
     Then the result for "Fix OAuth loop" shows "Stack of 5 pull requests" as its row in the thread list does
 
-  @backlog @desktop @priority-low
+  @desktop @priority-low
   Scenario: Threads matching by title or pull request come before threads matching by message
     Given "Add dark mode" has a message containing "oauth"
     When the user searches threads for "oauth"

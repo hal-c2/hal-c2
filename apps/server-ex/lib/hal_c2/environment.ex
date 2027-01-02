@@ -677,6 +677,7 @@ defmodule HalC2.Environment do
         |> with_policy(settings)
         |> without_secrets(settings)
         |> with_resume()
+        |> with_idle_compaction(settings)
         |> with_route())
     )
   end
@@ -690,6 +691,13 @@ defmodule HalC2.Environment do
         "resumesStoppedTurns",
         HalC2.Orchestration.Entities.resumes?(driver, entry["version"])
       )
+
+  # When a long idle thread of this Claude instance compacts, which decides whether a
+  # client offers it before a send (`HalC2.Claude.IdleCompaction`).
+  defp with_idle_compaction(%{"driver" => "claudeAgent", "instanceId" => id} = entry, settings),
+    do: Map.put(entry, "idleCompaction", HalC2.Claude.IdleCompaction.mode(settings, id))
+
+  defp with_idle_compaction(entry, _settings), do: entry
 
   # A configured instance its driver leaves out, as one not installed here is, is still
   # listed when what is wrong is its configuration: the user has to see it to fix it.

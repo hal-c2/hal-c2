@@ -359,7 +359,7 @@ defmodule HalC2.Shell do
       for {{mc, id}, {"thread", row}} <- rows,
           not SideChat.side_chat?(row),
           into: %{},
-          do: {id, {mc, id, "thread", row}}
+          do: {id, {mc, id, "thread", shown(row)}}
 
     children =
       Enum.group_by(
@@ -405,7 +405,7 @@ defmodule HalC2.Shell do
         {page, left_out} =
           HalC2.Shell.Settled.page(entries.(), shelves, min(limit, @settled_most))
 
-        {for({id, {kind, row}} <- page, do: {node(), id, kind, row}), left_out}
+        {for({id, {kind, row}} <- page, do: {node(), id, kind, shown(row)}), left_out}
 
       {:search, query} ->
         {families(rows, HalC2.Shell.Settled.matching(entries.(), query, @settled_most)), %{}}
@@ -715,9 +715,15 @@ defmodule HalC2.Shell do
     do:
       trimmed(
         kind,
-        Enum.reject(rows, fn {_id, {_, row}} -> SideChat.side_chat?(row) end),
+        for(
+          {id, {kind, row}} <- rows,
+          not SideChat.side_chat?(row),
+          do: {id, {kind, shown(row)}}
+        ),
         version
       )
+
+  defp shown(row), do: HalC2.Projection.Shell.shown(row)
 
   defp trimmed({:client, limit}, rows, %{reset: true} = version) do
     {rows, left_out} = HalC2.Shell.Settled.trim(rows, limit)

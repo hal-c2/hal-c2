@@ -25,6 +25,7 @@ import {
   withoutUltrathinkPrefix,
   type OwnSelectionChange,
   type ThreadPick,
+  statedFor,
 } from "./models.ts";
 
 const provider = (
@@ -616,5 +617,21 @@ describe("modelSourceLabel", () => {
   it("uses a sub-provider that already names the provider, and prefixes any other", () => {
     expect(modelSourceLabel("OpenCode", "OpenCode Zen")).toBe("OpenCode Zen");
     expect(modelSourceLabel("OpenCode", "OpenRouter")).toBe("OpenCode · OpenRouter");
+  });
+});
+
+describe("statedFor", () => {
+  it.each([
+    ["gpt-5.5", "gpt-5.5", true],
+    ["claude-opus-4-6", "opus", true],
+    ["opus", "claude-opus-4-6[1m]", true],
+    ["claude-haiku-4-5-20251001", "claude-haiku-4-5", true],
+    ["claude-haiku-4-5", "opus", false],
+    ["gpt-5.5-codex", "gpt-5.5", false],
+    ["claude-opus-4-6", "claude-opus-4", false],
+    // Nothing says that it was for another.
+    ["gpt-5.5", null, true],
+  ])("an effort for %s is one of a subagent on %s: %p", (chosen, model, stated) => {
+    expect(statedFor(chosen, model)).toBe(stated);
   });
 });

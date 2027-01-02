@@ -40,6 +40,9 @@ Rectangle {
         }
     }
 
+    /** The lines after the first, in line with it. */
+    function indented(lines) { return lines.replace(/\n/g, "\n  ") }
+
     // Elapsed times move once a second, only while something still works.
     Timer {
         interval: 1000
@@ -98,7 +101,7 @@ Rectangle {
     }
     Repeater {
         model: panel.agents.rows
-        // Three lines a worker: title and time, state and model, latest activity.
+        // Three lines a worker or more: title and time, state and model, latest activity.
         delegate: Rectangle {
             objectName: "agentRow"
             flexShrink: 0
@@ -126,17 +129,17 @@ Rectangle {
             }
             Text {
                 visible: modelData.lines >= 2
-                height: 1
+                height: modelData.metaLines
                 wrapMode: "none"
                 text: "  "
                 Span { text: modelData.stateLabel; color: panel.tone(modelData.state) }
-                Span { text: modelData.meta; color: Theme.colors.dim }
+                Span { text: panel.indented(modelData.meta); color: Theme.colors.dim }
             }
             Text {
                 visible: modelData.lines >= 3
-                height: 1
+                height: modelData.lines - 1 - modelData.metaLines
                 wrapMode: "none"
-                text: "  " + modelData.activity
+                text: "  " + panel.indented(modelData.activity)
                 color: Theme.colors.dim
             }
         }

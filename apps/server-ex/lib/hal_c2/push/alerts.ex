@@ -43,6 +43,8 @@ defmodule HalC2.Push.Alerts do
   `environment_id` is its MC's, `project` its project's title.
   """
   def thread(environment_id, row, project) do
+    row = Shell.shown(row)
+
     if row["deletedAt"] == nil and row["movedTo"] == nil and not subagent?(row) do
       requests = Shell.user_requests(row)
       request = List.first(requests)

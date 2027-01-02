@@ -730,7 +730,7 @@ Feature: Claude
   # Upstream #27935: the phone compacts a long idle Claude thread before sending, as the desktop does.
   # Upstream #34263: the phone compacted before sending without saying so; it now shows the same
   # choice, and dismissing it keeps the full history for one send.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Sending to a long idle Claude thread compacts it first
     Given a Claude thread with 140,000 tokens of history that has been idle for 2 hours
     Then the composer offers "Compact 140k" for the next send
@@ -739,16 +739,14 @@ Feature: Claude
     And "Carry on" is sent once compaction finishes
 
   # Upstream #25818: switched off, the chip reads "Keep" with the same token count.
-  # Blocked on "Sending to a long idle Claude thread compacts it first" (#1378).
-  @backlog @blocked @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Switching the compact chip to the full history keeps it for one send
     Given the composer offers "Compact 140k" on a long idle Claude thread
     When the user switches it to "Keep 140k" and sends "Carry on"
     Then "Carry on" is sent with the full history and nothing is compacted
     And the choice is cleared once that turn starts
 
-  # Blocked on "Sending to a long idle Claude thread compacts it first" (#1378).
-  @backlog @blocked @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-mc
   Scenario: A send that fails keeps the compact choice
     Given the user switched the compact chip to "Keep 140k" on a long idle Claude thread
     When the send fails
@@ -768,9 +766,7 @@ Feature: Claude
 
   # Upstream #25986: switching a cold idle Claude thread to another provider still triggered Claude
   # compaction before handing off.
-  # Blocked on "Sending to a long idle Claude thread compacts it first" (#1378): the MC has no
-  # compaction before a send and no compact chip yet, so there is nothing to switch away from.
-  @backlog @blocked @shared @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Switching a cold idle Claude thread to another provider sends without compacting first
     Given a long idle Claude thread that would compact before its next Claude send
     When the user switches the thread's model to Codex
@@ -778,7 +774,7 @@ Feature: Claude
     When the user sends a message
     Then the thread hands off to Codex immediately without compacting Claude first
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A Claude thread that is not long and idle sends without compacting
     Given a Claude thread with <history> of history that has been idle for <idle>
     Then the composer offers no compact chip
@@ -790,8 +786,7 @@ Feature: Claude
       | 140,000 tokens | 10 minutes |
 
   # Upstream #24008: an instructed /compact ran a bare compaction before its own.
-  # Blocked on "Sending to a long idle Claude thread compacts it first" (#1378).
-  @backlog @blocked @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Only an ordinary message compacts first on a long idle Claude thread
     Given the composer offers "Compact 140k" on a long idle Claude thread
     When the user sends <message>
@@ -804,8 +799,7 @@ Feature: Claude
 
   # Upstream #24334: a compaction HAL-C2 starts showed a /compact bubble, a working row and a
   # divider, and the one before the cache expires sent a Done notification on every idle thread.
-  # Blocked on "Sending to a long idle Claude thread compacts it first" (#1378).
-  @backlog @blocked @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Compacting before a message on an idle Claude thread reads as one status
     Given the composer offers "Compact 140k" on a long idle Claude thread
     When the user sends "Carry on"
@@ -815,8 +809,7 @@ Feature: Claude
 
   # Upstream #25122: the MC's own compaction still turned threads Working everywhere their state
   # is listed, and moved them to the top when it ended.
-  # Blocked on compacting idle Claude threads before their prompt cache expires (#1378).
-  @backlog @blocked @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A compaction before the cache expires stays quiet
     Given idle Claude threads are compacted before their prompt cache expires
     When the MC compacts the idle thread "t1"
@@ -825,8 +818,7 @@ Feature: Claude
     And the timeline of "t1" shows "Context automatically compacted before cache expiry" with the token counts
 
   # Upstream #25122
-  # Blocked on compacting idle Claude threads before their prompt cache expires (#1378).
-  @backlog @blocked @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A compaction the MC started that fails still surfaces
     Given idle Claude threads are compacted before their prompt cache expires
     When the MC's compaction of the idle thread "t1" fails
@@ -834,8 +826,7 @@ Feature: Claude
 
   # Upstream #25122: the hidden "/compact" restarted the auto-settle clock and counted as the
   # thread's latest message.
-  # Blocked on compacting idle Claude threads before their prompt cache expires (#1378).
-  @backlog @blocked @mc
+  @mc
   Scenario: A compaction the MC started does not count as the thread's latest activity
     Given idle Claude threads are compacted before their prompt cache expires
     And the user's last message in "t1" was "Ship it"
@@ -844,8 +835,7 @@ Feature: Claude
     And "t1" settles on its own as if the compaction had not run
 
   # Upstream #25286: Mark unread rewound to the compaction's run, which came after the user's turn.
-  # Blocked on compacting idle Claude threads before their prompt cache expires (#1378).
-  @backlog @blocked @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A thread the MC compacted can still be marked unread
     Given idle Claude threads are compacted before their prompt cache expires
     And the user has read "t1"
@@ -2749,7 +2739,7 @@ Feature: Claude
 
   # Upstream #23037: compacting idle threads is a choice of three, the default for every Claude
   # instance; "When you return" is what Claude did before.
-  @backlog @mc @shared @plugin-claude
+  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile
   Scenario Outline: The idle compaction setting decides when a long idle Claude thread compacts
     Given idle Claude threads are set to compact "<when>"
     And a Claude thread with 140,000 tokens of history has been idle for 2 hours
@@ -2764,7 +2754,7 @@ Feature: Claude
 
   # Upstream #28532: "Before the cache expires" falls back to "When you return" when the thread
   # was not compacted in time, for example while the MC was not running.
-  @backlog @mc @shared @plugin-claude
+  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile
   Scenario: A thread that missed its compaction before the cache expired is offered it on return
     Given idle Claude threads are set to compact "Before the cache expires"
     And a long idle Claude thread was not compacted before its prompt cache expired

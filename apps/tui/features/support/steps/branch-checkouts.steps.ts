@@ -14,15 +14,22 @@ const SWITCH = "Switch or create a branch…";
 const CHECKOUT = "/workspace/shop";
 const SEARCH = "/workspace/worktrees/search";
 
-/** The branches of the repository, each with the checkout it is out in. */
-function serve(ctx: World, current: string, checkouts: Readonly<Record<string, string | null>>) {
+/**
+ * The branches of the repository, each with the checkout it is out in, and the one that is
+ * current in each folder they are listed from.
+ */
+function serve(
+  ctx: World,
+  currentIn: (cwd: string) => string,
+  checkouts: Readonly<Record<string, string | null>>,
+) {
   ctx.fake!.override(
     "listRefs",
-    async () =>
+    async (cwd) =>
       ({
         refs: Object.entries(checkouts).map(([name, worktreePath]) => ({
           name,
-          current: name === current,
+          current: name === currentIn(cwd),
           isDefault: name === "main",
           worktreePath,
         })),
@@ -62,7 +69,7 @@ step(
   async (ctx: FolderWorld, _name: string, branch: string) => {
     ctx.fake!.setVcsStatus(vcsStatus({ refName: branch, isDefaultRef: branch === "main" }));
     // The MC names the checkout around the folder as where the branch is out.
-    serve(ctx, branch, { [branch]: CHECKOUT, "feature/tax": null });
+    serve(ctx, () => branch, { [branch]: CHECKOUT, "feature/tax": null });
   },
 );
 
@@ -71,13 +78,13 @@ step(
   async (ctx: FolderWorld, branch: string) => {
     await command(ctx, SWITCH);
     await pick(ctx, branch);
-    expect(statusText(ctx)).toBe(`Switched to ${branch}.`);
   },
 );
 
 step(
   "the thread still works in {string} and not in a worktree",
   (ctx: FolderWorld, folder: string) => {
+    expect(statusText(ctx)).toBe("Switched to main.");
     expect(ctx.folder).toEndWith(folder);
     expect(callsTo(ctx, "switchRef")).toEqual([[ctx.folder, "main"]]);
     expect(callsTo(ctx, "moveThreadToCheckout")).toEqual([]);
@@ -92,6 +99,31 @@ step("its agent and terminal keep running there", async (ctx: FolderWorld) => {
     worktreePath: null,
   });
 });
+
+const TAX = "/workspace/worktrees/tax";
+
+step(
+  "a thread of {string} works in a worktree on {string}, and the project folder is on {string}",
+  async (ctx: FolderWorld, _name: string, branch: string, own: string) => {
+    ctx.fake!.emitThread({ ...thread(), branch, worktreePath: TAX } as OrchestrationThread);
+    ctx.fake!.setVcsStatus(vcsStatus({ refName: branch, isDefaultRef: false }));
+    // Every checkout of the repository lists the same branches; which is current is its own.
+    const checkouts = { [own]: CHECKOUT, [branch]: TAX };
+    serve(ctx, (cwd) => (cwd === ctx.folder ? own : branch), checkouts);
+  },
+);
+
+step(
+  "the thread works in {string} again and not in a worktree",
+  (ctx: FolderWorld, folder: string) => {
+    expect(statusText(ctx)).toBe("The thread now works on main in the project folder.");
+    expect(ctx.folder).toEndWith(folder);
+    expect(callsTo(ctx, "switchRef")).toEqual([]);
+    expect(callsTo(ctx, "moveThreadToCheckout")).toEqual([
+      ["t1", { branch: "main", worktreePath: null }],
+    ]);
+  },
+);
 
 // --- a branch out in another worktree ---
 
@@ -108,7 +140,7 @@ step(
     scm(ctx);
     setCheckout(ctx, vcsStatus());
     await ready(ctx);
-    serve(ctx, "feature/tax", { "feature/tax": CHECKOUT, main: null, [branch]: SEARCH });
+    serve(ctx, () => "feature/tax", { "feature/tax": CHECKOUT, main: null, [branch]: SEARCH });
   },
 );
 

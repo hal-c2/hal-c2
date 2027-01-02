@@ -923,6 +923,41 @@ defmodule HalC2.Projects do
       else: trimmed
   end
 
+  @doc """
+  Resolves and validates a user-supplied folder path for a new project without touching
+  the filesystem. Enforces the same path rules as `project.create`.
+  """
+  @spec validate_new_folder(String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def validate_new_folder(text) when is_binary(text) do
+    root = typed_folder(text)
+
+    cond do
+      root == "" ->
+        {:error, "a workspace folder is required"}
+
+      String.contains?(root, <<0>>) ->
+        {:error, "Invalid directory path."}
+
+      relative?(root) ->
+        {:error, relative_error(root)}
+
+      nameless?(root) ->
+        {:error, nameless_error()}
+
+      HalC2.Workspace.mc_own_dir?(root) ->
+        {:error, "#{root} is inside the MC's own directories"}
+
+      owner = owner(root, nil) ->
+        {:error, "Workspace #{root} already belongs to project #{owner}."}
+
+      worktree_container?(root) ->
+        {:error, container_error(root)}
+
+      true ->
+        {:ok, root}
+    end
+  end
+
   # A project told the folder it already has keeps it, though the folder is gone: the one
   # beside it without the spaces is another folder.
   defp updated_root(id, given) do

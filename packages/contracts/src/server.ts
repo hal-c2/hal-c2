@@ -30,7 +30,7 @@ import { RuntimeMode } from "./providerPolicy.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { ServerProviderUsageLimits, UsageLimitSourceSnapshots } from "./providerUsageLimits.ts";
 import { PluginProviderInstanceSetting } from "./plugin.ts";
-import { ServerSettings } from "./settings.ts";
+import { IdleCompactionMode, ServerSettings } from "./settings.ts";
 import { LowDrive } from "./storage.ts";
 
 const KeybindingsMalformedConfigIssue = Schema.Struct({
@@ -263,6 +263,9 @@ export const ServerProvider = Schema.Struct({
   // the MC refuses it and asks for one; absent from an MC that does not say.
   resumesStoppedTurns: Schema.optional(Schema.Boolean),
   supportsTextGeneration: Schema.optional(Schema.Boolean),
+  // When a long idle thread of this Claude instance compacts, its own choice or the global
+  // one: clients offer it before a send unless it is "off". Absent for other providers.
+  idleCompaction: Schema.optional(IdleCompactionMode),
   setup: Schema.optional(
     Schema.Struct({
       canAuthenticate: Schema.Boolean,

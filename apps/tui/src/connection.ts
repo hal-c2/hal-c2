@@ -62,6 +62,10 @@ import {
   type UserInputAttachments,
   type ServerConfig,
   type ServerDirectEndpoint,
+  TEMPLATE_METHODS,
+  type TemplateCreateAppInput,
+  type TemplateCreateAppResult,
+  type TemplateListResult,
   type VcsListRefsResult,
   type VcsStatusResult,
   type VcsSwitchRefResult,
@@ -362,6 +366,7 @@ export function buildThreadReplyTurn(input: {
   readonly dispatchMode?: "queue" | "steer";
   /** Start a new provider conversation with this message (the MC reports `threadFreshSessions`). */
   readonly freshSession?: boolean;
+  readonly compactFirst?: boolean;
 }) {
   return {
     threadId: input.thread.id,
@@ -376,6 +381,7 @@ export function buildThreadReplyTurn(input: {
     interactionMode: input.thread.interactionMode,
     ...(input.dispatchMode ? { dispatchMode: input.dispatchMode } : {}),
     ...(input.freshSession ? { freshSession: true } : {}),
+    ...(input.compactFirst ? { compactFirst: true } : {}),
     ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
     ...(input.modelSelection && input.selectionBase !== undefined
       ? { selectionBase: input.selectionBase }
@@ -1004,6 +1010,8 @@ export type ProjectAdder = Pick<
   | "cloneRepository"
   | "createProject"
   | "createNewProject"
+  | "listTemplates"
+  | "createAppFromTemplate"
   | "getServerConfig"
 >;
 
@@ -1185,6 +1193,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     ids?: TuiSendIds,
     /** Start a new provider conversation with this message, with nothing handed over. */
     freshSession?: boolean,
+    /** Compact the long idle conversation before it, as the user was offered. */
+    compactFirst?: boolean,
   ) => Promise<number | undefined>;
   /**
    * Uploads a file for a message or an answer to name, to the MC of `machineId` (null is the
@@ -1202,6 +1212,12 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly createProject: (workspaceRoot: string) => Promise<ProjectId>;
   /** Start a project from just its name, in a new folder the MC makes. */
   readonly createNewProject: (name: string) => Promise<ProjectCreateNewResult>;
+  /** List bundled and installed app templates on the MC. */
+  readonly listTemplates?: () => Promise<TemplateListResult>;
+  /** Scaffold and register a new app project from a template + build instructions. */
+  readonly createAppFromTemplate?: (
+    input: TemplateCreateAppInput,
+  ) => Promise<TemplateCreateAppResult>;
   /**
    * Where a project is added on the machine `environmentId` of a cluster, naming what it adds
    * as the merged list does. Absent on a client of one MC, which adds them itself.
@@ -1941,6 +1957,7 @@ export function makeTuiClient(
       dispatchMode,
       ids,
       freshSession,
+      compactFirst,
     ) =>
       runtime.runPromise(
         Effect.gen(function* () {
@@ -1960,6 +1977,7 @@ export function makeTuiClient(
                 ...(context ? { context } : {}),
                 ...(dispatchMode ? { dispatchMode } : {}),
                 ...(freshSession ? { freshSession } : {}),
+                ...(compactFirst ? { compactFirst } : {}),
               }),
             }),
           );
@@ -2045,6 +2063,14 @@ export function makeTuiClient(
       runtime.runPromise(
         request(WS_METHODS.projectsCreateNew, { name: TrimmedNonEmptyString.make(name) }),
       ),
+
+    listTemplates: () =>
+      runtime.runPromise(mcRequest(TEMPLATE_METHODS.list, {})) as Promise<TemplateListResult>,
+
+    createAppFromTemplate: (input) =>
+      runtime.runPromise(
+        mcRequest(TEMPLATE_METHODS.createApp, input),
+      ) as Promise<TemplateCreateAppResult>,
 
     implementPlan: (thread, planId) =>
       runtime.runPromise(

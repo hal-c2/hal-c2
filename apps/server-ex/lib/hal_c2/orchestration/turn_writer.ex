@@ -14,6 +14,7 @@ defmodule HalC2.Orchestration.TurnWriter do
   alias HalC2.Orchestration.{
     CommandOutput,
     CommandTail,
+    Compact,
     ContinuationRetry,
     Entities,
     NativeSubagent,
@@ -1792,6 +1793,8 @@ defmodule HalC2.Orchestration.TurnWriter do
   # What follows a run ending, once it has.
   defp finished(state, status, failure, queue?, opts) do
     ids = state.turn.ids
+    # A compaction the MC started is no turn of the thread's to tell of, unless it failed.
+    quiet? = status != "failed" and Compact.idle?(ids[:message])
     TurnWatch.release(ids.run)
     # A command the run left running has no more output to show, unless it is Claude's
     # background work.
@@ -1841,7 +1844,7 @@ defmodule HalC2.Orchestration.TurnWriter do
         else: Orchestration.release_marked(thread_id)
 
       # Notification channels hear about turns nobody was watching end.
-      HalC2.Plugins.turn_finished(thread_id, status, failure)
+      unless quiet?, do: HalC2.Plugins.turn_finished(thread_id, status, failure)
     end)
 
     HalC2.Space.Presence.agent_done(thread_id)
@@ -1865,7 +1868,7 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     # Flows watching turns hear this one end, whether or not any plugin is observing.
     # Only the turn triggers armed as the end committed (`turn_triggers/0`) hear it.
-    armed = Keyword.get_lazy(opts, :armed, &turn_triggers/0)
+    armed = if quiet?, do: [], else: Keyword.get_lazy(opts, :armed, &turn_triggers/0)
     _heard = notify_flows(thread_id, ids.run, status, armed, Keyword.get(opts, :finished_at))
     :ok
   end

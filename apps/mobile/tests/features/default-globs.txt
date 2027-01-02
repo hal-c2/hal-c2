@@ -370,3 +370,5 @@ providers/usage.feature:Usage can be filtered by environment
 providers/usage.feature:Environments still scanning are shown as they finish
 providers/usage.feature:What a proxy handed out shows beside the totals, not in them
 providers/usage.feature:What each account a proxy pools used shows under it
+source-control/refs-and-branches.feature:A thread in a worktree goes back to its subfolder project
+source-control/refs-and-branches.feature:Picking a branch in a subfolder project keeps the thread in the project folder

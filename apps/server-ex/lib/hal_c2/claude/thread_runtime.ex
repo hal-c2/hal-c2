@@ -41,6 +41,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   alias HalC2.Orchestration.{
     AppliedModel,
+    Compact,
     ContinuationRetry,
     Entities,
     Handoff,
@@ -3595,9 +3596,12 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # Whether the turn is the user's "/compact" that a usage limit stopped: Claude ends it
   # as a success, and says the compaction failed only as it happened. Failed for any
-  # other reason, the command itself still ran (Upstream #19583).
+  # other reason, the command itself still ran (Upstream #19583), but one the MC sent to an
+  # idle thread failed whatever stopped it: nobody else would say so.
   defp limited_compact?(%{"local_command" => "compact"}, %{compact_error: _} = turn),
-    do: Map.get(turn, :limits, %{}) != %{} or turn[:rate_limited] == true
+    do:
+      Map.get(turn, :limits, %{}) != %{} or turn[:rate_limited] == true or
+        Compact.idle?(get_in(turn, [:ids, :message]))
 
   defp limited_compact?(_result, _turn), do: false
 
@@ -4259,6 +4263,12 @@ defmodule HalC2.Claude.ThreadRuntime do
     synthetic? = get_in(message, ["message", "model"]) == "<synthetic>"
     state = if synthetic?, do: state, else: recover_retry(state)
 
+    # The thread shows a goal set or cleared as its state, so Claude's word on it is no
+    # reply (upstream #25426). The turn's result says it again (`result_answer/2`).
+    echoed = if state.turn && synthetic?, do: goal_echo(message)
+    state = if echoed, do: noticed(state, echoed), else: state
+    content = if echoed, do: [], else: content
+
     {blocks, placed} = placed(state.placed, id, with_presentation(content, message))
 
     write = fn state ->
@@ -4308,7 +4318,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       |> flush()
       |> ensure_item(native, :compaction, %{
         "driver" => "claudeAgent",
-        "title" => "Compacting context"
+        "title" => Compact.title(turn.ids[:message], :running)
       })
       |> put_in([:turn, :compacting], native)
     end
@@ -4359,7 +4369,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     left = count.("post_tokens")
 
     fields =
-      %{"driver" => "claudeAgent", "title" => "Context compacted"}
+      %{"driver" => "claudeAgent", "title" => Compact.title(turn.ids[:message], :completed)}
       |> then(&if(before, do: Map.put(&1, "beforeTokenCount", before), else: &1))
       |> then(&if(left, do: Map.put(&1, "afterTokenCount", left), else: &1))
 
@@ -4891,6 +4901,15 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
+  # What Claude says as it sets or clears a goal, or nil. "No goal set", to a command with
+  # nothing to act on, is an answer.
+  defp goal_echo(%{"parent_tool_use_id" => parent}) when is_binary(parent), do: nil
+
+  defp goal_echo(%{"message" => %{"content" => content}}) do
+    text = content |> result_text() |> String.trim()
+    if String.starts_with?(text, ["Goal set: ", "Goal cleared: "]), do: text
+  end
+
   # Claude ends a turn by itself while a goal is set only once the goal's check passed,
   # so a turn that ended normally after Claude worked on the goal met it. Claude defers
   # the check while background work runs: with any left, the goal is still active
@@ -4972,7 +4991,10 @@ defmodule HalC2.Claude.ThreadRuntime do
             stream,
             "provider-thread",
             ids.provider_thread,
-            &(&1 |> Map.put("goal", goal) |> keep_hold(state.goal))
+            &(&1
+              |> Map.put("goal", goal)
+              |> keep_hold(state.goal)
+              |> Map.merge(goal_run(state, goal)))
           )
         ]
       end)
@@ -4980,6 +5002,14 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     %{state | goal: goal}
   end
+
+  # The run Claude works toward the goal in, once it was set there or a check sent Claude
+  # back to it: a turn of the user's is not the goal's until then
+  # (`HalC2.Orchestration.GoalCommand.drives?/2`).
+  defp goal_run(%{turn: %{ids: %{run: run}}}, %{"status" => "active"}),
+    do: %{"goalRunId" => run}
+
+  defp goal_run(_state, _goal), do: %{}
 
   # What held the goal (`hold_goal/2`) says nothing of another, or of one that is met.
   defp keep_hold(%{"goal" => %{"status" => "active", "objective" => same}} = thread, %{
@@ -5379,11 +5409,15 @@ defmodule HalC2.Claude.ThreadRuntime do
     text = non_empty(message["content"], default)
     native = message["uuid"] || "#{kind}:#{turn.ids.provider_turn}"
 
-    %{state | turn: Map.update(turn, :notices, [text], &[text | &1])}
+    state
+    |> noticed(text)
     |> flush()
     |> ensure_item(native, :notice, %{"title" => text, "message" => text})
     |> finish_item(native, "completed", & &1)
   end
+
+  defp noticed(state, text),
+    do: %{state | turn: Map.update(state.turn, :notices, [text], &[text | &1])}
 
   # Shows an answer Claude gave only in its result. The items of the turns the run was
   # held after (`owing/2`) are answers to something else, and what Claude wrote before a
