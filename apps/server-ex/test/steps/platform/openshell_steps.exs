@@ -868,6 +868,31 @@ defmodule HalC2.Steps.Platform.OpenShell do
     context
   end
 
+  step "the gateway's log has grown past its size while the gateway writes to it", context do
+    File.mkdir_p!(Path.dirname(OpenShell.log_path()))
+    writer = File.open!(OpenShell.log_path(), [:append, :raw])
+    :ok = :file.write(writer, [String.duplicate("an old line\n", 1_000_000), "the newest line\n"])
+    reset_calls(context)
+    Map.put(context, :log_writer, writer)
+  end
+
+  step "the reaper runs", context do
+    Map.put(context, :result, OpenShell.Command.command(["reap", "--root", OpenShell.root()]))
+  end
+
+  step "the log is back within its size, with its newest lines", context do
+    log = File.read!(OpenShell.log_path())
+    assert byte_size(log) <= 10_000_000
+    assert String.ends_with?(log, "an old line\nthe newest line\n")
+    context
+  end
+
+  step "what the gateway writes next is in the log", context do
+    :ok = :file.write(context.log_writer, "after the cut\n")
+    assert String.ends_with?(File.read!(OpenShell.log_path()), "the newest line\nafter the cut\n")
+    context
+  end
+
   step "the service manager was asked nothing", context do
     assert Storage.service_calls(context.openshell.log) == []
     context

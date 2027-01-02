@@ -10,6 +10,7 @@ defmodule HalC2.Steps.Providers.GrokSession do
 
   alias HalC2.StreamState
   alias HalC2.Test.FakeAcp
+  alias HalC2.Test.Mc
   alias HalC2.Test.Mc.Host
   alias HalC2.Test.Mc.Terminal
   alias HalC2.Test.Mc.World
@@ -174,6 +175,38 @@ defmodule HalC2.Steps.Providers.GrokSession do
       FakeAcp.send_message(context, "go on", nil, %{"modelSelection" => selection("grok")})
 
     FakeAcp.await_runs(context, 4)
+    context
+  end
+
+  # --- HAL-C2's workers ----------------------------------------------------------------
+
+  step "a Grok session is started", context do
+    Mc.ensure(HalC2.Mcp)
+
+    context =
+      context
+      |> FakeAcp.install(
+        "grok",
+        %{"configOptions" => [], "capabilities" => %{"mcpCapabilities" => %{"http" => true}}},
+        enabled: true
+      )
+      |> FakeAcp.thread(@thread)
+      |> FakeAcp.send_message("hello")
+
+    FakeAcp.await_run(context, "completed")
+    context
+  end
+
+  # Grok's `--disallowed-tools` is for `grok -p` alone: `grok agent stdio` is told so.
+  step "its task tool is passed as disallowed", context do
+    root = World.project(context).root
+
+    assert [%{"env" => %{"GROK_SUBAGENTS" => "0"}}] =
+             Enum.filter(FakeAcp.starts(context), &(&1["cwd"] == root))
+
+    # And it is told what to do in place of it.
+    assert [%{"params" => %{"prompt" => [%{"text" => text} | _]}}] = prompts(context)
+    assert text =~ ~r/built-in subagents\. Delegate child work with `delegate_task`/
     context
   end
 

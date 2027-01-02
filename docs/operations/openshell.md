@@ -83,3 +83,8 @@ backed up, and put back if the new gateway fails its check.
   resolved, fails (`reaper-wrong-home`) instead of reaping there. It lists only sandboxes
   labelled with its home's instance (`halc2.github.io/home`), as the MC's start-up cleanup
   does, so homes that share an environment id never delete each other's.
+- The reaper also bounds `openshell.log`, which the gateway holds open for appending: it
+  cuts the file in place, since a rename would leave the gateway writing to the old file
+  until a restart. In a checkout it runs what was last compiled (an alias in `mix.exs`)
+  and must stay that way: compiling there stops the reaping whenever the checkout does not
+  build, and reprints every stored warning into that log each minute (#4462).

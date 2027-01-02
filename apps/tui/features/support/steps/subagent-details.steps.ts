@@ -618,7 +618,7 @@ const workLines = (ctx: TurnWorld) =>
 
 step("the task list update is shown at rest", async (ctx: TurnWorld) => {
   const update = workLines(ctx).find((line) => line.includes("Updated plan"));
-  expect(update).toBe("• Updated plan");
+  expect(update).toBe("• Updated plan  1/2 done");
   expect(await snapshot(ctx)).toContain("• Updated plan ");
 });
 

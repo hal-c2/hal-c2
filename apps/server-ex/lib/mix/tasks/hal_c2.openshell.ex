@@ -12,6 +12,9 @@ defmodule Mix.Tasks.HalC2.Openshell do
       mix hal_c2.openshell uninstall [--drain]
       mix hal_c2.openshell reap
 
+  Each but `reap` compiles the checkout first. The reaper's timer runs `reap` every
+  minute, so an alias in mix.exs runs that one from what was last compiled.
+
   An installed MC has the same commands as `hal-c2-service openshell ...`.
   """
 

@@ -16,6 +16,7 @@ import {
 } from "@hal-c2/shared/model";
 
 import { printable } from "./controlCharacters.ts";
+import { REASONING_OPTION_IDS } from "./controls.ts";
 import { modelButtonName, modelFullName } from "./modelNames.ts";
 
 // Flatten the server config's providers into a flat, selectable model list for the
@@ -137,24 +138,25 @@ export interface ReasoningChoice {
 
 export interface ReasoningChoices {
   readonly descriptorId: string;
+  /** What the provider calls the choice ("Thinking"). */
+  readonly label: string;
   readonly choices: ReadonlyArray<ReasoningChoice>;
   readonly selectedId: string | null;
 }
-
-const REASONING_DESCRIPTOR_IDS = new Set(["reasoningEffort", "effort", "reasoning"]);
 
 function reasoningChoicesFromDescriptors(
   descriptors: ReadonlyArray<ProviderOptionDescriptor>,
 ): ReasoningChoices | null {
   const selects = descriptors.filter((descriptor) => descriptor.type === "select");
   const reasoning =
-    selects.find((descriptor) => REASONING_DESCRIPTOR_IDS.has(descriptor.id)) ?? selects[0];
+    selects.find((descriptor) => REASONING_OPTION_IDS.has(descriptor.id)) ?? selects[0];
   if (!reasoning || reasoning.type !== "select") return null;
   const selected = getProviderOptionCurrentValue(reasoning);
   // A level the prompt carries (Ultrathink) is typed, never picked.
   const injected = reasoning.promptInjectedValues ?? [];
   return {
     descriptorId: reasoning.id,
+    label: printable(reasoning.label),
     choices: reasoning.options
       .filter((option) => !injected.includes(option.id))
       .map((option) => ({
@@ -551,7 +553,7 @@ function effortDescriptor(
       : []
   ).filter((descriptor) => descriptor.type === "select");
   return (
-    selects.find((descriptor) => REASONING_DESCRIPTOR_IDS.has(descriptor.id)) ?? selects[0] ?? null
+    selects.find((descriptor) => REASONING_OPTION_IDS.has(descriptor.id)) ?? selects[0] ?? null
   );
 }
 
@@ -610,7 +612,7 @@ export function effortReadout(
 ): { readonly label: string; readonly bars: EffortBars | null } {
   const descriptor = effortDescriptor(options, selection);
   const label = descriptor?.options.find((choice) => choice.id === value)?.label || value;
-  if (!descriptor || !REASONING_DESCRIPTOR_IDS.has(descriptor.id)) return { label, bars: null };
+  if (!descriptor || !REASONING_OPTION_IDS.has(descriptor.id)) return { label, bars: null };
   const named = new Set(["ultracode", "max", ...(descriptor.promptInjectedValues ?? [])]);
   const levels = descriptor.options.map((choice) => choice.id).filter((id) => !named.has(id));
   const at = levels.indexOf(value);

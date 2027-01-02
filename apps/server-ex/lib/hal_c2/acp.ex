@@ -3394,8 +3394,9 @@ defmodule HalC2.Acp do
   @doc """
   Replaces an instance's models with those of a session's `configOptions`, as an
   agent reports them mid-session, and tells subscribed clients. A local OpenCode
-  session still starting may list none; it keeps the models already offered, and
-  a list it does report is saved (`HalC2.Acp.SavedModels`), with the reasoning
+  session still starting may list none, as may a session a registry agent reopened
+  (upstream #25786); both keep the models already offered. A list OpenCode does report
+  is saved (`HalC2.Acp.SavedModels`), with the reasoning
   variants of the model the session is on.
   """
   def put_models(id, config_options) do
@@ -3412,7 +3413,8 @@ defmodule HalC2.Acp do
     end
 
     if Enum.any?(config_options, &(&1["id"] == "model")) and
-         not (opencode? and models == [] and held.() not in [nil, []]) do
+         not (models == [] and held.() not in [nil, []] and
+                (opencode? or driver(id) == @registry)) do
       # As in `put_commands/2`: an unchanged list neither rewrites the
       # catalog (a `:persistent_term` put is a global GC pass) nor
       # rebroadcasts the provider list to every client. Saved models the

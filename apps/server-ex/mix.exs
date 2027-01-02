@@ -26,6 +26,7 @@ defmodule HalC2.MixProject do
         features: &features/1,
         prop: &prop/1,
         proof: &proof/1,
+        "hal_c2.openshell": &openshell/1,
         # Mix prunes the code paths of a `runtime: false` dep's own deps from its tasks
         # (mix_audit's YAML parser, Sobelow's JSON encoder) unless `loadpaths` ran first.
         "deps.audit": ["loadpaths", "deps.audit"],
@@ -413,6 +414,26 @@ defmodule HalC2.MixProject do
 
     Mix.Task.run("test", args)
   end
+
+  # The OpenShell reaper's unit (`HalC2.OpenShell.Service`) runs `mix hal_c2.openshell reap`
+  # every minute, whatever state this checkout is in. It runs what was last compiled: to
+  # find and run the task Mix would check the deps and compile, which fails while either is
+  # out of date and prints every stored warning again. `app.config --no-compile` will not
+  # do: under another Elixir than the build's it deletes the build.
+  defp openshell(["reap" | _] = args) do
+    Mix.Project.build_path() |> Path.join("lib/*/ebin") |> Path.wildcard() |> Code.prepend_paths()
+
+    unless Code.ensure_loaded?(HalC2.OpenShell.Command),
+      do: Mix.raise("Nothing is compiled in #{Mix.Project.build_path()}; run `mix compile`")
+
+    Path.expand("config/runtime.exs", __DIR__)
+    |> Config.Reader.read!(env: Mix.env(), target: Mix.target())
+    |> Application.put_all_env(persistent: true)
+
+    apply(HalC2.OpenShell.Command, :main, [args])
+  end
+
+  defp openshell(args), do: Mix.Task.run("hal_c2.openshell", args)
 
   # `HAL_C2_MC_VERSION` names a build apart from the release in `VERSION` (nightlies, local builds).
   defp hal_c2_version do

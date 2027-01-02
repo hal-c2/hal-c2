@@ -23,6 +23,7 @@ Approvals 1.0 Approvals.qml
 AgentsPanel 1.0 AgentsPanel.qml
 SideChatPane 1.0 SideChatPane.qml
 PlanStatus 1.0 PlanStatus.qml
+ExtensionStatus 1.0 ExtensionStatus.qml
 PendingUserInput 1.0 PendingUserInput.qml
 RevertPicker 1.0 RevertPicker.qml
 DiffViewer 1.0 DiffViewer.qml

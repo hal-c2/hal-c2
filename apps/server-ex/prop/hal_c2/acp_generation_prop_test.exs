@@ -11,7 +11,8 @@ defmodule HalC2.AcpGenerationPropTest do
     the open one is not disturbed;
   - an idle report answers no prompt of another session, and none twice;
   - what a tool call sends piece by piece is heard as all of it so far, in order and of
-    that call only, until the call ends with it or its session's prompt ends;
+    that call only, until the call ends with it, it takes it back with a null, or its
+    session's prompt ends;
   - whatever else the second generation names, whole or with parts left out, is heard as
     updates the thread runtime knows (`HalC2.Acp.UpdateShape`), so none of it shows as
     unsupported, and what says only that the session works is not heard at all.
@@ -115,6 +116,7 @@ defmodule HalC2.AcpGenerationPropTest do
         {:call, __MODULE__, :restart, []},
         {:call, __MODULE__, :piece, [elements(@sessions), elements(@tools), text()]},
         {:call, __MODULE__, :whole, [elements(@sessions), elements(@tools), list(text())]},
+        {:call, __MODULE__, :take_back, [elements(@sessions), elements(@tools)]},
         {:call, __MODULE__, :finish, [elements(@sessions), elements(@tools)]},
         {:call, __MODULE__, :say_other, [elements(@sessions), other()]}
       ] ++
@@ -209,6 +211,9 @@ defmodule HalC2.AcpGenerationPropTest do
   defp expected(state, {:call, _, :whole, [session, tool, texts]}),
     do: shows(state, session, tool, texts)
 
+  defp expected(state, {:call, _, :take_back, [session, tool]}),
+    do: shows(state, session, tool, [])
+
   defp expected(state, {:call, _, :finish, [session, tool]}) do
     texts = with :ended <- state.tools[{session, tool}], do: nil
     {[{:shown, session, tool, texts}], put_in(state.tools[{session, tool}], :ended)}
@@ -265,6 +270,9 @@ defmodule HalC2.AcpGenerationPropTest do
     fields = %{"status" => "in_progress", "content" => Enum.map(texts, &content/1)}
     tell(session, tool, "tool_call_update", fields)
   end
+
+  def take_back(session, tool),
+    do: tell(session, tool, "tool_call_update", %{"title" => nil, "content" => nil})
 
   def say_other(session, update), do: tell(session, update)
 

@@ -18,6 +18,7 @@ import {
   type WorkedTimes,
   workflowMembers,
   subagentPreview,
+  withSubagentsOfRows,
 } from "./subagents.ts";
 
 const agent = (over: Record<string, unknown>) =>
@@ -36,6 +37,54 @@ const agent = (over: Record<string, unknown>) =>
 const item = (over: Record<string, unknown>) => over as unknown as OrchestrationV2TurnItem;
 
 const at = (seconds: number) => new Date(Date.UTC(2026, 11, 28, 10, 0, seconds)).toISOString();
+
+describe("withSubagentsOfRows", () => {
+  const row = (id: string, fields: object = {}) => ({
+    type: "subagent",
+    subagentId: id,
+    origin: "provider_native",
+    runId: "run-1",
+    status: "running",
+    title: id,
+    ...fields,
+  });
+  const listed = (turnItems: ReadonlyArray<object>) =>
+    withSubagentsOfRows({
+      runs: [
+        { id: "run-1", status: "completed" },
+        { id: "run-2", status: "rolled_back" },
+      ],
+      subagents: [{ id: "recorded", title: "The record" }],
+      turnItems,
+    } as unknown as Parameters<typeof withSubagentsOfRows>[0]).subagents.map(({ title }) => title);
+
+  it("lists a provider's subagent the MC keeps only a row for, after the recorded ones", () => {
+    expect(listed([row("scout"), row("recorded"), { type: "reasoning" }])).toEqual([
+      "The record",
+      "scout",
+    ]);
+  });
+
+  it("lists a subagent with several rows once, as its latest row has it", () => {
+    const again = row("scout", { title: "scout again", status: "completed" });
+    expect(listed([row("scout"), row("other"), again])).toEqual([
+      "The record",
+      "scout again",
+      "other",
+    ]);
+    // A rewound row is no news of it.
+    expect(listed([row("scout"), row("scout", { title: "gone", runId: "run-2" })])).toEqual([
+      "The record",
+      "scout",
+    ]);
+  });
+
+  it("leaves out a task of HAL-C2's own and the row of a rewound turn", () => {
+    expect(listed([row("task", { origin: "app_owned" }), row("gone", { runId: "run-2" })])).toEqual(
+      ["The record"],
+    );
+  });
+});
 
 describe("onePerWorker", () => {
   const ids = (...tasks: ReadonlyArray<OrchestrationV2Subagent>) =>
