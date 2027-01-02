@@ -87,7 +87,7 @@ Feature: Antigravity
     And finally that Antigravity is installed
 
   # Upstream #23746: Install was disabled and the runtime read "Not installed" until the first installation status arrived.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: The runtime can be installed while its status is still loading
     Given the MC has not yet reported whether the Antigravity runtime is installed
     When the user opens Antigravity's provider settings
@@ -324,7 +324,7 @@ Feature: Antigravity
 
   # Upstream #27759: instances set up with an API key still said "Google account access" and
   # "Sign in" before their first connection, hiding the step that loads their models.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: An Antigravity instance that uses an API key asks to connect, not to sign in
     Given the Antigravity instance uses <method> and has not connected yet
     When the user opens its setup
@@ -337,7 +337,7 @@ Feature: Antigravity
       | Agent Platform |
 
   # Upstream #27759
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: An Antigravity instance signed out of its API key keeps its wording
     Given the Antigravity instance uses a Gemini API key
     When its authentication is cleared
@@ -1009,7 +1009,7 @@ Feature: Antigravity
     Then all three are offered in the model picker
 
   # Upstream #26876: runtime 1.4 lists model families with a thinking level apart from the model.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Each Antigravity model offers its own thinking levels and default
     When the user picks the Antigravity model "<model>"
     Then the thinking levels offered are the ones Antigravity reports for "<model>"
@@ -1094,7 +1094,7 @@ Feature: Antigravity
     Then Antigravity receives the video itself, not its file path
 
   # Upstream #28629: an edit whose place could not be found exactly showed as a wrong change at line 1.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: An Antigravity edit that cannot be placed exactly has no inline preview
     Given Antigravity asks to edit "src/cart.ts" with text that matches no whole lines of the file
     When the approval is shown
@@ -1137,7 +1137,7 @@ Feature: Antigravity
     Then the second reads "Gemini 3.8 Flash (gemini-3.8-flash-demo)"
 
   # Upstream #26929: the thinking level fell back to the old gauge and label in the composer.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario: Antigravity's thinking level is the composer's effort
     Given an Antigravity thread on "Gemini 3.8 Flash" with the thinking level "High"
     Then the composer shows "High" the way it shows other providers' effort

@@ -64,6 +64,8 @@ export const REASONING_OPTION_IDS: ReadonlySet<string> = new Set([
   "reasoning_effort",
   // Pi's levels; Claude's own "thinking" is a switch, which has no name to read.
   "thinking",
+  // Antigravity's.
+  "thinking_level",
 ]);
 
 type ModelSelectionLike = ModelSelection | null | undefined;

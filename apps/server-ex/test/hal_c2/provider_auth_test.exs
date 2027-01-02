@@ -311,6 +311,166 @@ defmodule HalC2.ProviderAuthTest do
     end
   end
 
+  defmodule AntigravityStub do
+    @moduledoc false
+    # Stands in for `HalC2.Acp.Antigravity.Auth`: the test reports what its worker would.
+    def methods(_instance) do
+      ids = ~w(oauth-personal gemini-api-key agent-platform)
+      {:ok, for(id <- ids, do: %{"id" => id, "name" => id})}
+    end
+
+    def login(_instance, _method, _server, _flow), do: Process.sleep(600_000)
+    def logout(_instance, _session), do: :ok
+    def login_key(_instance), do: nil
+    def authorization(_url), do: {:ok, %{}}
+    def validate_callback(_pending, url), do: {:ok, url}
+    def forward_callback(_uri), do: :ok
+  end
+
+  # Review of #4466: an API key's connection that ran out of time named Google, as did one
+  # whose instance was switched away or that was sent a redirect URL.
+  describe "what an Antigravity sign-in calls itself at each step" do
+    setup do
+      HalC2.Test.Env.put_app(:provider_auth_module, AntigravityStub)
+      :ok
+    end
+
+    defp configure(fields) do
+      {settings, version} = HalC2.Settings.get()
+      entry = Map.merge(%{"driver" => "antigravity", "enabled" => true}, fields)
+
+      {:ok, _} =
+        HalC2.Settings.put(put_in(settings, ["providerInstances", "work"], entry), version)
+    end
+
+    defp flow do
+      {:ok, %{"flowId" => id}} = HalC2.ProviderAuth.start(%{"instanceId" => "work"})
+      id
+    end
+
+    defp work,
+      do: :sys.get_state(elem(hd(Registry.lookup(HalC2.ProviderAuth.Registry, "work")), 0))
+
+    # The phase and words after each of `events`, which a worker or a timer would send.
+    defp said(events) do
+      id = flow()
+      [{server, _}] = Registry.lookup(HalC2.ProviderAuth.Registry, "work")
+      link = %{"type" => "browser", "id" => id, "url" => "https://accounts.google.com/x"}
+
+      steps =
+        for event <- events do
+          case event do
+            {:hint, hint} ->
+              send(server, {:hint, id, hint})
+
+            :link ->
+              send(server, {:auth_interaction, id, link, self()})
+
+            :cancel ->
+              {:ok, _} = HalC2.ProviderAuth.cancel(%{"instanceId" => "work", "flowId" => id})
+
+            :logout ->
+              {:ok, _} = HalC2.ProviderAuth.logout(%{"instanceId" => "work"})
+
+            :switch ->
+              configure(%{"driver" => "opencode"})
+
+            other ->
+              send(server, {other, id})
+          end
+
+          {work().auth["phase"], work().auth["message"]}
+        end
+
+      if work().flow, do: HalC2.ProviderAuth.cancel(%{"instanceId" => "work", "flowId" => id})
+      steps
+    end
+
+    defp pasted(id) do
+      input = %{"instanceId" => "work", "flowId" => id, "callbackUrl" => "http://127.0.0.1/x"}
+
+      case HalC2.ProviderAuth.complete(input) do
+        {:ok, %{"message" => message}} -> {:ok, message}
+        {:error, %{"detail" => detail}} -> {:error, detail}
+      end
+    end
+
+    test "is a connection for an API key, whatever the settings say meanwhile" do
+      for method <- ["gemini-api-key", "agent-platform"] do
+        key = %{"config" => %{"authMethod" => method, "apiKey" => "made-up"}}
+        configure(key)
+        {:ok, _} = HalC2.ProviderAuth.subscribe("work", self())
+        too_long = {"failed", "Connecting to Antigravity took too long. Connect again."}
+        checking = {"starting", "Checking credentials."}
+
+        assert [
+                 {"starting", "Antigravity has not started" <> _},
+                 _,
+                 ^checking,
+                 verifying,
+                 ^too_long
+               ] =
+                 said([
+                   {:hint, :not_started},
+                   :auth_started,
+                   {:hint, :unreached},
+                   :auth_verifying,
+                   :expire
+                 ])
+
+        assert verifying == {"verifying", "Checking Antigravity access and models."}
+        assert List.last(said([:auth_started, :expire])) == too_long
+        assert [{"failed", "Antigravity did not respond" <> _}] = said([:expire])
+        assert said([:cancel]) == [{"cancelled", "Connecting to Antigravity was cancelled."}]
+        assert said([:logout]) == [{"idle", "Signed out of Antigravity."}]
+
+        assert pasted(flow()) == {:error, "This connection takes no redirect URL."}
+        HalC2.ProviderAuth.logout(%{"instanceId" => "work"})
+
+        assert said([:switch]) == [
+                 {"cancelled", "Connecting was cancelled: its settings changed."}
+               ]
+      end
+    end
+
+    test "is a Google sign-in for a Google account" do
+      configure(%{"config" => %{"authMethod" => "oauth-personal"}})
+      {:ok, _} = HalC2.ProviderAuth.subscribe("work", self())
+
+      assert [
+               _,
+               {"starting", "Antigravity has not reached Google" <> _},
+               {"waiting", waiting},
+               _,
+               over
+             ] =
+               said([:auth_started, {:hint, :unreached}, :link, :auth_verifying, :expire])
+
+      assert waiting =~ "Open the Google sign-in link."
+      assert over == {"failed", "Google sign-in expired. Start sign-in again."}
+
+      assert [_, {"failed", "Antigravity could not reach Google." <> _}] =
+               said([:auth_started, :expire])
+
+      assert said([:cancel]) == [{"cancelled", "Google sign-in was cancelled."}]
+
+      id = flow()
+      assert {:error, "Wait for the Google sign-in link" <> _} = pasted(id)
+      [{server, _}] = Registry.lookup(HalC2.ProviderAuth.Registry, "work")
+
+      send(
+        server,
+        {:auth_interaction, id, %{"type" => "browser", "id" => id, "url" => "u"}, self()}
+      )
+
+      assert pasted(id) == {:ok, "Waiting for Google to finish sign-in."}
+      assert {:error, "The sign-in response was already sent." <> _} = pasted(id)
+
+      HalC2.ProviderAuth.logout(%{"instanceId" => "work"})
+      assert [{"cancelled", "Google sign-in was cancelled: " <> _}] = said([:switch])
+    end
+  end
+
   # Review of #1284: Cursor's own words skipped the redaction, the sign-in-secret
   # suppression and the length limit every other agent's reason gets.
   describe "Cursor's sign-in failure" do

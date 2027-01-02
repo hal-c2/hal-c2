@@ -94,8 +94,18 @@ defmodule HalC2.Acp.Antigravity do
   @doc "Why a normal launch stopped: the agent wants a sign-in only Settings runs."
   def sign_in_required, do: "Sign in to Antigravity in Settings before you continue."
 
-  @doc "The provider's message while an instance is signed out."
-  def sign_in_message, do: "Sign in with Google to use Antigravity."
+  # The provider's message while an instance is signed out, and while its account was never
+  # checked: an API key is connected, not signed in with (upstream #27759).
+  defp sign_in_message(%{"label" => label}),
+    do: "Connect with #{label} to use Antigravity and load models."
+
+  defp sign_in_message(_access), do: "Sign in with Google to use Antigravity."
+
+  defp unchecked_message(%{"label" => label}),
+    do: "Antigravity is installed. Connect with #{label} to load models."
+
+  defp unchecked_message(_access),
+    do: "Antigravity is installed. Google account access is not checked yet."
 
   # --- platform and release -------------------------------------------------------
 
@@ -651,6 +661,11 @@ defmodule HalC2.Acp.Antigravity do
     account = account(id)
     runtime = resolve(config["binaryPath"])
 
+    # What an instance that uses an API key says of its access before and after it connected.
+    method = config["authMethod"]
+    access = if browser?(method), do: %{}, else: %{"type" => method, "label" => label(method)}
+    entry = Map.update!(entry, "auth", &Map.merge(&1, access))
+
     # Off on this MC and for every project.
     off? = entry["status"] == "disabled"
 
@@ -718,7 +733,7 @@ defmodule HalC2.Acp.Antigravity do
         Map.merge(entry, %{
           "status" => "warning",
           "models" => [],
-          "message" => sign_in_message(),
+          "message" => sign_in_message(access),
           "auth" => Map.put(entry["auth"], "status", "unauthenticated")
         })
 
@@ -729,9 +744,7 @@ defmodule HalC2.Acp.Antigravity do
           "message" =>
             if(:persistent_term.get({HalC2.Acp, id, :models}, nil) == nil,
               do: "Checking Antigravity availability.",
-              else:
-                config_issue(config) ||
-                  "Antigravity is installed. Google account access is not checked yet."
+              else: config_issue(config) || unchecked_message(access)
             ),
           "auth" => Map.put(entry["auth"], "status", "unknown")
         })
@@ -808,7 +821,8 @@ defmodule HalC2.Acp.Antigravity do
           {:error, could_not_refresh()}
 
         nil ->
-          {:error, "Antigravity model refresh timed out. Try again or check Google sign-in."}
+          {:error,
+           "Antigravity model refresh timed out. Try again or check #{access_of(config["authMethod"])}."}
       end
 
     # Drained on every path: a finished session already cleaned up after
@@ -837,6 +851,11 @@ defmodule HalC2.Acp.Antigravity do
       0 -> {tmp, session}
     end
   end
+
+  # What lets an instance in, as the user would look for it.
+  defp access_of("gemini-api-key"), do: "the API key in provider settings"
+  defp access_of("agent-platform"), do: "the API key or GCP project in provider settings"
+  defp access_of(_browser), do: "Google sign-in"
 
   defp could_not_refresh,
     do: "Could not refresh Antigravity models. The previous model list is unchanged."
@@ -879,7 +898,7 @@ defmodule HalC2.Acp.Antigravity do
              refresh_call(conn, "session/new", %{"cwd" => cwd, "mcpServers" => []}) do
         Process.put(:antigravity_refresh_session, session["sessionId"])
         send(caller, {:antigravity_refresh, :session, session["sessionId"]})
-        put_account(instance, HalC2.Acp.session_models(session))
+        put_account(instance, HalC2.Acp.Antigravity.Session.models(conn, session))
         :ok
       else
         {:error, detail} when is_binary(detail) -> {:error, detail}

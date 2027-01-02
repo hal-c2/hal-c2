@@ -382,6 +382,138 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
     assert set == [{"model", "gemini-flash"}, {"level", "low"}]
   end
 
+  # Review of #4466: with an API key, too, it said to check the Google sign-in.
+  test "a model refresh that timed out says what lets this instance in", %{fake: fake} do
+    HalC2.Test.Env.put_app(:antigravity_model_refresh_timeout_ms, 1_500)
+    configure(fake, %{"hangMethods" => ["session/new"]})
+
+    for {method, check} <- [
+          {"oauth-personal", "Google sign-in"},
+          {"gemini-api-key", "the API key in provider settings"},
+          {"agent-platform", "the API key or GCP project in provider settings"}
+        ] do
+      {settings, version} = HalC2.Settings.get()
+      fields = %{"authMethod" => method, "apiKey" => "made-up"}
+      settings = update_in(settings, ["providers", "antigravity"], &Map.merge(&1, fields))
+      {:ok, _} = HalC2.Settings.put(settings, version)
+
+      assert HalC2.Acp.Antigravity.refresh_models("antigravity") ==
+               {:error, "Antigravity model refresh timed out. Try again or check #{check}."}
+    end
+  end
+
+  # Upstream #26876: Antigravity names the levels of the model its session is on alone.
+  describe "the thinking levels read with the models" do
+    defp levels(own) do
+      %{
+        "id" => "thinking_level",
+        "name" => "Thinking Level",
+        "category" => "thought_level",
+        "type" => "select",
+        "currentValue" => own,
+        "options" => for(level <- ~w(low high), do: %{"value" => level, "name" => level})
+      }
+    end
+
+    defp account(fake, config) do
+      models = for id <- ~w(pro flash plain), do: %{"value" => id, "name" => id}
+
+      model = %{
+        "id" => "model",
+        "category" => "model",
+        "currentValue" => "pro",
+        "options" => models
+      }
+
+      configure(fake, Map.merge(%{"configOptions" => [model, levels("high")]}, config))
+      assert :ok = HalC2.Acp.Antigravity.refresh_models("antigravity")
+
+      for model <- HalC2.Acp.Antigravity.account("antigravity")["models"], into: %{} do
+        own =
+          for option <- model["capabilities"]["optionDescriptors"] || [],
+              do: option["currentValue"]
+
+        {model["slug"], own}
+      end
+    end
+
+    test "belong to each model, and a model without any has none", %{fake: fake} do
+      own = %{"pro" => [levels("high")], "flash" => [levels("low")], "plain" => []}
+
+      assert account(fake, %{"modelOptions" => own}) == %{
+               "pro" => ["high"],
+               "flash" => ["low"],
+               "plain" => []
+             }
+    end
+
+    test "leave every model listed when Antigravity does not answer for them", %{fake: fake} do
+      HalC2.Test.Env.put_app(:antigravity_level_ms, 100)
+      gone = %{"pro" => [], "flash" => [], "plain" => []}
+      assert account(fake, %{"hangMethods" => ["session/set_config_option"]}) == gone
+      assert account(fake, %{"hangMethods" => [], "die" => ["session/set_config_option"]}) == gone
+    end
+
+    test "are not asked for where Antigravity has none apart from the model", %{fake: fake} do
+      model = %{
+        "id" => "model",
+        "currentValue" => "pro-high",
+        "options" => [%{"value" => "pro-high", "name" => "Pro"}]
+      }
+
+      assert account(fake, %{"configOptions" => [model]}) == %{"pro-high" => []}
+      refute File.read!(Path.join(fake, "log.jsonl")) =~ "set_config_option"
+    end
+  end
+
+  # A level the model does not offer never reaches Antigravity, and neither does a mode: the
+  # thread's access decides that one.
+  test "a turn sets a level its model offers, and nothing else picked", %{fake: fake} do
+    mode = %{
+      "id" => "mode",
+      "category" => "mode",
+      "type" => "select",
+      "currentValue" => "default",
+      "options" => [%{"value" => "default", "name" => "D"}, %{"value" => "yolo", "name" => "Y"}]
+    }
+
+    model = %{
+      "id" => "model",
+      "currentValue" => "pro",
+      "options" => [%{"value" => "pro", "name" => "Pro"}]
+    }
+
+    configure(fake, %{"configOptions" => [model, levels("high"), mode]})
+    record(fake, [])
+
+    pick = fn options ->
+      Map.merge(@model, %{
+        "options" => for({id, value} <- options, do: %{"id" => id, "value" => value})
+      })
+    end
+
+    assert finished_turn("m1", pick.(%{"thinking_level" => "low", "mode" => "yolo"}))["status"] ==
+             "completed"
+
+    assert finished_turn("m2", pick.(%{"thinking_level" => "huge"}))["status"] == "failed"
+
+    asked =
+      for line <- File.stream!(Path.join(fake, "log.jsonl")),
+          %{"recv" => %{"method" => "session/set_config_option", "params" => params}} <- [
+            JSON.decode!(line)
+          ],
+          params["configId"] == "thinking_level" or params["value"] in ["yolo", "huge"],
+          do: {params["configId"], params["value"]}
+
+    assert asked == [{"thinking_level", "low"}]
+  end
+
+  defp configure(fake, fields) do
+    path = Path.join(fake, "config.json")
+    config = path |> File.read!() |> JSON.decode!() |> Map.merge(fields)
+    File.write!(path, JSON.encode!(config))
+  end
+
   defp turns(fake, steps) do
     path = Path.join(fake, "config.json")
     config = path |> File.read!() |> JSON.decode!()
@@ -399,8 +531,8 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
   defp record(fake, steps),
     do: turns(fake, [%{"recordSteps" => steps}, %{"text" => "The reply."}])
 
-  defp finished_turn(message) do
-    send_message(message)
+  defp finished_turn(message, model \\ @model) do
+    send_message(message, model)
     await(fn -> run(message)["status"] in ~w(completed failed interrupted) end)
     run(message)
   end
@@ -434,7 +566,7 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
     await(fn -> match?({_, %{prompt: true}}, runtime()) end)
   end
 
-  defp send_message(message) do
+  defp send_message(message, model \\ @model) do
     {:ok, _} =
       Orchestration.dispatch(%{
         "type" => "message.dispatch",
@@ -442,7 +574,7 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
         "messageId" => message,
         "text" => "work",
         "attachments" => [],
-        "modelSelection" => @model,
+        "modelSelection" => model,
         "dispatchMode" => %{"type" => "start_immediately"}
       })
   end

@@ -909,7 +909,7 @@ Feature: Follow-ups while the agent is working
         | the turn is only finishing its background work | /goal clear | the background work keeps running        |
 
     # Upstream #25426: the goal's Clear stays available while the agent works; Resume waits.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A goal can be cleared while the agent works
       Given the agent is working toward a goal
       Then the user can clear the goal
@@ -924,7 +924,7 @@ Feature: Follow-ups while the agent is working
       And "No goal set" still answers a goal command with nothing to act on
 
     # Upstream #21594: a goal's token count just under a million read "1000k".
-    @backlog @shared @priority-low
+    @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario Outline: A goal's token count is rounded before its unit is picked
       Given the agent is working toward a goal with a budget of 2,000,000 tokens
       When the goal has used <used> tokens

@@ -3755,7 +3755,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
-  # The options picked for a registry agent's model that are its session's own
+  # The options picked for a registry agent's model, or Antigravity's, that are its session's own
   # (`HalC2.Acp.session_options/1`): a value it does not offer is refused before
   # the turn reaches the agent, one it already has is not sent again, and an option
   # its session does not offer is skipped. An id the model's own descriptors share is
@@ -3764,7 +3764,8 @@ defmodule HalC2.Acp.ThreadRuntime do
     options = Map.get(turn, :options) || %{}
     {_model, shown} = Map.get(state, :shown, {nil, %{}})
 
-    if (options == %{} and shown == %{}) or HalC2.Acp.driver(agent) != "acpRegistry" do
+    if (options == %{} and shown == %{}) or
+         HalC2.Acp.driver(agent) not in ["acpRegistry", "antigravity"] do
       {:ok, state}
     else
       model = Enum.find(state.options || [], &(&1["slug"] == state.model))
@@ -3842,10 +3843,16 @@ defmodule HalC2.Acp.ThreadRuntime do
   # What the session offers with the model it is on; one that said nothing, what the
   # instance's last session did.
   defp session_offers(state) do
-    case Map.get(state, :session_options) do
-      [_ | _] = options -> HalC2.Acp.session_options(options)
-      _ -> HalC2.Acp.session_options(state.agent, state.model)
-    end
+    offered =
+      case Map.get(state, :session_options) do
+        [_ | _] = options -> HalC2.Acp.session_options(options)
+        _ -> HalC2.Acp.session_options(state.agent, state.model)
+      end
+
+    # The access mode decides Antigravity's own mode, so only its thinking level is picked.
+    if Antigravity.antigravity?(state.agent),
+      do: Enum.filter(offered, &(&1["role"] == "reasoning")),
+      else: offered
   end
 
   # A picked value the agent refuses as invalid is not offered to it again in the session:

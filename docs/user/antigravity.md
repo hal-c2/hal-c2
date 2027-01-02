@@ -17,6 +17,7 @@ your project, and enable Antigravity. Install its runtime there, then choose
 **Sign in** and complete the browser sign-in. Wait for HAL-C2 to confirm
 account access and load models before starting a thread. Once the runtime is installed,
 you can also sign in from **Settings › Provider accounts** in the mobile app.
+In the terminal client, all of this is under **Providers** in the command palette.
 
 Installation continues if you leave settings or reconnect. Setup requires
 permission to operate the environment; update an older server if it does not offer
@@ -80,6 +81,10 @@ Leave the field blank to use the managed runtime, or a compatible executable on
 The model list comes from your Antigravity account and can differ from other
 Antigravity apps. A resumed thread keeps its selected model. If access to that
 model ends, select another available model before continuing.
+
+From Antigravity 1.4 on, a model's thinking levels are its effort in the message box, each model
+with its own levels and default. They are read with the account's models, so refresh the models
+once if none show.
 
 Use Antigravity's native `/plan` command for planning. HAL-C2's separate Plan mode
 is unavailable. Tool approvals follow [Permission modes](./permission-modes.md).

@@ -259,6 +259,74 @@ defmodule HalC2.Steps.Providers.AntigravityShows do
     change
   end
 
+  # Text the file holds more than once, none of them a line of its own, and text it has not.
+  step ~r/^Antigravity asks to edit "(?<file>[^"]+)" with text that matches no whole lines of the file$/,
+       %{args: [file]} = context do
+    context = supervised_thread(context)
+    assert file == "src/cart.ts"
+
+    context =
+      Steps.script_turn(context, %{
+        "match" => "raise the fee",
+        "steps" =>
+          for {old, at} <- Enum.with_index(["export const", "export const fee = 7;"], 1) do
+            %{
+              "permission" => %{
+                "toolCallId" => "edit-#{at}",
+                "title" => "Edit #{file}",
+                "kind" => "edit",
+                "status" => "pending",
+                "locations" => [%{"path" => context.cart}],
+                "content" => [
+                  %{
+                    "type" => "diff",
+                    "path" => context.cart,
+                    "oldText" => old,
+                    "newText" => "export let fee = 2;"
+                  }
+                ]
+              }
+            }
+          end
+      })
+
+    FakeAcp.send_message(context, "raise the fee")
+  end
+
+  step "the approval is shown", context do
+    first = FakeAcp.await_request(context)
+    asked = World.stream(context, "Work")
+    FakeAcp.respond(context, first["id"], %{"decision" => "decline"})
+
+    second =
+      World.await_stream(World.thread_id(context, "Work"), fn state ->
+        state
+        |> HalC2.StreamState.list("runtime-request")
+        |> Enum.find(&(&1["status"] == "pending" and &1["id"] != first["id"]))
+      end)
+
+    Map.put(context, :asked_edits, [{first, asked}, {second, World.stream(context, "Work")}])
+  end
+
+  step "it shows no inline preview of the edit", context do
+    for {request, state} <- context.asked_edits do
+      items = Steps.turn_items(state)
+
+      assert [%{"requestKind" => "file-change"} = approval] =
+               Enum.filter(items, &(&1["requestId"] == request["id"]))
+
+      refute Map.has_key?(approval, "diff")
+
+      assert %{"fileName" => _} =
+               change = List.last(Enum.filter(items, &(&1["type"] == "file_change")))
+
+      # Neither the change nor its counts say where the edit would go.
+      for field <- ~w(diffStr additions deletions), do: refute(change[field], field)
+    end
+
+    context
+  end
+
   # --- the models -----------------------------------------------------------------------------
 
   step ~r/^the Google account can use "(?<one>[^"]+)", "(?<two>[^"]+)" and "(?<three>[^"]+)"$/,

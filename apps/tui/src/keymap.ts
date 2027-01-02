@@ -6,6 +6,10 @@
 /** Sends the prompt as Enter does, and opens a fresh new-thread draft. */
 export const SEND_AND_START_NEW = "composer.submit.startNew";
 
+/** Take the thread's goal away, or have its agent go on with one that stopped short. */
+export const CLEAR_GOAL = "composer.goal.clear";
+export const RESUME_GOAL = "composer.goal.resume";
+
 /** The keys that can follow the leader (^X), and the host action each runs. */
 export const LEADER_ACTIONS: ReadonlyArray<{
   readonly key: string;
@@ -56,6 +60,8 @@ export const LEADER_ACTIONS: ReadonlyArray<{
     action: "thread.heavy.stop",
   },
   { key: "r", short: "resume", title: "Resume", action: "composer.run.resume" },
+  { key: "y", short: "clear goal", title: "Clear the goal", action: CLEAR_GOAL },
+  { key: "j", short: "resume goal", title: "Resume the goal", action: RESUME_GOAL },
   {
     key: "w",
     short: "allow host",
@@ -137,6 +143,8 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
           "x",
           "h",
           "r",
+          "y",
+          "j",
           "w",
           "c",
         ],
