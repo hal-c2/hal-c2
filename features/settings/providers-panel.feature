@@ -166,7 +166,7 @@ Feature: Providers settings panel
 
     # Upstream #29894: a probe of the old instance that finished after the user changed the
     # provider replaced the new instance's status, and could bring back a removed provider.
-    @backlog @mc
+    @mc
     Scenario Outline: A provider changed while it is refreshed keeps its new status
       Given the user refreshed provider status and the "codex" check is still running
       When the user <change> before the check finishes
@@ -179,7 +179,7 @@ Feature: Providers settings panel
 
     # Upstream #29627: a refresh whose sign-in check finished first was overwritten by the
     # "checking in the background" status the refresh started with, so no sign-in was offered.
-    @backlog @mc
+    @mc
     Scenario: A refresh keeps the sign-in status its background check found
       Given an ACP Registry agent that needs sign-in checks its sign-in in the background
       When the user refreshes provider status and that check ends before the refresh does
@@ -1634,7 +1634,7 @@ Feature: Providers settings panel
 
   # Upstream #23183: Update all and the sidebar's update summary counted environments whose
   # session may not manage providers, and the update then failed for a missing scope.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Update all leaves out environments the user may not manage providers on
     Given "laptop" and "server" both have an outdated Codex
     And the user's session on "server" may not manage providers

@@ -40,9 +40,12 @@ import {
   visibleWokeAt,
   type Palette,
 } from "../theme.ts";
+import { findAll } from "./findText.ts";
 import { scopeNames } from "./projectCheckouts.ts";
+import { pullRequestMark } from "./sidebarPullRequest.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
 import { drawnLabel } from "./textDirection.ts";
+import type { Worktree, WorktreeState } from "./worktreeStates.ts";
 
 /**
  * The TUI talks to one environment, so every key is scoped to this id. It
@@ -68,6 +71,8 @@ export interface TuiSidebarThread extends ShellSidebarThread {
   readonly projectName: string;
   /** The machine it lives on, when the list spans a cluster. */
   readonly machine: string | null;
+  /** The worktree it works in, which the row marks; null for one in its project's own checkout. */
+  readonly worktree: (Worktree & { readonly state: WorktreeState | null }) | null;
   /** Relative age of the row's timestamp ("5m", "2d"). */
   readonly age: string;
   /** Single-cell status dot and its ANSI colour name (`Theme.ansi(name)`). */
@@ -144,7 +149,7 @@ export interface TuiSidebarLine {
   readonly key: string;
   /** The shelf a section header toggles. */
   readonly section: string | null;
-  /** Which line of its row this is (an active card has three, four while it uses a lot). */
+  /** Which line of its row this is (an active card has three, and one for each note under its title). */
   readonly part: number;
   readonly text: StyledText;
   /** Inside an active thread's card: padded one cell each side. */
@@ -211,6 +216,12 @@ export interface TuiSidebarStateInput {
     readonly projectId: string;
     readonly listed?: boolean;
   } | null;
+  /** The new-thread drafts that are not the open one, each with a row under it. */
+  readonly waitingDrafts?: ReadonlyArray<{
+    readonly draftId: string;
+    readonly projectId: string | null;
+    readonly label: string;
+  }>;
   /** Lines the list can show at once; unbounded when omitted. */
   readonly viewportRows?: number;
   /** The previous scroll offset in lines, kept unless the selection left the view. */
@@ -222,6 +233,8 @@ export interface TuiSidebarStateInput {
   readonly palette?: Palette;
   /** The mark a running plugin gives a thread it started, shown before its title. */
   readonly markOf?: (thread: TuiThreadShell) => string | null;
+  /** What the MC says of a thread's worktree, when that is not what the thread says. */
+  readonly worktreeState?: (worktree: Worktree) => WorktreeState | null;
 }
 
 function sidebarStatus(status: ThreadStatus): ShellSidebarThreadStatus {
@@ -243,11 +256,19 @@ function sidebarStatus(status: ThreadStatus): ShellSidebarThreadStatus {
   }
 }
 
+function worktreeOf(
+  { worktreePath: cwd, projectId }: TuiThreadShell,
+  stateOf: TuiSidebarStateInput["worktreeState"],
+): TuiSidebarThread["worktree"] {
+  return cwd == null ? null : { cwd, projectId, state: stateOf?.({ cwd, projectId }) ?? null };
+}
+
 function toSidebarThread(
   row: Extract<Row, { kind: "thread" }>,
   now: string,
   workNowMs: number,
   canSettle: boolean,
+  worktree: TuiSidebarThread["worktree"],
 ): TuiSidebarThread {
   const { thread } = row;
   const status = resolveThreadStatus(thread, now);
@@ -261,7 +282,9 @@ function toSidebarThread(
     status: sidebarStatus(status),
     statusLabel: status.key === "idle" ? null : threadStatusText(status, workNowMs) || null,
     unread: isUnseen(thread),
-    branch: thread.branch,
+    // The branch of a deleted worktree, or one that is on none now, is only what it was.
+    branch: worktree?.state ? null : thread.branch,
+    worktree,
     createdAt: thread.createdAt,
     latestUserMessageAt: thread.latestUserMessageAt,
     updatedAt: thread.updatedAt,
@@ -272,8 +295,8 @@ function toSidebarThread(
         ? snoozeWakeLabel(thread.snoozedUntil, { now })
         : null,
     wokeAt: visibleWokeAt(thread, now),
-    canSettle,
-    canSnooze: mayBeSnoozed(thread, now),
+    canSettle: canSettle && !thread.offline,
+    canSnooze: !thread.offline && mayBeSnoozed(thread, now),
     section: row.section,
     ...(row.folder === undefined ? {} : { folder: projectKey(row.folder) }),
     projectName: row.projectTitle,
@@ -287,6 +310,23 @@ function toSidebarThread(
   };
 }
 
+/** The part of a message's words that `room` cells hold, with what `query` finds of them in it. */
+export function saidAround(said: string, query: string, room: number): string {
+  if (Bun.stringWidth(said) <= room) return said;
+  const longest = query.split(/\s+/).toSorted((a, b) => b.length - a.length)[0]!;
+  const found = [query, longest]
+    .map((words) => findAll(said, words))
+    .find(({ count }) => count > 0);
+  if (!found) return clip(said, room);
+  const { from, to } = found.place(0);
+  if (Bun.stringWidth(said.slice(0, to)) < room) return clip(said, room);
+  // Two words before it say what it is about, where they leave it whole.
+  const lead = said.slice(0, from).match(/(?:\S+\s+){0,2}$/)![0];
+  const start =
+    Bun.stringWidth(lead + said.slice(from, to)) + 2 <= room ? from - lead.length : from;
+  return clip(`…${said.slice(start)}`, room);
+}
+
 /** The lines of one list row, as the sidebar draws them at `innerWidth` cells. */
 function rowLines(
   row: Row,
@@ -296,6 +336,8 @@ function rowLines(
   workNowMs: number,
   palette: Palette,
   markOf: (thread: TuiThreadShell) => string | null,
+  worktree: TuiSidebarThread["worktree"],
+  query: string,
 ): StyledText[] {
   const nowMs = Date.parse(now);
   const hidesHeavy =
@@ -304,6 +346,9 @@ function rowLines(
       : null;
   if (row.kind === "section") {
     const fg = row.section === "snoozed" || selected ? palette.accent : palette.dim;
+    // Only a filter lists it, and nothing folds it.
+    if (row.section === "messages")
+      return [styled(chunk(`${selected ? "▌" : " "}   ${row.title} ─`, { fg }))];
     const count = row.expanded ? "" : ` (${row.count})`;
     return [
       styled(
@@ -362,18 +407,34 @@ function rowLines(
   // The status word is the marker's spoken name: a terminal screen reader reads text, not glyphs.
   const trailing = idle ? time : threadStatusText(status, workNowMs);
   const trailingFg = idle ? palette.dim : ansi(status.color);
+  const titleFg = row.thread.offline ? palette.dim : palette.text;
   const threadTitle = (room: number) => padClip(drawnLabel(row.thread.title, room), room);
-  // Under the title, in words: a mark alone would not say what the machine is short of.
-  const heavy = heavyUseWords(row.thread.heavyUse);
-  const heavyLines = (indent: number, width = innerWidth) =>
-    heavy === null
-      ? []
-      : [
-          styled(
-            chunk(" ".repeat(indent)),
-            chunk(padClip(heavy, Math.max(1, width - indent)), { fg: palette.warning }),
-          ),
-        ];
+  const pullRequest = pullRequestMark(row.thread.pullRequests, palette);
+  /** The title in `room` cells, with the pull request at the end of what a short one leaves. */
+  const titleLine = (room: number) => {
+    const ending = pullRequest === null ? "" : ` ${pullRequest.text}`;
+    if (!pullRequest || Bun.stringWidth(row.thread.title) + ending.length > room) {
+      return [chunk(threadTitle(room), { fg: titleFg })];
+    }
+    return [
+      chunk(threadTitle(room - ending.length), { fg: titleFg }),
+      chunk(ending, { fg: pullRequest.fg }),
+    ];
+  };
+  // Under the title, in words: a mark alone would not say what the machine is short of, or that
+  // it is a side chat that waits and not the thread.
+  const asks = row.thread.sideChatRequest;
+  const notes = [
+    heavyUseWords(row.thread.heavyUse),
+    asks ? `Side chat needs ${asks.kind === "approval" ? "approval" : "an answer"}` : null,
+  ].filter((note) => note !== null);
+  const noteLines = (indent: number, width = innerWidth) =>
+    notes.map((note) =>
+      styled(
+        chunk(" ".repeat(indent)),
+        chunk(padClip(note, Math.max(1, width - indent)), { fg: palette.warning }),
+      ),
+    );
   if (row.folder !== undefined) {
     // One line under its folder, two cells in; the folder names the project.
     const room = innerWidth - 7 - markText.length - Bun.stringWidth(trailing);
@@ -383,32 +444,39 @@ function rowLines(
         chunk("  "),
         dot,
         chunk(` ${markText}`, { fg: palette.dim }),
-        chunk(threadTitle(Math.max(1, room)), { fg: palette.text }),
+        ...titleLine(Math.max(1, room)),
         chunk(` ${trailing}`, { fg: trailingFg }),
       ),
-      ...heavyLines(6),
+      ...noteLines(6),
     ];
   }
   if (!cardSection(row.section)) {
-    const titleBudget = Math.max(1, innerWidth - 4 - time.length - 1 - markText.length);
+    const ending = row.thread.offline ? trailing : time;
+    const room = Math.max(1, innerWidth - 4);
+    const titleBudget = Math.max(1, innerWidth - 4 - ending.length - 1 - markText.length);
     return [
       styled(
         marker,
         dot,
         chunk(` ${markText}`, { fg: palette.dim }),
-        chunk(threadTitle(titleBudget), { fg: palette.text }),
-        chunk(` ${time}`, { fg: palette.dim }),
+        ...titleLine(titleBudget),
+        chunk(` ${ending}`, { fg: palette.dim }),
       ),
-      ...heavyLines(4),
+      ...(row.said === undefined
+        ? []
+        : [styled(chunk(`    ${saidAround(row.said, query, room)}`, { fg: palette.dim }))]),
+      ...noteLines(4),
     ];
   }
   const contentWidth = Math.max(6, innerWidth - 2);
   const textBudget = Math.max(1, contentWidth - 5 - markText.length - Bun.stringWidth(trailing));
   const { projectTitle } = row;
-  const { branch } = row.thread;
+  const branch = branchLabel(row.thread.branch, worktree);
   // "project · branch" sits under the title, two cells past the dot. The project keeps at most
-  // half the line and the branch takes the rest, losing its middle as the desktop's does.
-  const detailWidth = Math.max(1, contentWidth - 4);
+  // half the line and the branch takes the rest, losing its middle as the desktop's does. The
+  // thread's pull request ends the line.
+  const ending = pullRequest === null ? "" : ` ${clip(pullRequest.text, contentWidth - 5)}`;
+  const detailWidth = Math.max(1, contentWidth - 4 - ending.length);
   const project = branch ? clip(projectTitle, Math.floor(detailWidth / 2)) : projectTitle;
   const branchBudget = detailWidth - Bun.stringWidth(project) - 3;
   const detail = branch
@@ -421,13 +489,23 @@ function rowLines(
       marker,
       dot,
       chunk(` ${markText}`, { fg: palette.dim }),
-      chunk(threadTitle(textBudget), { fg: palette.text, bold: true }),
+      chunk(threadTitle(textBudget), { fg: titleFg, bold: true }),
       chunk(` ${trailing}`, { fg: trailingFg }),
     ),
-    styled(chunk(`    ${padClip(detail, detailWidth)}`, { fg: palette.dim })),
-    ...heavyLines(4, contentWidth),
+    styled(
+      chunk(`    ${padClip(detail, detailWidth)}`, { fg: palette.dim }),
+      ...(pullRequest ? [chunk(ending, { fg: pullRequest.fg })] : []),
+    ),
+    ...noteLines(4, contentWidth),
     styled(),
   ];
+}
+
+/** What a card says of its branch, marked when a worktree has it; null for nothing. */
+function branchLabel(branch: string | null, worktree: TuiSidebarThread["worktree"]) {
+  if (!worktree) return branch;
+  if (worktree.state === "gone") return null;
+  return `⎇ ${worktree.state === "detached" ? "detached" : (branch ?? "")}`.trimEnd();
 }
 
 /** Port of the web's `buildShellSidebarState` onto the TUI's `buildRows`. */
@@ -443,6 +521,7 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
     active: [],
     snoozed: [],
     settled: [],
+    messages: [],
   };
   let settledTotal = 0;
   const focusedFolder = input.rows.find(
@@ -457,6 +536,7 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
         : selectionEquals(selection, row);
   const listed = input.rows.map((row): UnplacedRow => {
     const selected = isSelected(row);
+    const worktree = row.kind === "thread" ? worktreeOf(row.thread, input.worktreeState) : null;
     const lines = rowLines(
       row,
       selected,
@@ -465,10 +545,18 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
       workNowMs,
       palette,
       input.markOf ?? (() => null),
+      worktree,
+      input.filter,
     );
     switch (row.kind) {
       case "thread": {
-        const thread = toSidebarThread(row, now, workNowMs, input.settlementSupported ?? true);
+        const thread = toSidebarThread(
+          row,
+          now,
+          workNowMs,
+          input.settlementSupported ?? true,
+          worktree,
+        );
         byBucket[row.section].push(thread);
         return { kind: "thread", key: thread.key, selected, thread, lines };
       }
@@ -506,26 +594,39 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
     }
   });
 
-  const drafts: ShellSidebarDraft[] =
-    draft && draft.listed !== false && inScope(input.projectScopeIds, draft.projectId)
-      ? [{ draftId: draft.draftId, projectKey: projectKey(draft.projectId), label: "New thread" }]
-      : [];
+  const listedDrafts = [
+    ...(draft && draft.listed !== false ? [{ ...draft, label: "New thread" }] : []),
+    ...(input.waitingDrafts ?? []),
+  ].filter(({ projectId }) => projectId === null || inScope(input.projectScopeIds, projectId));
+  const drafts = listedDrafts.map(({ draftId, projectId, label }): ShellSidebarDraft => ({
+    draftId,
+    projectKey: projectId === null ? "" : projectKey(projectId),
+    label,
+  }));
   const projectTitle = (id: string) =>
     projectLabel(shell?.projects.find((project) => project.id === id) ?? { title: id });
   const unplaced: UnplacedRow[] = [
-    ...drafts.map((entry): UnplacedRow => {
-      const projectName = projectTitle(draft!.projectId);
+    ...drafts.map((entry, at): UnplacedRow => {
+      const { projectId, label } = listedDrafts[at]!;
+      const projectName = projectId === null ? "" : projectTitle(projectId);
+      const selected = entry.draftId === draft?.draftId;
+      const place = projectName && ` · ${projectName}`;
+      const room = Math.max(8, innerWidth - 3 - Bun.stringWidth(place));
       return {
         kind: "draft",
         key: `draft:${entry.draftId}`,
-        selected: true,
+        selected,
         draft: entry,
         projectName,
         lines: [
           styled(
-            chunk(padClip(`▌+ ${entry.label} · ${projectName}`, innerWidth), {
-              fg: palette.accent,
-            }),
+            chunk(
+              padClip(
+                `${selected ? "▌" : " "}+ ${padClip(label, room).trimEnd()}${place}`,
+                innerWidth,
+              ),
+              { fg: selected ? palette.accent : palette.dim },
+            ),
           ),
         ],
       };

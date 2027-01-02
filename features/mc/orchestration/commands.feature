@@ -95,7 +95,7 @@ Feature: How the engine accepts commands
 
   # Upstream #20748: a storage failure says what to check on the MC's machine.
   # The MC's half: a client opens the "explanation" its refusal carries.
-  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario Outline: A message that fails on the MC's storage says what to do
     Given the MC's database <problem>
     When the user sends a message
@@ -111,7 +111,8 @@ Feature: How the engine accepts commands
 
   # Upstream #28389: seven commands dropped the storage failure behind a bare "Failed to load
   # orchestration projection for thread X.", so they gave no hint what to do.
-  @backlog @mc @shared @priority-low
+  # The MC's half, as above.
+  @backlog-desktop @backlog-mobile @mc @shared @priority-low
   Scenario Outline: Any command that fails reading its thread on the MC's storage says what to do
     Given the MC's database has run out of space
     When the user <action> in "t1"
@@ -122,8 +123,14 @@ Feature: How the engine accepts commands
       | snoozes the thread           |
       | stops the turn               |
       | answers an approval          |
-      | reorders the queued messages |
       | steers with a queued message |
+
+  # No client reorders its queue (upstream #25846): the MC's command is for the agents' tools.
+  @mc @priority-low
+  Scenario: Reordering the queue on a full disk says what to do
+    Given the MC's database has run out of space
+    When the user reorders the queued messages in "t1"
+    Then the user is told to free disk space and try again
 
   @mc
   Scenario: A side effect that fails is retried with growing delays and then given up

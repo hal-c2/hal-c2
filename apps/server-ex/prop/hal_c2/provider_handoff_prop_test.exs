@@ -178,6 +178,60 @@ defmodule HalC2.ProviderHandoffPropTest do
   # A marked run that ended before its turn began sent nothing: the conversation it
   # would have gone into goes on, handed what other providers did since the point the
   # mark kept (the run's own words never reached it, and are not sent again).
+  property "a new conversation is told of the thread, or the run is refused",
+    numtests: HalC2.Prop.numtests(300) do
+    forall {requests, chars, window, image?} <-
+             {integer(1, 4), integer(0, 12_000), oneof([nil, integer(400, 6_000)]), boolean()} do
+      runs =
+        for n <- 1..requests,
+            row <- [
+              {"run", "run-#{n}", %{"id" => "run-#{n}", "ordinal" => n, "status" => "completed"}},
+              {"message", "message-#{n}",
+               %{
+                 "id" => "message-#{n}",
+                 "runId" => "run-#{n}",
+                 "role" => "user",
+                 "text" => "asked #{n}",
+                 "createdAt" => "2026-10-01T10:0#{n}:00Z"
+               }}
+            ],
+            do: row
+
+      # What the provider last said of a conversation it no longer has.
+      thread = %{
+        "id" => @own,
+        "driver" => "codex",
+        "contextUsage" => %{"usedTokens" => 0, "maxTokens" => window}
+      }
+
+      state =
+        for {kind, id, entity} <- [{"provider-thread", @own, thread} | runs],
+            reduce: %StreamState{} do
+          state -> StreamState.with_changes(state, [{kind, id, HalC2.Patch.diff(nil, entity)}])
+        end
+
+      files = if image?, do: [%{"type" => "image"}], else: []
+      message = %{text: String.duplicate("x", chars), attachments: files}
+      run = requests + 1
+      ids = %{driver: "codex", run: "run-#{run}", thread: "t", provider_thread: @own}
+      plan = Handoff.plan(state, thread, ids, run, "2026-10-01T10:09:00Z", message)
+      room = Handoff.room(state, thread, message)
+      text_left = room.window - room.reserve - room.text
+
+      ok? =
+        case plan.refusal do
+          %{"code" => "context_window_exceeded"} -> window != nil and text_left < 0
+          # No room for the note of some 600 characters and the tags around it.
+          %{"code" => "conversation_too_large"} -> window != nil and text_left in 0..300
+          nil -> plan.handed_history or window == nil or image?
+        end
+
+      ok?
+      |> when_fail(IO.inspect({requests, chars, window, image?, plan.refusal, room}))
+      |> aggregate([(plan.refusal || %{})["code"] || plan.handed_history])
+    end
+  end
+
   property "a provider thread that may have lost its handoff is never resumed past it",
     numtests: HalC2.Prop.numtests(300) do
     forall {before, mark_status, others, background?, native?, started?} <-

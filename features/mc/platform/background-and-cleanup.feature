@@ -76,7 +76,7 @@ Feature: Background work and storage cleanup on the MC
     Then its leases end at once
 
   # Upstream #15738: an activity report cut off by a reconnect no longer stops later reports.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A client keeps reporting activity after a report is cut off
     Given a client in front reports it shows a checkout's status
     When its connection is replaced while a report is on its way
@@ -85,7 +85,7 @@ Feature: Background work and storage cleanup on the MC
 
   # Upstream #24362: a report the MC never answered on a live connection stopped every later
   # report, and the client's leases ran out.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A report the MC never answers does not stop later reports
     Given a client in front reports it shows a checkout's status
     When the MC never answers one report while the connection stays up
@@ -236,7 +236,7 @@ Feature: Background work and storage cleanup on the MC
     And newer ones stay
 
   # Upstream #36649: deleted projects keep their worktree cleanup policy.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @priority-high
   Scenario: Retained worktrees keep the deleted project's cleanup policy
     Given a project overrides automatic worktree cleanup and its worktrees are retained on deletion
     When the user deletes the project and the MC restarts

@@ -88,6 +88,16 @@ To reach a machine you already paired at a new address, choose **Add an address 
 machine in the list and paste a link from it. A link pasted anywhere else is refused when it
 names a machine you already have at another address.
 
+Once connected, the terminal client also learns the machine's other addresses. When you leave
+the network you paired on, it connects again if one of the addresses it may use answers, and it
+moves back to a nearer one when that answers. It uses a plain HTTP address on the local network
+only if you paired over plain HTTP there; a machine paired over HTTPS, loopback or your tailnet
+is not signed in to that way.
+
+Plain HTTP on a local network cannot prove which machine answered. The terminal client asks for
+the machine's id first, but someone on that network who takes over the address can copy the id
+and receive your sign-in. On a network you do not trust, pair over HTTPS or your tailnet.
+
 When the connection drops, the terminal client tries again by itself, waiting longer each
 time, up to 30 seconds. Press `Ctrl+X` and then `c`, or pick **Retry now** from the command
 palette, to try at once.
@@ -122,7 +132,9 @@ Cluster page stops every member from admitting it, and its projects and threads 
 the sidebar.
 
 Switching a machine off on the Cluster page hides it and its threads on every member but
-keeps it listed, so switching it back on reconnects it without a new invite. A machine
+keeps it listed, so switching it back on reconnects it without a new invite. In the terminal
+client, choose the machine under **Machines of this cluster** on the Environments page, or
+**Switch** it **off** or **on** from the command palette. A machine
 that has not answered for five minutes is marked offline and tried only every few
 minutes; the thread notice about it offers **Reconnect** to try at once, and after 20
 seconds unavailable, **Disconnect** to switch it off. The machine the app runs on
@@ -186,6 +198,13 @@ and so do links to it in the desktop app.
 
 To copy a thread between machines that are not in one cluster, see
 [Copying a thread to another machine](./thread-migration.md#copying-a-thread-to-another-machine).
+
+### Let an agent read a thread on another machine
+
+An agent can read the threads of every machine in its cluster, so you can mention or link one
+in your message. The other machine has to be reachable while the agent reads it; if it isn't,
+the agent is told which machine that is. It can only read there: to have an agent message or
+change a thread, ask one on the thread's own machine.
 
 ### Dev servers on another machine
 

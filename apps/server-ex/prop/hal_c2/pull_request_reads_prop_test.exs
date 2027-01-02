@@ -4,7 +4,8 @@ defmodule HalC2.PullRequestReadsPropTest do
   two repositories, two pull requests and three listings) opening while other reads are
   under way, reads answered, failed and killed in any order, reads that share nothing,
   answers forgotten, expired and brought up to date by a host's reply to an action between
-  any of them, and time passing. The model checks what a reader is promised:
+  any of them, time passing, and restarts: clean ones, crashes, and ones that find the
+  saved answers damaged or impossible to remove. The model checks what a reader is promised:
 
   - it is answered from memory only by an answer to its own key, no older than it allows;
   - readers of one key share one read, a failure included, and a reader who dies hands
@@ -15,14 +16,18 @@ defmodule HalC2.PullRequestReadsPropTest do
   - a summary never gives way to one of an earlier update, nor a merged one to one that
     is not;
   - a reply to an action never puts an older state over a newer one read meanwhile: what
-    it cannot tell the order of is read again, and so is all it says nothing of.
+    it cannot tell the order of is read again, and so is all it says nothing of;
+  - a clean restart changes none of that: what was kept comes back as old and as expired as
+    it was, what was dropped before it, or once it had stopped, does not, and a read that
+    ran through it is answered and not kept. A crash or a damaged file brings nothing back;
+  - while what was saved cannot be removed nothing is kept, and it never comes back.
   """
 
   use ExUnit.Case, async: false
   use PropCheck
   use PropCheck.StateM
 
-  alias HalC2.PullRequests.Reads
+  alias HalC2.PullRequests.{Reads, SavedReads}
 
   @moduletag timeout: :infinity
 
@@ -41,10 +46,18 @@ defmodule HalC2.PullRequestReadsPropTest do
       trap_exit do
         HalC2.Prop.explain(
           fn ->
-            HalC2.Prop.start_services([Reads])
+            home = HalC2.Prop.scratch_home("pull-request-reads")
+            HalC2.Prop.put_env(:save_pull_request_reads, true)
+            HalC2.Prop.put_env(:store_hook, nil)
+            HalC2.Prop.put_env(:pull_requests_clock, fn -> 0 end)
+            HalC2.Prop.start_services([{HalC2.Store, path: Path.join(home, "hal-c2.sqlite")}])
+            start()
             {history, state, result} = run_commands(__MODULE__, cmds)
             for {{:reader, _} = id, pid} <- Process.get(), do: stop(id, pid)
+            unlock()
+            GenServer.stop(Reads)
             HalC2.Prop.stop_services()
+            File.rm_rf!(home)
 
             (result == :ok)
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -61,8 +74,10 @@ defmodule HalC2.PullRequestReadsPropTest do
   # kept: `%{key => %{at, value, expired}}`; flights: `[%{key, joinable, readers}]`, the
   # first of `readers` (`{id, opened_at}`) being the one that reads; count: the readers
   # and answers so far, which name the next; told: the time a caller last gave the store,
-  # which lets go of what is `@kept` older once it keeps something else.
-  def initial_state, do: %{now: 0, told: 0, kept: %{}, flights: [], count: 0}
+  # which lets go of what is `@kept` older once it keeps something else; stuck: what was
+  # saved is locked, so it can be neither read once nor removed.
+  def initial_state,
+    do: %{now: 0, told: 0, kept: %{}, flights: [], count: 0, stuck: false}
 
   def command(state) do
     frequency(
@@ -75,8 +90,10 @@ defmodule HalC2.PullRequestReadsPropTest do
         {2, {:call, __MODULE__, :drop, [how(), scope()]}},
         {3, {:call, __MODULE__, :follow, [oneof(@repositories), 1, pull(), asked(state)]}},
         {2, {:call, __MODULE__, :last_good, [key(), state.now]}},
-        {2, {:call, __MODULE__, :pass, [oneof([1_000, 14_000, 16_000, 61_000, 601_000])]}}
+        {2, {:call, __MODULE__, :pass, [oneof([1_000, 14_000, 16_000, 61_000, 601_000])]}},
+        {2, {:call, __MODULE__, :restart, [ending(), maybe_drop(), state.now, waiting(state)]}}
       ] ++
+        if(state.stuck, do: [{3, {:call, __MODULE__, :unlock, [how(), scope()]}}], else: []) ++
         for %{readers: readers, key: key} <- state.flights do
           ids = Enum.map(readers, &elem(&1, 0))
 
@@ -91,6 +108,15 @@ defmodule HalC2.PullRequestReadsPropTest do
   defp ttl, do: oneof([15_000, 60_000])
   defp how, do: oneof([:forget, :expire])
   defp maybe_drop, do: frequency([{2, nil}, {1, {how(), scope()}}])
+
+  # How a run ends: `:locked` and `:damaged` are clean ends after which that happens to what
+  # was saved, `:unlocked` one before which the lock goes.
+  defp ending do
+    frequency([{5, :clean}, {1, :killed}, {1, :damaged}, {2, :locked}, {1, :unlocked}])
+  end
+
+  # Those who wait on another's read, who read for themselves once the service is gone.
+  defp waiting(state), do: for(%{readers: [_ | rest]} <- state.flights, {id, _} <- rest, do: id)
 
   defp key do
     let {account, repository, {number, what}} <-
@@ -150,6 +176,8 @@ defmodule HalC2.PullRequestReadsPropTest do
 
   # Shrinking may drop the command that opened the readers.
   def precondition(state, {:call, _, :finish, [ids, _]}), do: flight(state, ids) != nil
+  def precondition(state, {:call, _, :restart, [_, _, _, ids]}), do: ids == waiting(state)
+  def precondition(state, {:call, _, :unlock, _}), do: state.stuck
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :open, [id, key, now, ttl]}) do
@@ -218,6 +246,28 @@ defmodule HalC2.PullRequestReadsPropTest do
     %{state | kept: Map.merge(state.kept, followed)}
   end
 
+  def next_state(state, _result, {:call, _, :restart, [ending, drop, now, _]}) do
+    saved = if ending != :killed, do: unpruned(%{state | told: now}), else: %{}
+
+    kept = if ending in [:clean, :unlocked] and drop == nil, do: saved, else: %{}
+
+    # A drop in between removes what was saved before the lock comes, or else fails.
+    stuck =
+      if state.stuck,
+        do: ending != :unlocked,
+        else: ending == :locked and saved != %{}
+
+    flights =
+      for %{key: key, readers: readers} <- state.flights,
+          reader <- readers,
+          do: %{key: key, joinable: false, readers: [reader]}
+
+    %{state | kept: kept, flights: flights, stuck: stuck, told: 0}
+  end
+
+  def next_state(state, _result, {:call, _, :unlock, [how, scope]}),
+    do: drop_in(%{state | stuck: false}, how, scope)
+
   def next_state(state, _result, {:call, _, :pass, [ms]}), do: %{state | now: state.now + ms}
   def next_state(state, _result, _call), do: state
 
@@ -235,6 +285,8 @@ defmodule HalC2.PullRequestReadsPropTest do
   # What the store still has when it is given something more to keep.
   defp unpruned(state),
     do: Map.filter(state.kept, fn {_, kept} -> state.told - kept.at <= @kept end)
+
+  defp keep(%{stuck: true} = state, _key, _at, _value), do: state
 
   defp keep(state, key, at, value) do
     state = %{state | kept: unpruned(state)}
@@ -383,6 +435,9 @@ defmodule HalC2.PullRequestReadsPropTest do
     end
   end
 
+  def postcondition(_state, {:call, _, :restart, [_, _, _, ids]}, result),
+    do: result == Enum.map(ids, fn _ -> :reading end)
+
   def postcondition(_state, _call, _result), do: true
 
   # --- commands -------------------------------------------------------------------
@@ -472,6 +527,63 @@ defmodule HalC2.PullRequestReadsPropTest do
 
   def last_good(key, now), do: Reads.last_good(key, now, @last_good)
   def pass(_ms), do: :ok
+
+  defp start, do: {:ok, _} = GenServer.start(Reads, nil, name: Reads)
+
+  # The run ends as `ending` says, `dropped` is dropped while there is none if it is given,
+  # and the next one starts. Answers what those who waited do.
+  def restart(ending, dropped, now, waiting) do
+    HalC2.Prop.put_env(:pull_requests_clock, fn -> now end)
+    if ending == :unlocked, do: unlock()
+
+    if ending == :killed do
+      pid = Process.whereis(Reads)
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+
+      receive do
+        {:DOWN, ^ref, _, _, _} -> :ok
+      after
+        5_000 -> exit(:would_not_die)
+      end
+    else
+      GenServer.stop(Reads, :shutdown)
+    end
+
+    if ending == :locked, do: lock()
+    if ending == :damaged and File.exists?(saved()), do: damage()
+    with {how, scope} <- dropped, do: drop(how, scope)
+    said = Enum.map(waiting, &said/1)
+    start()
+    said
+  end
+
+  def unlock(how, scope) do
+    unlock()
+    drop(how, scope)
+  end
+
+  defp saved, do: Path.join(SavedReads.dir(), "reads")
+
+  defp damage do
+    <<head::binary-size(40), byte, rest::binary>> = File.read!(saved())
+    File.write(saved(), <<head::binary, Bitwise.bxor(byte, 1), rest::binary>>)
+  end
+
+  defp lock do
+    if File.exists?(saved()) do
+      File.chmod!(SavedReads.dir(), 0o500)
+      HalC2.Prop.put_env(:store_hook, {__MODULE__, :refuse, []})
+    end
+  end
+
+  defp unlock do
+    HalC2.Prop.put_env(:store_hook, nil)
+    File.chmod(SavedReads.dir(), 0o700)
+  end
+
+  def refuse(:change_meta, _key), do: raise("the disk is read-only")
+  def refuse(_stage, _id), do: :ok
 
   defp stop(id, pid) do
     Process.exit(pid, :kill)

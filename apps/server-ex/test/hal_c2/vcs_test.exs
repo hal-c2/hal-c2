@@ -256,6 +256,43 @@ defmodule HalC2.VcsTest do
     assert %{"workingTree" => %{"insertions" => 0}} = Vcs.local_status(repo)
   end
 
+  # Upstream #34916, hal-c2#3193.
+  test "untracked files over 256 MiB together leave the branch totals unavailable", %{repo: repo} do
+    File.write!(Path.join(repo, "a.txt"), "one\ntwo\n")
+    File.write!(Path.join(repo, "notes.txt"), "n\n")
+    sparse!(Path.join(repo, "one.img"), 128 * 1024 * 1024)
+    sparse!(Path.join(repo, "two.img"), 128 * 1024 * 1024 - 2)
+
+    # 256 MiB to the byte.
+    assert %{"branchChanges" => %{"insertions" => 2}} = status = Vcs.local_status(repo)
+    refute Map.has_key?(status, "branchChangesUnavailable")
+
+    File.write!(Path.join(repo, "notes.txt"), "n\nm\n")
+
+    assert %{"branchChangesUnavailable" => true, "workingTree" => tree} =
+             status = Vcs.local_status(repo)
+
+    refute Map.has_key?(status, "branchChanges")
+    # The tracked change still counts, and no untracked file was read.
+    assert for(f <- tree["files"], do: {f["path"], f["insertions"]}) ==
+             [{"a.txt", 1}, {"notes.txt", 0}, {"one.img", 0}, {"two.img", 0}]
+  end
+
+  test "the copies of staged deletions are no part of what untracked files may come to",
+       %{repo: repo} do
+    kept = for n <- 1..501, do: "kept/#{n}.txt"
+    File.mkdir_p!(Path.join(repo, "kept"))
+    for file <- kept, do: File.write!(Path.join(repo, file), "x\n")
+    git!(repo, ~w(add kept))
+    commit!(repo, "kept")
+    git!(repo, ~w(rm -q -r --cached kept))
+    sparse!(Path.join(repo, "kept/1.txt"), 256 * 1024 * 1024 + 1)
+    File.write!(Path.join(repo, "notes.txt"), "n\nm\n")
+
+    assert %{"branchChanges" => _, "workingTree" => %{"insertions" => 2, "deletions" => 501}} =
+             Vcs.local_status(repo)
+  end
+
   test "a pull request found late does not roll back newer counts", %{repo: repo} do
     HalC2.Vcs.Watch.subscribe(repo, self())
     [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
@@ -2234,6 +2271,14 @@ defmodule HalC2.VcsTest do
     after
       0 -> :ok
     end
+  end
+
+  # A file of `size` bytes that takes no room on the disk.
+  defp sparse!(path, size) do
+    File.open!(path, [:write, :raw], fn file ->
+      {:ok, _} = :file.position(file, size)
+      :ok = :file.truncate(file)
+    end)
   end
 
   # Without this machine's global git settings, which CI does not have.

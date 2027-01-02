@@ -11,6 +11,7 @@ Feature: Slide decks in a Space
   watching sees each edit as it lands. A deck made from a page is a copy: later edits
   of the page do not change it. Slide tables write a body's lines apart with " / ".
   A slide's body is text, so an image on the page is marked there by its caption.
+  A slide can also show one image of the Space's own beside its text.
 
   Background:
     Given a connected environment
@@ -283,7 +284,7 @@ Feature: Slide decks in a Space
       Then nothing is being presented
       And the user is told the deck has no slides
 
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Rule: Agents write decks too
 
     Background:
@@ -292,6 +293,16 @@ Feature: Slide decks in a Space
     Scenario: An agent makes and edits a deck
       When the agent in "Work" makes the deck "Agent pitch"
       Then the decks of "Research" are "Pitch, Agent pitch"
+
+  @mc @shared @backlog-desktop @backlog-mobile
+  Rule: An image on a slide
+
+    Background:
+      Given the deck "Pitch" with the slides "One, Two"
+
+    Scenario: A slide shows an image
+      When the user puts an image on the slide "One"
+      Then the slide "One" shows the image
 
   @backlog @mc @shared
   Rule: Still to come
@@ -308,10 +319,6 @@ Feature: Slide decks in a Space
     Scenario: The user exports a deck to PowerPoint
       When the user exports the deck "Pitch" as PowerPoint
       Then the file has a slide for "One" and for "Two"
-
-    Scenario: A slide shows an image
-      When the user puts an image on the slide "One"
-      Then the slide "One" shows the image
 
     @priority-low
     Scenario: A deck has a theme

@@ -37,6 +37,8 @@ defmodule HalC2.Upgrade do
 
   require Logger
 
+  alias HalC2.ManagedPolicy.Limits
+
   # `bin/hal-c2-service` starts the MC again when it exits with this status. The exit
   # itself is `:restart_exit` in the app env (`System.stop/1` unless a test swaps it).
   @continue "continueRunningThreads"
@@ -56,6 +58,19 @@ defmodule HalC2.Upgrade do
 
   @doc "The release this MC runs from, or nil when it runs from a checkout."
   def release_root, do: System.get_env("RELEASE_ROOT")
+
+  @doc """
+  `fun` when a purge of the code that made it cannot kill it — it names its module
+  and function, so it resolves on the new code — and nil for anything else. A
+  server whose state holds funs runs them through this in `code_change/3` and
+  takes nil for its default, which it must not itself store as an anonymous fun:
+  calling one the purge took crashes the server (`BadFunctionError`).
+  """
+  def kept_fun(fun) when is_function(fun) do
+    if :erlang.fun_info(fun, :type) == {:type, :external}, do: fun
+  end
+
+  def kept_fun(_fun), do: nil
 
   @doc """
   How this MC was installed, for the descriptor: `"release"` when it runs where the
@@ -81,10 +96,12 @@ defmodule HalC2.Upgrade do
 
   @doc """
   `serverSelfUpdate` for the descriptor: the desktop app that started this MC updates
-  it, and otherwise only a release can install a version.
+  it, and otherwise only a release can install a version. Nil where the machine's policy
+  turns updates off.
   """
   def capability do
     cond do
+      Limits.update_refusal() -> nil
       HalC2.DesktopUpdate.available?() -> "desktop-managed"
       release_root() -> "hot-upgrade"
       true -> nil
@@ -113,11 +130,16 @@ defmodule HalC2.Upgrade do
 
   An MC the desktop app started is updated with the app (`HalC2.DesktopUpdate`),
   which cancels the update when `owner` (the caller when nil) goes away.
+
+  Nothing is asked of either where the machine's policy turns updates off, or keeps to
+  stable releases and the target is a nightly one.
   """
   def update(input, progress \\ nil, owner \\ nil) do
-    if HalC2.DesktopUpdate.available?(),
-      do: HalC2.DesktopUpdate.update(progress, owner),
-      else: hot_update(input, progress)
+    cond do
+      refusal = Limits.update_refusal(input["targetVersion"]) -> failure(refusal)
+      HalC2.DesktopUpdate.available?() -> HalC2.DesktopUpdate.update(progress, owner)
+      true -> hot_update(input, progress)
+    end
   end
 
   # No deadline of its own: every stage of an update has one (a download that stops
@@ -499,6 +521,9 @@ defmodule HalC2.Upgrade do
     from = version()
 
     cond do
+      managed = Limits.update_refusal(target) ->
+        failure(managed)
+
       release_root() == nil ->
         failure("This MC runs from a checkout; update it with `mix hal_c2.upgrade`.")
 

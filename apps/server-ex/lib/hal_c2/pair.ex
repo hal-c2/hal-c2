@@ -45,6 +45,9 @@ defmodule HalC2.Pair do
   MC (`HalC2.TailscaleServe`), so the MC must be running. The mapping stays in tailscaled
   across restarts; a port that already serves something else is left alone.
 
+  Where the machine's policy lets no other device connect, it makes no link
+  (`allowed/0`).
+
   Runs in a release (`eval`), where Mix does not exist: the Mix task only prints.
   """
 
@@ -172,7 +175,8 @@ defmodule HalC2.Pair do
         ]
       )
 
-    with :ok <- check_options(invalid, rest, opts),
+    with :ok <- allowed(),
+         :ok <- check_options(invalid, rest, opts),
          {:ok, located} <- locate(opts[:release]),
          :ok <- same_protocol(located),
          :ok <- running_to_publish(located, opts[:tailscale]) do
@@ -206,6 +210,21 @@ defmodule HalC2.Pair do
             {:ok, [link, "Expires #{minted["expiresAt"]}"]}
         end
       end
+    end
+  end
+
+  @doc """
+  Whether a command beside the MC may hand out access to it, by the machine's policy as it
+  is now: `:ok` or `{:error, message}`, one that cannot be read included.
+  """
+  @spec allowed() :: :ok | {:error, String.t()}
+  def allowed do
+    with {:ok, policy} <- HalC2.ManagedPolicy.read(),
+         refusal when is_binary(refusal) <- HalC2.ManagedPolicy.Limits.remote_refusal(policy) do
+      {:error, refusal}
+    else
+      nil -> :ok
+      {:error, _message} = error -> error
     end
   end
 

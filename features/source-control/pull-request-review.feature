@@ -2793,8 +2793,7 @@ Feature: Reviewing a pull request
     When the author pushes a change to "src/cart.ts"
     Then the file is reported as changed since it was viewed
 
-  # Left for the MC: it has no Bitbucket pull request provider to read a patch from yet.
-  @backlog @mc
+  @mc
   Scenario: A run of viewed marks reads the host's file versions once
     Given a Bitbucket pull request that changes 40 files
     When the user marks 12 files viewed one after another
@@ -2897,6 +2896,8 @@ Feature: Reviewing a pull request
     When the user opens the code of the pull request
     Then that file is listed in its place without its changes
 
+  # Left for the MC: it reads the checks with a GraphQL query, and GitHub has conditional
+  # reads for its REST API alone.
   @backlog @mc
   Scenario: Re-reading the checks of an unchanged pull request spends no rate limit
     Given the checks of pull request 42 on GitHub were read a moment ago
@@ -2997,7 +2998,7 @@ Feature: Reviewing a pull request
       | Forgejo      | it is not mergeable                           | conflicting  |
       | Forgejo      | it says nothing                               | unknown      |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A Bitbucket pull request is mergeable only when it has no conflicting paths
     Given a Bitbucket pull request whose conflicts list has <paths>
     When the user opens it
@@ -3292,7 +3293,7 @@ Feature: Reviewing a pull request
     When the user asks for its stack
     Then it is in no stack and GitLab was not asked for one
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A Bitbucket build status is read as a check state
     Given a commit of a Bitbucket pull request has a build in the state "<state>"
     When the user reads its checks
@@ -3306,7 +3307,7 @@ Feature: Reviewing a pull request
       | INPROGRESS | pending   |
       | anything else | neutral |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Votes on a Bitbucket pull request read as reviews
     Given on a Bitbucket pull request "alice" approved and "bob" was only added as a reviewer
     When the user reads the conversation
@@ -3467,9 +3468,7 @@ Feature: Reviewing a pull request
     When the user marks "src/cart.ts" viewed
     Then the next read of the diff comes without asking the host
 
-  # Left for the MC: it holds no file versions between reads yet; each read of the marks asks
-  # GitLab for the versions of the marked files, so there is nothing to bound.
-  @backlog @mc
+  @mc
   Scenario: The environment remembers a bounded number of file versions per pull request
     Given pull request 42 has more than 1000 files the user marked viewed on a host that keeps none
     When the user marks another file viewed
@@ -3549,7 +3548,7 @@ Feature: Reviewing a pull request
     And the replies of each thread follow it oldest first
 
   # Legacy: apps/server/src/pullRequest/bitbucketPullRequestJson.ts (buildReviewThreads)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Bitbucket reply to a reply belongs to the conversation of the comment that began it
     Given a Bitbucket line comment, a reply to it, and a reply to that reply
     When the user opens the review threads
@@ -3557,7 +3556,7 @@ Feature: Reviewing a pull request
     And the thread is placed on the line of the first comment
 
   # Legacy: apps/server/src/pullRequest/bitbucketPullRequestJson.ts (buildReviewThreads: orphan reply)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Bitbucket reply whose original cannot be read stays in the conversation without a thread of its own
     Given a Bitbucket reply whose parent comment was deleted
     When the user opens the conversation
@@ -4027,7 +4026,7 @@ Feature: Reviewing a pull request
     Then the thread is open again
   # Upstream #27595: opening a pull request on a host paused by a rate limit failed without sending
   # a request; the reads behind an opened pull request now skip the pause.
-  @backlog @mc
+  @mc
   Scenario: A pull request opened while its host is rate-limited still loads
     Given the MC paused its reads of Bitbucket after a rate limit
     When the user opens a pull request on Bitbucket
@@ -4087,6 +4086,7 @@ Feature: Reviewing a pull request
     Then the link opens the destination from the first matching definition in the full text
 
   # Upstream #29784: review guides work for checkouts whose SSH remote is not the web host.
+  # Left for the MC: it writes no review guides yet.
   @backlog @mc @shared
   Scenario: Forgejo review guides recognize a separate SSH host
     Given a project's SSH remote and resolved Forgejo web address use different hosts

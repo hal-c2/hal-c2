@@ -7,9 +7,10 @@ import type { TuiTerminalState } from "../../../src/host/terminalState.ts";
 import { step } from "../../steps.ts";
 import { addThread, change, env, flush, threadNamed, ui } from "../environment.ts";
 import { thread } from "../fakeClient.ts";
-import { chooseCommand, listedTitles, runCommand, selectThread } from "../threadUi.ts";
+import { chooseCommand, fromMenu, listedTitles, runCommand, selectThread } from "../threadUi.ts";
 import { hostState, recorded } from "../threadWorld.ts";
-import { pressKey, settle, typeText, type World } from "../world.ts";
+import { pressKey, settle, snapshot, typeText, type World } from "../world.ts";
+import { chooseInPicker, select } from "./controls.steps.ts";
 import { chooseArchived, openArchive } from "./slice-threads.steps.ts";
 import type { ThreadsWorld } from "./threads.steps.ts";
 
@@ -135,6 +136,74 @@ step("the side chat's draft is cleared", async (ctx: DeletionWorld) => {
 
 step("its staged attachment is released", (ctx: World) => {
   expect(recorded(ctx, "discardUpload").map(([, id]) => id)).toEqual(["pending-1"]);
+});
+
+// --- its worktree -----------------------------------------------------------------------------
+
+step("only a thread and its side chats occupy a worktree", async (ctx: DeletionWorld) => {
+  await ui(ctx);
+  const tree = { worktreePath: "/work/trees/spike", branch: "spike" };
+  change(ctx, () => {
+    const { id } = addThread(ctx, "Old spike", tree);
+    const lineage = { rootThreadId: id, parentThreadId: id, relationshipToParent: "fork" } as const;
+    addThread(ctx, "Why clamp?", { ...tree, lineage: { ...lineage, sideChat: true } });
+    // A fork is a thread of its own: it keeps the worktree it shares.
+    addThread(ctx, "Other way", { ...tree, worktreePath: "/work/trees/spike/", lineage });
+    addThread(ctx, "Next idea", { worktreePath: "/work/trees/idea" });
+    addThread(ctx, "Last idea", { worktreePath: "/work/trees/last" });
+    addThread(ctx, "Docs");
+  });
+  await flush(ctx);
+});
+
+const deleteFromMenu = async (ctx: World, title: string) => {
+  await fromMenu(ctx, title, "Delete");
+  await pressKey(ctx, "y");
+  await flush(ctx);
+};
+
+step("the user deletes the parent thread", async (ctx: DeletionWorld) => {
+  // While the fork works there nothing is asked, though it writes the folder another way.
+  await deleteFromMenu(ctx, "Other way");
+  expect(select(ctx).open).toBe(false);
+  // Nor by a client whose MC removes such worktrees itself, in every project or in this one.
+  const { settings } = await ctx.fake!.client.getServerConfig();
+  const [project] = env(ctx).projects;
+  const rules = { ...settings.storageCleanup, worktreeOnDelete: true };
+  const own = { worktreeCleanup: { mode: "custom", rules } };
+  const asked: unknown[][] = [];
+  const read = ctx.fake!.override("getServerConfig", async (...args) => {
+    asked.push(args);
+    return { settings: { ...settings, storageCleanup: rules } } as never;
+  });
+  await deleteFromMenu(ctx, "Next idea");
+  expect(select(ctx).open).toBe(false);
+  ctx.fake!.override("getServerConfig", async (...args) => {
+    asked.push(args);
+    return { settings: { ...settings, projectSettingsOverrides: { [project!.id]: own } } } as never;
+  });
+  await deleteFromMenu(ctx, "Last idea");
+  expect(select(ctx).open).toBe(false);
+  // The project's own machine is asked, whichever one this is.
+  const theirs = [project!.workspaceRoot, project!.id];
+  expect(asked).toEqual([theirs, theirs]);
+  ctx.fake!.override("getServerConfig", read);
+  await deleteFromMenu(ctx, "Old spike");
+});
+
+step("the user can choose whether to remove the worktree", async (ctx: DeletionWorld) => {
+  expect(select(ctx)).toMatchObject({ open: true, title: "Remove its worktree too?", index: 0 });
+  expect(await snapshot(ctx)).toContain("/work/trees/spike");
+  expect(select(ctx).options.map(({ label }) => label)).toEqual([
+    "Keep the worktree",
+    "Remove the worktree",
+  ]);
+  expect(recorded(ctx, "removeWorktree")).toEqual([]);
+  await chooseInPicker(ctx, "Remove the worktree");
+  const [project] = env(ctx).projects;
+  expect(recorded(ctx, "removeWorktree")).toEqual([
+    [project!.workspaceRoot, "/work/trees/spike", project!.id],
+  ]);
 });
 
 // --- What opens in its place ----------------------------------------------------------------

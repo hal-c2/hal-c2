@@ -712,7 +712,9 @@ defmodule HalC2.Subprocess.Orphans do
     # So a supervisor's shutdown runs `terminate/2`.
     Process.flag(:trap_exit, true)
 
-    owner = Keyword.get(opts, :owner, &own_identity/0)
+    # No owner is this MC's own (`read_owner/1`): a stored anonymous fun would
+    # point into the code a hot load purges.
+    owner = Keyword.get(opts, :owner)
 
     # Tracking still on is a restart inside this MC, after a crash: a program may be
     # being recorded right now, so its record's `.tmp` is not this reap's to drop.
@@ -728,8 +730,22 @@ defmodule HalC2.Subprocess.Orphans do
     %{"pid" => pid, "started" => started(pid)}
   end
 
+  defp read_owner(nil), do: own_identity()
   defp read_owner(owner) when is_function(owner), do: owner.()
   defp read_owner(owner), do: owner
+
+  # A state from before the owner had a default holds an anonymous fun of the
+  # code this load purges; calling it would crash the server. An owner given as
+  # a value is no fun and is kept as it is.
+  @impl true
+  def code_change(_old, state, _extra) do
+    owner =
+      if is_function(state[:owner]),
+        do: HalC2.Upgrade.kept_fun(state.owner),
+        else: state[:owner]
+
+    {:ok, Map.put(state, :owner, owner)}
+  end
 
   # Nothing short of a restart of the MC finds a scope `scope_unmarked/1` refused for.
   defp set_up(owner, restart?) do

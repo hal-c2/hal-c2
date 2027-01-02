@@ -875,10 +875,26 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
   step "{string} is sent to Codex in {string} mode", %{args: [text, mode]} = context do
     [id] = context.queued
     World.await_state(context, context.thread, &(&1.entities["run"][id]["status"] == "completed"))
-    # A message that named no mode leaves none on its run.
-    assert run(context, id)["interactionMode"] in [nil, mode]
+    assert run(context, id)["interactionMode"] == mode
     assert [_first, turn] = World.codex_requests(context, "turn/start")
     assert JSON.encode!(turn["input"]) =~ text
+    assert turn["collaborationMode"]["mode"] == mode
+    context
+  end
+
+  step "{string} is in {string} mode with a running turn on {string} whose message named no mode",
+       %{args: [thread, mode, provider]} = context do
+    context
+    |> World.patch_thread(thread, %{"interactionMode" => mode})
+    |> provider_turn(thread, provider)
+  end
+
+  # What the turn's agent may do, and what Codex was asked for.
+  step "the running turn still works in {string} mode", %{args: [mode]} = context do
+    thread = World.thread(context, context.thread)
+    assert HalC2.Mcp.Tools.in_turn(thread)["interactionMode"] == mode
+    assert run(context, context.running)["interactionMode"] == mode
+    assert [turn] = World.codex_requests(context, "turn/start")
     assert turn["collaborationMode"]["mode"] == mode
     context
   end

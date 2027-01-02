@@ -36,6 +36,7 @@
 //! which know which store a key is in and its default. Failures are toasted.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -115,7 +116,7 @@ static ROWS: &[Row] = rows![
     "nativeSubagents", false, "provider";
     "idleCompaction", false, "onReturn";
     "enableProviderUpdateChecks", false, true;
-    "continueThreadsAfterServerUpdate", false, false;
+    "continueThreadsAfterServerUpdate", false, true;
     "keepAwakeWhileAgentsWork", false, true;
     "newWorktreesStartFromOrigin", false, true;
     "addProjectBaseDirectory", false, "";
@@ -274,6 +275,11 @@ struct State {
     /// Bumped by every read and save; a read's answer lands only if
     /// nothing was read or saved since it was asked.
     generation: u64,
+    /// A change of the MC's document is being saved, and the ones made
+    /// since, which wait for it: one still trying while a later one saved
+    /// would put its older value back.
+    saving: bool,
+    waiting: VecDeque<(Edit, Done)>,
     config: Map,
     themes: Vec<Json>,
     device_path: Option<PathBuf>,
@@ -696,6 +702,9 @@ impl Settings {
 
     fn read(&self, engine: &Engine, then: Option<Then>) {
         let Some(mc) = controller::mc(engine) else {
+            if let Some(then) = then {
+                then(engine);
+            }
             return;
         };
         let generation = {
@@ -757,13 +766,45 @@ impl Settings {
 
     /// Applies `edit` to the MC's document and saves it; `done` says how it
     /// went. A stale save re-reads and applies `edit` again, a few times.
+    /// Changes save one at a time, in the order they were made; a later one
+    /// starts once the one before it has ended, saved or not. Every save
+    /// ends: the MC answers a call within its own limit, and a lost
+    /// connection fails the calls it carried.
     pub fn change(
         &self,
         engine: &Engine,
         edit: impl Fn(&Map) -> Map + 'static,
         done: impl FnOnce(&Engine, Option<String>) + 'static,
     ) {
-        self.attempt(engine, Rc::new(edit), Box::new(done), STALE_RETRIES);
+        let (edit, done): (Edit, Done) = (Rc::new(edit), Box::new(done));
+        {
+            let mut s = self.0.state.borrow_mut();
+            if s.saving {
+                s.waiting.push_back((edit, done));
+                return;
+            }
+            s.saving = true;
+        }
+        self.save_one(engine, edit, done);
+    }
+
+    /// Runs a change, and when it has ended the next one waiting.
+    fn save_one(&self, engine: &Engine, edit: Edit, done: Done) {
+        let me = self.clone();
+        let ended: Done = Box::new(move |engine, error| {
+            // It may change a setting again, which waits its turn.
+            done(engine, error);
+            let next = {
+                let mut s = me.0.state.borrow_mut();
+                let next = s.waiting.pop_front();
+                s.saving = next.is_some();
+                next
+            };
+            if let Some((edit, done)) = next {
+                me.save_one(engine, edit, done);
+            }
+        });
+        self.attempt(engine, edit, ended, STALE_RETRIES);
     }
 
     fn attempt(&self, engine: &Engine, edit: Edit, done: Done, retries: u32) {
@@ -823,15 +864,19 @@ impl Settings {
                         return;
                     }
                 };
-                // A read overtaken by this save is dropped; this is newer.
+                // A read overtaken by this save is dropped; this is newer. A
+                // read asked since (the MC pushes a save before it answers
+                // it) is still to come: the next change is judged on this
+                // document until it does.
                 let landed = {
                     let mut s = me.0.state.borrow_mut();
-                    let landed = generation == s.generation;
+                    let version = answer
+                        .get("version")
+                        .and_then(Json::as_i64)
+                        .unwrap_or(version + 1);
+                    let landed = generation == s.generation || (s.ready && version > s.version);
                     if landed {
-                        s.version = answer
-                            .get("version")
-                            .and_then(Json::as_i64)
-                            .unwrap_or(s.version + 1);
+                        s.version = version;
                         s.settings = next;
                         s.error.clear();
                     }

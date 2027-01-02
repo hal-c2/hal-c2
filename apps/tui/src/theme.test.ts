@@ -6,13 +6,62 @@ import type { TuiThreadShell as OrchestrationThreadShell } from "./orchestration
 import {
   ansi,
   createTuiSyntaxStyle,
+  readableColour,
   relativeTime,
   resolveProjectStatus,
   resolveThreadStatus,
+  setColourTheme,
   statusGlyphColor,
   threadStatusChangesAt,
   threadStatusText,
+  THEME,
 } from "./theme.ts";
+
+describe("a colour that is not the theme's", () => {
+  type Rgb = readonly number[];
+  const luminance = (rgb: Rgb) => {
+    const [r, g, b] = rgb
+      .slice(0, 3)
+      .map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+  };
+  const contrast = (a: Rgb, b: Rgb) => {
+    const [low, high] = [luminance(a), luminance(b)].toSorted((x, y) => x - y);
+    return (high! + 0.05) / (low! + 0.05);
+  };
+  const ACCENTS = ["#000080", "#2563eb", "#d97757", "#ffff00", "#111111", "#fafafa"];
+
+  it("reads on the theme's background, and on black and white where that is not known", () => {
+    try {
+      for (const accent of ACCENTS) {
+        setColourTheme("terminal");
+        const colour = readableColour(accent)!.toInts();
+        expect(contrast(colour, [0, 0, 0])).toBeGreaterThan(4.2);
+        expect(contrast(colour, [255, 255, 255])).toBeGreaterThan(4.2);
+        for (const theme of ["solarized", "gruvbox"] as const) {
+          setColourTheme(theme);
+          expect(
+            contrast(readableColour(accent)!.toInts(), THEME.bg.toInts()),
+            `${accent} on ${theme}`,
+          ).toBeGreaterThanOrEqual(4.4);
+        }
+      }
+    } finally {
+      setColourTheme("terminal");
+    }
+  });
+
+  it("is none when it is no colour, or the terminal shows none", () => {
+    expect(readableColour("teal-ish")).toBeNull();
+    expect(readableColour(undefined)).toBeNull();
+    try {
+      setColourTheme("none");
+      expect(readableColour("#2563eb")).toBeNull();
+    } finally {
+      setColourTheme("terminal");
+    }
+  });
+});
 
 /** Minimal thread-shell fixture — only the fields the status resolvers read. */
 const tshell = (over: Partial<OrchestrationThreadShell>): OrchestrationThreadShell =>
@@ -69,6 +118,13 @@ describe("resolveThreadStatus", () => {
     );
     expect(status.key).toBe("pending-approval");
     expect(status.color).toBe("red");
+  });
+
+  it("Given its machine is offline, then that is all it says, whatever it did last", () => {
+    const status = resolveThreadStatus(
+      tshell({ offline: true, hasPendingApprovals: true, session: { status: "running" } as never }),
+    );
+    expect([status.key, status.label]).toEqual(["offline", "offline"]);
   });
 
   it("Given awaiting input (no approval), then it resolves to awaiting-input", () => {

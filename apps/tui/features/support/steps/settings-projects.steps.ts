@@ -44,6 +44,8 @@ step(
       current: true,
       removable: false,
       extendable: false,
+      learned: [],
+      origins: [`https://${first}`],
     };
     const environments = { list: async () => [here] } as unknown as Environments;
     ctx.hostOptions = { ...ctx.hostOptions, environments };

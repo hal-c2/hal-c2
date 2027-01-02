@@ -19,7 +19,9 @@ import {
   type TuiRuntime,
 } from "../connection.ts";
 import { LEADER_ACTIONS } from "../keymap.ts";
+import { REPORT_ANSWER_MS } from "./clientActivity.ts";
 import { createHost } from "./host.ts";
+import { memoryMutedThreads } from "./mutedThreads.ts";
 
 const NOW = "2026-07-14T00:00:00.000Z";
 
@@ -247,7 +249,9 @@ describe("createHost", () => {
       emitThread(thread());
       host.dispatch("link.open", { url: "hal-c2://thread/env-other/t9" });
       expect(get("status")).toEqual({ kind: "busy", text: "Looking for the thread…" });
-      const waiting = () => timers.filter((timer) => !timer.cancelled);
+      // The report of what the user looks at waits for its own answer.
+      const waiting = () =>
+        timers.filter((timer) => !timer.cancelled && timer.ms !== REPORT_ANSWER_MS);
       expect(waiting()).toHaveLength(1);
       return { ...started, answer, waiting };
     };
@@ -664,6 +668,103 @@ describe("sandboxed composer", () => {
     connect();
     await host.idle();
     expect(get("composer").sandboxed).toBe(false);
+    host.destroy();
+  });
+});
+
+describe("removing a machine from the cluster", () => {
+  it("forgets which of its project sections were open, once the MC has removed it", async () => {
+    const sections = memoryMutedThreads(["env2:p1", "env3:p1"]);
+    const { host, connect, override } = boot(140, { projectSections: sections });
+    connect();
+    await host.idle();
+    override("clusterRemove", async () => {
+      throw new Error("The machine could not be reached.");
+    });
+    host.dispatch("cluster.remove", { id: "env2" });
+    await host.idle();
+    expect(sections.load()).toEqual(["env2:p1", "env3:p1"]);
+    override("clusterRemove", async () => ({ clustered: true, members: [] }) as never);
+    host.dispatch("cluster.remove", { id: "env2" });
+    await host.idle();
+    expect(sections.load()).toEqual(["env3:p1"]);
+    host.destroy();
+  });
+});
+
+describe("switching a machine of the cluster off", () => {
+  const member = (off?: boolean) => ({
+    id: "env2",
+    label: "server",
+    addresses: [],
+    connected: true,
+    ...(off === undefined ? {} : { off }),
+  });
+  const offered = (get: ReturnType<typeof boot>["get"]) =>
+    (get("palette").commands as Array<{ title: string }>)
+      .map(({ title }) => title)
+      .filter((title) => title.startsWith("Switch server"));
+
+  it("offers the way there and back, and says why it failed", async () => {
+    const { host, connect, get, cluster, override } = boot();
+    cluster.members = [member(false)];
+    connect();
+    await host.idle();
+    host.dispatch("palette.open");
+    expect(offered(get)).toEqual(["Switch server off"]);
+    host.dispatch("cluster.switch", { id: "env2", on: false });
+    await host.idle();
+    expect(get("status").text).toBe("Switched server off.");
+    expect(offered(get)).toEqual(["Switch server on"]);
+    override("clusterSwitch", async () => {
+      throw new Error("The machine could not be reached.");
+    });
+    host.dispatch("cluster.switch", { id: "env2", on: true });
+    await host.idle();
+    expect(get("status")).toMatchObject({
+      kind: "error",
+      text: "Switch on failed: The machine could not be reached.",
+    });
+    expect(offered(get)).toEqual(["Switch server on"]);
+    host.destroy();
+  });
+
+  it("offers nothing where the MC is from before it", async () => {
+    const { host, connect, get, cluster } = boot();
+    cluster.members = [member()];
+    connect();
+    await host.idle();
+    host.dispatch("palette.open");
+    expect(offered(get)).toEqual([]);
+    host.destroy();
+  });
+
+  it("keeps the machine on while a new thread is being written there", async () => {
+    const { host, connect, emitShell, get, cluster, calls } = boot();
+    cluster.members = [member(false)];
+    connect();
+    const there = {
+      ...project,
+      id: "env2:p1",
+      title: "shop",
+      machine: "server",
+      machineId: "env2",
+    };
+    emitShell(
+      Object.assign(shell([], [there] as never), {
+        machines: [
+          { id: "env1", label: "laptop", online: true },
+          { id: "env2", label: "server", online: true },
+        ],
+      }),
+    );
+    await host.idle();
+    host.dispatch("thread.new", { projectKey: "local:env2:p1" });
+    host.dispatch("composer.text.set", { text: "half a thought" });
+    host.dispatch("cluster.switch", { id: "env2", on: false });
+    await host.idle();
+    expect(calls.filter(({ method }) => method === "clusterSwitch")).toEqual([]);
+    expect(get("status").text).toBe("Send or close the new thread you are writing there first.");
     host.destroy();
   });
 });

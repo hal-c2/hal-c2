@@ -5,6 +5,7 @@ import {
   type SnoozeOption,
   type SnoozeOptionDay,
   type TimestampFormat,
+  type OrchestrationV2ThreadShell,
 } from "@hal-c2/contracts";
 import * as DateTime from "effect/DateTime";
 
@@ -97,7 +98,7 @@ export interface ThreadSnoozeShell extends QueuedThreadShell {
   readonly snoozedAt?: string | null;
   readonly hasPendingApprovals: boolean;
   readonly hasPendingUserInput: boolean;
-  /** When the pending question was asked; without it the question counts as new. */
+  /** When the newest pending question was asked; without it the question counts as new. */
   readonly pendingUserInputAt?: string | null;
 }
 
@@ -116,6 +117,21 @@ function threadFailed(shell: QueuedThreadShell): boolean {
   if (latestRun !== null) return latestRun.state === "error" || latestRun.status === "failed";
   const runtime = shell.runtime ?? shell.session ?? null;
   return runtime?.status === "error" || runtime?.status === "failed";
+}
+
+type PendingRequestSummary = NonNullable<OrchestrationV2ThreadShell["pendingRuntimeRequest"]>;
+
+/**
+ * What a thread waits on the user for, newest first: its row names every request only when
+ * there are several, and an older MC's the newest alone. A provider's token refresh is a
+ * client's to answer. The MC's twin is `HalC2.Projection.Shell.user_requests/1`.
+ */
+export function userRequests(
+  row: Pick<OrchestrationV2ThreadShell, "pendingRuntimeRequest" | "pendingRuntimeRequests">,
+): ReadonlyArray<PendingRequestSummary> {
+  const newest = row.pendingRuntimeRequest;
+  const requests = row.pendingRuntimeRequests ?? (newest ? [newest] : []);
+  return requests.filter((request) => request.kind !== "auth_refresh");
 }
 
 /**
@@ -142,9 +158,8 @@ function questionSnoozedOver(shell: ThreadSnoozeShell): boolean {
  * thread reads active in the client while the MC keeps it shelved.
  */
 export function threadRaisedHandWhileSnoozed(shell: ThreadSnoozeShell): boolean {
-  if ((shell.hasPendingApprovals || shell.hasPendingUserInput) && !questionSnoozedOver(shell)) {
-    return true;
-  }
+  if (shell.hasPendingApprovals) return true;
+  if (shell.hasPendingUserInput && !questionSnoozedOver(shell)) return true;
   if (!threadFailed(shell)) return false;
   // A failure the user never snoozed over.
   if (shell.snoozedAt == null) return true;

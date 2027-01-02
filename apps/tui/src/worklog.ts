@@ -36,6 +36,8 @@ export interface WorkLogEntry {
   readonly statusLabel?: string;
   /** The thread a subagent works in; its row opens it. */
   readonly childThreadId?: string;
+  /** The model a subagent runs on, once it is known. */
+  readonly model?: string;
   /** The call as the MC sent it (a turn item), which a settled group's summary reads. */
   readonly item?: TurnItemRecord;
   // Internal lifecycle bookkeeping kept for collapsing consecutive updates.
@@ -284,6 +286,8 @@ function toEntry(activity: OrchestrationThreadActivity): MutableEntry {
   if (statusLabel) entry.statusLabel = statusLabel;
   const childThreadId = asTrimmedString(payload?.childThreadId);
   if (childThreadId) entry.childThreadId = childThreadId;
+  const model = asTrimmedString(payload?.model);
+  if (model) entry.model = model;
   const item = asRecord(payload?.turnItem);
   if (item) entry.item = item;
 

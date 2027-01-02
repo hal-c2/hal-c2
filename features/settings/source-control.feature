@@ -294,7 +294,7 @@ Feature: Source Control settings
     And the token is not written to the settings file
 
   # Upstream #27746: Bitbucket and GitCafe credentials can name a secret in a secret provider.
-  @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @mc @backlog-desktop @backlog-mobile
   Scenario Outline: A <host> credential can be a reference to a secret provider
     When the user sets the <host> <credential> to the reference "op://Work/<host>/token"
     Then the reference is saved and shown as written, not copied into the secret store
@@ -354,7 +354,7 @@ Feature: Source Control settings
 
   # Upstream #27756: a host's token had to be pasted in; teams keeping it in 1Password could not
   # read it from there.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A host's token can come from a secret provider
     Given the 1Password secret provider "Work" is set up
     When the user points the token for "github.com" at "op://vault/github/token" in "Work"
@@ -434,14 +434,14 @@ Feature: Source Control settings
     Then the repository and the pull request are created
 
   # Upstream #17901: host settings live on each host definition, with a GitCafe token
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A host's saved secret is never shown back
     Given the user saved a secret for a source control host
     When the user opens that host's settings on any client
     Then the field says a secret is saved without showing it
 
   # Upstream #17901: host settings live on each host definition, with a GitCafe token
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Removing a host's settings clears them
     Given a source control host has saved settings and a token
     When the user removes that host's settings

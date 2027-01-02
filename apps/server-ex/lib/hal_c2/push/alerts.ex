@@ -18,9 +18,12 @@ defmodule HalC2.Push.Alerts do
 
   A subagent has no row in a sidebar, so what it needs of the user is told as its
   starter's (`asking/2`), once for each request. How its work goes is its starter's
-  agent's to hear, and so is a question of its own.
+  agent's to hear, and so is a question of its own. A side chat has no row either and is
+  told of the same way, its questions too: they are the user's to answer. Its finished
+  turns are not told, as the user is there reading them.
   """
 
+  alias HalC2.Orchestration.SideChat
   alias HalC2.Projection.Shell
 
   @title_limit 120
@@ -40,6 +43,8 @@ defmodule HalC2.Push.Alerts do
   `environment_id` is its MC's, `project` its project's title.
   """
   def thread(environment_id, row, project) do
+    row = Shell.shown(row)
+
     if row["deletedAt"] == nil and row["movedTo"] == nil and not subagent?(row) do
       requests = Shell.user_requests(row)
       request = List.first(requests)
@@ -69,12 +74,14 @@ defmodule HalC2.Push.Alerts do
     end
   end
 
-  @doc "Whether `row` is a subagent's."
-  def subagent?(row), do: get_in(row, ["lineage", "relationshipToParent"]) == "subagent"
+  @doc "Whether `row` is told of as another thread's: a subagent's, or a side chat's."
+  def subagent?(row),
+    do: get_in(row, ["lineage", "relationshipToParent"]) == "subagent" or SideChat.side_chat?(row)
 
   @doc """
   Whether what the subagent of `row` waits on is the user's to give: an approval, or a
-  secret while it works. A question of its own goes to the agent that started it.
+  secret while it works. A question of its own goes to the agent that started it, but a
+  side chat's to the user.
   """
   def asks_user?(row), do: asked_of_user(row) != []
 
@@ -85,7 +92,8 @@ defmodule HalC2.Push.Alerts do
     else
       Enum.filter(
         Shell.user_requests(row),
-        &(&1["kind"] != "user_input" or (&1["secret"] == true and at_work?(row)))
+        &(&1["kind"] != "user_input" or SideChat.side_chat?(row) or
+            (&1["secret"] == true and at_work?(row)))
       )
     end
   end

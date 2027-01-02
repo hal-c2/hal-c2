@@ -991,5 +991,12 @@ defmodule HalC2.Subprocess.OrphansTest do
     end
   end
 
+  test "an upgrade replaces an owner fun of the old code with the default" do
+    assert {:ok, %{owner: nil}} = Orphans.code_change(nil, %{owner: fn -> %{} end}, [])
+
+    given = %{"pid" => 1, "started" => "then"}
+    assert {:ok, %{owner: ^given}} = Orphans.code_change(nil, %{owner: given}, [])
+  end
+
   defp await_zombie(pid, 0), do: flunk("#{pid} never became a zombie")
 end

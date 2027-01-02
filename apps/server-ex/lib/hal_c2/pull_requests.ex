@@ -23,6 +23,7 @@ defmodule HalC2.PullRequests do
   require Logger
 
   alias HalC2.GitHub.Limits
+  alias HalC2.Orchestration.SideChat
 
   alias HalC2.PullRequests.{
     Azure,
@@ -183,6 +184,14 @@ defmodule HalC2.PullRequests do
     labels: "This host cannot change the labels on a change request."
   }
 
+  @host_names %{
+    "github" => "GitHub",
+    "gitlab" => "GitLab",
+    "forgejo" => "Forgejo",
+    "azure-devops" => "Azure DevOps",
+    "bitbucket" => "Bitbucket"
+  }
+
   @methods %{
     "list" => :list,
     "listStats" => :list_stats,
@@ -238,6 +247,16 @@ defmodule HalC2.PullRequests do
       nil -> true
       id -> Process.whereis(HalC2.Plugins) == nil or HalC2.Plugins.running?(id)
     end
+  end
+
+  @doc """
+  Why `what` ("this cannot be done") does not happen on a host of kind `kind`, naming the
+  plugin to turn on, or nil while the plugin that serves it is on (`host_plugin_on?/1`).
+  """
+  def host_plugin_refusal(kind, what) do
+    if not host_plugin_on?(kind),
+      do:
+        "The #{@host_plugins[kind]} plugin is off, so #{what}. Turn it on in Settings › Plugins."
   end
 
   @doc """
@@ -470,7 +489,8 @@ defmodule HalC2.PullRequests do
                "entries" => listed(Enum.flat_map(batches, & &1.entries) ++ plugged.entries),
                "errors" =>
                  Enum.map(unreadable, &unreadable(&1, identities[&1.host])) ++
-                   Enum.flat_map(batches, & &1.errors) ++ plugged.errors,
+                   Enum.flat_map(batches, & &1.errors) ++
+                   plugged.errors ++ not_on_host(workspace, input),
                "truncated" => Enum.any?(batches, & &1.truncated),
                "nextCursors" => for(b <- batches, b.next, into: %{}, do: {b.key, b.next})
              })}
@@ -591,7 +611,7 @@ defmodule HalC2.PullRequests do
 
     read = fn ->
       with {:ok, %{items: items}} = read <- Hosts.list(project, asked) do
-        if project.kind == "gitlab", do: ViewedMarks.forget_finished(project, items)
+        if ViewedMarks.keeps?(project.kind), do: ViewedMarks.forget_finished(project, items)
         read
       end
     end
@@ -1303,11 +1323,8 @@ defmodule HalC2.PullRequests do
           "github" ->
             observed(project, ctx.number, Map.merge(detail, raw["summary"]), at, reads)
 
-          "gitlab" ->
-            ViewedMarks.forget_finished(project, [detail])
-
-          _ ->
-            :ok
+          kind ->
+            if ViewedMarks.keeps?(kind), do: ViewedMarks.forget_finished(project, [detail])
         end
 
         HalC2.PullRequests.Sync.seen([
@@ -1331,6 +1348,7 @@ defmodule HalC2.PullRequests do
            Reads.forget_kinds(project.host, project.repository, ctx.number, [
              :diff,
              :files_viewed,
+             :versions,
              :breakdown
            ])
 
@@ -1408,7 +1426,10 @@ defmodule HalC2.PullRequests do
               {:ok, preview} ->
                 preview = preview_fields(preview, project)
                 Held.put_preview(key, preview, read_at, token)
-                if project.kind == "gitlab", do: ViewedMarks.forget_finished(project, [preview])
+
+                if ViewedMarks.keeps?(project.kind),
+                  do: ViewedMarks.forget_finished(project, [preview])
+
                 {:ok, preview}
 
               {:error, {:rate_limited, detail}} ->
@@ -1451,8 +1472,8 @@ defmodule HalC2.PullRequests do
   defp lower(nil), do: ""
   defp lower(text), do: String.downcase(text)
 
-  # Milliseconds since the epoch; `:pull_requests_clock` stands in for the system clock.
-  defp now, do: (Application.get_env(:hal_c2, :pull_requests_clock) || (&system_ms/0)).()
+  @doc "Milliseconds since the epoch; `:pull_requests_clock` stands in for the system clock."
+  def now, do: (Application.get_env(:hal_c2, :pull_requests_clock) || (&system_ms/0)).()
 
   defp system_ms, do: System.system_time(:millisecond)
 
@@ -1493,9 +1514,10 @@ defmodule HalC2.PullRequests do
           %{kind: "gitlab"} = project, ctx -> GitLab.activity(project, ctx.number)
           %{kind: "azure-devops"} = project, ctx -> Azure.activity(project, ctx.number)
           %{kind: "forgejo"}, ctx -> Forgejo.conversation(ctx)
+          %{kind: "bitbucket"} = project, ctx -> Bitbucket.activity(project, ctx.number)
           _project, ctx -> GitHub.activity(ctx)
         end,
-        ["github", "gitlab", "azure-devops", "forgejo"]
+        ["github", "gitlab", "azure-devops", "forgejo", "bitbucket"]
       )
 
   @doc """
@@ -1594,7 +1616,7 @@ defmodule HalC2.PullRequests do
   defp file_lines(%{kind: "azure-devops"}, _ctx), do: {:ok, [], nil}
   defp file_lines(_project, ctx), do: GitHub.file_lines(ctx)
 
-  # GitHub keeps a reader's viewed marks; for GitLab, which keeps none, this environment
+  # GitHub keeps a reader's viewed marks; for a host that keeps none, this environment
   # does (`HalC2.PullRequests.ViewedMarks`).
   def files_viewed(ref),
     do:
@@ -1602,15 +1624,17 @@ defmodule HalC2.PullRequests do
         ref,
         "filesViewed",
         fn project, ctx ->
+          project = keyed(project)
+
           answer(
             remembered(project, ctx.number, :files_viewed, @detail_ttl, ref, fn ->
-              if project.kind == "gitlab",
-                do: ViewedMarks.files_viewed(project, ctx.number),
+              if ViewedMarks.keeps?(project.kind),
+                do: ViewedMarks.files_viewed(project, ctx.number, versions(project, ctx.number)),
                 else: GitHub.files_viewed(ctx)
             end)
           )
         end,
-        ["github", "gitlab"]
+        ["github", "gitlab", "bitbucket"]
       )
 
   @doc """
@@ -1630,17 +1654,24 @@ defmodule HalC2.PullRequests do
         "setFilesViewed",
         fn project, ctx ->
           try do
-            if project.kind == "gitlab",
-              do: ViewedMarks.set_files_viewed(project, ctx.number, files, seen),
-              else: GitHub.set_files_viewed(ctx, files, seen)
+            if ViewedMarks.keeps?(project.kind) do
+              project = keyed(project)
+              memory = versions(project, ctx.number)
+              ViewedMarks.set_files_viewed(project, ctx.number, files, seen, memory)
+            else
+              GitHub.set_files_viewed(ctx, files, seen)
+            end
           after
             Reads.forget_kinds(project.host, project.repository, ctx.number, [:files_viewed])
           end
         end,
-        ["github", "gitlab"]
+        ["github", "gitlab", "bitbucket"]
       )
     end)
   end
+
+  # Where `ViewedMarks` remembers the versions of the pull request's files.
+  defp versions(project, number), do: {reads_key(project, number, :versions), now()}
 
   # `fun.(seen)` with the commit the client was shown, nil when it named none.
   defp naming_commit(input, operation, fun) do
@@ -1669,12 +1700,13 @@ defmodule HalC2.PullRequests do
             case project.kind do
               "gitlab" -> GitLab.diff(project, ctx.number, cursor, commit)
               "azure-devops" -> Azure.diff(project, ctx.number, cursor, commit)
+              "bitbucket" -> Bitbucket.diff(project, ctx.number, cursor, commit)
               _ -> GitHub.diff(ctx, cursor, commit)
             end
           end)
         )
       end,
-      ["github", "gitlab", "azure-devops"]
+      ["github", "gitlab", "azure-devops", "bitbucket"]
     )
   end
 
@@ -2797,7 +2829,7 @@ defmodule HalC2.PullRequests do
     threads =
       for {{_mc, _}, {"thread", row}} <-
             HalC2.Shell.query(mc: :local, kind: "thread", present: "pullRequests"),
-          host != nil and row["deletedAt"] == nil,
+          host != nil and row["deletedAt"] == nil and not SideChat.side_chat?(row),
           Enum.any?(all_links(row), &linked?(&1, host, repository, ref["number"])) do
         row
       end
@@ -2916,17 +2948,61 @@ defmodule HalC2.PullRequests do
       Enum.reject(@public_hosts, fn public -> Enum.any?(projects, &(&1.host == public.host)) end)
   end
 
-  # Worktrees of one repository are separate projects; each repository is read once.
+  # Worktrees of one repository are separate projects; each repository is read once. The host
+  # is a project's as `providers` names it, without the port of its server, or that server.
   defp workspace(input) do
-    host = input["host"] && String.downcase(input["host"])
+    host = asked_host(input["host"])
 
-    projects()
-    |> Enum.filter(fn p ->
-      (input["projectId"] == nil or p.id == input["projectId"]) and
-        (input["projectIds"] == nil or p.id in input["projectIds"]) and
-        (host == nil or p.host == host)
-    end)
+    for(
+      p <- projects(),
+      asked_for?(p, input),
+      host == nil or p.host == host or on_host?(p, host),
+      do: on_server(p, host)
+    )
     |> Enum.uniq_by(&key/1)
+  end
+
+  defp asked_for?(project, input) do
+    (input["projectId"] == nil or project.id == input["projectId"]) and
+      (input["projectIds"] == nil or project.id in input["projectIds"])
+  end
+
+  # The one project a listing asked for, when that left nothing to list because it is not on
+  # the host asked for with it: an empty answer would read as a repository without pull
+  # requests. One that `projectIds` leaves out is another connection's to tell of.
+  defp not_on_host([], %{"projectId" => id, "host" => host} = input)
+       when is_binary(id) and is_binary(host) do
+    with %{} = project <- Enum.find(projects(), &asked_for?(&1, input)),
+         said when said != nil <- no_remote(project, asked_host(host)) do
+      [%{error(project, said, said) | "message" => said}]
+    else
+      _ -> []
+    end
+  end
+
+  defp not_on_host(_workspace, _input), do: []
+
+  # A host as a client names it, in the one spelling it is compared and shown in.
+  defp asked_host(nil), do: nil
+  defp asked_host(host), do: host |> String.trim() |> String.downcase()
+
+  # Why nothing on `host` can be read through `project`, or through any project when nil. Nil
+  # for a host whose name does not tell its kind. The host is named itself where its kind
+  # would not tell it from a server the project, or another one, is on.
+  defp no_remote(project, host) do
+    kind = host_kind(host)
+
+    if name = @host_names[kind] do
+      name = if project && project.kind != kind, do: name, else: host
+      missing = "No #{name} repository remote was detected for "
+
+      if project,
+        do:
+          missing <>
+            "#{project.title}, whose remote is on #{web_authority(project) || project.host}. " <>
+            "Use a project cloned from #{name}, or point this one's origin there.",
+        else: missing <> "any project on this machine. Add a project cloned from #{name}."
+    end
   end
 
   # How a listing tells repositories apart: the same `owner/repo` can live on two hosts.
@@ -3256,7 +3332,7 @@ defmodule HalC2.PullRequests do
   defp project_for(ref, kinds, all) do
     own = Enum.find(all, &(&1.id == ref["projectId"]))
     repository = String.trim(ref["repository"] || "")
-    host = ref["host"] && ref["host"] |> String.trim() |> String.downcase()
+    host = asked_host(ref["host"])
 
     project =
       cond do
@@ -3283,21 +3359,19 @@ defmodule HalC2.PullRequests do
             nil ->
               if ref["expectedAccountId"],
                 do: unverified(nil),
-                else: unavailable("provider-unsupported", nil)
+                else: unavailable("provider-unsupported", nil, no_remote(own, host))
           end
       end
 
     with {:ok, project} <- project do
+      off = host_plugin_refusal(project.kind, "this host's pull requests cannot be browsed")
+
       cond do
         project.kind not in kinds ->
           unavailable("provider-unsupported", project.kind)
 
-        not host_plugin_on?(project.kind) ->
-          unavailable(
-            "provider-unsupported",
-            project.kind,
-            "The #{@host_plugins[project.kind]} plugin is off, so this host's pull requests cannot be browsed. Turn it on in Settings › Plugins."
-          )
+        off ->
+          unavailable("provider-unsupported", project.kind, off)
 
         project.kind == "github" and
             not Regex.match?(~r/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/, project.repository) ->

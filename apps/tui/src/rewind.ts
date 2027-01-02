@@ -1,5 +1,6 @@
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS, type OrchestrationThread } from "@hal-c2/contracts";
 
+import type { TuiThreadExtras } from "./orchestrationV2Adapter.ts";
 import { isWorking, revertableCheckpoints } from "./timeline.ts";
 
 // "Edit from here": rewind the conversation to before one of the user's
@@ -19,7 +20,7 @@ export interface RewindPoint {
     readonly name: string;
     readonly mimeType: string;
   }>;
-  /** The checkpoint the rewind goes back to; null before the first turn finished. */
+  /** The turn the rewind goes back to the end of, 0 for the thread's start; null for nowhere. */
   readonly turnCount: number | null;
 }
 
@@ -36,8 +37,15 @@ export const REWIND_REFUSALS = {
 export const rewindableMessages = (detail: OrchestrationThread): Message[] =>
   detail.messages.filter((message) => message.role === "user" && !message.streaming);
 
-/** Where editing from `messageId` goes back to, or null when the message is not shown. */
-export function rewindPoint(detail: OrchestrationThread, messageId: string): RewindPoint | null {
+/**
+ * Where editing from `messageId` goes back to, or null when the message is not shown. `whole`: the
+ * thread's older turns are all loaded, so the first message shown is its first.
+ */
+export function rewindPoint(
+  detail: OrchestrationThread & Pick<TuiThreadExtras, "rewindsToStart">,
+  messageId: string,
+  whole: boolean,
+): RewindPoint | null {
   const messages = rewindableMessages(detail);
   const index = messages.findIndex((message) => message.id === messageId);
   const message = messages[index];
@@ -63,7 +71,7 @@ export function rewindPoint(detail: OrchestrationThread, messageId: string): Rew
       name: attachment.name,
       mimeType: attachment.mimeType,
     })),
-    turnCount: before,
+    turnCount: before ?? (whole && index === 0 && detail.rewindsToStart ? 0 : null),
   };
 }
 

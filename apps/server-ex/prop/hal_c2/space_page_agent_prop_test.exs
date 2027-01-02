@@ -38,6 +38,8 @@ defmodule HalC2.SpacePageAgentPropTest do
   - the reconciliation finishes a stop a crash cut short: a run the restart put back in the
     queue is cancelled, and a thread said to be about to go on is no exception;
   - a dismissal is refused while the agent is at work;
+  - a stop or a dismissal naming an ask leaves any other alone, and a stop naming one
+    that is over is refused;
   - deleting a page for good takes its agent with it.
   """
 
@@ -54,6 +56,8 @@ defmodule HalC2.SpacePageAgentPropTest do
   # d1 is a slide deck, which has its agent as a page has.
   @pages ~w(p1 p2 d1)
   @active ~w(running stopping)
+  # The ask a stop or a dismissal names: none, the page's own or one before it.
+  @named [:whichever, :shown, :earlier]
   @background_item "background-command"
   @ended %{"completed" => "completed", "failed" => "failed", "interrupted" => "stopped"}
   # A one-pixel PNG, as a client sends an image inline.
@@ -149,8 +153,8 @@ defmodule HalC2.SpacePageAgentPropTest do
             {4, {:call, __MODULE__, :end_run, [elements(pages), elements(Map.keys(@ended))]}},
             {2, {:call, __MODULE__, :report_running, [elements(pages)]}},
             {2, {:call, __MODULE__, :report_old, [elements(pages)]}},
-            {3, {:call, __MODULE__, :stop, [elements(pages)]}},
-            {3, {:call, __MODULE__, :dismiss, [elements(pages)]}},
+            {4, {:call, __MODULE__, :stop, [elements(pages), elements(@named)]}},
+            {4, {:call, __MODULE__, :dismiss, [elements(pages), elements(@named)]}},
             {1, {:call, __MODULE__, :trash, [elements(pages)]}},
             {1, {:call, __MODULE__, :restore, [elements(pages)]}},
             {1, {:call, __MODULE__, :delete, [elements(pages)]}}
@@ -359,10 +363,14 @@ defmodule HalC2.SpacePageAgentPropTest do
 
   # A fake run goes on until `end_run` ends it, as one a provider is slow to stop would. A
   # stop of an agent with nothing left to do settles it at once.
-  defp step(s, :stop, [name]) do
+  defp step(s, :stop, [name, named]) do
     case s.pages[name] do
       %{agent: nil} ->
         {:not_found, s, 0}
+
+      %{agent: %{status: status}}
+      when named == :earlier or (named == :shown and status not in @active) ->
+        {:invalid, s, 0}
 
       %{agent: %{status: "running"} = agent} = page ->
         stopping = %{agent | status: "stopping"}
@@ -379,9 +387,10 @@ defmodule HalC2.SpacePageAgentPropTest do
     end
   end
 
-  defp step(s, :dismiss, [name]) do
+  defp step(s, :dismiss, [name, named]) do
     case s.pages[name] do
       %{agent: nil} -> {:not_found, s, 0}
+      _ when named == :earlier -> {:invalid, s, 0}
       %{agent: %{status: status}} when status in @active -> {:invalid, s, 0}
       page -> {:ok, put(s, name, %{page | agent: nil}), 1}
     end
@@ -902,8 +911,21 @@ defmodule HalC2.SpacePageAgentPropTest do
   def report_running(name), do: act(fn _ -> PageAgent.report(thread(name)) end)
   def report_old(name), do: act(fn _ -> PageAgent.report(List.last(threads(name))) end)
 
-  def stop(name), do: act(fn space -> status(PageAgent.stop(space, id(name))) end)
-  def dismiss(name), do: act(fn space -> status(PageAgent.dismiss(space, id(name))) end)
+  def stop(name, named),
+    do: act(fn space -> status(PageAgent.stop(space, id(name), named(name, named))) end)
+
+  def dismiss(name, named),
+    do: act(fn space -> status(PageAgent.dismiss(space, id(name), named(name, named))) end)
+
+  defp named(_name, :whichever), do: nil
+
+  defp named(name, which) do
+    case {threads(name), which} do
+      {[shown | _], :shown} -> shown
+      {[_, _ | _] = asked, :earlier} -> List.last(asked)
+      _ -> "elsewhere"
+    end
+  end
 
   def trash(name),
     do: act(fn space -> status(on(name, space, &Space.trash_page/2, &Space.trash_deck/2)) end)

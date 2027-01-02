@@ -209,6 +209,21 @@ defmodule HalC2.ThreadDirectoriesTest do
       assert [%{thread_id: "t"}] = Directories.all()
     end
 
+    test "stays registered when the store takes no write", %{dir: dir} do
+      query_only = fn on ->
+        :sys.replace_state(HalC2.Store, fn state ->
+          :ok = Exqlite.Sqlite3.execute(state.db, "PRAGMA query_only = #{on}")
+          state
+        end)
+      end
+
+      query_only.("ON")
+      assert {:error, "it could not be saved"} = Directories.unregister("t", dir)
+      query_only.("OFF")
+      assert [%{path: ^dir}] = Directories.all()
+      assert {:ok, ^dir} = Directories.unregister("t", dir)
+    end
+
     test "can be taken back once a link is in its place", %{dir: dir, outside: outside} do
       File.rename!(dir, Path.join(outside, "moved"))
       File.ln_s!(Path.join(outside, "moved"), dir)

@@ -353,7 +353,7 @@ Feature: Connection health
     Then the user is told HAL-C2 on "leftbook" was too busy to answer
 
   # Upstream #22213: only stalls of 5 seconds or more, and only for 5 minutes after them.
-  @backlog @mc
+  @mc
   Scenario Outline: A host reports a freeze only when it was long and recent
     Given "leftbook" froze for <length> seconds <ago> minutes ago
     When a client reconnects to "leftbook"
@@ -695,7 +695,7 @@ Feature: Connection health
     And "server" was never saved as switched off
 
   # Upstream #15052: only the user's own choice keeps an environment off
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: An environment the user switched off stays off
     Given the user switched "server" off
     When "server" becomes reachable and compatible
@@ -788,7 +788,7 @@ Feature: Connection health
     Given "studio" has been unavailable for 20 seconds
     When the user chooses to disconnect it from the thread's notice
     Then "studio" is switched off in connections
-    And its threads are hidden
+    And the threads from "studio" are hidden
     And the user is taken to the home screen
 
   @desktop
@@ -942,7 +942,7 @@ Feature: Connection health
   # Upstream #34623: a route that timed out its reachability check still waited out a full
   # descriptor timeout after another route failed with a retryable error; Clerk token timeout
   # in the same PR applies only to Connect relay which HAL-C2 does not have.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: Reconnecting skips a silent unreachable route after a retryable route failure
     Given an environment has a direct route and a second route that stayed silent for its reachability check
     When the direct route fails with a retryable error during reconnect

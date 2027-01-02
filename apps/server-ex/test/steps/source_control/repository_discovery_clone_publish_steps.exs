@@ -1549,13 +1549,40 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
   # repository, so the clone runs git's real transport and progress.
   step "the user adds a project by cloning {string}", %{args: [url]} = context do
     bare = World.git_remote(context, World.git_repo(context, "shop"))
+    # A page's address too, down to its repository: git is never to ask the host for either.
+    repository = url |> String.split("/") |> Enum.take(5) |> Enum.join("/")
     Shared.put_env("GIT_CONFIG_COUNT", "1")
     Shared.put_env("GIT_CONFIG_KEY_0", "url.file://#{bare}.insteadOf")
-    Shared.put_env("GIT_CONFIG_VALUE_0", url)
+    Shared.put_env("GIT_CONFIG_VALUE_0", repository)
+    Shared.put_env("GIT_ALLOW_PROTOCOL", "file")
 
     context
     |> start_clone(%{"remoteUrl" => url})
     |> Map.put(:remote_url, url)
+  end
+
+  step "{string} is cloned", %{args: [repository]} = context do
+    id = context.clone_id
+    ended = await_clones(&(clone(&1, id)["phase"] in ["done", "failed", "cancelled"]))
+    assert %{"phase" => "done"} = clone(ended, id)
+    assert World.git!(context.dest, ~w(config remote.origin.url)) == repository
+    assert File.exists?(Path.join(context.dest, "README.md"))
+    context
+  end
+
+  # The client suggests it before the MC is asked, from the address the user gave.
+  step "the suggested folder is named {string}", %{args: [folder]} = context do
+    helper =
+      Path.expand("../../../../../packages/client-runtime/src/operations/projects.ts", __DIR__)
+
+    script =
+      "import(process.argv[1]).then((m) => console.log(m.getCloneDirectoryName(process.argv[2])))"
+
+    {out, status} =
+      System.cmd("bun", ["-e", script, helper, context.remote_url], stderr_to_stdout: true)
+
+    assert {status, String.trim(out)} == {0, folder}
+    context
   end
 
   step "the project appears straight away", context do
@@ -2892,6 +2919,46 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     {base, log} = FakeHttp.start(routes)
     Shared.put_env("HAL_C2_FORGEJO_API_BASE_URL", base)
     Map.put(context, :forgejo, log)
+  end
+
+  # --- a checkout that is not on Bitbucket ---------------------------------------------------
+
+  step "the checkout {string} has only a remote that is not on Bitbucket",
+       %{args: [title]} = context do
+    context = World.create_project(context, title)
+    root = World.project(context, title).root
+    World.git!(root, ["remote", "add", "origin", "git@gitlab.com:acme/#{title}.git"])
+    context |> with_bitbucket_api(%{}) |> Map.put(:checkout, title)
+  end
+
+  # Both ways to ask for them: the checkout's list, and one by its number.
+  step "the user looks up its Bitbucket pull requests", context do
+    asked = %{
+      "projectId" => World.project(context, context.checkout).id,
+      "host" => "bitbucket.org"
+    }
+
+    {list, context} = World.call(context, "pullRequests.list", Map.put(asked, "state", "open"))
+    one = Map.merge(asked, %{"repository" => "acme/shop", "number" => 7})
+    {detail, context} = World.call(context, "pullRequests.detail", one)
+    Map.merge(context, %{list: list, detail: detail})
+  end
+
+  step "the user is told that no Bitbucket repository remote was detected for the checkout",
+       context do
+    assert {:ok, %{"entries" => [], "errors" => [%{"message" => listed}]}} = context.list
+
+    assert {:error, opened, %{"_tag" => "PullRequestUnavailableError"}} = context.detail
+
+    for told <- [listed, opened] do
+      assert told ==
+               "No Bitbucket repository remote was detected for #{context.checkout}, whose " <>
+                 "remote is on gitlab.com. Use a project cloned from Bitbucket, or point this " <>
+                 "one's origin there."
+    end
+
+    assert FakeHttp.requests(context.bitbucket) == []
+    context
   end
 
   # A project whose origin is acme/shop on bitbucket.org.

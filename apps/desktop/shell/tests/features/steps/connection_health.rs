@@ -3291,13 +3291,16 @@ fn register_computer(steps: &mut Steps) {
             )
         },
     );
-    steps.step("its threads are hidden", |world, _, _| {
-        let name = computer_shown(world).name.clone();
-        world.wait_for_with(
-            |w| !name.is_empty() && !store::with(w.engine(), |s| s.serves_environment(&name)),
-            |w| format!("the shell to drop it; {}", describe_computer(w)),
-        )
-    });
+    steps.step(
+        &format!("the threads from {Q} are hidden"),
+        |world, c, _| {
+            let name = computer_shown(world).name.clone();
+            world.wait_for_with(
+                |w| !name.is_empty() && !store::with(w.engine(), |s| s.serves_environment(&name)),
+                |w| format!("the shell to drop {}; {}", c[0], describe_computer(w)),
+            )
+        },
+    );
     steps.step("the user is taken to the home screen", |world, _, _| {
         world.wait_for_with(
             |w| route_kind(w) == "home",

@@ -1,4 +1,5 @@
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
+import { managedRuntimes } from "./managedRuntimes.ts";
 import { providerEntries, referenceText, secretSourceRows } from "./providerEntries.ts";
 import { providerUpdates } from "./providerUpdates.ts";
 import {
@@ -13,14 +14,7 @@ import {
   withoutSetting,
 } from "./providerInstance.ts";
 import { effectiveScopes } from "./secrets.ts";
-import {
-  changeSettings,
-  errorText,
-  isWebLink,
-  type Machine,
-  plural,
-  readSettings,
-} from "./shared.ts";
+import { changeSettings, errorText, isWebLink, LOCAL, plural, readSettings } from "./shared.ts";
 
 // Settings → Providers: each provider instance this MC offers, and the form its
 // plugin manifest declares for it (`instanceSettings` on the provider entry, the
@@ -67,6 +61,8 @@ interface WireProvider {
   readonly message?: string;
   /** The CLI the instance runs, and why each copy ahead of it was passed over. */
   readonly binary?: { readonly path: string; readonly skipped?: string };
+  /** Whether the MC can install the instance's runtime itself. */
+  readonly setup?: { readonly canInstall?: boolean };
   /** "unavailable" while the instance cannot run, as while it reads its secrets. */
   readonly availability?: string;
   readonly unavailableReason?: string;
@@ -145,16 +141,6 @@ export function fieldValue(field: ProviderField, text: string): unknown {
   return trimmed;
 }
 
-const LOCAL: Machine = {
-  id: "local",
-  label: "This machine",
-  local: true,
-  online: true,
-  version: null,
-  capabilities: null,
-  host: null,
-};
-
 /** What the list says about an instance: on or off, whether it is signed in, and a warning. */
 /** Why an instance cannot run now, under its row. */
 function unavailableNote(provider: WireProvider, indent: number): SectionItem {
@@ -180,6 +166,8 @@ export function providersSection(host: SectionHost): SettingsSection {
   let loading = true;
   let error: string | null = null;
   let openId: string | null = null;
+  /** The page was opened on that instance from another page: Escape goes back there. */
+  let visiting = false;
   let generation = 0;
   // Whether the MC takes secret references (`capabilities.secretReferences`).
   let secretRefs = false;
@@ -406,6 +394,8 @@ export function providersSection(host: SectionHost): SettingsSection {
   let mayUpdate = true;
   /** The updates of every machine's providers, under the list of this one's. */
   const updates = providerUpdates(host, () => mayUpdate);
+  /** The runtimes this MC installs itself; followed for as long as the page is open. */
+  const runtimes = managedRuntimes(host, () => mayUpdate);
   /** Counts the reads of the machines: only the latest one asked says which to cover. */
   let covering = 0;
   const coverMachines = () => {
@@ -482,6 +472,7 @@ export function providersSection(host: SectionHost): SettingsSection {
           if (pushed === pushes) {
             providers = [...((config.providers as unknown as WireProvider[] | undefined) ?? [])];
             updates.told(providers);
+            runtimes.cover(providers);
           }
           const environment = object((config as unknown as Json).environment);
           secretRefs = object(environment.capabilities).secretReferences === true;
@@ -782,9 +773,11 @@ export function providersSection(host: SectionHost): SettingsSection {
         payload: { id: "providers" },
       },
     ],
-    open: () => {
+    open: (payload) => {
       leaveProvider();
-      openId = null;
+      const asked = object(payload).instanceId;
+      openId = typeof asked === "string" ? asked : null;
+      visiting = openId !== null && object(payload).returnTo !== undefined;
       stopFollowing?.();
       // Availability changes as the MC reads secrets, and the settings as other clients
       // save theirs: follow both while the page is open.
@@ -792,6 +785,7 @@ export function providersSection(host: SectionHost): SettingsSection {
         pushes += 1;
         providers = [...(next as unknown as WireProvider[])];
         updates.told(providers);
+        runtimes.cover(providers);
       });
       const stopSettings = client.subscribeServerSettings?.(() => void load());
       stopFollowing = () => {
@@ -807,6 +801,7 @@ export function providersSection(host: SectionHost): SettingsSection {
     close: () => {
       leaveProvider();
       updates.close();
+      runtimes.close();
       stopFollowing?.();
       stopFollowing = null;
       generation += 1;
@@ -820,7 +815,7 @@ export function providersSection(host: SectionHost): SettingsSection {
         return true;
       }
       if (entries.back()) return true;
-      if (openId === null) return false;
+      if (openId === null || visiting) return false;
       leaveProvider();
       openId = null;
       host.refresh();
@@ -855,6 +850,7 @@ export function providersSection(host: SectionHost): SettingsSection {
           if (entry.enabled !== false && entry.availability === "unavailable") {
             items.push(unavailableNote(entry, 2));
           }
+          items.push(...runtimes.failure(entry, 2));
         }
         // Under the list, never before it: the page selects its first row when it opens.
         if (!loading || providers.length > 0) items.push(...updateRows());
@@ -905,6 +901,7 @@ export function providersSection(host: SectionHost): SettingsSection {
         value: secretRefs ? "start it afresh, reading its secrets again" : "start it afresh",
         run: () => refresh(provider),
       });
+      items.push(...runtimes.rows(provider), ...runtimes.failure(provider));
       if (provider.driver === "codex") items.push(...codexAccountRows(provider, config));
       if (fields.length === 0) {
         items.push({ kind: "note", text: "This provider declares no settings." });

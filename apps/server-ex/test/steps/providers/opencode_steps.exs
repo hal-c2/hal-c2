@@ -79,8 +79,12 @@ defmodule HalC2.Steps.Providers.Opencode do
              "anthropic/claude-sonnet-4"
            ]
 
-    # The command line is OpenCode's ACP mode.
-    assert [%{"argv" => [_, "acp"]} | _] = FakeAcp.starts(context)
+    # The command line is OpenCode's ACP mode, whether or not its version was asked first.
+    assert [_ | _] =
+             sessions =
+             Enum.reject(FakeAcp.starts(context), &match?([_, "--version"], &1["argv"]))
+
+    assert Enum.all?(sessions, &match?([_, "acp"], &1["argv"]))
     context
   end
 

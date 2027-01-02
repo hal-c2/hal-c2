@@ -101,6 +101,24 @@ describe("ClusterSocket", () => {
     socket.close();
   });
 
+  it("is busy while a call or a git action runs, and not for what it only follows", async () => {
+    const { socket, sockets } = setup();
+    const [first] = sockets;
+    first!.serve({ t: "hello", mc: "hal_c2@a", protocol: 3 });
+    socket.subscribe({ type: "shell" }, () => {});
+    expect(socket.busy()).toBe(false);
+    const call = socket.call("env", "vcs.pull", {});
+    expect(socket.busy()).toBe(true);
+    first!.serve({ t: "rpc.result", id: first!.sent.at(-1)!.id, result: null });
+    await call;
+    expect(socket.busy()).toBe(false);
+    socket.subscribe({ type: "gitAction", mc: "hal_c2@a", input: {} }, () => {});
+    expect(socket.busy()).toBe(true);
+    first!.serve({ t: "end", id: first!.sent.at(-1)!.id });
+    expect(socket.busy()).toBe(false);
+    socket.close();
+  });
+
   it("puts a message sent in parts together, and reads what passes it meanwhile", async () => {
     const { socket, sockets } = setup();
     const frames: ShapeFrame[] = [];

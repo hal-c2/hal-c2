@@ -117,7 +117,7 @@ defmodule HalC2.Projects do
           "workspaceRoot" => root,
           "defaultModelSelection" => m["defaultModelSelection"],
           "trusted" => Keyword.get(opts, :trusted, false),
-          "scripts" => m["scripts"] || [],
+          "scripts" => HalC2.ProjectScripts.one_on_settle(m["scripts"] || [], []),
           "createdAt" => at,
           "updatedAt" => at,
           "deletedAt" => nil
@@ -186,7 +186,7 @@ defmodule HalC2.Projects do
         # An update that changes nothing keeps the update time, so nothing is recorded.
         updated =
           update(id, fn current ->
-            next = current |> Map.merge(fields) |> identify.(current)
+            next = current |> Map.merge(fields) |> one_on_settle(current) |> identify.(current)
 
             next =
               if next == current, do: current, else: Map.put(next, "updatedAt", Entities.now())
@@ -923,6 +923,41 @@ defmodule HalC2.Projects do
       else: trimmed
   end
 
+  @doc """
+  Resolves and validates a user-supplied folder path for a new project without touching
+  the filesystem. Enforces the same path rules as `project.create`.
+  """
+  @spec validate_new_folder(String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def validate_new_folder(text) when is_binary(text) do
+    root = typed_folder(text)
+
+    cond do
+      root == "" ->
+        {:error, "a workspace folder is required"}
+
+      String.contains?(root, <<0>>) ->
+        {:error, "Invalid directory path."}
+
+      relative?(root) ->
+        {:error, relative_error(root)}
+
+      nameless?(root) ->
+        {:error, nameless_error()}
+
+      HalC2.Workspace.mc_own_dir?(root) ->
+        {:error, "#{root} is inside the MC's own directories"}
+
+      owner = owner(root, nil) ->
+        {:error, "Workspace #{root} already belongs to project #{owner}."}
+
+      worktree_container?(root) ->
+        {:error, container_error(root)}
+
+      true ->
+        {:ok, root}
+    end
+  end
+
   # A project told the folder it already has keeps it, though the folder is gone: the one
   # beside it without the spaces is another folder.
   defp updated_root(id, given) do
@@ -1040,6 +1075,11 @@ defmodule HalC2.Projects do
   end
 
   defp monogram_refusal(_text), do: nil
+
+  defp one_on_settle(%{"scripts" => scripts} = project, current),
+    do: %{project | "scripts" => HalC2.ProjectScripts.one_on_settle(scripts, current["scripts"])}
+
+  defp one_on_settle(project, _current), do: project
 
   defp script_refusal(scripts, existing) when is_list(scripts) do
     Enum.find_value(scripts, fn

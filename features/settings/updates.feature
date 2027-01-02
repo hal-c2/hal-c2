@@ -322,12 +322,26 @@ Feature: Updating the server, the desktop app and providers
     # Legacy: apps/web/src/components/ServerUpdateAction.tsx (Update command copied, Could not copy update command)
     @desktop
     Scenario: Copying the update command says what to run and where
+      Given "server" was started by hand from a source checkout
       When the user copies the update command for "server"
       Then the user sees a "success" toast "Update command copied" saying to run the command on "server"
 
+    # HAL-C2 publishes no npm package, so the command depends on how the server was installed.
+    @desktop
+    Scenario: Away from a checkout the command starts this app's version and says it updates nothing
+      Given "server" was started by hand and does not run from a source checkout
+      When the user copies the update command for "server"
+      Then the user sees a "success" toast "Relaunch command copied" saying it does not update the MC installed on "server"
+
+    @desktop
+    Scenario: A server no command is known to work for says to update it by hand
+      Given "server" was started by hand on a machine no release has a file for
+      Then "server" offers no command, only to update it by hand on that machine
+
     @desktop
     Scenario: A copy that fails says so
-      Given the clipboard cannot be written
+      Given "server" was started by hand from a source checkout
+      And the clipboard cannot be written
       When the user copies the update command for "server"
       Then the user sees an "error" toast "Could not copy update command" with the reason
 
@@ -949,7 +963,7 @@ Feature: Updating the server, the desktop app and providers
       Then the MC's descriptor says the desktop app updates it
 
     # Upstream #30804: an MC started by a desktop build without self-update support advertised desktop updates anyway.
-    @backlog @mc
+    @mc
     Scenario Outline: An MC started by the desktop app advertises desktop updates only when the desktop can install them
       Given the desktop app started its local MC where <capability>
       Then the MC's descriptor <advertises> desktop-app-managed updates
@@ -1587,7 +1601,8 @@ Feature: Updating the server, the desktop app and providers
 
     # Upstream #33538: each MC cached the newest provider version for an hour, so a new release
     # showed on some machines only, and "Check for updates" checked the app alone.
-    @backlog @mc @shared
+    # The MC's half: it looks again when a client asks. Each client asks every machine.
+    @backlog-desktop @backlog-mobile @mc @shared
     Scenario: Checking for updates also checks providers on every connected machine
       Given "laptop" and "desk" last looked up Claude's newest version before its new release
       When the user checks for updates

@@ -24,7 +24,7 @@ Feature: Side chats beside a thread
     Given a connected environment with the thread "Plan billing"
 
   # Upstream #26901: side chats, after Claude Code's /btw, Codex's /side and Cursor's side chats.
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario Outline: The user opens a side chat beside the thread
     When the user <starts> in "Plan billing"
     Then a side chat of "Plan billing" opens beside it with its own composer
@@ -37,7 +37,7 @@ Feature: Side chats beside a thread
       | chooses "Side chat" where new tabs are opened |
 
   # Upstream #26901
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario Outline: A side chat cannot be started from <place>
     Given <place>
     Then the user is not offered a side chat
@@ -50,7 +50,7 @@ Feature: Side chats beside a thread
       | a thread on an MC that does not support side chats        |
 
   # Upstream #26901
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A side chat of a running thread knows what the run is doing
     Given the agent is still working in "Plan billing" after an earlier run finished
     When the user opens a side chat and asks a question
@@ -59,7 +59,7 @@ Feature: Side chats beside a thread
     And it is told how to read the thread for its live state
 
   # Upstream #26901
-  @backlog @mc
+  @mc
   Scenario: A side chat of a thread in its first run gets that run as its whole context
     Given "Plan billing" is in its first run and has nothing finished
     When the user opens a side chat and asks a question
@@ -67,7 +67,7 @@ Feature: Side chats beside a thread
 
   # Upstream #31114: side chats forced Supervised at creation, on the first message and at
   # provider start; they now copy the thread's permission mode (this replaces #26901's rule).
-  @backlog @mc @shared @priority-high
+  @backlog-desktop @backlog-mobile @mc @shared @priority-high
   Scenario Outline: A side chat starts with its thread's permission mode
     Given "Plan billing" runs in <mode>
     When the user asks a side chat of it a question
@@ -81,15 +81,23 @@ Feature: Side chats beside a thread
       | supervised        |
 
   # Upstream #31114: the side chat's own permission picker works on its own.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A side chat's permission mode can be changed on its own
     Given a side chat of "Plan billing" runs in full access
     When the user switches the side chat to supervised
     Then the side chat's next turn asks before it acts
     And "Plan billing" stays in full access
 
+  # The MC's part of the scenario above.
+  @mc
+  Scenario: Switching a side chat's permission mode leaves its thread's alone
+    Given a side chat of "Plan billing" was started in full access
+    When the side chat is switched to supervised
+    Then the next turn of the side chat waits for the user before it acts
+    And the next turn of "Plan billing" runs in full access
+
   # Upstream #32315: a side chat took the thread's stored settings, not ones changed in its composer but not yet sent.
-  @backlog @shared @mobile
+  @backlog-desktop @backlog-mobile @shared @mobile
   Scenario: A side chat starts with the settings its thread's composer would send
     Given "Plan billing" last ran in full access on "GPT-5.5" with high effort
     And the user switched its composer to supervised, "Haiku" and low effort without sending
@@ -98,7 +106,7 @@ Feature: Side chats beside a thread
 
   # Upstream #29752: a side chat's first message compared its model with the parent's latest turn,
   # so it opened with a model change from a run it never showed.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: A side chat's first message shows no model change from its thread
     Given the latest turn of "Plan billing" ran on "GPT-5.5"
     When the user asks a side chat of it a question on "Haiku"
@@ -106,13 +114,13 @@ Feature: Side chats beside a thread
     But a later side chat message on another model shows the change from the side chat's own turn
 
   # Upstream #26901
-  @backlog @mc
+  @mc
   Scenario: A side chat records no checkpoints of the files it shares with its thread
     When the user asks a side chat of "Plan billing" a question
     Then the side chat records no checkpoints of the files it shares with "Plan billing"
 
   # Upstream #26901
-  @backlog @mc
+  @mc
   Scenario: Rewinding files waits while a side chat may have touched them
     Given a side chat of "Plan billing" is running, or has run a command, changed a file or called a tool
     Then rewinding "Plan billing" with its files is unavailable
@@ -120,7 +128,7 @@ Feature: Side chats beside a thread
     Then rewinding "Plan billing" with its files is available again
 
   # Upstream #26901
-  @backlog @shared @priority-high
+  @backlog-desktop @backlog-mobile @shared @priority-high
   Scenario: Bringing a side chat back adds it to the thread's next message
     Given a side chat of "Plan billing" has finished answering
     And "Plan billing" is not running
@@ -128,15 +136,24 @@ Feature: Side chats beside a thread
     Then the side chat's work goes with the next message of "Plan billing"
     And while "Plan billing" runs, "Bring back" is unavailable and the MC refuses it
 
+  # The MC's part of the scenario above: a client that still offers it is refused.
+  @mc
+  Scenario: The MC refuses to bring a side chat back into a thread at work
+    Given a side chat of "Plan billing" has an answer
+    When "Plan billing" starts a turn as the side chat is brought back
+    Then the MC refuses it because "Plan billing" is not idle
+    And its next message has nothing of the side chat
+    And the side chat can be brought back once "Plan billing" is done
+
   # Upstream #26901
-  @backlog @mc
+  @mc
   Scenario: Side chats stay out of every list
     Given "Plan billing" has a side chat
     Then the side chat is not in the thread list, search, the command palette, pull request links, the activity feed or an agent's thread list
     And its approvals and questions show on the row of "Plan billing"
 
   # Upstream #26901
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A side chat is reopened from its thread's details
     Given "Plan billing" has a side chat the user closed
     When the user opens the side chats in the details of "Plan billing"
@@ -144,7 +161,7 @@ Feature: Side chats beside a thread
     And reopening the last closed tab reopens it too
 
   # Upstream #26901
-  @backlog @shared @mc
+  @backlog-desktop @backlog-mobile @shared @mc
   Scenario Outline: A side chat is deleted when <when>
     Given "Plan billing" has a side chat
     When <when>
@@ -165,7 +182,7 @@ Feature: Side chats beside a thread
     And the side chat is listed under the side chats of "Plan billing"
 
   # Upstream #31709: typed where it is not offered, /side says why it cannot start.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A side chat typed where one cannot start says why
     Given "Plan billing" has no message yet
     When the user sends "/side why add clamp next to sum?" in "Plan billing"
@@ -173,7 +190,7 @@ Feature: Side chats beside a thread
     And nothing is sent to "Plan billing"
 
   # Upstream #31709: as on the desktop, a side chat question is text only.
-  @backlog @shared @priority-low
+  @backlog-desktop @backlog-mobile @shared @priority-low
   Scenario: A side chat question carries no attachments
     Given the draft of "Plan billing" holds "/side what is this?" and an image
     When the user sends it
@@ -201,7 +218,7 @@ Feature: Side chats beside a thread
       | its keybinding      |
       | the command palette |
   # Upstream #33160: Go to source on a side chat's quote opened it away from the parent.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Going to the source of a side chat's quote shows it in the parent
     Given a side chat quotes a paragraph of its parent thread
     When the user chooses Go to source on the quote
@@ -209,7 +226,7 @@ Feature: Side chats beside a thread
     And the side chat stays open beside it
   # Upstream #34686: an abandoned worktree setup from an earlier attempt kept blocking side chats
   # even after a later run completed on the thread.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: Side chats open after an earlier abandoned worktree setup is superseded by a completed run
     Given a thread had an earlier worktree setup abandoned before a later run completed
     When the user opens a side chat beside that thread
@@ -217,7 +234,7 @@ Feature: Side chats beside a thread
 
   # Upstream #34845: forking a side chat while the parent thread was busy failed to recover parent
   # history or showed a misleading same-model context handoff row.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: A side chat forked while its parent is busy recovers parent history cleanly
     Given a parent thread has prior turns and is currently running a turn
     When the user starts a side chat on the same model
@@ -246,7 +263,7 @@ Feature: Side chats beside a thread
 
   # Upstream #36932: while a turn was running, typing a /btw or /side draft still showed the
   # steer or queue icon on the submit button instead of the normal send arrow.
-  @backlog @shared @desktop @mobile @priority-low
+  @backlog-desktop @backlog-mobile @shared @desktop @mobile @priority-low
   Scenario: Side-chat drafts with /btw or /side show the send arrow while a turn runs
     Given a thread is currently running a turn with either Steer or Queue mode selected
     When the user types a draft starting with "/btw " or "/side "

@@ -1,4 +1,5 @@
 import {
+  type OrchestrationV2ShellSnapshot,
   type ServerConfig,
   type PluginEntry,
   type ServerConfigStreamEvent,
@@ -65,6 +66,11 @@ export interface RpcSession {
   readonly probe: Effect.Effect<void, ConnectionAttemptError>;
   readonly closed: Effect.Effect<never, ConnectionAttemptError>;
   /**
+   * Whether a command sent over this session's connection, to any environment on it, is still
+   * running: its result is lost if the connection closes now. Only protocol-3 sessions say.
+   */
+  readonly busy?: () => boolean;
+  /**
    * Calls a method only an MC serves (`hal-c2.*`, outside the RPC contract); it
    * fails with the MC's message. Absent on a TypeScript server's session.
    */
@@ -103,6 +109,12 @@ export interface RpcSession {
    * is subscribed to (the MC says so there). Absent on a TypeScript server's session.
    */
   readonly mcMembers?: Stream.Stream<void>;
+  /**
+   * The shell of another machine of the cluster as the MC last heard it, also while that
+   * machine is away: at once and on every change, while the shell is subscribed to. Its
+   * settled threads left out are not counted. Only protocol-3 sessions have it.
+   */
+  readonly peerShell?: (environmentId: string) => Stream.Stream<OrchestrationV2ShellSnapshot>;
   /**
    * The frames of one of the MC's entity streams (`spaces`, `space:<id>`): a
    * snapshot, then its events, for as long as it is consumed. Fails with the MC's

@@ -63,7 +63,7 @@ Feature: Keybindings
     Then the app switches threads
 
   # Upstream #28319: PageUp and PageDown shortcut labels no longer read Pageup and Pagedown.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Page keys keep their standard names
     When the user reads shortcuts bound to PageUp and PageDown
     Then the key names read "PageUp" and "PageDown"

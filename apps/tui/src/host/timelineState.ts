@@ -35,7 +35,7 @@ import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
 import type { CommandOutput } from "../commandOutput.ts";
 import { interactionModeLabel } from "../controls.ts";
-import { clip, oneLine, wrapCells } from "../format.ts";
+import { clip, oneLine, plainLines, startOf, wrapCells } from "../format.ts";
 import { readThreadId } from "../halC2Tools.ts";
 import { runnableShellCommand } from "../shellRun.ts";
 import {
@@ -44,6 +44,7 @@ import {
   formatUpcomingTimestamp,
   timeZoneName,
 } from "../timestampFormat.ts";
+import { pathLine } from "../controlCharacters.ts";
 import { fileGlyph, fileTypeColor, STATUS_ICONS, TOOL_ICONS } from "../icons.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import { AGENT_STATES } from "../agentStates.ts";
@@ -69,6 +70,7 @@ import {
   workingElapsedSeconds,
   workingStartedAt,
 } from "../timeline.ts";
+import { mayNameCommit } from "../commitLinks.ts";
 import { parseMergeRequestChangesLink } from "../mergeRequestLinks.ts";
 import { parseThreadLink } from "../threadLinks.ts";
 import { firstSentence } from "../thoughtPreview.ts";
@@ -77,6 +79,7 @@ import { linkifyTimelineUrls } from "../timelineLinks.ts";
 import {
   callFailed,
   commandDisplayText,
+  commandScript,
   summarizeToolCalls,
   workspaceRelative,
 } from "../toolSummary.ts";
@@ -113,9 +116,18 @@ import {
 } from "./styledText.ts";
 import { drawnLabel, proseChunks, readsRtl } from "./textDirection.ts";
 import { callInputRows } from "./callInput.ts";
-import { compactingLabel, HANDOFF_PENDING } from "../timelineMarks.ts";
+import { compactingLabel, HANDOFF_PENDING, IDLE_COMPACTING } from "../timelineMarks.ts";
 import { inItsLanguage, outputRows } from "./outputRows.ts";
 import { quoteLines, quoteWidth } from "./quoteLines.ts";
+import {
+  fileCard,
+  isCard,
+  placeSent,
+  SENDING,
+  type SentAttachment,
+  sentGlyph,
+  sentName,
+} from "./sentAttachments.ts";
 import { findMatch, wrappedRow } from "./findText.ts";
 import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
 
@@ -259,8 +271,12 @@ export interface TimelineLine {
   readonly rtl?: boolean;
   /** A line of a table or a drawing: one row, its bars in place. */
   readonly whole?: boolean;
+  /** The addresses in the text that a click on them alone opens here, if they are a commit's. */
+  readonly commits?: ReadonlyArray<string>;
   /** The request this row heads, when it waits for approval. */
   readonly approval?: string;
+  /** The call this row heads. */
+  readonly call?: string;
   /** The opened call this row heads, and how many rows below it are what it opened into. */
   readonly opened?: { readonly id: string; readonly rows: number };
 }
@@ -396,8 +412,12 @@ export interface TimelineInput {
   readonly activeApprovalId?: string | null;
   /** Answers sent and not yet settled, by request. */
   readonly answeringApprovals?: ReadonlyMap<string, string>;
+  /** Why an answer did not get there, by request. */
+  readonly failedApprovals?: ReadonlyMap<string, string>;
   readonly questionCount?: number;
   readonly waitingOnBackground?: boolean;
+  /** The branch the worktree being set up starts from (`setupBase.ts`). */
+  readonly setupBase?: string | null;
   /** The thread's row in the list. */
   readonly row?: RowFacts | null;
   /** What a delegated subagent of this thread asks the user. */
@@ -417,17 +437,23 @@ export interface TimelineInput {
   readonly agentName?: string | undefined;
   /** What thread links read now (`linkedThread.ts`). */
   readonly linkLabels?: LinkLabels;
+  /** The thread's MC can show one commit, so a link to one opens here. */
+  readonly commitDiffs?: boolean | undefined;
   readonly marked?: TimelineMark | null;
   /** The automations that wrote into the thread, by the names they have now. */
   readonly automations?: Pick<AutomationTitles, "title" | "environmentId"> | undefined;
-  /** The reasoning effort a thread was started with ("High"), when its model has one. */
-  readonly threadEffort?: (threadId: string) => string | null;
+  /** The effort and speed stated for a subagent's thread on `model` ("High effort ↯"), if any. */
+  readonly threadEffort?: (threadId: string, model: string | null) => string | null;
   /** The provider cannot go on with a turn it took and the user stopped: it needs a message. */
   readonly cannotResume?: (instanceId: string) => boolean;
   /** The next message goes to another provider than the one the thread last ran on. */
   readonly handoffPending?: boolean;
-  /** The thread this one is a subagent of. */
-  readonly parent?: { readonly threadId: string; readonly title: string } | null;
+  /** The thread this one is a subagent or a fork of. */
+  readonly parent?: {
+    readonly threadId: string;
+    readonly title: string;
+    readonly fork: boolean;
+  } | null;
   /** Width of the conversation pane (border and padding included). */
   readonly paneWidth: number;
   readonly nowMs: number;
@@ -484,11 +510,24 @@ const line = (
 const opensHere = (url: string) =>
   parseThreadLink(url) !== null || parseMergeRequestChangesLink(url) !== null;
 
-/** A line of a message's text; one holding a link the client opens itself does so when clicked. */
-const textLine = ({ text, rtl, table }: MarkdownLine): TimelineLine => {
+/**
+ * A line of a message's text; one holding a link the client opens itself does so when clicked.
+ * With `commitDiffs` the links in it that may be a commit's open from their own words too.
+ */
+export const textLine = ({ text, rtl, table }: MarkdownLine, commitDiffs = false): TimelineLine => {
   const url = text.chunks.find((part) => part.link && opensHere(part.link.url))?.link?.url;
   const drawn = url ? line(text, "link.open", { url }) : line(text);
-  return { ...drawn, ...(rtl && { rtl }), ...(table && { whole: true }) };
+  const commits = commitDiffs
+    ? text.chunks.flatMap(({ link }) =>
+        link && !opensHere(link.url) && mayNameCommit(link.url) ? [link.url] : [],
+      )
+    : [];
+  return {
+    ...drawn,
+    ...(rtl && { rtl }),
+    ...(table && { whole: true }),
+    ...(commits.length > 0 && { commits: [...new Set(commits)] }),
+  };
 };
 
 /** A waiting message's status and its controls: Send now, Edit and Remove (no reordering). The status is a part too, since parts replace the line's text when drawn. */
@@ -656,6 +695,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
   const showingLatest = window.end === rows.length;
   const checkpointByMessage = changedFilesByMessage(detail.checkpoints);
   const ctx: RowContext = {
+    commitDiffs: input.commitDiffs ?? false,
     palette,
     width,
     view,
@@ -679,6 +719,10 @@ function drawTimeline(input: TimelineInput): TimelineState {
     codeColours: input.codeColours,
     workspaceRoot: input.workspaceRoot ?? null,
     commandOutput: input.commandOutput ?? (() => null),
+    launchHeld: (task) =>
+      task.launchId !== undefined ||
+      (input.hasOlderTurns && (task.taskType === "monitor" || isCommandTask(task))),
+    subagents: (detail as OrchestrationThread & TuiThreadExtras).subagents ?? [],
     nowMs: input.nowMs,
     timestampFormat: input.timestampFormat ?? "locale",
     withMeta: repliesWithMeta(detail),
@@ -694,6 +738,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
     drawnApprovals: new Set(),
     activeApprovalId: input.activeApprovalId ?? null,
     answeringApprovals: input.answeringApprovals ?? new Map(),
+    failedApprovals: input.failedApprovals ?? new Map(),
     pendingApprovals: pending,
     olderTurns: input.loadingOlderTurns ? "loading" : input.olderTurnsError ? "failed" : "idle",
   };
@@ -719,7 +764,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
         [
           line(
             styled(
-              chunk("↳ Subagent of ", { fg: palette.dim }),
+              chunk(input.parent.fork ? "↳ Fork of " : "↳ Subagent of ", { fg: palette.dim }),
               chunk(input.parent.title, { fg: palette.accent }),
             ),
             "thread.open",
@@ -778,9 +823,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
         "background",
         "background",
         width,
-        isWorking(detail)
-          ? listedWork(background, palette)
-          : workLeftRunning(background, detail, ctx),
+        isWorking(detail) ? listedWork(background, ctx) : workLeftRunning(background, detail, ctx),
         { marginTop: 1 },
       ),
     );
@@ -937,7 +980,10 @@ function drawTimeline(input: TimelineInput): TimelineState {
     backgroundRefreshInMs:
       !working && showingLatest
         ? soonest(
-            workerRefreshInMs(detail, input.nowMs),
+            soonest(
+              workerRefreshInMs(detail, input.nowMs),
+              clocksRefreshInMs(background, input.nowMs),
+            ),
             limitRefreshInMs(input.error, input.nowMs),
           )
         : 0,
@@ -955,6 +1001,8 @@ function drawTimeline(input: TimelineInput): TimelineState {
             palette,
             keyName,
             input.agentName,
+            input.waitingOnBackground === true,
+            input.setupBase ?? null,
           ),
         }
       : null,
@@ -1020,11 +1068,20 @@ function workerRefreshInMs(detail: OrchestrationThread & TuiThreadExtras, nowMs:
 }
 
 const COMMAND_TASKS = new Set(["command_execution", "local_bash", "command"]);
-const isCommand = (task: PendingBackgroundWorkTask) => COMMAND_TASKS.has(task.taskType ?? "");
+const isCommandTask = (task: PendingBackgroundWorkTask) => COMMAND_TASKS.has(task.taskType ?? "");
 
 /** What a piece of background work is called: a command as it was written, a subagent by its name. */
-const workTitle = (task: PendingBackgroundWorkTask): string | undefined =>
-  isCommand(task) ? task.description : displayTitle(task.description ?? "") || undefined;
+const workTitle = (task: TuiBackgroundTask): string | undefined => {
+  const { command, description = "" } = task;
+  if (!isCommandTask(task)) return displayTitle(description) || undefined;
+  // Described by its own first line, which cuts a script off from the shell's wrapper around it.
+  const itself = command !== undefined && command.trimStart().startsWith(description);
+  return commandDisplayText(itself ? command : description) || undefined;
+};
+
+/** The script a piece of background work runs, whole, without the shell's wrapper around it. */
+const workScript = ({ command }: TuiBackgroundTask): string | null =>
+  command === undefined ? null : commandScript(command);
 
 /** The usage limit line's longest wait for a redraw: a time weeks off is read again on the way. */
 const LIMIT_REFRESH_MS = 3_600_000;
@@ -1040,27 +1097,153 @@ function limitRefreshInMs(error: TimelineError | null | undefined, nowMs: number
 const soonest = (one: number, other: number) =>
   one && other ? Math.min(one, other) : one || other;
 
+/** What a clock beside background work reads: seconds for a minute, then whole minutes. */
+const runningFor = (ms: number) =>
+  ms < 60_000
+    ? formatWorkingTimer(Math.floor(ms / 1000))
+    : formatWorkingTimer(Math.floor(ms / 60_000) * 60);
+
+/** How long background work has run; null while the call that launched it is not loaded. */
+const ranMs = ({ startedAt }: TuiBackgroundTask, nowMs: number): number | null =>
+  startedAt === undefined ? null : Math.max(0, nowMs - Date.parse(startedAt));
+
+/** When the first of the clocks beside `tasks` next changes; 0 with none. */
+const clocksRefreshInMs = (tasks: ReadonlyArray<TuiBackgroundTask>, nowMs: number): number =>
+  tasks.reduce((next, task) => {
+    const ran = ranMs(task, nowMs);
+    const step = ran !== null && ran < 60_000 ? 1000 : 60_000;
+    return ran === null ? next : soonest(next, step - (ran % step));
+  }, 0);
+
+const clockOf = (task: TuiBackgroundTask, nowMs: number): string => {
+  const ran = ranMs(task, nowMs);
+  return ran === null ? "" : ` · ${runningFor(ran)}`;
+};
+
+/** A row of background work that opens into more (told whether it was cut), with the way in at its end. */
+function openableWork(
+  id: string,
+  {
+    icon = "",
+    lead = "",
+    head,
+    tail = "",
+  }: { icon?: string; lead?: string; head: string; tail?: string },
+  opened: (cut: boolean) => ReadonlyArray<TimelineLine>,
+  { palette, view, width }: RowContext,
+): TimelineLine[] {
+  const open = view.expandedGroups.has(id);
+  const end = `${tail}${open ? " ▾ hide details" : " ▸ details"}`;
+  const room = Math.max(12, width - STOP_CELLS - icon.length - Bun.stringWidth(end));
+  const said = clip(`${lead}${head}`, room);
+  const row = line(
+    styled(
+      icon !== "" && chunk(icon, { fg: palette.accent }),
+      lead !== "" && chunk(said.slice(0, lead.length), { fg: palette.text }),
+      chunk(said.slice(lead.length), { fg: palette.dim }),
+      tail !== "" && chunk(tail, { fg: palette.dim }),
+      chunk(end.slice(tail.length), { fg: palette.accent }),
+    ),
+    "timeline.workGroup.toggle",
+    { id },
+  );
+  if (!open) return [row];
+  const below = opened(said !== `${lead}${head}`);
+  return [{ ...row, opened: { id, rows: below.length } }, ...below];
+}
+
+/**
+ * What background work runs, whole (after what it is called, where its row had to cut that),
+ * what it printed so far, the subagent that started it and the way to the call that launched it.
+ */
+function launchLines(
+  task: TuiBackgroundTask,
+  whole: string | null,
+  cut: boolean,
+  ctx: RowContext,
+): TimelineLine[] {
+  const { palette, width } = ctx;
+  const dim = (words: string) => line(styled(chunk(`    ${words}`, { fg: palette.dim })));
+  const wrapped = (text: string) => {
+    const rows: string[] = [];
+    for (const row of text.split("\n")) {
+      if (rows.length > COMMAND_DETAIL_ROWS) break;
+      // A script's indentation is part of it, on the rows a long line goes on in too.
+      const indent = /^\s*/.exec(row)![0].slice(0, Math.floor(width / 2));
+      const room = Math.max(8, width - 4 - Bun.stringWidth(indent));
+      const wrapped = wrapCells(row.slice(indent.length), room, COMMAND_DETAIL_ROWS);
+      rows.push(...wrapped.map((part) => `${indent}${part}`));
+    }
+    const more = rows.length > COMMAND_DETAIL_ROWS ? ["… more lines"] : [];
+    return [...rows.slice(0, COMMAND_DETAIL_ROWS), ...more].map(dim);
+  };
+  const title = workTitle(task);
+  const output =
+    task.printed && task.launchId
+      ? (printedRows(ctx.commandOutput(task.launchId), ctx) ?? []).map((row) => line(row))
+      : [];
+  const starter = ctx.subagents.find((agent) => agent.id === task.startedBy);
+  return [
+    ...(cut && title !== undefined && !whole?.startsWith(title) ? wrapped(title) : []),
+    ...(whole === null ? [] : wrapped(whole)),
+    ...(output.length > 0 ? [dim("Printed so far:"), ...output] : []),
+    ...(starter
+      ? [
+          starter.childThreadId
+            ? line(
+                styled(chunk(`    ↳ Started by ${agentTitle(starter)}`, { fg: palette.accent })),
+                "thread.open",
+                { key: threadKey(starter.childThreadId) },
+              )
+            : dim(`Started by ${agentTitle(starter)}`),
+        ]
+      : []),
+    ...(ctx.launchHeld(task)
+      ? [
+          line(
+            styled(chunk("    ↑ Go to where it was started", { fg: palette.accent })),
+            "timeline.launch.show",
+            { taskId: task.taskId },
+          ),
+        ]
+      : []),
+  ];
+}
+
 /** Background work as a list of what each piece is: a monitor, and all of it beside a running turn. */
-const listedWork = (
-  tasks: ReadonlyArray<PendingBackgroundWorkTask>,
-  palette: Palette,
-): TimelineLine[] => [
+const listedWork = (tasks: ReadonlyArray<TuiBackgroundTask>, ctx: RowContext): TimelineLine[] => [
   line(
     styled(
-      chunk("◌ ", { fg: palette.accent }),
-      chunk(`Background work · ${tasks.length} running`, { fg: palette.dim }),
+      chunk("◌ ", { fg: ctx.palette.accent }),
+      chunk(`Background work · ${tasks.length} running`, { fg: ctx.palette.dim }),
     ),
   ),
-  ...tasks.map((task) => {
-    const title = workTitle(task);
-    return line(
-      styled(
-        chunk(`  ${task.taskType ?? "task"}`, { fg: palette.text }),
-        title !== undefined && chunk(` · ${title}`, { fg: palette.dim }),
-      ),
-    );
-  }),
+  ...tasks.flatMap((task) => taskLines(task, ctx)),
 ];
+
+/** One piece of background work: what it is, how long it has run, and its launch under it. */
+function taskLines(task: TuiBackgroundTask, ctx: RowContext): TimelineLine[] {
+  const { palette, nowMs } = ctx;
+  const kind = `  ${task.taskType ?? "task"}`;
+  const title = workTitle(task);
+  const about = title === undefined ? "" : ` · ${title}`;
+  const clock = clockOf(task, nowMs);
+  if (!ctx.launchHeld(task))
+    return [
+      line(
+        styled(
+          chunk(kind, { fg: palette.text }),
+          about + clock !== "" && chunk(`${about}${clock}`, { fg: palette.dim }),
+        ),
+      ),
+    ];
+  return openableWork(
+    `background:${task.taskId}`,
+    { lead: kind, head: about, tail: clock },
+    (cut) => launchLines(task, workScript(task), cut, ctx),
+    ctx,
+  );
+}
 
 /**
  * What a finished turn left running, with the Stop that ends it: what the agent goes on from
@@ -1070,16 +1253,22 @@ const listedWork = (
  */
 function workLeftRunning(
   tasks: ReadonlyArray<TuiBackgroundTask>,
-  { activities, subagents = [] }: OrchestrationThread & TuiThreadExtras,
+  { subagents = [] }: OrchestrationThread & TuiThreadExtras,
   ctx: RowContext,
 ): TimelineLine[] {
-  const { palette } = ctx;
+  const { palette, nowMs } = ctx;
   const awaited = holdingBackgroundWork(tasks);
   const workers = awaitedWorkers(awaited, subagents);
-  const named = (task: PendingBackgroundWorkTask) =>
-    workTitle(task) ?? task.taskType ?? "background work";
+  const named = (task: TuiBackgroundTask) => workTitle(task) ?? task.taskType ?? "background work";
   const left = tasks.filter((task) => !awaited.includes(task));
-  const others = left.filter((task) => !isCommand(task));
+  const others = left.filter((task) => !isCommandTask(task));
+  const waiting =
+    awaited.length === 1
+      ? "Waiting on background task"
+      : `Waiting on ${awaited.length} background tasks`;
+  const awaitedNames = ` · ${awaited
+    .map((task) => `${named(task)}${clockOf(task, nowMs)}`)
+    .join(", ")}`;
   // Its description says what the thread does ("Watching pull request #42"), not what it waits on.
   const watch =
     awaited.length === 1 && awaited[0]!.taskType === "pull_request_watch" ? awaited[0]! : null;
@@ -1090,35 +1279,38 @@ function workLeftRunning(
         ? [line(styled(chunk(named(watch), { fg: palette.text })))]
         : workers
           ? [workersLine(workers, ctx)]
-          : [
-              line(
-                styled(
-                  chunk("◌ ", { fg: palette.accent }),
-                  chunk(
-                    awaited.length === 1
-                      ? "Waiting on background task"
-                      : `Waiting on ${awaited.length} background tasks`,
-                    { fg: palette.text },
+          : awaited.some(ctx.launchHeld)
+            ? openableWork(
+                "background",
+                { icon: "◌ ", lead: waiting, head: awaitedNames },
+                () => awaited.flatMap((task) => taskLines(task, ctx)),
+                ctx,
+              )
+            : [
+                line(
+                  styled(
+                    chunk("◌ ", { fg: palette.accent }),
+                    chunk(waiting, { fg: palette.text }),
+                    chunk(awaitedNames, { fg: palette.dim }),
                   ),
-                  chunk(` · ${awaited.map(named).join(", ")}`, { fg: palette.dim }),
                 ),
-              ),
-            ]),
-    ...left
-      .filter(isCommand)
-      .flatMap((task) => runningCommandLines(task, named(task), activities, ctx)),
-    ...(others.length === 0 ? [] : listedWork(others, palette)),
+              ]),
+    ...left.filter(isCommandTask).flatMap((task) => runningCommandLines(task, named(task), ctx)),
+    ...(others.length === 0 ? [] : listedWork(others, ctx)),
   ];
   // With nothing beside it, a lone subagent's Stop asks for it alone.
   const only = rows.length === 1 && workers?.length === 1 && workers[0]!.stop ? workers[0]! : null;
   return rows.map((row, index) =>
     index > 0
       ? row
-      : line(row.text, row.action, row.payload, {
-          action: only ? "agents.stop" : "composer.interrupt",
-          payload: only ? { id: only.id } : null,
-          text: styled(chunk("■ Stop", { fg: palette.error })),
-        }),
+      : {
+          ...row,
+          right: {
+            action: only ? "agents.stop" : "composer.interrupt",
+            payload: only ? { id: only.id } : null,
+            text: styled(chunk("■ Stop", { fg: palette.error })),
+          },
+        },
   );
 }
 
@@ -1169,68 +1361,44 @@ const COMMAND_DETAIL_ROWS = 200;
 
 /**
  * "Running: <command>" for a command a finished turn left behind. One the row cannot say
- * whole (too wide, or cut by the MC) opens into the command as the agent ran it.
+ * whole (too wide, or cut by the MC), or that printed something or has a subagent behind it,
+ * opens into the script the agent ran and the rest of what is known.
  */
 function runningCommandLines(
-  task: PendingBackgroundWorkTask,
+  task: TuiBackgroundTask,
   name: string,
-  activities: ReadonlyArray<OrchestrationThreadActivity>,
   ctx: RowContext,
 ): TimelineLine[] {
-  const { palette, width } = ctx;
-  const dim = (text: string) => styled(chunk(text, { fg: palette.dim }));
-  const label = `● Running: ${name}`;
-  const whole = backgroundCommand(task.taskId, activities) ?? name;
-  if (whole.trim() === name && Bun.stringWidth(label) <= width - STOP_CELLS) {
-    return [line(dim(label))];
-  }
-  const id = `background:${task.taskId}`;
-  const open = ctx.view.expandedGroups.has(id);
-  const hint = open ? " ▾ hide details" : " ▸ details";
-  const head = line(
-    styled(
-      chunk(clip(label, Math.max(12, width - STOP_CELLS - hint.length)), { fg: palette.dim }),
-      chunk(hint, { fg: palette.accent }),
-    ),
-    "timeline.workGroup.toggle",
-    { id },
+  const { palette, width, nowMs } = ctx;
+  const head = `● Running: ${name}`;
+  const tail = clockOf(task, nowMs);
+  const whole = workScript(task) ?? name;
+  const said = whole.trim() === name && Bun.stringWidth(head + tail) <= width - STOP_CELLS;
+  if (said && !task.printed && !task.startedBy)
+    return [line(styled(chunk(`${head}${tail}`, { fg: palette.dim })))];
+  return openableWork(
+    `background:${task.taskId}`,
+    { head, tail },
+    (cut) => launchLines(task, whole, cut, ctx),
+    ctx,
   );
-  if (!open) return [head];
-  const rows = wrapCells(whole, Math.max(8, width - 4), COMMAND_DETAIL_ROWS);
-  const more = rows.length > COMMAND_DETAIL_ROWS ? ["… more lines"] : [];
-  return [
-    head,
-    ...[...rows.slice(0, COMMAND_DETAIL_ROWS), ...more].map((row) => line(dim(`    ${row}`))),
-  ];
-}
-
-/** The command a background task runs, from its call in the thread; null when it is not loaded. */
-function backgroundCommand(
-  taskId: string,
-  activities: ReadonlyArray<OrchestrationThreadActivity>,
-): string | null {
-  for (let index = activities.length - 1; index >= 0; index -= 1) {
-    const item = (activities[index]!.payload as { turnItem?: WorkLogEntry["item"] } | null)
-      ?.turnItem;
-    if (item?.type !== "command_execution" || typeof item.input !== "string") continue;
-    const native = item.nativeItemRef as { readonly nativeId?: unknown } | null | undefined;
-    if (item.id === taskId || native?.nativeId === taskId) return item.input;
-  }
-  return null;
 }
 
 /**
  * The working row: the turn's time, or "Stopping" from the user's Stop until the turn really
  * ends (upstream #27252 `presentRunStop`), saying so once the agent left the Stop unanswered.
- * A turn with nothing left but its subagents names them, and one the agent has shown nothing of
+ * A turn with nothing left but its subagents names them, one that only waits on another thread
+ * (the MC holds a running turn for nothing else) says so, and one the agent has shown nothing of
  * says what it waits on: the workspace, the provider, or the agent's first thought.
  */
 function workingText(
-  { runStop: stop, awaitedSubagents, opening, startingAs }: TuiThreadExtras,
+  { runStop: stop, awaitedSubagents, opening, startingAs, idleCompacting }: TuiThreadExtras,
   elapsed: number | null,
   palette: Palette,
   keyName: KeyNameOf,
   agentName: string | undefined,
+  waitsOnThread: boolean,
+  setupBase: string | null,
 ): StyledText {
   if (stop?.unresponsive) {
     return styled(
@@ -1249,17 +1417,21 @@ function workingText(
   if (stop)
     return styled(chunk("● ", { fg: palette.warning }), chunk("Stopping…", { fg: palette.dim }));
   const named = awaitedSubagents === 1 ? "a subagent" : `${awaitedSubagents} subagents`;
-  const doing = awaitedSubagents
-    ? `Waiting on ${named}`
-    : startingAs === "preparing"
-      ? AGENT_STATES.preparing.word
-      : opening === "thinking"
-        ? "Thinking"
-        : opening
-          ? ["Starting", opening === "startingProvider" ? agentName : null]
-              .filter(Boolean)
-              .join(" ")
-          : null;
+  const doing = idleCompacting
+    ? IDLE_COMPACTING[idleCompacting]
+    : awaitedSubagents
+      ? `Waiting on ${named}`
+      : waitsOnThread
+        ? "Waiting on another thread"
+        : startingAs === "preparing"
+          ? `${AGENT_STATES.preparing.word}${setupBase ? ` from ${setupBase}` : ""}`
+          : opening === "thinking"
+            ? "Thinking"
+            : opening
+              ? ["Starting", opening === "startingProvider" ? agentName : null]
+                  .filter(Boolean)
+                  .join(" ")
+              : null;
   if (doing) {
     const time = elapsed === null ? "" : ` · ${formatWorkingTimer(elapsed)}`;
     return styled(
@@ -1375,6 +1547,7 @@ function headerLine(
 export const REST_OF_TURN_KEY = "pager:turn";
 
 interface RowContext {
+  readonly commitDiffs: boolean;
   readonly keyName: KeyNameOf;
   /** Pending approvals by the timeline entry of the call each waits on. */
   readonly approvalFor: ReadonlyMap<string, PendingApproval>;
@@ -1382,6 +1555,7 @@ interface RowContext {
   readonly drawnApprovals: Set<string>;
   readonly activeApprovalId: string | null;
   readonly answeringApprovals: ReadonlyMap<string, string>;
+  readonly failedApprovals: ReadonlyMap<string, string>;
   readonly pendingApprovals: ReadonlyArray<PendingApproval>;
   /** Whether what comes before the loaded history is on its way, or did not arrive. */
   readonly olderTurns: "idle" | "loading" | "failed";
@@ -1397,7 +1571,7 @@ interface RowContext {
   readonly agentName: string;
   readonly marked: TimelineMark | null;
   readonly automations: Pick<AutomationTitles, "title" | "environmentId"> | null;
-  readonly threadEffort: (threadId: string) => string | null;
+  readonly threadEffort: (threadId: string, model: string | null) => string | null;
   readonly checkpointByMessage: Map<string, OrchestrationCheckpointSummary>;
   readonly attachments: AttachmentPreviews["get"];
   readonly cellPixels: CellPixels;
@@ -1405,6 +1579,10 @@ interface RowContext {
   readonly codeColours: CodeColouring | undefined;
   readonly workspaceRoot: string | null;
   readonly commandOutput: (itemId: string) => CommandOutput | { readonly failed: true } | null;
+  /** Whether the call that launched background work can be shown: it is loaded, or may be further up. */
+  readonly launchHeld: (task: TuiBackgroundTask) => boolean;
+  /** The thread's workers, as the agents panel lists them. */
+  readonly subagents: ReadonlyArray<TuiSubagent>;
   readonly nowMs: number;
   readonly timestampFormat: TimestampFormat;
   /** The replies that end a settled turn, which carry its time and actions. */
@@ -1434,12 +1612,7 @@ const ATTACHMENT_TAIL_MIN = 8;
 /** Room a user bubble keeps for an attachment line's link/state tail. */
 const ATTACHMENT_TAIL_WIDTH = 28;
 
-type ImageAttachment = {
-  readonly type?: string;
-  readonly id: string;
-  readonly name: string;
-  readonly sizeBytes: number;
-};
+type ImageAttachment = SentAttachment;
 type FileAttachment = ImageAttachment & { readonly type: "file"; readonly mimeType: string };
 
 /**
@@ -1463,11 +1636,13 @@ function fileKind(file: Pick<FileAttachment, "name" | "mimeType">): string {
   return (extension ?? subtype ?? file.mimeType).toUpperCase();
 }
 
-const FILE_GLYPH = "▤";
+/** `PDF · 2.0 MB`. */
+const fileDetails = (file: FileAttachment) =>
+  `${fileKind(file)} · ${attachmentSize(file.sizeBytes)}`;
 
 /** `▤ name · PDF · 2.0 MB`: what a sent file is called. */
 export function fileLabel(file: FileAttachment): string {
-  return `${FILE_GLYPH} ${file.name} · ${fileKind(file)} · ${attachmentSize(file.sizeBytes)}`;
+  return `${sentGlyph(file)} ${sentName(file)} · ${file.sending ? SENDING : fileDetails(file)}`;
 }
 
 /**
@@ -1498,15 +1673,16 @@ function sentMarker(message: object, agentName: string): string | null {
 export function attachmentLabel(attachment: Pick<ImageAttachment, "name" | "sizeBytes">): string {
   // An attachment with no size to tell shows just its name: a tool call's image, whose id is
   // all the MC lists, and any other that arrives without one (it used to claim 1 KB).
-  if (attachment.sizeBytes <= 0) return `${TOOL_ICONS.imageView.glyph} ${attachment.name}`;
-  return `${TOOL_ICONS.imageView.glyph} ${attachment.name} · ${attachmentSize(Math.max(1024, attachment.sizeBytes))}`;
+  const label = `${TOOL_ICONS.imageView.glyph} ${pathLine(attachment.name)}`;
+  if (attachment.sizeBytes <= 0) return label;
+  return `${label} · ${attachmentSize(Math.max(1024, attachment.sizeBytes))}`;
 }
 
 /** What a sent attachment is called in its row; a kind this build does not know, just its name. */
 function attachmentRowLabel(attachment: ImageAttachment | FileAttachment): string {
   if (attachment.type === "file") return fileLabel(attachment as FileAttachment);
   if (attachment.type === "image") return attachmentLabel(attachment);
-  return `${FILE_GLYPH} ${(attachment as { name: string }).name}`;
+  return `▤ ${pathLine((attachment as { name: string }).name)}`;
 }
 
 /** The attachment's link part: its URL, or why there is none yet. */
@@ -1550,8 +1726,12 @@ function attachmentLines(
     return [line(styled(chunk(attachmentRowLabel(attachment), { fg: ctx.palette.dim })))];
   }
   const file = attachment.type === "file";
-  const { link, image } = ctx.attachments(attachment.id, file ? "file" : "image");
   const label = file ? fileLabel(attachment as FileAttachment) : attachmentLabel(attachment);
+  if (attachment.sending) {
+    const shown = file ? label : `${label} · ${SENDING}`;
+    return [line(styled(chunk(clip(shown, lineWidth), { fg: ctx.palette.dim })))];
+  }
+  const { link, image } = ctx.attachments(attachment.id, file ? "file" : "image", attachment);
   const linkText = attachmentLinkText(link);
   const tail = image ? `click image to expand · ${linkText}` : linkText;
   const tailWidth = Math.max(ATTACHMENT_TAIL_MIN, lineWidth - Bun.stringWidth(label) - 2);
@@ -1589,17 +1769,18 @@ function wordlessImageLines(
   const columnsOf = (pixels: number) =>
     Math.min(maxWidth, Math.max(1, Math.round(pixels / cellPixels.width)));
   const rowsOf = (pixels: number) => Math.max(1, Math.round(pixels / cellPixels.height));
-  const drawn = images.filter(({ id }) => ctx.attachments(id, "image").draws);
-  const tile = ({ id, name }: ImageAttachment, columns: number, rows: number): TimelineTile => ({
-    id,
-    name,
-    source: ctx.attachments(id, "image").image?.source ?? null,
+  const previewOf = (image: ImageAttachment) => ctx.attachments(image.id, "image", image);
+  const drawn = images.filter((image) => previewOf(image).draws);
+  const tile = (image: ImageAttachment, columns: number, rows: number): TimelineTile => ({
+    id: image.id,
+    name: image.name,
+    source: previewOf(image).image?.source ?? null,
     columns,
     rows,
   });
   const rows: TimelineTile[][] = [];
   if (drawn.length === 1) {
-    const { image } = ctx.attachments(drawn[0]!.id, "image");
+    const { image } = previewOf(drawn[0]!);
     const pixels = image
       ? Math.max(TILE_MIN_WIDTH_PX, (image.imageWidth / image.imageHeight) * TILE_HEIGHT_PX)
       : TILE_LOADING_WIDTH_PX;
@@ -1646,10 +1827,29 @@ function foldedImageLines(rows: ReadonlyArray<FoldableRow>, ctx: RowContext): Ti
   ];
 }
 
-const drawnWidth = ({ text, tiles }: TimelineLine): number =>
-  tiles
-    ? tiles.reduce((sum, { columns }) => sum + columns, tiles.length - 1)
-    : Bun.stringWidth(plainText(text));
+const drawnWidth = (drawn: TimelineLine): number =>
+  drawn.tiles
+    ? drawn.tiles.reduce((sum, { columns }) => sum + columns, drawn.tiles.length - 1)
+    : partsWidth(drawn);
+
+/** What a message is sent with outside its bubble: images side by side, videos, and cards. */
+function sentLines(
+  sent: ReadonlyArray<ImageAttachment | FileAttachment>,
+  width: number,
+  ctx: RowContext,
+): TimelineLine[] {
+  const images = sent.filter(({ type }) => type === "image");
+  return [
+    ...(images.length > 0 ? wordlessImageLines(images, width, ctx) : []),
+    ...sent
+      .filter(({ type }) => type !== "image")
+      .flatMap((file) =>
+        isCard(file)
+          ? fileCard(file, fileDetails(file as FileAttachment), width, ctx.palette)
+          : attachmentLines(file, width, ctx),
+      ),
+  ];
+}
 
 function pushRow(items: TimelineItem[], row: TimelineRow, ctx: RowContext, burst: Burst): void {
   if (row.kind === "notice") {
@@ -1789,12 +1989,20 @@ function pushFoldable(
     const longest = rawBody
       .split("\n")
       .reduce((max, text) => Math.max(max, Bun.stringWidth(text)), 1);
+    const other = sentByOther(message);
+    // What another agent or an automation sent is one bubble; a kind of its own stays in it too.
+    const { above, inside, alone, voices } =
+      other === null
+        ? placeSent(images, body !== "" || quotes.length > 0)
+        : body === "" && quotes.length === 0 && images.every(({ type }) => type === "image")
+          ? { above: [], inside: [], alone: images, voices: [] }
+          : { above: [], inside: images, alone: [], voices: [] };
     const attachmentMinWidth =
-      images.length > 0
+      inside.length > 0
         ? Math.min(
             maxBubble,
             Math.max(
-              images.reduce(
+              inside.reduce(
                 (max, attachment) => Math.max(max, Bun.stringWidth(attachmentRowLabel(attachment))),
                 0,
               ) +
@@ -1805,7 +2013,6 @@ function pushFoldable(
           )
         : 1;
     // A message another agent sent says which thread it came from, and opens it.
-    const other = sentByOther(message);
     const senderThreadId = other
       ? undefined
       : (message as { senderThreadId?: string }).senderThreadId;
@@ -1896,23 +2103,22 @@ function pushFoldable(
     const beside = (lines: TimelineLine[]) => (rtl ? lines.map((one) => ({ ...one, rtl })) : lines);
     const drawBody = () =>
       markdownBlockLines(body, palette, innerWidth, false, undefined, undefined, true).map(
-        textLine,
+        (block) => textLine(block, ctx.commitDiffs),
       );
     const { lines: bodyLines, row: markedRow } =
       body === "" ? { lines: [], row: 0 } : markedLines(message.id, innerWidth, ctx, drawBody);
-    // Images sent without words stand on their own, with no bubble behind them.
-    const onlyImages =
-      body === "" && quotes.length === 0 && images.every(({ type }) => type === "image");
+    // What was sent without words stands on its own, with no bubble behind it.
+    const bare = alone.length > 0;
     const quoted = quotes.flatMap((quote, index) =>
       quoteLines(quote, innerWidth, palette).map(({ text, rtl }) => ({
         ...line(text, "citation.open", { messageId: message.id, index }),
         ...(rtl && { rtl }),
       })),
     );
-    const imageLines = onlyImages
-      ? wordlessImageLines(images, maxBubble, ctx)
+    const imageLines = bare
+      ? sentLines(alone, maxBubble, ctx)
       : beside(
-          images.flatMap((attachment) => attachmentLines(attachment, Math.max(8, innerWidth), ctx)),
+          inside.flatMap((attachment) => attachmentLines(attachment, Math.max(8, innerWidth), ctx)),
         );
     const head = [
       ...(waiting && queued ? [queuedLine(waiting, queued, palette)] : []),
@@ -1928,17 +2134,26 @@ function pushFoldable(
         : []),
       ...(byHalC2 ? [line(styled(chunk(byHalC2, { fg: palette.dim })))] : []),
       ...imageLines,
-      ...(imageLines.length > 0 && !onlyImages && rawBody.length + quotes.length > 0
+      ...(imageLines.length > 0 && !bare && rawBody.length + quotes.length > 0
         ? [line(styled(chunk("")))]
         : []),
     ];
     const collapsed = canCollapse && !expanded;
     const shown = collapsed ? clipRows(bodyLines, innerWidth) : bodyLines;
+    const marginTop = burst?.after ? 0 : 1;
+    /** What it was sent with that has a place outside its bubble. */
+    const apart = (key: string, lines: TimelineLine[], boxed: boolean, top: number) => {
+      const wide = Math.max(...lines.map(drawnWidth)) + (boxed ? 4 : 0);
+      const placed = { align: "right", boxed, marginTop: top } as const;
+      items.push(item(key, "message", Math.min(maxBubble, wide), lines, placed));
+    };
+    if (above.length > 0)
+      apart(`media:${message.id}`, sentLines(above, maxBubble, ctx), false, marginTop);
     items.push(
       item(
         row.id,
         "message",
-        onlyImages
+        bare
           ? Math.min(
               maxBubble,
               Math.max(
@@ -1962,8 +2177,8 @@ function pushFoldable(
         ],
         {
           align: "right",
-          boxed: !onlyImages,
-          marginTop: burst?.after ? 0 : 1,
+          boxed: !bare,
+          marginTop: above.length > 0 ? 0 : marginTop,
           // Under the border and what stands above the text.
           ...(markedRow === null
             ? {}
@@ -1978,6 +2193,8 @@ function pushFoldable(
         },
       ),
     );
+    for (const voice of voices)
+      apart(`voice:${voice.id}`, attachmentLines(voice, maxBubble - 4, ctx), true, 0);
     if (outgoing) return;
     const stamp = stampLine(message.createdAt, ctx);
     items.push(
@@ -2226,15 +2443,19 @@ function replyLines(
       return;
     }
     const table = block.table;
-    if (!table) return void lines.push(textLine(block));
+    if (!table) return void lines.push(textLine(block, ctx.commitDiffs));
     const key = tableKey(table.index);
     // Every line of a table is as wide as the table.
     const farthest = textCells(block.text) > width ? textCells(block.text) - window : 0;
     const at = Math.min(farthest, ctx.view.codeOffsets.get(key) ?? 0);
     lines.push(
       farthest === 0
-        ? textLine(block)
-        : { ...line(slideChunks(block.text, at, window, palette.dim)), pan: key, whole: true },
+        ? textLine(block, ctx.commitDiffs)
+        : {
+            ...textLine(block, ctx.commitDiffs),
+            text: slideChunks(block.text, at, window, palette.dim),
+            pan: key,
+          },
     );
     if (blocks[position + 1]?.table?.index === table.index) return;
     const part = (label: string, action: string, payload: unknown) => ({
@@ -2366,7 +2587,10 @@ function workGroupLines(
     if (hidden > 0) {
       const [latest, ...output] = shown.at(-1)!;
       const count = styled(chunk(previousCalls(hidden), { fg: palette.dim }));
-      const row = line(latest!.text, latest!.action, latest!.payload, { text: count, ...toggle });
+      const row = {
+        ...line(latest!.text, latest!.action, latest!.payload, { text: count, ...toggle }),
+        call: latest!.call!,
+      };
       shown[shown.length - 1] = [row, ...output];
     }
     if (!thought) return shown.flat();
@@ -2407,23 +2631,52 @@ function fileChanges(entry: WorkLogEntry): ReadonlyArray<{ path: string; oldPath
 }
 
 /**
- * The rows of an answered question: each question and its answer as the user wrote
- * it, a review comment by its name. The context envelope the provider was sent is
- * not the answer, so it is not shown.
+ * An answered question: the question with the answer beside it, one row that opens into each
+ * question and its answer as the user wrote it, a review comment by its name. The context
+ * envelope the provider was sent is not the answer, so it is not shown.
  */
-function answerRows(entry: WorkLogEntry, ctx: RowContext): string[] | null {
+function answeredLines(entry: WorkLogEntry, ctx: RowContext): TimelineLine[] | null {
   const item = entry.item as Partial<OrchestrationV2TurnItem> | undefined;
   if (item?.type !== "user_input_request" || !item.questionAnswer) return null;
   const { answers } = item.questionAnswer;
-  return (item.questions ?? []).flatMap((question) => {
+  const said = (item.questions ?? []).flatMap((question) => {
     const answer = answers[question.id];
     if (answer === undefined) return [];
-    const said = replaceComposerContextReferences(
+    const words = replaceComposerContextReferences(
       [answer].flat().map(String).join(", "),
       (reference) => reference.label,
     );
-    return wrapCells(`${question.question} → ${said}`, Math.max(8, ctx.width - 6));
+    return [{ question: question.question, answer: words }];
   });
+  const [first, ...others] = said;
+  if (!first) return null;
+  // The answer keeps its room beside a long question.
+  const inRow = (text: string) => oneLine(plainLines(text)).trim();
+  const more = others.length > 0 ? ` · ${others.length} more` : "";
+  const answer = inRow(first.answer);
+  const room = Math.min(Bun.stringWidth(answer + more), Math.floor(ctx.width / 2));
+  const head = line(
+    toolRow(entry, ctx, {
+      label: clip(inRow(first.question), Math.max(8, ctx.width - room - 8)),
+      preview: `${clip(answer, Math.max(8, Math.floor(ctx.width / 2) - more.length))}${more}`,
+    }),
+    "timeline.workGroup.toggle",
+    { id: entry.id },
+  );
+  if (!ctx.view.expandedGroups.has(entry.id)) return [head];
+  const { text, dim } = ctx.palette;
+  const width = Math.max(8, ctx.width - 6);
+  return [
+    head,
+    ...said.flatMap((each) => [
+      ...wrapCells(each.question, width).map((row) =>
+        line(styled(chunk(`    ${row}`, { fg: dim }))),
+      ),
+      ...wrapCells(each.answer, width).map((row) =>
+        line(styled(chunk(`    ${row}`, { fg: text }))),
+      ),
+    ]),
+  ];
 }
 
 function approvalAnchor(
@@ -2636,8 +2889,11 @@ function approvalLines(
       { text: styled(chunk("  ")), action: "", payload: null },
     ];
   };
+  // Why the last answer did not get there stays until the user gives another.
+  const failure = ctx.failedApprovals.get(requestId);
   return [
     ...lines,
+    ...(failure ? wrapped(failure, palette.error) : []),
     {
       ...line(styled()),
       parts: [
@@ -2655,14 +2911,15 @@ function approvalLines(
 // A command's or a tool call's row opens into what it returned, below the call and muted.
 // A failed call whose detail does not fit beside its label gives the detail whole, wrapped, below it.
 function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
+  const [head, ...rest] = drawnCall(entry, text, ctx);
+  return head ? [{ ...head, call: entry.id }, ...rest] : [];
+}
+
+function drawnCall(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
   const approval = ctx.approvalFor.get(entry.id);
   if (approval) return approvalLines(entry, approval, ctx);
-  const answered = answerRows(entry, ctx);
-  if (answered)
-    return [
-      line(text),
-      ...answered.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.text })))),
-    ];
+  const answered = answeredLines(entry, ctx);
+  if (answered) return answered;
   const wrapped = errorDetailRows(entry, ctx);
   const diffItem = opensDiff(entry) ? ("diff.item" as const) : null;
   if (wrapped)
@@ -2681,12 +2938,17 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
       ),
     ];
   if (entry.childThreadId) {
-    // The card names the effort its own thread runs at; a subagent on a model without one names none.
-    const effort = ctx.threadEffort(entry.childThreadId);
+    // The card names the effort its own thread was given; one nobody stated names none.
+    const effort = ctx.threadEffort(entry.childThreadId, entry.model ?? null);
     const row = effort
       ? toolRow(entry, ctx, {
           label: workLogLabel(entry),
-          preview: [`${effort} effort`, workLogPreview(entry)].filter(Boolean).join(" · "),
+          preview: (entry.item?.type === "notification"
+            ? [workLogPreview(entry), effort]
+            : [effort, workLogPreview(entry)]
+          )
+            .filter(Boolean)
+            .join(" · "),
         })
       : text;
     return [line(row, "thread.open", { key: threadKey(entry.childThreadId) })];
@@ -2805,7 +3067,7 @@ function openedCallLines(
   const head = line(text, "command.toggle", { id });
   if (!ctx.view.openCommands.has(id)) return [head];
   const output = ctx.commandOutput(id);
-  const printed = output !== null && "lines" in output ? output : null;
+  const empty = output !== null && "lines" in output && output.lines.length === 0;
   const given = callInputRows(
     item,
     Math.max(8, ctx.width - 6),
@@ -2813,22 +3075,10 @@ function openedCallLines(
     ctx.palette,
     text.chunks.map((part) => part.text).join(""),
   );
-  if (printed?.lines.length === 0 && images.length === 0 && !working && given.length === 0)
-    return [line(text)];
+  if (empty && images.length === 0 && !working && given.length === 0) return [line(text)];
   const said = (words: string) => [styled(chunk(`    ${words}`, { fg: ctx.palette.dim }))];
-  const body = printed?.lines.length
-    ? outputRows(
-        inItsLanguage(printed, ctx.codeColours, ctx.palette),
-        Math.max(8, ctx.width - 6),
-        ctx.palette,
-      )
-    : output === null
-      ? said("Loading output…")
-      : !printed
-        ? said("Output unavailable")
-        : images.length > 0 || !working
-          ? []
-          : said("No output yet");
+  const body =
+    printedRows(output, ctx) ?? (images.length > 0 || !working ? [] : said("No output yet"));
   const below = [
     ...given.map((row) => line(row)),
     ...body.map((row) => line(row)),
@@ -2838,6 +3088,24 @@ function openedCallLines(
   ];
   const rows = below.reduce((sum, row) => sum + (row.image?.rows ?? 1), 0);
   return [{ ...head, opened: { id, rows } }, ...below];
+}
+
+/** What the MC holds of a call's output as rows, or why there are none; null when it printed nothing. */
+function printedRows(
+  output: ReturnType<RowContext["commandOutput"]>,
+  { codeColours, palette, width }: RowContext,
+): ReadonlyArray<StyledText> | null {
+  if (output === null || !("lines" in output))
+    return [
+      styled(
+        chunk(output === null ? "    Loading output…" : "    Output unavailable", {
+          fg: palette.dim,
+        }),
+      ),
+    ];
+  return output.lines.length === 0
+    ? null
+    : outputRows(inItsLanguage(output, codeColours, palette), Math.max(8, width - 6), palette);
 }
 
 /** A search's per-file results that carry a count or snippet, as "file  preview". */
@@ -2960,10 +3228,7 @@ function toolMark(entry: WorkLogEntry): string {
 
 /** The start of a text without its line breaks; no more of a long one is read than a row can show. */
 const onOneRow = (text: string, width: number) =>
-  text
-    .trimStart()
-    .slice(0, width * 4)
-    .replace(/\s*\n\s*/g, " ");
+  startOf(text.trimStart(), width * 4).replace(/\s*\n\s*/g, " ");
 
 /** icon · label · status glyph · muted preview (port of ToolRow). */
 function toolRow(

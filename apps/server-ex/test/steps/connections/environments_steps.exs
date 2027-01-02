@@ -46,6 +46,85 @@ defmodule HalC2.Steps.Connections.Environments do
     set_env(:tailscale_command, [path])
   end
 
+  # --- commands over SSH ------------------------------------------------------------------------
+
+  @host_says "build-box: down for maintenance until 18:00"
+  @banner "Authorised use only"
+
+  # A stand-in for the `ssh` git runs for a project's remote, and for the one the MC asks
+  # GitHub with. Git reads the remote's standard output itself, so only the second has both.
+  step "the MC runs a command on a remote host over SSH that prints diagnostics and then hangs",
+       context do
+    dir = Mc.tmp_dir(context.mc, "ssh")
+    ssh = Path.join(dir, "ssh")
+
+    File.write!(ssh, """
+    #!/bin/sh
+    case "$*" in *git@github.com*) echo #{sh(@banner)};; esac
+    echo #{sh(@host_says)} >&2
+    exec sleep 600
+    """)
+
+    File.chmod!(ssh, 0o755)
+
+    # What it says of GitHub's answer is no warning.
+    Logger.put_module_level(HalC2.Git, :info)
+    ExUnit.Callbacks.on_exit(fn -> Logger.delete_module_level(HalC2.Git) end)
+    context = context |> World.capture_log() |> World.create_project("shop")
+    root = World.project(context, "shop").root
+    World.git!(root, ["config", "core.sshCommand", sh(ssh)])
+    World.git!(root, ~w(remote add origin git@build-box:acme/shop.git))
+    World.git!(root, ~w(update-ref refs/remotes/origin/main HEAD))
+    World.git!(root, ~w(branch --set-upstream-to=origin/main))
+
+    # The MC asks GitHub over SSH where the GitHub CLI is signed in and an agent runs.
+    gh = Path.join(dir, "gh")
+    File.write!(gh, "#!/bin/sh\nexit 1\n")
+    File.chmod!(gh, 0o755)
+    File.write!(Path.join(dir, "hosts.yml"), "github.com:\n    user: acme\n")
+    World.put_os_env("GH_CONFIG_DIR", dir)
+    World.put_os_env("SSH_AUTH_SOCK", Path.join(dir, "agent.sock"))
+    World.put_os_env("PATH", dir <> ":" <> System.get_env("PATH"))
+    context
+  end
+
+  step "the SSH command times out", context do
+    HalC2.Test.OverdueGit.after_printing([@host_says])
+    root = World.project(context, "shop").root
+    {reply, context} = World.call(context, "vcs.pull", %{"cwd" => root})
+
+    HalC2.Test.OverdueGit.after_printing([@banner, @host_says])
+    before = for {"GIT_CONFIG_" <> _ = name, value} <- System.get_env(), do: {name, value}
+
+    ExUnit.Callbacks.on_exit(fn ->
+      for {"GIT_CONFIG_" <> _ = name, _} <- System.get_env(), do: System.delete_env(name)
+      System.put_env(before)
+    end)
+
+    assert {:asking, pid} = HalC2.Git.use_gh_for_github()
+    ref = Process.monitor(pid)
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}, HalC2.Test.Wait.ms()
+    Map.put(context, :reply, reply)
+  end
+
+  step "the reported error retains the stdout and stderr captured before the deadline",
+       context do
+    assert {:error, _message, %{"_tag" => "GitCommandError", "detail" => detail}} = context.reply
+    assert detail =~ ~r/git pull timed out after \d+ ms\. It had printed:\n/
+    assert detail =~ @host_says
+
+    assert [asked] =
+             for(
+               line <- String.split(World.logged(context), "\n"),
+               line =~ "SSH did not answer",
+               do: line
+             )
+
+    assert asked =~ @banner
+    assert asked =~ @host_says
+    context
+  end
+
   defp set_env(key, value) do
     before = Application.fetch_env(:hal_c2, key)
     Application.put_env(:hal_c2, key, value)

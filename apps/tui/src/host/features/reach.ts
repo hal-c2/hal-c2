@@ -1,6 +1,7 @@
 import { clip } from "../../format.ts";
 import { plainText, type StyledText } from "../styledText.ts";
 import type { PaletteCommand } from "../paletteState.ts";
+import type { QuestionLines } from "../questionLines.ts";
 import type { Feature, FeatureKit } from "./kit.ts";
 
 interface Actionable {
@@ -9,6 +10,7 @@ interface Actionable {
   readonly payload?: unknown;
 }
 interface TimelineLine extends Actionable {
+  readonly commits?: ReadonlyArray<string>;
   readonly right?: Actionable | null;
   readonly parts?: ReadonlyArray<Actionable>;
 }
@@ -35,10 +37,17 @@ export function createReachFeature(kit: FeatureKit): Feature {
       const label = textOf(entry.text).trim() || fallback;
       found.push({ label: clip(label, 120), action: entry.action, payload: entry.payload });
     };
-    for (const item of timeline?.items ?? []) {
-      for (const line of item.lines ?? []) {
+    const asked = kit.state.get("userInput") as { drawnQuestion?: QuestionLines } | undefined;
+    for (const item of [...(timeline?.items ?? []), asked?.drawnQuestion]) {
+      for (const line of (item?.lines ?? []) as ReadonlyArray<TimelineLine>) {
         const text = textOf(line.text).trim();
         add(line, text);
+        // A commit opens in the diff, or with a modifier held in the browser.
+        for (const url of line.commits ?? []) {
+          add({ text: `Open ${url}`, action: "link.open", payload: { url } }, text);
+          const browser = { url, browser: true };
+          add({ text: `Open in the browser: ${url}`, action: "link.open", payload: browser }, text);
+        }
         for (const part of line.parts ?? []) add(part, text);
         add(line.right, text);
       }
@@ -140,11 +149,11 @@ export function createReachFeature(kit: FeatureKit): Feature {
     else kit.status("Select a thread first.", "info");
   };
 
-  const answerComments = () => {
+  const answerHolds = (chips: "comments" | "skills") => {
     const input = kit.state.get("userInput") as
-      | { active?: boolean; comments?: ReadonlyArray<unknown> }
+      | { active?: boolean; comments?: ReadonlyArray<unknown>; skills?: ReadonlyArray<unknown> }
       | undefined;
-    return input?.active ? (input.comments?.length ?? 0) : 0;
+    return input?.active === true && (input[chips]?.length ?? 0) > 0;
   };
 
   return {
@@ -204,6 +213,7 @@ export function createReachFeature(kit: FeatureKit): Feature {
             },
           ];
         }
+        if (row.section === "messages") return [];
         return [
           {
             id: `reach.shelf.${row.section}`,
@@ -228,13 +238,23 @@ export function createReachFeature(kit: FeatureKit): Feature {
       },
       // The rule removal goes by: a set-aside question keeps its comments to itself.
       ...(((kit.state.get("composer") as { contexts?: ReadonlyArray<unknown> } | undefined)
-        ?.contexts?.length ?? 0) > 0 || answerComments() > 0
+        ?.contexts?.length ?? 0) > 0 || answerHolds("comments")
         ? [
             {
               id: "reach.context.remove",
               title: "Remove last context chip",
               keywords: "terminal diff note",
               action: "composer.context.remove",
+            },
+          ]
+        : []),
+      ...(answerHolds("skills")
+        ? [
+            {
+              id: "reach.answerSkill.remove",
+              title: "Remove last skill from the answer",
+              keywords: "chip question",
+              action: "userInput.skill.remove",
             },
           ]
         : []),

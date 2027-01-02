@@ -578,10 +578,18 @@ defmodule HalC2.Claude.Provider do
     end
   end
 
+  # What the machine's policy sets goes over the file (`with_policy/1`).
+  defp settings_env(instance, keys) do
+    Map.merge(
+      own_settings_env(instance, keys),
+      Map.take(HalC2.ManagedPolicy.Providers.held_variables("claudeAgent"), keys)
+    )
+  end
+
   # The `env` object of the instance's Claude settings file, keyed as written.
   # Only that fixed file under the instance's config directory is read.
   # sobelow_skip ["Traversal.FileModule"]
-  defp settings_env(instance, keys) do
+  defp own_settings_env(instance, keys) do
     path = Path.join(config_dir(instance), "settings.json")
 
     with {:ok, text} <- File.read(path),
@@ -1222,6 +1230,8 @@ defmodule HalC2.Claude.Provider do
     end
   end
 
+  defp probe_timeout, do: Application.get_env(:hal_c2, :claude_probe_timeout_ms, @probe_timeout)
+
   # Without the user's hooks or MCP servers, as the usage probe runs it. One that ends
   # before it answers gives way to another installed `claude`. The reply comes with the one
   # that gave it, nil for a `claude` that is not chosen (`HalC2.ProviderCli.starting/2`).
@@ -1267,7 +1277,7 @@ defmodule HalC2.Claude.Provider do
             {:EXIT, ^session, reason} ->
               HalC2.ProviderCli.failover(started, reason)
           after
-            HalC2.ProbeTimeout.ms("claudeAgent", id, @probe_timeout) -> :error
+            HalC2.ProbeTimeout.ms("claudeAgent", id, probe_timeout()) -> :error
           end
 
         if match?({:ok, _, _}, result),
@@ -2136,6 +2146,18 @@ defmodule HalC2.Claude.Provider do
     if custom_alias?(model, instance),
       do: %{"env" => %{@alias_env[model] => model}},
       else: %{}
+  end
+
+  @doc """
+  `settings` for `--settings` with the variables the machine's policy sets on Claude: its
+  settings file would otherwise go over the ones in its environment.
+  """
+  @spec with_policy(map) :: map
+  def with_policy(settings) do
+    case HalC2.ManagedPolicy.Providers.held_variables("claudeAgent") do
+      held when held == %{} -> settings
+      held -> Map.update(settings, "env", held, &Map.merge(&1, held))
+    end
   end
 
   @doc """

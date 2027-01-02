@@ -820,7 +820,9 @@ defmodule HalC2.OpenShell.InstallTest do
         check: fn -> Install.check() end,
         status: fn -> Install.status() end
       ]
-      |> Enum.map(fn {name, fun} -> {name, Task.async(fun) |> Task.await(30_000)} end)
+      # At once: each waits out the lock's own two seconds before it says busy.
+      |> Enum.map(fn {name, fun} -> {name, Task.async(fun)} end)
+      |> Enum.map(fn {name, task} -> {name, Task.await(task, 30_000)} end)
     end
 
     test "a second command fails at once with busy, and the first finishes", ctx do

@@ -24,6 +24,8 @@ defmodule HalC2.Diagnostics do
 
   use GenServer
 
+  alias HalC2.Diagnostics.Cgroup
+
   @watched_every 2_000
   @battery_every 5_000
   @constrained_every 15_000
@@ -50,12 +52,15 @@ defmodule HalC2.Diagnostics do
 
     case tree(root) do
       {:ok, rows} ->
+        threads = threads(rows, thread_programs())
+
         {:ok,
          Map.merge(base, %{
            "processCount" => length(rows),
            "totalRssBytes" => rows |> Enum.map(& &1.rss) |> Enum.sum(),
            "totalCpuPercent" => rows |> Enum.map(& &1.cpu) |> Enum.sum(),
-           "processes" => Enum.map(rows, &diagnostics_entry/1),
+           "processes" =>
+             for(row <- rows, do: Map.merge(diagnostics_entry(row), thread_id(threads[row.pid]))),
            "error" => none()
          })}
 
@@ -69,6 +74,37 @@ defmodule HalC2.Diagnostics do
            "error" => some(%{"message" => message})
          })}
     end
+  end
+
+  defp thread_id(nil), do: %{}
+  defp thread_id(thread), do: %{"threadId" => thread}
+
+  # The agents and terminal shells the MC runs, each with its thread: nil for a program
+  # that names none, or that several threads share.
+  defp thread_programs do
+    host = HalC2.LocalServers.Host.module()
+
+    (host.agents() ++ host.shells())
+    |> Enum.group_by(& &1.pid, & &1.thread)
+    |> Map.new(fn {pid, threads} ->
+      case Enum.uniq(threads) do
+        [thread] -> {pid, thread}
+        _ -> {pid, nil}
+      end
+    end)
+  end
+
+  @doc """
+  The thread of each process of a tree, by process id: that of the nearest program in
+  `programs` (process id to thread, or nil for one of no thread) at or above it. `rows`
+  list a process after its parent; one under none of the programs has nil.
+  """
+  @spec threads([%{pid: pos_integer, ppid: integer}], %{pos_integer => String.t() | nil}) ::
+          %{pos_integer => String.t() | nil}
+  def threads(rows, programs) do
+    Enum.reduce(rows, %{}, fn row, found ->
+      Map.put(found, row.pid, Map.get(programs, row.pid, found[row.ppid]))
+    end)
   end
 
   defp agent_scopes do
@@ -243,21 +279,30 @@ defmodule HalC2.Diagnostics do
     ArgumentError -> nil
   end
 
+  # In a container the machine's own numbers are cut to what the container may use.
   defp read_host do
+    limits = Cgroup.limits(host_root())
     {total, available} = memory()
-    cpu = cpu_utilization()
+    {cpu, count} = cpu(limits.cpu)
+    memory = limits.memory || %{total: total, available: available}
 
     %{
       "sampledAt" => System.system_time(:millisecond),
       "cpuUtilization" => cpu,
-      "cpuCount" =>
-        case :erlang.system_info(:logical_processors) do
-          count when is_integer(count) -> count
-          _ -> System.schedulers_online()
-        end,
-      "availableMemoryBytes" => available,
-      "totalMemoryBytes" => total
+      "cpuCount" => count,
+      "availableMemoryBytes" => min(available, memory.available),
+      "totalMemoryBytes" => min(total, memory.total)
     }
+  end
+
+  # The folder `/proc` and `/sys` are in, a test's own in tests.
+  defp host_root, do: Application.get_env(:hal_c2, :host_root, "/")
+
+  defp processors(which \\ :logical_processors) do
+    case :erlang.system_info(which) do
+      count when is_integer(count) -> count
+      _ -> System.schedulers_online()
+    end
   end
 
   @doc "`server.getProcessResourceHistory`."
@@ -1121,6 +1166,61 @@ defmodule HalC2.Diagnostics do
     _ -> nil
   end
 
+  @doc """
+  The machine's load over the last minute, to a tenth, or nil where the system does not say,
+  and its CPU count.
+  """
+  # Reviewed: a constant path; `:host_root` is a test's.
+  # sobelow_skip ["Traversal.FileModule"]
+  @spec load() :: {float | nil, pos_integer}
+  def load do
+    text =
+      case :os.type() do
+        {:unix, :darwin} -> HalC2.Command.run("sysctl", ["-n", "vm.loadavg"], timeout: 2_000)
+        _ -> File.read(Path.join(host_root(), "proc/loadavg"))
+      end
+
+    text =
+      case text do
+        {:ok, %{stdout: out}} -> String.trim_leading(out, "{ ")
+        {:ok, out} -> out
+        _ -> ""
+      end
+
+    case Float.parse(text) do
+      {load, _} -> {Float.round(load, 1), processors()}
+      :error -> {nil, processors()}
+    end
+  end
+
+  # The CPU use and count of the machine, or of what a cgroup's limit leaves of it.
+  defp cpu(nil), do: {cpu_utilization(), processors()}
+
+  defp cpu(%{cpus: quota, dir: dir}) do
+    cpus = min(quota, processors(:logical_processors_available))
+    from = System.monotonic_time(:microsecond)
+    before = Cgroup.cpu_used(dir)
+    machine = cpu_utilization()
+    used = Cgroup.cpu_used(dir)
+    elapsed = System.monotonic_time(:microsecond) - from
+    own = if before && used && elapsed > 0, do: (used - before) / elapsed
+
+    {limited_cpu_use(cpus, own, machine && processors() * (1 - machine)), max(trunc(cpus), 1)}
+  end
+
+  @doc """
+  The busy share (0..1) of a cgroup's `cpus`: of what the cgroup leaves of them and what is
+  `idle` on the whole machine, the smaller is what a new program would get. `used` is in CPUs
+  too, and either is nil when it could not be read.
+  """
+  @spec limited_cpu_use(number, number | nil, number | nil) :: float | nil
+  def limited_cpu_use(cpus, used, idle) do
+    case Enum.filter([used && cpus - used, idle], & &1) do
+      [] -> nil
+      free -> (1 - Enum.min(free) / cpus) |> max(0.0) |> min(1.0)
+    end
+  end
+
   @doc false
   def cpu_share({idle1, total1, cores}, {idle2, total2, cores}) do
     total = total2 - total1
@@ -1148,6 +1248,8 @@ defmodule HalC2.Diagnostics do
   end
 
   # Total and available memory, in bytes.
+  # Reviewed: a constant path; `:host_root` is a test's.
+  # sobelow_skip ["Traversal.FileModule"]
   defp memory do
     case :os.type() do
       {:unix, :darwin} ->
@@ -1162,7 +1264,7 @@ defmodule HalC2.Diagnostics do
         {sysctl("hw.memsize"), Enum.sum(pages) * page}
 
       _ ->
-        info = File.read!("/proc/meminfo")
+        info = File.read!(Path.join(host_root(), "proc/meminfo"))
 
         kb = fn key ->
           [value] = Regex.run(~r/#{key}:\s+(\d+)/, info, capture: :all_but_first)

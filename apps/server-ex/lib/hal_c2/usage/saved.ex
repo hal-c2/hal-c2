@@ -38,7 +38,7 @@ defmodule HalC2.Usage.Saved do
     with %{} = entry <- Enum.find(entries(), &(&1["key"] == key)),
          {since, until} = range(window),
          true <- entry["since"] <= since and entry["until"] >= since,
-         buckets = buckets(window, entry["buckets"]),
+         buckets = window |> buckets(entry["buckets"]) |> Enum.map(&with_cost_parts/1),
          [_ | _] = sources <- sources(entry, span(since, until), buckets) do
       entry["summary"]
       |> Map.merge(%{
@@ -144,6 +144,12 @@ defmodule HalC2.Usage.Saved do
       }
     end
   end
+
+  # Totals an older MC saved have no parts, and are of too little detail to work them out.
+  defp with_cost_parts(%{"costUsd" => cost} = bucket) when cost != 0,
+    do: Map.put_new(bucket, "costParts", %{"unsplitUsd" => cost})
+
+  defp with_cost_parts(bucket), do: bucket
 
   # The sources as the last scan of a window this long found them, else those of the next
   # longer one, whose sessions are at most those the buckets here can hold.

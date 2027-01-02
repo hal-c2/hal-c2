@@ -232,14 +232,20 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #27383: titles, search, the minimap, a queued edit and prompt links still used the
   # prompt the agent receives for a message of only images.
-  @backlog @shared @mobile
+  @shared @mobile
   Scenario Outline: The prompt for a message of only images is not taken for the user's words
     Given the user sent "cart.png" with no text
     Then <place> does not use the prompt the agent received for it
 
+    @backlog-desktop @backlog-mobile
+    Examples:
+      | place                        |
+      | the thread's generated title |
+
+    # The terminal client has none of these yet.
+    @backlog
     Examples:
       | place                                 |
-      | the thread's generated title          |
       | the thread's regenerated title        |
       | a search across threads               |
       | the timeline's overview               |
@@ -287,7 +293,7 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #27372: macOS and Windows give ".ts" files a video type, so a TypeScript file showed as
   # a black video player.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario Outline: A TypeScript file is not taken for a video
     When the user sent "clamp.ts" with the type "<type>"
     Then the message shows "clamp.ts" as a code file with a text preview
@@ -301,7 +307,7 @@ Feature: Runs, interruptions and the queue
   # Upstream #27306: images and videos sent with words were squeezed into the text bubble
   # as small thumbnails, unlike the same media sent alone.
   # Upstream #27373: same change as #27306.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario Outline: Images and videos sent with text sit above the text bubble
     When the user sent <media> with the text "Here is the bug"
     Then <shown> above the bubble holding "Here is the bug"
@@ -315,7 +321,7 @@ Feature: Runs, interruptions and the queue
 
   # Upstream #27324: a file sent without words was a bubble around a name chip.
   # Upstream #27373: same change as #27324.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario: A file sent without text shows as a file card
     When the user sent "report.pdf" of 2 MB with no text
     Then the message shows a card for "report.pdf" with its icon, name, type and size and no text bubble
@@ -323,7 +329,7 @@ Feature: Runs, interruptions and the queue
     And a file sent with text still shows inline in its bubble
 
   # Upstream #27377: a few attachments still showed as a bubble around a label or in confusing states.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario Outline: An attachment sent on its own takes the shape of what it is
     When the user sent <attachment> with no text
     Then the message shows <shown>
@@ -336,7 +342,7 @@ Feature: Runs, interruptions and the queue
       | "report.pdf" that is still uploading   | "Sending…" on the card where its type and size go, without buttons |
 
   # Upstream #27377: images or videos sent without words could not be copied.
-  @backlog @shared @mobile
+  @shared @mobile @backlog-desktop @backlog-mobile
   Scenario: Copying a message of only images attaches them again when pasted
     Given the user sent "cart.png" with no text
     When the user copies the message and pastes it into the composer
@@ -893,13 +899,13 @@ Feature: Runs, interruptions and the queue
     Then its elapsed time reads "1m", not "60s"
 
   # Upstream #21499: a turn blocked only in a thread wait looked busy (its label is upstream #21500).
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A turn that only waits on another thread says so
     Given a thread's agent waits for the thread "Add search" to finish
     And nothing else in the turn is running
     Then the thread shows it is waiting on another thread, not working
 
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A turn that waits on another thread and runs a command reads as working
     Given a thread's agent waits for the thread "Add search" to finish
     And the agent also runs a command

@@ -5,6 +5,7 @@ import type {
   OrchestrationV2SubagentWorkflow,
   OrchestrationV2TurnItem,
 } from "@hal-c2/contracts";
+import * as DateTime from "effect/DateTime";
 
 import {
   awaitedWorkers,
@@ -16,6 +17,7 @@ import {
   workedMs,
   type WorkedTimes,
   workflowMembers,
+  subagentPreview,
 } from "./subagents.ts";
 
 const agent = (over: Record<string, unknown>) =>
@@ -216,10 +218,72 @@ describe("the subagents behind background work", () => {
     ]);
   });
 
+  it("have the launch of anything else, without the control characters an agent wrote", () => {
+    const launch = item({
+      id: "call-1",
+      type: "dynamic_tool",
+      toolName: "Monitor",
+      input: { command: "tail -f \u001b[2Jlog" },
+      nativeItemRef: { nativeId: "toolu_9" },
+      startedAt: DateTime.makeUnsafe("2026-12-28T10:00:00.000Z"),
+    });
+    const [task] = namedBackgroundTasks(
+      [{ taskId: "toolu_9", taskType: "monitor", description: "Watch\u001b[2J it" }],
+      { subagents, turnItems: [launch] },
+    );
+    expect(task).toMatchObject({ launchId: "call-1", startedAt: "2026-12-28T10:00:00.000Z" });
+    expect(`${task!.description}${task!.command}`).not.toContain("\u001b");
+    expect(task!.command).toContain("tail -f ");
+  });
+
+  it("say what a command printed and which listed subagent started it", () => {
+    const command = (fields: object) =>
+      item({
+        id: "call-1",
+        type: "command_execution",
+        input: "npm run dev",
+        parentItemId: "row-1",
+        ...fields,
+      });
+    const known = (fields: object) =>
+      namedBackgroundTasks([{ taskId: "call-1" }], {
+        subagents,
+        turnItems: [...turnItems, command(fields)],
+      })[0];
+    expect(known({ outputSize: 12 })).toMatchObject({ printed: true, startedBy: "follow-up" });
+    for (const fields of [{ outputSize: 0 }, {}]) expect(known(fields)!.printed).toBeUndefined();
+    for (const parentItemId of [null, "gone"])
+      expect(known({ parentItemId })!.startedBy).toBeUndefined();
+  });
+
   it("are what the turn waits on only when nothing else is", () => {
     expect(awaitedWorkers(named("row-1", "toolu_1"), subagents)).toEqual([followUp, native]);
     expect(awaitedWorkers(named("row-1", "row-1"), subagents)).toEqual([followUp]);
     expect(awaitedWorkers(named("row-1", "dev"), subagents)).toBeNull();
     expect(awaitedWorkers([], subagents)).toBeNull();
+  });
+});
+
+describe("subagentPreview", () => {
+  it.each([
+    ["![screenshot](screenshots/shot.png) Verified", "screenshot Verified"],
+    ["![](shot.png) Verified", "Verified"],
+    ["[docs](https://en.wikipedia.org/wiki/T3_(protocol))", "docs"],
+    ["[report](outputs/report%20(final).md)", "report"],
+    ["[report](outputs/report\\(final.md)", "report"],
+    ["[![build](badge.svg)](https://ci.example/run(1)) passed", "build passed"],
+    ["- Added `tax()`\n- Fixed\tthe  total", "Added tax() Fixed the total"],
+    // Code is no link, and a link still being written is what it is so far.
+    ["`calls[0](event)` throws", "calls[0](event) throws"],
+    ["See [docs](https://exam", "See [docs](https://exam"],
+    ["Child task ended with status failed", ""],
+    [null, ""],
+  ])("reads %j as %j", (report, words) => {
+    expect(subagentPreview(report)).toBe(words);
+  });
+
+  it("reads only the start of a long report, and no half of a character", () => {
+    expect(subagentPreview("[".repeat(200_000))).toHaveLength(2_000);
+    expect(subagentPreview(`${"a".repeat(1_999)}😀`)).toBe("a".repeat(1_999));
   });
 });

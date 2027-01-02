@@ -6,7 +6,7 @@ defmodule HalC2.SpaceTest do
   use ExUnit.Case
 
   alias HalC2.{Space, Streams}
-  alias HalC2.Space.{Blocks, Decks, ImageFile, Images, Markdown, Order, PageAgent}
+  alias HalC2.Space.{Blocks, Decks, ImageFile, Images, Markdown, Order, PageAgent, Sites}
 
   # A one-pixel PNG, as a client sends an image inline.
   @image %{
@@ -397,6 +397,41 @@ defmodule HalC2.SpaceTest do
       assert deck_agent(ctx.space, deck) == nil
     end
 
+    # A stop sent as the agent ended, or from a client that had not seen the next ask.
+    test "a stop or a dismissal naming an ask that is over leaves the one there now", ctx do
+      page = page!(ctx.space, "Roadmap")
+      {:ok, %{"id" => deck}} = Space.create_deck(ctx.space, "Launch")
+
+      for {on, ask, agent} <- [
+            {page, &PageAgent.ask/5, &page_agent/2},
+            {deck, &PageAgent.ask_deck/5, &deck_agent/2}
+          ] do
+        ask = fn -> ask.(ctx.space, on, "tidy", %{}, ctx.target) end
+        now = fn -> agent.(ctx.space, on) end
+        over = "That agent's work was already over. Nothing was changed."
+        since = "Another agent was asked here since. Nothing was changed."
+
+        {:ok, %{"threadId" => first}} = ask.()
+        # It has no thread yet, so a stop of it is a stop at once.
+        assert {:ok, _} = Space.stop_page_agent(ctx.space, on, first)
+        assert %{"status" => "stopped"} = stopped = now.()
+        assert Space.stop_page_agent(ctx.space, on, first) == {:error, :invalid, over}
+        assert now.() == stopped
+
+        {:ok, %{"threadId" => second}} = ask.()
+        assert Space.stop_page_agent(ctx.space, on, first) == {:error, :invalid, over}
+        assert Space.dismiss_page_agent(ctx.space, on, first) == {:error, :invalid, since}
+        assert %{"status" => "running", "threadId" => ^second} = now.()
+
+        # Naming none means whichever is there, as before.
+        assert {:ok, _} = Space.stop_page_agent(ctx.space, on)
+        assert %{"status" => "stopped"} = now.()
+        assert Space.dismiss_page_agent(ctx.space, on, first) == {:error, :invalid, since}
+        assert {:ok, _} = Space.dismiss_page_agent(ctx.space, on, second)
+        assert now.() == nil
+      end
+    end
+
     test "a deck in the trash or not there has no agent", ctx do
       {:ok, %{"id" => deck}} = Space.create_deck(ctx.space, "Launch")
       {:ok, _} = Space.trash_deck(ctx.space, deck)
@@ -411,6 +446,62 @@ defmodule HalC2.SpaceTest do
     defp deck_agent(space, deck) do
       {:ok, state} = Space.state(space)
       HalC2.StreamState.get(state, "deckAgent")[deck]
+    end
+  end
+
+  describe "an agent's slide tools" do
+    defp tool(name, args) do
+      caller = %{thread_id: "t1", row: %{"activeRunId" => "r1"}}
+      HalC2.Mcp.Tools.Pages.run(name, args, caller)
+    end
+
+    defp image!(space, name) do
+      {:ok, image} = Space.add_image(space, upload(), name)
+      image["id"]
+    end
+
+    test "put an image of the Space on a slide, take it off, and take no other", %{space: space} do
+      {:ok, %{"id" => deck}} = Space.create_deck(space, "Launch")
+      image = image!(space, "cat.png")
+      {:ok, other} = Space.create("Other")
+      foreign = image!(other["id"], "dog.png")
+      trashed = image!(space, "old.png")
+      {:ok, _} = Space.trash_image(space, trashed)
+      ref = %{"spaceId" => space, "deckId" => deck}
+
+      assert {:ok, %{"slides" => [slide], "images" => images}} = tool("hal_c2_deck_read", ref)
+      assert images == [%{"id" => image, "name" => "cat.png"}]
+
+      set =
+        &tool("hal_c2_deck_slide_update", %{
+          "spaceId" => space,
+          "slideId" => slide["id"],
+          "imageId" => &1
+        })
+
+      shown = fn -> with {:ok, %{slides: [slide | _]}} <- Space.deck(space, deck), do: slide end
+
+      assert {:ok, _} = set.(image)
+      assert %{"imageId" => ^image, "title" => ""} = shown.()
+      assert shown.()["updatedBy"]["threadId"] == "t1"
+
+      for id <- [foreign, trashed, "nowhere"] do
+        assert {:error, "invalid_request", _} = set.(id)
+        assert shown.()["imageId"] == image
+      end
+
+      assert {:ok, _} = set.(nil)
+      assert shown.()["imageId"] == nil
+
+      # As a new slide may from the start.
+      insert =
+        &tool("hal_c2_deck_slide_insert", Map.merge(ref, %{"title" => "New", "imageId" => &1}))
+
+      assert {:ok, _} = insert.(image)
+      assert {:error, "invalid_request", _} = insert.(foreign)
+
+      assert {:ok, %{slides: [_, %{"title" => "New", "imageId" => ^image}]}} =
+               Space.deck(space, deck)
     end
   end
 
@@ -1271,6 +1362,274 @@ defmodule HalC2.SpaceTest do
           ] do
         assert ImageFile.sniff(bytes) == :error
       end
+    end
+  end
+
+  describe "a site's pictures" do
+    @where %{"baseUrl" => "http://mc.test:1"}
+
+    defp kept, do: Path.wildcard(Path.join(HalC2.Attachments.dir(), "space_site_*"))
+
+    defp get_site(path) do
+      :get |> Plug.Test.conn(path) |> HalC2.Web.Router.call(HalC2.Web.Router.init([]))
+    end
+
+    setup %{space: space} do
+      {:ok, image} = Space.add_image(space, upload(), "cat.png")
+      page = page!(space, "Roadmap")
+      {:ok, _} = Space.insert_block(space, page, %{"kind" => "image", "imageId" => image["id"]})
+      %{image: image["id"], page: page}
+    end
+
+    test "are its own: an image trashed and deleted later still shows", ctx do
+      %{space: space, page: page, image: image} = ctx
+      {:ok, site} = Space.publish_page(space, page, @where)
+      assert [%{"id" => id, "imageId" => ^image, "width" => 3, "height" => 2}] = site["pictures"]
+
+      {:ok, _} = Space.trash_image(space, image)
+      assert %{"behind" => true} = Space.site(space, site["id"])
+      {:ok, _} = Space.restore_image(space, image)
+      assert %{"behind" => false} = Space.site(space, site["id"])
+      {:ok, _} = Space.trash_image(space, image)
+      {:ok, _} = Space.delete_image(space, image)
+
+      shown = get_site("/sites/#{space}/#{site["id"]}")
+      assert shown.resp_body =~ ~s(<img src="#{site["id"]}/#{id}" width="3" height="2")
+      picture = get_site("/sites/#{space}/#{site["id"]}/#{id}")
+      assert {picture.status, picture.resp_body} == {200, @png}
+      assert Plug.Conn.get_resp_header(picture, "content-type") == ["image/png"]
+      assert Plug.Conn.get_resp_header(picture, "x-content-type-options") == ["nosniff"]
+      assert Plug.Conn.get_resp_header(picture, "access-control-allow-origin") == []
+
+      # Published now, the image is its caption, and the picture is gone.
+      {:ok, again} = Space.publish_page(space, page, @where)
+      refute Map.has_key?(again, "pictures")
+      assert kept() == []
+      assert get_site("/sites/#{space}/#{site["id"]}/#{id}").status == 404
+      refute get_site("/sites/#{space}/#{site["id"]}").resp_body =~ "<img"
+    end
+
+    defp aged(file) do
+      File.touch!(file, System.os_time(:second) - 7200)
+      file
+    end
+
+    test "that a stop left behind are removed, and nothing else is", ctx do
+      %{space: space, page: page} = ctx
+      {:ok, site} = Space.publish_page(space, page, @where)
+      assert [%{"id" => id}] = site["pictures"]
+      named = aged(ImageFile.kept(id))
+
+      write = fn name ->
+        file = Path.join(HalC2.Attachments.dir(), name)
+        File.write!(file, @png)
+        file
+      end
+
+      left = aged(write.("space_site_#{HalC2.Environment.uuid4()}.image"))
+      fresh = write.("space_site_#{HalC2.Environment.uuid4()}.image")
+      others = for name <- ["space_site_mine.image", "notes.image"], do: aged(write.(name))
+
+      # A Space whose log lost a row may have named it.
+      lost = fn seqs -> fn state -> put_in(state.stream.damaged, seqs) end end
+      server = HalC2.Streams.ensure("space:" <> space)
+      :sys.replace_state(server, lost.([1]))
+      assert :ok = Sites.remove_leftovers()
+      assert File.exists?(left)
+      :sys.replace_state(server, lost.([]))
+
+      assert :ok = Sites.remove_leftovers()
+      refute File.exists?(left)
+      assert Enum.all?([named, fresh | others], &File.exists?/1)
+    end
+
+    test "are copied and named in one turn, which a removal of leftovers waits for", ctx do
+      %{space: space, page: page} = ctx
+      start_supervised!(HalC2.WorkspaceLease)
+      test = self()
+
+      removal =
+        Task.async(fn ->
+          HalC2.WorkspaceLease.with_lease(:site_pictures, fn ->
+            send(test, :held)
+            receive do: (:go -> kept())
+          end)
+        end)
+
+      assert_receive :held
+      publish = Task.async(fn -> Space.publish_page(space, page, @where) end)
+      await_waiter()
+      send(removal.pid, :go)
+      assert Task.await(removal) == []
+      assert {:ok, %{"pictures" => [%{"id" => id}]}} = Task.await(publish)
+      assert kept() == [ImageFile.kept(id)]
+    end
+
+    defp await_waiter do
+      case :sys.get_state(HalC2.WorkspaceLease) do
+        %{waiting: [_]} -> :ok
+        _ -> await_waiter()
+      end
+    end
+
+    test "are reached only by their own site's link", ctx do
+      %{space: space, page: page, image: image} = ctx
+      {:ok, site} = Space.publish_page(space, page, @where)
+      {:ok, deck} = Space.create_deck(space, "Pitch")
+      {:ok, _} = Space.insert_slide(space, deck["id"], %{"title" => "One", "imageId" => image})
+      {:ok, other} = Space.publish_deck(space, deck["id"], @where)
+      assert [%{"id" => mine}] = site["pictures"]
+      assert [%{"id" => theirs}] = other["pictures"]
+      assert mine != theirs
+
+      for {token, id, status} <- [
+            {site["id"], mine, 200},
+            {other["id"], theirs, 200},
+            {site["id"], theirs, 404},
+            {other["id"], mine, 404},
+            {site["id"], image, 404},
+            {site["id"], "..%2Fspace_image_#{image}.image", 404},
+            {"nothing", mine, 404}
+          ],
+          do: assert(get_site("/sites/#{space}/#{token}/#{id}").status == status, id)
+    end
+
+    test "keep their addresses when published again with nothing changed", ctx do
+      %{space: space, page: page} = ctx
+      {:ok, site} = Space.publish_page(space, page, @where)
+      files = kept()
+      stream = Space.stream_id(space)
+      sequence = Streams.sequence(stream)
+
+      assert {:ok, ^site} = Space.publish_page(space, page, @where)
+      assert Streams.sequence(stream) == sequence
+      assert kept() == files
+
+      # Another picture on the page is one more copy, beside the one there was.
+      {:ok, other} = Space.add_image(space, upload(), "dog.png")
+      spec = %{"kind" => "image", "imageId" => other["id"]}
+      {:ok, _} = Space.insert_block(space, page, spec)
+      {:ok, more} = Space.publish_page(space, page, @where)
+      assert [had, _] = more["pictures"]
+      assert [had] == site["pictures"]
+      assert length(kept()) == 2
+    end
+
+    test "are copied again when the site came down while it was published again", ctx do
+      %{space: space, page: page} = ctx
+      {:ok, site} = Space.publish_page(space, page, @where)
+      [%{"id" => old}] = site["pictures"]
+      stream = Space.stream_id(space)
+      test = self()
+
+      # Holds the Space's stream, so that what is asked meanwhile waits in the order it came.
+      hold = fn ->
+        Task.async(fn ->
+          Streams.transact(stream, :space, fn _ ->
+            send(test, {:held, self()})
+            receive do: (:go -> {[], :ok})
+          end)
+        end)
+      end
+
+      asked = fn %Task{pid: pid} ->
+        assert_receive {:trace, _, :receive, {:"$gen_call", {^pid, _}, _}}, 5_000
+      end
+
+      first = hold.()
+      assert_receive {:held, server}, 5_000
+      :erlang.trace(server, true, [:receive])
+      publish = Task.async(fn -> Space.publish_page(space, page, @where) end)
+      asked.(publish)
+      second = hold.()
+      asked.(second)
+      send(server, :go)
+
+      # The publish has its go-ahead and asks for the state it copies the pictures from.
+      # The site comes down right after that, before what was copied can be published.
+      assert_receive {:held, ^server}, 5_000
+      asked.(publish)
+
+      unpublish =
+        Task.async(fn ->
+          Streams.transact(stream, :space, &Sites.unpublish(&1, {:page, page}))
+        end)
+
+      asked.(unpublish)
+      send(server, :go)
+      assert {:ok, new} = Task.await(publish)
+      :erlang.trace(server, false, [:receive])
+      Task.await_many([first, second, unpublish])
+
+      HalC2.Space.Sites.remove_pictures([old])
+      assert new["id"] != site["id"]
+      assert [%{"id" => id}] = new["pictures"]
+      assert kept() == [ImageFile.kept(id)]
+      assert {:ok, _, "image/png"} = Space.site_picture(space, new["id"], id)
+    end
+
+    test "copied for a site that is not published after all go, and no others", ctx do
+      %{space: space, page: page} = ctx
+      {:ok, _} = Space.publish_page(space, page, @where)
+      files = kept()
+      {:ok, other} = Space.add_image(space, upload(), "dog.png")
+      spec = %{"kind" => "image", "imageId" => other["id"]}
+      {:ok, _} = Space.insert_block(space, page, spec)
+
+      {:ok, state} = Space.state(space)
+      {:ok, taken} = HalC2.Space.Sites.take(state, {:page, page})
+      assert length(kept()) == 2
+      HalC2.Space.Sites.drop(taken)
+      assert kept() == files
+    end
+
+    test "go with the site, however it comes down", ctx do
+      %{space: space, page: page, image: image} = ctx
+      {:ok, _} = Space.publish_page(space, page, @where)
+      {:ok, _} = Space.publish_page(space, page, @where)
+      assert [_] = kept()
+      {:ok, _} = Space.unpublish_page(space, page)
+      assert kept() == []
+
+      {:ok, _} = Space.publish_page(space, page, @where)
+      {:ok, _} = Space.trash_page(space, page)
+      assert kept() == []
+      assert {:error, :trashed, _} = Space.publish_page(space, page, @where)
+      assert kept() == []
+
+      {:ok, deck} = Space.create_deck(space, "Pitch")
+      {:ok, _} = Space.insert_slide(space, deck["id"], %{"imageId" => image})
+      {:ok, _} = Space.publish_deck(space, deck["id"], @where)
+      assert [_] = kept()
+      {:ok, _} = Space.trash_deck(space, deck["id"])
+      assert kept() == []
+      assert File.exists?(ImageFile.existing(image))
+    end
+
+    test "an image by an outside address stays its caption", %{space: space} do
+      page = page!(space, "Links")
+      spec = %{"kind" => "image", "text" => "Far", "url" => "https://example.test/a.png"}
+      {:ok, _} = Space.insert_block(space, page, spec)
+      {:ok, site} = Space.publish_page(space, page, @where)
+      assert site["snapshot"]["blocks"] == [%{"kind" => "image", "text" => "Far"}]
+      refute Map.has_key?(site, "pictures")
+    end
+  end
+
+  describe "a slide's image" do
+    test "is a live one of the Space, and can be taken off", %{space: space} do
+      {:ok, image} = Space.add_image(space, upload(), "cat.png")
+      {:ok, deck} = Space.create_deck(space, "Pitch")
+      {:ok, slide} = Space.insert_slide(space, deck["id"], %{"title" => "One", "imageId" => nil})
+      refute Map.has_key?(slide, "imageId")
+      show = &Space.update_slide(space, slide["id"], %{"imageId" => &1})
+
+      assert {:error, :not_found, _} = show.("nothing")
+      assert {:ok, %{"imageId" => id, "title" => "One"}} = show.(image["id"])
+      assert id == image["id"]
+      assert {:ok, %{"imageId" => nil}} = show.(nil)
+      {:ok, _} = Space.trash_image(space, image["id"])
+      assert {:error, :trashed, _} = show.(image["id"])
     end
   end
 

@@ -1,27 +1,28 @@
+import type { SavedKeybindingRule } from "@hal-c2/contracts";
 import {
-  boundPairs,
-  builtInLayers,
   chordLabel,
   describeAction,
   hasOverrides,
   KEYMAP_LAYERS,
   KEYMAP_PARITY,
+  type KeymapLayer,
   LEADER_ACTIONS,
   liveGroups,
   mergedLayer,
-  moveKey,
   normalizeChord,
   rebindFile,
-  reboundLayers,
   retiredKeys,
 } from "../../keymap.ts";
+import { projectActionKeymap } from "../../projectActions.ts";
+import { liveKeys } from "../../savedKeys.ts";
 import type { TuiMode } from "../layoutState.ts";
 import { errorText, payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
 /**
  * The keys themselves: help for what has focus (F1), the leader layer (the leader key)
  * and rebinding a chord from the client, or resetting every one. Owns the published `keybindings`
- * layers, which ShellKeymap binds, so a rebind is live at once.
+ * layers, which ShellKeymap binds, so a rebind is live at once, and so is a shortcut the user
+ * saves on another client. The order of who has the last word is savedKeys.ts's.
  */
 export function createKeysFeature(
   kit: FeatureKit,
@@ -30,19 +31,41 @@ export function createKeysFeature(
     readonly saveKeymap?: ((action: string, chord: string) => void) | undefined;
     /** Set the user's keymap.json aside; answers where it went. */
     readonly resetKeymap?: (() => string | null) | undefined;
+    /** Whether the terminal sends every key with its modifiers, and word of a change. */
+    readonly tellsKeysApart?: (() => boolean) | undefined;
+    readonly onKeyReporting?: ((changed: () => void) => () => void) | undefined;
   },
 ): Feature {
   // What the engine was started with: it keeps these, whatever the file says later.
   const atStart = { ...kit.keymapOverrides };
-  let layers = reboundLayers(kit.keymapOverrides);
-  const publish = () =>
+  // The home MC's: the rules belong to its cluster, whose machines share them.
+  let rules: ReadonlyArray<SavedKeybindingRule> = [];
+  let projectKeys: KeymapLayer = {};
+  let layers: Record<string, KeymapLayer> = {};
+  /** Works the keys out anew from all they come from, so nothing of an earlier rule stays. */
+  const publish = () => {
+    const live = liveKeys({
+      held: atStart,
+      file: kit.keymapOverrides,
+      rules,
+      projectKeys,
+      tellsKeysApart: options.tellsKeysApart?.() ?? true,
+    });
+    layers = live.layers;
+    kit.state.set("projectActionKeys", projectKeys);
     kit.state.set("keybindings", {
       layers,
-      groups: liveGroups(layers, kit.keymapOverrides),
+      groups: [
+        ...liveGroups(layers, kit.keymapOverrides),
+        ...(live.bindings.length > 0
+          ? [{ title: "Saved shortcuts", bindings: live.bindings, inFull: true }]
+          : []),
+      ],
       parity: KEYMAP_PARITY,
       // Moved away or reset since the start.
       retired: retiredKeys(atStart, layers, kit.keymapOverrides),
     });
+  };
 
   /** The chords live in `mode`: its layer, over the global one everywhere but the terminal. */
   const chordsFor = (mode: TuiMode): Array<[string, string]> => {
@@ -134,11 +157,7 @@ export function createKeysFeature(
       );
       return;
     }
-    // An override the engine started with on this chord would drop or take a
-    // binding spelled the same way; a repeated chord is one it does not know.
-    const taken = chord in atStart && !boundPairs(atStart).includes(`${chord} ${action}`);
     replaceOverrides(rebindFile(kit.keymapOverrides, action, chord));
-    layers = moveKey(layers, action, taken ? `${chord}, ${chord}` : chord);
     publish();
     options.saveKeymap?.(action, chord);
     kit.status(`${title} → ${chordLabel(chord)}`, "success");
@@ -176,7 +195,6 @@ export function createKeysFeature(
       return;
     }
     replaceOverrides({});
-    layers = builtInLayers(atStart);
     publish();
     kit.status(
       `Every key is the default again.${aside ? ` Yours are kept in ${aside}.` : ""}`,
@@ -211,7 +229,21 @@ export function createKeysFeature(
   };
 
   publish();
+  const stopRules = kit.client.subscribeKeybindings?.((config) => {
+    const next = config.keybindingRules ?? [];
+    const nextProjectKeys = projectActionKeymap(config.keybindings);
+    // Each reconnection tells them again; only a change draws the keys anew.
+    if (Bun.deepEquals([rules, projectKeys], [next, nextProjectKeys])) return;
+    rules = next;
+    projectKeys = nextProjectKeys;
+    publish();
+  });
+  const stopReporting = options.onKeyReporting?.(publish);
   return {
+    dispose: () => {
+      stopRules?.();
+      stopReporting?.();
+    },
     commands: () => [
       {
         id: "help.open",

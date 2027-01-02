@@ -11,8 +11,8 @@
 #   apps/server-ex/lib/hal_c2/triage.ex (server.prepareTriage)
 #   apps/server-ex/lib/hal_c2/cluster.ex (cluster.*; the TypeScript server answers them as unsupported)
 #   packages/contracts/src/environmentHttp.ts, apps/server-ex/lib/hal_c2/web/router.ex (/api/auth/*, twinned by hal-c2.* access methods)
-#   Counts: 198 contract methods; 195 aligned, 3 dropped. cloud.getRelayClientStatus and
-#   cloud.installRelayClient left the contract with HAL-C2 Connect (connections/hal-c2-connect.feature).
+#   cloud.getRelayClientStatus and cloud.installRelayClient left the contract with HAL-C2 Connect
+#   (connections/hal-c2-connect.feature).
 #   WS_METHODS also names projects.add, projects.list and projects.remove with no Rpc.make
 #   behind them; neither server routes them, so they are recorded as dropped names.
 #   "via" says how a protocol 3 client reaches the method: an rpc frame (under the MC's
@@ -32,7 +32,7 @@ Feature: RPC parity with the TypeScript server
     When the client calls <method> through its <via>
     Then the MC answers with the contract's response shape for <method>
 
-    Examples: 200 aligned methods
+    Examples: 203 aligned methods
       | method                                   | domain            | via                                                                       |
       | server.upsertKeybinding                  | server            | rpc as hal-c2.upsertKeybinding                                                |
       | server.removeKeybinding                  | server            | rpc as hal-c2.removeKeybinding                                                |
@@ -164,6 +164,9 @@ Feature: RPC parity with the TypeScript server
       | vcs.init                                 | vcs               | rpc                                                                       |
       | review.getDiffPreview                    | review            | rpc                                                                       |
       | review.getDiffFileContents               | review            | rpc                                                                       |
+      | review.getBranchCommits                  | review            | rpc                                                                       |
+      | review.getCommitDiff                     | review            | rpc                                                                       |
+      | review.getCommitLink                     | review            | rpc                                                                       |
       | terminal.open                            | terminal          | rpc                                                                       |
       | terminal.attach                          | terminal          | shape terminal                                                            |
       | terminal.write                           | terminal          | rpc                                                                       |

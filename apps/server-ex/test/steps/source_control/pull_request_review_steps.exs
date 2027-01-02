@@ -836,6 +836,49 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     context
   end
 
+  step "pull request {int} has more than 1000 files the user marked viewed on a host that keeps none",
+       %{args: [number]} = context do
+    paths = for n <- 1..1001, do: "src/f#{n}.ts"
+
+    context =
+      context
+      |> gitlab_merge_request(number)
+      |> put_in([:gitlab, :blobs], Map.new(["src/last.ts" | paths], &{&1, "blob-#{&1}"}))
+      |> answer_gitlab()
+      |> gl_mark_all(Enum.map(paths, &{&1, true}))
+
+    assert {:ok, nil} = context.reply
+    assert map_size(kept_marks()) == 1001
+    Map.put(context, :marked_paths, paths)
+  end
+
+  step "the user marks another file viewed", context do
+    gl_mark!(context, "src/last.ts")
+  end
+
+  # GitLab is asked only for a version the MC does not keep: of the 1002 files, the first two.
+  step "the MC keeps the versions of at most 1000 files, the ones asked about most recently",
+       context do
+    [first, second | recent] = context.marked_paths
+    before = versions_asked(context)
+    context = gl_mark_all(context, Enum.map(recent ++ ["src/last.ts"], &{&1, true}))
+    assert {:ok, nil} = context.reply
+    assert versions_asked(context) == before
+
+    context = gl_mark_all(context, Enum.map([first, second], &{&1, true}))
+    assert {:ok, nil} = context.reply
+    assert [asked] = versions_asked(context) -- before
+    assert asked =~ ~s("#{first}") and asked =~ ~s("#{second}")
+    context
+  end
+
+  defp versions_asked(context) do
+    for call <- World.cli_calls(context, "api graphql"),
+        line = Enum.join(call["args"], " "),
+        line =~ "blobs(",
+        do: line
+  end
+
   # `:store_hook`: the environment fails to store the mark of a path ending in `path`.
   def refuse_mark(path, :change_meta, key) do
     if String.ends_with?(key, path), do: raise("the record of viewed files is unreachable")
@@ -3881,6 +3924,10 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
   end
 
   step "the user opens its conversation", context do
+    read_activity(context)
+  end
+
+  step ~r/^the user (?:opens|reads) the conversation$/, context do
     read_activity(context)
   end
 

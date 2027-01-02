@@ -74,6 +74,8 @@ pub const ADD: &str = "projectActions.add";
 const KEY: &str = "projectActions";
 const SECTION: &str = "/settings/projects";
 const SCRIPTS: &str = "defaultProjectScripts";
+const RUN_ON_SETTLE: &str = "runOnSettle";
+const STOP_ON_SETTLE: &str = "stopOnSettle";
 const SAVE_FAILED: &str = "Failed to save project actions";
 
 /// packages/contracts MAX_SCRIPT_ID_LENGTH.
@@ -139,6 +141,14 @@ fn to_script(script: &Script, id: &str) -> Json {
         object["previewUrl"] = script.preview_url.clone().into();
         object["autoOpenPreview"] = script.auto_open_preview.into();
     }
+    for (key, on) in [
+        (RUN_ON_SETTLE, script.run_on_settle),
+        (STOP_ON_SETTLE, script.stop_on_settle),
+    ] {
+        if on {
+            object[key] = Json::Bool(true);
+        }
+    }
     object
 }
 
@@ -158,6 +168,17 @@ fn appended(mut scripts: Vec<Json>, script: Json) -> Vec<Json> {
     }
     scripts.push(script);
     scripts
+}
+
+/// `scripts` with `script` added under an id free there. The one it carries
+/// was picked from the lists known then, and another machine, or another
+/// client since, may have taken it.
+fn added(scripts: Vec<Json>, mut script: Json) -> Vec<Json> {
+    let taken: HashSet<String> = scripts.iter().map(|s| text(s, "id").to_owned()).collect();
+    if taken.contains(text(&script, "id")) {
+        script["id"] = next_id(text(&script, "name"), &taken).into();
+    }
+    appended(scripts, script)
 }
 
 /// What a row or file offers as an import.
@@ -831,6 +852,14 @@ impl ProjectActions {
             next["previewUrl"] = preview.into();
             next["autoOpenPreview"] = editor.auto_open_preview.into();
         }
+        // What the editor has no control for yet stays as it was.
+        if let Some(before) = self.scripts.iter().find(|s| text(s, "id") == id) {
+            for key in [RUN_ON_SETTLE, STOP_ON_SETTLE] {
+                if let Some(value) = before.get(key) {
+                    next[key] = value.clone();
+                }
+            }
+        }
         let setup = editor.run_on_worktree_create;
         if added {
             // Ids are an environment's: a shortcut names the action by its
@@ -961,15 +990,20 @@ impl ProjectActions {
             .map(|s| text(s, "id").to_owned())
             .collect();
         let mut setup = scripts.iter().any(|s| flag(s, "runOnWorktreeCreate"));
+        let mut settle = scripts.iter().any(|s| flag(s, RUN_ON_SETTLE));
         for mut script in self.importable(engine) {
             if !name.is_empty() && script.name != name {
                 continue;
             }
-            // The project keeps the setup script it has.
+            // The project keeps the setup script it has, and the settle one.
             if setup {
                 script.run_on_worktree_create = false;
             }
             setup = setup || script.run_on_worktree_create;
+            if settle {
+                script.run_on_settle = false;
+            }
+            settle = settle || script.run_on_settle;
             let id = next_id(&script.name, &taken);
             taken.insert(id.clone());
             scripts.push(to_script(&script, &id));
@@ -1174,13 +1208,15 @@ impl ProjectActions {
                     r#async: None,
                     preview_url: text(input, "previewUrl").trim().to_owned(),
                     auto_open_preview: flag(input, "autoOpenPreview"),
+                    run_on_settle: false,
+                    stop_on_settle: false,
                     name,
                     command: command_line,
                 };
                 let next = to_script(&script, &next_id(&script.name, &taken(self)));
                 self.write_settings(
                     engine,
-                    Rc::new(move |scripts| Some(appended(scripts, next.clone()))),
+                    Rc::new(move |scripts| Some(added(scripts, next.clone()))),
                     SAVE_FAILED,
                 );
             }
@@ -1207,25 +1243,25 @@ impl ProjectActions {
             "projectActions.import" => {
                 let name = text(input, "name");
                 let mut ids = taken(self);
-                let mut added = Vec::new();
+                let mut imports = Vec::new();
                 for script in self.importable(engine) {
                     if !name.is_empty() && script.name != name {
                         continue;
                     }
                     let id = next_id(&script.name, &ids);
                     ids.insert(id.clone());
-                    added.push(to_script(&script, &id));
+                    imports.push(to_script(&script, &id));
                 }
-                if added.is_empty() {
+                if imports.is_empty() {
                     return;
                 }
                 self.write_settings(
                     engine,
                     Rc::new(move |scripts| {
                         Some(
-                            added
+                            imports
                                 .iter()
-                                .fold(scripts, |scripts, script| appended(scripts, script.clone())),
+                                .fold(scripts, |scripts, script| added(scripts, script.clone())),
                         )
                     }),
                     "Failed to import action.",
@@ -1243,8 +1279,7 @@ impl ProjectActions {
         transform: Rc<dyn Fn(Vec<Json>) -> Option<Vec<Json>>>,
         failure_title: &str,
     ) {
-        let targets = self.settings_targets(engine);
-        if targets.is_empty() {
+        if self.settings_targets(engine).is_empty() {
             error_toast(
                 engine,
                 "Actions not saved",
@@ -1252,26 +1287,37 @@ impl ProjectActions {
             );
             return;
         }
-        // What each project's list is now, by its id on its environment.
-        let current: HashMap<String, Vec<Json>> = targets
-            .iter()
-            .map(|t| (t.project_id.clone(), self.scripts_on(engine, t)))
+        let scope = SettingsScope::of(engine);
+        let project = scope.project_scope();
+        // The actions each checkout's row carries, by its id on its
+        // environment: also where the settings have not arrived, as the change
+        // is made to the document read for it.
+        let old = scope.lacking("projectSettingsOverrides");
+        let rows: HashMap<String, Vec<Json>> = scope
+            .targets()
+            .into_iter()
+            .filter(|id| !old.contains(id))
+            .map(|id| {
+                let project_id = scope.project_on(&id);
+                let own = row_scripts(engine, &id, &project_id);
+                (project_id, own)
+            })
             .collect();
-        let project = SettingsScope::of(engine).project_scope();
-        SettingsScope::of(engine).write(
+        scope.write(
             engine,
             move |mut settings: Map, project_id| {
                 if project {
                     // An environment left out (too old for overrides) is not
                     // written to.
-                    let Some(list) = current.get(project_id) else {
+                    let Some(own) = rows.get(project_id) else {
                         return settings;
                     };
+                    let list = scripts::resolve(&Json::Object(settings.clone()), project_id, own);
                     return SettingsScope::with_override(
                         settings,
                         project_id,
                         SCRIPTS,
-                        transform(list.clone()).map(Json::Array),
+                        transform(list).map(Json::Array),
                     );
                 }
                 let list = settings
@@ -1391,8 +1437,12 @@ mod tests {
             r#async: Some(false),
             preview_url: "http://localhost:3000".into(),
             auto_open_preview: true,
+            run_on_settle: true,
+            stop_on_settle: true,
         };
         let json = to_script(&script, "dev");
+        assert_eq!(json["runOnSettle"], true);
+        assert_eq!(json["stopOnSettle"], true);
         assert_eq!(json["async"], false);
         assert_eq!(json["previewUrl"], "http://localhost:3000");
         assert_eq!(json["autoOpenPreview"], true);
@@ -1400,10 +1450,14 @@ mod tests {
             run_on_worktree_create: false,
             r#async: Some(false),
             preview_url: String::new(),
+            run_on_settle: false,
+            stop_on_settle: false,
             ..script
         };
         let json = to_script(&plain, "dev");
         assert!(json.get("async").is_none());
         assert!(json.get("previewUrl").is_none());
+        assert!(json.get("runOnSettle").is_none());
+        assert!(json.get("stopOnSettle").is_none());
     }
 }

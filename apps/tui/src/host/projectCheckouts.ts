@@ -22,6 +22,12 @@ export interface CheckoutRow {
   readonly archivedAt?: string | null | undefined;
 }
 
+/** The machine a thread is on, by its project; undefined on this one. */
+export const threadMachineId = (
+  shell: { readonly projects: ReadonlyArray<CheckoutRow> } | null | undefined,
+  thread: { readonly projectId: string },
+): string | undefined => shell?.projects.find(({ id }) => id === thread.projectId)?.machineId;
+
 /**
  * The checkouts of one project: `target` and the rows, on any machine, with the
  * same repository identity. This is the desktop's default grouping ("repository"

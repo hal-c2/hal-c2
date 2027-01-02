@@ -5,10 +5,21 @@
 //! Each target's `config` shape brings its settings document (`config`, then
 //! `config.settings`). A reading takes the first target's value as the one to
 //! show and says whether any other target differs. A change applies an edit to
-//! every target that has answered, each read and written at its own version
+//! every target, each read and written at its own version
 //! (`hal-c2.readSettings` / `hal-c2.writeSettings`, a stale write edited
 //! again), and reports which targets could not save, so one failing machine
-//! does not hide the others' saves.
+//! does not hide the others' saves. It reads the document itself, so a target
+//! whose `config` has yet to arrive (the page was only just opened) is saved
+//! like the others.
+//!
+//! Changes save one at a time on each environment, in the order they were
+//! made: a stale save edits again over what it reads, so one still trying
+//! while a later one saved would put its older value back. A later change
+//! starts once the one before it has ended, saved or not. Every save ends: the
+//! MC answers a call within its own limit, and a lost connection fails the
+//! calls it carried. Environments do not wait for each other. The order is
+//! this model's own: two controllers changing one field are two writers, as
+//! two clients are.
 //!
 //! A controller owns one and listens for what arrives:
 //!
@@ -22,14 +33,14 @@
 //! `set_targets` never calls the listener: the caller is usually inside its
 //! own controller, which `Me::run` could not borrow again, so it publishes
 //! itself when the call says something changed. Likewise `change` answers at
-//! once, as an `Err`, when no target can be written, and calls `done` only
-//! later, from an MC delivery.
+//! once, as an `Err`, when there is no target, and calls `done` only later,
+//! from an MC delivery.
 //!
 //! A project scope is an edit of `projectSettingsOverrides[<project>]` on each
 //! target, and a pick that reads it; the model itself knows only documents.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::{Rc, Weak};
 
 use ljos::prelude::Engine;
@@ -78,6 +89,15 @@ struct Target {
 struct State {
     targets: Vec<String>,
     followed: HashMap<String, Target>,
+    /// The saves waiting for the one under way, by environment: an entry,
+    /// even an empty one, means one is under way.
+    saves: HashMap<String, VecDeque<Save>>,
+}
+
+/// One target's part of a change.
+struct Save {
+    edit: Refusable,
+    finish: Finish,
 }
 
 type Done = Box<dyn FnOnce(&Engine, Outcome)>;
@@ -212,11 +232,11 @@ impl EnvironmentSettings {
         self.read(&|settings, _| at(settings, path).cloned())
     }
 
-    /// Applies `edit` on every target; one that has not answered counts as
-    /// failed ("Not connected."). An edit that changes nothing writes nothing.
-    /// `done` runs once every target has finished, from an MC delivery; when
-    /// there is nothing to wait for the outcome is the `Err` and `done` is
-    /// dropped unused.
+    /// Applies `edit` on every target, whether or not its document has arrived
+    /// here; one that cannot be reached fails with the MC's reason. An edit
+    /// that changes nothing writes nothing. `done` runs once every target has
+    /// finished, from an MC delivery; without a target the (empty) outcome is
+    /// the `Err` and `done` is dropped unused.
     pub fn change(
         &self,
         edit: Edit,
@@ -232,20 +252,9 @@ impl EnvironmentSettings {
         edit: Refusable,
         done: impl FnOnce(&Engine, Outcome) + 'static,
     ) -> Result<(), Outcome> {
-        let mut outcome = Outcome::default();
-        let mut reachable = Vec::new();
-        {
-            let state = self.0.state.borrow();
-            for id in &state.targets {
-                if state.followed.get(id).is_some_and(|t| t.settings.is_some()) {
-                    reachable.push(id.clone());
-                } else {
-                    outcome.failed.insert(id.clone(), "Not connected.".into());
-                }
-            }
-        }
-        if reachable.is_empty() {
-            return Err(outcome);
+        let targets = self.targets();
+        if targets.is_empty() {
+            return Err(Outcome::default());
         }
         struct Pending {
             waiting: usize,
@@ -253,19 +262,16 @@ impl EnvironmentSettings {
             done: Option<Done>,
         }
         let pending = Rc::new(RefCell::new(Pending {
-            waiting: reachable.len(),
-            outcome,
+            waiting: targets.len(),
+            outcome: Outcome::default(),
             done: Some(Box::new(done)),
         }));
-        for id in reachable {
+        for id in targets {
             let pending = pending.clone();
             let environment_id = id.clone();
-            attempt(
-                Rc::downgrade(&self.0),
-                id,
-                edit.clone(),
-                STALE_RETRIES,
-                Rc::new(move |engine, error| {
+            let save = Save {
+                edit: edit.clone(),
+                finish: Box::new(move |engine, error| {
                     let finished = {
                         let mut p = pending.borrow_mut();
                         match &error {
@@ -289,7 +295,15 @@ impl EnvironmentSettings {
                         done(engine, outcome);
                     }
                 }),
-            );
+            };
+            let mut state = self.0.state.borrow_mut();
+            if let Some(waiting) = state.saves.get_mut(&id) {
+                waiting.push_back(save);
+                continue;
+            }
+            state.saves.insert(id.clone(), VecDeque::new());
+            drop(state);
+            start(Rc::downgrade(&self.0), id, save);
         }
         Ok(())
     }
@@ -347,7 +361,34 @@ impl Inner {
     }
 }
 
-type Finish = Rc<dyn Fn(&Engine, Option<String>)>;
+type Finish = Box<dyn FnOnce(&Engine, Option<String>)>;
+
+/// Runs a save, and when it has ended the next one waiting on its environment.
+fn start(inner: Weak<Inner>, environment_id: String, save: Save) {
+    let Save { edit, finish } = save;
+    let ended = inner.clone();
+    let id = environment_id.clone();
+    let finish: Finish = Box::new(move |engine, error| {
+        // It may change a setting again (which waits its turn) or drop the
+        // model, so no borrow is held.
+        finish(engine, error);
+        let Some(strong) = ended.upgrade() else {
+            return;
+        };
+        let next = {
+            let mut state = strong.state.borrow_mut();
+            let next = state.saves.get_mut(&id).and_then(VecDeque::pop_front);
+            if next.is_none() {
+                state.saves.remove(&id);
+            }
+            next
+        };
+        if let Some(next) = next {
+            start(ended, id, next);
+        }
+    });
+    attempt(inner, environment_id, edit, STALE_RETRIES, finish);
+}
 
 /// One target's read, edit and write; a stale write reads and edits again.
 fn attempt(

@@ -83,16 +83,21 @@ export const newThread = (ctx: World) =>
   ctx.host!.state.get("newThread") as TuiNewThreadState | null;
 const status = (ctx: World) => (ctx.host!.state.get("status") as { text: string }).text;
 
-/** Tear the running client down and open it again on a different fixture. */
-export async function restartClient(
-  ctx: ControlsWorld,
-  options: Parameters<typeof useClient>[1] & { detail?: OrchestrationThread } = {},
-): Promise<void> {
+/** Tear the running client down, for a step whose client starts another way. */
+export async function closeClient(ctx: World): Promise<void> {
   for (const cleanup of ctx.cleanups.splice(0).reverse()) await cleanup();
   delete ctx.app;
   delete ctx.host;
   delete ctx.fake;
   ctx.dispatched = [];
+}
+
+/** Tear the running client down and open it again on a different fixture. */
+export async function restartClient(
+  ctx: ControlsWorld,
+  options: Parameters<typeof useClient>[1] & { detail?: OrchestrationThread } = {},
+): Promise<void> {
+  await closeClient(ctx);
   await openOnThread(ctx, options.detail ?? thread(), options);
 }
 

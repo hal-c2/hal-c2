@@ -100,9 +100,26 @@ defmodule HalC2.Settings do
   @doc """
   The settings as they apply to one project: its `projectSettingsOverrides` entry
   over the environment's values. A model
-  override on a disabled provider falls back to the environment's.
+  override on a disabled provider falls back to the environment's, and so does a default
+  model the user hid, which stays stored for when they show it again.
   """
   def for_project(project_id), do: resolve(settings(), project_id)
+
+  @doc """
+  Whether a turn of the project's that a restart cut off is continued: yes, unless the
+  user turned "Continue threads after restarts" off. While the settings cannot say, no: a
+  turn is not started for a user who may have turned it off.
+  """
+  def continue_threads?(project_id) do
+    case try_get() do
+      {:ok, {settings, _version}} ->
+        not unreadable?() and
+          Map.get(resolve(settings, project_id), "continueThreadsAfterServerUpdate", true) == true
+
+      :unavailable ->
+        false
+    end
+  end
 
   @doc false
   def resolve(settings, project_id) do
@@ -115,6 +132,10 @@ defmodule HalC2.Settings do
 
         key in ~w(textGenerationModelSelection defaultModelSelection) and is_map(value) and
             not provider_on?(settings, project_id, value["instanceId"]) ->
+          acc
+
+        key == "defaultModelSelection" and
+            HalC2.Settings.ModelPreferences.hidden?(settings, value) ->
           acc
 
         true ->
@@ -172,12 +193,23 @@ defmodule HalC2.Settings do
     unless provider_on?(settings, project_id, instance) do
       name = HalC2.ThreadMove.provider_name(instance)
 
-      if project_switch(settings, project_id, instance) == false,
-        do:
-          "#{name} is turned off for this project. Turn it on in the project's provider settings or pick another provider.",
-        else:
+      cond do
+        refusal = provider_disallowed(settings, instance) ->
+          refusal
+
+        project_switch(settings, project_id, instance) == false ->
+          "#{name} is turned off for this project. Turn it on in the project's provider settings or pick another provider."
+
+        true ->
           "#{name} is turned off on this MC. Turn it on in provider settings or pick another provider."
+      end
     end
+  end
+
+  @doc "Why the machine's policy keeps `instance` from running, or nil where it does not."
+  def provider_disallowed(settings \\ settings(), instance) do
+    driver = map(map(settings["providerInstances"])[instance])["driver"] || instance
+    HalC2.ManagedPolicy.Providers.refusal(driver)
   end
 
   @doc """
@@ -213,6 +245,9 @@ defmodule HalC2.Settings do
       when is_binary(message),
       do: message
 
+  def disabled_reason(%{"enabled" => false, "instanceId" => id}),
+    do: provider_disallowed(id) || "Provider instance is disabled."
+
   def disabled_reason(%{"enabled" => false}), do: "Provider instance is disabled."
   def disabled_reason(_provider), do: nil
 
@@ -245,8 +280,11 @@ defmodule HalC2.Settings do
     case get_in(settings, ["projectSettingsOverrides", project_id]) do
       %{"providerInstances" => %{} = switches} ->
         case switches[instance] do
-          %{"enabled" => on} when is_boolean(on) -> on
-          _ -> nil
+          %{"enabled" => on} when is_boolean(on) ->
+            on and provider_disallowed(settings, instance) == nil
+
+          _ ->
+            nil
         end
 
       _ ->
@@ -259,9 +297,12 @@ defmodule HalC2.Settings do
   @doc """
   The `enabled` switch settings carry for `instance`: its `providerInstances` entry's,
   else its driver's in `providers`; nil where neither says. `resolve/2` writes a
-  project's switch to the same place.
+  project's switch to the same place. One the machine's policy does not allow is off.
   """
-  def switch(settings, instance) do
+  def switch(settings, instance),
+    do: if(provider_disallowed(settings, instance), do: false, else: chosen(settings, instance))
+
+  defp chosen(settings, instance) do
     case get_in(settings, ["providerInstances", instance]) do
       %{"enabled" => on} when is_boolean(on) ->
         on
@@ -1261,9 +1302,9 @@ defmodule HalC2.Settings do
 
     case HalC2.Keybindings.parse(seen) do
       {:ok, entries} ->
-        entries = fun.(entries)
-        HalC2.Keybindings.path() |> stage!(entries) |> commit_waiting!(text_stamp(seen))
-        {:ok, entries}
+        text = HalC2.Keybindings.written(seen, fun.(entries))
+        HalC2.Keybindings.path() |> stage!({:text, text}) |> commit_waiting!(text_stamp(seen))
+        {:ok, text}
 
       {:error, message} ->
         {:error, message <> ". Fix or remove it, then save again."}
@@ -1294,9 +1335,9 @@ defmodule HalC2.Settings do
       if rules == HalC2.Keybindings.rules(entries) do
         put_merged(state, merged, [])
       else
-        placed = HalC2.Keybindings.place(entries, rules)
-        file = {HalC2.Keybindings.path(), placed, {:only_over, state.keybindings.stamp}}
-        state |> put_merged(merged, [file]) |> saved_keybindings(placed)
+        text = HalC2.Keybindings.written(file, HalC2.Keybindings.place(entries, rules))
+        placed = {HalC2.Keybindings.path(), {:text, text}, {:only_over, state.keybindings.stamp}}
+        state |> put_merged(merged, [placed]) |> saved_keybindings(text)
       end
     else
       _ -> state
@@ -1338,11 +1379,11 @@ defmodule HalC2.Settings do
     tell_shared(state, shared)
   end
 
-  # Takes up `entries` once they were written: what was written, not what the file holds by
-  # now, which a hand edit can have changed again.
-  defp saved_keybindings(state, entries) do
-    text = entries |> JSON.encode_to_iodata!() |> IO.iodata_to_binary()
-    take_up_keybindings(state, {:ok, text}, {:ok, entries})
+  # Takes up `text` once it was written: what was written, not what the file holds by now,
+  # which a hand edit can have changed again.
+  defp saved_keybindings(state, text) do
+    file = {:ok, text}
+    take_up_keybindings(state, file, HalC2.Keybindings.parse(file))
   end
 
   defp keybindings([]), do: %{}
@@ -1468,6 +1509,8 @@ defmodule HalC2.Settings do
       settings
       |> HalC2.Plugins.Host.seal_records(state.settings, writer == :client)
       |> carry_over(base, disk)
+      # What the client chose is told from what it had, whatever the file holds by now.
+      |> HalC2.ProjectScripts.one_on_settle_in_settings(state.settings)
     end
 
     handle_call({:update, save}, from, state)
@@ -1522,12 +1565,11 @@ defmodule HalC2.Settings do
 
   def handle_call({:edit_keybindings, fun}, _from, state) do
     case edit_keybindings_file(fun) do
-      {:ok, entries} ->
-        rules = HalC2.Keybindings.rules(entries)
+      {:ok, text} ->
+        state = saved_keybindings(state, text)
+        rules = state.keybindings.config.rules
         shared = local_shared(state.shared, keybindings(rules), ["keybindings"], state)
-
-        {:reply, {:ok, %{"rules" => rules}},
-         state |> saved_keybindings(entries) |> put_shared(shared)}
+        {:reply, {:ok, %{"rules" => rules}}, put_shared(state, shared)}
 
       error ->
         {:reply, error, state}
@@ -1719,7 +1761,8 @@ defmodule HalC2.Settings do
 
     case disk(state, file) do
       {:ok, disk} ->
-        state = save(%{state | stamp: text_stamp(file)}, settings.(disk), :save)
+        settings = HalC2.ProjectScripts.one_on_settle_in_settings(settings.(disk), disk)
+        state = save(%{state | stamp: text_stamp(file)}, settings, :save)
         {:reply, {:ok, state.version}, state}
 
       {:error, reason} ->
@@ -2037,10 +2080,14 @@ defmodule HalC2.Settings do
     path = target!(path)
     File.mkdir_p!(Path.dirname(path))
     tmp = path <> suffix
-    File.write!(tmp, JSON.encode_to_iodata!(settings))
+    File.write!(tmp, file_text(settings))
     File.chmod!(tmp, 0o600)
     {tmp, path}
   end
+
+  # What `stage!/3` writes: a value as JSON, or the text of a file the user writes by hand.
+  defp file_text({:text, text}), do: text
+  defp file_text(value), do: JSON.encode_to_iodata!(value)
 
   # Each of `files` written beside itself, then all moved into place in order, so one
   # that cannot be written moves none. Whatever fails, nothing this call wrote is left

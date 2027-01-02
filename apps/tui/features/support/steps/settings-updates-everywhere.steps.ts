@@ -21,6 +21,7 @@ import {
   sectionState,
   type SettingsWorld,
 } from "../settingsWorld.ts";
+import { fakeClient } from "../fakeClient.ts";
 import { statusText } from "../threadUi.ts";
 import { settle } from "../world.ts";
 import { runPaletteCommand } from "./controls.steps.ts";
@@ -30,6 +31,10 @@ interface EverywhereWorld extends SettingsWorld {
   heldUpdate?: { arrived: Promise<void>; release: (error?: Error) => void };
   /** What the client waits for before it gives up on a lost update. */
   waits?: Array<{ ms: number; run: () => void }>;
+  /** What the Providers page says next to Refresh before Update all is pressed. */
+  updateAll?: ReadonlyArray<string>;
+  /** The environment the client is not on now, with a session of its own there. */
+  server?: ReturnType<typeof fakeClient>;
 }
 
 const words = (text: string) => text.replace(/\s+/g, " ");
@@ -71,11 +76,110 @@ async function openedAfterwards(ctx: SettingsWorld, id: string): Promise<string>
   }
 }
 
+/** The Providers page of a client on another environment, once the row `press` was chosen there. */
+async function openedOn(fake: ReturnType<typeof fakeClient>, press: string): Promise<string> {
+  const other = createHost({
+    client: fake.client,
+    size: { columns: 120, rows: 40 },
+    log: () => {},
+  });
+  try {
+    fake.connect();
+    await other.settled();
+    other.dispatch("section.open", { id: "providers" });
+    await other.settled();
+    other.dispatch("section.activate", { id: press });
+    await other.settled();
+    return words((other.state.get("settingsSection") as TuiSettingsSectionState).lines.join("\n"));
+  } finally {
+    other.destroy();
+  }
+}
+
+// --- Checking for provider releases ---------------------------------------------------------------
+
+interface CheckWorld extends EverywhereWorld {
+  checks?: Array<{ arrived: Promise<void>; release: (error?: Error) => void }>;
+}
+
+const asksOf = (ctx: SettingsWorld) =>
+  mc(ctx)
+    .callsTo("server.refreshProviders")
+    .map(({ payload, environmentId }) => [environmentId, payload]);
+
+step(
+  "{string} and {string} last looked up Claude's newest version before its new release",
+  async (ctx: CheckWorld, one: string, two: string) => {
+    const before = [upToDate("claudeAgent")];
+    fixture(ctx).local.providers = before;
+    fixture(ctx).local.capabilities = { providerVersionCheck: true };
+    // One more is on an MC from before it could be asked.
+    for (const label of [one, two, "attic"]) {
+      const { id } = linkMachine(ctx, label);
+      mc(ctx).memberProviders.set(id, before);
+      const capabilities = label === "attic" ? {} : { providerVersionCheck: true };
+      mc(ctx).configs.set(id, { environment: { environmentId: id, label, capabilities } } as never);
+    }
+    mc(ctx).configs.set("", {
+      environment: { environmentId: "env-local", capabilities: { providerVersionCheck: true } },
+    } as never);
+    // Only a check looks past what each MC read within the hour.
+    mc(ctx).on("server.refreshProviders", ({ latestVersionsOnly }) => ({
+      providers: latestVersionsOnly === true ? [listed("claudeAgent")] : before,
+    }));
+    await connected(ctx);
+    ctx.fake!.emitCluster();
+    await openSection(ctx, "updates");
+    expect(words(pageText(ctx))).toContain("Every provider is on its latest release.");
+    mc(ctx).calls.length = 0;
+  },
+);
+
+step("the user checks for updates", async (ctx: CheckWorld) => {
+  const held = () => mc(ctx).hold("server.refreshProviders");
+  ctx.checks = [held(), held(), held()];
+  ctx.host!.dispatch("section.activate", { id: "check-providers" });
+  await Promise.all(ctx.checks.map(({ arrived }) => arrived));
+});
+
+step(
+  "{string} and {string} look up provider versions again",
+  (ctx: CheckWorld, one: string, two: string) => {
+    const ask = { latestVersionsOnly: true };
+    expect(asksOf(ctx)).toEqual([
+      [undefined, ask],
+      [`env-${one}`, ask],
+      [`env-${two}`, ask],
+    ]);
+  },
+);
+
+step("the Claude update is offered for both", async (ctx: CheckWorld) => {
+  // The first answers while the second is still looking.
+  ctx.checks![0]!.release();
+  ctx.checks![1]!.release();
+  while (!words(pageText(ctx)).includes("Checking desk…")) await Promise.resolve();
+  expect(words(pageText(ctx))).toContain("Claude on laptop 0.50.0 → 0.51.0 · Update");
+  expect(words(pageText(ctx))).not.toContain("Claude on desk");
+  // Pressed again meanwhile, it asks nobody twice.
+  ctx.host!.dispatch("section.activate", { id: "check-providers" });
+  expect(asksOf(ctx)).toHaveLength(3);
+});
+
+step("the check stays busy until both have answered", async (ctx: CheckWorld) => {
+  ctx.checks![2]!.release();
+  await ctx.host!.settled();
+  expect(words(pageText(ctx))).toContain("Claude on desk 0.50.0 → 0.51.0 · Update");
+  expect(words(pageText(ctx))).not.toContain("Checking");
+  expect(statusText(ctx)).toMatch(/^Checked for provider updates on .*laptop, desk\.$/);
+});
+
 // --- Update all ---------------------------------------------------------------------------------
 
 const REFUSAL = "This machine's npm prefix is read-only.";
 
-step("several machines have outdated providers", async (ctx: SettingsWorld) => {
+step("several machines have outdated providers", async (ctx: EverywhereWorld) => {
+  ctx.updateAll = ["Update all 4 updates on 3 machines", "attic is offline."];
   fixture(ctx).local.providers = [listed("codex"), listed("claudeAgent")];
   linkMachine(ctx, "studio");
   linkMachine(ctx, "server");
@@ -106,14 +210,13 @@ step("several machines have outdated providers", async (ctx: SettingsWorld) => {
   await settle(ctx);
 });
 
-step("the user presses Update all next to Refresh", async (ctx: SettingsWorld) => {
+step("the user presses Update all next to Refresh", async (ctx: EverywhereWorld) => {
   await connected(ctx);
   await runPaletteCommand(ctx, "Providers");
   expect(sectionState(ctx).id).toBe("providers");
   const rows = sectionState(ctx).rows.map(({ id }) => id);
   expect(rows.indexOf("update-all")).toBe(rows.indexOf("refresh-all") + 1);
-  expect(words(pageText(ctx))).toContain("Update all 4 updates on 3 machines");
-  expect(words(pageText(ctx))).toContain("attic is offline.");
+  for (const said of ctx.updateAll!) expect(words(pageText(ctx))).toContain(said);
   await chooseRow(ctx, "Update all");
 });
 
@@ -153,6 +256,62 @@ step(
     expect(words(pageText(ctx))).not.toContain("Updating…");
   },
 );
+
+// The machines of one cluster are all reached on the session of the MC the client is on. Two
+// sessions with their own permissions are two environments, and the client is on one at a time.
+step(
+  "{string} and {string} both have an outdated Codex",
+  async (ctx: EverywhereWorld, here: string, there: string) => {
+    fixture(ctx).local.label = here;
+    fixture(ctx).local.providers = [listed("codex")];
+    ctx.updateAll = ["Update all 1 update on 1 machine"];
+    ctx.server = fakeClient({
+      getServerConfig: (async () => ({
+        settings: {},
+        providers: [listed("codex")],
+        environment: { environmentId: "env-server", label: there, capabilities: {} },
+      })) as never,
+    });
+    ctx.server.settings.on("hal-c2.readSettings", () => ({ settings: {}, version: 1 }));
+    for (const { on } of [mc(ctx), ctx.server.settings]) {
+      on("server.refreshProviders", () => ({ providers: [listed("codex")] }));
+      on("server.updateProvider", () => ({ providers: [upToDate("codex")] }));
+    }
+  },
+);
+
+step(
+  "the user's session on {string} may not manage providers",
+  (ctx: EverywhereWorld, _there: string) => {
+    // Exact grants: none of them stands for managing providers, as the older ones do.
+    ctx.server!.settings.sessionScopes = [
+      "orchestration:read",
+      "orchestration:operate",
+      "settings:write",
+    ];
+  },
+);
+
+step(
+  "Update all and the update summary count only the Codex on {string}",
+  async (ctx: EverywhereWorld, here: string) => {
+    await openSection(ctx, "providers");
+    expect(words(pageText(ctx))).toContain(ctx.updateAll![0]!);
+    expect(words(pageText(ctx))).toContain(`Codex on ${here} 0.50.0 → 0.51.0`);
+    // On the other environment there is nothing to count, and pressing its Codex asks nothing.
+    const page = await openedOn(ctx.server!, "provider-local\u0000codex");
+    expect(page).toContain("Codex on server 0.50.0 → 0.51.0 · This session may not update it");
+    expect(page).not.toContain("Update all");
+  },
+);
+
+step("only {string} is asked to update Codex", async (ctx: EverywhereWorld, here: string) => {
+  expect(mc(ctx).callsTo("server.updateProvider")).toMatchObject([
+    { payload: { instanceId: "codex" }, environmentId: undefined },
+  ]);
+  expect(words(pageText(ctx))).toContain(`Codex on ${here} Updated`);
+  expect(ctx.server!.settings.callsTo("server.updateProvider")).toEqual([]);
+});
 
 // --- The end of an update, seen by every client -------------------------------------------------
 

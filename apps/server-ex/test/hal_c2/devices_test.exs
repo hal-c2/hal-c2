@@ -19,14 +19,8 @@ defmodule HalC2.DevicesTest do
     tool(Path.join([sdk, "emulator", "emulator"]), "fake_emulator.sh")
     tool(Path.join([sdk, "cmdline-tools", "latest", "bin", "avdmanager"]), "fake_emulator.sh")
 
-    previous = System.get_env("ANDROID_HOME")
-    System.put_env("ANDROID_HOME", sdk)
-
-    on_exit(fn ->
-      if previous,
-        do: System.put_env("ANDROID_HOME", previous),
-        else: System.delete_env("ANDROID_HOME")
-    end)
+    HalC2.Test.Env.put_system("ANDROID_HOME", sdk)
+    HalC2.Test.Env.put_system("SERVE_EMU_FFMPEG", Path.join(@support, "fake_ffmpeg.sh"))
 
     start_supervised!(HalC2.Settings)
     start_supervised!(HalC2.Devices)
@@ -577,6 +571,47 @@ defmodule HalC2.DevicesTest do
 
     client = HalC2.Test.WsClient.send_json(client, %{"tap" => [10, 20]})
     assert {%{"echo" => %{"tap" => [10, 20]}}, _} = HalC2.Test.WsClient.recv(client, 5_000)
+  end
+
+  describe "an Android emulator on a machine whose ffmpeg" do
+    setup do
+      {:ok, _} = HalC2.Devices.configure(%{"enabled" => true})
+      :ok
+    end
+
+    for {what, body, says} <- [
+          {"is missing", nil, "needs ffmpeg, which could not be run"},
+          {"cannot run", "exit 127", "needs ffmpeg, which could not be run"},
+          {"has only the RGB x264 encoder", "echo ' V....D libx264rgb  libx264 RGB'",
+           "needs ffmpeg with libx264, "},
+          {"names libx264 for another kind of codec", "echo ' A....D libx264  no video'",
+           "needs ffmpeg with libx264, "}
+        ] do
+      @tag body: body
+      test "#{what} is not booted, until one with libx264 is there", %{tmp_dir: dir} = context do
+        ffmpeg = Path.join(dir, "ffmpeg")
+        HalC2.Test.Env.put_system("SERVE_EMU_FFMPEG", ffmpeg)
+        if context.body, do: script(ffmpeg, context.body)
+
+        input = %{"threadId" => "t1", "deviceId" => "Pixel_9", "platform" => "android"}
+
+        assert {:error, %{"_tag" => "DevicePlatformUnavailableError", "message" => message}} =
+                 HalC2.Devices.open(input)
+
+        assert message =~ unquote(says)
+        assert %{"bootingDevices" => [], "sessions" => []} = state = HalC2.Devices.state()
+        assert %{"booted" => false} = Enum.find(state["devices"], &(&1["id"] == "Pixel_9"))
+
+        # Installed while the MC runs, it is found by the next try. The hub's own way to
+        # name one is read as the hub reads it, spaces around it left out.
+        HalC2.Test.Env.put_system(
+          "SERVE_EMU_FFMPEG",
+          " #{Path.join(@support, "fake_ffmpeg.sh")} "
+        )
+
+        assert {:ok, %{"deviceId" => "emulator-5554"}} = HalC2.Devices.open(input)
+      end
+    end
   end
 
   describe "the agent's hold on a device" do
@@ -1382,6 +1417,52 @@ defmodule HalC2.DevicesTest do
     File.mkdir_p!(Path.dirname(path))
     File.cp!(Path.join(@support, fake), path)
     File.chmod!(path, 0o755)
+  end
+
+  # State from before Simlock pools has no `pools` — and its view none of their
+  # keys, which `with_pools/2` maps and updates — and the first pools handover
+  # after a hot load crashed this server (and Simlock with it) on the missing keys.
+  test "an upgrade gives state from before pools the empty pools and their view keys" do
+    view = %{
+      "devices" => [],
+      "sessions" => [],
+      "bootingDevices" => [],
+      "hostStatuses" => %{},
+      "revision" => 0
+    }
+
+    no_pools = %{
+      "supports" => false,
+      "hosts" => [],
+      "statuses" => %{},
+      "devices" => [],
+      "sessions" => [],
+      "booting" => []
+    }
+
+    before = %{view: view, settings: %{enabled: true}, watchers: %{}}
+
+    assert {:ok, %{pools: ^no_pools, view: migrated} = state} =
+             HalC2.Devices.code_change(nil, before, [])
+
+    assert migrated["supportsSimlockHosts"] == false
+    assert migrated["simlockHosts"] == []
+    # Simlock is asked only once this server runs again, not while it is suspended.
+    assert_received :publish_pools_after_code_change
+
+    # The handover the upgrade used to crash on now runs on the migrated state.
+    assert {:reply, :ok, %{view: view}} =
+             HalC2.Devices.handle_call({:pools, no_pools}, {self(), make_ref()}, state)
+
+    assert view["supportsSimlockHosts"] == false
+    assert view["revision"] == 1
+
+    after_pools = Map.put(before, :pools, %{"devices" => [%{}]})
+
+    assert {:ok, %{pools: %{"devices" => [%{}]}}} =
+             HalC2.Devices.code_change(nil, after_pools, [])
+
+    refute_received :publish_pools_after_code_change
   end
 
   defp read_until(socket, marker, acc) do

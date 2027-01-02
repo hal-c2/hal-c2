@@ -5,7 +5,8 @@ defmodule HalC2.DiagnosticsPropTest do
   adds a non-negative amount that is at most its own movement, nothing across a long gap or a
   backwards step, a process started in a window counts all it did there, and host CPU use is
   blank or within 0..1, and blank when the core count changed. A request payload missing a field or holding one of the wrong type is refused with a
-  message, never crashed on. The sampler process is covered by `features/mc/platform/diagnostics.feature`.
+  message, never crashed on. A process is of the thread of the nearest program at or above it,
+  and of none under no program. The sampler process is covered by `features/mc/platform/diagnostics.feature`.
   """
   use ExUnit.Case, async: true
   use PropCheck
@@ -60,6 +61,38 @@ defmodule HalC2.DiagnosticsPropTest do
 
       not String.contains?(JSON.encode!(redacted), secret) and
         HalC2.ProviderLog.redact(redacted) == redacted
+    end
+  end
+
+  # A tree of processes, each listed after its parent, some of them programs of a thread
+  # or of none.
+  defp process_tree do
+    let nodes <- list({non_neg_integer(), oneof([:other, nil, "t1", "t2"])}) do
+      rows =
+        for {{above, _}, n} <- Enum.with_index(nodes, 101),
+            do: %{pid: n, ppid: 100 + rem(above, n - 100)}
+
+      programs =
+        for {{_, thread}, n} <- Enum.with_index(nodes, 101), thread != :other, do: {n, thread}
+
+      {[%{pid: 100, ppid: 1} | rows], Map.new(programs)}
+    end
+  end
+
+  defp nearest(pid, parents, programs) do
+    cond do
+      is_map_key(programs, pid) -> programs[pid]
+      parent = parents[pid] -> nearest(parent, parents, programs)
+      true -> nil
+    end
+  end
+
+  property "a process is of the thread of the nearest program at or above it" do
+    forall {rows, programs} <- process_tree() do
+      parents = Map.new(rows, &{&1.pid, &1.ppid})
+
+      Diagnostics.threads(rows, programs) ==
+        Map.new(rows, &{&1.pid, nearest(&1.pid, parents, programs)})
     end
   end
 

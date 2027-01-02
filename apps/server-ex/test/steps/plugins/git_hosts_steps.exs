@@ -71,6 +71,38 @@ defmodule HalC2.Steps.Plugins.GitHosts do
 
   defp browse(context), do: World.call!(context, "pullRequests.list", %{"state" => "open"})
 
+  # --- opening a pull request ---------------------------------------------------------
+
+  step ~r/^the user runs "(?<action>Create PR|Commit, push & PR)" on a branch with a change$/,
+       %{args: [action]} = context do
+    cwd = context.cwd
+    World.git!(cwd, ~w(checkout -q -b feature/tax))
+    World.commit!(cwd, %{"tax.txt" => "1\n"}, "Add the tax")
+    File.write!(Path.join(cwd, "rate.txt"), "2\n")
+    asked = Shared.host_calls(context)
+    published = World.git!(cwd, ~w(ls-remote origin))
+    kind = if action == "Create PR", do: "create_pr", else: "commit_push_pr"
+    {events, context} = World.git_action(context, cwd, kind, %{"commitMessage" => "Add the rate"})
+    Map.merge(context, %{pr_events: events, asked: asked, published: published})
+  end
+
+  step "no pull request is created, and the user is told to turn the {string} plugin on",
+       %{args: [id]} = context do
+    assert [%{"kind" => "action_failed", "message" => message}] = context.pr_events
+
+    assert message ==
+             "The #{id} plugin is off, so a pull request cannot be created. Turn it on in Settings › Plugins."
+
+    context
+  end
+
+  step "nothing was committed, pushed or asked of the host", context do
+    assert World.git!(context.cwd, ~w(log -1 --format=%s)) == "Add the tax"
+    assert World.git!(context.cwd, ~w(ls-remote origin)) == context.published
+    assert Shared.host_calls(context) == context.asked
+    context
+  end
+
   # --- local git ----------------------------------------------------------------------
 
   # Each asked of the MC as a client asks it, in the project's own checkout.

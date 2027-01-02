@@ -317,6 +317,44 @@ defmodule HalC2.Steps.Orchestration.Threads do
     await_mark_cleared(context)
   end
 
+  step "the row of {string} says the title of that request could not be made",
+       %{args: [thread]} = context do
+    request =
+      context
+      |> World.events(thread)
+      |> Enum.reverse()
+      |> Enum.find_value(&get_in(&1.patch, ["s", "titleRegeneration", "requestId"]))
+
+    assert is_binary(request) and request != "cmd-earlier"
+    :ok = HalC2.Streams.flush_shell(World.thread_id(context, thread))
+    assert World.row(context, thread)["titleFailed"] == %{"requestId" => request}
+    context
+  end
+
+  step "the user asks for a title again and gets the one {string} has",
+       %{args: [thread]} = context do
+    System.delete_env("FAKE_TEXT_FAIL")
+
+    context =
+      context
+      |> World.text_writers([:codex], %{"title" => context.title_before})
+      |> regenerate(thread)
+      |> ok!()
+      |> await_mark_cleared()
+
+    assert World.thread(context, thread)["title"] == context.title_before
+    context
+  end
+
+  step "the row of {string} says nothing of a title that could not be made",
+       %{args: [thread]} = context do
+    :ok = HalC2.Streams.flush_shell(World.thread_id(context, thread))
+    assert %{"title" => title} = row = World.row(context, thread)
+    assert title == context.title_before
+    refute Map.has_key?(row, "titleFailed")
+    context
+  end
+
   step "thread {string} has no messages", %{args: [thread]} = context do
     context |> World.named_thread(thread) |> World.text_writers([:codex])
   end

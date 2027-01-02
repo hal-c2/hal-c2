@@ -3,7 +3,7 @@ import QtQuick
 
 // PaletteModel, the command palette (CommandPaletteController), without its
 // MC: closed and empty unless a test appends rows ({title, description,
-// group, shortcut, kind, enabled, current}). `ran` records the rows run,
+// reason, group, shortcut, kind, runnable, current}). `ran` records the rows run,
 // `calls` what else the brick asked for.
 ListModel {
     property bool open: false

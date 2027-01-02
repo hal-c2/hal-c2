@@ -303,6 +303,17 @@ Feature: MC diagnostics
     And a process's children are ordered by id
     And the list starts at the MC's own process
 
+  # The clients' half is "Process diagnostics show which thread a process belongs to" in
+  # threads/heavy-runs.feature.
+  @mc
+  Scenario: The process list says which thread a process belongs to
+    Given the agent of one thread started two helpers
+    And a program runs in the terminal of another thread
+    When a client asks for the MC's process diagnostics
+    Then the agent and its helpers are listed under its thread
+    And the terminal's shell and the program in it are listed under the other thread
+    And the MC's own process is listed under no thread
+
   @mc @priority-high
   Scenario: The trace file rolls over at 10 MiB and keeps ten older files
     Given tracing is enabled on the MC

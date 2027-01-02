@@ -38,6 +38,7 @@ defmodule HalC2.Terminal.History do
   # A CSI or escape sequence is held up to this size, far over what any terminal takes;
   # one that reaches it is left out.
   @max_held 1_024
+  @lines_window 64 * 1024
 
   # A chunk is text that starts in `:ground`, or `{state, text}` when it starts inside a
   # kept string.
@@ -82,9 +83,20 @@ defmodule HalC2.Terminal.History do
     push(%{history | pending: pending}, chunk, text)
   end
 
-  @doc "Empties the history."
-  def clear(%__MODULE__{} = history),
-    do: %{history | chunks: :queue.new(), bytes: 0, lines: 0, pending: :ground}
+  @doc """
+  Empties the history of a shell that goes on. The modes its programs set hold still, and
+  stay, for the terminal of a client that attaches afterwards to be in them too. Reads the
+  whole history once.
+  """
+  def clear(%__MODULE__{} = history) do
+    modes =
+      for {_position, set, _reset} <- left_on(value(history)), into: "", do: set
+
+    # What has begun and not ended is completed by the output that comes next.
+    pending = without_opener(history.pending)
+
+    push(%{history | chunks: :queue.new(), bytes: 0, lines: 0, pending: pending}, modes, modes)
+  end
 
   @doc "The history as one string, without a sequence that has not ended."
   def value(%__MODULE__{chunks: chunks}),
@@ -127,7 +139,45 @@ defmodule HalC2.Terminal.History do
 
   defp push(history, _chunk, ""), do: history
 
+  # Text with more lines than are kept replaces everything before it, and costs what is
+  # kept of it: a command can print far more than that at once.
   defp push(history, chunk, text) do
+    case last_lines(text, history.max_lines, @lines_window) do
+      nil ->
+        add(history, chunk, text)
+
+      cut ->
+        history = %{history | chunks: :queue.new(), bytes: 0, lines: 0}
+
+        case boundary(state(chunk), text, 0, cut) do
+          at when at in [nil, byte_size(text)] ->
+            %{history | pending: without_opener(history.pending)}
+
+          at ->
+            kept = binary_part(text, at, byte_size(text) - at)
+            add(history, kept, kept)
+        end
+    end
+  end
+
+  # Where the last `max` lines of `text` start, a trailing partial one counted, or nil when
+  # it has no more than that. Looks from the end, in a window twice as large each time.
+  defp last_lines(text, max, window) do
+    size = byte_size(text)
+    window = min(window, size)
+    newlines = :binary.matches(text, "\n", scope: {size - window, window})
+    # The newline before those lines, counted from the end.
+    nth = if :binary.last(text) == ?\n, do: max + 1, else: max
+    extra = length(newlines) - nth
+
+    cond do
+      extra >= 0 -> elem(Enum.at(newlines, extra), 0) + 1
+      window == size -> nil
+      true -> last_lines(text, max, window * 2)
+    end
+  end
+
+  defp add(history, chunk, text) do
     history = %{
       history
       | chunks: :queue.in(chunk, history.chunks),
@@ -425,6 +475,8 @@ defmodule HalC2.Terminal.History do
   defp close(%{pending: {:kept, _}} = history), do: append(history, "\e\\")
   defp close(history), do: %{history | pending: :ground}
 
+  @alternate_screen ~w(47 1047 1049)
+
   # Up to where the program still on the alternate screen switched to it: the shell's
   # own screen, its cursor where it was.
   defp leave_alternate_screen(text) do
@@ -449,18 +501,23 @@ defmodule HalC2.Terminal.History do
   defp part(text, {at, size}), do: binary_part(text, at, size)
 
   defp alternate_screen?(params),
-    do: params |> String.split(";") |> Enum.any?(&(&1 in ~w(47 1047 1049)))
+    do: params |> String.split(";") |> Enum.any?(&(&1 in @alternate_screen))
 
   # What switches off each thing `text` switched on and left on, and nothing else.
-  defp resets(text) do
-    {pushed, on} =
-      ~r/\e\[([<=>?]?)([0-9;:]*)( ?[hlmnqru])|\e([=>c]|\([0-~])|\e\]8;[^;\a\e]*;([^\a\e]?)|[\x0E\x0F]/
-      |> Regex.scan(text)
-      |> Enum.reduce(%{pushed: 0}, &left_on/2)
-      |> Map.pop(:pushed)
+  defp resets(text), do: for({_position, _set, reset} <- left_on(text), into: "", do: reset)
 
-    pop = if pushed > 0, do: "\e[<#{pushed}u", else: ""
-    pop <> Enum.join(Map.values(on))
+  # Each thing `text` switched on and left on: where it did, what sets it and what
+  # switches it off, in the order they were set.
+  defp left_on(text) do
+    ~r/\e\[([<=>?]?)([0-9;:]*)( ?[hlmnqru])|\e([=>c]|\([0-~])|\e\]8;[^;\a\e]*;([^\a\e]?)|[\x0E\x0F]/
+    |> Regex.scan(text)
+    |> Enum.reduce(%{pushed: 0, position: 0}, &left_on/2)
+    |> Map.drop([:pushed, :position])
+    |> Map.values()
+    |> Enum.sort()
+    |> Enum.map(fn {position, sets, reset} ->
+      {position, sets |> List.wrap() |> Enum.reverse() |> Enum.join(), reset}
+    end)
   end
 
   # Application cursor keys, reverse video and wrap, the mouse and focus, application
@@ -468,53 +525,107 @@ defmodule HalC2.Terminal.History do
   @modes ~w(1 5 9 45 66 69 1000 1001 1002 1003 1004 1005 1006 1015 1016 2004 2026 2031 2048)
   # Wrapping and the cursor are on unless switched off.
   @default_modes ~w(7 25)
+  # Where the cursor's rows count from, and how wide a character is. A new shell is not
+  # told of these: switching the first off moves its cursor.
+  @drawing_modes ~w(6 2027)
+
+  # The most keyboard flags pushed at once, over what any terminal keeps, and the most
+  # sequences that together make a style.
+  @most_pushed 16
+  @most_layers 32
 
   defp left_on([_, "?", params, final], on) when final in ["h", "l"] do
     params
     |> String.split(";")
     |> Enum.reduce(on, fn
-      mode, on when mode in @modes -> mark(on, mode, final == "h", "\e[?#{mode}l")
-      mode, on when mode in @default_modes -> mark(on, mode, final == "l", "\e[?#{mode}h")
-      _mode, on -> on
+      mode, on when mode in @modes ->
+        mark(on, mode, final == "h", "\e[?#{mode}h", "\e[?#{mode}l")
+
+      mode, on when mode in @default_modes ->
+        mark(on, mode, final == "l", "\e[?#{mode}l", "\e[?#{mode}h")
+
+      mode, on when mode in @drawing_modes ->
+        mark(on, mode, final == "h", "\e[?#{mode}h", "")
+
+      mode, on when mode in @alternate_screen ->
+        mark(on, :alternate_screen, final == "h", "\e[?#{mode}h", "\e[?#{mode}l")
+
+      _mode, on ->
+        on
     end)
   end
 
   # Insert mode.
-  defp left_on([_, "", "4", final], on) when final in ["h", "l"],
-    do: mark(on, :insert, final == "h", "\e[4l")
+  defp left_on([set, "", "4", final], on) when final in ["h", "l"],
+    do: mark(on, :insert, final == "h", set, "\e[4l")
 
   # Colours and styles, the cursor's shape, and the lines that scroll.
-  defp left_on([_, "", params, "m"], on), do: mark(on, :style, params not in ["", "0"], "\e[0m")
-  defp left_on([_, "", n, " q"], on), do: mark(on, :shape, n not in ["", "0"], "\e[0 q")
-  defp left_on([_, "", params, "r"], on), do: mark(on, :region, params != "", "\e7\e[r\e8")
+  defp left_on([_, "", params, "m"], on) when params in ["", "0"], do: Map.delete(on, :style)
+
+  defp left_on([set, "", params, "m"], on),
+    do: layer(on, :style, String.starts_with?(params, ["0;", ";"]), set, "\e[0m")
+
+  defp left_on([set, "", n, " q"], on),
+    do: mark(on, :shape, n not in ["", "0"], set, "\e[0 q")
+
+  defp left_on([set, "", params, "r"], on),
+    do: mark(on, :region, params != "", set, "\e7\e[r\e8")
 
   # modifyOtherKeys, and Kitty's keyboard flags: pushed, popped or set.
-  defp left_on([_, ">", params, "m"], on),
-    do: mark(on, :modifiers, params not in ["", "4", "4;", "4;0"], "\e[>4m")
+  defp left_on([set, ">", params, "m"], on),
+    do: mark(on, :modifiers, params not in ["", "4", "4;", "4;0"], set, "\e[>4m")
 
   defp left_on([_, ">", _params, "n"], on), do: Map.delete(on, :modifiers)
-  defp left_on([_, ">", _flags, "u"], on), do: %{on | pushed: on.pushed + 1}
+
+  defp left_on([set, ">", _flags, "u"], on) do
+    on = if on.pushed < @most_pushed, do: %{on | pushed: on.pushed + 1}, else: pop(on, on.pushed)
+    on |> Map.delete({:flags, on.pushed}) |> mark({:pushed, on.pushed}, true, set, "\e[<1u")
+  end
 
   defp left_on([_, "<", count, "u"], on) do
     count = if count =~ ~r/^\d+$/, do: String.to_integer(count), else: 1
-    %{on | pushed: max(on.pushed - max(count, 1), 0)}
+    pushed = max(on.pushed - max(count, 1), 0)
+    %{Enum.reduce(on.pushed..(pushed + 1)//-1, on, &pop(&2, &1)) | pushed: pushed}
   end
 
-  defp left_on([_, "=", flags, "u"], on),
-    do: mark(on, :flags, not String.match?(flags, ~r/^0*(;|$)/), "\e[=0u")
+  # Set in place of the flags that hold, or with those (`;2`) or without them (`;3`).
+  defp left_on([set, "=", flags, "u"], on) do
+    if flags =~ ~r/^0*(;|$)/,
+      do: Map.delete(on, {:flags, on.pushed}),
+      else: layer(on, {:flags, on.pushed}, not (flags =~ ~r/;[23]$/), set, "\e[=0u")
+  end
 
   # RIS; the application keypad; line-drawing characters.
-  defp left_on([_, "", "", "", "c"], _on), do: %{pushed: 0}
-  defp left_on([_, "", "", "", "(" <> set], on), do: mark(on, :charset, set != "B", "\e(B")
-  defp left_on([_, "", "", "", key], on), do: mark(on, :keypad, key == "=", "\e>")
-  # A link.
-  defp left_on([_, "", "", "", "", url], on), do: mark(on, :link, url != "", "\e]8;;\e\\")
-  defp left_on(["\x0E"], on), do: Map.put(on, :shift, "\x0F")
+  defp left_on([_, "", "", "", "c"], _on), do: %{pushed: 0, position: 0}
+
+  defp left_on([set, "", "", "", "(" <> characters], on),
+    do: mark(on, :charset, characters != "B", set, "\e(B")
+
+  defp left_on([set, "", "", "", key], on), do: mark(on, :keypad, key == "=", set, "\e>")
+  # A link, which is text: it goes with the rest of it.
+  defp left_on([_, "", "", "", "", url], on), do: mark(on, :link, url != "", "", "\e]8;;\e\\")
+  defp left_on(["\x0E" = set], on), do: mark(on, :shift, true, set, "\x0F")
   defp left_on(["\x0F"], on), do: Map.delete(on, :shift)
   defp left_on(_sequence, on), do: on
 
-  defp mark(on, what, true, reset), do: Map.put(on, what, reset)
-  defp mark(on, what, false, _reset), do: Map.delete(on, what)
+  defp pop(on, level), do: Map.drop(on, [{:pushed, level}, {:flags, level}])
+
+  defp mark(on, what, false, _set, _reset), do: Map.delete(on, what)
+
+  defp mark(%{position: position} = on, what, true, set, reset),
+    do: on |> Map.put(what, {position, set, reset}) |> Map.put(:position, position + 1)
+
+  # A sequence that adds to those before it, unless it starts over (`fresh?`). One said
+  # again changes nothing the last time does not.
+  defp layer(on, what, fresh?, set, reset) do
+    before =
+      case on do
+        %{^what => {_position, sets, _reset}} when not fresh? -> List.delete(sets, set)
+        _ -> []
+      end
+
+    mark(on, what, true, Enum.take([set | before], @most_layers), reset)
+  end
 
   # --- characters -----------------------------------------------------------------
 

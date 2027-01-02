@@ -5,6 +5,7 @@
 mod scripted_mc;
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use hal_c2_shell::environment_settings::{Edit, EnvironmentSettings, Outcome, at, same_json, with};
@@ -302,6 +303,90 @@ fn a_stale_write_is_edited_again_up_to_three_times() {
     assert_eq!(mc.payloads("hal-c2.writeSettings").len(), 3 + 4);
 }
 
+/// The settings documents an MC holds, by environment, each with its version;
+/// a write made over an older version is stale.
+type Documents = Rc<RefCell<BTreeMap<String, (Json, i64)>>>;
+
+fn holding(documents: &Documents) -> Rc<ScriptedMc> {
+    let documents = documents.clone();
+    ScriptedMc::new(move |env, method, payload| {
+        let mut documents = documents.borrow_mut();
+        let (settings, version) = documents.get_mut(env).expect("an environment");
+        match method {
+            "hal-c2.readSettings" => Ok(json!({ "settings": settings, "version": version })),
+            "hal-c2.writeSettings" if payload["version"] != json!(version) => Err(stale()),
+            "hal-c2.writeSettings" => {
+                *settings = payload["settings"].clone();
+                *version += 1;
+                Ok(json!({ "version": version }))
+            }
+            other => panic!("{other}"),
+        }
+    })
+}
+
+/// The steps of #4329: "12-hour" is picked and read at version 1, another
+/// client saves, "24-hour" is picked, and the first save is refused as stale
+/// and tried again. It used to be tried again after the second had saved.
+#[test]
+fn a_setting_changed_twice_keeps_the_second_choice() {
+    let engine = ljos::engine();
+    let documents = Documents::default();
+    documents.borrow_mut().insert("a".into(), (json!({}), 1));
+    let mc = holding(&documents);
+    let scope = following(&mc, &engine, &["a"]);
+    let first = Rc::new(RefCell::new(None));
+    let second = Rc::new(RefCell::new(None));
+    scope
+        .change(set("clock", json!("12-hour")), collect(&first))
+        .unwrap();
+    documents
+        .borrow_mut()
+        .insert("a".into(), (json!({ "theirs": true }), 2));
+    scope
+        .change(set("clock", json!("24-hour")), collect(&second))
+        .unwrap();
+    mc.deliver(&engine);
+    assert_eq!(
+        documents.borrow()["a"].0,
+        json!({ "theirs": true, "clock": "24-hour" })
+    );
+    assert_eq!(first.borrow().as_ref().unwrap().saved, 1);
+    assert_eq!(second.borrow().as_ref().unwrap().saved, 1);
+}
+
+/// The second waits for the first on its own environment, and is saved there
+/// although the first was not.
+#[test]
+fn a_later_change_starts_once_the_one_before_it_failed() {
+    let engine = ljos::engine();
+    let failing = Rc::new(Cell::new(true));
+    let mc = ScriptedMc::new({
+        let failing = failing.clone();
+        move |env, method, _| match method {
+            "hal-c2.readSettings" if env == "a" && failing.take() => {
+                Err(McError::new("disconnected"))
+            }
+            "hal-c2.readSettings" => Ok(json!({ "settings": {}, "version": 1 })),
+            _ => Ok(json!({})),
+        }
+    });
+    let scope = following(&mc, &engine, &["a", "b"]);
+    let first = Rc::new(RefCell::new(None));
+    let second = Rc::new(RefCell::new(None));
+    scope.change(set("x", json!(1)), collect(&first)).unwrap();
+    assert!(scope.set_targets(&ids(&["a"])));
+    scope.change(set("x", json!(2)), collect(&second)).unwrap();
+    let asked: Vec<String> = mc.calls.borrow().iter().map(|c| c.0.clone()).collect();
+    assert_eq!(asked, ["a", "b"]);
+    mc.deliver(&engine);
+    let first = first.borrow().clone().unwrap();
+    assert_eq!((first.saved, &*first.failed["a"]), (1, "disconnected"));
+    assert_eq!(second.borrow().as_ref().unwrap().saved, 1);
+    let last = mc.payloads("hal-c2.writeSettings").pop().unwrap();
+    assert_eq!(last["settings"], json!({ "x": 2 }));
+}
+
 #[test]
 fn one_failing_target_does_not_hide_the_others_saves() {
     let engine = ljos::engine();
@@ -323,38 +408,51 @@ fn one_failing_target_does_not_hide_the_others_saves() {
 }
 
 #[test]
-fn a_target_that_has_not_answered_is_not_connected() {
+fn a_target_whose_settings_have_not_arrived_is_saved_and_an_unreachable_one_says_why() {
     let engine = ljos::engine();
-    let mc = ScriptedMc::new(|_, method, _| match method {
-        "hal-c2.readSettings" => Ok(json!({ "settings": {}, "version": 1 })),
+    let mc = ScriptedMc::new(|env, method, _| match (env, method) {
+        ("c", _) => Err(McError::new("Build box is offline.")),
+        (_, "hal-c2.readSettings") => Ok(json!({ "settings": { "y": 2 }, "version": 1 })),
         _ => Ok(json!({})),
     });
     let scope = EnvironmentSettings::new(mc.clone());
-    scope.set_targets(&ids(&["a", "b"]));
+    scope.set_targets(&ids(&["a", "b", "c"]));
     mc.send(
         &engine,
         &shape("a"),
-        json!({ "t": "config.settings", "settings": {} }),
+        json!({ "t": "config.settings", "settings": { "y": 2 } }),
     );
     let outcome = Rc::new(RefCell::new(None));
     scope.change(set("x", json!(1)), collect(&outcome)).unwrap();
     mc.deliver(&engine);
     let outcome = outcome.borrow().clone().unwrap();
-    assert_eq!(outcome.saved, 1);
-    assert_eq!(outcome.failed["b"], "Not connected.");
-    assert!(!mc.calls.borrow().iter().any(|(env, ..)| env == "b"));
+    assert_eq!(outcome.saved, 2);
+    assert_eq!(
+        outcome.failed.into_iter().collect::<Vec<_>>(),
+        [("c".to_string(), "Build box is offline.".to_string())]
+    );
+    // The edit is made on what the MC holds, not on the empty document here.
+    let written: Vec<_> = mc
+        .payloads("hal-c2.writeSettings")
+        .into_iter()
+        .map(|payload| payload["settings"].clone())
+        .collect();
+    assert_eq!(written, vec![json!({ "x": 1, "y": 2 }); 2]);
+}
 
-    // With nobody to write, the outcome comes back at once and `done` never runs.
+#[test]
+fn without_a_target_the_outcome_comes_back_at_once() {
+    let engine = ljos::engine();
+    let mc = idle();
     let nobody = EnvironmentSettings::new(mc.clone());
-    nobody.set_targets(&ids(&["z"]));
     let outcome = Rc::new(RefCell::new(None));
     let err = nobody
         .change(set("x", json!(1)), collect(&outcome))
         .unwrap_err();
-    assert_eq!(err.saved, 0);
-    assert_eq!(err.failed["z"], "Not connected.");
+    assert_eq!(err, Outcome::default());
     mc.deliver(&engine);
     assert!(outcome.borrow().is_none());
+    assert!(mc.calls.borrow().is_empty());
 }
 
 #[test]

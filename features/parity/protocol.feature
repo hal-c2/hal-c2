@@ -204,9 +204,9 @@ Feature: Protocol 3 wire parity
     And the rpc.result carries no result
 
   @mc
-  Scenario: Methods a protocol 3 environment does not serve fail in the client
-    When a client calls a method the protocol 3 adapter does not carry
-    Then the call fails in the client saying the method is not served by protocol-3 environments yet
+  Scenario: Subscriptions a protocol 3 environment does not serve fail in the client
+    When a client opens a subscription the protocol 3 adapter does not carry
+    Then it fails in the client saying the method is not served by protocol-3 environments yet
     And no frame is sent to the MC
 
   # The adapter writes the whole settings document back (session.ts updateSettings); load

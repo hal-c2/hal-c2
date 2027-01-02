@@ -280,6 +280,32 @@ describe("who else is on the page", () => {
     expect(t.onPage.size).toBe(0);
   });
 
+  test("the others on the page are told which block the user is at, and that they type in it", async () => {
+    const t = inResearch([
+      page("p1", "Roadmap"),
+      block("b1", "p1", "Ship it", "i"),
+      block("b2", "p1", "Later", "j"),
+    ]);
+    t.select("page:p1");
+    t.controller.dispatch("space.activate", {});
+    const told = () => t.calls.filter(({ method }) => method === "space.presence.update");
+    t.select("block:b2");
+    expect(told()).toEqual([]);
+    t.tellPage[0]!([{ type: "user", devices: ["Phone"] }]);
+    const at = { spaceId: "s1", pageId: "p1", blockId: "b2" };
+    expect(told().map(({ payload }) => payload)).toEqual([{ ...at, typing: false }]);
+    t.reply("space.presence.update", {});
+    await Bun.sleep(0);
+    t.controller.dispatch("space.edit", {});
+    expect(told()).toHaveLength(1);
+    t.asks.at(-1)!.onEdit!();
+    expect(told().at(-1)!.payload).toEqual({ ...at, typing: true });
+    t.reply("space.presence.update", {});
+    await Bun.sleep(0);
+    t.asks.at(-1)!.onClose!();
+    expect(told().at(-1)!.payload).toEqual({ ...at, typing: false });
+  });
+
   test("closing the pane leaves the page and forgets who was on it", () => {
     const t = onRoadmap();
     t.tellPage[0]!([{ type: "user", devices: ["Phone"] }]);
@@ -1038,6 +1064,132 @@ describe("a page's agent", () => {
   });
 });
 
+describe("a deck's agent", () => {
+  const deck = (id: string, title: string) =>
+    [
+      "deck",
+      id,
+      { id, spaceId: "s1", title, trashedAt: null, createdAt: at, updatedAt: at },
+    ] as const;
+  const asked = (fields: Record<string, unknown> = {}) =>
+    [
+      "deckAgent",
+      "d1",
+      {
+        id: "d1",
+        deckId: "d1",
+        threadId: "t1",
+        request: "tidy this",
+        status: "running",
+        edited: false,
+        error: null,
+        startedAt: at,
+        endedAt: null,
+        ...fields,
+      },
+    ] as const;
+  const onPitch = (...rows: Array<readonly [string, string, Record<string, unknown>]>) => {
+    const t = inResearch([deck("d1", "Pitch"), deck("d2", "Other"), ...rows]);
+    t.select("deck:d1");
+    t.controller.dispatch("space.activate", {});
+    return t;
+  };
+  const words = (text: string) => ({
+    text,
+    attachments: [],
+    projectId: null,
+    modelSelection: null,
+    runtimeMode: "full-access" as const,
+    interactionMode: "default" as const,
+  });
+  const sent = (t: ReturnType<typeof setup>, method: string) =>
+    t.calls.filter((call) => call.method === method).map((call) => call.payload);
+
+  test("its prompt asks with or without @agent, and a refusal comes back as words", async () => {
+    const t = onPitch();
+    const prompt = t.controller.prompt()!;
+    expect(prompt).toMatchObject({ on: "deck", key: "deck:s1:d1", writes: "asks an agent" });
+    for (const text of ["tidy this", "@agent tidy this"]) {
+      const answer = prompt.submit(words(text));
+      t.refuse("space.deck.askAgent", new Error("That model cannot run here."));
+      expect(await answer).toBe("That model cannot run here.");
+    }
+    const ask = {
+      spaceId: "s1",
+      deckId: "d1",
+      request: "tidy this",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+    };
+    expect(sent(t, "space.deck.askAgent")).toEqual([ask, ask]);
+  });
+
+  test("a prompt left on one deck does not ask on the next", async () => {
+    const t = onPitch();
+    const prompt = t.controller.prompt()!;
+    t.controller.dispatch("space.back", {});
+    expect(t.controller.prompt()).toBeNull();
+    t.select("deck:d2");
+    t.controller.dispatch("space.activate", {});
+    expect(await prompt.submit(words("tidy this"))).toBe("The deck is no longer open.");
+    expect(sent(t, "space.deck.askAgent")).toEqual([]);
+  });
+
+  test("s stops its agent, and with none asked says how to ask one", () => {
+    const t = onPitch(asked());
+    t.controller.dispatch("space.newDeckOrStopAgent", {});
+    expect(sent(t, "space.deck.stopAgent")).toEqual([
+      { spaceId: "s1", deckId: "d1", threadId: "t1" },
+    ]);
+    t.controller.dispatch("space.pressMessage", {});
+    expect(t.opened).toEqual(["t1"]);
+    t.controller.dispatch("space.open", {});
+    t.send("space:s1", events([11, "deckAgent", "d1", { d: true }]));
+    t.controller.dispatch("space.newDeckOrStopAgent", {});
+    expect(sent(t, "space.deck.stopAgent")).toHaveLength(1);
+    expect(t.statuses).toEqual(["No agent was asked on this deck: A asks one."]);
+  });
+
+  test("a stop or a dismissal means the ask that was shown, not the one after it", async () => {
+    const [stopped, dismissed] = ["space.deck.stopAgent", "space.deck.dismissAgent"];
+    const over = "That agent's work was already over. Nothing was changed.";
+    for (const [method, status] of [
+      [stopped, "running"],
+      [dismissed, "completed"],
+    ] as const) {
+      const t = onPitch(asked({ status }));
+      const { action } = t.controller
+        .commands()
+        .find((command) => ["space.stopAgent", "space.dismissAgent"].includes(command.action))!;
+      const { payload } = t.controller.commands().find((command) => command.action === action)!;
+      // The palette stays open while that ask ends and another is made.
+      t.send("space:s1", events([11, "deckAgent", "d1", { d: true }]));
+      t.send("space:s1", events([12, "deckAgent", "d1", { s: asked({ threadId: "t2" })[2] }]));
+      t.controller.dispatch(action, payload);
+      expect(sent(t, method)).toEqual([{ spaceId: "s1", deckId: "d1", threadId: "t1" }]);
+      t.refuse(method, new Error(over));
+      await t.controller.settled();
+      expect(t.statuses.at(-1)).toBe(over);
+      expect(t.view().message).toContain("An agent is working on");
+      // The key means the one in view, which is the next ask by now.
+      if (method === stopped) {
+        t.controller.dispatch("space.stopAgent", {});
+        expect(sent(t, method).at(-1)).toMatchObject({ threadId: "t2" });
+      }
+    }
+  });
+
+  test("another deck says nothing about it", () => {
+    const t = inResearch([deck("d1", "Pitch"), deck("d2", "Other"), asked()]);
+    t.select("deck:d2");
+    t.controller.dispatch("space.activate", {});
+    expect(t.view().message).not.toContain("agent is working");
+    t.controller.dispatch("space.stopAgent", {});
+    expect(sent(t, "space.deck.stopAgent")).toEqual([]);
+    expect(t.statuses).toEqual(["No agent was asked on this deck: A asks one."]);
+  });
+});
+
 describe("a page's prompt", () => {
   const onRoadmap = () => {
     const t = inResearch([page("p1", "Roadmap")]);
@@ -1108,12 +1260,17 @@ describe("a page's prompt", () => {
     ]);
   });
 
-  test("images go only with an ask", async () => {
+  test("files and mentions of threads go only with an ask", async () => {
     const t = onRoadmap();
     const upload = { type: "image", name: "a.png" } as never;
-    expect(await t.controller.prompt()!.submit(words("Plans", [upload]))).toBe(
-      "Images go with an ask: start the prompt with @agent.",
-    );
+    const { submit } = t.controller.prompt()!;
+    const refused = "Files and threads go with an ask: start the prompt with @agent.";
+    expect(await submit(words("Plans", [upload]))).toBe(refused);
+    expect(await submit({ ...words("Plans"), mentions: true })).toBe(refused);
+    expect(sent(t, "space.block.insert")).toEqual([]);
+    const context = { version: 1, records: [{ kind: "thread", threadId: "t1" }] } as never;
+    void submit({ ...words("@agent tidy this", [upload]), context, mentions: true });
+    expect(sent(t, "space.page.askAgent")).toMatchObject([{ attachments: [upload], context }]);
   });
 
   test("/visualize lets go of the prompt while the chart is drawn, and says why one was not", async () => {
@@ -1252,27 +1409,27 @@ describe("project files", () => {
     expect(t.statuses.at(-1)).toBe("docs/guide.md is the page “Guide”.");
   });
 
-  test("a project of another machine is not asked of this MC", async () => {
+  test("a project no machine lists is not asked of this MC", async () => {
     const t = setup();
     t.controller.dispatch("space.openProjectFile", { projectId: "env2:p9", paths: ["a.md"] });
     await t.controller.settled();
-    expect(t.statuses.at(-1)).toStartWith("That project is on another machine");
+    expect(t.statuses.at(-1)).toStartWith("That project is on no machine");
     expect(t.calls).toEqual([]);
   });
 
   test("a list the MC failed to give is asked for again", async () => {
     const t = setup();
     t.projectFiles.byHand = true;
-    expect(t.controller.isSpaceFile("p1", "docs/guide.md")).toBe(false);
+    expect(t.controller.spaceFileKind("p1", "docs/guide.md")).toBeNull();
     t.refuse("space.files.list", new Error("lost the connection"));
     await t.controller.settled();
-    expect(t.controller.isSpaceFile("p1", "docs/guide.md")).toBe(false);
+    expect(t.controller.spaceFileKind("p1", "docs/guide.md")).toBeNull();
     t.reply("space.files.list", {
       config: "default",
       files: [{ relativePath: "docs/guide.md", kind: "page", page: null }],
     });
     await t.controller.settled();
-    expect(t.controller.isSpaceFile("p1", "docs/guide.md")).toBe(true);
+    expect(t.controller.spaceFileKind("p1", "docs/guide.md")).toBe("page");
     expect(t.calls.filter((call) => call.method === "space.files.list")).toHaveLength(2);
   });
 });
@@ -1383,6 +1540,89 @@ describe("projects in the Space's pages", () => {
     t.controller.dispatch("space.back", {});
     expect(t.view().title).toBe("space · Research");
     expect(t.view().rows.find((row) => row.selected)?.key).toBe("file:p1|docs/guide.md");
+  });
+
+  test("back from a page whose file went, or came back, while it was open is on the row it has now", async () => {
+    const t = await withShop(["docs/guide.md", "README.md"]);
+    t.projectFiles.byHand = true;
+    const listed = async (paths: string[], missing: string[]) => {
+      const entry = (relativePath: string) => ({
+        relativePath,
+        kind: "page",
+        page: { spaceId: "ps1", pageId: "g1", title: "Guide" },
+      });
+      t.reply("space.files.list", {
+        config: "default",
+        files: paths.map(entry),
+        missing: missing.map(entry),
+        spaceId: "ps1",
+      });
+      // Not `settled`: the page's own reading of its file stays unanswered here.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    const selected = () => t.view().rows.find((row) => row.selected)?.key;
+    const wentAway = {
+      file: { projectId: "p1", path: "docs/guide.md", missing: true, conflictAt: null },
+    };
+    const asked = () => t.calls.filter((call) => call.method === "space.files.list").length;
+    t.select("project:p1");
+    t.controller.dispatch("space.activate", {});
+    t.select("folder:p1|docs");
+    t.controller.dispatch("space.activate", {});
+    t.select("file:p1|docs/guide.md");
+    t.controller.dispatch("space.activate", {});
+    t.reply("space.page.openFile", { spaceId: "ps1", page: guide[2], created: false });
+    await t.controller.settled();
+    t.send("space:ps1", snapshot(10, [guide]));
+    t.send("space:ps1", events([11, "page", "g1", { s: wentAway }]));
+    t.controller.dispatch("space.back", {});
+    await listed(["README.md"], ["docs/guide.md"]);
+    expect(selected()).toBe("gone:p1|g1");
+
+    t.controller.dispatch("space.activate", {});
+    t.send("space:ps1", snapshot(11, [["page", "g1", { ...guide[2], ...wentAway }]]));
+    const before = asked();
+    t.controller.dispatch("space.back", {});
+    // The list says so already: nothing is asked.
+    expect(asked()).toBe(before);
+    expect(selected()).toBe("gone:p1|g1");
+
+    t.controller.dispatch("space.activate", {});
+    t.send("space:ps1", snapshot(12, [guide]));
+    t.controller.dispatch("space.back", {});
+    // Moved off meanwhile, the selection stays where the user put it.
+    t.select("file:p1|README.md");
+    await listed(["docs/guide.md", "README.md"], []);
+    expect(selected()).toBe("file:p1|README.md");
+  });
+
+  test("a page made of a selected file asks where only while the user is still there", async () => {
+    const t = await withShop(["README.md"]);
+    t.select("project:p1");
+    t.controller.dispatch("space.activate", {});
+    const copy = () => {
+      t.select("file:p1|README.md");
+      t.controller.dispatch("space.copyPage", {});
+    };
+    const answer = async () => {
+      t.reply("space.page.openFile", { spaceId: "ps1", page: guide[2], created: false });
+      await t.controller.settled();
+    };
+    copy();
+    t.select("page:p1");
+    t.controller.dispatch("space.activate", {});
+    await answer();
+    expect(t.menus).toHaveLength(0);
+    t.controller.dispatch("space.back", {});
+    copy();
+    t.controller.dispatch("space.images", {});
+    expect(t.view().view).toBe("images");
+    await answer();
+    expect(t.menus).toHaveLength(0);
+    t.controller.dispatch("space.back", {});
+    copy();
+    await answer();
+    expect(t.menus.map((menu) => menu.title)).toEqual(["Make an ordinary page of “Guide” in"]);
   });
 
   test("a file opened from elsewhere expands its section and folders, and its page goes back to a Space of the user's", async () => {
@@ -2333,6 +2573,135 @@ describe("a page's blocks", () => {
       blockId: "under",
       depth: 2,
     });
+  });
+
+  const GRID = [
+    ["Name", "Role"],
+    ["Ada", "Lead"],
+    ["Bo", "Dev"],
+  ];
+  const TABLE = kinded("t", "a", { kind: "table", table: { rows: GRID, align: [] }, revision: 4 });
+  const pickLabel = (t: ReturnType<typeof setup>, label: string) => {
+    const menu = t.menus.at(-1)!;
+    menu.onChoose(menu.options.find((option) => option.label === label)!.value);
+  };
+  const editCell = (t: ReturnType<typeof setup>) => {
+    t.select("block:t");
+    t.controller.dispatch("space.blockMenu", {});
+    pickLabel(t, "Change a cell…");
+    t.menus.at(-1)!.onChoose("2");
+    t.menus.at(-1)!.onChoose("1");
+  };
+
+  test("a cell and a row are placed in the table as it is when the edit lands, at that revision", async () => {
+    const t = onPage([TABLE]);
+    editCell(t);
+    const rows = [GRID[0]!, ["Cy", "Ops"], ...GRID.slice(1)];
+    t.send(
+      "space:s1",
+      events([11, "block", "t", { s: { table: { rows, align: [] }, revision: 5 } }]),
+    );
+    t.asks.at(-1)!.onSubmit("Design");
+    expect(input(t, "space.block.editTable")).toEqual([
+      {
+        spaceId: "s1",
+        blockId: "t",
+        edit: { type: "setCell", row: 3, column: 1, text: "Design" },
+        baseRevision: 5,
+      },
+    ]);
+    // A second edit waits for the first, and is made from what it stored.
+    t.controller.dispatch("space.blockMenu", {});
+    pickLabel(t, "Add a row…");
+    t.menus.at(-1)!.onChoose("1");
+    expect(input(t, "space.block.editTable")).toHaveLength(1);
+    const stored = { ...TABLE[2], table: { rows, align: [] }, revision: 6 };
+    t.reply("space.block.editTable", { block: stored });
+    await settle();
+    expect(input(t, "space.block.editTable").at(-1)).toMatchObject({
+      edit: { type: "insertRow", at: 2 },
+      baseRevision: 6,
+    });
+  });
+
+  test("a cell refused because the table changed keeps what was typed, says why, and is tried on the new table", async () => {
+    const t = onPage([TABLE]);
+    editCell(t);
+    t.asks.at(-1)!.onSubmit("Design");
+    const why = "This table changed since revision 4 (it is at 5).";
+    t.refuse("space.block.editTable", new Error(why));
+    await settle();
+    expect(t.statuses.at(-1)).toBe(why);
+    expect(t.texts("draft")[0]).toContain("Design");
+    const rows = [...GRID.slice(0, 1), ["Cy", "Ops"], ...GRID.slice(1)];
+    t.send(
+      "space:s1",
+      events([11, "block", "t", { s: { table: { rows, align: [] }, revision: 5 } }]),
+    );
+    t.select(t.view().rows.find((row) => row.kind === "draft")!.key);
+    t.controller.dispatch("space.activate", {});
+    expect(t.asks.at(-1)!.value).toBe("Design");
+    t.asks.at(-1)!.onSubmit("Design");
+    expect(input(t, "space.block.editTable").at(-1)).toMatchObject({
+      edit: { type: "setCell", row: 3, column: 1, text: "Design" },
+      baseRevision: 5,
+    });
+  });
+
+  const inIllustrated = () => {
+    const t = setup("http://mc.test", { drawsImages: true });
+    t.controller.dispatch("space.open", {});
+    t.send("spaces", snapshot(1, [space("s1", "Research")]));
+    t.select("space:s1");
+    t.controller.dispatch("space.activate", {});
+    const [kind, id, fields] = slide("a", "Intro", "a", "Hello");
+    const fox = { id: "i1", spaceId: "s1", name: "fox.png", prompt: null, trashedAt: null };
+    t.send(
+      "space:s1",
+      snapshot(10, [
+        deck("d1", "Pitch"),
+        [kind, id, { ...fields, imageId: "i1" }],
+        slide("b", "Plan", "b"),
+        ["image", "i1", fox],
+      ]),
+    );
+    t.select("deck:d1");
+    t.controller.dispatch("space.activate", {});
+    return t;
+  };
+
+  test("a slide's image is drawn when asked for, and Esc goes back to where it was asked", async () => {
+    const t = inIllustrated();
+    expect(t.view().rows.map((row) => row.text.trim())).toContain("[image: fox.png]");
+    t.controller.dispatch("space.present", {});
+    await settle();
+    expect(t.fetched).toEqual([]);
+    t.controller.dispatch("space.images", {});
+    t.reply("assets.createUrl", { relativeUrl: "/signed/fox.png" });
+    await settle();
+    expect([t.view().view, ...t.fetched]).toEqual(["image", "http://mc.test/signed/fox.png"]);
+    t.controller.dispatch("space.back", {});
+    expect(t.view().view).toBe("present");
+    t.controller.dispatch("space.next", {});
+    t.controller.dispatch("space.images", {});
+    expect(t.view().view).toBe("present");
+    expect(t.statuses.at(-1)).toStartWith("This slide has no image");
+  });
+
+  test("a slide or a deck deleted while its image is on show is not gone back to", () => {
+    const t = inIllustrated();
+    t.controller.dispatch("space.present", {});
+    t.controller.dispatch("space.images", {});
+    t.send("space:s1", events([11, "slide", "a", { d: true }]));
+    expect(t.view().view).toBe("image");
+    t.controller.dispatch("space.back", {});
+    expect([t.view().view, t.view().rows[0]!.text]).toEqual(["present", "Plan"]);
+    const gone = inIllustrated();
+    gone.select("slide:a");
+    gone.controller.dispatch("space.press", { key: "slide:a" });
+    expect(gone.view().view).toBe("image");
+    gone.send("space:s1", events([11, "deck", "d1", { d: true }]));
+    expect(gone.view().view).toBe("pages");
   });
 
   test("an image is fetched by a second click, never by one that only selects it", async () => {

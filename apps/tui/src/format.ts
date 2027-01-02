@@ -22,6 +22,12 @@ export function clipCells(source: string, width: number): string {
   return fitted;
 }
 
+/** The start of `text`, at most `length` long and never ending inside a character; "…" where cut. */
+export function startOf(text: string, length: number): string {
+  const cut = graphemes.segment(text).containing(length);
+  return cut === undefined ? text : `${text.slice(0, cut.index)}…`;
+}
+
 /**
  * One line cut into rows of `width` display columns with nothing lost, for output that is read
  * verbatim (`wrapCells` breaks prose at its spaces). Past `maxRows` rows it ends in an ellipsis.
@@ -78,7 +84,10 @@ export function clipMiddle(source: string, width: number): string {
 export const plainLines = (text: string): string => printable(text).replace(/\t/g, " ");
 
 /** `text` on one row: each run of line breaks becomes a space. */
-export const oneLine = (text: string): string => text.replace(/\s*\n\s*/g, " ");
+export const oneLine = (text: string): string =>
+  // Each run of whitespace is read once: a pattern that looks for the break in it starts over
+  // at every space of a run that has none.
+  text.replace(/\s+/g, (run) => (run.includes("\n") ? " " : run));
 
 /**
  * `text` broken into rows of at most `width` columns: at its own newlines, then at spaces,

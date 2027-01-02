@@ -188,7 +188,9 @@ defmodule HalC2.Push do
 
   @impl true
   def init(opts) do
-    clock = opts[:clock] || fn -> System.os_time(:millisecond) end
+    # No clock is the real one (`now/1`), and no emit the real one (`deliver/2`):
+    # a stored anonymous fun would point into the code a hot load purges.
+    clock = opts[:clock]
     if Process.whereis(HalC2.Shell), do: :ok = HalC2.Shell.subscribe(self())
     watch_sign_ins()
 
@@ -197,8 +199,8 @@ defmodule HalC2.Push do
 
     state = %{
       clock: clock,
-      emit: opts[:emit] || (&emit/1),
-      started_at: clock.(),
+      emit: opts[:emit],
+      started_at: now(clock),
       seen: %{},
       # The MCs whose rows were seen: the first rows of another are a baseline. The
       # shell sends a member's rows whole when it joins, even none, and records a
@@ -231,11 +233,28 @@ defmodule HalC2.Push do
     {:ok, %{state | seen: seen}, :hibernate}
   end
 
+  defp now(nil), do: System.os_time(:millisecond)
+  defp now(clock), do: clock.()
+
+  defp deliver(nil, event), do: emit(event)
+  defp deliver(fun, event), do: fun.(event)
+
   # Before finished turns waited, the state had none of them; before subagents were told
   # of, every view was remembered by its thread's own id, and a thread by what it was last
-  # told of alone.
+  # told of alone. Its clock and emit were anonymous funs of that code, which a purge
+  # kills; one named by its module and function survives a purge and is kept.
   @impl true
   def code_change(_old, state, _extra) do
+    state =
+      if is_map_key(state, :clock),
+        do: Map.put(state, :clock, HalC2.Upgrade.kept_fun(state.clock)),
+        else: state
+
+    state =
+      if is_map_key(state, :emit),
+        do: Map.put(state, :emit, HalC2.Upgrade.kept_fun(state.emit)),
+        else: state
+
     pending =
       for view <- state[:pending] || [] do
         open = if view[:attention], do: [{view.attention, view.attention_at}], else: []
@@ -435,7 +454,7 @@ defmodule HalC2.Push do
     state = place(state)
     {seen, due} = Alerts.observe(state.seen, state.pending, state.started_at)
     due = Enum.map(due, &due_json/1)
-    {due, finished, seen} = Alerts.settled(state.finished, due, seen, state.clock.())
+    {due, finished, seen} = Alerts.settled(state.finished, due, seen, now(state.clock))
     due = Enum.uniq_by(state.migrated ++ due, & &1["id"])
 
     %{state | seen: seen, pending: [], scheduled: false, migrated: []}
@@ -572,7 +591,7 @@ defmodule HalC2.Push do
   # due again before it expires wherever it is shown, or a registration that asks
   # for the card as it stands (`force`).
   defp evaluate(state, due, force) do
-    now = state.clock.()
+    now = now(state.clock)
     all = threads(HalC2.Shell.query(kind: "thread"))
     activity = Alerts.activity(all, now)
 
@@ -580,7 +599,12 @@ defmodule HalC2.Push do
 
     state =
       if due != [] or force or refresh? or Alerts.unstamped(activity) != state.card do
-        state.emit.(%{"type" => "alert", "due" => due, "activity" => activity, "sentAt" => now})
+        deliver(state.emit, %{
+          "type" => "alert",
+          "due" => due,
+          "activity" => activity,
+          "sentAt" => now
+        })
 
         %{
           state

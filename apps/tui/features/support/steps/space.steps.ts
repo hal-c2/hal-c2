@@ -12,17 +12,14 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { type ServerProvider, type SpaceAuthor, ThreadId } from "@hal-c2/contracts";
 
+import { makeClusterClient } from "../../../src/clusterClient.ts";
 import { createHost, type Host } from "../../../src/host/host.ts";
 import { flattenModelOptions } from "../../../src/models.ts";
 import type { TuiComposerState, TuiSelectState } from "../../../src/host/composerState.ts";
 import type { TuiFilesState } from "../../../src/host/filesState.ts";
 import { memoryMutedThreads } from "../../../src/host/mutedThreads.ts";
-import {
-  SITE_BEHIND_HINT,
-  SITE_LOCAL_ONLY_HINT,
-  type TuiSpaceRow,
-  type TuiSpaceState,
-} from "../../../src/host/spaceState.ts";
+import { type TuiSpaceRow, type TuiSpaceState } from "../../../src/host/spaceState.ts";
+import { SITE_BEHIND_HINT, SITE_LOCAL_ONLY_HINT } from "../../../src/host/spaceSites.ts";
 import type { TuiClient } from "../../../src/connection.ts";
 import { THEME } from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
@@ -31,11 +28,13 @@ import {
   addThread,
   change,
   env,
+  type EnvProject,
+  installClient,
   projectNamed,
   threadNamed,
   ui,
 } from "../environment.ts";
-import { fakeClient, PROVIDERS, thread } from "../fakeClient.ts";
+import { fakeClient, PROVIDERS, shell, thread } from "../fakeClient.ts";
 import {
   BROKEN_FLOWCHART,
   GROWN_FLOWCHART,
@@ -69,6 +68,10 @@ interface SpaceWorld extends World, MermaidWorld {
   /** Page ids by title, kept so a Then can name pages deleted for good. */
   pageIds?: Map<string, string>;
   second?: Host;
+  /** Another machine of the cluster, with the project it has instead of this one. */
+  theirs?: { readonly label: string; readonly project: EnvProject; readonly mc: FakeSpaceMc };
+  /** The deck an agent was last asked on. */
+  askedDeck?: string;
   /** The page whose history the scenario last opened. */
   historyPage?: string;
 }
@@ -420,6 +423,40 @@ step("the page {string} is open on the device {string}", (ctx: SpaceWorld, title
 step("the device {string} opens the page {string}", async (ctx: SpaceWorld, device, title) => {
   mc(ctx).deviceOn(pageId(ctx, title), device);
   await settle(ctx);
+});
+
+/** The block the other device is at: the second of two, so its mark is not on every block. */
+const THEIR_BLOCK = "Written elsewhere";
+const deviceAt = async (ctx: SpaceWorld, device: string, title: string, typing: boolean) => {
+  seedBlock(ctx, title, "paragraph", "Left alone");
+  seedBlock(ctx, title, "paragraph", THEIR_BLOCK);
+  await openPage(ctx, title);
+  mc(ctx).deviceAt(pageId(ctx, title), device, mc(ctx).blockNamed(THEIR_BLOCK).id, typing);
+  await settle(ctx);
+};
+/** The marks the page shows of others, each with the words of the block it is at. */
+const marksOf = (ctx: SpaceWorld) =>
+  pane(ctx).rows.flatMap((row) => {
+    const [text, mark] = words(row).split("  ◂ ");
+    return mark === undefined ? [] : [[text!.replace(/^▌ /, ""), mark]];
+  });
+
+step("the device {string} selects a block on the page {string}", (ctx: SpaceWorld, device, title) =>
+  deviceAt(ctx, device, title, false),
+);
+
+step("someone types in a block on the device {string}", (ctx: SpaceWorld, device: string) =>
+  deviceAt(ctx, device, "Roadmap", true),
+);
+
+step("the page marks that block with {string}", async (ctx: SpaceWorld, device: string) => {
+  expect(marksOf(ctx)).toEqual([[THEIR_BLOCK, `${device} is here`]]);
+  expect(await settle(ctx)).toContain(`${THEIR_BLOCK}  ◂ ${device} is here`);
+});
+
+step("the page shows {string} is typing there", async (ctx: SpaceWorld, device: string) => {
+  expect(marksOf(ctx)).toEqual([[THEIR_BLOCK, `${device} is typing…`]]);
+  expect(await settle(ctx)).toContain(`${THEIR_BLOCK}  ◂ ${device} is typing…`);
 });
 
 const deviceGone = async (ctx: SpaceWorld, device: string) => {
@@ -857,7 +894,14 @@ step(
   },
 );
 
-step("the comment {string} on the block {string}", (ctx: SpaceWorld, body: string, text) => {
+step("the comment {string} on the block {string}", async (ctx: SpaceWorld, body: string, text) => {
+  // An ask is the user's own comment, typed here; the others were there before.
+  if (body.startsWith("@agent")) {
+    await selectBlock(ctx, text);
+    await press(ctx, "c");
+    await answer(ctx, body);
+    return;
+  }
   const block = mc(ctx).blockNamed(text);
   mc(ctx).run("space.comment.add", {
     spaceId: currentSpaceId(ctx),
@@ -1065,7 +1109,7 @@ step(
 step(
   "{string} shows it updates every day at {string}",
   async (ctx: SpaceWorld, page: string, time) => {
-    expect(await updateRow(ctx, page, "when")).toStartWith(`${time} every day`);
+    expect(await updateRow(ctx, page, "when")).toStartWith(`Daily at ${time}`);
   },
 );
 step("{string} shows when it next runs", async (ctx: SpaceWorld, page: string) => {
@@ -1849,6 +1893,135 @@ step("the user dismisses the agent of {string}", async (ctx: SpaceWorld, page: s
   await press(ctx, "z");
 });
 
+step("an agent answers in the comment's thread and edits the block", async (ctx: SpaceWorld) => {
+  const asked = "@agent reword this";
+  const reply = "Reworded:\nthe draft is final now.";
+  const { id, blockId, pageId: page } = mc(ctx).commentNamed(asked);
+  const title = pageTitle(ctx, page);
+  let text = "Draft";
+  const said = () => commentsUnder(ctx, text).map(words);
+  expect(await agentSays(ctx, title)).toStartWith("An agent is working on “reword this”");
+  expect(said()).toEqual([`┊ ${asked} · an agent is on it`]);
+
+  // A second ask is refused while it works: the reason shows and the words are kept.
+  const second = "@agent shorten it";
+  await selectBlock(ctx, text);
+  await press(ctx, "c");
+  await answer(ctx, second);
+  expect(status(ctx)).toMatchObject({
+    kind: "error",
+    text: expect.stringContaining("An agent is already working on this page."),
+  });
+  const kept = pane(ctx).rows.find((row) => row.key.startsWith("draft:"));
+  expect(kept?.text).toContain(second);
+  await selectRow(ctx, kept!.key);
+  await press(ctx, "d");
+
+  text = "The draft is final";
+  const edit = { blockId, text };
+  await asAgent(ctx, AGENT_THREAD, title, "space.block.update", edit);
+  await asAgent(ctx, AGENT_THREAD, title, "comment.reply", { commentId: id, body: reply });
+  mc(ctx).agentEnds(page, "completed");
+  expect(await agentSays(ctx, title)).toStartWith("The agent finished and changed this page.");
+  const block = pane(ctx).rows.filter((row) => row.key === `block:${blockId}`);
+  expect(block.at(-1)!.text.endsWith(`${text}  · ${AGENT_THREAD}`)).toBe(true);
+  expect(said()).toEqual([`┊ ${asked}`, `↳ ${AGENT_THREAD}: Reworded:`, "the draft is final now."]);
+
+  // Copied in whole, and resolved and reopened with its thread.
+  await selectRow(ctx, commentKey(ctx, reply));
+  await press(ctx, "w");
+  expect(ctx.clipboard?.at(-1)).toBe(reply);
+  for (const resolved of [true, false]) {
+    await press(ctx, "x");
+    await settle(ctx);
+    const thread = commentsUnder(ctx, text);
+    expect(thread.map((row) => row.resolved)).toEqual([resolved, resolved, resolved]);
+  }
+});
+
+// --- an agent on a deck ---
+
+step(
+  "the user asks {string} on the slide deck {string}",
+  async (ctx: SpaceWorld, ask: string, title: string) => {
+    ctx.askedDeck = title;
+    seedDeck(ctx, title);
+    await askOnDeck(ctx, title, ask);
+  },
+);
+
+async function askOnDeck(ctx: SpaceWorld, title: string, ask: string) {
+  await openDeck(ctx, title);
+  await press(ctx, "A");
+  expect(mode(ctx)).toBe("pagePrompt");
+  await typeText(ctx, ask);
+  await press(ctx, "Enter");
+}
+
+step("an agent edits the deck and its edits name its thread", async (ctx: SpaceWorld) => {
+  const title = ctx.askedDeck!;
+  const deckId = mc(ctx).deckNamed(title).id;
+  const spaceId = currentSpaceId(ctx);
+  const says = async () => {
+    await openDeck(ctx, title);
+    await settle(ctx);
+    return pane(ctx).message;
+  };
+  const waits = (hasPendingApprovals: boolean) => {
+    change(ctx, () => {
+      threadNamed(ctx, AGENT_THREAD).hasPendingApprovals = hasPendingApprovals;
+    });
+    return says();
+  };
+  expect(await says()).toStartWith("An agent is working on “tighten these slides”");
+  expect(await waits(true)).toStartWith("The agent waits for your approval");
+  expect(pane(ctx).status).toBe("waiting");
+  expect(await waits(false)).toStartWith("An agent is working on");
+
+  mc(ctx).run(
+    "space.slide.insert",
+    { spaceId, deckId, title: "Why now", body: "Short" },
+    agent(ctx, AGENT_THREAD),
+  );
+  mc(ctx).agentEnds(deckId, "completed");
+  expect(await says()).toStartWith("The agent finished and changed this deck.");
+  const heads = pane(ctx).rows.filter((row) => row.kind === "slide" && row.first);
+  expect(heads.map(words)).toEqual(["1. (untitled)", `2. Why now  · ${AGENT_THREAD}`]);
+
+  // Cleared, asked again and stopped, by the keys a page has.
+  await press(ctx, "z");
+  expect(await says()).not.toContain("agent finished");
+  await askOnDeck(ctx, title, "once more");
+  expect(await says()).toStartWith("An agent is working on “once more”");
+  await press(ctx, "s");
+  expect(await says()).toStartWith("The agent was stopped.");
+  await askOnDeck(ctx, title, "and again");
+  mc(ctx).agentEnds(deckId, "failed", "No credit left");
+  expect(await says()).toStartWith("The agent failed: No credit left.");
+  await press(ctx, "o");
+  expect(pane(ctx).open).toBe(false);
+  expect(ctx.host!.state.get("page")).toMatchObject({
+    kind: "thread",
+    threadId: threadNamed(ctx, AGENT_THREAD).id,
+  });
+});
+
+step(
+  "the agent in {string} makes the deck {string}",
+  async (ctx: SpaceWorld, thread: string, title: string) => {
+    if (!env(ctx).threads.some((entry) => entry.title === thread)) addThread(ctx, thread);
+    // The user watches the Space's list meanwhile.
+    await openSpace(ctx);
+    const by = agent(ctx, thread);
+    const spaceId = currentSpaceId(ctx);
+    const { deck } = mc(ctx).run("space.deck.create", { spaceId, title }, by);
+    mc(ctx).run("space.slide.insert", { spaceId, deckId: deck.id, title: "Opening" }, by);
+    await openDeck(ctx, title);
+    const heads = pane(ctx).rows.filter((row) => row.kind === "slide" && row.first);
+    expect(heads.map(words)).toEqual([`1. (untitled)  · ${thread}`, `2. Opening  · ${thread}`]);
+  },
+);
+
 step("{string} says nothing about an agent", async (ctx: SpaceWorld, page: string) => {
   expect(await agentSays(ctx, page)).toBe("");
 });
@@ -2001,6 +2174,29 @@ const CHOICES: Record<string, (ctx: SpaceWorld) => Promise<void>> = {
     expect(prompt(ctx).context?.workspace).toBe("ask runs in docs ▾");
   },
   'the image "sketch.png"': (ctx) => attachImage(ctx, "sketch.png"),
+  // As a user does it: "Attach a file…", then the path of a file of this machine.
+  'the file "notes.pdf"': async (ctx) => {
+    await runPaletteCommand(ctx, "Attach a file…");
+    const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hal-c2-tui-file-"));
+    ctx.cleanups.push(() => NodeFS.rmSync(folder, { recursive: true, force: true }));
+    NodeFS.writeFileSync(NodePath.join(folder, "notes.pdf"), "%PDF-1.7");
+    await answer(ctx, NodePath.join(folder, "notes.pdf"));
+    expect(prompt(ctx).attachments.map(({ name, failed }) => [name, failed])).toEqual([
+      ["notes.pdf", false],
+    ]);
+  },
+  'a mention of the thread "Work"': async (ctx) => {
+    await typeText(ctx, "@");
+    await settle(ctx);
+    await typeText(ctx, "Work");
+    await chooseInPicker(ctx, "Work");
+    expect(prompt(ctx).text).toBe("@agent ");
+    expect(
+      prompt(ctx)
+        .contexts.map(({ label }) => label)
+        .join(),
+    ).toContain("Work");
+  },
   'a mention of "README.md"': async (ctx) => {
     await typeText(ctx, "@");
     await settle(ctx);
@@ -2048,6 +2244,19 @@ const ASKED: Record<string, (ctx: SpaceWorld, ask: Record<string, any>) => void>
     expect(ask.attachments).toEqual([
       expect.objectContaining({ type: "image", name: "sketch.png" }),
     ]),
+  'the file "notes.pdf"': (_ctx, ask) =>
+    expect(ask.attachments).toEqual([
+      expect.objectContaining({ type: "file", id: "pending-1", name: "notes.pdf" }),
+    ]),
+  'a mention of the thread "Work"': (ctx, ask) => {
+    const { id } = threadNamed(ctx, "Work");
+    expect(ask.context.records).toEqual([
+      expect.objectContaining({ kind: "thread", threadId: id, title: "Work" }),
+    ]);
+    expect(ask.request).toContain(
+      `(hal-c2-context://v1/thread/${ask.context.records[0].contextId})`,
+    );
+  },
   'a mention of "README.md"': (_ctx, ask) => expect(ask.request).toBe("@README.md tidy this"),
   'the skill "review"': (_ctx, ask) => expect(ask.request).toBe("$review tidy this"),
 };
@@ -2057,8 +2266,8 @@ step(/^the agent's thread of "([^"]*)" has (.+)$/, (ctx: SpaceWorld, page: strin
   if (!check) throw new Error(`no way to read ${choice} from an ask`);
   const ask = lastAsk(ctx, page);
   check(ctx, ask);
-  // The words after @agent are what is asked.
-  expect(ask.request).toEndWith("tidy this");
+  // The words after @agent are what is asked, with a link to each thread under them.
+  expect(ask.request.split("\n\n")[0]).toEndWith("tidy this");
 });
 
 const ENTRIES: Record<string, (ctx: SpaceWorld) => Promise<void>> = {
@@ -2183,6 +2392,7 @@ async function selectDeck(ctx: SpaceWorld, title: string) {
 
 async function openDeck(ctx: SpaceWorld, title: string) {
   await start(ctx);
+  if (mode(ctx) === "pagePrompt") await press(ctx, "Ctrl+P");
   const view = pane(ctx);
   if (view.open && view.view === "deck" && view.title.startsWith(`deck · ${title}`)) return;
   await selectDeck(ctx, title);
@@ -2315,6 +2525,57 @@ step("the user publishes the page {string} as a site", async (ctx: SpaceWorld, t
 step("the user publishes the page {string} over Tailscale", async (ctx: SpaceWorld, title) => {
   await selectPage(ctx, title);
   await press(ctx, "P");
+});
+
+/** The site the open page or deck gives the link of, as a browser with that link has it. */
+const siteShown = (ctx: SpaceWorld) => {
+  const link = siteRowsOf(pane(ctx)).find((text) => text.startsWith("Site: "));
+  expect(link).toBeDefined();
+  const site = mc(ctx).siteAt(link!.slice("Site: ".length));
+  expect(site).toBeDefined();
+  return site!;
+};
+
+step("the page {string} has an image", (ctx: SpaceWorld, title: string) => {
+  const { id } = mc(ctx).seedImage(currentSpaceId(ctx), "cat.png");
+  mc(ctx).run("space.block.insert", {
+    spaceId: currentSpaceId(ctx),
+    pageId: seedPage(ctx, title),
+    kind: "image",
+    text: "A cat",
+    imageId: id,
+  });
+});
+
+step("the browser shows the image", async (ctx: SpaceWorld) => {
+  await openPage(ctx, "Roadmap");
+  const { snapshot, pictures } = siteShown(ctx);
+  const { id } = mc(ctx).imageNamed("cat.png");
+  expect(snapshot.blocks).toContainEqual(expect.objectContaining({ kind: "image", imageId: id }));
+  expect(pictures).toEqual([expect.objectContaining({ imageId: id })]);
+});
+
+step("the user publishes the deck {string} as a site", async (ctx: SpaceWorld, title: string) => {
+  // Two slides to step through.
+  for (const slide of ["Why", "When"]) {
+    mc(ctx).run("space.slide.insert", {
+      spaceId: currentSpaceId(ctx),
+      deckId: seedDeck(ctx, title),
+      title: slide,
+      body: `${slide}, in short`,
+      ...(slide === "When" ? { afterSlideId: mc(ctx).slideNamed("Why").id } : {}),
+    });
+  }
+  await openDeck(ctx, title);
+  expect(pane(ctx).title).not.toContain("published");
+  await press(ctx, "L");
+  expect(pane(ctx).title).toBe(`deck · ${title} · published`);
+});
+
+step("the browser steps through the slides", (ctx: SpaceWorld) => {
+  const shown = siteShown(ctx).snapshot.slides as Array<{ title: string; body: string }>;
+  expect(shown.map(({ title, body }) => [title, body])).toEqual(slideTable(pane(ctx).rows));
+  expect(shown.map(({ title }) => title)).toEqual(expect.arrayContaining(["Why", "When"]));
 });
 
 step("the page {string} is published as a site", (ctx: SpaceWorld, title: string) => {
@@ -2788,6 +3049,51 @@ step("the user leaves the presenter", (ctx: SpaceWorld) => press(ctx, "Esc"));
 step("nothing is being presented", async (ctx: SpaceWorld) => {
   await settle(ctx);
   expect(pane(ctx).view).not.toBe("present");
+});
+
+/** The pane draws the Space's image of that name, fetched from where the MC signed it. */
+async function imageIsDrawn(ctx: SpaceWorld, name: string) {
+  await settle(ctx);
+  expect(pane(ctx).title).toBe(`image · ${name}`);
+  expect(recorded(ctx, "getAttachmentImage").at(-1)![1]).toBe(
+    `http://mc.test/api/assets/signed/${name}`,
+  );
+  const drawn = findObject(ctx, "spaceImage");
+  expect(drawn.get("visible")).toBe(true);
+  expect(Number(drawn.get("width"))).toBeGreaterThan(0);
+}
+
+step("the user puts an image on the slide {string}", async (ctx: SpaceWorld, title: string) => {
+  ctx.hostOptions = { ...ctx.hostOptions, inlineImages: "direct", origin: "http://mc.test" };
+  mc(ctx).seedImage(currentSpaceId(ctx), "fox.png");
+  await openSlide(ctx, title);
+  ctx.fake!.override("getAttachmentImage", async () => {
+    return { source: new Uint8Array([1]), imageWidth: 80, imageHeight: 40 } as ImagePreview;
+  });
+  await press(ctx, "i");
+  await choose(ctx, "fox.png");
+});
+
+// In the deck beside its text, and while presenting, where it is drawn once asked for.
+step("the slide {string} shows the image", async (ctx: SpaceWorld, title: string) => {
+  await openSlide(ctx, title);
+  const slide = mc(ctx).slideNamed(title);
+  const image = mc(ctx).imageNamed("fox.png");
+  expect(slide.imageId).toBe(image.id);
+  const withImage = pane(ctx).rows.filter((row) => row.text.trim() === "[image: fox.png]");
+  expect(withImage.map((row) => row.key)).toEqual([`slide:${slide.id}`]);
+  await press(ctx, "i");
+  await choose(ctx, "See it");
+  await imageIsDrawn(ctx, "fox.png");
+  await press(ctx, "Esc");
+  expect(pane(ctx).view).toBe("deck");
+  await press(ctx, "p");
+  await settle(ctx);
+  expect(pane(ctx).rows.map((row) => row.text)).toContain("[image: fox.png] · v shows it");
+  await press(ctx, "v");
+  await imageIsDrawn(ctx, "fox.png");
+  await press(ctx, "Esc");
+  expect(pane(ctx).view).toBe("present");
 });
 
 step("the user is told the deck has no slides", async (ctx: SpaceWorld) => {
@@ -3361,7 +3667,11 @@ step("the user scrolls the page past it and back", async (ctx: SpaceWorld) => {
 const EDIT_AS_A_PAGE = "Edit as a page";
 const EDIT_PROJECTS_COPY = "Edit the project's copy as a page";
 const filesPane = (ctx: World) => ctx.host!.state.get("files") as TuiFilesState;
-const projectId = (ctx: World, title: string) => projectNamed(ctx, title).id;
+/** What the client calls the project: by its machine too when that is another one. */
+const projectId = (ctx: SpaceWorld, title: string) =>
+  ctx.theirs?.project.title === title
+    ? `env-${ctx.theirs.label}:${ctx.theirs.project.id}`
+    : projectNamed(ctx, title).id;
 
 /** The client runs, its file browser reading the project folders the MC holds. */
 async function startWithFiles(ctx: SpaceWorld) {
@@ -3669,10 +3979,11 @@ async function sidebar(ctx: SpaceWorld) {
   await settle(ctx);
 }
 
-const sectionRow = (ctx: World, project: string) =>
+const sectionRow = (ctx: SpaceWorld, project: string) =>
   pane(ctx).rows.find((row) => row.key === `project:${projectId(ctx, project)}`);
 
-const expanded = (ctx: World, project: string) => words(sectionRow(ctx, project)!).startsWith("▾");
+const expanded = (ctx: SpaceWorld, project: string) =>
+  words(sectionRow(ctx, project)!).startsWith("▾");
 
 async function toggleSection(ctx: SpaceWorld, project: string, open: boolean) {
   await sidebar(ctx);
@@ -3682,10 +3993,10 @@ async function toggleSection(ctx: SpaceWorld, project: string, open: boolean) {
   expect(expanded(ctx, project)).toBe(open);
 }
 
-const folderRow = (ctx: World, project: string, path: string) =>
+const folderRow = (ctx: SpaceWorld, project: string, path: string) =>
   pane(ctx).rows.find((row) => row.key === `folder:${projectId(ctx, project)}|${path}`);
 
-const folderOpen = (ctx: World, project: string, path: string) =>
+const folderOpen = (ctx: SpaceWorld, project: string, path: string) =>
   words(folderRow(ctx, project, path)!).startsWith("▾");
 
 /** Enter on the folder's row when it is not already `open`. */
@@ -3701,16 +4012,89 @@ async function toggleFolder(ctx: SpaceWorld, project: string, path: string, open
 /** Opens a file's page from its project's section, expanding it and its folders on the way. */
 async function openFromSection(ctx: SpaceWorld, project: string, path: string) {
   await sidebar(ctx);
-  const title = env(ctx).projects.find((candidate) => candidate.id === project)!.title;
+  const { title } =
+    env(ctx).projects.find((candidate) => candidate.id === project) ?? ctx.theirs!.project;
   await toggleSection(ctx, title, true);
+  await openListedFile(ctx, project, path, title);
+  expect(pane(ctx).view).toBe("page");
+}
+
+/** Picks a file's row in its project's section, expanded already, its folders opened first. */
+async function openListedFile(ctx: SpaceWorld, project: string, path: string, title: string) {
+  // A file that is gone is named by its whole path, for its folders may be gone too.
+  const gone = pane(ctx).rows.find((row) => row.key.startsWith(`gone:${project}|`));
+  if (gone && words(gone).startsWith(`${path} · gone`)) {
+    await selectRow(ctx, gone.key);
+    await press(ctx, "Enter");
+    return;
+  }
   const parts = path.split("/");
   for (let at = 1; at < parts.length; at++) {
     await toggleFolder(ctx, title, parts.slice(0, at).join("/"), true);
   }
   await selectRow(ctx, `file:${project}|${path}`);
   await press(ctx, "Enter");
-  expect(pane(ctx).view).toBe("page");
 }
+
+// --- decks and images of a project's files ---
+
+step(
+  "the spaces section of {string} is set to {string}",
+  (ctx: SpaceWorld, project: string, entries: string) => {
+    mc(ctx).setSpacesSection(
+      projectId(ctx, project),
+      list(entries).map((entry) => {
+        const [path, kind] = entry.split(" ");
+        return { path: path!, kind: kind ?? "page" };
+      }),
+    );
+  },
+);
+
+step("{string} has the image file {string}", (ctx: SpaceWorld, project: string, path: string) => {
+  mc(ctx).writeProjectFile(projectId(ctx, project), path, "the first picture");
+});
+
+step("the user opens {string} of {string}", async (ctx: SpaceWorld, path: string, project) => {
+  await sidebar(ctx);
+  await toggleSection(ctx, project, true);
+  await openListedFile(ctx, projectId(ctx, project), path, project);
+  await settle(ctx);
+});
+
+/** Esc from what a file opened as lands on its row, in its project's section. */
+async function backToFile(ctx: SpaceWorld, project: string, path: string) {
+  await press(ctx, "Esc");
+  expect(pane(ctx).view).toBe("pages");
+  const selected = pane(ctx).rows.find((row) => row.selected);
+  expect(selected?.key).toBe(`file:${projectId(ctx, project)}|${path}`);
+}
+
+step("the deck {string} has the slides {string}", async (ctx: SpaceWorld, title: string, names) => {
+  expect(pane(ctx)).toMatchObject({ open: true, view: "deck" });
+  expect(pane(ctx).title).toStartWith(`deck · ${title}`);
+  expect(slideTable(pane(ctx).rows).map((row) => row[0])).toEqual(list(names));
+  // It says which file it is, and leads back to it.
+  const { path, projectId: of } = mc(ctx).deckNamed(title).file;
+  const project = env(ctx).projects.find((entry) => entry.id === of)!.title;
+  expect(listed(pane(ctx).rows, "label").join(" ")).toContain(`File: ${path} of ${project}`);
+  await backToFile(ctx, project, path);
+});
+
+step(
+  "the images of the Space of {string} are {string}",
+  async (ctx: SpaceWorld, project, names) => {
+    expect(pane(ctx).open).toBe(true);
+    if (pane(ctx).view === "image") await press(ctx, "Esc");
+    expect(pane(ctx).view).toBe("images");
+    expect(imageRows(pane(ctx).rows, "image")).toEqual(list(names));
+    const { path } = mc(ctx).imageNamed(list(names)[0]!).file;
+    const row = pane(ctx).rows.find((entry) => entry.selected)!;
+    expect(row.key).toBe(`image:${mc(ctx).imageNamed(list(names)[0]!).id}`);
+    expect(words(row)).toContain(`the file ${path} of ${project}`);
+    await backToFile(ctx, project, path);
+  },
+);
 
 step("the project {string} has no Space files", (ctx: SpaceWorld, project: string) => {
   change(ctx, () => addProject(ctx, project));
@@ -3727,8 +4111,60 @@ step(
 step("the sidebar's project sections are {string}", async (ctx: SpaceWorld, names: string) => {
   await sidebar(ctx);
   const sections = listed(pane(ctx).rows, "project").map((text) => text.slice(2));
-  expect(sections).toEqual(list(names));
+  // Another machine's says whose it is.
+  const { theirs } = ctx;
+  const heads = list(names).map((name) =>
+    theirs?.project.title === name ? `${name} · ${theirs.label}` : name,
+  );
+  expect(sections).toEqual(heads);
 });
+
+step("the project {string} is on another connected environment", async (ctx: SpaceWorld, title) => {
+  const label = "desktop";
+  const project = projectNamed(ctx, title);
+  change(ctx, ({ projects }) => projects.splice(projects.indexOf(project), 1));
+  const theirs = fakeSpaceMc({
+    cwdOf: () => null,
+    titleOf: () => null,
+    agentThreadId: () => "their-thread",
+    hasProject: (id) => id === project.id,
+  });
+  for (const [path, text] of mc(ctx).projectFilesOf(project.id)) {
+    theirs.writeProjectFile(project.id, path, text);
+  }
+  ctx.theirs = { label, project, mc: theirs };
+  const there = fakeClient({ shellSnapshot: shell([], [project] as never) });
+  theirs.attach(there.settings);
+  installClient(ctx);
+  ctx.fake!.cluster.members = [
+    { id: `env-${label}`, label, addresses: [`${label}:47730`], self: false, connected: true },
+  ] as never;
+  ctx.hostClient = makeClusterClient(ctx.fake!.client, () => there.client);
+  await start(ctx);
+  there.connect();
+  await settle(ctx);
+});
+
+step(
+  "picking {string} in the section of {string} edits it on that environment",
+  async (ctx: SpaceWorld, path: string, project: string) => {
+    const { label, mc: there, project: theirs } = ctx.theirs!;
+    expect(theirs.title).toBe(project);
+    await openFromSection(ctx, projectId(ctx, project), path);
+    expect(pane(ctx).title).toBe(`page · Guide · on ${label}`);
+    await selectRow(ctx, `block:${there.blockNamed("Install it.").id}`);
+    await press(ctx, "e");
+    await answer(ctx, "Install it there.");
+    expect(listed(pane(ctx).rows, "block")).toContain("Install it there.");
+    // That MC has the edit on the file's page, which it writes to the file (an `@mc` scenario's).
+    const guide = there.pageNamed("Guide");
+    expect(guide.file).toMatchObject({ projectId: theirs.id, path });
+    expect(there.blocksOf(guide.id).map((block) => block.text)).toContain("Install it there.");
+    // This machine's MC has the same path under the same id, and was asked for none of it.
+    expect(mc(ctx).projectFilesOf(theirs.id).has(path)).toBe(true);
+    expect(() => mc(ctx).pageNamed("Guide")).toThrow();
+  },
+);
 
 step("the section of {string} is collapsed", async (ctx: SpaceWorld, project: string) => {
   await sidebar(ctx);
@@ -3860,8 +4296,56 @@ step(
 
 step("the page says its file is gone", async (ctx: SpaceWorld) => {
   await settle(ctx);
-  expect(fileNotes(ctx)).toContainEqual(expect.stringContaining("The file is gone"));
+  const notes = fileNotes(ctx).join(" ");
+  expect(notes).toContain("The file is gone: the page keeps what it said");
+  // What can be done with it, and what it said is still there to read.
+  expect(notes).toContain("C makes an ordinary page of it in a Space");
+  expect(notes).toContain("y copies it");
+  const page = mc(ctx).pageNamed("Guide");
+  expect(listed(pane(ctx).rows, "block")).toEqual(["Install it."]);
+  // Back lands on the page, which its section keeps apart from the files.
+  await press(ctx, "Esc");
+  const row = pane(ctx).rows.find((candidate) => candidate.selected);
+  expect(row?.key).toBe(`gone:${page.file.projectId}|${page.id}`);
 });
+
+step(
+  "the user makes an ordinary page of {string} in {string}",
+  async (ctx: SpaceWorld, title: string, space: string) => {
+    await openPage(ctx, title);
+    await press(ctx, "C");
+    expect(select(ctx).title).toBe(`Make an ordinary page of “${title}” in`);
+    await choose(ctx, space);
+    expect(status(ctx).text).toBe(`Made the page “${title}” in “${space}” · Shift+O opens it`);
+    // It opens from where it was made.
+    await press(ctx, "O");
+    expect(pane(ctx)).toMatchObject({ view: "page", title: `page · ${title}` });
+  },
+);
+
+step(
+  "the page {string} of {string} is not backed by a file",
+  async (ctx: SpaceWorld, title: string, space: string) => {
+    await openSpace(ctx, space);
+    const [row] = pane(ctx).rows.filter((candidate) => candidate.kind === "page");
+    await selectRow(ctx, row!.key);
+    await press(ctx, "Enter");
+    expect(pane(ctx).title).toBe(`page · ${title}`);
+    expect(listed(pane(ctx).rows, "block")).toEqual(["Install it."]);
+    expect(fileNotes(ctx)).toEqual([]);
+    // f goes to a page's file: there is none.
+    await press(ctx, "f");
+    expect(status(ctx).text).toBe("This page is not a project file.");
+  },
+);
+
+step(
+  "{string} of {string} reads {string}",
+  (ctx: SpaceWorld, path: string, project: string, text: string) => {
+    const files = mc(ctx).projectFilesOf(projectId(ctx, project));
+    expect(files.get(path)).toBe(text.replaceAll("\\n", "\n"));
+  },
+);
 
 step(
   "the page says the file changed under the user's edit and the edit is in its history",
@@ -4326,6 +4810,45 @@ step("nothing is fetched until the user asks to see it", async (ctx: SpaceWorld)
   await clickObject(ctx, "spaceImage");
   expect(findObject(ctx, "spaceImage").get("visible")).toBe(false);
   expect(pane(ctx).view).toBe("page");
+});
+
+step("a page that is a project file holding an image beside it", (ctx: SpaceWorld) => {
+  ctx.hostOptions = { ...ctx.hostOptions, inlineImages: "direct", origin: "http://mc.test" };
+  change(ctx, () => addProject(ctx, "app"));
+  const project = projectId(ctx, "app");
+  const images = ["![A cat](cat.png)", "![A dog](../dog.png)", "![A plan](plan.svg)"];
+  mc(ctx).writeProjectFile(project, "docs/guide.md", `# Notes\n\n${images.join("\n\n")}\n`);
+  mc(ctx).writeProjectFile(project, "docs/cat.png", "a cat");
+  mc(ctx).run("space.page.openFile", { projectId: project, relativePath: "docs/guide.md" });
+});
+
+step("the image is shown from the project's files", async (ctx: SpaceWorld) => {
+  const fetched = () =>
+    recorded(ctx, "getAttachmentImage").map(([, url]) => new URL(String(url)).href);
+  ctx.fake!.override("getAttachmentImage", async () => {
+    return { source: new Uint8Array([1]), imageWidth: 80, imageHeight: 40 } as ImagePreview;
+  });
+  // Its place says which it is, and like any image of a page it is fetched once asked for.
+  expect(shownLines(ctx)[0]).toBe("[image: A cat] cat.png");
+  expect(fetched()).toEqual([]);
+  await selectRow(ctx, blockKey(ctx, "A cat"));
+  await press(ctx, "Enter");
+  await settle(ctx);
+  expect(fetched()).toEqual(["http://mc.test/api/assets/signed/docs/cat.png"]);
+  expect(findObject(ctx, "spaceImage").get("visible")).toBe(true);
+  await press(ctx, "Esc");
+  expect(pane(ctx).view).toBe("page");
+  // One that is not there, and one the MC serves nobody, say so.
+  await selectRow(ctx, blockKey(ctx, "A dog"));
+  await press(ctx, "Enter");
+  await settle(ctx);
+  expect(pane(ctx).message).toBe("There is no image to show there. · esc back");
+  await press(ctx, "Esc");
+  await selectRow(ctx, blockKey(ctx, "A plan"));
+  await press(ctx, "Enter");
+  expect(pane(ctx).view).toBe("page");
+  expect(status(ctx).text).toContain("An SVG image of the project cannot be shown here");
+  expect(fetched()).toHaveLength(1);
 });
 
 type CoEditWorld = SpaceWorld & {

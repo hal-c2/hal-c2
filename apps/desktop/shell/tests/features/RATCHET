@@ -1179,13 +1179,17 @@ navigation/appearance.feature: Word wrap applies to code
 navigation/command-palette.feature: A command that fails says so
 navigation/command-palette.feature: A leading ">" limits the palette to actions
 navigation/command-palette.feature: A number shortcut runs the Nth entry
+navigation/command-palette.feature: A project with only settled or snoozed threads opens a fresh draft
 navigation/command-palette.feature: A settings result opens that setting
 navigation/command-palette.feature: A thread entry names its project and branch
+navigation/command-palette.feature: A thread row says why it matched [branch, Branch: zebra]
+navigation/command-palette.feature: A thread row says why it matched [linked pull request, PR: #42]
 navigation/command-palette.feature: A thread with a linked pull request copies the link instead of the id
 navigation/command-palette.feature: Add project walks the user to a new project
 navigation/command-palette.feature: Adding a project while the list is scoped moves the scope to it
 navigation/command-palette.feature: Archived threads are not offered
 navigation/command-palette.feature: Backspace on an empty query leaves a submenu
+navigation/command-palette.feature: Choosing a project opens its latest main thread, not a subagent or side chat
 navigation/command-palette.feature: Choosing a project opens its latest thread
 navigation/command-palette.feature: Choosing a project with no threads starts a new thread in it
 navigation/command-palette.feature: Closing the palette returns focus to the composer
@@ -1217,6 +1221,7 @@ navigation/command-palette.feature: No matches at all
 navigation/command-palette.feature: No matching actions
 navigation/command-palette.feature: Open pull requests is offered when any environment supports pull requests
 navigation/command-palette.feature: Open pull requests shows the pull requests page as the user left it
+navigation/command-palette.feature: Opening a project skips settled and snoozed threads
 navigation/command-palette.feature: Picking a sub-item applies it [Change appearance, Dark, the app appearance is dark]
 navigation/command-palette.feature: Picking a sub-item applies it [Change theme, Nord, the active theme is "Nord"]
 navigation/command-palette.feature: Picking a sub-item applies it [New thread in..., docs-site, a new thread starts in "docs-site"]
@@ -1226,12 +1231,14 @@ navigation/command-palette.feature: Pull requests are only offered where the env
 navigation/command-palette.feature: Reopening the palette starts from the root list
 navigation/command-palette.feature: Settings are listed after actions and projects and before threads
 navigation/command-palette.feature: Shortcut entries sort after the settings they mirror
+navigation/command-palette.feature: Subagent threads are not offered
 navigation/command-palette.feature: The current thread is marked
 navigation/command-palette.feature: The palette closes from its shortcut
 navigation/command-palette.feature: The palette opens from its shortcut
 navigation/command-palette.feature: The palette opens in each mode from its own shortcut [command]
 navigation/command-palette.feature: The palette opens in each mode from its own shortcut [go to file]
 navigation/command-palette.feature: The palette opens in each mode from its own shortcut [project search]
+navigation/command-palette.feature: Thread search ignores the generated prefix of flat temporary worktree branches
 navigation/command-palette.feature: Threads are found by more than their title [branch]
 navigation/command-palette.feature: Threads are found by more than their title [id]
 navigation/command-palette.feature: Threads are found by more than their title [linked pull request]
@@ -1881,6 +1888,52 @@ plugins/cliproxyapi.feature: The page says why the proxy is not running
 plugins/cliproxyapi.feature: The page shows the proxy, its accounts, usage, keys and log
 plugins/cliproxyapi.feature: The page signs in by asking for the address the browser ended on
 plugins/keymaps.feature: Resetting keybindings removes every override
+plugins/office.feature: A desk for a project the sidebar has no icon for shows its first letter
+plugins/office.feature: A desk nobody has shows no project
+plugins/office.feature: A desk shows its project's emoji
+plugins/office.feature: A desk shows its project's logo in pixels, over its monogram while it loads
+plugins/office.feature: A desk shows its project's monogram in its colour
+plugins/office.feature: A full office says it is being set up until everyone in it is drawn
+plugins/office.feature: A person asking the user something does not slack off
+plugins/office.feature: A person whose agent asks something shows a question mark
+plugins/office.feature: A planner that turns out to be a reviewer goes to the review whiteboard
+plugins/office.feature: A project's new icon reaches its desks
+plugins/office.feature: A reviewer at an ordinary desk counts as one of those
+plugins/office.feature: A reviewer delegated to by a thread that is no reviewer sits in the review corner
+plugins/office.feature: A reviewer delegated to by a thread that is no reviewer sits next to a full corner
+plugins/office.feature: A reviewer on a floor desk keeps it when threads fill the floor
+plugins/office.feature: A reviewer team out of a full corner seats its newcomers by its own desks
+plugins/office.feature: A reviewer's desk shows no project
+plugins/office.feature: A reviewer's workers sit with it in the review corner
+plugins/office.feature: A tall, narrow view stacks the pods in one column
+plugins/office.feature: A team that turns out to be reviewers keeps its seats on the floor
+plugins/office.feature: An office emptied before its new desks arrive shrinks at once
+plugins/office.feature: An office of six pods is two rows of three in an ordinary window [1024, 700]
+plugins/office.feature: An office of six pods is two rows of three in an ordinary window [1200, 760]
+plugins/office.feature: An office of six pods is two rows of three in an ordinary window [1920, 1080]
+plugins/office.feature: An office that has not arrived yet is not being set up
+plugins/office.feature: Another machine's office is set up afresh, with its people already at their desks
+plugins/office.feature: Every person looks like someone of their own, the same each time
+plugins/office.feature: Hovering a person says who it is and what it does
+plugins/office.feature: Hovering a person shows its project's icon and that it is reviewing
+plugins/office.feature: Movers carry a new reviewer's desk into the review corner
+plugins/office.feature: Nobody but reviewers sits in the review corner
+plugins/office.feature: People coming and going within the office's size do not redraw it
+plugins/office.feature: People keep their desks as others come and go
+plugins/office.feature: Reviewers past the corner sit on the floor, and every other thread keeps a desk
+plugins/office.feature: Reviewers past the corner's desks sit at the nearest desks on the floor
+plugins/office.feature: Reviewers sit in the review corner
+plugins/office.feature: Some workers are cats and dogs
+plugins/office.feature: Someone in the review corner who is no reviewer leaves it
+plugins/office.feature: Someone reading who leaves the review corner on a full floor gets a floor desk
+plugins/office.feature: The office grows by pods when people outnumber its desks
+plugins/office.feature: The office grows for reviewers only once the review corner is full
+plugins/office.feature: The office grows into the grid of pods that shows it biggest
+plugins/office.feature: The office is never smaller than six pods
+plugins/office.feature: The people there when the office opens are already at their desks
+plugins/office.feature: The review whiteboard shows a checklist beside a diff
+plugins/office.feature: The wall between the office and the break room has no hole
+plugins/office.feature: Workers sit near the thread that delegated to them
 plugins/plugin-catalog.feature: A member's MC plugins are listed once the cluster learns it
 plugins/plugin-catalog.feature: An unverified plugin asks for confirmation before it loads
 plugins/plugin-catalog.feature: The plugin list has a section for each environment's MC plugins
@@ -3169,6 +3222,7 @@ settings/updates.feature: A requested update that cannot start says why [the che
 settings/updates.feature: A requested update that cannot start says why [the download stops making progress, The desktop app's update download stalled: no progress for 2 minutes.]
 settings/updates.feature: A requested update that cannot start says why [the downloaded update is gone before it is ready, The desktop app lost the downloaded update.]
 settings/updates.feature: A server behind the app offers an update in the conversation
+settings/updates.feature: A server no command is known to work for says to update it by hand
 settings/updates.feature: A server reached over a link missing <scope> says why it cannot update [access:write]
 settings/updates.feature: A server reached over a link missing <scope> says why it cannot update [terminal:operate]
 settings/updates.feature: A server run by a desktop app this client cannot update points to that machine
@@ -3190,6 +3244,7 @@ settings/updates.feature: At launch an offered update that is refused says why
 settings/updates.feature: At launch an outdated provider is offered its update
 settings/updates.feature: At launch the offered update runs and reports it finished
 settings/updates.feature: At launch the update offer leads to the provider settings
+settings/updates.feature: Away from a checkout the command starts this app's version and says it updates nothing
 settings/updates.feature: Checking for updates from the application menu says when it did not work [the check fails with "Network unreachable", Update check failed, Network unreachable]
 settings/updates.feature: Checking for updates from the application menu says when it did not work [the check fails with no reason, Update check failed, An unknown error occurred. Please try again later.]
 settings/updates.feature: Checking for updates from the application menu says when it did not work [this build cannot update itself, Updates unavailable, the reason this build cannot update itself]
@@ -3513,8 +3568,10 @@ source-control/push-pull-and-default-branch.feature: Pushing a branch that track
 source-control/push-pull-and-default-branch.feature: With nothing to commit the confirmation does not offer a new branch
 source-control/refs-and-branches.feature: A long list says how much is hidden
 source-control/refs-and-branches.feature: A switch that fails keeps the branch and says why
+source-control/refs-and-branches.feature: A thread in a worktree goes back to its subfolder project
 source-control/refs-and-branches.feature: Copying the branch name
 source-control/refs-and-branches.feature: Creating a branch from the search text
+source-control/refs-and-branches.feature: Picking a branch in a subfolder project keeps the thread in the project folder
 source-control/refs-and-branches.feature: Scrolling to the end loads more branches
 source-control/refs-and-branches.feature: Searching narrows the branch list
 source-control/refs-and-branches.feature: Switching to a local branch
@@ -4101,6 +4158,8 @@ threads/archive-delete.feature: Deleting several threads at once
 threads/archive-delete.feature: Deleting the last thread in a worktree offers to remove the worktree
 threads/archive-delete.feature: Deleting the open thread opens the latest thread left in its project
 threads/archive-delete.feature: Deleting the open thread opens the next thread in the project
+threads/archive-delete.feature: Deleting the open thread skips a <parked> thread [settled]
+threads/archive-delete.feature: Deleting the open thread skips a <parked> thread [snoozed]
 threads/archive-delete.feature: Deleting the open thread, the last in its project, lands on a new thread
 threads/archive-delete.feature: The archived threads list says where it stands [no thread has been archived, No archived threads]
 threads/archive-delete.feature: The archived threads list says where it stands [the archived threads cannot be loaded, Could not load archived threads]
@@ -4280,6 +4339,11 @@ threads/search.feature: Searching from the thread list opens the command palette
 threads/search.feature: Searching spans every connected environment
 threads/search.feature: Several quick presses of next all count
 threads/search.feature: Switching to a thread while finding shows the match
+threads/search.feature: Threads are found by their linked pull requests [#12]
+threads/search.feature: Threads are found by their linked pull requests [acme/app#12]
+threads/search.feature: Threads are found by their linked pull requests [https://github.com/acme/app/pull/12]
+threads/search.feature: Threads are found by their linked pull requests [refresh tokens]
+threads/search.feature: Threads matching by title or pull request come before threads matching by message
 threads/settle.feature: A settled thread that woke earlier does not say it woke
 threads/settle.feature: A thread whose pull request merges moves to the settled section on its own
 threads/settle.feature: A thread's auto-settle can be turned off and back on
@@ -4482,7 +4546,7 @@ threads/unread-and-status.feature: A thread row names its state [has an agent wo
 threads/unread-and-status.feature: A thread row names its state [has hit a usage limit, Limited]
 threads/unread-and-status.feature: A thread row names its state [is waiting for an answer to a question, Needs answer]
 threads/unread-and-status.feature: A thread row names its state [is waiting for an approval, Needs approval]
-threads/unread-and-status.feature: A thread row names its state [woke early from a snooze, Woke]
+threads/unread-and-status.feature: A thread row names its state [woke from a snooze, Woke]
 threads/unread-and-status.feature: A turn waiting only on another thread reads Waiting
 threads/unread-and-status.feature: A working thread shows how long it has been working
 threads/unread-and-status.feature: Marking a thread unread from its menu

@@ -3,10 +3,12 @@ import {
   MAX_SCRIPT_ID_LENGTH,
   type HalC2ProjectFile,
   type HalC2ProjectFileScript,
+  type KeybindingWhenNode,
   type ProjectScript,
   type ProjectScriptIcon,
 } from "@hal-c2/contracts";
 import { parseHalC2ProjectFile } from "@hal-c2/shared/halC2ProjectFile";
+import { chordOf, judge, typesInAField } from "./savedKeys.ts";
 
 // A project's actions (named commands) as the terminal edits them, and what
 // its checked-in hal-c2.json offers.
@@ -81,8 +83,35 @@ export function projectActionFromFile(id: string, fileScript: HalC2ProjectFileSc
     ...(fileScript.previewUrl
       ? { previewUrl: fileScript.previewUrl, autoOpenPreview: fileScript.autoOpenPreview ?? false }
       : {}),
+    ...(fileScript.runOnSettle ? { runOnSettle: true } : {}),
+    ...(fileScript.stopOnSettle ? { stopOnSettle: true } : {}),
   } as ProjectScript;
 }
+
+/** `scripts` with `id` the one action that runs when a thread settles, or no longer that. */
+export const withSettleAction = (
+  scripts: ReadonlyArray<ProjectScript>,
+  id: string,
+  runs: boolean,
+): ReadonlyArray<ProjectScript> =>
+  scripts.map((script) =>
+    script.id === id
+      ? { ...script, runOnSettle: runs }
+      : runs && script.runOnSettle
+        ? { ...script, runOnSettle: false }
+        : script,
+  );
+
+/** When an action runs or stops by itself, as its row says after the command. */
+export const actionTimes = (script: ProjectScript): string =>
+  [
+    script.runOnWorktreeCreate && "setup script",
+    script.runOnSettle && "runs when a thread settles",
+    script.stopOnSettle && "stops when its thread settles",
+  ]
+    .filter(Boolean)
+    .map((time) => ` · ${time}`)
+    .join("");
 
 /**
  * Read a checkout's project file (`hal-c2.json`, else the legacy `t3.json`).
@@ -108,7 +137,9 @@ interface ResolvedShortcutRule {
     readonly shiftKey: boolean;
     readonly altKey: boolean;
     readonly modKey: boolean;
+    readonly metaKey?: boolean;
   };
+  readonly whenAst?: KeybindingWhenNode | undefined;
 }
 
 /** The host action a chord runs for the action `id` of the open thread's project. */
@@ -116,7 +147,8 @@ export const PROJECT_ACTION_RUN_PREFIX = "project.action.run.";
 
 /**
  * The chords that run project actions (`script.<id>.run` rules), as a keymap
- * layer. `mod` is Ctrl in a terminal, which never sees the Command key.
+ * layer for the prompt: a key that types there stays the prompt's. `mod` is Ctrl in
+ * a terminal, which never sees the Command key.
  */
 export function projectActionKeymap(
   rules: ReadonlyArray<ResolvedShortcutRule>,
@@ -125,15 +157,10 @@ export function projectActionKeymap(
   for (const rule of rules) {
     const id = /^script\.(.+)\.run$/.exec(rule.command)?.[1];
     if (!id) continue;
-    const { shortcut } = rule;
-    const chord = [
-      shortcut.ctrlKey || shortcut.modKey ? "ctrl" : null,
-      shortcut.altKey ? "alt" : null,
-      shortcut.shiftKey ? "shift" : null,
-      shortcut.key.toLowerCase(),
-    ]
-      .filter((part) => part !== null)
-      .join("+");
+    if (rule.shortcut.metaKey === true) continue;
+    if (rule.whenAst !== undefined && judge(rule.whenAst, "compose", "") !== true) continue;
+    const chord = chordOf(rule.shortcut);
+    if (typesInAField(chord)) continue;
     layer[chord] = `${PROJECT_ACTION_RUN_PREFIX}${id}`;
   }
   return layer;

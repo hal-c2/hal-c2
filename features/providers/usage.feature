@@ -501,7 +501,7 @@ Feature: Usage
 
   # Upstream #28952: totals always counted every model. There is no control; the filter is set in
   # the environment's settings file or sent with the request.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Usage totals can be limited to some models
     Given turns on "orbit-1", "orbit-2" and "drift-9" in one environment
     And that environment's settings <filter>
@@ -649,7 +649,7 @@ Feature: Usage
     And clearing the mapping lists the preview model on its own row again
 
   # Upstream #23963: model price mappings that would loop are rejected before saving.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Model price mappings that loop cannot be saved
     Given the model prices map "model-a" to "model-b"
     When the user maps "model-b" to "model-a"
@@ -657,7 +657,7 @@ Feature: Usage
     And the model prices cannot be saved until the loop is removed
     But clearing "model-a" to "model-b" and mapping "model-b" to "model-a" in one save is accepted
 
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Model shares and order follow the selected metric
     Given the Usage page shows model shares
     When the user switches the metric from cost to tokens
@@ -666,7 +666,7 @@ Feature: Usage
 
   # Upstream #15632: provider summaries on Usage kept their declaration order whatever the
   # selected metric ranked first.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Provider summaries are ranked by the selected metric
     Given the usage shows Claude at $15 and 1M tokens and Codex at $5 and 2M tokens
     When the user views it by cost
@@ -753,7 +753,7 @@ Feature: Usage
     Then the MC prices that usage using the "opencode_go" rates rather than the bare model's rates
   # Upstream #35179: usage buckets estimated unpriced tokens from the share of unpriced records,
   # skewing unpriced token totals and cost per million tokens when record sizes differed.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Usage model details count the actual tokens of unpriced records
     Given a model has a small priced turn of 100 tokens and a large unpriced turn of 9,900 tokens
     When the user opens Usage and inspects that model's details
@@ -762,7 +762,7 @@ Feature: Usage
 
   # Upstream #35423: Claude 1-hour ephemeral cache writes were priced at the 5-minute cache write
   # rate instead of the 1-hour rate when the model's pricing table includes a 1-hour rate.
-  @mc @plugin-claude @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @plugin-claude @shared @backlog-desktop @backlog-mobile
   Scenario: Claude 1-hour cache writes are priced at the 1-hour rate
     Given a Claude transcript records 400,000 five-minute cache-write tokens and 600,000 one-hour cache-write tokens
     And the model has a distinct 1-hour cache-write rate
@@ -780,7 +780,7 @@ Feature: Usage
     And once the archived transcript is read, its stale uncompressed cache entry is replaced with no stale warning
 
   # Upstream #25711: show saved totals before scanning history.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Saved usage totals appear while history refreshes
     Given the MC has saved usage records and prices
     When the user opens Usage during a history scan
@@ -788,21 +788,21 @@ Feature: Usage
     And current totals replace them when the scan finishes
 
   # Upstream #36367: a repeated Codex usage snapshot adds no second charge.
-  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile
   Scenario: A repeated Codex usage snapshot adds no second charge
     Given Codex repeats an earlier cumulative total after newer usage records
     When the user checks the usage report
     Then the repeated snapshot adds no tokens and later increases count only once
 
   # Upstream #36727: keep default-home history after the default account moves.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Moving the default account keeps earlier usage
     Given the provider's default home contains usage history
     When the user changes the default account to use another home
     Then the usage report still includes the original home's history
 
   # Upstream #33725: refetch cached rates early for a model they do not list.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc
   Scenario: A missing model rate prompts an early price refresh
     Given the cached daily rates omit a model that now has a published price
     When the MC scans usage of that model

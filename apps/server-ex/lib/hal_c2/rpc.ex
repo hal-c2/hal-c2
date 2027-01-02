@@ -375,8 +375,12 @@ defmodule HalC2.Rpc do
   def handle("agentSessions.import", input), do: HalC2.AgentSessions.import_project(input)
   def handle("review.getDiffPreview", input), do: HalC2.Review.diff_preview(input)
   def handle("review.getDiffFileContents", input), do: HalC2.Review.file_contents(input)
+  def handle("review.getBranchCommits", input), do: HalC2.Review.branch_commits(input)
+  def handle("review.getCommitDiff", input), do: HalC2.Review.commit_diff(input)
+  def handle("review.getCommitLink", input), do: HalC2.Review.commit_link(input)
   def handle("pullRequests." <> method, input), do: HalC2.PullRequests.handle(method, input)
   def handle("plugins." <> method, input), do: HalC2.Plugins.handle(method, input)
+  def handle("templates." <> method, input), do: HalC2.Templates.handle(method, input)
 
   # Settings → MCP connectors: each project's own `.mcp.json`, read only for a
   # trusted project (`HalC2.Mcp.ProjectConfig.status/2`), never with a value.
@@ -593,7 +597,7 @@ defmodule HalC2.Rpc do
     else
       {:error, :invalid_scope} -> {:error, "invalid pairing link scopes"}
       {:error, :busy} -> {:error, HalC2.Auth.describe(:busy)}
-      {:error, {:tailscale, message}} -> {:error, message}
+      {:error, {why, message}} when why in [:tailscale, :policy] -> {:error, message}
     end
   end
 
@@ -660,8 +664,9 @@ defmodule HalC2.Rpc do
     agentSessions.scan
     assets.createUrl mcpApps.toolInfo mcpApps.readResource vcs.refreshStatus vcs.listRefs preview.list device.list device.detail
     slack.status slack.manifest integrations.aws.status space.list space.files.list space.page.exportMarkdown space.page.history
-    space.page.version space.image.providers mermaid.render
+    space.page.version space.image.providers space.presence.update mermaid.render
     flow.nodeTypes flow.run.value flow.mermaid speech.backends mcpConnectors.projectConfigs
+    templates.list templates.file
   )
   @pull_request_writes ~w(
     runAction update comment updateComment submitReview replyToThread setThreadResolution
@@ -708,6 +713,14 @@ defmodule HalC2.Rpc do
   def required_scopes("plugins." <> method, _payload)
       when method in ~w(rescan enable disable restart compile install),
       do: ["access:write", "terminal:operate"]
+
+  def required_scopes("templates." <> method, _payload)
+      when method in ~w(rescan install uninstall),
+      do: ["access:write", "terminal:operate"]
+
+  # Scaffolding an app writes a new repo, registers a workspace root, and may run mise setup.
+  def required_scopes("templates.createApp", _payload),
+    do: ["orchestration:operate", "terminal:operate", "source-control:write"]
 
   def required_scopes("server." <> method, _payload)
       when method in ~w(updateServer updateServerWithProgress reclaimStoreSpace),
@@ -904,7 +917,9 @@ defmodule HalC2.Rpc do
   end
 
   # Publishing over Tailscale opens the whole MC to the tailnet, as a pairing link there does.
-  def required_scope("space.page.publish", %{"tailscale" => true}), do: "access:write"
+  def required_scope(method, %{"tailscale" => true})
+      when method in ~w(space.page.publish space.deck.publish),
+      do: "access:write"
 
   def required_scope(method, _payload), do: required_scope(method)
 

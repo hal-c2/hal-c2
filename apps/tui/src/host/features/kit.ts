@@ -7,8 +7,11 @@ import type { StatusKind, Store } from "../../store.ts";
 import type { MachineList } from "../sections/shared.ts";
 import type { AskSpec } from "../askState.ts";
 import type { PickRequest, PickUpdate } from "../composerState.ts";
+import type { CopiedImages } from "../copiedImages.ts";
 import type { DraftCitation } from "../draft.ts";
+import type { HostPlugin } from "../hostPlugins.ts";
 import type { TuiMode } from "../layoutState.ts";
+import type { MachineFacts } from "../machineFacts.ts";
 import type { PaletteCommand } from "../paletteState.ts";
 import type { TuiSettingsExtraGroup } from "../settingsState.ts";
 import type { ActionRun } from "../terminalState.ts";
@@ -36,6 +39,12 @@ export interface FeatureKit {
   readonly store: Store;
   /** This machine and the rest of its cluster, followed as they come and go. */
   readonly machines: MachineList;
+  /** What each machine's MC says of itself: a thread's own machine decides what it can do. */
+  readonly facts: MachineFacts;
+  /** The plugin that serves the open thread's pull requests, when its machine has it off. */
+  readonly hostPluginOff: () => HostPlugin | null;
+  /** The connection to this environment is lost: what it would have to do is refused here. */
+  readonly offline: () => boolean;
   /** The MC that has the project keeps its pin and archive. */
   readonly keepsOrganization: (project: TuiProjectShell) => boolean;
   readonly state: PropertyMap;
@@ -52,8 +61,12 @@ export interface FeatureKit {
   readonly keyName: KeyNameOf;
   /** keymap.json as it stands, over every layer: a rebind changes it in place. */
   readonly keymapOverrides: Record<string, unknown>;
+  /** A new try takes back the error `key`'s last one left; the result says why this one failed. */
+  readonly attempt: (key: string) => (error: string) => void;
   /** Put text on the clipboard; false when the terminal cannot. */
   readonly copy: (text: string) => boolean;
+  /** Put a message's images on the clipboard, for a prompt to take back; false as `copy` is. */
+  readonly copyImages: CopiedImages["copyImages"];
   readonly workspace: () => FeatureWorkspace | null;
   /** The open terminal's screen as text, or null with none open. */
   readonly terminalText: () => string | null;

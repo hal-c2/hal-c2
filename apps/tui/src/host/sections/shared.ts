@@ -29,6 +29,18 @@ export function formatBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
+/** Bytes in the units a person reads: "512 B", "1.5 MB". */
+export function sizeText(bytes: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return unit === 0 ? `${bytes} B` : `${value.toFixed(1)} ${units[unit]}`;
+}
+
 export const formatPercent = (value: number): string => `${value.toFixed(1)}%`;
 
 export const plural = (count: number, one: string, many = `${one}s`): string =>
@@ -74,6 +86,17 @@ export interface Machine {
   readonly host: string | null;
 }
 
+/** The MC the terminal is connected to, for the calls that need nothing else of it. */
+export const LOCAL: Machine = {
+  id: "local",
+  label: "This machine",
+  local: true,
+  online: true,
+  version: null,
+  capabilities: null,
+  host: null,
+};
+
 interface WireDescriptor {
   readonly environmentId?: string;
   readonly label?: string;
@@ -98,8 +121,8 @@ const machineOf = (
 });
 
 /**
- * This machine first, then the other members of its cluster. A server that is not
- * clustered has just itself.
+ * This machine first, then the other members of its cluster, without the ones the user switched
+ * off. A server that is not clustered has just itself.
  */
 export async function readMachines(client: TuiClient): Promise<Machine[]> {
   const config = await client.getServerConfig().catch(() => null);
@@ -116,6 +139,7 @@ export async function readMachines(client: TuiClient): Promise<Machine[]> {
   const cluster = await client.clusterStatus().catch(() => null);
   if (cluster?.clustered) {
     for (const member of cluster.members) {
+      if (member.off) continue;
       add(
         machineOf(
           member.version ? { serverVersion: member.version } : {},

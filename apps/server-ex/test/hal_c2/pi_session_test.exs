@@ -441,8 +441,9 @@ defmodule HalC2.PiSessionTest do
       work: work,
       tmp_dir: dir
     } do
+      previous = Application.get_env(:hal_c2, :pi_text_models_ms)
       Application.put_env(:hal_c2, :pi_text_models_ms, 0)
-      on_exit(fn -> Application.delete_env(:hal_c2, :pi_text_models_ms) end)
+      on_exit(fn -> Application.put_env(:hal_c2, :pi_text_models_ms, previous) end)
       configure(dir, %{"models" => [@one], "extensionModels" => [@ext]})
       assert {:ok, %{writes_text: true, models: [_, _] = models}} = Pi.discover("pi", work)
       refute Enum.any?(models, &Map.has_key?(&1, "supportsTextGeneration"))
@@ -481,6 +482,25 @@ defmodule HalC2.PiSessionTest do
                HalC2.TextGeneration.thread_title(work, "Fix login")
 
       assert levels.() == ["high"]
+    end
+
+    # A listing starts Pi's first read in the background, as a client that connects does.
+    test "are known once a reload returns, a first read being under way or not", %{tmp_dir: dir} do
+      configure(dir, %{"models" => [@one], "extensionModels" => [@ext]})
+      HalC2.Acp.forget("pi")
+      assert %{"message" => "Checking Pi CLI availability..."} = HalC2.Acp.entry("pi")
+      HalC2.Acp.reload("pi")
+      assert HalC2.Acp.pi_writes?("pi", "fake/one")
+      refute HalC2.Acp.pi_writes?("pi", "ext/only")
+    end
+
+    test "are not read by the first read of a Pi switched off since, once refreshed" do
+      HalC2.Acp.forget("pi")
+      assert %{"message" => "Checking Pi CLI availability..."} = HalC2.Acp.entry("pi")
+      {:ok, _} = HalC2.Settings.update(&put_in(&1, ["providers", "pi", "enabled"], false))
+      HalC2.Acp.refresh("pi")
+      # No read may publish now: one does only under the generation it was started in.
+      assert :persistent_term.get({HalC2.Acp, "pi", :generation}, nil) == nil
     end
 
     test "give way to Pi's own, and to the reason once it has none", %{work: work, tmp_dir: dir} do

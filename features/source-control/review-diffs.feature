@@ -26,8 +26,10 @@
 #   https://github.com/pingdotgg/t3code/pull/17528
 #   https://github.com/pingdotgg/t3code/pull/12613
 #   packages/contracts/src/review.ts (ReviewDiffPreviewInput, ReviewDiffPreviewResult, ReviewDiffFileContentsInput)
-#   packages/contracts/src/rpc.ts (review.getDiffPreview, review.getDiffFileContents)
-#   apps/server-ex/lib/hal_c2/review.ex
+#   packages/contracts/src/rpc.ts (review.getDiffPreview, review.getDiffFileContents, review.getBranchCommits,
+#     review.getCommitDiff, review.getCommitLink)
+#   apps/server-ex/lib/hal_c2/review.ex, apps/server-ex/lib/hal_c2/review/commits.ex
+#   apps/server-ex/lib/hal_c2/source_control/commit_link.ex
 #   apps/server/src/review/ReviewService.ts (workspace-bound cwd, VCS support)
 #   apps/server/src/vcs/GitVcsDriverCore.ts (getReviewDiffPreview, getReviewDiffFileContents)
 #   apps/web/src/components/DiffPanel.tsx
@@ -269,7 +271,7 @@ Feature: Reviewing working tree and branch changes
     And choosing Automatic or another branch shows the diff again
 
   # Upstream #19941: the diff pane could not show one local commit, and a code host's commit link left the app
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Reviewing one local commit in the diff
     Given "feature/tax" has 3 commits on top of "main"
     When the user picks the second of those commits in the diff
@@ -277,7 +279,7 @@ Feature: Reviewing working tree and branch changes
     And the commit's hash is shown in the diff's header
 
   # Upstream #19941: a code-host commit link in the thread opens that commit in the Diff pane, using that host's URL rules.
-  @backlog @shared @mc
+  @shared @mc @backlog-desktop @backlog-mobile
   Scenario Outline: A <host> commit link in the thread opens that commit in the diff
     Given the thread's checkout has the commit "a1b2c3d" and its remote is on <host>
     When the user clicks a <host> link to commit "a1b2c3d" of that repository
@@ -295,7 +297,7 @@ Feature: Reviewing working tree and branch changes
       | Azure DevOps     |
 
   # Upstream #19941: a commit link the checkout cannot show follows the browser setting.
-  @backlog @shared @mc
+  @shared @mc @backlog-desktop @backlog-mobile
   Scenario: A commit link the checkout cannot show follows the link setting
     Given the thread's checkout does not have the commit a link points at
     When the user clicks the link
@@ -303,7 +305,7 @@ Feature: Reviewing working tree and branch changes
     And a pull request's commit opens in that pull request's review instead
 
   # Upstream #19941: a shallow clone's boundary commit, whose parents are missing, is not opened as a diff.
-  @backlog @mc
+  @mc
   Scenario: A commit at the edge of a shallow clone is not shown as a diff
     Given the checkout is a shallow clone and "a1b2c3d" is its oldest commit
     When a client asks for the diff of "a1b2c3d"
@@ -438,7 +440,7 @@ Feature: Reviewing working tree and branch changes
 
   # Upstream #15393: the automatic base used origin even when the default branch tracks another
   # remote; it now uses what the default branch tracks.
-  @backlog @mc @desktop
+  @mc @desktop @backlog-desktop
   Scenario: The automatic base follows what the default branch tracks
     Given "main" tracks "upstream/main" and "origin/main" is behind it
     When the user reviews the branch changes
@@ -637,7 +639,7 @@ Feature: Reviewing working tree and branch changes
 
   # Upstream #27899: assembly files were not highlighted; ".s" was taken for an unsupported RISC-V lexer.
   # Upstream #25865: Luau and XSL files showed as plain text next to highlighted Lua and XML.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario Outline: Files in dialects without a lexer of their own are highlighted as <language>
     Given the diff changes "<file>"
     When the user reviews the working tree or opens "<file>"

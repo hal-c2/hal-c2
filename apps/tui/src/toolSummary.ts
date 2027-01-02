@@ -267,8 +267,8 @@ export function summarizeToolCalls(all: ReadonlyArray<TurnItemRecord>): {
   };
 }
 
-/** A command as the user wrote it: a `sh -c` wrapper left out, its first line only. */
-export function commandDisplayText(command: string): string {
+/** A command as the user wrote it: a `sh -c` wrapper left out, its line breaks kept. */
+export function commandScript(command: string): string {
   const trimmed = command.trim();
   const wrapper =
     /^(?:\S*\/)?(?:ba|z|da|k)?sh(?:\.exe)?(?:\s+-[A-Za-z]+)*?\s+-[A-Za-z]*c\s+(?:'((?:[^']|'\\'')*)'|"((?:[^"\\]|\\.)*)"|([^\s'"]+))$/s.exec(
@@ -279,11 +279,15 @@ export function commandDisplayText(command: string): string {
     : wrapper[1] !== undefined
       ? wrapper[1].replaceAll("'\\''", "'")
       : wrapper[2] !== undefined
-        ? wrapper[2].replace(/\\(.)/gs, "$1")
+        ? // What a backslash escapes between double quotes; it stands for itself before the rest.
+          wrapper[2].replace(/\\(?:\n|([$`"\\]))/g, "$1")
         : wrapper[3]!;
-  const shown = script.trim() || trimmed;
-  return shown.split("\n")[0]!.replace(/\s+/g, " ").trim();
+  return script.trim() || trimmed;
 }
+
+/** What a command is called on one row: the first line of its script. */
+export const commandDisplayText = (command: string): string =>
+  commandScript(command).split("\n")[0]!.replace(/\s+/g, " ").trim();
 
 /** A path inside the workspace, relative to its root; any other path as it is. */
 export function workspaceRelative(path: string, root: string | null | undefined): string {

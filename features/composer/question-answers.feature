@@ -182,7 +182,7 @@ Feature: Answering the agent's questions from the composer
 
   # Upstream #25457: a question's half-written answer is let go when the question is resolved elsewhere.
   # Upstream #23617: narrowed to resolved questions; stopping or expiring a turn now recovers edited answers.
-  @shared @backlog-tui
+  @shared
   Scenario: A question answered elsewhere while its thread is not open lets go of its half-written answer
     Given the user typed an answer and attached a file to "Which database?" without sending
     And the user opened another thread
@@ -424,7 +424,7 @@ Feature: Answering the agent's questions from the composer
     Then the answer to "Which database?" links "Schema notes"
     And the composer's own draft is unchanged
 
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: A skill picked in an answer becomes a chip and typing goes on after it
     When the user types "$bro" in the answer to "Which database?" and picks the skill "bro"
     Then the answer shows the skill "bro" as a chip and the skill picker closes

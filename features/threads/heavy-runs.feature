@@ -2,6 +2,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/483 (seeing a heavy run and the way to stop it)
 #   https://github.com/hal-c2/hal-c2/issues/1482 (seeing a heavy run and stopping it)
 #   apps/server-ex/lib/hal_c2/diagnostics.ex (process tree, resource history)
+#   apps/tui/src/host/sections/diagnostics.ts (processes under their thread)
 #   Shared domain: mc/platform/agent-containment.feature decides when a run is heavy;
 #   mc/orchestration/runs.feature owns Stop and Force stop; settings/diagnostics.feature owns
 #   the process list.
@@ -44,7 +45,7 @@ Feature: A run that uses a lot
     When the user looks for "stop" in the command palette while "t1" is open
     Then it offers to stop the run of "t1" that is using a lot of memory
 
-  @backlog
+  @backlog-desktop @backlog-mobile
   Scenario: Process diagnostics show which thread a process belongs to
     When the user opens the process diagnostics
     Then the agent of "t1" and the processes it started are listed under "t1"

@@ -3,8 +3,10 @@ import { expect } from "bun:test";
 
 import { step } from "../../steps.ts";
 import { project, shell } from "../fakeClient.ts";
-import { palette } from "../threadUi.ts";
+import { env, ui } from "../environment.ts";
+import { listedTitles, palette, sidebar } from "../threadUi.ts";
 import { pressKey, settle, snapshot, typeText, type World } from "../world.ts";
+import { runPaletteCommand } from "./controls.steps.ts";
 
 const titles = (ctx: World) => palette(ctx).commands.map((command) => command.title);
 
@@ -81,4 +83,36 @@ step("commands that only match by subsequence are listed last", (ctx: World) => 
   expect(tiers).toEqual(tiers.toSorted((a, b) => a - b));
   expect(new Set(tiers)).toEqual(new Set([0, 1, 2, 3]));
   expect(listed.at(-1)).toBe("Show project nextflow");
+});
+
+// --- Settings opened before the threads load (navigation/landing.feature) -----------------------
+
+const settingsOpen = (ctx: World) =>
+  (ctx.host!.state.get("settings") as { active: boolean }).active;
+
+step("the threads have not loaded yet", async (ctx: World) => {
+  // Running, and taken as connected already so that nothing is sent yet.
+  env(ctx).connected = true;
+  await ui(ctx);
+  env(ctx).connected = false;
+  expect(sidebar(ctx).rows).toEqual([]);
+});
+
+step("the user opens Settings", async (ctx: World) => {
+  await runPaletteCommand(ctx, "Open settings");
+  await settle(ctx);
+  expect(settingsOpen(ctx)).toBe(true);
+});
+
+step("the threads finish loading", async (ctx: World) => {
+  await ui(ctx);
+  await settle(ctx);
+  expect(listedTitles(ctx)).toEqual(expect.arrayContaining(["First", "Third"]));
+});
+
+step("the window still shows Settings", async (ctx: World) => {
+  const screen = await settle(ctx);
+  expect(settingsOpen(ctx)).toBe(true);
+  expect(screen).toMatch(/settings\s+·\s+PgUp\/PgDn scroll/);
+  expect(ctx.host!.state.get("newThread")).toBeNull();
 });

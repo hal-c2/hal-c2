@@ -7,6 +7,7 @@ import {
   getReasoningEffort,
   interactionModeLabel,
   runtimeModeLabel,
+  speedMarker,
 } from "./controls.ts";
 
 describe("friendly labels", () => {
@@ -80,5 +81,21 @@ describe("effortName", () => {
     expect(named("fastMode", true)).toBeNull();
     expect(named("effort", "")).toBeNull();
     expect(named("effort", "max\u001b[2J")).not.toContain("\u001b");
+  });
+});
+
+describe("speedMarker", () => {
+  const speed = (id: string, value: string | boolean) =>
+    speedMarker({ instanceId: "codex", model: "gpt-5.5", options: [{ id, value }] } as never);
+
+  it("marks Fast once and Ultrafast twice, and the standard speed not at all", () => {
+    expect(speed("serviceTier", "priority")).toBe("↯");
+    expect(speed("serviceTier", "fast")).toBe("↯");
+    expect(speed("fastMode", true)).toBe("↯");
+    expect(speed("serviceTier", "ultrafast")).toBe("↯↯");
+    expect(speed("serviceTier", "default")).toBe("");
+    expect(speed("serviceTier", "flex")).toBe("");
+    expect(speed("fastMode", false)).toBe("");
+    expect(speedMarker(null)).toBe("");
   });
 });

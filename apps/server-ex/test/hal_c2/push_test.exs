@@ -760,4 +760,15 @@ defmodule HalC2.PushTest do
     assert [_, _, _, %{"activity" => %{"active" => false, "rows" => []}}] =
              PushPhone.messages(phone)
   end
+
+  # A hot load purges the old beam a stored anonymous fun points into, and the next
+  # evaluation crashed this server with BadFunctionError (seen on a live `mc:reload`).
+  test "an upgrade replaces clock and emit funs of the old code with the defaults" do
+    old = %{clock: fn -> 1 end, emit: fn _ -> :ok end, seen: %{}, pending: []}
+    assert {:ok, %{clock: nil, emit: nil}} = Push.code_change(nil, old, [])
+
+    external = &PushPhone.clock/0
+    kept = %{old | clock: external, emit: external}
+    assert {:ok, %{clock: ^external, emit: ^external}} = Push.code_change(nil, kept, [])
+  end
 end

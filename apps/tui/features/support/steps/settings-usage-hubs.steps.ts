@@ -212,6 +212,61 @@ step(
   },
 );
 
+// --- Plans of different sizes ------------------------------------------------------------------
+
+const onPlan = (id: string, plan: string | undefined, usedPercent: number) => {
+  const account = codexAccount(id, [limitsWindow(usedPercent, 2 * 3_600_000)]);
+  return { ...account, auth: { ...account.auth, ...(plan ? { label: plan } : {}) } };
+};
+const [PRO, PLUS] = ["ChatGPT Pro 200 Subscription", "ChatGPT Plus Subscription"];
+
+step(
+  "a usage pool combines an exhausted ChatGPT Pro 200 (20x) account and an unused Plus (1x) account",
+  (ctx: SettingsWorld) => {
+    setProviders(ctx, [onPlan("main", PRO, 100), onPlan("spare", PLUS, 0)]);
+  },
+);
+
+step("the user views the pooled limits", openLimits);
+
+step(
+  /^the pool shows (\d+)% remaining rather than (\d+)%$/,
+  async (ctx: SettingsWorld, left: string, even: string) => {
+    expect(windowLines(ctx, "5-hour")[0]).toContain(`5-hour: ${left}% left`);
+    expect(await paneWords(ctx)).toContain(`5-hour: ${left}% left`);
+    expect(pageText(ctx)).not.toContain(`${even}%`);
+  },
+);
+
+step(
+  "the Pro account's reset shows it restores {int}% of the pool",
+  async (ctx: SettingsWorld, restored: number) => {
+    // The account's line, which the page wraps, with the unused one's after it.
+    const pro = windowLines(ctx, "5-hour").slice(1).join(" ").replace(/\s+/g, " ");
+    const says = `resets in 2h 0m · pool +${restored}%`;
+    expect(pro).toContain(`Codex · ${PRO} · 0% left · ${says}`);
+    expect(await paneWords(ctx)).toContain(says);
+    // The unused account's own reset hands nothing back.
+    expect(pageText(ctx).match(/pool \+/g)).toHaveLength(1);
+  },
+);
+
+step(
+  "if any member of a pool has an unknown plan all members are weighted equally",
+  async (ctx: SettingsWorld) => {
+    for (const plan of [undefined, "ChatGPT Business Subscription"]) {
+      setProviders(ctx, [
+        onPlan("main", PRO, 100),
+        onPlan("spare", PLUS, 0),
+        onPlan("other", plan, 0),
+      ]);
+      await settle(ctx);
+      expect(windowLines(ctx, "5-hour")[0]).toContain("5-hour: 67% left");
+      expect(pageText(ctx)).toContain("pool +33%");
+    }
+  },
+);
+
 // --- One account several environments report ----------------------------------------------------
 
 step(
@@ -770,7 +825,12 @@ step("Codex shows one 5-hour number made up of both accounts", async (ctx: Setti
 step("the account that resets soonest comes first", (ctx: SettingsWorld) => {
   const resets = codexLines(ctx)
     .filter((line) => line.includes("% left · resets"))
-    .map((line) => line.trim().split(" · ").at(-1));
+    .map((line) =>
+      line
+        .trim()
+        .split(" · ")
+        .find((part) => part.startsWith("resets")),
+    );
   expect(resets).toEqual(["resets in 1h 0m", "resets in 3h 0m"]);
 });
 
@@ -821,4 +881,175 @@ step("an account whose window timing is unknown gets no mark", async (ctx: Setti
   expect(lines.filter((line) => line.includes("|"))).toHaveLength(1);
   expect(lines).toContain("untimed · 50% left");
   expect(underAccount(ctx, "untimed") ?? "").not.toMatch(/[|█░]|pace/);
+});
+
+// --- Accounts without an email, on the hubs of two environments --------------------------------
+// Hubs of before the plugin was one share their source's id between environments, and a hub's
+// files their names. The MC says where each hub is (`endpoint`, usage_limits_steps.exs).
+
+/** What this environment and the "laptop" each read of a hub, the laptop finding more used. */
+function hubsRead(ctx: SettingsWorld, here: string, laptop: string): void {
+  const read = (endpoint: string, usedPercent: number, agoMs: number) => ({
+    id: "shared",
+    kind: "cliproxyapi",
+    label: "CLIProxyAPI",
+    checkedAt: iso(NOW_MS - agoMs),
+    origin: new URL(endpoint).origin,
+    endpoint,
+    accounts: [
+      {
+        id: "shared.json",
+        driver: "codex",
+        usageLimits: {
+          checkedAt: iso(NOW_MS - agoMs),
+          windows: [limitsWindow(usedPercent, 2 * 3_600_000)],
+        },
+      },
+    ],
+  });
+  const link = linkMachine(ctx, "laptop");
+  const server = mc(ctx);
+  server.usageLimits = { ...server.usageLimits, sources: [read(here, 20, 60_000)] as never };
+  server.memberLimits.set(link.id, { providers: [], sources: [read(laptop, 60, 0)] as never });
+}
+
+interface HubsWorld extends SettingsWorld {
+  /** What the limits page shows of Codex for each pair of hubs. */
+  hubPages?: { page: string; pane: string }[];
+}
+
+/** Codex's quota on the limits page and on the screen, however its lines wrap. */
+async function anonymousQuotas(ctx: SettingsWorld) {
+  const page = codexLines(ctx).join(" ").split(/\s+/).join(" ");
+  return { page, pane: await paneWords(ctx) };
+}
+
+step(
+  "two CLIProxyAPI hubs have accounts without email sharing a filename and source identifier",
+  (ctx: SettingsWorld) => {
+    fixture(ctx);
+  },
+);
+
+step(
+  "the hubs have different remote origins or run locally on different machines",
+  async (ctx: HubsWorld) => {
+    ctx.hubPages = [];
+    for (const [here, laptop] of [
+      ["http://hub-one.test:8317", "http://hub-two.test:8317"],
+      // A hub on each machine, at the address each knows its own by.
+      ["http://127.0.0.1:8317", "http://127.0.0.1:8317"],
+      ["http://localhost:8317", "http://localhost:8317"],
+    ] as const) {
+      hubsRead(ctx, here, laptop);
+      await openLimits(ctx);
+      ctx.hubPages.push(await anonymousQuotas(ctx));
+      await runPaletteCommand(ctx, "Open usage");
+    }
+  },
+);
+
+step("Usage Limits shows both quotas", (ctx: HubsWorld) => {
+  expect(ctx.hubPages).toHaveLength(3);
+  for (const { page, pane } of ctx.hubPages!) {
+    for (const text of [page, pane]) {
+      // Two accounts, half of whose quota together is what both have left.
+      expect(text).toContain("Codex · 2 accounts 5-hour: 60% left");
+      expect(text).toContain("shared · This machine · CLIProxyAPI · 80% left");
+      expect(text).toContain("shared · laptop · CLIProxyAPI · 40% left");
+    }
+  }
+});
+
+step(
+  "two environments report the same email-less account from the same remote hub",
+  async (ctx: HubsWorld) => {
+    hubsRead(ctx, "http://hub-one.test:8317", "http://hub-one.test:8317");
+    await openLimits(ctx);
+  },
+);
+
+step("Usage Limits counts its quota once", async (ctx: SettingsWorld) => {
+  const { page, pane } = await anonymousQuotas(ctx);
+  for (const text of [page, pane]) {
+    // As the environment that read the hub last found it.
+    expect(text).toContain("Codex · 1 account 5-hour: 40% left");
+    expect(text.match(/shared · /g)).toHaveLength(1);
+    expect(text).not.toContain("80% left");
+  }
+});
+
+// --- A machine the user switched off --------------------------------------------------------
+
+step(
+  "the environments {string} and {string} each report Codex limits",
+  async (ctx: SettingsWorld, here: string, there: string) => {
+    fixture(ctx).local.label = here;
+    const limits = { checkedAt: iso(NOW_MS), windows: [limitsWindow(40, 3_600_000)] };
+    const codexOn = (machine: string) => ({
+      ...codexHere(`sam@${machine}.example`, limits),
+      displayName: `Codex on ${machine}`,
+    });
+    setProviders(ctx, [codexOn(here)]);
+    mc(ctx).memberLimits.set(linkMachine(ctx, there).id, {
+      providers: [codexOn(there)] as never,
+      sources: [],
+    });
+    ctx.hostOptions = {
+      ...ctx.hostOptions,
+      environments: {
+        list: async () => [
+          {
+            key: "env-local",
+            label: here,
+            origin: "http://127.0.0.1:3780",
+            route: "thisMachine",
+            machine: undefined,
+            current: true,
+            removable: false,
+            extendable: false,
+            learned: [],
+            origins: ["http://127.0.0.1:3780"],
+          },
+        ],
+        reach: () => Promise.reject(new Error("There is no other environment to ask.")),
+        pair: () => Promise.reject(new Error("There is no other environment to pair with.")),
+        remove: () => {},
+        open: () => {},
+      },
+    };
+    await openLimits(ctx);
+    expect(codexLines(ctx)[0]).toBe("Codex · 2 accounts");
+  },
+);
+
+/** The machines whose Codex accounts the page on screen lists, by the account's name there. */
+const codexAccounts = (ctx: SettingsWorld) =>
+  codexLines(ctx).flatMap((line) => line.match(/Codex on (\w+)/)?.[1] ?? []);
+
+step("the user switches {string} off in Connections", async (ctx: SettingsWorld, label: string) => {
+  await runPaletteCommand(ctx, "Environments");
+  expect(await paneWords(ctx)).toContain(`${label} connected · Enter switches it off`);
+  await chooseRow(ctx, "Enter switches it off");
+  expect(await paneWords(ctx)).toContain(`${label} switched off · Enter switches it on`);
+});
+
+step("limits show only the Codex limits of {string}", async (ctx: SettingsWorld, label: string) => {
+  await runPaletteCommand(ctx, "Usage limits");
+  expect(codexLines(ctx)[0]).toBe("Codex · 1 account");
+  expect(codexAccounts(ctx)).toEqual([label]);
+  expect(ctx.fake!.settings.usageLimitWatchers()).toBe(1);
+});
+
+// From the palette this time, over the page that shows the limits.
+step("the user switches {string} back on", async (ctx: SettingsWorld, label: string) => {
+  await runPaletteCommand(ctx, `Switch ${label} on`);
+});
+
+step("limits show the Codex limits of both again", async (ctx: SettingsWorld) => {
+  await settle(ctx);
+  expect(sectionState(ctx).id).toBe("usageLimits");
+  expect(codexLines(ctx)[0]).toBe("Codex · 2 accounts");
+  expect(codexAccounts(ctx).toSorted()).toEqual(["laptop", "server"]);
+  expect(ctx.fake!.settings.usageLimitWatchers()).toBe(2);
 });

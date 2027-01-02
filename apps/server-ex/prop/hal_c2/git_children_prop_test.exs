@@ -9,6 +9,7 @@ defmodule HalC2.GitChildrenPropTest do
   for git's failure (hal-c2/hal-c2#2579, hal-c2/hal-c2#2940); one not killed outright runs the cleanups around the run on its
   way out; and what its git started is gone with it (hal-c2/hal-c2#1714), while the
   other runs, its key's included, carry on.
+  A run past its limit is stopped like that, and its answer has what git had printed.
   `stop_children/1` stops every run's git under the key, the rest carry on, and it
   stops nothing when no run has the key. Runs draw their keys from a small pool, so
   several are often in progress under one key. Throughout, `state/git` holds one file for each run in progress and
@@ -96,6 +97,7 @@ defmodule HalC2.GitChildrenPropTest do
         ids ->
           [
             {2, {:call, __MODULE__, :finish, [oneof(ids)]}},
+            {2, {:call, __MODULE__, :overdue, [oneof(ids)]}},
             {3, {:call, __MODULE__, :exit_caller, [oneof(ids), oneof([:kill, :shutdown, :boom])]}}
           ]
       end
@@ -126,6 +128,11 @@ defmodule HalC2.GitChildrenPropTest do
 
   def postcondition(state, {:call, _, :finish, _}, result),
     do: result == {:answered, 0, :gone, map_size(state.running) - 1, true}
+
+  def postcondition(state, {:call, _, :overdue, _}, result) do
+    said = "git fetch timed out after 60000 ms. It had printed:\nready"
+    result == {:answered, {:error, said}, :gone, map_size(state.running) - 1, true}
+  end
 
   def postcondition(state, {:call, _, :exit_caller, [_id, reason]}, result),
     do: result == {:silent, reason != :kill, :gone, map_size(state.running) - 1, true}
@@ -220,9 +227,7 @@ defmodule HalC2.GitChildrenPropTest do
             10_000 -> :no_answer
           end
 
-        receive do
-          {:DOWN, ^ref, :process, ^caller, _} -> :ok
-        end
+        ended(ref, caller)
 
         ended(id)
         {id, answered, gone}
@@ -233,6 +238,14 @@ defmodule HalC2.GitChildrenPropTest do
 
   defp live, do: Process.get({__MODULE__, :live}, %{})
   defp ended(id), do: Process.put({__MODULE__, :live}, Map.delete(live(), id))
+
+  defp ended(ref, caller) do
+    receive do
+      {:DOWN, ^ref, :process, ^caller, _} -> :ok
+    after
+      30_000 -> raise "the caller never ended"
+    end
+  end
 
   # Whether the programs of the runs still in progress all live: what ended one run, or
   # one key's, left the others alone. The run's own end waits until what it stopped is
@@ -255,8 +268,20 @@ defmodule HalC2.GitChildrenPropTest do
 
   # Git's fifo gets its line: git stops its program and exits 0.
   def finish(id) do
-    {caller, ref, dir} = Process.get({__MODULE__, id})
+    {_caller, _ref, dir} = Process.get({__MODULE__, id})
     {_, 0} = System.cmd("sh", ["-c", ~s(echo > "$1"), "sh", Path.join(dir, "go")])
+    answered(id)
+  end
+
+  # The run's time limit passes, which only the test decides.
+  def overdue(id) do
+    {caller, _ref, _dir} = Process.get({__MODULE__, id})
+    send(caller, {Git, :overdue})
+    answered(id)
+  end
+
+  defp answered(id) do
+    {caller, ref, dir} = Process.get({__MODULE__, id})
 
     answer =
       receive do
@@ -266,9 +291,7 @@ defmodule HalC2.GitChildrenPropTest do
         10_000 -> :no_answer
       end
 
-    receive do
-      {:DOWN, ^ref, :process, ^caller, _} -> :ok
-    end
+    ended(ref, caller)
 
     ended(id)
     {:answered, answer, gone(dir), files(), untouched(live())}
@@ -283,13 +306,13 @@ defmodule HalC2.GitChildrenPropTest do
     watching = for pid <- watchers, is_pid(pid), pid != self(), do: Process.monitor(pid)
     Process.exit(caller, reason)
 
-    receive do
-      {:DOWN, ^ref, :process, ^caller, _} -> :ok
-    end
+    ended(ref, caller)
 
     for watch <- watching do
       receive do
         {:DOWN, ^watch, :process, _, _} -> :ok
+      after
+        30_000 -> raise "what watched the caller never ended"
       end
     end
 

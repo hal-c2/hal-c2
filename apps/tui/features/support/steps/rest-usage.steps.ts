@@ -8,7 +8,14 @@ import { plural } from "../../../src/host/sections/shared.ts";
 import { step } from "../../steps.ts";
 import { objectRows } from "../design.ts";
 import { PROVIDERS, thread } from "../fakeClient.ts";
-import { openSection, pageText, paneWords, type SettingsWorld } from "../settingsWorld.ts";
+import {
+  chooseRow,
+  openSection,
+  pageText,
+  paneWords,
+  sectionState,
+  type SettingsWorld,
+} from "../settingsWorld.ts";
 import {
   findObject,
   geometry,
@@ -70,7 +77,7 @@ const ANTIGRAVITY = {
   slashCommands: [{ name: "memory", description: "Show what the agent remembers" }],
 };
 
-interface LimitsWorld extends ComposerWorld {
+export interface LimitsWorld extends ComposerWorld {
   limitProviders?: unknown[];
 }
 
@@ -87,7 +94,7 @@ step(
 );
 
 /** Open the client on a thread of `instanceId`, with the MC's providers as the Background set them. */
-async function openThreadOn(ctx: LimitsWorld, instanceId: string, model: string) {
+export async function openThreadOn(ctx: LimitsWorld, instanceId: string, model: string) {
   const providers = ctx.limitProviders as never;
   await openOnThread(
     ctx,
@@ -145,12 +152,12 @@ step("the user opens the composer's command menu", async (ctx: World) => {
   await settle(ctx);
   // The provider's own commands are there, so the menu opens.
   expect(select(ctx)).toMatchObject({ open: true, title: "commands" });
-  expect(select(ctx).options.map((option) => option.label)).toEqual(["/memory"]);
+  expect(select(ctx).options.map((option) => option.label)).toContain("/memory");
 });
 
 // --- Usage totals -----------------------------------------------------------------------------
 
-const bucket = (
+export const bucket = (
   provider: string,
   model: string,
   day: string,
@@ -327,3 +334,400 @@ step("tokens and estimated cost per provider are shown", async (ctx: SettingsWor
   expect(pane).toContain("$31.75 estimated");
   expect(pane).toContain("Total $37.29 estimated");
 });
+
+// --- What the MC counted of each model -----------------------------------------------------------
+// providers/usage.feature: the buckets as usage_steps.exs finds them.
+
+/** A bucket as an MC that counts the tokens without a price sends it. */
+type Counted = ReturnType<typeof bucket> & { unpricedTokens?: number };
+type ModelRule = { provider?: string; model: string };
+interface ModelFilter {
+  include?: ModelRule[];
+  exclude?: ModelRule[];
+}
+
+interface CountedWorld extends SettingsWorld {
+  /** The environment's own `usageModelFilter` setting. */
+  modelFilter?: ModelFilter;
+}
+
+/**
+ * An MC that counted `counted`, kept to the models its filter, or the request's own, names.
+ * It read them from `homes`; `saved` is what it answers with first, while it reads them again.
+ */
+export function countsUsage(
+  ctx: CountedWorld,
+  counted: (day: string) => ReadonlyArray<Counted>,
+  {
+    homes = [],
+    saved,
+  }: {
+    homes?: ReadonlyArray<readonly [provider: string, home: string]>;
+    saved?: (day: string) => ReadonlyArray<Counted>;
+  } = {},
+): void {
+  ctx.nowMs = NOW_MS;
+  const fake = ctx.fake ?? useClient(ctx);
+  fake.settings.on("server.getUsageSummary", (payload) => {
+    const { modelFilter, provisional, ...input } = payload as {
+      untilDay: string;
+      modelFilter?: ModelFilter;
+      provisional?: boolean;
+    };
+    const filter = modelFilter ?? ctx.modelFilter;
+    const names = (rules: ModelRule[], { provider, model }: Counted) =>
+      rules.some((rule) => rule.model === model && (rule.provider ?? provider) === provider);
+    const refreshing = provisional === true && saved !== undefined;
+    return {
+      contractVersion: 6,
+      readAt: iso(NOW_MS),
+      ...input,
+      buckets: (refreshing ? saved : counted)(input.untilDay).filter(
+        (each) =>
+          (!filter?.include || names(filter.include, each)) && !names(filter?.exclude ?? [], each),
+      ),
+      sources: homes.map(([provider, home]) => ({
+        fingerprint: { hostId: "h", provider, resolvedHomePath: home, volumeId: "" },
+        status: "ok",
+        scannedFiles: 1,
+        skippedFiles: 0,
+        malformedRecords: 0,
+        distinctSessions: 1,
+        message: null,
+        refreshing,
+      })),
+      pricing: { status: "fresh", source: "litellm", fetchedAt: iso(NOW_MS), knownModels: 3 },
+      scanDurationMs: 12,
+      ...(filter ? { modelFilter: filter } : {}),
+    };
+  });
+}
+
+step(
+  "a model has a small priced turn of 100 tokens and a large unpriced turn of 9,900 tokens",
+  (ctx: SettingsWorld) =>
+    countsUsage(ctx, (day) => [
+      {
+        ...bucket("claude", "claude-mystery-9", day, [960, 8000, 1040], 0.0005),
+        records: 2,
+        unpricedRecords: 1,
+        unpricedTokens: 9900,
+      },
+    ]),
+);
+
+/** What the page says of its only model, on the page and on the screen, however it wraps. */
+async function modelLine(ctx: SettingsWorld, model: string): Promise<string> {
+  const page = pageText(ctx).split(/\s+/).join(" ");
+  const line =
+    new RegExp(`${model} \\S+ tokens · .*?(?= Total | Read usage again)`).exec(page)?.[0] ?? "";
+  expect(line, page).not.toBe("");
+  expect(await paneWords(ctx)).toContain(line);
+  return line;
+}
+
+step("the user opens Usage and inspects that model's details", async (ctx: SettingsWorld) => {
+  await openSection(ctx, "usage");
+  expect(await modelLine(ctx, "claude-mystery-9")).toContain("10K tokens");
+});
+
+step(
+  "the unpriced token count is 9,900 rather than a record-share estimate",
+  async (ctx: SettingsWorld) => {
+    // Half of the two turns would be 5,000.
+    expect(await modelLine(ctx, "claude-mystery-9")).toContain(
+      " · 9.90K tokens without a known price",
+    );
+    expect(pageText(ctx)).toContain("The cost leaves out 99.0% of the tokens");
+  },
+);
+
+step(
+  "the cost per million tokens reflects only the 100 priced tokens",
+  async (ctx: SettingsWorld) => {
+    // $0.0005 over 100 tokens; over all 10,000 it would be five cents.
+    expect(await modelLine(ctx, "claude-mystery-9")).toContain(" · $5.00/1M · ");
+  },
+);
+
+step(
+  "turns on {string}, {string} and {string} in one environment",
+  (ctx: SettingsWorld, first: string, second: string, third: string) =>
+    countsUsage(ctx, (day) => [
+      bucket("claude", first, day, [1000, 0, 10_000], 1),
+      bucket("claude", second, day, [2000, 0, 20_000], 2),
+      bucket("claude", third, day, [4000, 0, 40_000], 4),
+      bucket("codex", first, day, [8000, 0, 80_000], 8),
+    ]),
+);
+
+step(
+  "that environment's settings include only {string} from Claude",
+  (ctx: CountedWorld, model: string) => {
+    ctx.modelFilter = { include: [{ provider: "claude", model }] };
+  },
+);
+
+step("that environment's settings exclude {string}", (ctx: CountedWorld, model: string) => {
+  ctx.modelFilter = { exclude: [{ model }] };
+});
+
+step(/^the totals count only (.+)$/, async (ctx: CountedWorld, counted: string) => {
+  // What is left of the four turns: 11K tokens for $1, and twice as much each time.
+  const only = counted.endsWith(" from Claude");
+  const models = [...counted.matchAll(/"([^"]+)"/g)].map((match) => match[1]!);
+  const turns = { "orbit-1": [11, 1], "orbit-2": [22, 2], "drift-9": [44, 4] } as const;
+  const claude = models.map((model) => [model, ...turns[model as keyof typeof turns]] as const);
+  const whole = claude.reduce((sum, [, , cost]) => sum + cost, only ? 0 : 8);
+  const line = (model: string, thousands: number, cost: number) => {
+    // Alone it is all there is, and says no share.
+    const share = cost === whole ? "" : ` (${((cost / whole) * 100).toFixed(1)}%)`;
+    return `${model} ${thousands}K tokens · $${cost}.00${share} · $90.91/1M`;
+  };
+  const expected = [
+    ...(only ? [] : [line("orbit-1", 88, 8)]),
+    ...claude.toReversed().map(([model, thousands, cost]) => line(model, thousands, cost)),
+  ];
+  const shown = sectionState(ctx).lines.map((each) => each.trim().replace(/\s+/g, " "));
+  expect(shown.filter((each) => /^(orbit|drift)-/.test(each))).toEqual(expected);
+  const claudeCost = claude.reduce((sum, [, , cost]) => sum + cost, 0);
+  expect(shown).toContain(`$${claudeCost}.00 estimated`);
+  if (only) {
+    expect(pageText(ctx)).not.toContain("Codex");
+  } else {
+    expect(shown).toContain(`Total $${claudeCost + 8}.00 estimated`);
+  }
+  const words = await paneWords(ctx);
+  for (const each of expected) {
+    expect(words).toContain(each);
+  }
+  // The environment's own choice counts: the terminal asks for no other.
+  const asked = ctx.fake!.settings.callsTo("server.getUsageSummary");
+  expect(asked.length).toBeGreaterThan(0);
+  for (const { payload } of asked) {
+    expect(payload).not.toHaveProperty("modelFilter");
+  }
+});
+
+// settings/usage.feature: a model's own page.
+
+step("a model with priced usage on two days, and one without a known price", (ctx: SettingsWorld) =>
+  countsUsage(ctx, (day) => {
+    const before = new Date(Date.parse(day) - 86_400_000).toISOString().slice(0, 10);
+    const turn = (on: string, times: number) => {
+      const each = bucket("claude", "orbit-1", on, [1000, 3000, 500], 0.55 * times);
+      const totals = { ...each.totals, cacheCreationTokens: 1000, reasoningTokens: 200 };
+      return {
+        ...each,
+        totals: Object.fromEntries(
+          Object.entries(totals).map(([type, tokens]) => [type, tokens * times]),
+        ) as typeof totals,
+      };
+    };
+    return [
+      turn(before, 1),
+      turn(day, 2),
+      // Another agent's use of the same model is not this one's.
+      bucket("codex", "orbit-1", day, [7000, 0, 0], 7),
+      {
+        ...bucket("claude", "drift-9", day, [400, 0, 100], 0),
+        unpricedRecords: 10,
+        unpricedTokens: 500,
+      },
+    ];
+  }),
+);
+
+step("the user opens the Usage tab", async (ctx: SettingsWorld) => {
+  await openSection(ctx, "usage");
+  await settle(ctx);
+});
+
+const ORBIT = "orbit-1 16.5K tokens · $1.65 (19.1%) · $100.00/1M";
+
+step(
+  "opening a model shows its cost, tokens, cost per million tokens, cache hit rate and trend",
+  async (ctx: SettingsWorld) => {
+    expect(await paneWords(ctx)).toContain(ORBIT);
+    await chooseRow(ctx, "16.5K tokens");
+    const words = await paneWords(ctx);
+    expect(words).toContain("usage · orbit-1");
+    for (const figure of [
+      "Cost $1.65 · $100.00 per 1M",
+      "Tokens 16.5K",
+      "Input 3K · 18.2%",
+      "Cached input 9K · 54.5%",
+      "Cache writes 3K · 18.2%",
+      "Output 1.50K · 9.1% · 600 reasoning",
+      "Cache hit rate 60.0% of input tokens",
+      "By day ·····▅█ most $1.10",
+    ])
+      expect(words).toContain(figure);
+    // A priced model has nothing to set.
+    expect(words).not.toContain("Set price");
+  },
+);
+
+step(
+  "what is not counted by token type or speed is named, not estimated",
+  async (ctx: SettingsWorld) => {
+    const words = await paneWords(ctx);
+    expect(words).toContain("The cost of each token type and speed is not counted.");
+    // The only amounts are the model's own cost, its rate and the most of a day.
+    expect(words.match(/\$[\d.]+/g)).toEqual(["$1.65", "$100.00", "$1.10"]);
+    await pressKey(ctx, "Esc");
+    // Back on the row it was opened from.
+    expect(await paneWords(ctx)).toContain(`▸ ${ORBIT}`);
+  },
+);
+
+step("an unpriced model offers Set price", async (ctx: SettingsWorld) => {
+  await chooseRow(ctx, "drift-9");
+  expect(await paneWords(ctx)).toContain("Cost no known price Tokens 500");
+  await chooseRow(ctx, "Set price");
+  // The rates of that very model, and Esc back to it.
+  expect(await paneWords(ctx)).toContain("model prices · drift-9");
+  await pressKey(ctx, "Esc");
+  expect(await paneWords(ctx)).toContain("usage · drift-9");
+  await pressKey(ctx, "Esc");
+  expect(await paneWords(ctx)).toContain("▸ drift-9 500 tokens · no known price");
+});
+
+// providers/usage.feature and providers/opencode.feature: what usage_steps.exs and
+// opencode_usage_steps.exs prove the MC counts, as the page then shows it.
+
+const PER_TOKEN = { fiveMinutes: 6.25e-6, oneHour: 1e-5 };
+
+interface CacheWritesWorld extends SettingsWorld {
+  cacheWrites?: { fiveMinutes: number; oneHour: number };
+}
+
+step(
+  "a Claude transcript records 400,000 five-minute cache-write tokens and 600,000 one-hour cache-write tokens",
+  (ctx: CacheWritesWorld) => {
+    ctx.cacheWrites = { fiveMinutes: 400_000, oneHour: 600_000 };
+  },
+);
+
+step("the model has a distinct 1-hour cache-write rate", (ctx: CacheWritesWorld) => {
+  const { fiveMinutes, oneHour } = ctx.cacheWrites!;
+  const cost = fiveMinutes * PER_TOKEN.fiveMinutes + oneHour * PER_TOKEN.oneHour;
+  countsUsage(ctx, (day) => {
+    const each = bucket("claude", "claude-opus-4-5", day, [0, 0, 0], cost);
+    return [
+      { ...each, records: 1, totals: { ...each.totals, cacheCreationTokens: 1_000_000 } },
+      bucket("codex", "gpt-5", day, [1000, 0, 0], 1),
+    ];
+  });
+});
+
+const seesUsage = async (ctx: SettingsWorld) => {
+  await openSection(ctx, "usage");
+};
+step("the user views Claude Code usage cost", seesUsage);
+step("the user checks the usage report", seesUsage);
+step("the user checks usage across both threads", seesUsage);
+
+step(
+  "the 600,000 one-hour cache-write tokens are billed at the 1-hour rate and the 400,000 at the 5-minute rate",
+  async (ctx: SettingsWorld) => {
+    // $6.00 and $2.50. All at the 5-minute rate would be $6.25, all at the 1-hour one $10.00.
+    const row = "claude-opus-4-5 1M tokens · $8.50 (89.5%) · $8.50/1M";
+    const words = await paneWords(ctx);
+    expect(words).toContain(row);
+    expect(words).toContain("1M tokens · 1M in · 0 out $8.50 estimated");
+    await chooseRow(ctx, "claude-opus-4-5");
+    const model = await paneWords(ctx);
+    expect(model).toContain("Cost $8.50 · $8.50 per 1M");
+    expect(model).toContain("Cache writes 1M · 100.0%");
+  },
+);
+
+step("Codex repeats an earlier cumulative total after newer usage records", (ctx: SettingsWorld) =>
+  countsUsage(
+    ctx,
+    // 20 tokens, then 4, 6 and 8 more; the repeat of the first is no record.
+    (day) => [{ ...bucket("codex", "gpt-repeated", day, [0, 0, 38], 0.38), records: 4 }],
+    {
+      homes: [["codex", "/home/sam/.codex"]],
+      saved: (day) => [{ ...bucket("codex", "gpt-repeated", day, [0, 0, 20], 0.2), records: 1 }],
+    },
+  ),
+);
+
+step(
+  "the repeated snapshot adds no tokens and later increases count only once",
+  async (ctx: SettingsWorld) => {
+    // The page got the 20 it had saved first; the 38 take their place.
+    expect(ctx.fake!.settings.callsTo("server.getUsageSummary")).toHaveLength(2);
+    const words = await paneWords(ctx);
+    expect(words).toContain("Codex 38 tokens · 0 in · 38 out · 1 session $0.38 estimated");
+    expect(words).toContain("gpt-repeated 38 tokens · $0.38");
+    expect(words).not.toContain("refreshing");
+  },
+);
+
+const DEFAULT_HOMES = [
+  ["claude", "/home/sam/.claude"],
+  ["codex", "/home/sam/.codex"],
+  ["grok", "/home/sam/.grok"],
+] as const;
+const inDefaultHomes = (day: string) => [
+  bucket("claude", "claude-default", day, [0, 0, 11], 0.11),
+  bucket("codex", "gpt-default", day, [5, 0, 22], 0.22),
+  bucket("grok", "grok-default", day, [5, 0, 33], 0.33),
+];
+
+step("the provider's default home contains usage history", async (ctx: SettingsWorld) => {
+  countsUsage(ctx, inDefaultHomes, { homes: DEFAULT_HOMES });
+  await openSection(ctx, "usage");
+  expect(await paneWords(ctx)).toContain("Codex · 33.3% of cost 27 tokens");
+});
+
+// The desktop's Settings, or the MC's settings file, moves an account; the MC then reads both homes.
+step("the user changes the default account to use another home", async (ctx: SettingsWorld) => {
+  countsUsage(
+    ctx,
+    (day) => [...inDefaultHomes(day), bucket("codex", "gpt-moved", day, [5, 0, 44], 0.44)],
+    { homes: [...DEFAULT_HOMES, ["codex", "/home/sam/work/codex"]] },
+  );
+  await chooseRow(ctx, "Read usage again");
+});
+
+step("the usage report still includes the original home's history", async (ctx: SettingsWorld) => {
+  const words = await paneWords(ctx);
+  // Both homes of Codex are added up, each its own directory with its own session.
+  expect(words).toContain("76 tokens · 10 in · 66 out · 2 sessions $0.66 estimated");
+  expect(words).toContain("gpt-moved 49 tokens · $0.44");
+  expect(words).toContain("gpt-default 27 tokens · $0.22");
+  expect(words).toContain("claude-default 11 tokens · $0.11");
+  expect(words).toContain("grok-default 38 tokens · $0.33");
+  expect(words).toContain("Total $1.10 estimated · 4 sessions");
+  expect(words).not.toContain("Counted once");
+});
+
+step("an OpenCode fork copied earlier replies under new message IDs", (ctx: SettingsWorld) =>
+  countsUsage(
+    ctx,
+    // Two replies before the fork, one after it; the copies are none.
+    (day) => [
+      { ...bucket("opencode", "deepseek-v4", day, [4300, 0, 30], 0.875), records: 3, sessions: 2 },
+    ],
+    {
+      homes: [["opencode", "/home/sam/.local/share/opencode"]],
+      saved: (day) => [
+        { ...bucket("opencode", "deepseek-v4", day, [300, 0, 20], 0.75), records: 2, sessions: 1 },
+      ],
+    },
+  ),
+);
+
+step(
+  "only requests after the fork add tokens and cost to the original totals",
+  async (ctx: SettingsWorld) => {
+    const words = await paneWords(ctx);
+    expect(words).toContain("OpenCode 4.33K tokens · 4.30K in · 30 out");
+    expect(words).toContain("$0.88 estimated");
+    expect(words).toContain("deepseek-v4 4.33K tokens · $0.88");
+  },
+);

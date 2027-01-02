@@ -36,9 +36,10 @@ defmodule HalC2.Test.Mc do
     # (`config :hal_c2, wsl:` stands in for its kernel), so it starts with neither.
     :persistent_term.erase({HalC2.Wsl, :host})
     :persistent_term.erase({HalC2.Wsl, :failed_at})
+    # Nor the identity of the scenario before it: it makes its own, or reads its home's.
+    :persistent_term.erase({HalC2.Environment, :id})
 
     unless is_binary(spec) do
-      :persistent_term.erase({HalC2.Environment, :id})
       :ok = HalC2.Application.prepare_files(Keyword.get(opts, :migration, []))
     end
 
@@ -130,6 +131,8 @@ defmodule HalC2.Test.Mc do
         ],
         do: ExUnit.Callbacks.stop_supervised(child)
 
+    # Held for the whole VM, which a restart ends.
+    HalC2.PullRequests.Identities.forget()
     mc
   end
 
@@ -1064,6 +1067,26 @@ defmodule HalC2.Test.Mc.World do
     end
   end
 
+  @doc """
+  Moves a project (`project/2`) to a copy of its folder, as a user who changes the folder
+  does, and returns the new one.
+  """
+  def move_project(context, title \\ nil) do
+    project = project(context, title)
+    moved = HalC2.Test.Mc.tmp_dir(context.mc, "moved")
+    File.cp_r!(project.root, moved)
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => project.id,
+        "workspaceRoot" => moved
+      })
+
+    await_row(project.id, &(&1["workspaceRoot"] == moved))
+    moved
+  end
+
   @doc "Creates an idle thread in `project` (a title, or nil for the only project)."
   def create_thread(context, title, project \\ nil, fields \\ %{}) do
     id = fields["threadId"] || "th-#{slug(title)}-#{System.unique_integer([:positive])}"
@@ -1378,6 +1401,7 @@ defmodule HalC2.Test.Mc.World do
     )
 
     put_env("ANDROID_HOME", sdk)
+    put_env("SERVE_EMU_FFMPEG", Path.join(support, "fake_ffmpeg.sh"))
     Mc.ensure(HalC2.Settings)
     context
   end

@@ -166,4 +166,15 @@ defmodule HalC2.ModelRefreshTest do
 
     assert_receive :tick, 5_000
   end
+
+  test "an upgrade replaces read and check funs of the old code with the defaults" do
+    old = %{
+      read: fn _, _ -> :ok end,
+      sign_ins: %{check: fn -> :ok end, task: nil},
+      manifest: nil
+    }
+
+    assert {:ok, %{read: nil, sign_ins: %{check: nil}}} =
+             ModelRefresh.code_change(nil, old, [])
+  end
 end

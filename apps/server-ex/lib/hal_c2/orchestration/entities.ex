@@ -229,9 +229,23 @@ defmodule HalC2.Orchestration.Entities do
 
   @doc """
   `thread` (its entity or sidebar row) with the interaction mode `run` works in: the one
-  its message was sent in, else the thread's.
+  its message was sent in or, once it began, the thread's as it did. A run still to begin
+  whose message named none follows the thread.
   """
   def in_run(thread, run), do: Map.merge(thread, Map.take(run || %{}, ["interactionMode"]))
+
+  @doc """
+  `thread` with `fields`. A title or a request for one among them puts the last failed
+  request (`titleFailed`) behind it.
+  """
+  def with_title(thread, fields) do
+    settled? = Map.has_key?(fields, "title") or Map.has_key?(fields, "titleRegeneration")
+    thread = if settled?, do: Map.delete(thread, "titleFailed"), else: thread
+    Map.merge(thread, fields)
+  end
+
+  @doc "`run` without a mode of its own: it follows the thread's until it begins (again)."
+  def modeless(run), do: Map.drop(run, ["interactionMode", "interactionModeFromThread"])
 
   def run(ids, ordinal, model_selection, at) do
     %{

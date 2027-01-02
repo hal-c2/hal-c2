@@ -5,6 +5,7 @@ export {
   readSettledThreads,
   type SettledAsk,
   mcStream,
+  peerShell,
   request,
   runStream,
   subscribe,

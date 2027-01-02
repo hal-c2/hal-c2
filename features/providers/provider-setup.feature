@@ -606,7 +606,9 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #24655: a second Install pressed before the first had started got the first one's
   # answer, so it looked started while nothing installed, and showed the first one's error.
-  @backlog @shared @plugin-antigravity
+  # Client-only: it is about whose answer a client shows. An MC has one Antigravity runtime for
+  # all its instances and installs it once, so the feature's @mc keeps @backlog-mc.
+  @backlog-mc @backlog-desktop @backlog-mobile @shared @plugin-antigravity
   Scenario: Installing two provider instances at once starts both
     Given the Antigravity instances "work" and "personal" are not installed
     When the user installs "work" and then "personal" before "work" has started

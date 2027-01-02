@@ -42,6 +42,6 @@
   {"lib/hal_c2/text_generation.ex", [acp_collect: :wait, pi_settled: :wait]},
   {"lib/hal_c2/upgrade.ex", [await_pruned: :wait, start_prune: :wait]},
   {"lib/hal_c2/web/socket.ex", [watch: :wait]},
-  {"lib/hal_c2/worktree_setup.ex", [collect: :loop, stop_naming: :wait]},
+  {"lib/hal_c2/worktree_setup.ex", [collect: :loop]},
   {"lib/mix/tasks/hal_c2.server.ex", [run: :wait]}
 ]

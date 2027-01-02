@@ -1,7 +1,8 @@
 defmodule HalC2.PullRequests.ViewedMarks do
   @moduledoc """
   The files a reader marked viewed, kept in this environment for a host that keeps none
-  of its own (GitLab): `pullRequests.filesViewed` and `pullRequests.setFilesViewed`.
+  of its own (GitLab) or none its API tells of (Bitbucket): `pullRequests.filesViewed` and
+  `pullRequests.setFilesViewed`.
 
   A mark is one `meta` row per file, keyed by provider, host, repository, number and
   reader, so the same repository on another install, or another account, has marks of
@@ -17,26 +18,42 @@ defmodule HalC2.PullRequests.ViewedMarks do
   costs the marks their staleness, not the marks. Unmarking deletes the row, and a batch
   of marks is written in one transaction, so all of it lands or none does. A merge
   request's marks go once a listing, a preview or its detail shows it closed or merged.
+
+  The versions GitLab named are remembered for the commit last asked about, as no commit
+  changes them, so a run of marks does not ask for them again: of the 1000 files asked
+  about most recently, in `HalC2.PullRequests.Reads`, which forgets them with the head
+  they were read at. Bitbucket's are read with the pull request's whole patch
+  (`HalC2.PullRequests.Bitbucket.versions/4`), so all of them are remembered at once.
   """
 
-  alias HalC2.PullRequests.{Hosts, Identities, SeenCommit}
+  alias HalC2.PullRequests.{Bitbucket, Hosts, Identities, Reads, SeenCommit}
   alias HalC2.SourceControl.Cli
   alias HalC2.Store
   require Logger
 
   @max_marks 500
+  @max_versions 1000
+  # How long remembered versions go unasked before they are read again.
+  @versions_ttl 600_000
   @paths_per_request 100
   @timeout 30_000
   @unreachable "This environment could not reach its record of which files you have seen."
 
-  @doc "The reader's marks in `project`'s change request `number` (`PullRequestFilesViewedResult`)."
-  def files_viewed(project, number) do
+  @doc "Whether marks on a host of kind `kind` are kept here."
+  def keeps?(kind), do: kind in ["gitlab", "bitbucket"]
+
+  @doc """
+  The reader's marks in `project`'s change request `number` (`PullRequestFilesViewedResult`).
+  `memory` is `{key, now}`, the `HalC2.PullRequests.Reads` key its files' versions are
+  remembered under and the time there; with a nil key nothing is remembered.
+  """
+  def files_viewed(project, number, memory \\ {nil, 0}) do
     with {:ok, viewer} <- viewer(project),
          {:ok, marks} <- marks(prefix(project, number, viewer)) do
       shown = marks |> Enum.sort() |> Enum.take(@max_marks)
 
       revisions =
-        case revisions(project, number, Enum.map(shown, &elem(&1, 0))) do
+        case revisions(project, number, Enum.map(shown, &elem(&1, 0)), nil, memory) do
           {:ok, revisions} ->
             revisions
 
@@ -62,15 +79,15 @@ defmodule HalC2.PullRequests.ViewedMarks do
   @doc """
   Marks each of `files` (`%{"path", "viewed"}`) viewed at the version the commit `seen` has
   of it, or without one the head has now, or forgets its mark. `:ok`, or `{:error, {reason,
-  detail}}`. A file GitLab gives no version for at `seen` is not marked, as nothing would
-  ever show it changed; the rest of the batch is.
+  detail}}`. A file the host gives no version for at `seen` is not marked, as nothing would
+  ever show it changed; the rest of the batch is. `memory` is `files_viewed/3`'s.
   """
-  def set_files_viewed(project, number, files, seen \\ nil) do
+  def set_files_viewed(project, number, files, seen \\ nil, memory \\ {nil, 0}) do
     with {:ok, viewer} <- viewer(project) do
       cleared = for %{"viewed" => true, "path" => path} <- files, do: path
 
       {revisions, unread} =
-        case revisions(project, number, cleared, seen) do
+        case revisions(project, number, cleared, seen, memory) do
           {:ok, revisions} ->
             {revisions, nil}
 
@@ -101,7 +118,7 @@ defmodule HalC2.PullRequests.ViewedMarks do
           true ->
             {:error,
              {:failed,
-              "GitLab did not say what that commit has, so #{SeenCommit.unmarked(unmarked)}."}}
+              "#{host_name(project)} did not say what that commit has, so #{SeenCommit.unmarked(unmarked)}."}}
         end
       end
     end
@@ -178,16 +195,30 @@ defmodule HalC2.PullRequests.ViewedMarks do
     {:error, {:failed, @unreachable}}
   end
 
-  # The signed-in GitLab account, or `""` when the host does not name one, believed for
+  defp host_name(%{kind: "bitbucket"}), do: "Bitbucket"
+  defp host_name(_project), do: "GitLab"
+
+  # The signed-in account, or `""` when the host does not name one, believed for
   # as long as `HalC2.PullRequests.Identities` holds it.
   defp viewer(project) do
-    Identities.believed("gitlab", project.host, Hosts.credential(project), fn ->
-      case glab(project, ["api", "user"]) do
-        {:ok, %{"username" => login}} when is_binary(login) and login != "" -> {:ok, login}
-        {:ok, _} -> {:ok, ""}
-        error -> error
+    credential =
+      case project do
+        %{account: account} -> account && elem(account, 0)
+        %{kind: "bitbucket"} -> HalC2.SourceControl.bitbucket_credential(project.host)
+        _ -> Hosts.credential(project)
       end
-    end)
+
+    Identities.believed(project.kind, project.host, credential, fn -> account(project) end)
+  end
+
+  defp account(%{kind: "bitbucket"} = project), do: Bitbucket.account(project)
+
+  defp account(project) do
+    case glab(project, ["api", "user"]) do
+      {:ok, %{"username" => login}} when is_binary(login) and login != "" -> {:ok, login}
+      {:ok, _} -> {:ok, ""}
+      error -> error
+    end
   end
 
   # The version the commit `seen`, or without one the change request's head, has of each of
@@ -195,26 +226,82 @@ defmodule HalC2.PullRequests.ViewedMarks do
   # leaves its paths out: it says nothing about them, and reading them as deleted would flag
   # every mark as changed. A commit GitLab does not have is answered like one without the
   # files, so marks made at it read as changed while the head has them.
-  defp revisions(project, number, paths, seen \\ nil)
-  defp revisions(_project, _number, [], _seen), do: {:ok, %{}}
+  defp revisions(_project, _number, [], _seen, _memory), do: {:ok, %{}}
 
-  defp revisions(project, number, paths, seen) do
-    with {:ok, commit} <- if(seen, do: {:ok, seen}, else: head(project, number)) do
-      paths
-      |> Enum.chunk_every(@paths_per_request)
-      |> Enum.reduce_while({:ok, %{}}, fn batch, {:ok, acc} ->
-        case blobs(project, commit, batch) do
-          {:ok, nil} ->
-            {:cont, {:ok, acc}}
+  # A file the patch leaves out is one the pull request no longer changes. At another commit
+  # than the head's, which is all there is a patch of, nothing is known of any.
+  defp revisions(%{kind: "bitbucket"} = project, number, paths, seen, {key, now}) do
+    token = Reads.token()
 
-          {:ok, found} ->
-            {:cont, {:ok, Enum.reduce(batch, acc, &Map.put(&2, &1, Map.get(found, &1, "")))}}
+    known =
+      case key && Reads.last_good(key, now, @versions_ttl) do
+        {:ok, known, _at} -> known
+        nil -> nil
+      end
 
-          error ->
-            {:halt, error}
-        end
-      end)
+    with {:ok, {commit, versions} = read} <- Bitbucket.versions(project, number, seen, known) do
+      if key && read != known, do: Reads.put(key, now, read, token)
+
+      if seen == nil or String.starts_with?(seen, String.downcase(commit)),
+        do: {:ok, Map.new(paths, &{&1, Map.get(versions, &1, "")})},
+        else: {:ok, %{}}
     end
+  end
+
+  defp revisions(project, number, paths, seen, memory) do
+    token = Reads.token()
+
+    with {:ok, commit} <- if(seen, do: {:ok, seen}, else: head(project, number)),
+         remembered = remembered(memory, commit),
+         known = remembered |> Map.new() |> Map.take(paths),
+         {:ok, read} <- read_revisions(project, commit, paths -- Map.keys(known)) do
+      revisions = Map.merge(known, read)
+      remember(memory, commit, paths, revisions, remembered, token)
+      {:ok, revisions}
+    end
+  end
+
+  defp read_revisions(project, commit, paths) do
+    paths
+    |> Enum.chunk_every(@paths_per_request)
+    |> Enum.reduce_while({:ok, %{}}, fn batch, {:ok, acc} ->
+      case blobs(project, commit, batch) do
+        {:ok, nil} ->
+          {:cont, {:ok, acc}}
+
+        {:ok, found} ->
+          {:cont, {:ok, Enum.reduce(batch, acc, &Map.put(&2, &1, Map.get(found, &1, "")))}}
+
+        error ->
+          {:halt, error}
+      end
+    end)
+  end
+
+  # `[{path, blob id}]` at `commit`, the file asked about last first.
+  defp remembered({nil, _now}, _commit), do: []
+
+  defp remembered({key, now}, commit) do
+    case Reads.last_good(key, now, @versions_ttl) do
+      {:ok, {^commit, versions}, _at} -> versions
+      _ -> []
+    end
+  end
+
+  # Only a version is kept. A file the commit was said not to have (`""`) is asked about each
+  # time, as GitLab says the same of a commit it does not have yet, and so is one GitLab did
+  # not answer about, which `revisions` leaves out.
+  defp remember({nil, _now}, _commit, _paths, _revisions, _before, _token), do: :ok
+
+  defp remember({key, now}, commit, paths, revisions, before, token) do
+    asked =
+      for path <- Enum.reverse(paths),
+          oid = Map.get(revisions, path, ""),
+          oid != "",
+          do: {path, oid}
+
+    versions = (asked ++ before) |> Enum.uniq_by(&elem(&1, 0)) |> Enum.take(@max_versions)
+    Reads.put(key, now, {commit, versions}, token)
   end
 
   # The head the change request's diff is drawn from, not wherever its branch is now.

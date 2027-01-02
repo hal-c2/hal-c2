@@ -829,6 +829,49 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
     context
   end
 
+  # The source works on after the fork, so a title that read the source would show it.
+  step "a fork has inherited messages and no follow-up yet", context do
+    context
+    |> fork_writer()
+    |> World.create_thread("Sidebar re-renders")
+    |> turn("Sidebar re-renders", "say Memoize the sidebar rows")
+    |> World.fork_thread("Sidebar re-renders", "the fork")
+    |> turn("Sidebar re-renders", "say Sidebar work the fork never saw")
+  end
+
+  step "the user regenerates its title", context do
+    regenerate_fork_title(context)
+  end
+
+  step "the title uses the conversation up to the fork point", context do
+    assert prompt(context) =~ "USER:\nsay Memoize the sidebar rows"
+    assert prompt(context) =~ "ASSISTANT:\nMemoize the sidebar rows"
+    refute prompt(context) =~ "never saw"
+    context
+  end
+
+  step "the project {string} has a thread about source mode and patches",
+       %{args: [project]} = context do
+    context
+    |> World.providers()
+    |> World.text_writers([:codex], %{"title" => "Fix #{project} source mode patches"})
+    |> World.create_project(project)
+    |> World.create_thread("Patches", project)
+    |> turn("Patches", "say Source mode drops the patches in #{project}")
+  end
+
+  step "the thread's title is generated", context do
+    regenerate_title(context, "Patches", "Fix source mode patches")
+  end
+
+  # The step before waited for the whole title, "Fix source mode patches".
+  step "the title does not contain {string}", %{args: [name]} = context do
+    title = HalC2.StreamState.get(World.state(context, "Patches"), "thread")
+    refute title[World.thread_id(context, "Patches")]["title"] =~ name
+    assert prompt(context) =~ "The project is called #{JSON.encode!(name)}"
+    context
+  end
+
   step "{string} rolled a turn back and cancelled a queued message", %{args: [title]} = context do
     context =
       context
@@ -881,22 +924,7 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
   end
 
   step "a title is generated for the fork", context do
-    id = World.thread_id(context, "the fork")
-
-    {:ok, _} =
-      HalC2.Orchestration.dispatch(%{
-        "type" => "thread.metadata.update",
-        "commandId" => "cmd-fork-title",
-        "threadId" => id,
-        "regenerateTitle" => true
-      })
-
-    World.await_state(context, "the fork", fn state ->
-      thread = HalC2.StreamState.get(state, "thread")[id]
-      thread["title"] == "Mobile sidebar re-renders" and thread["titleRegeneration"] == nil
-    end)
-
-    context
+    regenerate_fork_title(context)
   end
 
   step "the writer is given the source's title and its messages up to the fork point, across forks of forks",
@@ -944,6 +972,29 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
 
   defp turn(context, thread, text) do
     assert %{"status" => "completed"} = World.finish_turn(context, thread, text)
+    context
+  end
+
+  defp regenerate_fork_title(context),
+    do: regenerate_title(context, "the fork", "Mobile sidebar re-renders")
+
+  # Regenerates the title of `thread` as a client asks for it, and waits for `title`.
+  defp regenerate_title(context, thread, title) do
+    id = World.thread_id(context, thread)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "commandId" => "cmd-title-#{id}",
+        "threadId" => id,
+        "regenerateTitle" => true
+      })
+
+    World.await_state(context, thread, fn state ->
+      thread = HalC2.StreamState.get(state, "thread")[id]
+      thread["title"] == title and thread["titleRegeneration"] == nil
+    end)
+
     context
   end
 
@@ -2376,10 +2427,11 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
 
   defp linking(context, link) do
     url = Map.fetch!(@links, link)
-    context = github(context, [%{"args" => ["repos/acme"], "stdout" => %{"title" => "T"}}])
-    glab = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "glab"), "glab")
-    File.ln_s!(@fake_gh, glab)
-    World.put_app_env(:glab_command, glab)
+
+    context =
+      context
+      |> github([%{"args" => ["repos/acme"], "stdout" => %{"title" => "T"}}])
+      |> gitlab()
 
     rules = [
       %{
@@ -2828,15 +2880,23 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
 
   # A pull request's text as the "Create PR" action asks for it. A project whose remote is on
   # another host (`context.forge`, its URL) pushes to a local bare repository but names the
-  # host in its URL, and `gh` is the fake: the host kind reaches the template the real way.
+  # host in its URL, and `gh` and `glab` are the fakes, of a host with no request open for
+  # the branch: the host kind reaches the template the real way.
   defp pull_request(%{forge: url} = context) do
     extra = Map.get(context, :git_extra, %{})
+    shop = %{"id" => 10, "path_with_namespace" => "acme/shop"}
+    opened = %{"iid" => 7, "web_url" => "https://gitlab.com/acme/shop/-/merge_requests/7"}
 
     context =
-      github(context, [
+      context
+      |> github([
         %{"args" => ["pr list"], "stdout" => "[]"},
-        %{"args" => ["pr create"], "stdout" => "https://example.test/acme/shop/pull/7\n"}
+        %{"args" => ["pr create"], "stdout" => "https://example.test/acme/shop/pull/7\n"},
+        %{"cmd" => "glab", "args" => ["projects/acme%2Fshop"], "stdout" => shop},
+        %{"cmd" => "glab", "args" => ["merge_requests?state=opened"], "stdout" => []},
+        %{"cmd" => "glab", "args" => ["--method POST"], "stdout" => opened}
       ])
+      |> gitlab()
 
     root = root(context)
     bare = HalC2.Test.Mc.tmp_dir(context.mc, "remote")
@@ -3160,6 +3220,16 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
     end)
 
     Map.put(context, :gh_log, log)
+  end
+
+  # `glab` answers from the rules of `github/2` that name it, signed in nowhere.
+  defp gitlab(context) do
+    dir = HalC2.Test.Mc.tmp_dir(context.mc, "glab")
+    glab = Path.join(dir, "glab")
+    File.ln_s!(@fake_gh, glab)
+    World.put_os_env("GLAB_CONFIG_DIR", dir)
+    World.put_app_env(:glab_command, glab)
+    context
   end
 
   defp gh_endpoints(context) do

@@ -56,8 +56,8 @@ export interface SpaceEdits {
    * again for a text that turned out to have landed.
    */
   readonly add: (typed: SpaceSaving, add: () => Promise<unknown>) => void;
-  /** A block or slide as last stored or answered, whichever is newer. */
-  readonly latest: <T extends SpacePart>(part: T) => T;
+  /** A block or slide as last stored or answered, whichever is newer: of the open Space, or `spaceId`. */
+  readonly latest: <T extends SpacePart>(part: T, spaceId?: string | null) => T;
   readonly drop: (id: string) => void;
   /** The drafts of a Space, but for those the MC turned out to have. */
   readonly drafts: (machineId: string | null, spaceId: string) => ReadonlyArray<SpaceDraft>;
@@ -75,8 +75,8 @@ const newer = (a: SpacePart, b: SpacePart) =>
 
 export function createSpaceEdits(options: {
   readonly call: (machineId: string | null, method: string, payload: unknown) => Promise<unknown>;
-  /** The block or slide as the open Space's stream holds it; undefined when it has none. */
-  readonly stored: (id: string) => SpacePart | undefined;
+  /** The block or slide as the Space's stream holds it; undefined when it has none, or is not open. */
+  readonly stored: (id: string, spaceId: string | null) => SpacePart | undefined;
   /** What is on the page or deck `typed` is for; undefined while this client can't tell. */
   readonly things: (typed: SpaceTyped) => ReadonlyArray<SpacePart | SpaceComment> | undefined;
   /** The open Space, whose blocks `change` changes. */
@@ -89,6 +89,8 @@ export function createSpaceEdits(options: {
   readonly changed: () => void;
 }): SpaceEdits {
   const { store } = options;
+  // Both by Space and id: a block of another machine's may have the id of one here.
+  const partKey = (spaceId: string | null, id: string) => JSON.stringify([spaceId, id]);
   const tails = new Map<string, Promise<unknown>>();
   // The last reply for a block, until the stream has caught up with it.
   const replied = new Map<string, SpacePart>();
@@ -96,11 +98,12 @@ export function createSpaceEdits(options: {
   // one that was refused, when the client closes. `kept` is on this device's disk.
   const typed = new Map<string, { draft: SpaceDraft; sending: boolean; kept: boolean }>();
 
-  const latest = <T extends SpacePart>(part: T): T => {
-    const stored = (options.stored(part.id) as T | undefined) ?? part;
-    const reply = replied.get(part.id) as T | undefined;
+  const latest = <T extends SpacePart>(part: T, spaceId = options.space().spaceId): T => {
+    const key = partKey(spaceId, part.id);
+    const stored = (options.stored(part.id, spaceId) as T | undefined) ?? part;
+    const reply = replied.get(key) as T | undefined;
     if (reply && newer(reply, stored)) return reply;
-    replied.delete(part.id);
+    replied.delete(key);
     return stored;
   };
 
@@ -170,12 +173,12 @@ export function createSpaceEdits(options: {
   };
 
   /** Runs one change behind those to the same thing; resolves to why it was refused. */
-  const queue = (id: string, run: () => Promise<string | null>): Promise<string | null> => {
-    const before = tails.get(id);
+  const queue = (key: string, run: () => Promise<string | null>): Promise<string | null> => {
+    const before = tails.get(key);
     const tail = before ? before.then(run) : run();
-    tails.set(id, tail);
+    tails.set(key, tail);
     void tail.then(() => {
-      if (tails.get(id) === tail) tails.delete(id);
+      if (tails.get(key) === tail) tails.delete(key);
     });
     return tail;
   };
@@ -183,7 +186,7 @@ export function createSpaceEdits(options: {
   const write = async (
     machineId: string | null,
     target: object,
-    id: string,
+    key: string,
     change: SpaceBlockChange,
   ): Promise<string | null> => {
     if (typeof change === "string") return change;
@@ -191,7 +194,7 @@ export function createSpaceEdits(options: {
       const payload = { ...target, ...change.input };
       const reply = (await options.call(machineId, change.method, payload)) as Reply;
       const part = reply?.block ?? reply?.slide;
-      if (part) replied.set(id, part);
+      if (part) replied.set(key, part);
       return null;
     } catch (error) {
       return options.reason(error);
@@ -211,8 +214,9 @@ export function createSpaceEdits(options: {
   return {
     change: async (block, make, { machineId, spaceId } = options.space()) => {
       const target = { spaceId, blockId: block.id };
-      const why = await queue(block.id, () =>
-        write(machineId, target, block.id, make(latest(block))),
+      const key = partKey(spaceId, block.id);
+      const why = await queue(key, () =>
+        write(machineId, target, key, make(latest(block, spaceId))),
       );
       if (why !== null) options.refused(why);
       return why === null;
@@ -222,10 +226,11 @@ export function createSpaceEdits(options: {
       const id = blockId ?? "";
       const slide = field.type === "title" || field.type === "body";
       const target = { spaceId, ...(slide ? { slideId: id } : { blockId: id }) };
+      const key = partKey(spaceId, id);
       send(saving, () =>
-        queue(id, () => {
-          const now = shown ? latest(shown) : options.stored(id);
-          return write(machineId, target, id, fieldChange(field, text, now));
+        queue(key, () => {
+          const now = shown ? latest(shown, spaceId) : options.stored(id, spaceId);
+          return write(machineId, target, key, fieldChange(field, text, now));
         }),
       );
     },
@@ -258,7 +263,7 @@ export function createSpaceEdits(options: {
         if (draft.machineId !== null && machineId !== null && draft.machineId !== machineId) {
           continue;
         }
-        const now = draft.blockId === null ? undefined : options.stored(draft.blockId);
+        const now = draft.blockId === null ? undefined : options.stored(draft.blockId, spaceId);
         if (hasLanded(draft.field, draft.text, now) || arrived(draft)) forget(draft.id);
         else here.push(draft);
       }

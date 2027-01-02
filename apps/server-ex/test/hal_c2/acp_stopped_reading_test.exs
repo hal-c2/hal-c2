@@ -42,6 +42,6 @@ defmodule HalC2.Acp.StoppedReadingTest do
 
     Acp.follow_up(ctx, "Acme", "hello")
     assert [_, _, %{"status" => "completed"}] = Acp.await_runs(thread, 3)
-    assert length(Acp.launches(ctx, "acme")) == 2
+    assert length(Acp.session_launches(ctx, "acme")) == 2
   end
 end

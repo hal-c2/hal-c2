@@ -101,7 +101,8 @@ Window {
             id: bodyRow
             objectName: "body"
             visible: !win.pluginPageShown
-            flexDirection: "row"
+            // A thread stays to the left of its side chat, whichever of the two has the prompt.
+            flexDirection: win.layout.rightPanel.before ? "row-reverse" : "row"
             flexGrow: 1
             flexShrink: 1
 

@@ -16,6 +16,7 @@ import { formatAssistantCitationLink, onlyCitations } from "../citation.ts";
 import type { ComposerImageAttachment } from "../composerAttachments.ts";
 import { withFileLinks, withoutFileLinks } from "../fileMentions.ts";
 import { promptAfter } from "../rewind.ts";
+import { threadReference } from "../threadLinks.ts";
 
 // What a prompt holds before it is sent, and how drafts join, load from a queued message
 // and go out again. Pure: `composerState.ts` keeps them per thread.
@@ -168,6 +169,12 @@ export function withoutAttachment(draft: Draft, id?: string): Draft {
   };
 }
 
+/** The threads a draft references that are not on `machine`, whose agent reads only its own. */
+export const threadsElsewhere = (draft: DraftContent, machine: string | null) =>
+  (draft.contexts ?? []).flatMap((record) =>
+    record.kind === "thread" && record.environmentId !== machine ? [record] : [],
+  );
+
 export interface DraftMessage {
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment | UploadChatImageAttachment>;
@@ -179,13 +186,19 @@ export interface DraftMessage {
  * reference link, after what was typed; the record itself (the terminal output, the diff
  * lines and the note) rides on the message. A quoted reply is only a link, which holds all
  * of it (the desktop's way), and so is a picked file. `uploaded` are the draft's files as the MC has them.
+ * A thread that is not on `machine`, where the message goes, is only its link too: an MC
+ * from before it could read other machines' threads would send the agent on a search.
  */
 export function messageOf(
   draft: DraftContent,
   uploaded: ReadonlyArray<ChatAttachment> = [],
+  machine?: string | null,
 ): DraftMessage {
   const typed = withFileLinks(draft.text.trim(), draft.references);
-  const contexts = draft.contexts ?? [];
+  const elsewhere = machine === undefined ? [] : threadsElsewhere(draft, machine);
+  const contexts = (draft.contexts ?? []).filter(
+    (record) => !elsewhere.some((away) => away === record),
+  );
   const inText = new Set(
     draft.linked?.length ? collectComposerContextReferences(typed).map((l) => l.contextId) : [],
   );
@@ -200,6 +213,11 @@ export function messageOf(
   return {
     text: [
       typed,
+      elsewhere
+        .map(({ title, environmentId, threadId }) =>
+          threadReference(title, environmentId, threadId),
+        )
+        .join(" "),
       contexts.map((record) => formatComposerContextReference(record)).join(" "),
       (draft.citations ?? []).map((c) => formatAssistantCitationLink(c.citation)).join(" "),
     ]

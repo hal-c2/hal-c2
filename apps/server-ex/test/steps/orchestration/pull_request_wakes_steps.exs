@@ -517,16 +517,23 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     context |> link(thread, pr) |> read()
   end
 
-  # The turn ends after every change so far, so what the agent posted falls within it.
+  # The turn ends after every change so far, so what the agent posted falls within it. After
+  # a Force stop it is what the stop did.
   step "the turn of {string} ends", %{args: [thread]} = context do
-    {context, at} = tick(context)
+    case context do
+      %{working: run} ->
+        {context, at} = tick(context)
 
-    context
-    |> World.put_entity(thread, "run", context.working, %{
-      "s" => %{"status" => "completed", "completedAt" => at}
-    })
-    |> Map.delete(:working)
-    |> check()
+        context
+        |> World.put_entity(thread, "run", run, %{
+          "s" => %{"status" => "completed", "completedAt" => at}
+        })
+        |> Map.delete(:working)
+        |> check()
+
+      _ ->
+        HalC2.Steps.Orchestration.RunsForceStopPlugin.turn_ended(context, thread)
+    end
   end
 
   # The owner's comment already woke the thread once, and that wake was counted.

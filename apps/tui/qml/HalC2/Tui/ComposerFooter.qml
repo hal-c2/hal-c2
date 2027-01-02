@@ -90,6 +90,15 @@ Item {
         height: 1
         flexShrink: 0
         Item { flexGrow: 1 }
+        // A long idle Claude thread compacts before this message, or keeps its history.
+        Text {
+            objectName: "composerCompactFirst"
+            visible: footer.composer.footer.compact !== null
+            flexShrink: 0
+            text: footer.composer.footer.compact || ""
+            onMouseDown: Shell.dispatch("composer.compactFirst.toggle")
+        }
+        Text { visible: footer.composer.footer.compact !== null; flexShrink: 0; text: " │ "; color: Theme.colors.faint }
         Text {
             objectName: "composerPrimaryAction"
             flexShrink: 0

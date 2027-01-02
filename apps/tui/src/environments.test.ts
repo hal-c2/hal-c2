@@ -5,15 +5,18 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { type FakeMc, type FakeMcOptions, startFakeMc } from "../features/support/fakeMc.ts";
-import { createEnvironments } from "./environments.ts";
+import { createEnvironments, savedAddresses } from "./environments.ts";
 import {
   connectRemoteMc,
   EnvironmentError,
   findLocalMc,
+  forgetSessions,
+  learnRoutes,
   type McTarget,
   pairWithEnvironment,
   readSavedSessions,
   resumeSession,
+  savedRoutes,
 } from "./mcDiscovery.ts";
 
 const TOKEN = "K7QX2MRP9TWD";
@@ -382,5 +385,290 @@ describe("the known environments", () => {
     expect(error.message).toContain("another environment, attic");
     expect(other.tokenExchanges).toBe(0);
     expect(Object.keys(readSavedSessions(credentialsPath()))).toEqual([far.origin]);
+  });
+});
+
+describe("the addresses an environment reports", () => {
+  const LAN = "192.168.1.20:3780";
+  const MOVED = "192.168.1.30:3780";
+  const TAILNET = "100.101.1.2:3780";
+  const lan = (host: string) => ({ kind: "lan", httpBaseUrl: `http://${host}` }) as const;
+  const tailnet = (host: string) => ({ kind: "tailnet", httpBaseUrl: `http://${host}` }) as const;
+  const origins = (id = "env-work", on = true) =>
+    savedRoutes(credentialsPath(), id, () => on).map(({ origin }) => origin);
+
+  /** Paired with an environment at `host`, whose addresses all lead to `fake` where `hosts` says. */
+  const pairedAt = async (host: string, options: FakeMcOptions = {}) => {
+    const fake = mc({ environmentId: "env-work", label: "work", ...options });
+    const hosts = new Map([[host, fake]]);
+    const asked: string[] = [];
+    const io = {
+      timeoutMs: 1_000,
+      fetch: ((input, init) => {
+        const request = new Request(input, init);
+        const url = new URL(request.url);
+        const at = hosts.get(url.host);
+        asked.push(url.origin);
+        if (!at) return failingWith("ECONNREFUSED")(input, init);
+        url.host = new URL(at.origin).host;
+        return fetch(new Request(url, request));
+      }) as typeof fetch,
+    };
+    const target = await pairWithEnvironment({
+      pair: { pairingUrl: `http://${host}/pair#token=${TOKEN}` },
+      credentialsPath: credentialsPath(),
+      ...io,
+    });
+    const over = { paired: target.origin, bearerToken: target.bearerToken };
+    const environments = createEnvironments({
+      dirs: { state: NodePath.join(root, "state"), data: NodePath.join(root, "data") },
+      credentialsPath: credentialsPath(),
+      current: () => ({ ...target, origin: "http://127.0.0.1:1", environmentId: "env-desk" }),
+      open: () => {},
+      thisMachineId: async () => null,
+      onTailnet: () => true,
+      ...io,
+    });
+    asked.length = 0;
+    return { fake, hosts, asked, target, over, environments };
+  };
+
+  it("replace the ones it reported before, and never a paired one", async () => {
+    const { over } = await pairedAt(LAN);
+    learnRoutes(credentialsPath(), over, [lan(LAN), lan(MOVED), tailnet(TAILNET)]);
+    expect(origins()).toEqual([`http://${LAN}`, `http://${MOVED}`, `http://${TAILNET}`]);
+    learnRoutes(credentialsPath(), over, [tailnet(TAILNET)]);
+    expect(origins()).toEqual([`http://${LAN}`, `http://${TAILNET}`]);
+    learnRoutes(credentialsPath(), over, []);
+    expect(origins()).toEqual([`http://${LAN}`]);
+    expect(NodeFS.statSync(credentialsPath()).mode & 0o777).toBe(0o600);
+  });
+
+  it("are kept over a sign-in, dropped by a new pairing's environment and gone with the session", async () => {
+    const { over, fake, environments } = await pairedAt(LAN);
+    learnRoutes(credentialsPath(), over, [lan(MOVED)]);
+    expect(await environments.reach("env-work")).toMatchObject({ origin: `http://${LAN}` });
+    expect(origins()).toEqual([`http://${LAN}`, `http://${MOVED}`]);
+    fake.stop();
+    forgetSessions(credentialsPath(), [`http://${LAN}`]);
+    expect(origins()).toEqual([]);
+  });
+
+  it("are not taken over a session that was replaced, or more than a few of them", async () => {
+    const { over } = await pairedAt(LAN);
+    learnRoutes(credentialsPath(), { ...over, bearerToken: "older" }, [lan(MOVED)]);
+    expect(origins()).toEqual([`http://${LAN}`]);
+    const many = Array.from({ length: 50 }, (_, at) => lan(`192.168.2.${at + 1}:3780`));
+    learnRoutes(credentialsPath(), over, many);
+    expect(origins()).toHaveLength(9);
+  });
+
+  it("on the tailnet are only used while this machine is on one", async () => {
+    const { over } = await pairedAt(LAN);
+    learnRoutes(credentialsPath(), over, [tailnet(TAILNET)]);
+    expect(origins("env-work", false)).toEqual([`http://${LAN}`]);
+    expect(origins("env-work", true)).toContain(`http://${TAILNET}`);
+  });
+
+  it("are judged again when read: one written into the file by hand gets no session", async () => {
+    const { target } = await pairedAt("127.0.0.1:3780");
+    const saved = JSON.parse(NodeFS.readFileSync(credentialsPath(), "utf8"));
+    saved.sessions[target.origin].learned = [
+      { origin: `http://${MOVED}`, kind: "lan" },
+      { origin: "http://203.0.113.7:3780", kind: "lan" },
+      { origin: "https://example.com", kind: "tailnet" },
+    ];
+    NodeFS.writeFileSync(credentialsPath(), JSON.stringify(saved));
+    expect(origins()).toEqual([target.origin]);
+  });
+
+  it("reach it where the paired one no longer does, with the session of that pairing", async () => {
+    const { fake, hosts, over, environments } = await pairedAt(LAN);
+    learnRoutes(credentialsPath(), over, [lan(MOVED)]);
+    hosts.delete(LAN);
+    hosts.set(MOVED, fake);
+    expect(await environments.reach("env-work")).toMatchObject({
+      origin: `http://${MOVED}`,
+      lentBy: `http://${LAN}`,
+      bearerToken: over.bearerToken,
+    });
+    // What was paired stays what it was.
+    expect(Object.keys(readSavedSessions(credentialsPath()))).toEqual([`http://${LAN}`]);
+  });
+
+  it("get nothing when another environment answers there, or an MC this client cannot speak to", async () => {
+    for (const other of [{ environmentId: "another" }, { protocol: 99 }]) {
+      const { hosts, over, environments } = await pairedAt(LAN);
+      learnRoutes(credentialsPath(), over, [lan(MOVED)]);
+      const heard: string[] = [];
+      const stranger = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: (request) => {
+          heard.push(`${new URL(request.url).pathname} ${request.headers.get("authorization")}`);
+          return Response.json({
+            environmentId: "env-work",
+            label: "stranger",
+            platform: { os: "linux", arch: "x64" },
+            serverVersion: "0.0.0",
+            orchestrationProtocolVersion: 3,
+            capabilities: {},
+            ...other,
+            ...("protocol" in other ? { orchestrationProtocolVersion: other.protocol } : {}),
+          });
+        },
+      });
+      hosts.delete(LAN);
+      hosts.set(MOVED, { origin: `http://127.0.0.1:${stranger.port}` } as FakeMc);
+      await failure(environments.reach("env-work"));
+      expect(heard).toEqual(["/.well-known/hal-c2/environment null"]);
+      await stranger.stop(true);
+      forgetSessions(credentialsPath(), [`http://${LAN}`]);
+    }
+  });
+
+  it("are listed under their environment, and kept by a connection for the next time", async () => {
+    const { target, environments } = await pairedAt(LAN);
+    const addresses = savedAddresses(target, {
+      credentialsPath: credentialsPath(),
+      onTailnet: () => true,
+    });
+    addresses.onEndpoints!({ ...target, rank: 1 }, [lan(MOVED), tailnet(TAILNET)]);
+    expect(addresses.routes!().map(({ origin }) => origin)).toEqual(origins());
+    const listed = (await environments.list()).filter(({ key }) => key === "env-work");
+    expect(listed).toMatchObject([
+      {
+        origin: `http://${LAN}`,
+        learned: [
+          { origin: `http://${MOVED}`, kind: "lan" },
+          { origin: `http://${TAILNET}`, kind: "tailnet" },
+        ],
+      },
+    ]);
+    // One the session of an earlier pairing hears late changes nothing.
+    addresses.onEndpoints!({ ...target, bearerToken: "older", rank: 1 }, []);
+    expect(origins()).toHaveLength(3);
+    // This machine's own MC is reached with the token in its files, and nowhere else.
+    expect(
+      savedAddresses({ ...target, local: true }, { credentialsPath: credentialsPath() }),
+    ).toEqual({});
+  });
+});
+
+describe("a server that sends the client elsewhere", () => {
+  it("gets neither the pairing code nor the session taken along", async () => {
+    const heard: string[] = [];
+    const elsewhere = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (request) => {
+        heard.push(`${new URL(request.url).pathname} ${await request.text()}`);
+        return Response.json({});
+      },
+    });
+    const fake = mc({ environmentId: "env-work" });
+    const redirecting = ((input, init) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (url.pathname.startsWith("/.well-known/")) return fetch(request);
+      url.host = `127.0.0.1:${redirector.port}`;
+      return fetch(new Request(url, request), { redirect: init?.redirect ?? request.redirect });
+    }) as typeof fetch;
+    const redirector = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request) =>
+        Response.redirect(
+          `http://127.0.0.1:${elsewhere.port}${new URL(request.url).pathname}`,
+          307,
+        ),
+    });
+    const pair = { pair: { pairingUrl: linkTo(fake) }, credentialsPath: credentialsPath() };
+    const refusals = [await failure(pairWithEnvironment({ ...pair, fetch: redirecting }))];
+    await pairWithEnvironment(pair);
+    refusals.push(
+      await failure(
+        resumeSession({
+          origin: fake.origin,
+          credentialsPath: credentialsPath(),
+          fetch: redirecting,
+        }),
+      ),
+    );
+    expect(heard).toEqual([]);
+    for (const { message } of refusals) {
+      expect(message).toStartWith(`${fake.origin} redirects to another address`);
+    }
+    await Promise.all([redirector.stop(true), elsewhere.stop(true)]);
+  });
+});
+
+describe("two terminal clients on one file", () => {
+  const saved = (origin: string, bearerToken: string) => ({
+    [origin]: { bearerToken, environmentId: "env-work", pairedAt: "2026-12-28T09:00:00.000Z" },
+  });
+  const write = (sessions: object) => {
+    NodeFS.mkdirSync(NodePath.dirname(credentialsPath()), { recursive: true });
+    NodeFS.writeFileSync(credentialsPath(), JSON.stringify({ version: 1, sessions }));
+  };
+
+  it("keep each other's changes when they write at once", async () => {
+    const hosts = Array.from({ length: 6 }, (_, at) => `http://192.168.1.${at + 1}:3780`);
+    write(Object.assign({}, ...hosts.map((origin) => saved(origin, origin))));
+    const module = JSON.stringify(NodePath.join(import.meta.dir, "mcDiscovery.ts"));
+    const clients = hosts.map((origin, at) =>
+      Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `const { learnRoutes } = await import(${module});
+           for (let round = 0; round < 10; round++)
+             learnRoutes(process.argv[1], { paired: process.argv[2], bearerToken: process.argv[2] },
+               [{ kind: "lan", httpBaseUrl: "http://10.0." + round + ".${at}:3780" }]);`,
+          credentialsPath(),
+          origin,
+        ],
+        { env: { PATH: process.env.PATH, HOME: root }, stdout: "ignore", stderr: "inherit" },
+      ),
+    );
+    expect(await Promise.all(clients.map((client) => client.exited))).toEqual(hosts.map(() => 0));
+    const sessions = readSavedSessions(credentialsPath());
+    expect(hosts.map((origin) => sessions[origin]?.learned)).toEqual(
+      hosts.map((_, at) => [{ kind: "lan", origin: `http://10.0.9.${at}:3780` }]),
+    );
+    expect(NodeFS.readdirSync(NodePath.dirname(credentialsPath()))).toEqual(["credentials.json"]);
+  });
+
+  it("are not stopped by the lock of one that died", () => {
+    const origin = "http://192.168.1.20:3780";
+    write(saved(origin, "session"));
+    NodeFS.writeFileSync(`${credentialsPath()}.lock`, "");
+    forgetSessions(credentialsPath(), [origin]);
+    expect(readSavedSessions(credentialsPath())).toEqual({});
+    expect(NodeFS.existsSync(`${credentialsPath()}.lock`)).toBe(false);
+  });
+
+  it("do not bring back a session the other one forgot or replaced while it was checked", async () => {
+    const fake = mc({ environmentId: "env-work" });
+    await pairWithEnvironment({
+      pair: { pairingUrl: linkTo(fake) },
+      credentialsPath: credentialsPath(),
+    });
+    const replaced = saved(fake.origin, "of the other terminal");
+    for (const meanwhile of [{}, replaced]) {
+      const before = NodeFS.readFileSync(credentialsPath(), "utf8");
+      await resumeSession({
+        origin: fake.origin,
+        credentialsPath: credentialsPath(),
+        fetch: ((input, init) => {
+          if (new URL(new Request(input, init).url).pathname === "/api/auth/session") {
+            write(meanwhile);
+          }
+          return fetch(input, init);
+        }) as typeof fetch,
+      });
+      expect(readSavedSessions(credentialsPath())).toEqual(meanwhile as never);
+      NodeFS.writeFileSync(credentialsPath(), before);
+    }
   });
 });

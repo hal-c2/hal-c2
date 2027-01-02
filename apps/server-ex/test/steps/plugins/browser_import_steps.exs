@@ -190,6 +190,30 @@ defmodule HalC2.Steps.Plugins.BrowserImport do
 
   # --- helpers ---------------------------------------------------------------------------
 
+  @doc "The plugin on, Firefox with a cookie on the machine, and a \"Work\" profile to put it in."
+  def ready(context) do
+    context
+    |> step_profile("Work")
+    |> firefox_home([cookie("session", "value", ".example.com")])
+    |> install()
+  end
+
+  @doc "What the plugin answers `method`; `import` is of Firefox's cookies into \"Work\"."
+  def ask(context, method) do
+    World.call(context, "plugins.call", %{
+      "id" => @id,
+      "method" => method,
+      "input" => %{
+        "sourceId" => "firefox",
+        "sourceProfileDirectory" => context.firefox_profile,
+        "targetProfileId" => @work["id"]
+      }
+    })
+  end
+
+  @doc "The cookies the \"Work\" profile holds."
+  def imported, do: HalC2.BrowserProfiles.cookies(@work["id"])
+
   defp step_profile(context, name) do
     context = Fixtures.ensure(context)
     _ = name

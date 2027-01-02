@@ -116,9 +116,10 @@ the page and the file both change.
 An ask about the open page can start from the page's menu, the command palette, or a key. It
 keeps whatever you had written in the prompt, with `@agent` in front of it.
 
-On the desktop the command is `space.agent.focus`, listed as **Space: Ask an Agent About the
-Page**. It has no default key; bind one in **Settings › Keybindings**. In the terminal client,
-`A` on a page does the same.
+On the desktop the command is `space.agent.focus`, listed as **Space: Ask an Agent About the Page**.
+It has no default key; bind one in **Settings › Keybindings**. In the terminal client, `A` on a page
+does the same, and `A` on a slide deck asks about the deck. There `s` stops the agent, `o` opens its
+thread and `z` clears what the deck says about it.
 
 Search the Space, a page's links and a page's history have a palette entry and a key each on
 the desktop, listed in **Settings › Keybindings** and changeable there:
@@ -139,12 +140,18 @@ look at other Spaces meanwhile.
 
 In the terminal client, `.` on a block opens its menu: a heading's level, an alert's kind, code's
 language, and a table's cells, rows and columns. `Tab` and `Shift+Tab` indent and outdent a list
-item with what is nested under it, `w` copies a block, and `Enter` opens or closes a collapsed
-section. If a change to a block or a slide, or a comment, can't be saved, what you typed stays on the
-page or the deck, on this device, even after you close the terminal client: `e` tries again, `w`
-copies it and `d` drops it. The last 20 are kept. When the page itself is gone, its text waits in
-the Space's list of pages, to copy or drop.
+item with what is nested under it, `w` copies a block or a comment, and `Enter` opens or closes a
+collapsed section. If a change to a block or a slide, or a comment, can't be saved, what you typed
+stays on the page or the deck, on this device, even after you close the terminal client: `e` tries
+again, `w` copies it and `d` drops it. The last 20 are kept. When the page itself is gone, its text
+waits in the Space's list of pages, to copy or drop.
+
+The terminal client marks the block another of your devices is at, and says when someone is typing
+in it. Your other devices see the same of you.
 
 The terminal client shows an image on a page as text. Press `Enter` on it to see the image, if your
-terminal can draw images; an image from the web is fetched only then. Its page prompt attaches
-images but no other files, and has no stash, vim keys or rich text.
+terminal can draw images; an image from the web is fetched only then. A slide can carry one of the
+Space's images: `i` on the slide picks it, shows it or takes it off. The slide names the image, and
+`v` opens it on its own while you present; `Esc` goes back to the slide. The page prompt attaches
+any file of your machine with **Attach a file…** in the command palette, and `@` mentions a thread
+as well as a file. It has no vim keys or rich text.

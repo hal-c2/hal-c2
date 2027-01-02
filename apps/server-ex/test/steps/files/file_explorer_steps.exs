@@ -7,6 +7,7 @@ defmodule HalC2.Steps.Files.FileExplorer do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
+  alias HalC2.Test.HeldCommand
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
@@ -23,12 +24,46 @@ defmodule HalC2.Steps.Files.FileExplorer do
     list(context, project, %{"directoryPath" => dir})
   end
 
+  step "{string} on a Linux or macOS environment has the folder {string} holding {string}",
+       %{args: [project, folder, file]} = context do
+    write(World.project(context, project).root, "#{folder}/#{file}")
+    context
+  end
+
+  step "the user expands {string} in the file explorer", %{args: [folder]} = context do
+    context = list(context, "shop", %{"directoryPath" => ""})
+    assert {:ok, %{"entries" => entries}} = context.reply
+    assert %{"kind" => "directory"} = Enum.find(entries, &(&1["path"] == folder))
+    list(context, "shop", %{"directoryPath" => folder})
+  end
+
+  step "{string} is listed inside {string}", %{args: [file, folder]} = context do
+    assert context.listing == ["#{folder}/#{file}"]
+    context
+  end
+
   step "a client lists the top folder of {string}", %{args: [project]} = context do
     list(context, project, %{"directoryPath" => ""})
   end
 
   step "a client lists every entry of {string}", %{args: [project]} = context do
-    list(context, project, %{})
+    if context[:scan_gate],
+      do: list_overdue(context, project),
+      else: list(context, project, %{})
+  end
+
+  # The MC gives a scan 60 s. The git that reads the files hangs, for as long as it is let.
+  step "scanning the files of {string} does not finish within {int} seconds",
+       %{args: [_project, _seconds]} = context do
+    Mc.ensure(HalC2.Workspace)
+    held = Mc.tmp_dir(context.mc, "held")
+    Map.put(context, :scan_gate, HeldCommand.hold(held, :git_command, "git", "--others"))
+  end
+
+  step "the MC answers that the project's files did not finish scanning in time", context do
+    assert {:error, message, %{"_tag" => "ProjectListEntriesError"}} = context.reply
+    assert message =~ "Listing the project's files took longer than 60 s."
+    context
   end
 
   step "{string}, {string} and {string} are returned", %{args: names} = context do
@@ -316,6 +351,25 @@ defmodule HalC2.Steps.Files.FileExplorer do
       end
 
     Map.merge(context, %{reply: reply, listing: listing})
+  end
+
+  # The scan's time is up when its own timer says so, which is sent here instead of waited for.
+  defp list_overdue(context, project) do
+    root = World.project(context, project).root
+    input = %{"cwd" => root}
+    environment = context.mc.environment
+    client = Mc.rpc(World.client(context), environment, 71, "projects.listEntries", input)
+    held = HeldCommand.await_held(context.scan_gate)
+
+    root = HalC2.Workspace.real(root)
+    %{task: task, timer: timer} = :sys.get_state(HalC2.Workspace).scans[root]
+    assert is_integer(Process.read_timer(timer)), "nothing ends a scan that hangs"
+    send(HalC2.Workspace, {:overdue, root, task.ref})
+
+    {frame, client} = Mc.await(client, Mc.reply?(71))
+    HeldCommand.let_go(held)
+    context = World.put_client(context, client)
+    Map.merge(context, %{reply: {:error, frame["error"], frame["detail"]}, listing: []})
   end
 
   defp under?(path, dir), do: path == dir or String.starts_with?(path, dir <> "/")

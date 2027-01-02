@@ -4,7 +4,7 @@ import type { TuiClient } from "../connection.ts";
 import { printable } from "../controlCharacters.ts";
 import { clip, clipCells } from "../format.ts";
 import type { StatusKind, Store } from "../store.ts";
-import { THEME } from "../theme.ts";
+import { readableColour, THEME } from "../theme.ts";
 import type { TuiMode } from "./layoutState.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 import { isWebLink, type Machine, type MachineList } from "./sections/shared.ts";
@@ -46,6 +46,8 @@ export type SectionItem =
       readonly kind: "note";
       readonly text: string;
       readonly tone?: SectionTone;
+      /** A colour of its own (CSS) in place of the tone's, drawn so that it reads. */
+      readonly colour?: string | undefined;
       /** Cells to set the note in by (under the row it belongs to). */
       readonly indent?: number;
       /**
@@ -125,10 +127,13 @@ export interface SectionHost {
   /** Move the selection to a row (a page that opened on something new). */
   readonly select: (rowId: string) => void;
   readonly copyToClipboard: (text: string) => boolean;
-  /** Close settings and open a thread, and its project where the sidebar is filtered to others. */
-  readonly openThread: (threadId: string, projectId: string) => void;
+  /**
+   * Close settings and open a thread, and its project where the sidebar is filtered to others;
+   * one that is not listed has no project here, and is read as it opens.
+   */
+  readonly openThread: (threadId: string, projectId?: string) => void;
   /** The address this terminal reached its MC at, when known. */
-  readonly origin?: string;
+  readonly origin?: string | undefined;
   readonly now: () => number;
   readonly store: Store;
   /** The keys as they are bound now, for the text that names one. */
@@ -148,6 +153,8 @@ export interface SettingsSection {
   readonly dispatch?: (action: string, payload: unknown) => boolean;
   /** While open: a machine came, went or changed (read its machines again). */
   readonly machinesChanged?: () => void;
+  /** While open: the cluster was read again, or a machine of it was switched off or on. */
+  readonly clusterChanged?: () => void;
 }
 
 /** A painted row of the page in view. */
@@ -344,8 +351,9 @@ function paint(
       });
     } else if (item.kind === "note") {
       const indent = " ".repeat(2 + (item.indent ?? 0));
+      const fg = readableColour(item.colour) ?? toneColor(item.tone ?? "dim");
       wrapWords(item.text, width - indent.length).forEach((text, part) => {
-        const line = styled(chunk(`${indent}${text}`, { fg: toneColor(item.tone ?? "dim") }));
+        const line = styled(chunk(`${indent}${text}`, { fg }));
         painted.push({
           id: `note-${index}-${part}`,
           selectable: false,
@@ -419,8 +427,8 @@ export function createSettingsSections(ctx: {
   /** The conversation pane's size: the page fills it. */
   readonly pane: () => { readonly width: number; readonly rows: number };
   readonly copyToClipboard: ((text: string) => boolean) | undefined;
-  readonly openThread: (threadId: string, projectId: string) => void;
-  readonly origin?: string;
+  readonly openThread: (threadId: string, projectId?: string) => void;
+  readonly origin?: string | undefined;
   readonly now: () => number;
   readonly keyName: KeyNameOf;
   readonly publish: (state: TuiSettingsSectionState) => void;
@@ -442,6 +450,8 @@ export function createSettingsSections(ctx: {
   } | null = null;
   let question: { text: string; yes: () => void; no: (() => void) | undefined } | null = null;
   let inputSeq = 0;
+  /** The page Escape goes back to from this one, for one opened from another. */
+  let returnTo: string | null = null;
   let painted: Painted[] = [];
   /** The rows on screen, top to bottom. */
   let shown: Painted[] = [];
@@ -567,7 +577,9 @@ export function createSettingsSections(ctx: {
     },
     copyToClipboard: (text) => ctx.copyToClipboard?.(text) === true,
     openThread: ctx.openThread,
-    ...(ctx.origin ? { origin: ctx.origin } : {}),
+    get origin() {
+      return ctx.origin;
+    },
     now: ctx.now,
     keyName: ctx.keyName,
   });
@@ -626,6 +638,7 @@ export function createSettingsSections(ctx: {
     if (!current) return;
     const closing = current;
     current = null;
+    returnTo = null;
     field = null;
     question = null;
     selectedId = null;
@@ -638,6 +651,11 @@ export function createSettingsSections(ctx: {
     }
   };
 
+  const field$ = (payload: unknown, name: string): unknown =>
+    typeof payload === "object" && payload !== null
+      ? (payload as Record<string, unknown>)[name]
+      : undefined;
+
   const open = (id: string, payload: unknown) => {
     const section = sections.get(id);
     if (!section) return false;
@@ -645,6 +663,8 @@ export function createSettingsSections(ctx: {
     if (current && current !== section) close();
     const opening = current !== section;
     current = section;
+    const from = field$(payload, "returnTo");
+    returnTo = typeof from === "string" && from !== id && sections.has(from) ? from : null;
     field = null;
     question = null;
     if (opening) {
@@ -670,11 +690,6 @@ export function createSettingsSections(ctx: {
   // The page that is open follows the machines; the others read them when they open.
   ctx.machines.follow(() => current?.machinesChanged?.());
 
-  const field$ = (payload: unknown, name: string): unknown =>
-    typeof payload === "object" && payload !== null
-      ? (payload as Record<string, unknown>)[name]
-      : undefined;
-
   return {
     /** Add a section; `build` gets what it may ask of its page. */
     register: (id: string, build: (host: SectionHost) => SettingsSection) => {
@@ -689,6 +704,7 @@ export function createSettingsSections(ctx: {
     relayout: () => {
       if (current) publish();
     },
+    clusterChanged: () => current?.clusterChanged?.(),
     commands: (): PaletteCommand[] =>
       [...sections.values()].flatMap((section) => [...(section.commands?.() ?? [])]),
     /** Resolves once every call a section started has landed (tests wait on it). */
@@ -727,8 +743,10 @@ export function createSettingsSections(ctx: {
           close();
           return true;
         case "section.back":
-          if (current && current.back?.() !== true) close();
-          else if (current) publish();
+          if (!current) return true;
+          if (current.back?.() === true) publish();
+          else if (returnTo !== null) open(returnTo, { returned: true });
+          else close();
           return true;
         case "section.scrollLeft":
         case "section.scrollRight":

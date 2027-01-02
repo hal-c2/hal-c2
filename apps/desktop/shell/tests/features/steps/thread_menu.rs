@@ -950,6 +950,34 @@ pub fn register(steps: &mut Steps) {
             world.sync()
         },
     );
+    // The thread the user last wrote in, but the one they are viewing.
+    steps.step(
+        &format!("{Q} is the next thread in {Q} but is (snoozed|settled)"),
+        |world, c, _| {
+            let mut row = thread("t2", &c[0], &c[1], "2026-09-23T08:30:00Z");
+            if c[2] == "snoozed" {
+                let wake = world.now() + Duration::days(1);
+                let parked = world.now() - Duration::minutes(1);
+                row["snoozedUntil"] = json!(wake.to_rfc3339_opts(SecondsFormat::Secs, true));
+                row["snoozedAt"] = json!(parked.to_rfc3339_opts(SecondsFormat::Secs, true));
+            } else {
+                row["settledOverride"] = json!("settled");
+                row["settledAt"] = json!("2026-09-23T08:45:00Z");
+            }
+            world.mc.threads.insert("t2".into(), row.clone());
+            world.mc.send_row("t2", &row);
+            world.sync()
+        },
+    );
+    steps.step(
+        &format!("{Q} is the next thread in {Q} that is neither snoozed nor settled"),
+        |world, c, _| {
+            let row = thread("t3", &c[0], &c[1], "2026-09-23T08:00:00Z");
+            world.mc.threads.insert("t3".into(), row.clone());
+            world.mc.send_row("t3", &row);
+            world.sync()
+        },
+    );
     steps.step(&format!("{Q} is an older thread in {Q}"), |world, c, _| {
         let row = thread("t3", &c[0], &c[1], "2026-09-23T07:00:00Z");
         world.mc.threads.insert("t3".into(), row.clone());

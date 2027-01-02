@@ -4,13 +4,14 @@ import {
   type GitRunStackedActionResult,
   type GitStackedAction,
   type OrchestrationThread,
+  type SidebarProjectSortOrder,
   type SnoozeOption,
   type VcsStatusResult,
 } from "@hal-c2/contracts";
 
 import { machineOfProject } from "./clusterClient.ts";
 import type { OrchestrationShellSnapshot, TuiClient, TuiThreadPage } from "./connection.ts";
-import { plainLines } from "./format.ts";
+import { oneLine, plainLines } from "./format.ts";
 import { organizeProjects } from "./host/projectCheckouts.ts";
 import { GitActionFailure, gitActionNeedsCommitMessage } from "./gitActions.logic.ts";
 import {
@@ -31,7 +32,13 @@ import {
 import { memoryProjectFolders, type ProjectFoldersStore } from "./host/projectFoldersSetting.ts";
 import { memoryProjectFilter, type ProjectFilterStore } from "./host/projectFilterSetting.ts";
 import { sigil } from "./linkNames.ts";
-import { continueWorkingSince, isOwnThread } from "./orchestrationV2Adapter.ts";
+import {
+  asRead,
+  continueWorkingSince,
+  isOwnThread,
+  isSideChat,
+  listedAs,
+} from "./orchestrationV2Adapter.ts";
 
 // The TUI's source of truth lives in this external store, read by the QML shell
 // host, at a scale that fits a single-environment terminal client.
@@ -53,6 +60,13 @@ interface Checkout {
   readonly projectId: OrchestrationThread["projectId"];
 }
 
+/** A message a search found: whose it is, when it was written, and the words searched for. */
+export interface SaidPlace {
+  readonly role: string;
+  readonly createdAt: string;
+  readonly query: string;
+}
+
 export interface StoreState {
   readonly shell: OrchestrationShellSnapshot | null;
   readonly expanded: ReadonlySet<string>;
@@ -66,6 +80,8 @@ export interface StoreState {
   readonly workingShelf: boolean;
   /** Whether active threads list in a folder per project (per device, off by default). */
   readonly projectFolders: boolean;
+  /** How those folders are ordered. */
+  readonly projectOrder: SidebarProjectSortOrder;
   /** The projects whose folders are closed, kept while `projectFolders` is off. */
   readonly closedFolders: ReadonlySet<string>;
   /** The folder the list's keys rest on, by its row's id; the open thread stays open. */
@@ -80,6 +96,13 @@ export interface StoreState {
   readonly statusKind: StatusKind;
   /** Sidebar filter text; empty = unfiltered. */
   readonly filter: string;
+  /** The threads with the words of the filter `query` in a message, each with what it says there. */
+  readonly messageMatches: {
+    readonly query: string;
+    readonly said: ReadonlyMap<string, string>;
+    /** Which message of the thread it is, where the MC says. */
+    readonly places: ReadonlyMap<string, SaidPlace>;
+  };
   /** The projects the thread list is filtered to; none shows every project. */
   readonly projectScopeIds: ReadonlyArray<string>;
   /** Live git status for the selected thread's worktree, or null. */
@@ -162,12 +185,15 @@ export interface Store {
   readonly select: (selection: Selection) => void;
   /** Open a thread the MC just made, which the list may not hold yet. */
   readonly openMade: (threadId: string) => void;
+  /** Leave the open thread, which its MC does not have: for `back`, or the list's first without it. */
+  readonly leaveMissing: (back: Selection | null) => void;
   readonly loadMore: (id: string) => void;
-  readonly toggleSection: (section: Exclude<SidebarSection, "active">) => void;
+  readonly toggleSection: (section: Exclude<SidebarSection, "active" | "messages">) => void;
   /** Set whether busy threads fold into the Working section (per device, not synced to the MC). */
   readonly setWorkingShelf: (on: boolean) => void;
   /** Set whether active threads list in a folder per project, and keep that on this device. */
   readonly setProjectFolders: (on: boolean) => void;
+  readonly setProjectOrder: (order: SidebarProjectSortOrder) => void;
   /** Close an open project folder or open a closed one, by its row's id, and keep that. */
   readonly toggleFolder: (id: string) => void;
   /** Move the list's keys a row on or back, over the threads and the project folders. */
@@ -219,6 +245,17 @@ export interface StoreOptions {
   readonly projectFolders?: ProjectFoldersStore;
 }
 
+/** The lengths of a query the MC takes (`OrchestrationSearchThreadsInput`). */
+const MESSAGE_QUERY = { min: 2, max: 200 };
+const NO_MATCHES: StoreState["messageMatches"] = { query: "", said: new Map(), places: new Map() };
+
+/** What the messages the filter finds say, by thread: none while they are another filter's. */
+export const saidFor = ({
+  filter,
+  messageMatches: { query, said },
+}: Pick<StoreState, "filter" | "messageMatches">): ReadonlyMap<string, string> =>
+  query === filter.trim() ? said : NO_MATCHES.said;
+
 /** The project the list is filtered to, when it is exactly one. */
 export const soleProjectScope = (state: Pick<StoreState, "projectScopeIds">): string | null =>
   state.projectScopeIds.length === 1 ? state.projectScopeIds[0]! : null;
@@ -254,6 +291,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     snoozeOptions: DEFAULT_SNOOZE_OPTIONS,
     workingShelf: true,
     projectFolders: folders.on,
+    projectOrder: folders.order,
     closedFolders: new Set(folders.closed),
     focusedFolder: null,
     selection: null,
@@ -263,6 +301,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     status: "Connecting…",
     statusKind: "busy",
     filter: "",
+    messageMatches: NO_MATCHES,
     projectScopeIds: [],
     vcsStatus: null,
     ...NO_GIT_RUN,
@@ -275,7 +314,16 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
   let vcsKey: string | null = null;
 
   const selectedThreadId = () => (state.selection?.kind === "thread" ? state.selection.id : null);
-  const rowsNow = (filter = state.filter, selectedId = selectedThreadId()) =>
+  /** The selection as the list has it: a side chat is its thread's row. */
+  const listedSelection = (): Selection | null =>
+    state.selection?.kind === "thread"
+      ? { kind: "thread", id: listedAs(state.shell?.threads, state.selection.id) }
+      : state.selection;
+  const listedThreadId = () => {
+    const listed = listedSelection();
+    return listed?.kind === "thread" ? listed.id : null;
+  };
+  const rowsNow = (filter = state.filter, selectedId = listedThreadId()) =>
     buildRows(
       state.shell,
       state.expanded,
@@ -288,6 +336,8 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       undefined,
       state.workingShelf,
       state.projectFolders ? state.closedFolders : null,
+      state.projectOrder,
+      saidFor({ ...state, filter }),
     );
 
   const emit = () => {
@@ -362,13 +412,26 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     );
   };
 
+  /** `shell` with the open side chat's row as its thread reads: its MC sends no row for one. */
+  const withRead = (
+    shell: OrchestrationShellSnapshot | null,
+    thread: OrchestrationThread | null,
+  ) => {
+    const at = shell?.threads.findIndex(({ id }) => id === thread?.id) ?? -1;
+    const row = shell?.threads[at];
+    if (!shell || !thread || !row || !isSideChat(row)) return shell;
+    const read = asRead(row, thread);
+    return read === row ? shell : { ...shell, threads: shell.threads.with(at, read) };
+  };
+
   const subscribeDetail = (threadId: string | null) => {
     unsubThread?.();
     unsubThread = null;
     if (!threadId) return;
     unsubThread = client.subscribeThread(threadId as never, (thread, page) => {
       if (state.selection?.kind === "thread" && state.selection.id === thread.id) {
-        set({ detail: thread, threadPage: page });
+        const shell = withRead(state.shell, thread);
+        set({ ...(shell === state.shell ? {} : { shell }), detail: thread, threadPage: page });
         syncVcs();
       }
     });
@@ -411,7 +474,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     if (
       state.selection?.kind === "thread" &&
       state.shell?.threads.some(
-        (thread) => thread.id === selectedThreadId() && thread.archivedAt != null,
+        (thread) => thread.id === listedThreadId() && thread.archivedAt != null,
       )
     ) {
       return;
@@ -431,7 +494,8 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       );
       return;
     }
-    if (state.selection && rows.some((row) => selectionEquals(state.selection, row))) {
+    const listing = listedSelection();
+    if (listing && rows.some((row) => selectionEquals(listing, row))) {
       return;
     }
     const threads = rows.filter((row) => row.kind === "thread");
@@ -456,7 +520,11 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
   };
 
   const saveFolders = () =>
-    foldersKept.save({ on: state.projectFolders, closed: [...state.closedFolders] });
+    foldersKept.save({
+      on: state.projectFolders,
+      order: state.projectOrder,
+      closed: [...state.closedFolders],
+    });
   const folderRow = (id: string | null) =>
     rowsNow().find(
       (row): row is Extract<Row, { kind: "folder" }> => row.kind === "folder" && row.id === id,
@@ -478,7 +546,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
   const moveThreadSelection = (delta: 1 | -1) => {
     const threads = rowsNow().filter((row) => row.kind === "thread");
     if (threads.length === 0) return;
-    const currentId = selectedThreadId();
+    const currentId = listedThreadId();
     let index = threads.findIndex((row) => row.id === currentId);
     // Not on a thread yet: step into the first (next) or last (prev) one.
     if (index < 0) index = delta > 0 ? -1 : threads.length;
@@ -504,6 +572,46 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     if (state.filter.trim() !== query) await searchSettled();
   };
 
+  let searchingMessages = false;
+  /** Finds the threads with the filter's words in a message: like `searchSettled`, one at a time. */
+  const searchMessages = async () => {
+    const query = state.filter.trim();
+    if (searchingMessages || state.messageMatches.query === query) return;
+    if (query.length < MESSAGE_QUERY.min || query.length > MESSAGE_QUERY.max) {
+      if (state.messageMatches !== NO_MATCHES) set({ messageMatches: NO_MATCHES });
+      return;
+    }
+    searchingMessages = true;
+    const answer = await client
+      .searchMessages(query)
+      .catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+    searchingMessages = false;
+    if (state.filter.trim() !== query) return searchMessages();
+    if (typeof answer === "string") {
+      set({ status: `Messages could not be searched: ${answer}`, statusKind: "warning" });
+      return;
+    }
+    const { matches, unasked } = answer;
+    const said = new Map(
+      matches.map(({ threadId, snippet }) => [threadId, oneLine(plainLines(snippet))]),
+    );
+    const places = new Map(
+      matches.flatMap(({ threadId, source, messageCreatedAt: at }) =>
+        source && at ? [[threadId, { role: source, createdAt: at, query }] as const] : [],
+      ),
+    );
+    state = { ...state, messageMatches: { query, said, places } };
+    ensureValidSelection(rowsNow(), true);
+    if (unasked.length > 0) {
+      const status = `The messages on ${unasked.join(", ")} could not be searched.`;
+      set({ status, statusKind: "warning" });
+    } else emit();
+    const listed = new Set<string>(state.shell?.threads.map(({ id }) => id));
+    const threadIds = [...said.keys()].filter((id) => !listed.has(id));
+    if (threadIds.length > 0 && state.shell?.settledLeftOut?.length)
+      await readSettled({ threadIds });
+  };
+
   return {
     getState: () => state,
     subscribe: (listener) => {
@@ -513,7 +621,10 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     start: () => {
       unsubShell = client.subscribeShell((shell) => {
         const open = state.shell?.threads.find((thread) => thread.id === selectedThreadId());
-        const nextShell = continueWorkingSince(state.shell, shell);
+        // A side chat that is gone leaves the user in its thread.
+        if (open && isSideChat(open) && !shell.threads.some(({ id }) => id === open.id))
+          applySelection({ kind: "thread", id: open.lineage.parentThreadId! });
+        const nextShell = withRead(continueWorkingSince(state.shell, shell), state.detail)!;
         const projectScopeIds = listedScope(nextShell);
         state = {
           ...state,
@@ -534,7 +645,8 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     moveSelection: (delta) => {
       const rows = selectable(rowsNow());
       if (rows.length === 0) return;
-      let index = rows.findIndex((row) => selectionEquals(state.selection, row));
+      const listing = listedSelection();
+      let index = rows.findIndex((row) => selectionEquals(listing, row));
       if (index < 0) index = 0;
       const nextIndex = Math.min(rows.length - 1, Math.max(0, index + delta));
       const next = rows[nextIndex];
@@ -548,7 +660,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
         (row) => row.kind === "folder" && row.id === state.focusedFolder,
       );
       const at =
-        focused >= 0 ? focused : rows.findIndex((row) => selectionEquals(state.selection, row));
+        focused >= 0 ? focused : rows.findIndex((row) => selectionEquals(listedSelection(), row));
       const next = rows[at < 0 ? (delta > 0 ? 0 : rows.length - 1) : at + delta];
       if (next?.kind === "folder") set({ focusedFolder: next.id });
       else if (next?.kind === "thread") applySelection(selectionFromRow(next));
@@ -558,7 +670,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       const folder = folderRow(state.focusedFolder);
       const rows = rowsNow();
       if (!folder) {
-        const open = rows.find((row) => selectionEquals(state.selection, row));
+        const open = rows.find((row) => selectionEquals(listedSelection(), row));
         const inside = open?.kind === "thread" ? open.folder : undefined;
         if (way === "in" || inside === undefined) return false;
         set({ focusedFolder: inside });
@@ -603,6 +715,11 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       unlisted = threadId;
       applySelection({ kind: "thread", id: threadId });
     },
+    leaveMissing: (back) => {
+      unlisted = null;
+      applySelection(back);
+      ensureValidSelection(rowsNow());
+    },
     loadMore: (id) => {
       if (id !== SIDEBAR_SETTLED_SECTION_ID) return;
       set({ settledShown: state.settledShown + SIDEBAR_SETTLED_PAGE });
@@ -640,6 +757,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       ensureValidSelection(rowsNow());
       emit();
       void searchSettled();
+      void searchMessages();
     },
     setWorkingShelf: (workingShelf) => {
       if (workingShelf === state.workingShelf) return;
@@ -652,6 +770,11 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       state = { ...state, projectFolders, focusedFolder: null };
       saveFolders();
       ensureValidSelection(rowsNow());
+      emit();
+    },
+    setProjectOrder: (projectOrder) => {
+      state = { ...state, projectOrder };
+      saveFolders();
       emit();
     },
     toggleFolder,

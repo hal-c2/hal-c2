@@ -14,6 +14,9 @@ defmodule HalC2.AmbiguousStepsTest do
     end)
   end
 
+  defp ambiguous(steps, registry),
+    do: AmbiguousSteps.ambiguous(steps, registry, AmbiguousSteps.matches(steps, registry))
+
   test "a line two definitions match is reported with both definitions and the step" do
     registry =
       registry([
@@ -22,8 +25,7 @@ defmodule HalC2.AmbiguousStepsTest do
         {"{string} is on", "test/steps/settings/general_steps.exs", 44}
       ])
 
-    assert [found] =
-             AmbiguousSteps.find([{"features/settings/general.feature", 7, @line}], registry)
+    assert [found] = ambiguous([{"features/settings/general.feature", 7, @line}], registry)
 
     assert found.step == {"features/settings/general.feature", 7}
 
@@ -48,7 +50,58 @@ defmodule HalC2.AmbiguousStepsTest do
       {"features/settings/general.feature", 9, "no definition at all"}
     ]
 
-    assert AmbiguousSteps.find(steps, registry) == []
+    assert ambiguous(steps, registry) == []
+  end
+
+  test "a line no definition matches is reported with its place" do
+    registry = registry([{"the thread {string} is settled", "test/steps/threads_steps.exs", 40}])
+
+    steps = [
+      {"features/threads/settle.feature", 8, ~s(the thread "a" is settled)},
+      {"features/providers/claude.feature", 9, "a Claude turn ended with tasks still unfinished"}
+    ]
+
+    assert [found] = AmbiguousSteps.undefined(steps, AmbiguousSteps.matches(steps, registry))
+    assert found.step == {"features/providers/claude.feature", 9}
+
+    assert AmbiguousSteps.format(found) ==
+             ~s(features/providers/claude.feature:9: step "a Claude turn ended with tasks ) <>
+               ~s(still unfinished" matches no definition)
+  end
+
+  # What needs its steps is what `mix features` runs: a scenario one client passes takes
+  # its feature's `@mc` with it, and `@backlog-mc` is what leaves the MC out.
+  @tag :tmp_dir
+  test "a scenario the MC runs needs its steps, a backlog one does not", %{tmp_dir: dir} do
+    file = Path.join(dir, "a.feature")
+
+    File.write!(file, """
+    @mc
+    Feature: A
+
+      @shared @backlog-desktop
+      Scenario: run
+        Given a step of a client's
+
+      @shared @backlog-mc
+      Scenario: a client's
+        Given another step of a client's
+
+      @backlog
+      Scenario: to come
+        Given a step to come
+    """)
+
+    features =
+      AmbiguousSteps.features([Path.relative_to(file, HalC2.Test.Features.root(), force: true)])
+
+    texts = fn backlog? ->
+      for {_, _, text} <- features |> AmbiguousSteps.select(backlog?) |> AmbiguousSteps.steps(),
+          do: text
+    end
+
+    assert texts.(false) == ["a step of a client's"]
+    assert length(texts.(true)) == 3
   end
 
   @tag :tmp_dir

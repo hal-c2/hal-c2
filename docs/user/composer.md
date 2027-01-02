@@ -221,6 +221,19 @@ you had typed in the composer before starting the edit is restored afterwards. I
 message starts or is removed while you are editing, the edit ends: changed content moves into the
 composer when it is empty, and is discarded otherwise.
 
+## Goals
+
+On Codex and Claude, `/goal` followed by what you want done has the agent keep working until it
+gets there. The thread shows the goal and where it stands.
+
+- `/goal` alone says what the goal is, and `/goal clear` removes it.
+- Codex also takes `/goal pause` and `/goal resume`. Stopping a Codex goal pauses it.
+- Stopping Claude ends its turn, but the goal stays set: Claude checks it again at the end of your
+  next message.
+- A new goal, or `/goal resume`, sent while the agent works stops the current turn and starts next,
+  ahead of the queue. `/goal clear` and `/goal pause` stop the turn only when it is working toward
+  the goal, and otherwise wait for it. Send one with the queue shortcut to have it wait its turn.
+
 ## Commands and skills
 
 Type `/` for commands or `$` to add a skill from the selected environment and

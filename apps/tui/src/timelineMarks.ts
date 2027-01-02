@@ -1,4 +1,7 @@
-import type { OrchestrationV2ThreadProjection } from "@hal-c2/contracts";
+import type {
+  OrchestrationV2IdleCompaction,
+  OrchestrationV2ThreadProjection,
+} from "@hal-c2/contracts";
 
 import type { WorkLogEntry } from "./worklog.ts";
 import { formatDuration } from "./timeline.ts";
@@ -31,6 +34,12 @@ export const ranOnInstance = (runs: OrchestrationV2ThreadProjection["runs"]): st
       (latest, run) => (latest === null || run.ordinal > latest.ordinal ? run : latest),
       null,
     )?.providerInstanceId ?? null;
+
+/** Why the MC compacts an idle thread, in the words its own row for it has. */
+export const IDLE_COMPACTING: Record<OrchestrationV2IdleCompaction, string> = {
+  onReturn: "Compacting after being idle…",
+  beforeCacheExpires: "Compacting before the cache expires…",
+};
 
 /** "Compacting for 12s" of a compaction under way; null for every other row. */
 export function compactingLabel(entry: WorkLogEntry, nowMs: number): string | null {

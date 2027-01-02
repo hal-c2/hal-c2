@@ -6,18 +6,27 @@ import {
   type ScheduledTask,
   type ScheduledTaskThreadMode,
   type ScheduledTaskWebhookDelivery,
+  type ServerProvider,
+  type ServerSettings,
   scheduledTaskThreadMode,
 } from "@hal-c2/contracts";
+import { projectDefaultModel } from "@hal-c2/shared/projectSettings";
 
+import { printable } from "../../controlCharacters.ts";
 import { RUNTIME_MODE_META } from "../../controls.ts";
 import type { ModelOption } from "../../models.ts";
+import { isSideChat } from "../../orchestrationV2Adapter.ts";
+import { modelsInProject, providerSwitches } from "../../projectProviders.ts";
 import { organizeProjects } from "../projectCheckouts.ts";
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
 import {
   editedFilters,
+  editedGrouping,
   editedReplayKey,
   type FilterEdit,
   filterText,
+  type Grouping,
+  groupingProblem,
   NO_WEBHOOK_EDITS,
   parseFilter,
   type WebhookEdits,
@@ -50,6 +59,8 @@ export interface TaskDraft {
   readonly keptSchedule: ScheduledTask["schedule"] | null;
   /** What the user changed of a webhook trigger; the rest of it is the task's own. */
   readonly webhook: WebhookEdits;
+  /** The saved task's schedule the user's changes are made on; null for a new task. */
+  readonly base: ScheduleBase | null;
   /** 0 is Sunday; a fixed-time task runs on at least one day. */
   readonly weekdays: ReadonlyArray<number>;
   readonly projectId: string;
@@ -70,6 +81,17 @@ export interface TaskDraft {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
 }
+
+/** A saved schedule and which one it is (`scheduleRevision`), which an older MC does not say. */
+export interface ScheduleBase {
+  readonly schedule: ScheduledTask["schedule"];
+  readonly revision: string | undefined;
+}
+
+const scheduleBase = (task: ScheduledTask): ScheduleBase => ({
+  schedule: task.schedule,
+  revision: task.scheduleRevision,
+});
 
 export type ScheduleMode = "fixed" | "interval" | "once" | "webhook" | "kept";
 
@@ -101,6 +123,18 @@ const TIME_OF_DAY = /^([01]?\d|2[0-3]):([0-5]\d)$/;
 const LOCAL_DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})[ T]([01]?\d|2[0-3]):([0-5]\d)$/;
 
 const pad = (value: number) => String(value).padStart(2, "0");
+
+/** A time of day with a two-digit hour: an agent may save a task at "9:05". */
+const paddedTime = (time: string) => time.trim().padStart(5, "0");
+
+/** What a timed schedule runs at, so that two written differently compare equal. */
+function timing(schedule: ScheduledTask["schedule"]): string | null {
+  if (schedule.type === "interval") return `every ${schedule.everyMs}`;
+  if (schedule.type === "once") return `once ${schedule.runAt}`;
+  if (schedule.type !== "fixed_time") return null;
+  const chosen = [...new Set(schedule.weekdays)].toSorted().join("");
+  return `at ${paddedTime(schedule.timeOfDay)} on ${chosen || "0123456"}`;
+}
 
 /** An instant as the editor shows it: local "YYYY-MM-DD HH:MM". */
 export function localDateTime(at: Date): string {
@@ -158,6 +192,7 @@ export function newTaskDraft(input: {
     savedRunAt: null,
     keptSchedule: null,
     webhook: NO_WEBHOOK_EDITS,
+    base: null,
     weekdays: WEEKDAYS,
     projectId: input.projectId,
     threadId: null,
@@ -194,7 +229,7 @@ export function taskToDraft(task: ScheduledTask): TaskDraft {
     // A task from an older version may run more often than a minute; saving raises it.
     intervalMinutes:
       schedule.type === "interval" ? String(Math.max(1, schedule.everyMs / 60_000)) : "15",
-    timeOfDay: schedule.type === "fixed_time" ? schedule.timeOfDay : "09:00",
+    timeOfDay: schedule.type === "fixed_time" ? paddedTime(schedule.timeOfDay) : "09:00",
     runAt: schedule.type === "once" ? localDateTime(new Date(schedule.runAt)) : tomorrowMorning(),
     savedRunAt: schedule.type === "once" ? schedule.runAt : null,
     keptSchedule:
@@ -202,6 +237,7 @@ export function taskToDraft(task: ScheduledTask): TaskDraft {
         ? null
         : schedule,
     webhook: NO_WEBHOOK_EDITS,
+    base: scheduleBase(task),
     weekdays:
       schedule.type === "fixed_time" && schedule.weekdays && schedule.weekdays.length > 0
         ? schedule.weekdays
@@ -242,7 +278,12 @@ export function destinationAfterProjectChange(
   return { pickedThreadId: null, threadId: null, threadMode: "new_thread" };
 }
 
-export type DraftProblem = { readonly title: string; readonly detail: string };
+export type DraftProblem = {
+  readonly title: string;
+  readonly detail: string;
+  /** The task is not as the editor was opened on it: opening it anew is offered. */
+  readonly changedElsewhere?: boolean;
+};
 
 /**
  * The `scheduledTasks.upsert` payload for a draft, or what is wrong with it. `current` is the
@@ -265,6 +306,10 @@ export function draftToUpsert(
   // A webhook the user did not change, or a trigger this editor cannot show, is left out, so
   // the MC keeps the one it has now, not the copy read when the editor opened.
   let schedule: Record<string, unknown> | null;
+  const grouping = groupingProblem(draft.webhook);
+  if (grouping !== null && (draft.scheduleMode === "kept" || draft.scheduleMode === "webhook")) {
+    return { problem: { title: "Invalid request grouping", detail: grouping } };
+  }
   if (draft.scheduleMode === "kept" && draft.keptSchedule !== null) {
     const edited = webhookEdited(draft.webhook);
     // Sending the webhook again would undo the schedule another client gave the task since.
@@ -273,7 +318,8 @@ export function draftToUpsert(
         problem: {
           title: "The task no longer runs on a webhook",
           detail:
-            "Its trigger was changed elsewhere, so your webhook changes do not fit it. Close this editor and open the task again to see its trigger.",
+            "Its trigger was changed elsewhere, so your webhook changes do not fit it. Open the task as it is now to see its trigger.",
+          changedElsewhere: true,
         },
       };
     }
@@ -321,9 +367,15 @@ export function draftToUpsert(
     const weekdays = draft.weekdays.toSorted((a, b) => a - b);
     schedule = {
       type: "fixed_time",
-      timeOfDay: draft.timeOfDay.trim(),
+      timeOfDay: paddedTime(draft.timeOfDay),
       ...(weekdays.length === 7 ? {} : { weekdays }),
     };
+  }
+  // A timed schedule the user left as it was is not sent either, so one another client gave
+  // the task since stays.
+  if (schedule !== null && draft.base !== null) {
+    const typed = timing(schedule as unknown as ScheduledTask["schedule"]);
+    if (typed !== null && typed === timing(draft.base.schedule)) schedule = null;
   }
   let workspaceStrategy: Record<string, unknown>;
   if (draft.workspaceMode === "existing_worktree") {
@@ -354,6 +406,10 @@ export function draftToUpsert(
       prompt,
       enabled: draft.enabled,
       ...(schedule === null ? {} : { schedule }),
+      // The MC refuses the change when the task's schedule is no longer the one it is made on.
+      ...(schedule === null || draft.base?.revision === undefined
+        ? {}
+        : { baseScheduleRevision: draft.base.revision }),
       projectId: draft.projectId,
       threadMode: draft.threadMode,
       // A new thread each run unbinds; otherwise only a thread picked here is named, and the
@@ -371,13 +427,12 @@ export function draftToUpsert(
   };
 }
 
-const sameDays = (days: ReadonlyArray<number>, other: ReadonlyArray<number>) =>
-  days.length === other.length && other.every((day) => days.includes(day));
-
-export function scheduleLabel(schedule: ScheduledTask["schedule"]): string {
+/**
+ * A schedule in words: "Weekdays at 09:00 PDT". `timeZone` is the name the task's MC gives the
+ * zone its time is in; without one (an older MC) the time stands alone.
+ */
+export function scheduleLabel(schedule: ScheduledTask["schedule"], timeZone?: string): string {
   if (schedule.type === "webhook") return "On a webhook";
-  if (schedule.type !== "fixed_time" && schedule.type !== "interval" && schedule.type !== "once")
-    return "Other trigger";
   if (schedule.type === "once") return `Once, ${new Date(schedule.runAt).toLocaleString()}`;
   if (schedule.type === "interval") {
     const minutes = schedule.everyMs / 60_000;
@@ -385,13 +440,22 @@ export function scheduleLabel(schedule: ScheduledTask["schedule"]): string {
       ? `Every ${minutes} min`
       : `Every ${Math.round(schedule.everyMs / 1000)} sec`;
   }
-  const days = schedule.weekdays ?? [];
-  if (days.length === 0 || days.length === 7) return `${schedule.timeOfDay} every day`;
-  if (sameDays(days, WEEKDAYS)) return `${schedule.timeOfDay} on weekdays`;
-  return `${schedule.timeOfDay} on ${DAY_ORDER.filter((day) => days.includes(day))
-    .map((day) => DAY_NAMES[day]!.slice(0, 3))
-    .join(", ")}`;
+  if (schedule.type !== "fixed_time") return "Other trigger";
+  const days = DAY_NAMES.filter((_, day) => schedule.weekdays?.includes(day));
+  const chosen =
+    days.length === 0 || days.length === 7
+      ? "Daily"
+      : days.length === 5 && WEEKDAYS.every((day) => schedule.weekdays?.includes(day))
+        ? "Weekdays"
+        : days.map((day) => day.slice(0, 3)).join(", ");
+  return `${chosen} at ${timeInZone(paddedTime(schedule.timeOfDay), timeZone)}`;
 }
+
+const timeInZone = (time: string, timeZone: string | undefined) =>
+  timeZone ? `${time} ${oneLine(timeZone)}` : time;
+
+/** Another client's or a request's text as one clean line. */
+const oneLine = (text: string) => printable(text).replace(/\s+/g, " ").trim();
 
 function relative(ms: number): string {
   const minutes = Math.max(1, Math.round(Math.abs(ms) / 60_000));
@@ -427,12 +491,19 @@ export function runEntry(entry: ScheduledTaskWebhookDelivery): {
   readonly status: string;
   readonly failed: boolean;
   readonly detail: string;
+  /** The start of the prompt a grouping window's run was filled in from; "" for another run. */
+  readonly prompt: string;
   readonly when: string;
 } {
   const when = localDateTime(new Date(entry.receivedAt));
+  const prompt = oneLine(entry.prompt ?? "");
+  if (entry.coalescedInto !== undefined) {
+    const detail = "It came in while an earlier request was waiting, and one run is for both.";
+    return { title: "Webhook", status: "Grouped", failed: false, detail, prompt, when };
+  }
   if (entry.outcome !== "accepted") {
     const status = SKIP_LABEL[entry.outcome] ?? "Turned away";
-    return { title: "Skipped", status, failed: false, detail: entry.detail ?? "", when };
+    return { title: "Skipped", status, failed: false, detail: entry.detail ?? "", prompt, when };
   }
   // An older MC logged only a webhook's runs, without a trigger.
   const title =
@@ -441,9 +512,14 @@ export function runEntry(entry: ScheduledTaskWebhookDelivery): {
       : entry.trigger === "manual"
         ? "Run now"
         : "Webhook";
+  if (entry.status === null) {
+    const detail = "It runs once its grouping window closes, for every request grouped with it.";
+    return { title, status: "Waiting", failed: false, detail, prompt, when };
+  }
   const status =
     entry.status === "succeeded" ? "Succeeded" : entry.status === "failed" ? "Failed" : "Running";
-  return { title, status, failed: entry.status === "failed", detail: entry.error ?? "", when };
+  const failed = entry.status === "failed";
+  return { title, status, failed, detail: entry.error ?? "", prompt, when };
 }
 
 /** How the last run went, as the list badges it. */
@@ -530,7 +606,10 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   let projectScope: string | null = null;
   let editor: Editor | null = null;
   let picker: Picker | null = null;
-  let models: ModelOption[] = [];
+  let models: ReadonlyArray<ModelOption> = [];
+  let providers: ReadonlyArray<ServerProvider> = [];
+  /** This machine's settings as last read, for what each project has turned off. */
+  let settingsHere: ServerSettings | null = null;
   /** A task to open once the list has loaded (a link to it), and whether it was gone. */
   let linkedTaskId: string | null = null;
   let linkMissing = false;
@@ -549,6 +628,11 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
     machines.find((m) => m.id === id)?.local === false ? id : undefined;
   const projects = () => host.store.getState().shell?.projects ?? [];
   const pickable = () => organizeProjects(projects()).pickable;
+  /** The projects a task made here can run in: this MC does not know another machine's. */
+  const pickableHere = () => {
+    const home = host.store.getState().shell?.machines?.[0]?.id;
+    return pickable().filter(({ machineId }) => machineId === undefined || machineId === home);
+  };
   /**
    * The merged shell names a project on this machine by its own id and one on another machine
    * `${machineId}:${projectId}`; a task carries its own MC's id.
@@ -824,27 +908,46 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   const load = () => {
     const asked = ++generation;
     void host.track(
-      Promise.all([host.machines(), client.listModels().catch(() => [])]).then(
-        ([nextMachines, nextModels]) => {
-          if (asked !== generation) return;
-          machines = nextMachines;
-          models = nextModels;
-          const machine = selected();
-          // Lives until the section closes, opens anew or another machine is listed.
-          follow(machine);
-          if (machine) readTasks(machine);
-          host.refresh();
-        },
-      ),
+      Promise.all([
+        host.machines(),
+        client.listModels().catch(() => []),
+        client.getServerConfig().catch(() => null),
+      ]).then(([nextMachines, nextModels, config]) => {
+        if (asked !== generation) return;
+        machines = nextMachines;
+        models = nextModels;
+        providers = config?.providers ?? [];
+        settingsHere = config?.settings ?? null;
+        const machine = selected();
+        // Lives until the section closes, opens anew or another machine is listed.
+        follow(machine);
+        if (machine) readTasks(machine);
+        host.refresh();
+      }),
     );
   };
 
+  /** What a task in the project can run on, without the providers it turned off. */
+  const modelsFor = (projectId: string) =>
+    modelsInProject(models, providers, providerSwitches(settingsHere ?? {}, projectId));
+
+  /**
+   * What a new task in the project runs on: the default its new threads have, as its MC says
+   * it (not a fallback that stands in for it for now), else as the settings here do.
+   */
   const defaultModel = (projectId: string): ModelSelection | null => {
     const project = projects().find((candidate) => candidate.id === projectId);
-    const configured = (project as { defaultModelSelection?: ModelSelection | null } | undefined)
-      ?.defaultModelSelection;
-    if (configured) return configured;
-    const first = models[0];
+    const configured =
+      project?.newThreadFallback?.defaultModelSelection ??
+      project?.newThreadModelSelection ??
+      (settingsHere
+        ? projectDefaultModel(settingsHere, projectId as never, project)
+        : project?.defaultModelSelection);
+    const offered = modelsFor(projectId);
+    const off =
+      providerSwitches(settingsHere ?? {}, projectId)[configured?.instanceId ?? ""] === false;
+    if (configured && !off) return configured;
+    const first = offered[0];
     return first ? ({ instanceId: first.instanceId, model: first.model } as ModelSelection) : null;
   };
 
@@ -882,7 +985,11 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
 
   const create = () => {
     const detail = host.store.getState().detail;
-    const projectId = String(projectScope ?? detail?.projectId ?? pickable()[0]?.id ?? "");
+    const offered = pickableHere();
+    const known = (id: string | null | undefined) => offered.find((project) => project.id === id);
+    const projectId = String(
+      (known(projectScope) ?? known(detail?.projectId) ?? offered[0])?.id ?? "",
+    );
     openEditor(newTaskDraft({ projectId, modelSelection: defaultModel(projectId) }), false);
   };
 
@@ -938,10 +1045,58 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
           host.status("Scheduled task saved.", "success");
           host.refresh();
         },
-        (cause: unknown) =>
-          fail(saving, { title: "Could not save scheduled task", detail: errorText(cause) }),
+        async (cause: unknown) =>
+          fail(
+            saving,
+            (built.input.baseScheduleRevision === undefined
+              ? null
+              : await changedElsewhere(saving)) ?? {
+              title: "Could not save scheduled task",
+              detail: errorText(cause),
+            },
+          ),
       );
   };
+
+  /**
+   * After a refused save: what to say when the task's schedule is no longer the one the user
+   * changed, or null when it still is and the save failed for another reason. What the user
+   * typed stays, now as a change to the schedule shown, so only their next save replaces it.
+   */
+  const changedElsewhere = async (saving: Editor): Promise<DraftProblem | null> => {
+    const listed = await client
+      .mcCall<{ readonly tasks: ReadonlyArray<ScheduledTask> }>(
+        "scheduledTasks.list",
+        {},
+        target(saving.machineId),
+      )
+      .catch(() => null);
+    if (listed === null) return null;
+    setTasks(saving.machineId, listed.tasks);
+    const task = listed.tasks.find(({ id }) => id === saving.draft.editingId);
+    saving.missing = task === undefined;
+    if (!task || task.scheduleRevision === saving.draft.base?.revision) return null;
+    saving.draft = { ...saving.draft, base: scheduleBase(task) };
+    const again = draftToUpsert(saving.draft, task.schedule);
+    if ("problem" in again) return again.problem;
+    const title = "The task's schedule was changed elsewhere";
+    const label = `It is now "${scheduleLabel(task.schedule, task.timeZone)}"`;
+    const kept = saving.draft.scheduleMode === "kept";
+    // A clock never replaces a webhook, whose URL and secret would be lost.
+    const detail =
+      !kept && timing(task.schedule) === null
+        ? `${label}, which this editor cannot replace. Your changes are still below.`
+        : `${kept ? "Your changes are still below, on top of its trigger as it is now." : `${label}. Your changes are still below.`} Save again to use yours, or open the task as it is now.`;
+    return { title, detail, changedElsewhere: true };
+  };
+
+  /** Drops the user's changes for the task as its machine has it now, once they say so. */
+  const reopen = (open: Editor) =>
+    host.confirm("Open the task as it is now without saving your changes to it?", () => {
+      const task = storedTask(open);
+      if (task) edit(task);
+      else host.status("This task no longer exists.", "error");
+    });
 
   const save = () => {
     const saving = editor;
@@ -1156,7 +1311,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
     // that machine's threads under them; the task's project is its own MC's id.
     const projectKey = shellProjectKey(open.machineId, draft.projectId);
     for (const thread of host.store.getState().shell?.threads ?? []) {
-      if (thread.projectId !== projectKey || thread.archivedAt) continue;
+      if (thread.projectId !== projectKey || thread.archivedAt || isSideChat(thread)) continue;
       if (!thread.title.toLowerCase().includes(needle)) continue;
       options.push({
         label: `Thread: ${thread.title}`,
@@ -1184,11 +1339,12 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
     value: string,
     field: keyof TaskDraft,
     placeholder = "",
+    shown = value,
   ): SectionItem => ({
     kind: "row",
     id: `field-${id}`,
     label,
-    value: value === "" ? "—" : value,
+    value: value === "" ? "—" : shown,
     run: () => host.ask({ label, value, placeholder }, (next) => change({ [field]: next })),
   });
 
@@ -1213,6 +1369,14 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
     if (open.problem) {
       items.push({ kind: "note", text: open.problem.title, tone: "error" });
       items.push({ kind: "note", text: open.problem.detail });
+      if (open.problem.changedElsewhere) {
+        items.push({
+          kind: "row",
+          id: "reopen",
+          label: "Open the task as it is now",
+          run: () => reopen(open),
+        });
+      }
     }
     items.push(text("title", "Title", draft.title, "title", "Check Sentry"));
     items.push(text("prompt", "Prompt", draft.prompt, "prompt", "What the agent should do"));
@@ -1229,7 +1393,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
                 title: "Project",
                 filter: null,
                 loading: false,
-                options: pickable().map((project) => ({
+                options: pickableHere().map((project) => ({
                   label: project.title,
                   run: () => {
                     change({
@@ -1254,7 +1418,8 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
         ? draft.modelSelection
         : (host.store.getState().shell?.threads.find((thread) => thread.id === bound)
             ?.modelSelection ?? null);
-    const modelOption = models.find(
+    const offered = modelsFor(draft.projectId);
+    const modelOption = [...offered, ...models].find(
       (option) => option.instanceId === model?.instanceId && option.model === model?.model,
     );
     items.push({
@@ -1275,7 +1440,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
                 title: "Model",
                 filter: null,
                 loading: false,
-                options: models.map((option) => ({
+                options: offered.map((option) => ({
                   label: `${option.providerLabel} · ${option.label}`,
                   run: () => {
                     // Keep the options (reasoning, …) when the model itself is unchanged.
@@ -1337,7 +1502,8 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       });
     }
     if (mode === "fixed") {
-      items.push(text("timeOfDay", "Time", draft.timeOfDay, "timeOfDay", "09:00"));
+      const shown = timeInZone(draft.timeOfDay, storedTask(open)?.timeZone);
+      items.push(text("timeOfDay", "Time", draft.timeOfDay, "timeOfDay", "09:00", shown));
       for (const day of DAY_ORDER) {
         items.push({
           kind: "row",
@@ -1505,7 +1671,66 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       },
     );
 
-  /** Which requests a webhook task runs for, and the key that drops a repeated one. */
+  /**
+   * Whether the task's MC groups requests: one that does names every schedule's revision too. A
+   * machine without a task to tell by answers when the task is saved.
+   */
+  const groupsRequests = (open: Editor) => {
+    const listing = listings.get(open.machineId);
+    return (
+      listing?.status !== "ready" ||
+      listing.tasks.every((task) => task.scheduleRevision !== undefined)
+    );
+  };
+
+  /** The key and the window that group requests into one run; the key's removal takes both. */
+  const groupingRules = (grouping: Grouping, edits: WebhookEdits): SectionItem[] => {
+    const set = (next: Grouping) => {
+      if (!editor || (next.key === grouping.key && next.window === grouping.window)) return;
+      change({ webhook: { ...editor.draft.webhook, grouping: next } });
+    };
+    const label = "Group requests by";
+    const items: SectionItem[] = [
+      {
+        kind: "row",
+        id: "field-coalesceKey",
+        label,
+        value: oneLine(grouping.key) || "—",
+        run: () =>
+          host.ask(
+            { label, value: grouping.key, placeholder: "{{body.pull_request.number}}" },
+            (key) => set(key === "" ? { key, window: "" } : { ...grouping, key }),
+          ),
+      },
+    ];
+    if (grouping.key === "") {
+      items.push({ kind: "note", text: "Each request runs the task on its own.", tone: "dim" });
+      return items;
+    }
+    const wait = "Wait (seconds)";
+    items.push(
+      {
+        kind: "row",
+        id: "field-coalesceWindowSeconds",
+        label: wait,
+        value: grouping.window || "—",
+        run: () =>
+          host.ask({ label: wait, value: grouping.window, placeholder: "300" }, (window) =>
+            set({ ...grouping, window }),
+          ),
+      },
+      {
+        kind: "note",
+        text: "Requests with the same key run the task once, this long after the first, with the latest request.",
+        tone: "dim",
+      },
+    );
+    const problem = groupingProblem(edits);
+    if (problem !== null) items.push({ kind: "note", text: problem, tone: "error" });
+    return items;
+  };
+
+  /** Which requests a webhook task runs for, and the keys that drop and group them. */
   const webhookRules = (open: Editor, schedule: ScheduledTask["schedule"] | null) => {
     const edits = open.draft.webhook;
     const filters = editedFilters(schedule, edits);
@@ -1535,7 +1760,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       kind: "row",
       id: "field-replayKey",
       label: "Duplicate request key",
-      value: replayKey === "" ? "—" : replayKey,
+      value: oneLine(replayKey) || "—",
       run: () =>
         host.ask(
           {
@@ -1555,6 +1780,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       text: "A request whose key was seen in the last seven days is dropped.",
       tone: "dim",
     });
+    if (groupsRequests(open)) items.push(...groupingRules(editedGrouping(schedule, edits), edits));
     return items;
   };
 
@@ -1629,6 +1855,9 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
         tone: entry.failed ? "error" : "text",
       });
       if (entry.detail) items.push({ kind: "note", text: entry.detail, tone: "dim", indent: 2 });
+      if (entry.prompt) {
+        items.push({ kind: "note", text: `Prompt: ${entry.prompt}`, tone: "dim", indent: 2 });
+      }
     }
     return items;
   };
@@ -1737,7 +1966,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
         kind: "row",
         id: `task-${task.id}`,
         label: task.title,
-        value: `${whenLabel(task, now)} · ${scheduleLabel(task.schedule)} · ${lastRunLabel(task)}`,
+        value: `${whenLabel(task, now)} · ${scheduleLabel(task.schedule, task.timeZone)} · ${lastRunLabel(task)}`,
         tone: task.lastRunStatus === "failed" ? "error" : task.enabled ? "text" : "dim",
         run: () => edit(task),
       });

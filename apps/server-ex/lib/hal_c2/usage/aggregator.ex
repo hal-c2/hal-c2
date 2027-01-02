@@ -14,11 +14,17 @@ defmodule HalC2.Usage.Aggregator do
   A record's model is its id, or `{id, rate_id}` when the price table may list its rates
   under another name. The id is what the filter, the mapping, a custom price and the bucket
   go by, and what prices it when the table does not list `rate_id`.
+
+  A bucket's `"costParts"` split its `"costUsd"` by the speed each request ran at and by
+  token type, and name what is known only as a total (`"unsplitUsd"`). Only parts that cost
+  something are there.
   """
 
   alias HalC2.Usage.{Models, Pricing, Transcripts}
 
   @hour_ms 60 * 60 * 1000
+  # As `HalC2.Usage.Pricing.price/8` orders a cost's parts.
+  @cost_parts ~w(uncachedInputUsd cachedInputUsd cacheCreationUsd outputUsd)
   # Every zone's offset and transitions fall on quarter hours, so days are cached per
   # quarter hour rather than resolved per record.
   @slot_ms 15 * 60 * 1000
@@ -169,7 +175,7 @@ defmodule HalC2.Usage.Aggregator do
   end
 
   defp put(acc, {{_day, _hour, provider, _model} = bucket_key, record, count}) do
-    {cost, source, savings} = price(acc, provider, record, count)
+    {cost, source, savings, parts} = price(acc, provider, record, count)
     session = elem(record, 2)
     totals = elem(record, 3)
     unpriced? = source == "unpriced"
@@ -178,6 +184,8 @@ defmodule HalC2.Usage.Aggregator do
       Map.get(acc.buckets, bucket_key, %{
         totals: {0, 0, 0, 0, 0},
         cost: 0,
+        parts: %{},
+        unsplit: 0,
         savings: 0,
         records: 0,
         unpriced: 0,
@@ -190,6 +198,8 @@ defmodule HalC2.Usage.Aggregator do
       bucket
       | totals: add_totals(bucket.totals, totals),
         cost: bucket.cost + cost,
+        parts: add_parts(bucket.parts, elem(record, 6), parts),
+        unsplit: bucket.unsplit + if(parts, do: 0, else: cost),
         savings: bucket.savings + savings,
         records: bucket.records + count,
         unpriced: bucket.unpriced + if(unpriced?, do: count, else: 0),
@@ -205,6 +215,35 @@ defmodule HalC2.Usage.Aggregator do
 
   defp add_totals({a1, a2, a3, a4, a5}, {b1, b2, b3, b4, b5}),
     do: {a1 + b1, a2 + b2, a3 + b3, a4 + b4, a5 + b5}
+
+  defp add_parts(by_speed, _speed, nil), do: by_speed
+
+  defp add_parts(by_speed, speed, parts) do
+    speed = if speed in ["fast", "ultrafast"], do: speed, else: "standard"
+
+    Map.update(by_speed, speed, parts, fn {a1, a2, a3, a4} ->
+      {b1, b2, b3, b4} = parts
+      {a1 + b1, a2 + b2, a3 + b3, a4 + b4}
+    end)
+  end
+
+  # The contract's `UsageCostParts`, without what cost nothing.
+  defp cost_parts(by_speed, unsplit) do
+    speeds =
+      for {speed, parts} <- by_speed,
+          costs =
+            for(
+              {name, usd} <- Enum.zip(@cost_parts, Tuple.to_list(parts)),
+              usd != 0,
+              into: %{},
+              do: {name, usd}
+            ),
+          costs != %{},
+          into: %{},
+          do: {speed, costs}
+
+    if unsplit == 0, do: speeds, else: Map.put(speeds, "unsplitUsd", unsplit)
+  end
 
   defp day(acc, ts) do
     slot = Integer.floor_div(ts, @slot_ms)
@@ -263,6 +302,12 @@ defmodule HalC2.Usage.Aggregator do
         "unpricedTokens" => b.unpriced_tokens,
         "sessions" => MapSet.size(b.sessions)
       }
+
+      bucket =
+        case cost_parts(b.parts, b.unsplit) do
+          parts when parts == %{} -> bucket
+          parts -> Map.put(bucket, "costParts", parts)
+        end
 
       if hour, do: Map.put(bucket, "hourStart", hour), else: bucket
     end)

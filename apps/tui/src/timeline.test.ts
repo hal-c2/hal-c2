@@ -55,6 +55,31 @@ const latestTurn = (over: Record<string, unknown>): OrchestrationThread["latestT
   over as unknown as OrchestrationThread["latestTurn"];
 
 describe("deriveTimelineEntries", () => {
+  it("puts a handoff right above its message, or where it came when it has none", () => {
+    const handoff = (id: string, second: number, turnItem: Record<string, unknown> = {}) => ({
+      ...toolActivity(id, `2026-06-19T00:00:0${second}.000Z`, "t2"),
+      payload: { itemType: "dynamic_tool_call", turnItem: { type: "handoff", ...turnItem } },
+    });
+    const order = (activities: OrchestrationThreadActivity[]) =>
+      deriveTimelineEntries(
+        [
+          message("u1", "user", "2026-06-19T00:00:00.000Z", { turnId: "t1" }),
+          message("u2", "user", "2026-06-19T00:00:03.000Z", { turnId: "t2" }),
+          message("a2", "assistant", "2026-06-19T00:00:09.000Z", { turnId: "t2" }),
+        ],
+        activities,
+      ).map((row) => row.id);
+    const at = (rows: string[], id: string) => rows.findIndex((row) => row.includes(id));
+
+    const placed = order([handoff("h9", 4, { aboveMessageId: "u2" })]);
+    expect(at(placed, "h9")).toBe(at(placed, "u2") - 1);
+    for (const turnItem of [{}, { aboveMessageId: "not-loaded" }]) {
+      const inTime = order([handoff("h9", 4, turnItem)]);
+      expect(at(inTime, "h9")).toBeGreaterThan(at(inTime, "u2"));
+      expect(at(inTime, "h9")).toBeLessThan(at(inTime, "a2"));
+    }
+  });
+
   describe("Given a settled turn that ran a subagent and compacted its context", () => {
     const itemActivity = (id: string, second: number, turnItem: Record<string, unknown>) => ({
       ...toolActivity(id, `2026-06-19T00:00:0${second}.000Z`, "t1"),
@@ -352,6 +377,20 @@ describe("an interrupted turn's fold label", () => {
 
   it("says the user stopped a run they stopped", () => {
     expect(foldLabel({})).toBe("You stopped after 30s");
+  });
+
+  it("names the agent that stopped a run and why, not the user", () => {
+    expect(foldLabel({ stoppedBy: "agent" })).toBe("An agent stopped after 30s");
+    expect(foldLabel({ stoppedBy: "agent", stopReason: "superseded" })).toBe(
+      "An agent stopped after 30s: superseded",
+    );
+  });
+
+  it("says the provider stopped a run nobody asked it to stop", () => {
+    expect(foldLabel({ stoppedBy: "provider" })).toBe("Stopped by the provider after 30s");
+    expect(foldLabel({ stoppedBy: "provider", stopReason: "Turn limit reached" })).toBe(
+      "Stopped by the provider after 30s: Turn limit reached",
+    );
   });
 
   it("names the restart that cut a run off, not the user", () => {

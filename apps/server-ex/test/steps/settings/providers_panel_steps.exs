@@ -16,6 +16,8 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
 
   alias HalC2.Steps.Plugins.Fixtures
   alias HalC2.Steps.Settings.Updates
+  alias HalC2.Test.AcpFixtures, as: Acp
+  alias HalC2.Test.CallTrace
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
@@ -99,6 +101,221 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
 
       World.put_client(context, name, client)
     end)
+  end
+
+  # --- a check that ends after what it checked changed --------------------------------------
+
+  # An added Codex instance the user calls "codex". Its Codex says it runs, and dies once the
+  # scenario lets it go on.
+  step "the user refreshed provider status and the {string} check is still running",
+       %{args: ["codex"]} = context do
+    context = World.fake_providers(context)
+    [started, go] = fifos(context, ["codex-started", "codex-go"])
+
+    old =
+      codex(context, "old", "7.7.7", """
+      echo started > #{sh(started)}
+      read _ < #{sh(go)}
+      echo "the old Codex broke" >&2
+      exit 3
+      """)
+
+    context = save_codex(context, &Map.put(&1, "codex_added", codex_instance(context, old)))
+
+    # Applied settings are checked, as on an MC that has been up a while.
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    :telemetry.attach(
+      handler,
+      [:hal_c2, :model_refresh, :sign_ins],
+      fn _event, _measurements, %{again: again}, _ -> send(test, {:settings_checked, again}) end,
+      nil
+    )
+
+    ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
+
+    ExUnit.Callbacks.start_supervised!(
+      {HalC2.ModelRefresh, interval: :timer.minutes(15), retry: :timer.minutes(1)}
+    )
+
+    context = refreshing(context, %{"refreshModels" => true})
+    {"started\n", 0} = System.cmd("cat", [started])
+    Map.put(context, :old_check, go)
+  end
+
+  step "the user changes its binary path before the check finishes", context do
+    new = codex(context, "new", "8.8.8", "exec #{sh(context.fakes.codex)} \"$@\"")
+    context = save_codex(context, &Map.put(&1, "codex_added", codex_instance(context, new)))
+    settings_checked()
+    assert %{"status" => "ready", "version" => "8.8.8"} = added(HalC2.Environment.providers())
+    refreshed(context, context.old_check)
+  end
+
+  step ~r/^the user removes "codex" before the check finishes$/, context do
+    context = save_codex(context, &Map.delete(&1, "codex_added"))
+    settings_checked()
+    refreshed(context, context.old_check)
+  end
+
+  step ~r/^"codex" shows the status read from the new binary path$/, context do
+    for providers <- [context.providers, HalC2.Environment.providers()] do
+      assert %{"status" => "ready", "version" => "8.8.8", "models" => [_ | _]} =
+               entry = added(providers)
+
+      refute Map.has_key?(entry, "message")
+    end
+
+    context
+  end
+
+  step ~r/^"codex" stays removed$/, context do
+    assert added(context.providers) == nil
+    assert added(HalC2.Environment.providers()) == nil
+    # Nor is what the check found kept for an instance added under its name later.
+    assert HalC2.Codex.Provider.check_state("codex_added") == :pending
+    context
+  end
+
+  # On a Codex home of the scenario's own.
+  defp codex_instance(context, binary) do
+    config = %{"binaryPath" => binary, "homePath" => Path.join(context.mc.home, "codex-home")}
+    %{"driver" => "codex", "displayName" => "codex", "config" => config}
+  end
+
+  defp added(providers), do: Enum.find(providers, &(&1["instanceId"] == "codex_added"))
+
+  defp save_codex(context, fun) do
+    Acp.write_settings(context, fn settings ->
+      Map.update(settings, "providerInstances", fun.(%{}), fun)
+    end)
+  end
+
+  defp settings_checked do
+    assert_receive {:settings_checked, again}, 30_000
+    if again, do: settings_checked(), else: :ok
+  end
+
+  # A Codex reporting `version` that runs `script` as its app-server.
+  defp codex(context, name, version, script) do
+    path = Path.join(context.mc.home, "codex-#{name}/codex")
+    File.mkdir_p!(Path.dirname(path))
+
+    File.write!(path, """
+    #!/bin/sh
+    if [ "$1" = "--version" ]; then echo #{sh("codex-cli #{version}")}; exit 0; fi
+    #{script}
+    """)
+
+    File.chmod!(path, 0o755)
+    path
+  end
+
+  defp fifos(context, names) do
+    for name <- names do
+      path = Path.join(context.mc.home, name)
+      {_, 0} = System.cmd("mkfifo", [path])
+      ExUnit.Callbacks.on_exit(fn -> let_go(path) end)
+      path
+    end
+  end
+
+  # Whoever waits on the fifo goes on, now or when it comes to it.
+  defp let_go(path),
+    do: System.cmd("sh", ["-c", "test ! -p #{sh(path)} || echo go 1<>#{sh(path)}"])
+
+  # A refresh the "other" client asked for, which is answered in `refreshed/2`.
+  defp refreshing(context, input) do
+    id = System.unique_integer([:positive])
+
+    client =
+      Mc.rpc(
+        World.client(context, "other"),
+        context.mc.environment,
+        id,
+        "server.refreshProviders",
+        input
+      )
+
+    context |> World.put_client("other", client) |> Map.put(:refresh, id)
+  end
+
+  defp refreshed(context, go) do
+    let_go(go)
+
+    {%{"t" => "rpc.result", "result" => %{"providers" => providers}}, client} =
+      Mc.await(World.client(context, "other"), Mc.reply?(context.refresh), 60_000)
+
+    context |> World.put_client("other", client) |> Map.put(:providers, providers)
+  end
+
+  # The agent asks for a sign-in, and each run of it waits until the scenario lets it go on.
+  step "an ACP Registry agent that needs sign-in checks its sign-in in the background",
+       context do
+    File.rm!(context.acp_auth)
+    [started1, go1, started2, go2] = fifos(context, ~w(started-1 go-1 started-2 go-2))
+    home = context.mc.home
+    script = Path.join(home, "gemini-gated")
+
+    File.write!(script, """
+    #!/bin/sh
+    n=1
+    while ! mkdir #{sh(home)}/run-$n 2>/dev/null; do n=$((n+1)); done
+    echo started > #{sh(home)}/started-$n
+    read _ < #{sh(home)}/go-$n
+    exec python3 -u #{sh(@fake_acp)} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    World.put_app_env(:acp_commands, %{@instance => [script]})
+    CallTrace.calls({HalC2.Scratch, :dir, 1}, [["hal-c2-acp"]])
+    HalC2.Acp.forget(@instance)
+    # A listing has an agent nothing is known of checked.
+    assert %{"message" => "Checking ACP authentication" <> _} = HalC2.Acp.entry(@instance)
+    {"started\n", 0} = System.cmd("cat", [started1])
+    assert_receive {:trace, check, :call, _}, 30_000
+    ends = Process.monitor(check)
+    Map.merge(context, %{background: go1, background_ends: ends, refresh: {started2, go2}})
+  end
+
+  step "the user refreshes provider status and that check ends before the refresh does",
+       context do
+    {started, go} = context.refresh
+    context = refreshing(context, %{"instanceId" => @instance, "refreshModels" => true})
+    {"started\n", 0} = System.cmd("cat", [started])
+    let_go(context.background)
+    ends = context.background_ends
+    assert_receive {:DOWN, ^ends, :process, _, :normal}, 30_000
+    refreshed(context, go)
+  end
+
+  step "the agent shows that it needs sign-in and offers to sign in", context do
+    for providers <- [context.providers, HalC2.Environment.providers()] do
+      assert %{
+               "status" => "error",
+               "auth" => %{"status" => "unauthenticated"},
+               "setup" => %{"canAuthenticate" => true},
+               "message" => "Sign in to use this agent."
+             } = gemini(providers)
+    end
+
+    context
+  end
+
+  step "it is not shown as available while still checking", context do
+    # The clients are told too, and nothing after that takes it back.
+    {_, client} =
+      Mc.await(World.client(context), fn frame ->
+        providers_frame?(frame) and
+          gemini(frame["providers"])["auth"]["status"] == "unauthenticated"
+      end)
+
+    for providers <- [context.providers, HalC2.Environment.providers()] do
+      refute gemini(providers)["status"] == "ready"
+      refute gemini(providers)["message"] =~ "Checking"
+    end
+
+    World.put_client(context, client)
   end
 
   # --- secret settings --------------------------------------------------------------------

@@ -1193,6 +1193,74 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert %{handed_history: false} = plan_run(state([silent]), 2)
     end
 
+    defp marks(plan),
+      do: for({"turn-item", _, %{"s" => %{"type" => "handoff"} = m}} <- plan.changes, do: m)
+
+    defp on(instance, model),
+      do: %{"modelSelection" => %{"instanceId" => instance, "model" => model, "options" => []}}
+
+    test "a run handed the thread's history is marked so once, above its message" do
+      other = [
+        {1, "po", "completed", "one", on("codex", "gpt-5.4")},
+        {2, "po", "completed", "two", on("codex", "gpt-5.4")}
+      ]
+
+      # The message was shown while its workspace was prepared.
+      shown =
+        {"turn-item", %{"id" => "turn-item:user:m-3", "ordinal" => 7, "type" => "user_message"}}
+
+      thread = state(runs(other) ++ [shown])
+
+      ids = %{
+        driver: "claudeAgent",
+        run: "run-3",
+        thread: "t",
+        provider_thread: "pt",
+        message: "m-3"
+      }
+
+      message = %{text: "next", attachments: [], model: "opus"}
+      plan = Handoff.plan(thread, nil, ids, 3, "2026-10-01T10:09:00Z", message)
+
+      assert [
+               %{
+                 "id" => "turn-item:handoff:run-3",
+                 "runId" => "run-3",
+                 "ordinal" => 7,
+                 "status" => "completed",
+                 "contextHandoffId" => "context-handoff:run-3",
+                 "strategy" => "full_thread_summary",
+                 "fromProviderThreadIds" => ["po"],
+                 "toProviderThreadId" => "pt",
+                 "fromProviderInstanceIds" => ["codex"],
+                 "fromModelSelections" => [%{"instanceId" => "codex", "model" => "gpt-5.4"}],
+                 "toProviderInstanceId" => "claudeAgent",
+                 "toModel" => "opus"
+               } = mark
+             ] = marks(plan)
+
+      refute Map.has_key?(mark, "summary")
+      # Of two items in one place, clients show the one whose id is lower first.
+      assert mark["id"] < "turn-item:user:m-3"
+    end
+
+    test "a run that goes on is marked for what other agents ran, not for its own unread message" do
+      mine = {1, "pt", "completed", "one", on("claudeAgent", "opus")}
+      own = provider_thread(%{"firstRunOrdinal" => 1, "lastRunOrdinal" => 1})
+      theirs = {2, "po", "completed", "two", on("codex", "gpt-5.4")}
+
+      assert [%{"strategy" => "delta_since_target_last_seen"} = mark] =
+               marks(plan_run(state(runs([mine, theirs]) ++ [own]), 3))
+
+      assert mark["fromModelSelections"] == [%{"instanceId" => "codex", "model" => "gpt-5.4"}]
+
+      failed = {2, "pt", "failed", "two", on("claudeAgent", "opus")}
+      assert %{context: "" <> _} = plan = plan_run(state(runs([mine, failed]) ++ [own]), 3)
+      assert marks(plan) == []
+      assert marks(plan_run(state(runs([mine]) ++ [own]), 2)) == []
+      assert marks(plan_run(state([{"thread", %{"id" => "t"}}]), 1)) == []
+    end
+
     # A wake's turn is the provider thread's own: it answered it itself.
     test "a delta leaves out the provider thread's own completed runs between the ones it missed" do
       state =
@@ -1406,6 +1474,7 @@ defmodule HalC2.Orchestration.HandoffTest do
          %{
            "id" => "turn-item:run:run-2:signal:interrupt-request",
            "runId" => "run-2",
+           "ordinal" => 0,
            "type" => "run_interrupt_request",
            "stopDelegated" => stop?
          }}
@@ -2959,7 +3028,9 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert {["one", "two"], plan} = restored(steps, %{"lastRunOrdinal" => 4})
       refute plan.new_conversation
       assert plan.unconfirmed_since == 0
-      assert [{"context-handoff", _, _}] = plan.changes
+
+      assert [{"context-handoff", _, _}, {"turn-item", "turn-item:handoff:run-6", _}] =
+               plan.changes
 
       # What came after the rewind goes along, in order, and nothing twice.
       assert {["one", "two", "six"], _} =
@@ -3478,6 +3549,30 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert %{"code" => "context_window_exceeded"} = big_plan([window(128_000)], long).refusal
       assert big_plan([], long).refusal == nil
       assert big_plan([window(1_000_000)], long).refusal == nil
+    end
+
+    test "is refused when nothing of the thread fits beside it, in a window the provider named" do
+      plan = fn window, chars, files ->
+        text = String.duplicate("x", chars)
+        state = state([{"provider-thread", %{"id" => "pt"}}, window | turn(1, "one", "1")])
+        ids = %{driver: "codex", run: "run-2", thread: "t", provider_thread: "pt"}
+        message = %{text: text, attachments: files}
+        thread = HalC2.StreamState.get(state, "provider-thread")["pt"]
+        Handoff.plan(state, thread, ids, 2, "2026-10-01T10:09:00Z", message)
+      end
+
+      # Half of 1,000 tokens stay free for the agent's work.
+      assert %{"code" => "conversation_too_large"} = plan.(window(1_000), 1_800, []).refusal
+      assert %{refusal: nil, handed_history: true} = plan.(window(1_000), 400, [])
+      assert %{"code" => "context_window_exceeded"} = plan.(window(1_000), 2_004, []).refusal
+
+      # A window nobody named is a guess, as is what an image takes of one.
+      assert plan.(window(nil), 500_000, []).refusal == nil
+      assert plan.(window(1_000), 400, [%{"type" => "image"}]).refusal == nil
+
+      # A thread with nothing before the message has nothing to hand over.
+      assert big_plan([window(1_000)], %{text: String.duplicate("x", 1_800), attachments: []}).refusal ==
+               nil
     end
 
     test "is sized by the window the session gave its model until a turn reports one" do

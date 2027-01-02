@@ -9,9 +9,9 @@ defmodule HalC2.ProjectFile do
   @icons ~w(play test lint configure build debug)
   @max_scripts 50
   @max_path 512
-  @flags ~w(runOnWorktreeCreate async autoOpenPreview)
+  @flags ~w(runOnWorktreeCreate async autoOpenPreview runOnSettle stopOnSettle)
 
-  @space_kinds ~w(page)
+  @space_kinds ~w(page deck image)
   @default_spaces [%{"path" => "**/*.md", "kind" => "page"}]
 
   @doc """
@@ -152,6 +152,25 @@ defmodule HalC2.ProjectFile do
   end
 
   defp section(_), do: {:error, :invalid}
+
+  @doc """
+  The first kind the `spaces` section names that this MC does not know, as a newer one may
+  have written: nil when the section is one this MC reads, or none in that format either.
+  """
+  def unknown_space_kind(root) do
+    with {:error, :invalid} <- spaces(root),
+         {:ok, text} <- read(root),
+         {:ok, %{"spaces" => %{"files" => entries}}} when is_list(entries) <-
+           HalC2.Claude.Skills.decode_lenient(text) do
+      Enum.find_value(entries, fn entry ->
+        with %{"kind" => kind} when is_binary(kind) and kind not in @space_kinds <- entry,
+             do: kind,
+             else: (_ -> nil)
+      end)
+    else
+      _ -> nil
+    end
+  end
 
   defp space_entry?(%{"path" => path, "kind" => kind}),
     do: is_binary(path) and trimmed(path) != nil and kind in @space_kinds

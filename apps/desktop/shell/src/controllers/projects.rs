@@ -41,7 +41,7 @@ use crate::controllers::sidebar;
 use crate::controllers::toasts::Toasts;
 use crate::environment_settings::EnvironmentSettings;
 use crate::json::Json;
-use crate::sidebar_model::{self as model, Thread};
+use crate::sidebar_model as model;
 use crate::store;
 
 /// The palette's Add project.
@@ -65,35 +65,6 @@ fn as_folder(path: &str) -> String {
         return trimmed.to_owned();
     }
     format!("{trimmed}{}", if windows { '\\' } else { '/' })
-}
-
-/// The project's thread still in play that was last written to: not
-/// archived, not a subagent's, not settled by hand.
-fn latest_thread<'a>(
-    threads: &'a [Thread],
-    environment_id: &str,
-    project_id: &str,
-) -> Option<&'a Thread> {
-    let at = |t: &Thread| {
-        model::parse_iso(t.latest_user_message_at.as_deref())
-            .or_else(|| model::parse_iso(Some(&t.updated_at)))
-            .unwrap_or(0)
-    };
-    let mut latest: Option<&Thread> = None;
-    for thread in threads {
-        if thread.environment_id != environment_id
-            || thread.project_id != project_id
-            || thread.archived_at.is_some()
-            || thread.subagent
-            || thread.settled_override.as_deref() == Some("settled")
-        {
-            continue;
-        }
-        if latest.is_none_or(|l| at(thread) > at(l)) {
-            latest = Some(thread);
-        }
-    }
-    latest
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -482,10 +453,26 @@ fn label_of(engine: &Engine, environment_id: &str) -> String {
 }
 
 /// The sources of the environment, after its settings say where browsing
-/// starts: Local folder, then the clones.
+/// starts: New app from template, Local folder, then the clones.
 fn sources(engine: &Engine, settings: &EnvironmentSettings, environment_id: &str) -> Vec<Choice> {
     settings.set_targets(&[environment_id.to_owned()]);
     let environment = environment_id.to_owned();
+    let tpl_env = environment.clone();
+    let mut from_template = Choice::new("from-template", "New app from template", move |engine| {
+        Bridge::of(engine).dispatch(
+            engine,
+            "templates.open",
+            json!({ "environmentId": tpl_env }),
+        );
+    });
+    from_template.description =
+        "Pick a starter stack (Elixir, Ash, Ljós), describe your app, and start building".into();
+    from_template.terms = [
+        "template", "starter", "new app", "scaffold", "elixir", "ljos",
+    ]
+    .map(String::from)
+    .to_vec();
+
     let mut folder = Choice::new("local-folder", "Local folder", move |engine| {
         let to = environment.clone();
         let options = palette::BrowseOptions {
@@ -500,7 +487,7 @@ fn sources(engine: &Engine, settings: &EnvironmentSettings, environment_id: &str
     folder.description = "Browse a folder on disk".into();
     folder.terms = ["folder", "directory", "browse"].map(String::from).to_vec();
     folder.keep_open = true;
-    let mut choices = vec![folder];
+    let mut choices = vec![from_template, folder];
     choices.extend(project_clone::sources(engine, environment_id));
     choices
 }
@@ -719,12 +706,10 @@ pub fn add_folder(
 /// Opens the project's latest thread still in play, else its draft.
 fn open_project(engine: &Engine, environment_id: &str, project_id: &str) {
     follow_in_sidebar(engine, environment_id, project_id);
-    let threads = store::with(engine, |s| s.threads());
-    match latest_thread(&threads, environment_id, project_id) {
+    let project = format!("{environment_id}:{project_id}");
+    match sidebar::latest_thread(engine, |key| key == project) {
         Some(thread) => {
-            controller::with::<Navigation, _>(engine, |n, e| {
-                n.open(e, Route::Thread(thread.key()))
-            });
+            controller::with::<Navigation, _>(engine, |n, e| n.open(e, Route::Thread(thread)));
         }
         None => {
             drafts::start(engine, environment_id, project_id);
@@ -782,17 +767,6 @@ fn remove(engine: &Engine, mut keys: Vec<String>) {
 mod tests {
     use super::*;
 
-    fn thread(id: &str, updated: &str, latest: Option<&str>) -> Thread {
-        Thread {
-            environment_id: "e".into(),
-            project_id: "p".into(),
-            id: id.into(),
-            updated_at: updated.into(),
-            latest_user_message_at: latest.map(Into::into),
-            ..Thread::default()
-        }
-    }
-
     #[test]
     fn a_folder_ends_in_its_separator() {
         assert_eq!(as_folder(" /home/me "), "/home/me/");
@@ -801,32 +775,5 @@ mod tests {
         assert_eq!(as_folder(r"C:\Users\me\"), r"C:\Users\me\");
         assert_eq!(as_folder(r"\\host\share"), r"\\host\share\");
         assert_eq!(as_folder(""), "");
-    }
-
-    #[test]
-    fn the_latest_thread_is_the_last_written_to_one_in_play() {
-        let mut archived = thread("archived", "2026-03-01T00:00:00Z", None);
-        archived.archived_at = Some("2026-03-02T00:00:00Z".into());
-        let mut settled = thread("settled", "2026-03-01T00:00:00Z", None);
-        settled.settled_override = Some("settled".into());
-        let mut sub = thread("sub", "2026-03-01T00:00:00Z", None);
-        sub.subagent = true;
-        let mut elsewhere = thread("elsewhere", "2026-03-01T00:00:00Z", None);
-        elsewhere.project_id = "q".into();
-        let threads = vec![
-            thread("old", "2026-01-01T00:00:00Z", None),
-            // Written by the user later than the others were updated.
-            thread("said", "2026-01-01T00:00:00Z", Some("2026-02-01T00:00:00Z")),
-            thread("busy", "2026-01-15T00:00:00Z", None),
-            archived,
-            settled,
-            sub,
-            elsewhere,
-        ];
-        assert_eq!(
-            latest_thread(&threads, "e", "p").map(|t| t.id.clone()),
-            Some("said".into())
-        );
-        assert_eq!(latest_thread(&threads, "e", "none"), None);
     }
 }

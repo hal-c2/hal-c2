@@ -468,7 +468,7 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
 
   # Upstream #36360: a successful Claude or Pi handoff completes the old run and starts its continuation.
   # Upstream #24545: a handoff that worked marked the old run as interrupted by the provider.
-  @backlog-tui @backlog-desktop @backlog-mobile @mc @shared
+  @backlog-desktop @backlog-mobile @mc @shared
   Scenario: A handoff that worked does not show the old run as interrupted
     When the agent of "caller" hands off to a worktree on new branch "feature/x" with a continuation prompt
     And the continuation starts in the worktree

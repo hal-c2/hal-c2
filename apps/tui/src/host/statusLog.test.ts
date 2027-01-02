@@ -11,7 +11,7 @@ function setup() {
   const copied: string[] = [];
   const said: string[] = [];
   const clipboard = { works: true };
-  const log = createStatusLog({
+  const log: ReturnType<typeof createStatusLog> = createStatusLog({
     state,
     now: () => "2026-07-14T00:00:00.000Z",
     clearCurrent: (text) => cleared.push(text),
@@ -20,6 +20,7 @@ function setup() {
       if (clipboard.works) copied.push(text);
       return clipboard.works;
     },
+    fail: (text) => log.note(error(text)),
     say: (text) => said.push(text),
   });
   return { state, log, cleared, picks, copied, said, clipboard };
@@ -28,6 +29,23 @@ function setup() {
 const error = (text: string) => ({ kind: "error", text }) as const;
 
 describe("status log", () => {
+  it("takes back what an action's last try failed with when it is tried again", () => {
+    const { state, log, cleared } = setup();
+    log.attempt("stop:a")("Stop failed: no answer");
+    expect(state.get("statusError")).toEqual({ text: "Stop failed: no answer" });
+    // Another action's try leaves it be.
+    log.attempt("stop:b");
+    expect(state.get("statusError")).toEqual({ text: "Stop failed: no answer" });
+    log.attempt("stop:a");
+    expect(state.get("statusError")).toBeNull();
+    expect(cleared).toEqual(["Stop failed: no answer"]);
+    // An error raised since is not this action's to take back.
+    log.attempt("stop:a")("Stop failed: still none");
+    log.note(error("Pull failed"));
+    log.attempt("stop:a");
+    expect(state.get("statusError")).toEqual({ text: "Pull failed" });
+  });
+
   it("pins only errors, and a newer error replaces the pinned one", () => {
     const { state, log } = setup();
     log.note({ kind: "info", text: "Ready." });
@@ -104,6 +122,38 @@ describe("status log", () => {
     expect(labels).toHaveLength(STATUS_HISTORY_LIMIT);
     expect(labels[0]).toBe(`error ${STATUS_HISTORY_LIMIT + 4}`);
     expect(state.get("statusError")).toBeNull();
+  });
+
+  it("keeps what the MC explains of a refusal once, under the line that shows its message", () => {
+    const { log, picks, state, copied } = setup();
+    const full = {
+      message: "The disk is full.",
+      explanation: "The disk is full.\n\nSQLite: full.",
+    };
+    const listed = () => {
+      log.dispatch("status.history");
+      return picks.at(-1)!.options.map(({ label, detail }) => [label, detail]);
+    };
+    log.explain(full);
+    // Shown elsewhere than on the status line, it is listed all the same, and pins nothing.
+    expect(state.get("statusError")).toBeNull();
+    expect(listed()).toEqual([["The disk is full.", full.explanation]]);
+
+    log.explain(full);
+    log.note(error("Snooze failed: The disk is full."));
+    expect(state.get("statusError")).toEqual({ text: "Snooze failed: The disk is full." });
+    const snooze = ["Snooze failed: The disk is full.", `Snooze failed: ${full.explanation}`];
+    expect(listed()[0]).toEqual(snooze);
+    picks.at(-1)!.onChoose("0");
+    expect(copied).toEqual([snooze[1]!]);
+
+    // The same command refused again is no new entry; another error is not explained by it.
+    log.explain(full);
+    log.note(error("Snooze failed: The disk is full."));
+    expect(listed()).toHaveLength(2);
+    log.explain(full);
+    log.note(error("Pull failed"));
+    expect(listed()[0]).toEqual(["Pull failed", "Pull failed"]);
   });
 
   it("copies the whole error when the user chooses it from the history", () => {

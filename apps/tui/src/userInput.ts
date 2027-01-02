@@ -4,6 +4,7 @@ import type {
   UserInputQuestionOption,
 } from "@hal-c2/contracts";
 
+import { askedAt } from "./requestKey.ts";
 import { isStalePendingRequestFailureDetail } from "./staleRequest.ts";
 
 // Pending provider user-input requests derived from the activity stream — the
@@ -18,6 +19,8 @@ export type UserInputQuestion = ContractUserInputQuestion & {
   readonly initialAnswer?: string;
   /** The answer is a secret: sent exactly as typed, and never put in a draft. */
   readonly secret?: boolean;
+  /** Where the user gets the secret, as the agent gave it. */
+  readonly signInUrl?: string;
 };
 
 export interface PendingUserInput {
@@ -69,6 +72,7 @@ function parseQuestions(payload: Record<string, unknown> | null): UserInputQuest
       ...(typeof record.initialAnswer === "string" ? { initialAnswer: record.initialAnswer } : {}),
       ...(optionsOnly ? { allowCustomAnswer: false } : {}),
       ...(record.secret === true ? { secret: true } : {}),
+      ...(typeof record.signInUrl === "string" ? { signInUrl: record.signInUrl } : {}),
     });
   }
   return questions.length > 0 ? questions : null;
@@ -93,7 +97,7 @@ export function derivePendingUserInputs(
 
     if (activity.kind === "user-input.requested") {
       const questions = parseQuestions(payload);
-      if (questions) open.set(requestId, { requestId, createdAt: activity.createdAt, questions });
+      if (questions) open.set(requestId, { requestId, createdAt: askedAt(activity), questions });
       continue;
     }
     if (activity.kind === "user-input.resolved") {

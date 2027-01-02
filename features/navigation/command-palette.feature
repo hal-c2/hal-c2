@@ -204,7 +204,7 @@ Feature: Command palette
 
     # Upstream #24032: subagent threads crowded thread search and the recent threads; forks are
     # the user's own threads and stay.
-    @backlog @desktop @mobile
+    @desktop @mobile @backlog-mobile
     Scenario: Subagent threads are not offered
       Given "Fix checkout" started the subagent thread "Checkout tests"
       And "Checkout fork" is a fork of "Fix checkout"
@@ -213,7 +213,7 @@ Feature: Command palette
       And "Checkout tests" is not among the recent threads either
 
     # Upstream #24343: palette rows say why they matched ("Branch: …", "PR: #…").
-    @backlog @desktop @mobile
+    @desktop @mobile @backlog-mobile
     Scenario Outline: A thread row says why it matched
       Given a thread whose <field> contains "zebra" and whose title does not
       When the user searches the palette for "zebra"
@@ -336,7 +336,7 @@ Feature: Command palette
 
     # Upstream #35430: thread search stripped the "t3/" temporary-branch prefix but not the
     # flat "t3-" prefix (e.g. "t3-abcd1234"), causing "t3" searches to match unrelated threads.
-    @backlog @shared
+    @backlog-mobile @shared
     Scenario: Thread search ignores the generated prefix of flat temporary worktree branches
       Given a thread "Add search" in project "connect" runs on the flat temporary branch "t3-abcd1234"
       When the user searches threads for "t3" or "t3 connect"
@@ -361,7 +361,7 @@ Feature: Command palette
       Then the thread "Fix links" opens
 
     # Upstream #29891: the latest-thread pick skips subagent and side-chat threads.
-    @backlog @desktop @mobile @priority-high
+    @desktop @mobile @backlog-mobile @priority-high
     Scenario: Choosing a project opens its latest main thread, not a subagent or side chat
       Given the project "docs-site" has the thread "Fix links"
       And a subagent of "Fix links" and a side chat on it were updated after its last message
@@ -612,14 +612,14 @@ Feature: Command palette
       And the command palette stays open
 
     # Upstream #31894: opening a project from the command palette skips settled and snoozed threads.
-    @backlog @desktop @mobile @priority-high
+    @desktop @mobile @backlog-mobile @priority-high
     Scenario: Opening a project skips settled and snoozed threads
       Given the two newest main threads are settled and snoozed respectively
       When the user chooses the project from the command palette
       Then its most recent active main thread opens
 
     # Upstream #31894: opening a project from the command palette skips settled and snoozed threads.
-    @backlog @desktop @mobile @priority-high
+    @desktop @mobile @backlog-mobile @priority-high
     Scenario: A project with only settled or snoozed threads opens a fresh draft
       Given every main thread in the project is settled or snoozed
       When the user chooses the project from the command palette

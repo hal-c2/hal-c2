@@ -43,6 +43,11 @@ export const STATUS_ICONS = {
   neutral: { glyph: "−", webIcon: "minus" },
 } as const satisfies Record<string, IconGlyph>;
 
+/** Marks a model that runs faster than its standard speed: one for Fast, two for Ultrafast. */
+export const SPEED_ICONS = {
+  fast: { glyph: "↯", webIcon: "zap" },
+} as const satisfies Record<string, IconGlyph>;
+
 /** The hardware an environment runs on (the desktop's machine icons). */
 export const MACHINE_ICONS = {
   server: { glyph: "▤", webIcon: "server" },
@@ -135,7 +140,9 @@ if (nerdFontRequested(process.env)) setNerdFont(true);
 
 /** Every glyph the registry ships, for the single-column width guard in tests. */
 export function allIconGlyphs(): ReadonlyArray<IconGlyph> {
-  return [TOOL_ICONS, STATUS_ICONS, MACHINE_ICONS].flatMap((icons) => Object.values(icons));
+  return [TOOL_ICONS, STATUS_ICONS, SPEED_ICONS, MACHINE_ICONS].flatMap((icons) =>
+    Object.values(icons),
+  );
 }
 
 // File-type → named ANSI colour for the changed-files tree's file glyph, echoing

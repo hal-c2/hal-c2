@@ -167,6 +167,18 @@ export const KeybindingShortcut = Schema.Struct({
 });
 export type KeybindingShortcut = typeof KeybindingShortcut.Type;
 
+/**
+ * A rule as the user saved it, for a client that must tell the user's own from the defaults
+ * merged into `ResolvedKeybindingsConfig`. The server keeps any command it is given, so one
+ * this build does not know is a string here.
+ */
+export const SavedKeybindingRule = Schema.Struct({
+  key: KeybindingValue,
+  command: TrimmedString.check(Schema.isMinLength(1)),
+  when: Schema.optionalKey(KeybindingWhen),
+});
+export type SavedKeybindingRule = typeof SavedKeybindingRule.Type;
+
 const KeybindingWhenNodeRef = Schema.suspend(
   (): Schema.Codec<KeybindingWhenNode> => KeybindingWhenNode,
 );

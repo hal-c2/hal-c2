@@ -36,11 +36,24 @@ import {
   turns,
   type TurnWorld,
 } from "../turnWorld.ts";
-import { findObject, geometry, pressKey, settle as settleWorld, snapshot } from "../world.ts";
+import {
+  clickObject,
+  findObject,
+  geometry,
+  pasteBytes,
+  pasteText,
+  pressKey,
+  settle as settleWorld,
+  snapshot,
+  type World,
+} from "../world.ts";
+import type { TimelineLine } from "../../../src/host/timelineState.ts";
 import { formatUpcomingTimestamp } from "../../../src/timestampFormat.ts";
 import { PNG } from "./appearance.steps.ts";
 import { callsTo, composer } from "./composer.steps.ts";
+import { chooseInPicker, closeClient, runPaletteCommand, select } from "./controls.steps.ts";
 import { steerInto } from "./queue-steer.steps.ts";
+import { attachByPath, endUpload, holdUploads, type UploadWorld } from "./uploads.steps.ts";
 
 // --- How a message reached the agent -------------------------------------------------
 
@@ -51,17 +64,20 @@ const INTENTS: Record<string, string> = {
 };
 
 // The MC records the intent on the message's user_message turn item.
-step(/^the user's message was (.+)$/, async (ctx: TurnWorld, how: string) => {
-  const inputIntent = INTENTS[how];
-  if (!inputIntent) throw new Error(`unknown way a message reaches the agent: ${how}`);
-  const run = await startRun(ctx);
-  await addItem(ctx, "user_message", {
-    id: `item:${run}`,
-    messageId: `message:${run}`,
-    text: "Add tax to the cart",
-    inputIntent,
-  });
-});
+step(
+  /^the user's message was (?!answered by an attempt)(.+)$/,
+  async (ctx: TurnWorld, how: string) => {
+    const inputIntent = INTENTS[how];
+    if (!inputIntent) throw new Error(`unknown way a message reaches the agent: ${how}`);
+    const run = await startRun(ctx);
+    await addItem(ctx, "user_message", {
+      id: `item:${run}`,
+      messageId: `message:${run}`,
+      text: "Add tax to the cart",
+      inputIntent,
+    });
+  },
+);
 
 step("the message is marked {string}", async (ctx: TurnWorld, marker: string) => {
   // The row's own text: the screen wraps a long marker inside the bubble.
@@ -248,7 +264,8 @@ async function openForImages(ctx: WordlessWorld, images: string, ultrathink: boo
   ctx.loadImages = loaded.resolve;
   ctx.hostOptions = { ...ctx.hostOptions, inlineImages: "direct", imageProtocol: "kitty" };
   await openSearchable(ctx, [], {
-    getAttachmentUrl: async (id) => address(id),
+    // What its machine gives out can be read, as pasting a copied image does.
+    getAttachmentUrl: async () => `data:image/png;base64,${Buffer.from(PNG).toString("base64")}`,
     getAttachmentImage: async () => {
       await loaded.promise;
       return decodeImage(PNG);
@@ -259,6 +276,61 @@ async function openForImages(ctx: WordlessWorld, images: string, ultrathink: boo
     prefix: ultrathink ? PREFIX : "",
   };
 }
+
+// The MC names the thread from the title and first message a client gives it.
+step(
+  "the thread's generated title does not use the prompt the agent received for it",
+  async (ctx: WordlessWorld) => {
+    ctx.loadImages!();
+    await pressKey(ctx, "Ctrl+N");
+    for (const name of ctx.sent!.names) {
+      ctx.fake!.workspaceFiles.set(name, PNG);
+      ctx.host!.dispatch("composer.attach", { path: name });
+    }
+    await settleWorld(ctx);
+    await pressKey(ctx, "Enter");
+    await settleWorld(ctx);
+    expect(callsTo(ctx, "createThread").map(({ args }) => args[0])).toEqual([
+      expect.objectContaining({
+        title: "Image attachment",
+        firstMessage: "",
+        attachments: [expect.objectContaining({ name: "cart.png" })],
+      }),
+    ]);
+  },
+);
+
+/** The images asked for to paste, which name their thread; drawing them in the timeline does not. */
+const readForPaste = (ctx: WordlessWorld) =>
+  callsTo(ctx, "getAttachmentUrl").flatMap(({ args }) => (args.length === 3 ? [args] : []));
+
+step("the user copies the message and pastes it into the composer", async (ctx: WordlessWorld) => {
+  ctx.loadImages!();
+  await runPaletteCommand(ctx, "Copy a message…");
+  // It has no words, the prompt the agent got for it included, so its images name it.
+  expect(select(ctx).options.map((option) => option.label)).toEqual(["cart.png"]);
+  await chooseInPicker(ctx, "cart.png");
+  expect(statusText(ctx)).toBe("Images copied: paste them in a prompt to attach them.");
+  // Nothing is read from its machine until it is pasted.
+  expect(readForPaste(ctx)).toEqual([]);
+  await pasteText(ctx, ctx.clipboard!.at(-1)!);
+});
+
+step("the composer attaches {string}", async (ctx: WordlessWorld, name: string) => {
+  const attached = () => composer(ctx).attachments.map((entry) => entry.name);
+  expect(attached()).toEqual([name]);
+  expect(composer(ctx).text).toBe("");
+  expect(readForPaste(ctx)).toEqual([[`att-${name}`, undefined, thread().id]]);
+  // Pasted again it is not there twice; once words are copied, the same text is only text.
+  const images = ctx.clipboard!.at(-1)!;
+  await pasteText(ctx, images);
+  expect(attached()).toEqual([name]);
+  await runPaletteCommand(ctx, "Copy thread link");
+  expect(ctx.clipboard!.at(-1)).not.toBe(images);
+  await pasteText(ctx, images);
+  expect(attached()).toEqual([name]);
+  expect(composer(ctx).text).toContain(images);
+});
 
 /** The boxes the message's images have on screen, loading or loaded, and nothing else in it. */
 async function imageBoxes(ctx: WordlessWorld, status: "loading" | "ready") {
@@ -343,6 +415,72 @@ step(
     await findText(ctx, "additional text");
     expect(findBar(ctx)).toMatchObject({ count: "No matches" });
     expect(markedMatch(ctx)).toBeNull();
+  },
+);
+
+// Upstream #33298. The second waits for its file, so the MC has none of its images yet.
+step(
+  "two queued messages each have several images and one is still being saved",
+  async (ctx: WordlessWorld & UploadWorld) => {
+    // The Background's client draws no images.
+    await closeClient(ctx);
+    await openForImages(ctx, '"cart.png" and "total.png"', false);
+    ctx.loadImages!();
+    await startRun(ctx);
+    await sendOnlyImages(ctx, "queued", 1);
+    // Pasted first: with an upload held, `settle` no longer waits for an image to be decoded.
+    for (let pasted = 0; pasted < 3; pasted += 1) await pasteBytes(ctx, PNG, "image/png");
+    holdUploads(ctx);
+    await attachByPath(ctx, "schema.sql");
+    expect(composer(ctx).attachments).toHaveLength(4);
+    await pressKey(ctx, "Enter");
+    await settleWorld(ctx);
+    expect(callsTo(ctx, "sendReply")).toEqual([]);
+  },
+);
+
+/** The images of the message on its way, as it draws them. */
+const sendingTiles = (ctx: World) =>
+  (itemsOf(ctx, "message").at(-1)!.lines as unknown as TimelineLine[]).flatMap(({ tiles }) => [
+    ...(tiles ?? []),
+  ]);
+
+step(
+  "the user opens an image from the message still being saved",
+  async (ctx: WordlessWorld & UploadWorld) => {
+    const tiles = sendingTiles(ctx);
+    expect(tiles).toHaveLength(3);
+    await clickObject(ctx, `imageTile-${tiles[1]!.id}`);
+    expect(hostState(ctx, "mode")).toBe("imagePreview");
+  },
+);
+
+step(
+  "the viewer offers only images from that message",
+  async (ctx: WordlessWorld & UploadWorld) => {
+    const own = sendingTiles(ctx).map(({ id }) => id);
+    const seen = async (at: number) => {
+      await snapshot(ctx);
+      expect(hostState(ctx, "imageViewer")).toMatchObject({
+        id: own[at],
+        position: `${at + 1} of 3`,
+        note: null,
+      });
+      expect(findObject(ctx, "imageViewerImage").get("status")).toBe("ready");
+    };
+    await seen(1);
+    await pressKey(ctx, "Right");
+    await seen(2);
+    // Saved while the viewer is open, it still steps through the same images.
+    await endUpload(ctx, (upload) => upload.resolve("pending-schema"));
+    expect(callsTo(ctx, "sendReply")).toHaveLength(1);
+    await pressKey(ctx, "Right");
+    await seen(0);
+    // Its machine was never asked for what it did not have.
+    const asked = callsTo(ctx, "getAttachmentUrl").map(({ args }) => args[0]);
+    expect(asked.filter((id) => own.includes(String(id)))).toEqual([]);
+    await pressKey(ctx, "Escape");
+    expect(hostState(ctx, "imageViewer")).toBeNull();
   },
 );
 

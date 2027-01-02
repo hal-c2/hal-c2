@@ -239,18 +239,54 @@ defmodule HalC2.Codex.Provider do
   `probe/2` writes, or `nil` for no finished check), as the probe does.
   """
   def record_check(id, nil) do
-    :persistent_term.erase({__MODULE__, id, :held})
-    HalC2.PersistentTerm.put(@status, Map.delete(:persistent_term.get(@status, %{}), id))
-    :ok
+    locked(fn ->
+      :persistent_term.erase({__MODULE__, id, :held})
+      HalC2.PersistentTerm.put(@status, Map.delete(:persistent_term.get(@status, %{}), id))
+      :ok
+    end)
   end
 
-  def record_check(id, value), do: put_check(id, value)
+  def record_check(id, value), do: locked(fn -> put_check(id, value) end)
 
+  # What the checks found is held for all instances together, so one check at a time
+  # writes it. Under `locked/1`.
   defp put_check(id, value) do
     :persistent_term.erase({__MODULE__, id, :held})
     if match?(%{"message" => _}, value), do: HalC2.Codex.LastCheck.forget(id)
     HalC2.PersistentTerm.put(@status, Map.put(:persistent_term.get(@status, %{}), id, value))
     :ok
+  end
+
+  defp locked(fun), do: :global.trans({{__MODULE__, :checks}, self()}, fun, [node()])
+
+  # A check that starts, by what tells it from the others of its instance and the settings
+  # it runs with. Settings that change under it leave the instance outdated.
+  defp start_check(id) do
+    check = %{
+      ref: make_ref(),
+      started_with: runs_with(id),
+      ran_with: HalC2.Codex.LastCheck.runs_with(id)
+    }
+
+    locked(fn ->
+      checked_with = :persistent_term.get(@checked_with, %{})
+      HalC2.PersistentTerm.put(@checked_with, Map.put(checked_with, id, check.started_with))
+      HalC2.PersistentTerm.put({__MODULE__, id, :check}, check.ref)
+    end)
+
+    check
+  end
+
+  # Records what `check` found with `record`, unless it says nothing of what the instance
+  # is now: a later check has started, or its settings changed or were removed.
+  defp finish_check(id, check, record) do
+    locked(fn ->
+      if :persistent_term.get({__MODULE__, id, :check}, nil) == check.ref and
+           HalC2.Settings.known_instance?(id, "codex") and
+           runs_with(id) == check.started_with,
+         do: record.(),
+         else: :superseded
+    end)
   end
 
   @doc """
@@ -294,8 +330,10 @@ defmodule HalC2.Codex.Provider do
     {on, off} = Enum.split_with(ids, &on?/1)
 
     if off != [] do
-      checked_with = :persistent_term.get(@checked_with, %{})
-      HalC2.PersistentTerm.put(@checked_with, Map.drop(checked_with, off))
+      locked(fn ->
+        checked_with = :persistent_term.get(@checked_with, %{})
+        HalC2.PersistentTerm.put(@checked_with, Map.drop(checked_with, off))
+      end)
     end
 
     if on == [], do: [], else: check_apart(on, hold?)
@@ -375,16 +413,14 @@ defmodule HalC2.Codex.Provider do
 
   # `hold?` holds back the first failure of a Codex whose last check passed
   # (`periodic_check/1`): `:held`.
-  defp probe(id, hold?) do
+  defp probe(id, hold?), do: probe(id, hold?, start_check(id))
+
+  defp probe(id, hold?, check) do
     # The probe's connection is linked to it: a Codex that dies as it starts must
     # fail this check, not take the probe with it before it records anything.
     Process.flag(:trap_exit, true)
     spawned_at = System.os_time(:millisecond)
     deadline = System.monotonic_time(:millisecond) + check_budget(id)
-    # Taken first: settings that change under the check leave it outdated.
-    checked_with = :persistent_term.get(@checked_with, %{})
-    HalC2.PersistentTerm.put(@checked_with, Map.put(checked_with, id, runs_with(id)))
-    ran_with = HalC2.Codex.LastCheck.runs_with(id)
 
     env = HalC2.Codex.Home.instance_env(id)
     cmd = command(id)
@@ -411,26 +447,22 @@ defmodule HalC2.Codex.Provider do
               config = codex_config(conn, deadline)
               cyber = cyber_access_config(conn, models, config, deadline)
 
-              record_models(
-                id,
-                for(
-                  m <- models,
-                  do: %{
-                    "slug" => m["model"] || m["id"],
-                    "name" => m["displayName"] || m["model"] || m["id"],
-                    "isDefault" => m["isDefault"] == true,
-                    # A model Codex offers an upgrade from is superseded.
-                    "isLegacy" => m["upgrade"] not in [nil, ""],
-                    "capabilities" =>
-                      m
-                      |> capabilities(id)
-                      |> with_configured_tier(config["service_tier"])
-                      |> with_cyber_access(cyber)
-                  }
-                )
-              )
-
-              :ok
+              {:models,
+               for(
+                 m <- models,
+                 do: %{
+                   "slug" => m["model"] || m["id"],
+                   "name" => m["displayName"] || m["model"] || m["id"],
+                   "isDefault" => m["isDefault"] == true,
+                   # A model Codex offers an upgrade from is superseded.
+                   "isLegacy" => m["upgrade"] not in [nil, ""],
+                   "capabilities" =>
+                     m
+                     |> capabilities(id)
+                     |> with_configured_tier(config["service_tier"])
+                     |> with_cyber_access(cyber)
+                 }
+               )}
 
             :error ->
               {:warning,
@@ -477,7 +509,8 @@ defmodule HalC2.Codex.Provider do
           {:failed, "invalid response"}
       end
 
-    if result == :ok or match?({:warning, _}, result), do: HalC2.ProviderCli.worked(started)
+    if match?({kind, _} when kind in [:models, :warning], result),
+      do: HalC2.ProviderCli.worked(started)
 
     # Another installed Codex takes the place of one that ended as it started.
     result =
@@ -488,23 +521,28 @@ defmodule HalC2.Codex.Provider do
 
     case result do
       :next ->
-        probe(id, hold?)
+        probe(id, hold?, check)
 
-      :ok ->
-        put_check(id, :ok)
-        HalC2.Codex.LastCheck.keep(id, ran_with, installed_version(id), listed_models(id))
+      {:models, models} ->
+        version = installed_version(id)
+
+        finish_check(id, check, fn ->
+          record_models(id, models)
+          put_check(id, :ok)
+          HalC2.Codex.LastCheck.keep(id, check.ran_with, version, models)
+        end)
 
       {:warning, message} ->
-        put_check(id, %{"warning" => message})
+        finish_check(id, check, fn -> put_check(id, %{"warning" => message}) end)
 
       {:spawn, _} ->
-        failed(id, hold?, %{"installed" => false, "message" => cannot_start(id)})
+        failed(id, hold?, check, %{"installed" => false, "message" => cannot_start(id)})
 
       {:exited, message} ->
-        failed(id, hold?, %{"installed" => true, "message" => message})
+        failed(id, hold?, check, %{"installed" => true, "message" => message})
 
       {:failed, message} ->
-        failed(id, hold?, %{
+        failed(id, hold?, check, %{
           "installed" => true,
           "message" => "Codex app-server provider probe failed: #{message}."
         })
@@ -512,33 +550,35 @@ defmodule HalC2.Codex.Provider do
   rescue
     # Starting the app-server is where a check can raise (a port that will not
     # open at all): that, too, is a Codex that could not be started.
-    _error -> failed(id, hold?, %{"installed" => false, "message" => cannot_start(id)})
+    _error -> failed(id, hold?, check, %{"installed" => false, "message" => cannot_start(id)})
   catch
     :exit, {:timeout, _} ->
-      failed(id, hold?, %{
+      failed(id, hold?, check, %{
         "installed" => true,
         "message" => "Timed out while checking Codex app-server provider status."
       })
 
     :exit, _reason ->
-      failed(id, hold?, %{"installed" => false, "message" => cannot_start(id)})
+      failed(id, hold?, check, %{"installed" => false, "message" => cannot_start(id)})
 
     _, _ ->
-      failed(id, hold?, %{
+      failed(id, hold?, check, %{
         "installed" => true,
         "message" => "Codex app-server provider probe failed: invalid response."
       })
   end
 
-  defp failed(id, hold?, failure) do
+  defp failed(id, hold?, check, failure) do
     held = {__MODULE__, id, :held}
 
-    if hold? and check(id) == :ok and not :persistent_term.get(held, false) do
-      HalC2.PersistentTerm.put(held, true)
-      :held
-    else
-      put_check(id, failure)
-    end
+    finish_check(id, check, fn ->
+      if hold? and check(id) == :ok and not :persistent_term.get(held, false) do
+        HalC2.PersistentTerm.put(held, true)
+        :held
+      else
+        put_check(id, failure)
+      end
+    end)
   end
 
   # A Codex that dies at once can stop its connection before this call reaches it;
@@ -862,9 +902,12 @@ defmodule HalC2.Codex.Provider do
   @spec launch_args(String.t() | nil) :: {:ok, [String.t()]} | {:error, String.t()}
   def launch_args(instance) do
     # The MC's own environment can pin the arguments (`codexLaunchArgs.ts`): it wins
-    # over the instance's, so a deployment fixes them without touching settings.
+    # over the instance's, so a deployment fixes them without touching settings. Where the
+    # machine's policy says what they are, only the policy does.
+    policy? = HalC2.ManagedPolicy.Providers.locks?("codex", "launchArgs")
+
     configured =
-      case System.get_env("HAL_C2_CODEX_LAUNCH_ARGS") do
+      case not policy? && System.get_env("HAL_C2_CODEX_LAUNCH_ARGS") do
         args when is_binary(args) and args != "" ->
           args
 

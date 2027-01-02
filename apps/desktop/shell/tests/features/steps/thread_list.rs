@@ -396,14 +396,6 @@ pub(super) fn set_state(row: &mut Map<String, Value>, now: DateTime<Utc>, state:
             json!(iso(now - Duration::seconds(900))),
         );
     };
-    let finished = |row: &mut Map<String, Value>, visited_at: String| {
-        run(row, "completed");
-        let ended = iso(now - Duration::seconds(600));
-        row.insert("latestRunCompletedAt".into(), json!(ended));
-        // The MC stamps the thread when its run ends.
-        row.insert("updatedAt".into(), json!(ended));
-        row.insert("lastVisitedAt".into(), json!(visited_at));
-    };
     if state == "has an agent working" {
         run(row, "running");
         row.insert("activeRunId".into(), json!("r1"));
@@ -428,13 +420,13 @@ pub(super) fn set_state(row: &mut Map<String, Value>, now: DateTime<Utc>, state:
         row.insert("lastErrorClass".into(), json!("usage_limit"));
     } else if state == "had its last run fail" {
         run(row, "failed");
-    } else if state == "woke early from a snooze" {
-        // Snoozed until tomorrow, but its run finished after the snooze.
-        finished(row, iso(now - Duration::hours(3)));
-        row.insert("snoozedAt".into(), json!(iso(now - Duration::hours(2))));
-        row.insert("snoozedUntil".into(), json!(iso(now + Duration::days(1))));
     } else {
-        finished(row, iso(now - Duration::hours(1)));
+        run(row, "completed");
+        let ended = iso(now - Duration::seconds(600));
+        row.insert("latestRunCompletedAt".into(), json!(ended));
+        // The MC stamps the thread when its run ends.
+        row.insert("updatedAt".into(), json!(ended));
+        row.insert("lastVisitedAt".into(), json!(iso(now - Duration::hours(1))));
     }
 }
 
@@ -1072,7 +1064,7 @@ pub fn register(steps: &mut Steps) {
 
     // The state a row names.
     steps.step(
-        &format!("{Q} (has an agent working|has a queued turn waiting to start|is waiting for an approval|is waiting for an answer to a question|has hit a usage limit|stopped on a usage limit|had its last run fail|woke early from a snooze|finished work the user has not seen)"),
+        &format!("{Q} (has an agent working|has a queued turn waiting to start|is waiting for an approval|is waiting for an answer to a question|has hit a usage limit|stopped on a usage limit|had its last run fail|finished work the user has not seen)"),
         |world, c, _| {
             let state = c[1].clone();
             let now = world.now();

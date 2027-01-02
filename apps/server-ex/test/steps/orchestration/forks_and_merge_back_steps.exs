@@ -1360,14 +1360,12 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
   # cuts one, it is at an emoji.
   step "a message of its fork {string} since run {int} is longer than 240 characters with an emoji at its 237th character",
        %{args: [fork, n]} = context do
-    context = context |> complete_through("t1", n) |> fork!("t1", fork, {:run, n})
+    context |> complete_through("t1", n) |> fork!("t1", fork, {:run, n}) |> long_messages(fork)
+  end
 
-    for letter <- ~w(x y z) do
-      text = String.duplicate(letter, 236) <> String.duplicate(@emoji, 23_000)
-      assert %{"status" => "completed"} = World.finish_turn(context, fork, text)
-    end
-
-    context
+  step "a message of {string} is longer than 240 characters with an emoji at its 237th character",
+       %{args: [thread]} = context do
+    long_messages(context, thread)
   end
 
   step "the user merges {string} back into {string} and sends {string} to it",
@@ -1386,7 +1384,7 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
   end
 
   step "the provider receives that message cut before the emoji, not through it", context do
-    finished(context, "t1")
+    finished(context, context[:answering] || "t1")
     prompt = last_prompt(context, "t1")
     assert String.valid?(prompt)
 
@@ -1661,19 +1659,7 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
   end
 
   step "the project's folder was changed since", context do
-    project = World.project(context, "demo")
-    moved = HalC2.Test.Mc.tmp_dir(context.mc, "demo-moved")
-    File.cp_r!(project.root, moved)
-
-    {:ok, _} =
-      HalC2.Projects.mutate(%{
-        "type" => "project.update",
-        "projectId" => project.id,
-        "workspaceRoot" => moved
-      })
-
-    World.await_row(project.id, &(&1["workspaceRoot"] == moved))
-    Map.put(context, :moved_to, moved)
+    Map.put(context, :moved_to, World.move_project(context, "demo"))
   end
 
   step "the user forks the thread at one of its replies", context do
@@ -2017,6 +2003,15 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
     state = World.state(context, thread)
     last = state |> StreamState.list("run") |> Enum.max_by(& &1["ordinal"])
     StreamState.get(state, "message")[last["userMessageId"]]["text"]
+  end
+
+  defp long_messages(context, thread) do
+    for letter <- ~w(x y z) do
+      text = String.duplicate(letter, 236) <> String.duplicate(@emoji, 23_000)
+      assert %{"status" => "completed"} = World.finish_turn(context, thread, text)
+    end
+
+    context
   end
 
   # The last message the thread's provider CLI was sent.

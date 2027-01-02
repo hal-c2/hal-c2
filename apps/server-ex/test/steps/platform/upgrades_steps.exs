@@ -1615,6 +1615,7 @@ defmodule HalC2.Steps.Platform.Upgrades do
 
     context
     |> World.create_project("shop")
+    |> World.update_settings(%{"continueThreadsAfterServerUpdate" => false})
     |> mid_turn("Busy")
     |> bundle(%{"otpRelease" => "30"})
   end
@@ -1631,7 +1632,7 @@ defmodule HalC2.Steps.Platform.Upgrades do
     :persistent_term.put({Upgrade, :version}, context.target)
     context = %{context | mc: Mc.restart(context.mc), clients: %{}}
     project = World.project(context, "shop").id
-    refute HalC2.Settings.for_project(project)["continueThreadsAfterServerUpdate"]
+    refute HalC2.Settings.continue_threads?(project)
     # The continuation is dispatched off the boot; its message is the receipt.
     World.await_state(context, "Busy", &(continuations(&1) != []))
     assert [%{"createdBy" => "agent"}] = continuations(context, "Busy")

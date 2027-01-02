@@ -226,16 +226,51 @@ export function getAddProjectInitialQuery(baseDirectory: string | null | undefin
   return trimmed.length === 0 ? "~/" : ensureBrowseDirectoryPath(trimmed);
 }
 
+const FORGEJO_REF = "src/(?:branch|tag|commit)";
+/** The repository's path before a page of one of its branches or files, by host. */
+const REPOSITORY_PAGES: ReadonlyArray<readonly [host: RegExp, page: RegExp]> = [
+  [/^(?:www\.)?github\.com$/i, /^(\/[^/]+\/[^/]+)\/(?:tree|blob)\/[^/]/],
+  [/^bitbucket\.org$/i, /^(\/[^/]+\/[^/]+)\/src\/[^/]/],
+  [
+    /^(?:codeberg\.org|(?:forgejo|gitea)\..+)$/i,
+    new RegExp(`^(?!.*\\.git/?$)(/[^/]+/[^/]+)/${FORGEJO_REF}/[^/]`),
+  ],
+  [/^gitlab\./i, /^((?:\/[^/]+){2,}?)\/-\/(?:tree|blob)\/[^/]/],
+  // GitLab runs on hosts of any name, and `-` is never a group or a repository there.
+  [/./, new RegExp(`^(?!.*\\.git/?$)(?!.*/${FORGEJO_REF}/)((?:/[^/]+){2,}?)/-/(?:tree|blob)/[^/]`)],
+];
+
+/**
+ * The address of the repository whose branch or file page `address` is, as a browser shows it;
+ * any other address as it is. Only a page's path that is no repository's on its host counts, so
+ * what git can clone stays. The MC clones by the same rules (`CloneAddress.repository/1`).
+ */
+export function repositoryOfPage(address: string): string {
+  const trimmed = address.trim();
+  const url = /^(https?:\/\/(?:[^/?#]*@)?(\[[^\]/?#]*\]|[^/?#:@]+)(?::\d*)?)(\/[^?#]*)/i.exec(
+    trimmed,
+  );
+  if (!url) return address;
+  const [, origin, host, path] = url;
+  const pages = REPOSITORY_PAGES.find(([known]) => known.test(host!))?.[1];
+  const repository = pages?.exec(path!)?.[1];
+  return repository === undefined ? address : `${origin}${repository}`;
+}
+
 /**
  * Folder name `git clone` would pick, from either a looked-up repository or a
  * pasted clone URL. Providers report `owner/repo`, Azure DevOps reports
  * `org/project/repo`, and a URL can arrive in any form: `https://host/owner/
  * repo.git`, `ssh://git@host:22/owner/repo`, `git@host:owner/repo.git`, with
  * or without a query, a fragment or a trailing slash. The repository is always
- * the last segment, minus the `.git` suffix.
+ * the last segment, minus the `.git` suffix. The page of a branch or a file
+ * names the repository it is in.
  */
 export function getCloneDirectoryName(repositoryOrRemoteUrl: string | null | undefined): string {
-  const withoutQuery = (repositoryOrRemoteUrl ?? "").split(/[?#]/)[0]?.trim() ?? "";
+  const withoutQuery =
+    repositoryOfPage(repositoryOrRemoteUrl ?? "")
+      .split(/[?#]/)[0]
+      ?.trim() ?? "";
   const schemeIndex = withoutQuery.indexOf("://");
   // A remote URL carries a host before the repository path. The host is never
   // the repository, so a link that stops at the host, or at a port, names

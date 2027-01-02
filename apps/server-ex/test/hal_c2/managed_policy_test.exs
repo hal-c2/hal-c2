@@ -57,7 +57,7 @@ defmodule HalC2.ManagedPolicyTest do
             {"", "it is not valid JSON"},
             {~s({"schemaVersion": 1,}), "it is not valid JSON (at byte"},
             {"[]", "it must be a JSON object"},
-            {fields.(%{"limits" => %{}}), "limits is not a key"},
+            {fields.(%{"newestLimit" => %{}}), "newestLimit is not a key"},
             {fields.(%{"schemaVersion" => 2}), "schemaVersion must be 1"},
             {fields.(%{"organization" => " "}), "organization must be a name"},
             {fields.(%{"supportUrl" => nil}), "supportUrl must be an address"},
@@ -80,6 +80,72 @@ defmodule HalC2.ManagedPolicyTest do
         assert {:error, message} = ManagedPolicy.load()
         assert message =~ "the managed policy at #{path}: #{reason}"
         assert ManagedPolicy.current() == nil
+      end
+    end
+
+    test "a limit this version cannot enforce is refused by its name", %{tmp_dir: tmp} do
+      limits = &Policy.document(%{}, %{"limits" => &1})
+      providers = &limits.(%{"providers" => &1})
+      pin = &providers.(%{"instances" => %{"codex" => &1}})
+      at = "limits.providers.instances.codex"
+      row = %{"name" => "A", "value" => "1"}
+
+      for {policy, reason} <- [
+            {limits.(nil), "limits must be an object"},
+            {limits.(%{"connect" => false}), "connect is not a key"},
+            {limits.(%{"webhookTasks" => "off"}), "limits.webhookTasks must be true or false"},
+            {limits.(%{"browserCookieImport" => nil}),
+             "limits.browserCookieImport must be true or false"},
+            {limits.(%{"telemetry" => 0}), "limits.telemetry must be true or false"},
+            {limits.(%{"clients" => "desktop"}), "limits.clients must be a list of desktop,"},
+            {limits.(%{"clients" => ["desktop", "phone"]}), "limits.clients must be a list of"},
+            # The MC could not keep the desktop app out.
+            {limits.(%{"clients" => ["remote"]}), "limits.clients must have desktop"},
+            {limits.(%{"clients" => []}), "limits.clients must have desktop"},
+            {limits.(%{"updates" => "off"}), "limits.updates must be an object"},
+            {limits.(%{"updates" => %{"allowNightly" => false}}),
+             "limits.updates.mode must be one of auto, off"},
+            {limits.(%{"updates" => %{"mode" => "off", "allowNightly" => "no"}}),
+             "limits.updates.allowNightly must be true or false"},
+            # Nothing would look there yet.
+            {limits.(%{"updates" => %{"mode" => "auto", "feedUrl" => "https://x"}}),
+             "feedUrl is not a key this version of HAL-C2 knows in limits.updates"},
+            {limits.(%{"maxRuntimeMode" => "Supervised"}),
+             "limits.maxRuntimeMode must be one of approval-required, auto-accept-edits, auto, full-access"},
+            {limits.(%{"maxRuntimeMode" => nil}), "limits.maxRuntimeMode must be one of"},
+            {providers.([]), "limits.providers must be an object"},
+            {providers.(%{"denied" => []}), "denied is not a key"},
+            {providers.(%{"allowedDrivers" => []}),
+             "limits.providers.allowedDrivers must be a list of providers"},
+            {providers.(%{"allowedDrivers" => ["codex", "kiro"]}),
+             ~s("kiro" in limits.providers.allowedDrivers is not a provider)},
+            {providers.(%{"instances" => []}), "limits.providers.instances must be an object"},
+            {providers.(%{"instances" => %{"kiro" => %{"locked" => true}}}),
+             ~s("kiro" in limits.providers.instances is not a provider)},
+            {pin.([]), "#{at} must be an object"},
+            {pin.(%{}), "#{at}.locked must be true or false"},
+            {pin.(%{"locked" => true, "homePath" => "/x"}), "homePath is not a key"},
+            {pin.(%{"locked" => true, "binaryPath" => 1}), "#{at}.binaryPath must be a text"},
+            {providers.(%{"instances" => %{"grok" => %{"locked" => true, "launchArgs" => "-x"}}}),
+             "limits.providers.instances.grok.launchArgs is not a setting that provider is started with"},
+            {providers.(%{
+               "instances" => %{"cursor" => %{"locked" => true, "binaryPath" => "/x"}}
+             }),
+             "limits.providers.instances.cursor.binaryPath is not a setting that provider is started with"},
+            {pin.(%{"locked" => true, "environment" => %{"A" => "1"}}),
+             "#{at}.environment must be a list of names and values"},
+            {pin.(%{"locked" => true, "environment" => [%{row | "name" => "A B"}]}),
+             "#{at}.environment must be a list of names and values"},
+            {pin.(%{"locked" => true, "environment" => [row, row]}),
+             "#{at}.environment repeats a variable"},
+            # A default the cap would refuse to every new thread.
+            {Policy.document(%{"defaultRuntimeMode" => {"auto", false}}, %{
+               "limits" => %{"maxRuntimeMode" => "auto-accept-edits"}
+             }), "settings.defaultRuntimeMode"}
+          ] do
+        path = Policy.deploy(tmp, policy)
+        assert {:error, message} = ManagedPolicy.load()
+        assert message =~ "the managed policy at #{path}: #{reason}"
       end
     end
 
@@ -254,6 +320,45 @@ defmodule HalC2.ManagedPolicyTest do
       assert policy == %{"organization" => "Acme", "lockedSettings" => ["defaultAutoPull"]}
     end
 
+    test "clients are told the limits", %{tmp_dir: tmp} do
+      limits = %{
+        "maxRuntimeMode" => "auto",
+        "providers" => %{
+          "allowedDrivers" => ["codex"],
+          "instances" => %{"codex" => %{"locked" => false, "binaryPath" => "/opt/codex"}}
+        }
+      }
+
+      load!(tmp, %{}, %{"limits" => limits})
+      told = ManagedPolicy.summary()["limits"]
+      assert %{"maxRuntimeMode" => "auto", "providers" => providers} = told
+      assert %{"allowedDrivers" => ["codex"], "lockedInstanceFields" => locked} = providers
+      assert "config.binaryPath" in locked["codex"] and "environment" in locked["codex"]
+      # Where a pin is, only what it holds is told, not its values.
+      refute inspect(told) =~ "/opt/codex"
+    end
+
+    test "a new thread's default above the cap starts at the cap", %{tmp_dir: tmp} do
+      own = %{
+        "defaultRuntimeMode" => "full-access",
+        "projectSettingsOverrides" => %{
+          "p" => %{"defaultRuntimeMode" => "auto"},
+          "q" => %{"defaultRuntimeMode" => "approval-required"}
+        }
+      }
+
+      {:ok, _} = Settings.update(fn _ -> own end)
+      restart_under(tmp, %{}, %{"limits" => %{"maxRuntimeMode" => "auto-accept-edits"}})
+
+      assert Settings.settings()["defaultRuntimeMode"] == "auto-accept-edits"
+      assert Settings.for_project("p")["defaultRuntimeMode"] == "auto-accept-edits"
+      assert Settings.for_project("q")["defaultRuntimeMode"] == "approval-required"
+
+      # The user's own choice is kept, through a client's save, for when the policy goes.
+      assert {:ok, _} = save(&Map.put(&1, "defaultAutoPull", true))
+      assert on_disk() == Map.put(own, "defaultAutoPull", true)
+    end
+
     # So an MC updated in place from a release without policies has none until then.
     test "a policy deployed while the MC runs is read when it next starts", %{tmp_dir: tmp} do
       Policy.deploy(tmp, Policy.document(%{"defaultAutoPull" => {true, true}}))
@@ -271,8 +376,8 @@ defmodule HalC2.ManagedPolicyTest do
     assert ManagedPolicy.load() == :ok
   end
 
-  defp restart_under(tmp, settings) do
-    Policy.deploy(tmp, Policy.document(settings))
+  defp restart_under(tmp, settings, fields \\ %{}) do
+    Policy.deploy(tmp, Policy.document(settings, fields))
     restart()
   end
 

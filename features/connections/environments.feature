@@ -482,7 +482,7 @@ Feature: Managing environments on a client
     Then the saved environment is not connected with a credential the system could not unlock
     And the user is asked to pair it again
 
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @shared
   Scenario: The thread panel names the remote machine a thread runs on
     Given a thread's project lives on one remote machine
     When the user opens the thread details
@@ -548,14 +548,16 @@ Feature: Managing environments on a client
       | ..       | rejected |
 
   # Upstream #35589: a timed-out SSH command discarded the stdout and stderr printed before the timeout.
-  @backlog @mc
+  # The MC runs git over SSH, and asks GitHub over it whether a key is taken.
+  @mc
   Scenario: A timed-out SSH command preserves the output printed before the deadline
     Given the MC runs a command on a remote host over SSH that prints diagnostics and then hangs
     When the SSH command times out
     Then the reported error retains the stdout and stderr captured before the deadline
 
   # Upstream #23934: SSH startup ran sh -l even when the remote account used Bash or Zsh, breaking Bash/Zsh-specific login profiles.
-  @backlog @mc
+  # The desktop starts an MC over SSH; an MC never does.
+  @backlog @desktop
   Scenario: SSH startup loads remote profiles with the account's login shell
     Given a remote host account uses Bash or Zsh with a shell-specific login profile
     When HAL-C2 bootstraps an SSH connection to that host

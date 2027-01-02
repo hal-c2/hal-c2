@@ -175,8 +175,8 @@ step(
 
 step("each worker shows its provider, model and how long it has run", async (ctx: TurnWorld) => {
   const screen = await snapshot(ctx);
-  // The panel is 32 columns at 80: what does not fit is clipped, never wrapped.
-  expect(screen).toContain("Needs approval · Claude ·…");
+  // The panel is 32 columns at 80: the model that does not fit beside the state is under it.
+  expect(screen).toMatch(/│ {3}Needs approval · Claude +│\n.*│ {3}Opus 4\.7 +│/);
   expect(screen).toContain("Working · Codex · GPT-5.5");
   // Live work counts to now; what ended, to when it ended.
   expect(screen).toContain("3m 04s");

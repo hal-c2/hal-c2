@@ -671,6 +671,25 @@ defmodule HalC2.WorktreeSetupTest do
     assert %{"worktreePath" => nil} = StreamState.get(state, "thread")[thread_id]
   end
 
+  test "a setup script whose terminal the user restarts has ended", %{repo: repo} do
+    blocking_setup(repo, "sleep 30")
+    thread_id = launch("list the files")
+    %{"worktreePath" => path, "setupScript" => script} = await_running_script(thread_id)
+
+    {:ok, _} =
+      HalC2.Terminal.restart(%{
+        "threadId" => thread_id,
+        "terminalId" => script["terminalId"],
+        "cwd" => path,
+        "cols" => 80,
+        "rows" => 24
+      })
+
+    assert %{"stages" => stages} = await_phase(thread_id, "failed")
+    assert %{"status" => "failed"} = Enum.find(stages, &(&1["id"] == "setup-script"))
+    {:ok, nil} = HalC2.Terminal.close(%{"threadId" => thread_id, "deleteHistory" => true})
+  end
+
   # hal-c2/hal-c2#2796: the folder was free when the setup claimed it, and another process
   # registered a worktree there before the setup's own add.
   test "a cancel leaves a worktree another process registered in the claimed folder", %{
@@ -739,6 +758,144 @@ defmodule HalC2.WorktreeSetupTest do
     await_phase(thread_id, "cancelled")
     refute HalC2.Vcs.branch?(repo, "setup-branch")
     refute File.exists?(path)
+  end
+
+  # hal-c2/hal-c2#4371: git makes the branch, then registers the worktree.
+  test "a cancel before git registered the worktree takes away the branch it made", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    project(repo, [])
+    started = hold_worktree_add(dir)
+
+    thread_id = launch("list the files", %{"branch" => "setup-branch"})
+    HalC2.Test.Fifo.read!(started)
+    assert HalC2.Vcs.branch?(repo, "setup-branch")
+
+    assert {:ok, %{"cancelled" => true}} = HalC2.WorktreeSetup.cancel(%{"threadId" => thread_id})
+    await_phase(thread_id, "cancelled")
+    refute HalC2.Vcs.branch?(repo, "setup-branch")
+  end
+
+  for {what, made} <- [
+        {"a branch with a commit of its own", :committed},
+        {"a branch that was there before", :before}
+      ] do
+    test "a cancel before git registered the worktree leaves #{what}", %{
+      repo: repo,
+      tmp_dir: dir
+    } do
+      path = Path.join(dir, "worktrees/claimed")
+      lock = HalC2.Vcs.worktree_lock()
+      branch = fn -> {_, 0} = System.cmd("git", ~w(branch setup-branch main), cd: repo) end
+      if unquote(made) == :before, do: branch.()
+      claim = HalC2.WorktreeSetup.claim(repo, path, "setup-branch", commit_of(repo, "main"), lock)
+
+      if unquote(made) == :committed do
+        branch.()
+        {_, 0} = System.cmd("git", ~w(checkout -q setup-branch), cd: repo)
+        commit(repo, "mine.txt", "kept")
+        {_, 0} = System.cmd("git", ~w(checkout -q main), cd: repo)
+      end
+
+      setup = Map.merge(%{snapshot: %{}, renaming: nil, root: repo}, claim)
+      assert HalC2.WorktreeSetup.discard(setup) == []
+      assert HalC2.Vcs.branch?(repo, "setup-branch")
+    end
+  end
+
+  test "a setup leaves the branch another process made before its add", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    project(repo, [])
+    git_stub(dir, ~s(git branch setup-branch main))
+
+    thread_id = launch("list the files", %{"branch" => "setup-branch"})
+    assert await_phase(thread_id, "failed")["error"] =~ "already exists"
+    assert HalC2.Vcs.branch?(repo, "setup-branch")
+  end
+
+  # hal-c2/hal-c2#4371. The MC went while git checked out: what it left is locked, and
+  # nothing but the claim it stored says whose it is.
+  describe "a setup cut short by the MC's end" do
+    setup %{repo: repo, tmp_dir: dir} do
+      project(repo, [])
+      [started, hold] = for name <- ~w(started hold), do: Path.join(dir, name)
+      for pipe <- [started, hold], do: {_, 0} = System.cmd("mkfifo", [pipe])
+      hook = Path.join(repo, ".git/hooks/post-checkout")
+      File.mkdir_p!(Path.dirname(hook))
+      File.write!(hook, "#!/bin/sh\necho > #{sh(started)}\ncat #{sh(hold)} > /dev/null\n")
+      File.chmod!(hook, 0o755)
+
+      thread_id = launch("list the files", %{"branch" => "setup-branch"})
+      HalC2.Test.Fifo.read!(started)
+      :ok = stop_supervised(HalC2.WorktreeSetup)
+      File.rm!(hook)
+      assert HalC2.Vcs.branch?(repo, "setup-branch")
+      assert [_main, _left] = worktrees(repo)
+      %{thread_id: thread_id}
+    end
+
+    test "is cleared by its retry after the restart", %{thread_id: thread_id} do
+      %{"id" => run_id} = message_run(thread_id, "m1")
+      reason = %{"class" => "validation_error", "message" => "stopped", "retryable" => false}
+      Orchestration.fail_prepared(thread_id, run_id, "failed", reason, hold_queue: true)
+      send_message(thread_id, "m2", "list them again")
+      start_supervised!(HalC2.WorktreeSetup)
+      HalC2.Streams.flush_shell(thread_id)
+      assert %{"phase" => "failed"} = HalC2.WorktreeSetup.subscribe(thread_id, self())
+
+      assert {:ok, %{"retried" => true}} = HalC2.WorktreeSetup.retry(%{"threadId" => thread_id})
+
+      assert %{"worktreePath" => path, "branch" => "setup-branch"} =
+               await_phase(thread_id, "done")
+
+      await_message_run(thread_id, "m2", "completed")
+      assert_ran_in(thread_id, path, [{"m1", "completed"}, {"m2", "completed"}])
+    end
+
+    test "makes way for another thread's setup of the same branch", %{repo: repo} do
+      start_supervised!(HalC2.WorktreeSetup)
+      thread_id = launch("list the files", %{"branch" => "setup-branch"})
+      assert %{"branch" => "setup-branch"} = await_phase(thread_id, "done")
+      assert [_main, _new] = worktrees(repo)
+      assert HalC2.Store.metas(HalC2.Store.path(), "worktree_setup:") == %{}
+    end
+  end
+
+  defp worktrees(repo) do
+    {listed, 0} = System.cmd("git", ~w(worktree list), cd: repo)
+    String.split(listed, "\n", trim: true)
+  end
+
+  # A git that has made the branch of its `worktree add` and gets no further. Returns the
+  # fifo it writes to once it is there.
+  defp hold_worktree_add(dir) do
+    [started, hold] = for name <- ~w(started hold), do: Path.join(dir, name)
+    for pipe <- [started, hold], do: {_, 0} = System.cmd("mkfifo", [pipe])
+
+    git_stub(
+      dir,
+      "git branch setup-branch main; echo > #{sh(started)}; cat #{sh(hold)} > /dev/null"
+    )
+
+    started
+  end
+
+  # A git that runs `script` before each `worktree add`.
+  defp git_stub(dir, script) do
+    git = Path.join(dir, "git-stub")
+
+    File.write!(git, """
+    #!/bin/sh
+    case "$*" in *"worktree add"*) #{script};; esac
+    exec git "$@"
+    """)
+
+    File.chmod!(git, 0o755)
+    Application.put_env(:hal_c2, :git_command, git)
+    on_exit(fn -> Application.delete_env(:hal_c2, :git_command) end)
   end
 
   # Upstream #29781. Someone may have worked in the worktree while its setup ran.
@@ -999,8 +1156,10 @@ defmodule HalC2.WorktreeSetupTest do
     # A terminal that does not answer makes closing it exit.
     [{terminal, _}] = Registry.lookup(HalC2.Terminal.Registry, {thread_id, "setup"})
     :sys.suspend(terminal)
+    HalC2.Test.Env.put_app(:terminal_call_ms, 100)
     assert {:ok, %{"cancelled" => true}} = HalC2.WorktreeSetup.cancel(%{"threadId" => thread_id})
     await_phase(thread_id, "cancelled")
+    assert Process.alive?(terminal)
     refute File.exists?(path)
 
     state = current(thread_id)

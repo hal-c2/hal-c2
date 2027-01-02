@@ -55,6 +55,7 @@ defmodule HalC2.PullRequests.Discovery do
   require Logger
 
   alias HalC2.Orchestration
+  alias HalC2.Orchestration.SideChat
   alias HalC2.Projection.PullRequests, as: Links
   alias HalC2.PullRequests.{Branches, Checkout, GitMarks, Opened}
   alias HalC2.SourceControl.{ChangeRequests, Forgejo}
@@ -168,9 +169,10 @@ defmodule HalC2.PullRequests.Discovery do
     end
   end
 
+  # A side chat's branch is its parent's, which finds the pull request.
   defp threads do
     for {{_mc, _}, {"thread", row}} <- HalC2.Shell.query(mc: :local, kind: "thread"),
-        row["deletedAt"] == nil,
+        row["deletedAt"] == nil and not SideChat.side_chat?(row),
         do: row
   end
 

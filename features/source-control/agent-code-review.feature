@@ -1246,7 +1246,7 @@ Feature: Agent code review
       When the user starts a review of #12
       Then the review of #12 is failed saying "Install it here, or name the model to review with in the settings."
 
-    @desktop @mobile @tui @backlog
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile
     Scenario: The settings name a model for an agent that only runs in a sandbox
       Given pull requests are not trusted and OpenShell is installed
       And Claude is not installed on this machine
@@ -1519,7 +1519,7 @@ Feature: Agent code review
       When its agent starts another program
       Then the program is refused saying the review reached its sandbox time limit
 
-    @mc @backlog-mc
+    @mc
     Scenario: A built-in sandboxed review the MC lost track of is stopped
       Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
       And #12 is being reviewed in the built-in sandbox

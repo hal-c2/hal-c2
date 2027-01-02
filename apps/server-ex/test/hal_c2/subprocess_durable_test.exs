@@ -1123,9 +1123,11 @@ defmodule HalC2.SubprocessDurableTest do
     snapshot = %{dir: dir, offset: 7, channel: %{}, runtime: __MODULE__, mcp: []}
     ahead = System.monotonic_time(:millisecond) + :timer.hours(72)
     state = %{thread_id: "t1", buffer: %{"a" => "One.\n\nTw"}, text_at: ahead, flush_timer: nil}
+    state = Map.put(state, :heard_at, %{"a" => ahead})
 
     restored = Durable.restored(state, :conn, self(), snapshot)
     refute Map.has_key?(restored, :text_at)
+    refute Map.has_key?(restored, :heard_at)
     assert_received :flush
 
     # Nothing has checkpointed in this VM, and the program is quiet.

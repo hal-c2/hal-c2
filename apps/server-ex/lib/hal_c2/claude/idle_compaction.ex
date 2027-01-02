@@ -7,9 +7,17 @@ defmodule HalC2.Claude.IdleCompaction do
   user's next message reprocesses the summary rather than the whole history at the
   uncached price.
 
+  A thread whose cache has expired is compacted before the user's next message instead,
+  if they were offered it and left it on (`compactFirst` on the message). The clients
+  offer it from the thread's row (`compactOffer`, `offer/1`), and the MC decides again as
+  the message arrives (`before_message/4`): the compaction starts and the message queues
+  behind it in the one transaction (`HalC2.Orchestration`), so neither is ever without
+  the other, and the message goes on with the full history if the compaction fails.
+
   When it compacts is a choice of three (`idleCompaction`): "onReturn", the default,
   leaves it to the user's next send and Claude's own resume prompt; "beforeCacheExpires"
-  runs this sweep; "off" never compacts and answers Claude's resume prompt with
+  runs this sweep, and offers what it missed; "off" never compacts, offers nothing and
+  answers Claude's resume prompt with
   continue. Each Claude instance can override it (its `config.idleCompaction`,
   "default" meaning the global choice). The on/off switch it replaced,
   `compactIdleThreads`, is still read, and still written for clients that know only it
@@ -25,6 +33,7 @@ defmodule HalC2.Claude.IdleCompaction do
 
   require Logger
 
+  alias HalC2.Orchestration.{Compact, GoalCommand, SideChat}
   alias HalC2.Projection.{BackgroundWork, Shell}
   alias HalC2.StreamState
 
@@ -34,6 +43,11 @@ defmodule HalC2.Claude.IdleCompaction do
   @lead_ms 120_000
   # A conversation this long is worth compacting; a shorter one is cheap to reprocess.
   @long_tokens 100_000
+  # How long a thread rests before a send is offered to compact it, where Claude did not
+  # say that its cache lasts an hour (upstream #16631). A cache of minutes is no measure:
+  # a thread left for ten minutes is not one the user comes back to.
+  @hour 3_600_000
+  @idle_ms 70 * 60_000
   @modes ~w(onReturn beforeCacheExpires off)
   @before "beforeCacheExpires"
   @live ~w(preparing queued starting running waiting)
@@ -161,17 +175,77 @@ defmodule HalC2.Claude.IdleCompaction do
       %{
         "type" => "message.dispatch",
         "commandId" => "idle-compact:#{run["id"]}",
-        "messageId" => "idle-compact:#{run["id"]}",
         "threadId" => thread_id,
-        "idleCompactionOfRunId" => run["id"],
-        "text" => "/compact",
-        "attachments" => [],
-        "dispatchMode" => %{"type" => "start_immediately"},
-        "createdBy" => "system",
-        "creationSource" => "server"
+        "idleCompactionOfRunId" => run["id"]
       }
+      |> Map.merge(compact(Compact.before_expiry_id(run["id"]), @before))
     end
   end
+
+  @doc """
+  What the thread in `state` would be compacted for before its user's next message, or
+  nil: its latest run is a completed turn of Claude's, not a compaction, of a
+  conversation of `tokens`, long enough to be worth it, and nothing runs or waits. `from`
+  (ms) is when it has been idle long enough: once its cache expired, where that lasts an
+  hour, else 70 minutes after the turn. It changes only when a run does, whatever the
+  time is.
+  """
+  def offer(state) do
+    with %{"status" => "completed"} = run <- latest_started(StreamState.list(state, "run")),
+         %{"driver" => "claudeAgent"} <-
+           StreamState.get(state, "provider-thread")[run["providerThreadId"]],
+         %{"usedTokens" => tokens} = usage when is_integer(tokens) and tokens >= @long_tokens <-
+           usage(state, run["id"]),
+         completed when is_integer(completed) <- epoch_ms(run["completedAt"]),
+         true <- still_idle?(state, run["id"]) do
+      expires = epoch_ms(usage["promptCacheExpiresAt"])
+
+      %{
+        tokens: tokens,
+        from:
+          if(is_integer(expires) and (usage["promptCacheTtlMs"] || 0) >= @hour,
+            do: expires,
+            else: completed + @idle_ms
+          ),
+        instance: run["providerInstanceId"]
+      }
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
+  The `/compact` to run before the user's message `command`, which goes to Claude
+  instance `instance`, or nil: they left the offer on, the message is an ordinary one or
+  sets a goal, and the thread in `state` is still long and idle at `now_ms` on that
+  instance, which may compact idle threads. Any other `/goal` (to see or clear one) has
+  Claude read nothing of the history, so it is answered at once. The clients say the same
+  (`waitsForCompaction`, packages/client-runtime/src/state/compactOffer.ts).
+  """
+  def before_message(state, command, instance, now_ms) do
+    with %{"compactFirst" => true, "messageId" => id} when is_binary(id) <- command,
+         true <- command["freshSession"] != true,
+         false <- Regex.match?(~r{^\s*/(compact|logout)(\s|$)}i, command["text"] || ""),
+         false <- GoalCommand.of(command, "claudeAgent") in [:show, :clear, :pause, :resume],
+         %{from: from, instance: ^instance} when now_ms >= from <- offer(state),
+         true <- mode(HalC2.Settings.settings(), instance) != "off" do
+      compact(Compact.on_return_id(id), "onReturn")
+    else
+      _ -> nil
+    end
+  end
+
+  # The MC's own "/compact" as message `id`, and why it sends it (`idleCompaction`).
+  defp compact(id, why),
+    do: %{
+      "messageId" => id,
+      "idleCompaction" => why,
+      "text" => "/compact",
+      "attachments" => [],
+      "dispatchMode" => %{"type" => "start_immediately"},
+      "createdBy" => "system",
+      "creationSource" => "server"
+    }
 
   @doc """
   Whether run `run_id` is still where the thread rests: its latest started run,
@@ -195,11 +269,16 @@ defmodule HalC2.Claude.IdleCompaction do
     end
   end
 
-  defp latest_started(runs), do: runs |> Enum.filter(& &1["startedAt"]) |> Shell.latest_run()
+  # Not `Shell.latest_run/1`, which passes over the compactions this has to see.
+  defp latest_started(runs),
+    do:
+      runs
+      |> Enum.filter(& &1["startedAt"])
+      |> Enum.max_by(&(&1["ordinal"] || 0), fn -> nil end)
 
   defp compaction?(state, run) do
     message = StreamState.get(state, "message")[run["userMessageId"]]
-    is_map(message) and HalC2.Orchestration.Compact.bare(message) == "/compact"
+    is_map(message) and Compact.bare(message) == "/compact"
   end
 
   # The run's last reported usage: of its provider turns, the latest that has one.
@@ -230,6 +309,7 @@ defmodule HalC2.Claude.IdleCompaction do
       thread["pendingRuntimeRequest"] == nil and
       BackgroundWork.own(thread["pendingBackgroundTasks"]) == [] and
       get_in(thread, ["lineage", "relationshipToParent"]) != "subagent" and
+      not SideChat.side_chat?(thread) and
       thread["moving"] == nil and thread["movedTo"] == nil
   end
 

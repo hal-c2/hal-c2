@@ -169,11 +169,13 @@ export interface FakeClientCall {
 const UNRECORDED = new Set([
   "subscribeConnection",
   "subscribeCluster",
+  "subscribePeerShell",
   "viewProject",
   "subscribeShell",
   "subscribeThread",
   "peekThread",
   "subscribeVcsStatus",
+  "subscribeWorktreeSetup",
   "subscribeProjectClones",
   "subscribeTerminalMetadata",
   "subscribeTerminal",
@@ -190,13 +192,16 @@ const UNRECORDED = new Set([
   "subscribeResourceTelemetry",
   "subscribeUsageLimits",
   "subscribeServerSettings",
+  "subscribeKeybindings",
   "subscribeProviders",
+  "subscribeConfig",
   "subscribeEnvironmentThemes",
   "subscribeAuthAccess",
   "subscribeOpenShellOperation",
   "subscribeMcStream",
   "subscribeSpacePresence",
   "subscribeProviderAuth",
+  "subscribeProviderInstall",
   "subscribePlugins",
   "readSettings",
 ]);
@@ -227,6 +232,9 @@ export function fakeClient({
   approve = async () => {},
   setInteractionMode,
   renameThread = async () => {},
+  regenerateThreadTitle = async () => {},
+  startSideChat = async () => "t-side" as never,
+  mergeThreadBack = async () => {},
   moveThreadToCheckout = async () => {},
   setLimitRecovery = async () => {},
   archiveThread = async () => {},
@@ -292,6 +300,7 @@ export function fakeClient({
     activeIndex: 0 as never,
     match: null,
   }),
+  searchMessages = async () => ({ matches: [], unasked: [] }),
   listEntries = async () => [],
   readFile = async () => null,
   hostPlatform = "linux",
@@ -315,6 +324,9 @@ export function fakeClient({
   readonly approve?: TuiClient["approve"];
   readonly setInteractionMode?: TuiClient["setInteractionMode"];
   readonly renameThread?: TuiClient["renameThread"];
+  readonly regenerateThreadTitle?: TuiClient["regenerateThreadTitle"];
+  readonly startSideChat?: TuiClient["startSideChat"];
+  readonly mergeThreadBack?: TuiClient["mergeThreadBack"];
   readonly moveThreadToCheckout?: TuiClient["moveThreadToCheckout"];
   readonly setLimitRecovery?: TuiClient["setLimitRecovery"];
   readonly archiveThread?: TuiClient["archiveThread"];
@@ -351,6 +363,7 @@ export function fakeClient({
   readonly getCommandOutput?: TuiClient["getCommandOutput"];
   readonly getFileChangeDiff?: TuiClient["getFileChangeDiff"];
   readonly searchThread?: TuiClient["searchThread"];
+  readonly searchMessages?: TuiClient["searchMessages"];
   readonly listEntries?: TuiClient["listEntries"];
   readonly readFile?: TuiClient["readFile"];
   readonly hostPlatform?: NodeJS.Platform;
@@ -413,6 +426,7 @@ export function fakeClient({
     version: null,
     label: "This machine",
     updateRefusals: {},
+    heard: {},
   };
   const clusterStatus = (): ClusterStatus => ({
     clustered: true,
@@ -451,9 +465,10 @@ export function fakeClient({
   let shellSubscriber: ((snapshot: OrchestrationShellSnapshot) => void) | null = null;
   let terminalMetadataSubscriber: ((event: TerminalMetadataStreamEvent) => void) | null = null;
   const subscribedThreadIds: string[] = [];
+  // As the real client's, a thread can have several readers at once.
   const threadSubscribers = new Map<
     string,
-    (thread: OrchestrationThread, page: TuiThreadPage) => void
+    Set<(thread: OrchestrationThread, page: TuiThreadPage) => void>
   >();
   const details = new Map<string, OrchestrationThread>();
   if (initialDetail) details.set(initialDetail.id, initialDetail);
@@ -464,7 +479,7 @@ export function fakeClient({
     page: TuiThreadPage = { hasMore: false, loadingOlder: false },
   ) => {
     details.set(next.id, next);
-    threadSubscribers.get(next.id)?.(next, page);
+    for (const tell of [...(threadSubscribers.get(next.id) ?? [])]) tell(next, page);
   };
   // The server echoes a thread setting back through the live detail, a step on in
   // its selection revision (an MC that keeps one), before it answers with that
@@ -519,6 +534,14 @@ export function fakeClient({
         clusterSubscribers.delete(onChange);
       };
     },
+    subscribePeerShell: (
+      environmentId: string,
+      onSnapshot: (snapshot: OrchestrationShellSnapshot) => void,
+    ) => {
+      const heard = cluster.heard[environmentId];
+      if (heard) onSnapshot(heard);
+      return () => {};
+    },
     viewProject: () => {},
     dispose: async () => {},
     browseFilesystem,
@@ -537,6 +560,13 @@ export function fakeClient({
     },
     clusterRemove: async (id: string) => {
       cluster.members = cluster.members.filter((member) => member.id !== id);
+      return clusterStatus();
+    },
+    // Off, a member stays listed and is out of reach; on, it is reached again.
+    clusterSwitch: async (id: string, on: boolean) => {
+      cluster.members = cluster.members.map((member) =>
+        member.id === id ? { ...member, off: !on, connected: on } : member,
+      );
       return clusterStatus();
     },
     // Each connected member on another version takes this one, or says why not.
@@ -585,9 +615,13 @@ export function fakeClient({
       onThread: (thread: OrchestrationThread, page: TuiThreadPage) => void,
     ) => {
       subscribedThreadIds.push(threadId);
-      threadSubscribers.set(threadId, onThread);
+      const readers = threadSubscribers.get(threadId) ?? new Set();
+      threadSubscribers.set(threadId, readers.add(onThread));
       return () => {
-        if (threadSubscribers.get(threadId) === onThread) threadSubscribers.delete(threadId);
+        readers.delete(onThread);
+        if (readers.size === 0 && threadSubscribers.get(threadId) === readers) {
+          threadSubscribers.delete(threadId);
+        }
       };
     },
     peekThread: (threadId: string) => details.get(threadId) ?? null,
@@ -600,6 +634,7 @@ export function fakeClient({
         vcsSubscribers.delete(onStatus);
       };
     },
+    subscribeWorktreeSetup: () => () => {},
     // The MC answers with the clones it runs, which is none here.
     subscribeProjectClones: (
       _cwd: string,
@@ -627,6 +662,7 @@ export function fakeClient({
     getCommandOutput,
     getFileChangeDiff,
     searchThread,
+    searchMessages,
     createProject,
     createNewProject: async (name: string) => ({
       projectId: "p-new" as never,
@@ -699,6 +735,9 @@ export function fakeClient({
     forceStop: async () => {},
     resumeRun: async () => {},
     renameThread,
+    regenerateThreadTitle,
+    startSideChat,
+    mergeThreadBack,
     moveThreadToCheckout,
     setLimitRecovery,
     archiveThread,
@@ -843,6 +882,8 @@ export interface FakeCluster {
   label: string;
   /** Why a member cannot take this machine's version, by label. */
   updateRefusals: Record<string, string>;
+  /** What the MC last heard of each member's projects and threads, by environment. */
+  heard: Record<string, OrchestrationShellSnapshot>;
 }
 
 export type FakeGitCall =

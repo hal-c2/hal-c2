@@ -76,8 +76,55 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   step "the task asks for default mode while {string} is in plan mode",
        %{args: [thread]} = context do
-    World.patch_thread(context, thread, %{"interactionMode" => "plan"})
+    context = in_mode(context, thread, "plan")
     Map.put(context, :delegate_input, %{"interactionMode" => "default"})
+  end
+
+  # An agent is held to the mode its turn was sent in (hal-c2#4315).
+  step "the running turn of {string} was sent in {string} mode, and the user has switched it to {string} since",
+       %{args: [thread, sent_in, switched]} = context do
+    context = in_mode(context, thread, sent_in)
+    set_mode(context, thread, switched)
+    assert World.thread(context, thread)["interactionMode"] == switched
+    context
+  end
+
+  step "the agent in {string} delegates a task in {string} mode",
+       %{args: [thread, mode]} = context do
+    delegate(context, thread, %{"mode" => "async", "interactionMode" => mode})
+  end
+
+  step "the subagent works in {string} mode", %{args: [mode]} = context do
+    World.await_runs(context, "subagent", ["running"])
+    assert World.thread(context, "subagent")["interactionMode"] == mode
+    context
+  end
+
+  # Switches `thread` to `mode` and has it work on a turn sent in it.
+  defp in_mode(context, thread, mode) do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, thread)
+      })
+
+    World.await_runs(context, thread, ["interrupted"])
+    set_mode(context, thread, mode)
+
+    {{:ok, _}, context} =
+      World.send_message(context, thread, "wait for it", %{"interactionMode" => mode})
+
+    World.await_runs(context, thread, ["interrupted", "running"])
+    context
+  end
+
+  defp set_mode(context, thread, mode) do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.interaction-mode.set",
+        "threadId" => World.thread_id(context, thread),
+        "interactionMode" => mode
+      })
   end
 
   step "the turn of {string} fails", %{args: [thread]} = context do
@@ -744,6 +791,18 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  step "the task in {string} says the subagent works there", %{args: [parent]} = context do
+    child = World.thread(context, "subagent")
+    assert is_binary(child["worktreePath"])
+
+    World.await_state(context, parent, fn state ->
+      [task] = StreamState.list(state, "subagent")
+      task["checkout"] == Map.take(child, ~w(worktreePath branch))
+    end)
+
+    context
+  end
+
   step "the subagent's first turn starts in it, after it was prepared", context do
     World.await_runs(context, "subagent", ["running"])
     child = World.thread(context, "subagent")
@@ -953,6 +1012,41 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
     assert %{"stages" => stages} = HalC2.WorktreeSetup.subscribe(child, self())
     assert Enum.find(stages, &(&1["id"] == "agent"))["status"] == "skipped"
+    context
+  end
+
+  step "the answer and the follow-up's status say the worktree is missing and what to do",
+       context do
+    assert %{"status" => "queued", "worktreeMissing" => true, "next" => next} = context.sent
+    assert next =~ "hal_c2_queue_resume"
+    assert next =~ "delegate_task"
+
+    assert {:ok, %{"worktreeMissing" => true, "workState" => "idle", "next" => ^next}} =
+             status(context)
+
+    context
+  end
+
+  step "adding a worktree works again and the agent resumes the subagent's queue", context do
+    File.rm!(Path.join([World.project(context).root, ".git", "hooks", "post-checkout"]))
+    child = World.thread_id(context, "subagent")
+
+    assert {:ok, %{"retriedWorktree" => true}} =
+             World.mcp_tool(context, "parent", "hal_c2_queue_resume", %{"threadId" => child})
+
+    context
+  end
+
+  step "the subagent works on {string} in a worktree of its own", %{args: [text]} = context do
+    await_task(context, &(&1["status"] == "completed"))
+    path = World.thread(context, "subagent")["worktreePath"]
+    refute path in [nil, World.project(context).root]
+
+    state = World.state(context, "subagent")
+    run = StreamState.get(state, "run")[context.sent["runId"]]
+    assert run["status"] == "completed"
+    assert StreamState.fetch(state, "message", run["userMessageId"])["text"] =~ text
+    assert %{"cwd" => ^path} = List.last(World.codex_sessions(context))["params"]
     context
   end
 
