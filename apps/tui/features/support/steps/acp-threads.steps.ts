@@ -6,7 +6,7 @@
 import { expect } from "bun:test";
 
 import { step } from "../../steps.ts";
-import { clickText, hostState, plain, recorded, settle } from "../threadWorld.ts";
+import { clickText, hostState, plain, recorded, settle, shownText } from "../threadWorld.ts";
 import {
   addItem,
   currentRun,
@@ -25,9 +25,12 @@ import {
   turns,
   type TurnWorld,
 } from "../turnWorld.ts";
-import { pressKey, snapshot, typeText } from "../world.ts";
+import { findObject, pressKey, snapshot, typeText } from "../world.ts";
+import { composer } from "./composer.steps.ts";
+import { chooseInPicker, openModelPicker } from "./controls.steps.ts";
 import { noList, planRows } from "./opencode-turns.steps.ts";
 import { shownLines } from "./subagent-states.steps.ts";
+import { openWithModels } from "./timeline-marks.steps.ts";
 import { returnedRows, servesReturned, type ReturnsWorld } from "./timeline-tool-calls.steps.ts";
 
 /** The row of the call `label`: its mark says how it went. */
@@ -298,6 +301,7 @@ step(
   /^"acme" reported ([\d,]+) tokens used of a 1,000,000 token window during a turn$/,
   async (ctx: TurnWorld, used: string) => {
     ctx.columns = 120;
+    await openWithModels(ctx);
     const usedTokens = Number(used.replaceAll(",", ""));
     await startRun(ctx, 30);
     const fixture = await turns(ctx);
@@ -366,10 +370,21 @@ step("the context meter still shows 37,347 of 1,000,000 tokens", async (ctx: Tur
 step(
   "switching the thread to another provider is not refused for lack of context allowance",
   async (ctx: TurnWorld) => {
+    const before = ctx.thread!.modelSelection.instanceId;
+    await openModelPicker(ctx);
+    await chooseInPicker(ctx, "Opus");
+    expect(hostState(ctx, "status").kind).not.toMatch(/error|warning/);
+    expect(composer(ctx).selectedModel).toBe("opus");
+    expect(shownText(findObject(ctx, "composerModel").get("text"))).toContain("Opus");
     await typeText(ctx, "go on");
     await pressKey(ctx, "Enter");
     await settle();
-    expect(recorded(ctx, "sendReply")).toHaveLength(1);
+    // The message takes the thread to the other provider.
+    const sent = recorded(ctx, "sendReply");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]![1]).toBe("go on");
+    expect(before).not.toBe("claude" as never);
+    expect(sent[0]![3]).toMatchObject({ instanceId: "claude", model: "opus" });
     expect(hostState(ctx, "status").kind).not.toMatch(/error|warning/);
   },
 );
