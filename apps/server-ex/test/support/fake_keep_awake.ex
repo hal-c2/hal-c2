@@ -133,8 +133,19 @@ defmodule HalC2.Test.FakeKeepAwake do
     end
   end
 
-  @doc "A clock for the service's `schedule`: the timers it sets come to `owner`'s mailbox."
-  def schedule(owner \\ self()), do: &send(owner, {:timer, &1, &2})
+  @doc """
+  A clock for the service's `schedule`: the timers it sets come to `owner`'s mailbox.
+  An external fun, so an upgrade's `code_change/3` keeps it (`HalC2.Upgrade.kept_fun/1`
+  replaces anonymous funs of purged code); the latest `owner` is the one told.
+  """
+  def schedule(owner \\ self()) do
+    :persistent_term.put({__MODULE__, :owner}, owner)
+    &__MODULE__.tell/2
+  end
+
+  @doc "Tells the latest `schedule/1` owner of a timer the service set."
+  def tell(message, ms),
+    do: send(:persistent_term.get({__MODULE__, :owner}), {:timer, message, ms})
 
   defp refusal(dir, kind), do: Path.join(dir, "refuse--what=#{kind}")
 end

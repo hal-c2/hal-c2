@@ -2572,11 +2572,20 @@ impl Workspace {
             self.set_thread_branch(engine, here, Some(name.to_owned()), None);
             return;
         }
-        // BranchToolbar.logic resolveBranchSelectionTarget.
+        // Git names a checkout by its top folder, which a project in a folder
+        // of its repository does not have: the project's own checkout is the
+        // one whose branch is current in a list read from the project's folder.
         let ref_worktree = reference["worktreePath"].as_str().unwrap_or_default();
         if !ref_worktree.is_empty() {
-            let worktree = (ref_worktree != here.root).then(|| ref_worktree.to_owned());
-            self.set_thread_branch(engine, here, Some(name.to_owned()), worktree);
+            if ref_worktree == here.root {
+                self.set_thread_branch(engine, here, Some(name.to_owned()), None);
+            } else if self.refs_live && self.refs_cwd == here.root {
+                let current = reference["current"].as_bool().unwrap_or(false);
+                let worktree = (!current).then(|| ref_worktree.to_owned());
+                self.set_thread_branch(engine, here, Some(name.to_owned()), worktree);
+            } else {
+                self.move_to_checkout(engine, here, name, ref_worktree);
+            }
             return;
         }
         let is_default = reference["isDefault"].as_bool().unwrap_or(false);
@@ -2628,6 +2637,43 @@ impl Workspace {
                     }
                     if now.is_some() {
                         c.load_refs(engine);
+                    }
+                    c.publish(engine);
+                });
+            }),
+        );
+    }
+
+    /// Moves the thread to the checkout at `path`, which has the branch
+    /// `name`: the project's own folder when the branch is current there. The
+    /// list shown is of the thread's worktree, so the project's folder is asked.
+    fn move_to_checkout(&mut self, engine: &Engine, here: &Place, name: &str, path: &str) {
+        self.switching = true;
+        self.publish(engine);
+        let thread_key = here.thread_key();
+        let (name, path) = (name.to_owned(), path.to_owned());
+        let me = self.me.clone();
+        self.mc.call(
+            &here.environment_id,
+            "vcs.listRefs",
+            json!({ "cwd": here.root, "limit": 100, "query": name }),
+            Box::new(move |engine, result| {
+                me.run(engine, |c, engine| {
+                    c.switching = false;
+                    let now = place(engine).filter(|p| p.thread_key() == thread_key);
+                    match (result, now) {
+                        (Err(error), _) => toast_error(engine, "Failed to switch ref.", &error),
+                        (Ok(list), Some(now)) => {
+                            let current = list["refs"].as_array().is_some_and(|refs| {
+                                refs.iter().any(|r| {
+                                    r["name"].as_str() == Some(name.as_str())
+                                        && r["current"] == true
+                                })
+                            });
+                            let worktree = (!current).then_some(path);
+                            c.set_thread_branch(engine, &now, Some(name), worktree);
+                        }
+                        (Ok(_), None) => {}
                     }
                     c.publish(engine);
                 });

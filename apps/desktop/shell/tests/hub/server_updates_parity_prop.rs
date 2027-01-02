@@ -25,20 +25,48 @@ use serde_json::{Value, json};
 use crate::Hub;
 use crate::page::failure;
 
-const MACHINES: usize = 5;
+const MACHINES: usize = 8;
 const APP: &str = "1.4.0";
 const METHOD: &str = "server.updateServer";
 const SESSION: &str = "GET /api/auth/session";
 /// One machine per way of updating; `env-1` is the shell's own MC, so the
-/// last one is a server reached over a link of its own.
+/// fifth is a server reached over a link of its own. The last three, like the
+/// fourth, were started by hand, and differ in what they say of themselves.
 const SELF_UPDATE: [&str; MACHINES] = [
     "boot-service",
     "desktop-managed",
     "desktop-managed",
     "",
     "boot-service",
+    "",
+    "",
+    "",
 ];
-const DESKTOP_APP_UPDATE: [bool; MACHINES] = [false, true, false, false, false];
+const DESKTOP_APP_UPDATE: [bool; MACHINES] =
+    [false, true, false, false, false, false, false, false];
+/// How each says it was installed, and the machine it runs on.
+const INSTALLED: [(&str, &str, &str); MACHINES] = [
+    ("release", "linux", "x64"),
+    ("release", "darwin", "arm64"),
+    ("release", "linux", "x64"),
+    ("checkout", "windows", "x64"),
+    ("release", "linux", "arm64"),
+    ("unknown", "darwin", "arm64"),
+    ("unknown", "darwin", "x64"),
+    // An older server says neither.
+    ("", "", ""),
+];
+
+/// The command a server started by hand is offered: none for the last two.
+fn command_of(machine: usize) -> Option<String> {
+    match machine {
+        3 => Some("git pull && mise run mc:reload".into()),
+        5 => Some(format!(
+            "curl -fLO https://github.com/hal-c2/hal-c2/releases/download/v{APP}/hal-c2-mc-{APP}-darwin-arm64 && chmod +x hal-c2-mc-{APP}-darwin-arm64 && ./hal-c2-mc-{APP}-darwin-arm64"
+        )),
+        _ => None,
+    }
+}
 
 fn id_of(machine: usize) -> String {
     format!("env-{}", machine + 1)
@@ -114,8 +142,10 @@ struct Model {
 
 impl Model {
     fn path(machine: usize) -> &'static str {
-        if SELF_UPDATE[machine].is_empty() {
+        if command_of(machine).is_some() {
             "command"
+        } else if SELF_UPDATE[machine].is_empty() {
+            "manual"
         } else if SELF_UPDATE[machine] != "desktop-managed" {
             "update"
         } else if DESKTOP_APP_UPDATE[machine] {
@@ -238,17 +268,23 @@ impl Sut {
                 if !SELF_UPDATE[n].is_empty() {
                     capabilities["serverSelfUpdate"] = json!(SELF_UPDATE[n]);
                 }
+                let mut environment = json!({
+                    "environmentId": id_of(n),
+                    "label": label_of(n),
+                    "serverVersion": if model.behind[n] { "1.3.0" } else { APP },
+                    "capabilities": capabilities,
+                });
+                let (installation, os, arch) = INSTALLED[n];
+                if !installation.is_empty() {
+                    environment["installation"] = json!(installation);
+                    environment["platform"] = json!({"os": os, "arch": arch});
+                }
                 json!({
                     "mc": format!("mc-{n}"),
                     "online": model.online[n],
                     "epoch": "e",
                     "rev": self.rev,
-                    "environment": {
-                        "environmentId": id_of(n),
-                        "label": label_of(n),
-                        "serverVersion": if model.behind[n] { "1.3.0" } else { APP },
-                        "capabilities": capabilities,
-                    },
+                    "environment": environment,
                 })
             })
             .collect();
@@ -338,6 +374,13 @@ fn check(model: &Model, sut: &Sut) -> Result<(), TestCaseError> {
     prop_assert_eq!(state["updatable"].as_u64(), Some(updatable as u64));
     // Why a server cannot be updated from here, and from which session.
     for n in 0..MACHINES {
+        // A command only for a server started by hand, and one that fits it.
+        prop_assert_eq!(state["machines"][n]["path"].as_str(), Some(Model::path(n)));
+        let command = command_of(n).unwrap_or_default();
+        prop_assert_eq!(
+            state["machines"][n]["command"].as_str(),
+            Some(command.as_str())
+        );
         let reason = state["machines"][n]["blockedReason"]
             .as_str()
             .unwrap_or_default();
@@ -435,14 +478,11 @@ fn apply(step: &Step, model: &mut Model, sut: &mut Sut) -> Result<(), TestCaseEr
                 };
                 prop_assert_eq!(toast["type"].as_str(), Some(want));
                 let description = toast["description"].as_str().unwrap_or_default().to_owned();
-                let wanted = format!("npx hal-c2@{APP}");
+                let wanted = command_of(machine).unwrap_or_default();
                 prop_assert!(description.contains(wanted.as_str()));
                 prop_assert!(description.contains(&label_of(machine)));
                 if want == "success" {
-                    prop_assert_eq!(
-                        sut.copied.borrow().last().cloned(),
-                        Some(format!("npx hal-c2@{APP}"))
-                    );
+                    prop_assert_eq!(sut.copied.borrow().last().cloned(), Some(wanted));
                 }
             }
             if model.question != question {
@@ -522,7 +562,10 @@ fn apply(step: &Step, model: &mut Model, sut: &mut Sut) -> Result<(), TestCaseEr
             }
         }
         Step::Copy(machine) => {
-            model.toasts += 1;
+            // Nothing to copy, and nothing said, where no command is offered.
+            if Model::path(machine) == "command" {
+                model.toasts += 1;
+            }
             sut.hub.dispatch(
                 "serverUpdates.copyCommand",
                 json!({"environmentId": id_of(machine)}),
@@ -559,7 +602,7 @@ proptest! {
     /// every answer reported once.
     #[test]
     fn each_server_is_updated_once_at_a_time(
-        behind in proptest::array::uniform5(any::<bool>()),
+        behind in proptest::array::uniform8(any::<bool>()),
         steps in proptest::collection::vec(step(), 1..40),
     ) {
         let mut model = Model {

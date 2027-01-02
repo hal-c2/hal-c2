@@ -40,6 +40,26 @@ defmodule HalC2.McpProtocolPropTest do
     end
   end
 
+  # A notification has no answer to refuse in: whatever it carries, it is taken (#4457).
+  property "a notification is taken, whatever it carries",
+    numtests: HalC2.Prop.numtests(100) do
+    forall {method, version} <-
+             {utf8(), oneof(["2026-07-28", "2025-11-25", "2025-06-18", nil])} do
+      notification =
+        if version do
+          %{
+            "method" => method,
+            "params" => %{"_meta" => %{"io.modelcontextprotocol/protocolVersion" => version}}
+          }
+        else
+          %{"method" => method}
+        end
+
+      Protocol.check(notification, %{}) == :ok and
+        Protocol.check(notification, %{"mcp-protocol-version" => "2026-07-28"}) == :ok
+    end
+  end
+
   defp refused?(request, headers),
     do: match?({:error, -32_020, _, _}, Protocol.check(request, headers))
 

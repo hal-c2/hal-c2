@@ -509,6 +509,144 @@ fn a_refused_switch_goes_back_to_the_branch_before() {
     assert!(toasts(&hub).contains(&("Failed to switch ref.".into(), "dirty tree".into())));
 }
 
+/// The folder of project p1 in the repository at /w/shop: git names the
+/// checkout by the repository's top folder, never by this one.
+const PACKAGE: &str = "/w/shop/packages/app";
+
+/// A hub showing env-1:t1, whose agent has a session, of the project in a
+/// folder of its repository; its branch list read, holding `refs`.
+fn in_a_package(branch: &str, worktree: Option<&str>, refs: Json) -> Hub {
+    let hub = clustered(Launch::default());
+    let mut row = thread("t1", branch, worktree);
+    row[3]["activeProviderThreadId"] = json!("session-1");
+    shell(&hub, vec![project(json!({"workspaceRoot": PACKAGE})), row]);
+    hub.dispatch("thread.open", json!({"key": "env-1:t1"}));
+    snapshot(&hub, branch, json!(null));
+    hub.dispatch("workspace.branch.search", json!({"query": ""}));
+    hub.mc
+        .answer(&hub.engine, "vcs.listRefs", Ok(json!({"refs": refs})));
+    hub
+}
+
+/// The commands sent, without their ids.
+fn commands(hub: &Hub) -> Vec<Json> {
+    let calls = hub.mc.calls.borrow();
+    calls
+        .iter()
+        .filter(|(_, method, _)| method == "orchestration.dispatchCommand")
+        .map(|(_, _, command)| {
+            let mut command = command.clone();
+            command.as_object_mut().unwrap().remove("commandId");
+            command
+        })
+        .collect()
+}
+
+fn moved(branch: &str, worktree: Option<&str>) -> Json {
+    json!({"type": "thread.metadata.update", "threadId": "t1", "branch": branch,
+           "worktreePath": worktree})
+}
+
+fn detached() -> Json {
+    json!({"type": "provider-session.detach", "threadId": "t1", "reason": "client-requested"})
+}
+
+/// #4345: it became a worktree thread at the repository's top folder, and its
+/// agent was detached.
+#[test]
+fn a_package_threads_own_branch_keeps_it_in_the_project_folder() {
+    let refs = json!([
+        {"name": "main", "current": true, "isDefault": true, "worktreePath": "/w/shop"},
+        {"name": "fix", "current": false, "worktreePath": "/w/shop-fix"},
+    ]);
+    let hub = in_a_package("main", None, refs.clone());
+    hub.dispatch("workspace.branch.select", json!({"name": "main"}));
+    assert_eq!(commands(&hub), [moved("main", None)]);
+
+    // Another checkout's branch still moves it there.
+    let hub = in_a_package("main", None, refs);
+    hub.dispatch("workspace.branch.select", json!({"name": "fix"}));
+    assert_eq!(
+        commands(&hub),
+        [detached(), moved("fix", Some("/w/shop-fix"))]
+    );
+}
+
+/// A worktree thread's list marks the worktree's own branch as current, so
+/// the project's folder is asked which one it is on.
+#[test]
+fn a_worktree_thread_goes_back_to_the_folder_of_its_package() {
+    let refs = json!([
+        {"name": "fix", "current": true, "worktreePath": "/w/shop-fix"},
+        {"name": "main", "current": false, "isDefault": true, "worktreePath": "/w/shop"},
+        {"name": "old", "current": false, "worktreePath": "/w/shop-old"},
+    ]);
+    let ask = |hub: &Hub, name: &str| {
+        hub.dispatch("workspace.branch.select", json!({"name": name}));
+        assert_eq!(
+            last(hub, "env-1", "vcs.listRefs"),
+            json!({"cwd": PACKAGE, "limit": 100, "query": name})
+        );
+        assert_eq!(hub.published("workspace")["branchSwitchPending"], true);
+        assert_eq!(commands(hub), Vec::<Json>::new());
+    };
+    let answer = |hub: &Hub, name: &str, current: bool| {
+        let refs = json!([{"name": name, "current": current, "worktreePath": "/w/any"}]);
+        hub.mc
+            .answer(&hub.engine, "vcs.listRefs", Ok(json!({"refs": refs})));
+        assert_eq!(hub.published("workspace")["branchSwitchPending"], false);
+    };
+
+    let hub = in_a_package("fix", Some("/w/shop-fix"), refs.clone());
+    ask(&hub, "main");
+    answer(&hub, "main", true);
+    assert_eq!(commands(&hub), [detached(), moved("main", None)]);
+
+    // A third checkout's branch is not the project folder's.
+    let hub = in_a_package("fix", Some("/w/shop-fix"), refs.clone());
+    ask(&hub, "old");
+    answer(&hub, "old", false);
+    assert_eq!(
+        commands(&hub),
+        [detached(), moved("old", Some("/w/shop-old"))]
+    );
+
+    // Not known, not moved.
+    let hub = in_a_package("fix", Some("/w/shop-fix"), refs.clone());
+    ask(&hub, "main");
+    hub.mc
+        .answer(&hub.engine, "vcs.listRefs", Err(failure("no answer")));
+    assert_eq!(commands(&hub), Vec::<Json>::new());
+    let state = hub.published("workspace");
+    assert_eq!(state["branch"], "fix");
+    assert_eq!(state["branchSwitchPending"], false);
+    assert!(toasts(&hub).contains(&("Failed to switch ref.".into(), "no answer".into())));
+
+    // The user left the thread meanwhile: what is shown now does not move.
+    let hub = in_a_package("fix", Some("/w/shop-fix"), refs);
+    ask(&hub, "main");
+    hub.dispatch("thread.new", json!(null));
+    answer(&hub, "main", true);
+    assert_eq!(commands(&hub), Vec::<Json>::new());
+}
+
+/// A thread #4345 moved to the repository's top folder can come back.
+#[test]
+fn a_thread_at_the_top_of_its_repository_goes_back_to_its_package() {
+    let hub = in_a_package(
+        "main",
+        Some("/w/shop"),
+        json!([{"name": "main", "current": true, "worktreePath": "/w/shop"}]),
+    );
+    hub.dispatch("workspace.branch.select", json!({"name": "main"}));
+    hub.mc.answer(
+        &hub.engine,
+        "vcs.listRefs",
+        Ok(json!({"refs": [{"name": "main", "current": true, "worktreePath": "/w/shop"}]})),
+    );
+    assert_eq!(commands(&hub), [detached(), moved("main", None)]);
+}
+
 /// Two members: `a` serving env-1 (the shell's own MC) and `b` serving env-2
 /// with project p2 at /w/q and its thread t2.
 fn two_members(hub: &Hub) {

@@ -89,7 +89,9 @@ defmodule HalC2.Cluster.Discovery do
     # would poll at once and crash again on whatever broke the last attempt.
     Process.flag(:trap_exit, true)
     send(self(), :poll)
-    attempt = Keyword.get(opts, :attempt, &connect_members/1)
+    # No attempt is the real one (`poll/1`): a stored anonymous fun would point
+    # into the code a hot load purges.
+    attempt = Keyword.get(opts, :attempt)
 
     {:ok,
      %{
@@ -102,6 +104,12 @@ defmodule HalC2.Cluster.Discovery do
        tried_offline: nil
      }}
   end
+
+  # A state from before the attempt had a default holds an anonymous fun of the
+  # code this load purges; calling it would crash the server.
+  @impl true
+  def code_change(_old, state, _extra),
+    do: {:ok, Map.put(state, :attempt, HalC2.Upgrade.kept_fun(state[:attempt]))}
 
   @impl true
   def handle_call(:offline, _from, state), do: {:reply, MapSet.to_list(state.offline), state}
@@ -123,10 +131,12 @@ defmodule HalC2.Cluster.Discovery do
         do: {MapSet.new(), now},
         else: {state.offline, state.tried_offline}
 
+    attempt = state.attempt || (&connect_members/1)
+
     attempt =
-      if is_function(state.attempt, 1),
-        do: fn -> state.attempt.(skip) end,
-        else: state.attempt
+      if is_function(attempt, 1),
+        do: fn -> attempt.(skip) end,
+        else: attempt
 
     {:noreply, %{state | task: Task.async(attempt), timer: nil, tried_offline: tried}}
   end

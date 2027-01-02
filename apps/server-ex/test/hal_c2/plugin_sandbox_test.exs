@@ -361,4 +361,22 @@ defmodule HalC2.PluginSandboxTest do
                Sandbox.run_node("pure-demo", "Probe.Sum", %{"a" => 1}, %{"b" => 2}, %{})
     end
   end
+
+  test "an upgrade takes the directory back out of the old command fun" do
+    dir = System.tmp_dir!()
+    old = %{command: fn -> {:ok, [dir]} end, now: fn -> 0 end}
+
+    assert {:ok, %{dir: ^dir, command: nil, now: nil}} = Sandbox.code_change(nil, old, [])
+
+    # Kept even while it is not there: restoring it must still find a bootable sandbox.
+    gone = Path.join(dir, "hal-c2-no-such-plugin")
+    old = %{command: fn -> {:ok, [gone]} end, now: fn -> 0 end}
+    assert {:ok, %{dir: ^gone}} = Sandbox.code_change(nil, old, [])
+  end
+
+  test "a command for no directory is an error, not a crash" do
+    assert {:error, message} = Sandbox.command(nil)
+    assert message =~ "missing"
+    assert {:error, ^message} = Sandbox.command(:gone)
+  end
 end

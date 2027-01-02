@@ -1244,8 +1244,9 @@ fn a_variable_is_saved_once_complete_and_kept_as_a_secret() {
         "providerSettings.variable",
         json!({"instanceId": "codex", "index": 0, "value": "s3cret"}),
     );
-    settle(&hub);
-    // Each complete edit is saved; the last one carries the value.
+    // Each complete edit is saved, one after the other; the last one carries
+    // the value.
+    accept_write(&hub, 2);
     assert_eq!(
         written(&hub)["providerInstances"]["codex"]["environment"],
         json!([{"name": "API_TOKEN", "value": "s3cret", "sensitive": true}])
@@ -1288,6 +1289,7 @@ fn a_variable_is_saved_once_complete_and_kept_as_a_secret() {
             written(&hub)["providerInstances"]["codex"]["environment"],
             json!([{"name": "API_TOKEN", "value": "", "sensitive": true, "valueRedacted": true}])
         );
+        accept_write(&hub, 10);
     }
 
     hub.dispatch(
@@ -1456,32 +1458,31 @@ fn sent_variables(hub: &Hub) -> Json {
     written(hub)["providerInstances"]["codex"]["environment"].clone()
 }
 
-/// A save refused as stale reads the settings and writes again: when a newer
-/// one was made meanwhile, it must not put the older rows back.
+/// A save refused as stale reads the settings and writes again. A newer one
+/// made meanwhile waits for it, so the older rows do not end over it.
 #[test]
-fn a_save_tried_again_leaves_a_newer_one_alone() {
+fn a_save_tried_again_is_followed_by_the_newer_one() {
     let (hub, _dir) = opened(json!({}), vec![provider("codex", "codex")], true);
     hub.dispatch(
         "providerSettings.addVariable",
         json!({"instanceId": "codex"}),
     );
     row(&hub, 0, json!({"name": "MINE", "value": "old"}));
-    let first = hub.mc.pending_on("env-1", WRITE).unwrap();
-    // Another client saves, so the first write is stale and the next is not.
+    let sent = writes(&hub);
+    // Another client saves, so the write is stale.
     let theirs = json!([{"name": "THEIRS", "value": "1", "sensitive": false}]);
-    hear_variables(&hub, theirs, 2);
+    hear_variables(&hub, theirs.clone(), 2);
     row(&hub, 0, json!({"value": "new"}));
+    assert_eq!(writes(&hub), sent, "the newer save waits");
+
+    answer(&hub, "env-1", WRITE, Err(stale()));
+    let again = sent_variables(&hub);
+    assert_eq!((&again[0]["value"], &again[1]), (&json!("old"), &theirs[0]));
+    accept_write(&hub, 3);
     let newer = sent_variables(&hub);
-    assert_eq!(newer[0]["value"], "new");
-    hub.mc.reply(&hub.engine, first, Err(stale()));
-    answer(&hub, "env-1", WRITE, Ok(json!({"version": 3})));
-    hear_variables(&hub, newer.clone(), 3);
-    settle(&hub);
-    assert_eq!(
-        sent_variables(&hub),
-        newer,
-        "the older rows are not written"
-    );
+    assert_eq!((&newer[0]["value"], &newer[1]), (&json!("new"), &theirs[0]));
+    accept_write(&hub, 4);
+    assert_eq!(sent_variables(&hub), newer, "the older rows do not follow");
     assert_eq!(hub.mc.pending_on("env-1", WRITE), None);
 }
 
@@ -3013,6 +3014,7 @@ proptest! {
         for step in &steps {
             let before = page(&hub)["wizard"].clone();
             let reads = count(&hub, READ);
+            let idle = [READ, WRITE].iter().all(|call| hub.mc.pending_on("env-1", call).is_none());
             let saving = before["saving"] == true;
             if let Step::VariableName(i, _) | Step::VariableValue(i) | Step::RemoveVariable(i) = step {
                 let row = card(&hub, "codex")["variables"][*i].clone();
@@ -3111,9 +3113,11 @@ proptest! {
                         let id = after["instanceId"].as_str().unwrap_or_default();
                         prop_assert_eq!(drivers::validate_id(id, &taken), "", "{}", after);
                     }
-                    // A submit that starts saving reads the document to write.
+                    // A submit that starts saving reads the document to write,
+                    // once the saves before it have ended.
                     if matches!(step, Step::Submit) && !saving && after["saving"] == true {
-                        prop_assert_eq!(count(&hub, READ), reads + 1);
+                        let read = count(&hub, READ) - reads;
+                        prop_assert!(read == 1 || read == 0 && !idle, "{} reads", read);
                         prop_assert_eq!(&after["instanceIdError"], &json!(""));
                     }
                     if matches!(step, Step::Submit) && !saving && after["saving"] != true {

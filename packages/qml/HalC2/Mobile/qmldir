@@ -2,6 +2,7 @@ module HalC2.Mobile
 AddProjectDialog 1.0 AddProjectDialog.qml
 FlowsScreen 1.0 FlowsScreen.qml
 HomeScreen 1.0 HomeScreen.qml
+MobileAppTemplatesDialog 1.0 MobileAppTemplatesDialog.qml
 MobileBar 1.0 MobileBar.qml
 MobileButton 1.0 MobileButton.qml
 MobileIconButton 1.0 MobileIconButton.qml

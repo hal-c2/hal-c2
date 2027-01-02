@@ -11,6 +11,7 @@ pub mod appearance_rows;
 pub mod archived_threads;
 pub mod attachment_viewer;
 pub mod aws_settings;
+pub mod branch_checkouts;
 pub mod centre;
 pub mod checkpoint_edit;
 pub mod claude_compaction;
@@ -222,6 +223,7 @@ pub fn register(steps: &mut Steps) {
     alert::register(steps);
     appearance_rows::register(steps);
     archived_threads::register(steps);
+    branch_checkouts::register(steps);
     centre::register(steps);
     claude_compaction::register(steps);
     checkpoint_edit::register(steps);

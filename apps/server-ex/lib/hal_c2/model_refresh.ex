@@ -73,9 +73,11 @@ defmodule HalC2.ModelRefresh do
         Process.send_after(self(), :tick, retry)
         # Linked, so its reads end with this process.
         {:ok, tasks} = Task.Supervisor.start_link()
-        read = Keyword.get(opts, :read, &run/2)
+        # No read or check is the real one (the tick, `check_sign_ins/1`): a stored
+        # anonymous fun would point into the code a hot load purges.
+        read = Keyword.get(opts, :read)
         :ok = HalC2.Settings.watch(self())
-        sign_ins = %{check: Keyword.get(opts, :sign_ins, &check_applied/0), task: nil}
+        sign_ins = %{check: Keyword.get(opts, :sign_ins), task: nil}
 
         manifest = Keyword.get(opts, :manifest, &HalC2.Environment.keep_manifest/0)
         # Boot asks for it itself.
@@ -107,7 +109,8 @@ defmodule HalC2.ModelRefresh do
         true -> :retry
       end
 
-    %{read: read, held: held} = state
+    %{held: held} = state
+    read = state.read || (&run/2)
     task = Task.Supervisor.async_nolink(state.tasks, fn -> read.(action, held) end)
     {:noreply, %{state | task: {task.ref, action}}}
   end
@@ -156,7 +159,21 @@ defmodule HalC2.ModelRefresh do
   def handle_info(_other, state), do: {:noreply, state}
 
   @impl true
-  def code_change(_old, state, _extra), do: {:ok, state |> watching() |> keeping()}
+  def code_change(_old, state, _extra) do
+    # A state from before the read and check had defaults holds anonymous funs of
+    # the code this load purges; calling one would crash the server.
+    state =
+      if is_map_key(state, :read),
+        do: Map.put(state, :read, HalC2.Upgrade.kept_fun(state.read)),
+        else: state
+
+    state =
+      if is_map(state[:sign_ins]) and is_map_key(state.sign_ins, :check),
+        do: put_in(state.sign_ins.check, HalC2.Upgrade.kept_fun(state.sign_ins.check)),
+        else: state
+
+    {:ok, state |> watching() |> keeping()}
+  end
 
   # A process from before failures were held back and settings watched. A read it has
   # running answers in the old shape, so it is let go and the next tick reads again.
@@ -165,8 +182,8 @@ defmodule HalC2.ModelRefresh do
   defp watching(state) do
     send(self(), :watch_settings)
     if state.task, do: Process.send_after(self(), :tick, state.retry)
-    sign_ins = %{check: &check_applied/0, task: nil}
-    Map.merge(state, %{task: nil, read: &run/2, held: [], sign_ins: sign_ins})
+    sign_ins = %{check: nil, task: nil}
+    Map.merge(state, %{task: nil, read: nil, held: [], sign_ins: sign_ins})
   end
 
   # A process from before it kept the model manifest.
@@ -178,7 +195,7 @@ defmodule HalC2.ModelRefresh do
   end
 
   defp check_sign_ins(%{sign_ins: %{check: check}} = state) do
-    task = Task.Supervisor.async_nolink(state.tasks, check)
+    task = Task.Supervisor.async_nolink(state.tasks, check || (&check_applied/0))
     put_in(state.sign_ins.task, {task.ref, false})
   end
 

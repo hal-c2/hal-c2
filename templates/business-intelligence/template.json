@@ -1,0 +1,129 @@
+{
+  "schemaVersion": 1,
+  "id": "business-intelligence",
+  "name": "Business Intelligence",
+  "version": "1.0.0",
+  "description": "Interactive KPI dashboards, data pipelines, scheduled reports, and drill-down analytics powered by Elixir, Ash, and ljos-charts.",
+  "category": "business",
+  "tags": ["elixir", "ash", "ljos", "ljos-web", "ljos-charts", "analytics", "bi"],
+  "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2" },
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "stack": {
+    "summary": "Elixir + Ash + ljos-charts + Ljós / ljos-web",
+    "runtime": "Elixir 1.20 / OTP 29, Rust & Node 24",
+    "framework": "Ash Framework (datasets, metrics, scheduled queries)",
+    "ui": "Ljós UI / ljos-web + Ljos.Charts + Ljos.Components",
+    "libraries": ["ash", "ljos-charts", "ljos-components", "ljos-web"]
+  },
+  "mise": {
+    "tools": {
+      "erlang": "29.0",
+      "elixir": "1.20.2-otp-29",
+      "node": "24",
+      "pnpm": "latest",
+      "rust": "stable"
+    },
+    "tasks": {
+      "setup": "mise install && mise skills sync",
+      "check": "mix format --check-formatted && mix test",
+      "test": "mix test",
+      "dev": "mix run --no-halt"
+    },
+    "skills": {
+      "phased-delivery": "github:olafura/skills",
+      "ljos-ui": "github:hal-c2/ljos-ui"
+    },
+    "setupCommands": ["mise trust", "mise install", "mise skills sync"]
+  },
+  "instructions": {
+    "system": "You are building a Business Intelligence application using Elixir, Ash Framework, and `ljos-charts` (`https://github.com/hal-c2/ljos-charts`, ECharts-powered charting for native Ljós and `ljos-web`) with `Ljos.Components`. Design explicit Ash resources for DataSource, Dataset, Metric, Dashboard, and Widget; enforce read-only/parameterized query execution so non-technical users cannot accidentally corrupt source databases; support CSV/JSON import and scheduled refresh jobs; and keep `mise run check` green.",
+    "promptPlaceholder": "Describe the KPIs, data sources, charts, and reports your team needs...",
+    "promptHint": "Mention what numbers you want to track (sales, inventory, churn, operations) and where the data comes from (CSV, Postgres, APIs).",
+    "examplePrompts": [
+      "An executive sales dashboard importing weekly CSV exports with revenue trends, top products, and regional heatmaps",
+      "An e-commerce operations BI tool tracking orders, fulfillment times, return rates, and daily anomaly alerts",
+      "A SaaS metrics workspace computing MRR, retention cohorts, and funnel conversion with shareable filter views"
+    ]
+  },
+  "options": [
+    {
+      "key": "surface",
+      "label": "App surface",
+      "description": "Whether to target a native desktop app, web app, or both.",
+      "type": "choice",
+      "choices": [
+        { "value": "both", "label": "Desktop & Web (Ljós + ljos-web)" },
+        { "value": "web", "label": "Web only (ljos-web)" },
+        { "value": "desktop", "label": "Desktop only (Ljós UI)" }
+      ],
+      "default": "both"
+    },
+    {
+      "key": "database",
+      "label": "Analytics store",
+      "description": "Where imported datasets and saved dashboards are stored.",
+      "type": "choice",
+      "choices": [
+        { "value": "postgres", "label": "PostgreSQL" },
+        { "value": "sqlite", "label": "SQLite (local file)" }
+      ],
+      "default": "postgres"
+    },
+    {
+      "key": "cloud-provider",
+      "label": "Cloud provider subscription",
+      "description": "Select a cloud provider you use to include tailored hosting, data warehouse/object-storage connector, and secret management instructions.",
+      "type": "choice",
+      "choices": [
+        {
+          "value": "none",
+          "label": "None (run locally first)",
+          "description": "Run dashboards locally with CSV/JSON imports and local DB.",
+          "instructions": "Run the BI workspace locally with zero cloud prerequisites. Prioritize local CSV/JSON file uploads and local database connectors."
+        },
+        {
+          "value": "fly",
+          "label": "Fly.io",
+          "description": "Host the Elixir BI server & Fly Postgres with simple `fly deploy`.",
+          "instructions": "Target **Fly.io** (`Dockerfile` + `fly.toml`, `/healthz`, Fly Postgres for dashboards/metrics, `fly secrets set` for external data source credentials, and `mise run deploy`).",
+          "miseTools": { "flyctl": "latest" }
+        },
+        {
+          "value": "aws",
+          "label": "Amazon Web Services (AWS)",
+          "description": "Deploy on ECS/App Runner and support S3/RDS/Redshift/Athena connectors.",
+          "instructions": "Target **AWS**: provide an Elixir release `Dockerfile` for ECS Fargate / App Runner, store data-source credentials in **AWS Secrets Manager**, support **Amazon RDS** & **S3** (CSV/Parquet exports) via IAM task roles, and include a `mise run deploy` task.",
+          "miseTools": { "awscli": "latest" }
+        },
+        {
+          "value": "gcp",
+          "label": "Google Cloud (GCP)",
+          "description": "Deploy on Cloud Run and support Cloud SQL / BigQuery / GCS connectors.",
+          "instructions": "Target **Google Cloud (GCP)**: provide a Cloud Run `Dockerfile` (`$PORT`), support **Cloud SQL**, **Google Cloud Storage** exports, and read-only **BigQuery** connectors where requested, using **Secret Manager** and service accounts."
+        },
+        {
+          "value": "azure",
+          "label": "Microsoft Azure",
+          "description": "Deploy on Azure Container Apps with Azure PostgreSQL & Blob Storage.",
+          "instructions": "Target **Microsoft Azure**: deploy on **Azure Container Apps** with **Azure Database for PostgreSQL**, **Azure Blob Storage** dataset imports, and **Azure Key Vault** / Managed Identity for read-only warehouse credentials."
+        },
+        {
+          "value": "hetzner",
+          "label": "Hetzner Cloud",
+          "description": "Self-hosted BI server on Hetzner VPS with Caddy HTTPS and backups.",
+          "instructions": "Target **Hetzner Cloud**: include `Dockerfile` + `compose.prod.yml` (Elixir BI server + PostgreSQL + Caddy automatic HTTPS) and scheduled encrypted backups to Hetzner Storage Box / Object Storage.",
+          "miseTools": { "hcloud": "latest" }
+        },
+        {
+          "value": "cloudflare",
+          "label": "Cloudflare",
+          "description": "Store exported reports/datasets in R2 and protect dashboards with Cloudflare Access.",
+          "instructions": "Target **Cloudflare** alongside the Elixir BI server: use **Cloudflare R2** for scheduled report/CSV archives and support **Cloudflare Access** JWT headers / **Cloudflare Tunnel** so internal dashboards stay private."
+        }
+      ],
+      "default": "none"
+    }
+  ],
+  "filesDir": "files"
+}
