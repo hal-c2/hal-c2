@@ -10,6 +10,7 @@ import { createAttachmentsFeature } from "./attachments.ts";
 import { createContextFeature } from "./context.ts";
 import { createConversationFeature } from "./conversation.ts";
 import { createEditorFeature, type EditorOptions } from "./editor.ts";
+import { createExtensionStatusFeature } from "./extensionStatus.ts";
 import { createIssueTrackerFeature } from "./issueTracker.ts";
 import { createMergeBackFeature } from "./mergeBack.ts";
 import { createPlannerFeature } from "./planner.ts";
@@ -71,6 +72,7 @@ export function createFeatures(
     createMergeBackFeature(kit),
     createRelativesFeature(kit),
     createPlansFeature(kit, { downloadsDir }),
+    createExtensionStatusFeature(kit),
     createAttachmentsFeature(kit, { downloadsDir }),
     createServerFeature(kit),
     createWorkspaceFeature(kit),

@@ -50,6 +50,7 @@ function inputOf(item: Readonly<Record<string, unknown>>, width: number): Code |
     const text = input.trimEnd();
     return text === "" ? null : codeOf(kept(text), isJson(text) ? "json" : "");
   }
+  if (typeof input === "number" || typeof input === "boolean") return codeOf(String(input), "json");
   if (typeof input !== "object" || input === null || Object.keys(input).length === 0) return null;
   const short = JSON.stringify(input);
   return codeOf(kept(short.length <= width ? short : JSON.stringify(input, null, 2)), "json");
@@ -106,6 +107,22 @@ export function callInputRows(
   const rows = rowsOf(runsOf(code, read), width, palette);
   drawn.set(item, { for: key, rows });
   return rows;
+}
+
+/** A call's structured results as an input of their own, so their rows are kept as an input's are. */
+const details = new WeakMap<object, Readonly<Record<string, unknown>>>();
+
+/** The structured results a tool gave beside its text (`details`), as its input is drawn. */
+export function callDetailRows(
+  item: Readonly<Record<string, unknown>>,
+  width: number,
+  colours: CodeColouring | undefined,
+  palette: Palette,
+): ReadonlyArray<StyledText> {
+  if (item.type !== "dynamic_tool" || item.details == null) return [];
+  let given = details.get(item);
+  if (!given) details.set(item, (given = { type: item.type, input: item.details }));
+  return callInputRows(given, width, colours, palette, "");
 }
 
 /** The code's text in its colours, each script inside it in its own. What has none is plain. */

@@ -150,6 +150,30 @@ describe("reasoningChoicesFor", () => {
     expect(result?.selectedId).toBe("low");
   });
 
+  it("finds Pi's thinking levels behind another choice, and not Claude's thinking switch", () => {
+    const select = (id: string) => ({
+      type: "select",
+      id,
+      label: id,
+      options: [{ id: "low", label: "Low" }],
+    });
+    const found = (...optionDescriptors: object[]) =>
+      reasoningChoicesFor(
+        [
+          {
+            instanceId: "pi",
+            driver: "pi",
+            models: [{ slug: "deep", name: "Deep", capabilities: { optionDescriptors } }],
+          },
+        ] as never,
+        "pi",
+        "deep",
+      )?.descriptorId;
+    expect(found(select("serviceTier"), select("thinking"))).toBe("thinking");
+    const toggle = { type: "boolean", id: "thinking", label: "Thinking" };
+    expect(found(toggle, select("serviceTier"), select("effort"))).toBe("effort");
+  });
+
   it("Given a model with no descriptors, then it returns null", () => {
     expect(reasoningChoicesFor(providers, "codex", "plain")).toBeNull();
   });
@@ -451,6 +475,13 @@ describe("effortReadout", () => {
 
   it("counts no bar for an off level the levels start at", () => {
     expect(read(["off", "low", "high"], "off").bars).toEqual({ count: 2, filled: 0 });
+  });
+
+  it("draws bars for Pi's thinking levels", () => {
+    expect(read(["off", "low", "high", "max"], "low", "thinking").bars).toEqual({
+      count: 2,
+      filled: 1,
+    });
   });
 
   it("keeps a named level, a lone level and another select as words", () => {
