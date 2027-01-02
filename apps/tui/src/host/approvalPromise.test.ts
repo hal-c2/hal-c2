@@ -266,7 +266,7 @@ async function play(seed: number, tally: { approved: number; held: number }) {
       if (broken) throw broken;
     }
     // The keys are not merely silent: with room and a frame, a waiting request is approved.
-    for (const id of [...open().asks.keys()]) await end(id);
+    for (const id of Array.from(open().asks.keys())) await end(id);
     done.push("the last one");
     // A list the keys opened gives them back.
     ctx.host!.dispatch("composer.focus");

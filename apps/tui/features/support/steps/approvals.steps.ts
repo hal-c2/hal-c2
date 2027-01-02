@@ -108,7 +108,7 @@ step("the terminal is made {int} by {int}", async (ctx: World, columns: number, 
   await settleHost(ctx);
 });
 
-const LONG_COMMAND = `tar czf backup.tgz ${"src/cart.ts ".repeat(13)}&& rm -rf src`;
+const LONG_COMMAND = `tar czf backup.tgz ${"src/cart.ts ".repeat(12)}&& rm -rf src`;
 
 step("the agent asks to run a command longer than the terminal has rows for", async (ctx) => {
   await updateThread(ctx as ThreadWorld, (detail) => ({

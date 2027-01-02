@@ -253,6 +253,8 @@ step("Devin offers bypass before its accept-edits option", async (ctx: AcpWorld)
 });
 
 step("the user approves the plan", async (ctx: AcpWorld) => {
+  // What is on the screen.
+  await settle(ctx);
   await pressKey(ctx, "Ctrl+A");
   await settle(ctx);
   await ctx.answered;
