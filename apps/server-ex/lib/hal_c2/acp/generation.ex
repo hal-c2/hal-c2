@@ -9,7 +9,10 @@ defmodule HalC2.Acp.Generation do
 
   The second generation acknowledges a prompt at once and ends it by saying that the
   session is idle, so the prompt's answer is held until then. It also sends what a tool
-  shows piece by piece, where the first sends all of it so far each time.
+  shows piece by piece, where the first sends all of it so far each time. And a null in a
+  tool call's update takes back what the call said, where the first's says nothing: such an
+  update names the fields it clears under `:cleared`, an atom, which nothing an agent sends
+  can be.
   """
 
   alias HalC2.Acp.PromptErrors
@@ -31,6 +34,8 @@ defmodule HalC2.Acp.Generation do
   @type reply :: {:ok, term} | {:error, term}
 
   @ended ~w(completed failed cancelled)
+  # What a tool call shows that a null clears.
+  @clearable ~w(title content rawInput)
   @setups ~w(session/new session/load session/resume session/fork)
   @renamed %{"authenticate" => "auth/login", "logout" => "auth/logout"}
   # What an agent has only if it says so, whatever its generation (upstream #27771).
@@ -291,6 +296,7 @@ defmodule HalC2.Acp.Generation do
   # not: an end without any ends the call with the pieces it sent.
   defp updates(gen, session, %{"sessionUpdate" => kind, "toolCallId" => id} = update)
        when kind in ["tool_call", "tool_call_update"] do
+    update = cleared(update)
     key = {session, id}
     shown = tools(gen)[key]
 
@@ -310,6 +316,19 @@ defmodule HalC2.Acp.Generation do
   end
 
   defp updates(gen, _session, update), do: {[update], gen}
+
+  # Content that is cleared is said to be empty too: an end without any would bring back
+  # what the call showed.
+  defp cleared(update) do
+    case Enum.filter(@clearable, &(Map.fetch(update, &1) == {:ok, nil})) do
+      [] ->
+        update
+
+      fields ->
+        update = update |> Map.drop(fields) |> Map.put(:cleared, fields)
+        if "content" in fields, do: Map.put(update, "content", []), else: update
+    end
+  end
 
   defp chunk(%{"sessionUpdate" => kind} = message, block),
     do: %{message | "sessionUpdate" => kind <> "_chunk", "content" => block}

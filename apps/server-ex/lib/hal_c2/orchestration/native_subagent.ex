@@ -557,6 +557,19 @@ defmodule HalC2.Orchestration.NativeSubagent do
   end
 
   @doc """
+  Whether the item `native` of the subagent's own work was cut short by a stop. What its
+  provider says of it afterwards can add output, and does not run it again (upstream #32411).
+  """
+  def cut_short?(sub, native) do
+    HalC2.Streams.read(sub.child, fn state ->
+      match?(
+        %{"status" => "interrupted"},
+        StreamState.fetch(state, "turn-item", "turn-item:#{sub.driver}:#{native}")
+      )
+    end)
+  end
+
+  @doc """
   Holds the `text` so far of a message `native` that `item/5` has started and that still
   streams, for `write_held/1` to write once in place of every chunk. The runtime calls that
   on its flush timer (`TurnWriter.flush_soon/1`); `item/5` and `finish/4` do so by themselves.
