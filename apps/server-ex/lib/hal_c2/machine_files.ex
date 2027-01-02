@@ -186,7 +186,9 @@ defmodule HalC2.MachineFiles do
   def init(opts) do
     if Keyword.get_lazy(opts, :enabled, fn -> Application.get_env(:hal_c2, :machine_files) end) do
       Process.flag(:trap_exit, true)
-      environments = Keyword.get(opts, :environments, &cluster/0)
+      # No environments is the cluster's (`members/1`): a stored anonymous fun
+      # would point into the code a hot load purges.
+      environments = Keyword.get(opts, :environments)
       if Keyword.get(opts, :subscribe, true), do: HalC2.Shell.subscribe(self())
 
       state = %{
@@ -221,6 +223,12 @@ defmodule HalC2.MachineFiles do
 
   # The other MCs of the cluster this machine knows of, online or not.
   defp cluster, do: for({mc, d} <- HalC2.Shell.environments(), mc != node(), do: {mc, d})
+
+  # A state from before the environments had a default holds an anonymous fun
+  # of the code this load purges; calling it would crash the server.
+  @impl true
+  def code_change(_old, state, _extra),
+    do: {:ok, Map.put(state, :environments, HalC2.Upgrade.kept_fun(state[:environments]))}
 
   @impl true
   def handle_continue(:members, state), do: {:noreply, members(state)}
@@ -301,7 +309,8 @@ defmodule HalC2.MachineFiles do
   # --- members ------------------------------------------------------------------------
 
   defp members(state) do
-    members = folders(state.environments.())
+    environments = state.environments || (&cluster/0)
+    members = folders(environments.())
     # A folder whose machine left, even for another that took its name.
     left =
       for {folder, m} <- state.members, members[folder][:environment] != m.environment, do: folder

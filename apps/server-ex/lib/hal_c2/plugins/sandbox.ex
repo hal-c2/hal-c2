@@ -207,7 +207,10 @@ defmodule HalC2.Plugins.Sandbox do
   The command that runs the sandbox for the pure sources in `dir`, or why it cannot.
   It writes the runner's compiled code under the MC's cache first.
   """
-  @spec command(String.t()) :: {:ok, [String.t()]} | {:error, String.t()}
+  @spec command(String.t() | nil) :: {:ok, [String.t()]} | {:error, String.t()}
+  def command(dir) when not is_binary(dir),
+    do: {:error, "The plugin's directory is missing."}
+
   def command(dir) do
     with {:ok, tools} <- tools(retry: true),
          {:ok, boot} <- boot_file(),
@@ -292,10 +295,13 @@ defmodule HalC2.Plugins.Sandbox do
 
     state = %{
       id: id,
+      # The plugin's directory the default command binds in, kept as data: a fun
+      # closing over it would point into the code a hot load purges.
+      dir: dir,
       registered: not Keyword.has_key?(opts, :name),
       notify: Keyword.get(opts, :notify),
       specs: %{},
-      command: Keyword.get(opts, :command, fn -> command(dir) end),
+      command: Keyword.get(opts, :command),
       grace: Keyword.get(opts, :grace, @grace),
       boot_timeout: Keyword.get(opts, :boot_timeout, @boot_timeout),
       max_restarts: Keyword.get(opts, :max_restarts, 3),
@@ -310,7 +316,7 @@ defmodule HalC2.Plugins.Sandbox do
       refused: false,
       down: nil,
       woken_at: nil,
-      now: Keyword.get(opts, :now, fn -> System.monotonic_time(:millisecond) end),
+      now: Keyword.get(opts, :now),
       # Calls waiting for the VM to boot, oldest first.
       queue: [],
       # Calls the VM has, by request id.
@@ -322,6 +328,32 @@ defmodule HalC2.Plugins.Sandbox do
 
     if Keyword.get(opts, :boot, false), do: {:ok, state, {:continue, :boot}}, else: {:ok, state}
   end
+
+  # A state from before the directory was kept as data holds it only inside the
+  # old command fun, and its clock was one too: both die with the purge. The
+  # directory is taken back out of the fun while it still lives.
+  @impl true
+  def code_change(_old, state, _extra) do
+    state =
+      state
+      |> Map.put_new(:dir, captured_dir(state[:command]))
+      |> Map.put(:command, HalC2.Upgrade.kept_fun(state[:command]))
+      |> Map.put(:now, HalC2.Upgrade.kept_fun(state[:now]))
+
+    {:ok, state}
+  end
+
+  # Kept as it was captured, there or not just now: a directory restored later
+  # must still find its sandbox able to boot.
+  defp captured_dir(fun) when is_function(fun, 0) do
+    {:env, env} = :erlang.fun_info(fun, :env)
+    Enum.find(env, &is_binary/1)
+  end
+
+  defp captured_dir(_fun), do: nil
+
+  defp now_ms(%{now: nil}), do: System.monotonic_time(:millisecond)
+  defp now_ms(%{now: now}), do: now.()
 
   @impl true
   def handle_continue(:boot, %{status: :idle} = state) do
@@ -338,7 +370,7 @@ defmodule HalC2.Plugins.Sandbox do
 
   @impl true
   def handle_cast(:boot, %{refused: true} = state) do
-    now = state.now.()
+    now = now_ms(state)
 
     if state.woken_at == nil or now - state.woken_at >= @wake_ms,
       do: handle_continue(:boot, %{state | woken_at: now}),
@@ -367,7 +399,7 @@ defmodule HalC2.Plugins.Sandbox do
   end
 
   defp boot(state) do
-    with {:ok, argv} <- state.command.(),
+    with {:ok, argv} <- if(state.command, do: state.command.(), else: command(state.dir)),
          {:ok, sub} <- start(argv) do
       timer = Process.send_after(self(), {:boot_overdue, sub.reader}, state.boot_timeout)
 

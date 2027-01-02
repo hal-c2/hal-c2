@@ -844,6 +844,15 @@ export function makeClusterClient(
           const created = await client.createNewProject(name);
           return { ...created, projectId: projectKey(environmentId, created.projectId) };
         },
+        ...(client.listTemplates ? { listTemplates: () => client.listTemplates!() } : {}),
+        ...(client.createAppFromTemplate
+          ? {
+              createAppFromTemplate: async (input) => {
+                const created = await client.createAppFromTemplate!(input);
+                return { ...created, projectId: projectKey(environmentId, created.projectId) };
+              },
+            }
+          : {}),
       };
     },
     runGitPull: (cwd, projectId) => clientForCheckout(cwd, projectId ?? null).runGitPull(cwd),

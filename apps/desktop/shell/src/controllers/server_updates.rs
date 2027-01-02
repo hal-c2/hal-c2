@@ -6,9 +6,10 @@
 //! client can have that app update (`desktopAppUpdate` — the app closes
 //! and relaunches, so the user confirms first), only that machine can
 //! update it, or it was started by hand and the user runs a command
-//! there. One update per server at a time; Update all starts every
-//! server that can update from here at once, asking once before any
-//! desktop app relaunches.
+//! there, when what the server says of its installation gives one. One
+//! update per server at a time; Update all starts every server that can
+//! update from here at once, asking once before any desktop app
+//! relaunches.
 //!
 //! The machines come from the shell store's descriptors, the app's
 //! version from ConnectionHealth, and the effects are the MC call, the
@@ -16,7 +17,7 @@
 //!
 //! Publishes `serverUpdates`: {appVersion, blockedReason, machines:
 //! [{environmentId, label, version, online, behind, path, command,
-//! updating, blockedReason}], updatable}.
+//! commandUpdates, updating, blockedReason}], updatable}.
 //!
 //! Actions: `serverUpdates.update {environmentId}`,
 //! `serverUpdates.copyCommand {environmentId}`,
@@ -89,13 +90,22 @@ struct Machine {
     /// `serverSelfUpdate`, empty when the server cannot update itself.
     self_update: String,
     desktop_app_update: bool,
+    /// How the server says it was installed; empty when it does not say.
+    installation: String,
+    /// The machine's `os/arch`, as its descriptor names them.
+    platform: String,
     online: bool,
 }
 
-/// update, desktop, desktop-manual or command.
+/// update, desktop, desktop-manual, command, or manual for a server no
+/// command is known to work for.
 fn path(machine: &Machine) -> &'static str {
     if machine.self_update.is_empty() {
-        return "command";
+        return if manual_command(machine, "").is_some() {
+            "command"
+        } else {
+            "manual"
+        };
     }
     if machine.self_update != "desktop-managed" {
         return "update";
@@ -107,9 +117,60 @@ fn path(machine: &Machine) -> &'static str {
     }
 }
 
-/// The command that updates a server started by hand.
-fn command(target_version: &str) -> String {
-    format!("npx hal-c2@{target_version}")
+/// What the user runs on the machine of a server started by hand.
+struct ManualCommand {
+    text: String,
+    /// It updates the server; otherwise it starts the release from a file
+    /// of its own and leaves what is installed there as it is.
+    updates: bool,
+}
+
+impl ManualCommand {
+    fn name(&self) -> &'static str {
+        if self.updates {
+            "update command"
+        } else {
+            "relaunch command"
+        }
+    }
+
+    /// What to do with it for the server `label`.
+    fn instructions(&self, label: &str) -> String {
+        let text = &self.text;
+        if self.updates {
+            format!("Run `{text}` in the checkout {label} runs from.")
+        } else {
+            format!(
+                "Run `{text}` on {label}. It runs a copy of its own and does not update the installed MC."
+            )
+        }
+    }
+}
+
+/// The command for a server that cannot update itself, by what its machine
+/// says of the installation, as the TUI's `manualUpdateCommand` has it. None
+/// when the release has no file for the machine (`.github/release-platforms.json`)
+/// or the machine has not said what it is.
+fn manual_command(machine: &Machine, target_version: &str) -> Option<ManualCommand> {
+    if machine.installation == "checkout" {
+        return Some(ManualCommand {
+            text: "git pull && mise run mc:reload".into(),
+            updates: true,
+        });
+    }
+    let platform = match machine.platform.as_str() {
+        "linux/x64" => "linux-x64",
+        "linux/arm64" => "linux-arm64",
+        "darwin/arm64" => "darwin-arm64",
+        _ => return None,
+    };
+    let file = format!("hal-c2-mc-{target_version}-{platform}");
+    Some(ManualCommand {
+        text: format!(
+            "curl -fLO https://github.com/hal-c2/hal-c2/releases/download/v{target_version}/{file} && chmod +x {file} && ./{file}"
+        ),
+        updates: false,
+    })
 }
 
 pub struct ServerUpdates {
@@ -186,7 +247,10 @@ impl Controller for ServerUpdates {
                 let mut choices = Vec::new();
                 for machine in &c.machines {
                     let way = path(machine);
-                    if !machine.online || !c.behind(machine) || way == "desktop-manual" {
+                    if !machine.online
+                        || !c.behind(machine)
+                        || matches!(way, "desktop-manual" | "manual")
+                    {
                         continue;
                     }
                     let id = machine.id.clone();
@@ -202,10 +266,11 @@ impl Controller for ServerUpdates {
                         choice.description = blocked.to_owned();
                         choice.enabled = false;
                     } else {
-                        choice.description = if way == "command" {
-                            format!("Copy the update command (on {})", machine.version)
-                        } else {
-                            format!("On {}", machine.version)
+                        choice.description = match c.command(machine) {
+                            Some(command) => {
+                                format!("Copy the {} (on {})", command.name(), machine.version)
+                            }
+                            None => format!("On {}", machine.version),
                         };
                         choice.enabled = !c.updating.contains(&machine.id);
                     }
@@ -333,6 +398,14 @@ impl ServerUpdates {
 
     fn behind(&self, machine: &Machine) -> bool {
         server_behind(&self.app_version, &machine.version)
+    }
+
+    /// The command offered for `machine`, when that is how it is updated.
+    fn command(&self, machine: &Machine) -> Option<ManualCommand> {
+        if self.app_version.is_empty() || path(machine) != "command" {
+            return None;
+        }
+        manual_command(machine, &self.app_version)
     }
 
     /// Why `server.updateServer` cannot start on `machine`: the shell's own
@@ -494,26 +567,23 @@ impl ServerUpdates {
         let Some(machine) = self.find(environment_id) else {
             return;
         };
-        if self.app_version.is_empty() {
+        let Some(command) = self.command(&machine) else {
             return;
-        }
-        let text = command(&self.app_version);
-        if self.bridge.copy_to_clipboard(engine, &text) {
-            self.toast(
-                engine,
-                "success",
-                "Update command copied",
-                &format!("Run `{text}` on {} to update it.", machine.label),
-            );
+        };
+        let what = command.instructions(&machine.label);
+        if self.bridge.copy_to_clipboard(engine, &command.text) {
+            let title = if command.updates {
+                "Update command copied"
+            } else {
+                "Relaunch command copied"
+            };
+            self.toast(engine, "success", title, &what);
         } else {
             self.toast(
                 engine,
                 "error",
-                "Could not copy update command",
-                &format!(
-                    "The clipboard could not be written. Run `{text}` on {} to update it.",
-                    machine.label
-                ),
+                &format!("Could not copy {}", command.name()),
+                &format!("The clipboard could not be written. {what}"),
             );
         }
     }
@@ -583,6 +653,7 @@ impl ServerUpdates {
             .machines
             .iter()
             .map(|machine| {
+                let command = self.command(machine);
                 json!({
                     "environmentId": machine.id,
                     "label": machine.label,
@@ -590,11 +661,8 @@ impl ServerUpdates {
                     "online": machine.online,
                     "behind": self.behind(machine),
                     "path": path(machine),
-                    "command": if self.app_version.is_empty() {
-                        String::new()
-                    } else {
-                        command(&self.app_version)
-                    },
+                    "command": command.as_ref().map_or("", |command| command.text.as_str()),
+                    "commandUpdates": command.as_ref().is_some_and(|command| command.updates),
                     "updating": self.updating.contains(&machine.id),
                     "blockedReason": self.server_update_blocked(machine),
                 })
@@ -632,6 +700,7 @@ impl ServerUpdates {
                         .get("capabilities")
                         .cloned()
                         .unwrap_or(Json::Null);
+                    let platform = descriptor.get("platform").cloned().unwrap_or(Json::Null);
                     let text = |value: &Json| value.as_str().unwrap_or_default().to_owned();
                     let mut label = text(descriptor.get("label").unwrap_or(&Json::Null));
                     if label.is_empty() {
@@ -645,6 +714,8 @@ impl ServerUpdates {
                         desktop_app_update: capabilities["desktopAppUpdate"]
                             .as_bool()
                             .unwrap_or(false),
+                        installation: text(descriptor.get("installation").unwrap_or(&Json::Null)),
+                        platform: format!("{}/{}", text(&platform["os"]), text(&platform["arch"])),
                         online: store.environment_online(id),
                     }
                 })
@@ -662,7 +733,9 @@ impl ServerUpdates {
         }
         self.bridge.publish(engine, "serverUpdates", self.state());
         let behind = self.machines.iter().any(|machine| {
-            machine.online && self.behind(machine) && path(machine) != "desktop-manual"
+            machine.online
+                && self.behind(machine)
+                && !matches!(path(machine), "desktop-manual" | "manual")
         });
         let updatable = !self.updatable().is_empty();
         let commands = Commands::of(engine);

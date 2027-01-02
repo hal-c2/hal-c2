@@ -87,12 +87,17 @@ defmodule HalC2.Upgrade.CodeChangeTest do
       })
 
     call = &:peer.call(peer, &1, &2, &3, 120_000)
-    # The tests' settings keep the model refresh off; on, its first tick is after the sweep.
+
+    # The tests' settings keep the model refresh, the login watch and machine files
+    # off, and a server that never starts is never swept; on, their first looks are
+    # after the sweep (machine files finds no cluster member to serve).
     PeerEnv.start_mc(call,
       start_mc: true,
       home: Path.join(dir, "mc"),
       port: 0,
-      model_refresh_ms: :timer.hours(24)
+      model_refresh_ms: :timer.hours(24),
+      codex_login_check_ms: :timer.hours(24),
+      machine_files: true
     )
 
     result = call.(CodeChangeSweep, :run, [])

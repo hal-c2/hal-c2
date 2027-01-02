@@ -1,0 +1,45 @@
+[settings]
+experimental = true
+
+[tools]
+erlang = "29.0"
+elixir = "1.20.2-otp-29"
+
+[skills]
+phased-delivery = "github:olafura/skills"
+ljos-ui = "github:hal-c2/ljos-ui"
+
+[tasks.setup]
+description = "Install toolchains and sync agent skills"
+run = "mise install && mise skills sync"
+
+[tasks.check]
+description = "Validate plugin manifest and MC extension sources"
+run = """
+set -e
+elixir -e '
+manifest = "plugin.json" |> File.read!() |> JSON.decode!()
+unless is_binary(manifest["id"]) and manifest["apiVersion"] == 1 do
+  raise "Invalid plugin.json"
+end
+mc_files = Path.wildcard("mc/*.ex")
+if mc_files == [] do
+  raise "Expected at least one MC extension file under mc/*.ex"
+end
+Enum.each(mc_files, fn path ->
+  path |> File.read!() |> Code.string_to_quoted!(file: path)
+end)
+IO.puts("Plugin OK: #{manifest["id"]} v#{manifest["version"]} (#{length(mc_files)} MC file(s))")
+'
+"""
+
+[tasks.package]
+description = "Package plugin into {{appSlug}}.zip with a top-level {{appSlug}}/ directory"
+run = """
+set -e
+rm -rf .dist {{appSlug}}.zip
+mkdir -p .dist/{{appSlug}}
+cp -R plugin.json mc .dist/{{appSlug}}/
+if [ -d ui ]; then cp -R ui .dist/{{appSlug}}/; fi
+(cd .dist && zip -r ../{{appSlug}}.zip {{appSlug}})
+"""

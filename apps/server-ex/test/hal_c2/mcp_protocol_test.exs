@@ -65,6 +65,48 @@ defmodule HalC2.McpProtocolTest do
     assert Protocol.initialized("2025-03-26") == "2025-03-26"
   end
 
+  # hal-c2/hal-c2#4457: Antigravity's Go client aborts the turn when a stateless
+  # notification gets HTTP 400, so one must never be refused for request-only `_meta`.
+  test "a stateless notification is never refused, whatever it carries" do
+    headers = %{"mcp-protocol-version" => "2026-07-28"}
+
+    for notification <- [
+          %{"method" => "notifications/roots/list_changed"},
+          %{"method" => "notifications/cancelled"},
+          %{"method" => "notifications/cancelled", "params" => %{"requestId" => 1}},
+          %{
+            "method" => "notifications/roots/list_changed",
+            "params" => %{"_meta" => %{@version => "2026-07-28"}}
+          }
+        ] do
+      assert Protocol.stateless?(notification, headers)
+      assert Protocol.check(notification, headers) == :ok
+      assert Protocol.check(notification, %{}) == :ok
+    end
+  end
+
+  test "a version before the stateless era in _meta is not stateless" do
+    for version <- ["2025-11-25", "2025-03-26", "2024-11-05"] do
+      request = %{
+        "id" => 1,
+        "method" => "tools/list",
+        "params" => %{"_meta" => %{@version => version}}
+      }
+
+      refute Protocol.stateless?(request, %{})
+      refute Protocol.stateless?(request, %{"mcp-protocol-version" => version})
+    end
+
+    assert Protocol.stateless?(
+             %{
+               "id" => 1,
+               "method" => "tools/list",
+               "params" => %{"_meta" => %{@version => "2026-07-28"}}
+             },
+             %{}
+           )
+  end
+
   test "a client of the era before is neither checked nor answered differently" do
     list = %{"id" => 1, "method" => "tools/list"}
     response = {200, %{}, %{"id" => 1, "result" => %{"tools" => []}}}

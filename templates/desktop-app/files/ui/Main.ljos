@@ -1,0 +1,24 @@
+import Ljos.Ui
+
+Window {
+    title: "{{appName}}"
+    width: 1080
+    height: 720
+    visible: true
+
+    Column {
+        anchors.centerIn: parent
+        spacing: 12
+
+        Text {
+            text: "{{appName}}"
+            font.pixelSize: 28
+            font.weight: Font.DemiBold
+        }
+
+        Text {
+            text: "Ready to build with Elixir + Ljós"
+            opacity: 0.72
+        }
+    }
+}

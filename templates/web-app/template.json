@@ -1,0 +1,135 @@
+{
+  "schemaVersion": 1,
+  "id": "web-app",
+  "name": "Web App",
+  "version": "1.0.0",
+  "description": "A modern browser web application powered by Elixir, Ash Framework, and ljos-web (Ljós compiled to Solid 2).",
+  "category": "web",
+  "tags": ["elixir", "ash", "ljos-web", "web", "starter"],
+  "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2" },
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "stack": {
+    "summary": "Elixir + Ash + ljos-web",
+    "runtime": "Elixir 1.20 / OTP 29 & Node 24",
+    "framework": "Ash Framework (optional) + Bandit/Phoenix",
+    "ui": "ljos-web + Ljos.Components",
+    "libraries": ["ash", "ljos-web", "ljos-components"]
+  },
+  "mise": {
+    "tools": {
+      "erlang": "29.0",
+      "elixir": "1.20.2-otp-29",
+      "node": "24",
+      "pnpm": "latest"
+    },
+    "tasks": {
+      "setup": "mise install && mise skills sync",
+      "check": "mix format --check-formatted && mix test",
+      "test": "mix test",
+      "dev": "mix phx.server"
+    },
+    "skills": {
+      "phased-delivery": "github:olafura/skills",
+      "ljos-ui": "github:hal-c2/ljos-ui"
+    },
+    "setupCommands": ["mise trust", "mise install", "mise skills sync"]
+  },
+  "instructions": {
+    "system": "You are building a web application on the HAL-C2 web stack: Elixir/OTP backend (using Ash Framework when enabled) serving HTTP/WebSocket APIs, paired with a `ljos-web` frontend (`https://github.com/hal-c2/ljos-web`, compiling `.ljos`/`.qml` directly to Solid 2 components) and `Ljos.Components`. Keep every tool version and task in `mise.toml`, deliver in small verifiable slices, and keep `mise run check` green.",
+    "promptPlaceholder": "Describe the web app you want to build (who uses it, pages, workflows, data)...",
+    "promptHint": "Write what you want the website or web app to do in everyday language. Elixir, Ash, ljos-web, and mise are pre-configured.",
+    "examplePrompts": [
+      "A customer booking portal for a local studio with calendar slots, email confirmations, and admin schedule view",
+      "A lightweight project status board where clients can check milestones and leave feedback",
+      "A community event directory with search, RSVP tracking, and organizer dashboard"
+    ]
+  },
+  "options": [
+    {
+      "key": "include-ash",
+      "label": "Include Ash Framework",
+      "description": "Use Ash resources, actions, and authorization policies for the backend.",
+      "type": "boolean",
+      "default": true,
+      "instructions": "Model core domain entities as Ash resources with explicit actions, validations, and authorization policies.",
+      "instructionsWhenFalse": "Use plain Elixir contexts and Ecto schemas without Ash Framework."
+    },
+    {
+      "key": "database",
+      "label": "Database",
+      "description": "Primary datastore for the web app.",
+      "type": "choice",
+      "choices": [
+        {
+          "value": "sqlite",
+          "label": "SQLite (single-node, simple)",
+          "description": "Zero-setup embedded SQLite database stored on disk.",
+          "instructions": "Configure SQLite (`ecto_sqlite3`) with WAL mode enabled and simple single-file backups."
+        },
+        {
+          "value": "postgres",
+          "label": "PostgreSQL (multi-user production)",
+          "description": "Full relational PostgreSQL database for multi-user deployments.",
+          "instructions": "Configure PostgreSQL (`postgrex` / `ash_postgres`), read `DATABASE_URL` from runtime config, and provide a `mise run db:setup` task."
+        }
+      ],
+      "default": "postgres"
+    },
+    {
+      "key": "cloud-provider",
+      "label": "Cloud provider subscription",
+      "description": "If you already use a cloud provider, HAL-C2 will include deployment, database, secrets, and CLI setup instructions tailored to it.",
+      "type": "choice",
+      "choices": [
+        {
+          "value": "none",
+          "label": "None (run locally first)",
+          "description": "No cloud account required — run completely on this machine.",
+          "instructions": "Keep the project completely runnable locally with zero cloud account prerequisites. Bind to localhost by default, store secrets in `.env.example` (never committed `.env`), and document simple local startup via `mise run dev`."
+        },
+        {
+          "value": "fly",
+          "label": "Fly.io",
+          "description": "Deploy Elixir releases on Fly Machines with built-in TLS and clustering.",
+          "instructions": "Target **Fly.io** for deployment:\n- Generate a multi-stage `Dockerfile` building an Elixir release (`mix release`) plus a `fly.toml` with HTTP health checks (`/healthz`), automatic HTTPS, and graceful shutdown.\n- Configure `libcluster` with `Cluster.Strategy.DNSPoll` on `<app>.internal` when running multiple machines.\n- Store runtime secrets via `fly secrets set` (never commit secrets), attach Fly Postgres or a persistent volume for SQLite, and add a `mise run deploy` task wrapping `fly deploy`.",
+          "miseTools": { "flyctl": "latest" }
+        },
+        {
+          "value": "aws",
+          "label": "Amazon Web Services (AWS)",
+          "description": "Deploy containers on ECS Fargate / App Runner with RDS & S3.",
+          "instructions": "Target **AWS** for deployment:\n- Provide a production `Dockerfile` building an Elixir release (`mix release`) suitable for **AWS App Runner** or **ECS Fargate** behind an ALB.\n- Read configuration from environment variables compatible with **AWS Secrets Manager** / **SSM Parameter Store**; use **Amazon RDS (PostgreSQL)** for relational data and **Amazon S3** (presigned URLs / IAM task roles, never hardcoded access keys) for file uploads.\n- Expose `/healthz`, log structured JSON to stdout for CloudWatch, and include minimal Terraform/IaC or a documented `mise run deploy` script.",
+          "miseTools": { "awscli": "latest" }
+        },
+        {
+          "value": "gcp",
+          "label": "Google Cloud (GCP)",
+          "description": "Deploy on Cloud Run with Cloud SQL, Cloud Storage, and Secret Manager.",
+          "instructions": "Target **Google Cloud (GCP)** for deployment:\n- Provide a production `Dockerfile` building an Elixir release listening on the `$PORT` environment variable for **Cloud Run**.\n- Support **Cloud SQL (PostgreSQL)** over Unix socket/Private IP, **Google Cloud Storage** for uploads, and **Secret Manager** for runtime secrets.\n- Emit Cloud Logging-friendly JSON logs to stdout, expose `/healthz`, and add a `mise run deploy` task using `gcloud run deploy`."
+        },
+        {
+          "value": "azure",
+          "label": "Microsoft Azure",
+          "description": "Deploy on Azure Container Apps with Azure PostgreSQL and Key Vault.",
+          "instructions": "Target **Microsoft Azure** for deployment:\n- Provide a production `Dockerfile` building an Elixir release suitable for **Azure Container Apps**.\n- Support **Azure Database for PostgreSQL Flexible Server**, **Azure Blob Storage** for uploads, and **Azure Key Vault** / Managed Identity for secrets (never commit keys).\n- Expose `/healthz` for Container Apps liveness/readiness probes and include a documented `az containerapp` deploy workflow in `mise.toml`."
+        },
+        {
+          "value": "hetzner",
+          "label": "Hetzner Cloud",
+          "description": "Cost-effective European VPS hosting with Docker Compose and Caddy HTTPS.",
+          "instructions": "Target **Hetzner Cloud** for deployment:\n- Provide a production `Dockerfile` building an Elixir release plus a `compose.prod.yml` pairing the app with **Caddy** (automatic Let's Encrypt HTTPS) and PostgreSQL/SQLite volume.\n- Document automated encrypted backups to **Hetzner Storage Box** or S3-compatible **Hetzner Object Storage**.\n- Include a clean zero-downtime deploy script and `mise run deploy` task using SSH / `hcloud`.",
+          "miseTools": { "hcloud": "latest" }
+        },
+        {
+          "value": "cloudflare",
+          "label": "Cloudflare",
+          "description": "Pair Cloudflare Tunnel / Pages / R2 with your Elixir backend.",
+          "instructions": "Target **Cloudflare** alongside the Elixir backend:\n- Use **Cloudflare R2** (S3-compatible API, zero egress fees) for user file/media uploads and **Cloudflare Turnstile** for public form bot protection when needed.\n- Support serving static `ljos-web` assets via **Cloudflare Pages** or fronting the Elixir release with **Cloudflare Tunnel (`cloudflared`)** for zero open inbound ports.\n- Keep Cloudflare API tokens and R2 credentials strictly in runtime env vars (`CLOUDFLARE_*` / `R2_*`)."
+        }
+      ],
+      "default": "none"
+    }
+  ],
+  "filesDir": "files"
+}

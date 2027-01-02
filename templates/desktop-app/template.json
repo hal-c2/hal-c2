@@ -1,0 +1,134 @@
+{
+  "schemaVersion": 1,
+  "id": "desktop-app",
+  "name": "Desktop App",
+  "version": "1.0.0",
+  "description": "A fast native desktop application with an Elixir backend, optional Ash domain layer, and a Ljós native UI.",
+  "category": "desktop",
+  "tags": ["elixir", "ash", "ljos", "desktop", "starter"],
+  "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2" },
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "stack": {
+    "summary": "Elixir + Ash + Ljós UI",
+    "runtime": "Elixir 1.20 / OTP 29 & Rust",
+    "framework": "Ash Framework (optional)",
+    "ui": "Ljós UI + Ljos.Components",
+    "libraries": ["ash", "ljos-ui", "ljos-components"]
+  },
+  "mise": {
+    "tools": {
+      "erlang": "29.0",
+      "elixir": "1.20.2-otp-29",
+      "rust": "stable"
+    },
+    "tasks": {
+      "setup": "mise install && mise skills sync",
+      "check": "mix test && ljos check ui/Main.ljos",
+      "test": "mix test",
+      "dev": "ljos dev ui/Main.ljos"
+    },
+    "skills": {
+      "phased-delivery": "github:olafura/skills",
+      "ljos-ui": "github:hal-c2/ljos-ui"
+    },
+    "setupCommands": ["mise trust", "mise install", "mise skills sync"]
+  },
+  "instructions": {
+    "system": "You are building a native desktop application on the default HAL-C2 stack: an Elixir/OTP backend (using Ash Framework when enabled) paired with a Ljós UI (`ui/Main.ljos`) using `Ljos.Components`. Keep all toolchains and tasks managed by `mise.toml`. Work in small vertical slices, keep `mise run check` green, and ensure the app is intuitive for non-technical users.",
+    "promptPlaceholder": "Describe the desktop app you want to build (features, screens, data it stores)...",
+    "promptHint": "Describe what the app should do in plain English. HAL-C2 already configured Elixir, Ash, Ljós, mise, and your agent skills.",
+    "examplePrompts": [
+      "A personal habit and daily journal tracker with streaks, calendar view, and local SQLite storage",
+      "A recipe organizer that imports ingredients, scales servings, and builds a weekly grocery list",
+      "A local invoice generator for freelancers with client profiles and PDF export"
+    ]
+  },
+  "options": [
+    {
+      "key": "include-ash",
+      "label": "Include Ash Framework",
+      "description": "Use Ash resources, actions, and policies for domain modeling and persistence.",
+      "type": "boolean",
+      "default": true,
+      "instructions": "Model core domain entities as Ash resources with explicit actions, validations, and authorization policies.",
+      "instructionsWhenFalse": "Use plain Elixir contexts and Ecto schemas without Ash Framework."
+    },
+    {
+      "key": "database",
+      "label": "Local storage",
+      "description": "Where the app stores its data.",
+      "type": "choice",
+      "choices": [
+        {
+          "value": "sqlite",
+          "label": "SQLite (zero-setup local file)",
+          "description": "Embedded SQLite file inside the user's app data directory.",
+          "instructions": "Store app data in an embedded SQLite database (`ecto_sqlite3`, WAL mode) under the platform's standard user data directory so no external database server is required."
+        },
+        {
+          "value": "postgres",
+          "label": "PostgreSQL",
+          "description": "Connect to a local or remote PostgreSQL server.",
+          "instructions": "Use PostgreSQL (`postgrex` / `ash_postgres`) configured via `DATABASE_URL` with clear connection error states in the desktop UI."
+        }
+      ],
+      "default": "sqlite"
+    },
+    {
+      "key": "cloud-provider",
+      "label": "Cloud provider (optional sync / backups)",
+      "description": "Leave as Local only for an offline desktop app, or pick a cloud provider you subscribe to for optional cloud sync, backups, or a companion API.",
+      "type": "choice",
+      "choices": [
+        {
+          "value": "none",
+          "label": "Local only (offline-first)",
+          "description": "Everything stays on the user's computer with local export/backup.",
+          "instructions": "Build the app as **offline-first and local-only**. Never require cloud accounts or internet connectivity; provide simple local JSON/CSV export and backup restore."
+        },
+        {
+          "value": "fly",
+          "label": "Fly.io",
+          "description": "Host an optional Elixir sync API or Litestream backup companion on Fly.io.",
+          "instructions": "Keep the desktop app offline-first locally, and support an optional **Fly.io** Elixir sync/backup companion (`fly.toml` + `Dockerfile`, `fly secrets set`, health check at `/healthz`).",
+          "miseTools": { "flyctl": "latest" }
+        },
+        {
+          "value": "aws",
+          "label": "Amazon Web Services (AWS)",
+          "description": "Encrypted backups or attachments via Amazon S3 (and optional ECS/App Runner sync API).",
+          "instructions": "Keep the desktop app offline-first locally, and add optional encrypted backup/attachment sync to **Amazon S3** using standard AWS credential chains or user-supplied IAM credentials stored securely in the OS keychain (never plaintext config).",
+          "miseTools": { "awscli": "latest" }
+        },
+        {
+          "value": "gcp",
+          "label": "Google Cloud (GCP)",
+          "description": "Encrypted backups or companion API via Google Cloud Storage / Cloud Run.",
+          "instructions": "Keep the desktop app offline-first locally, and support optional backup/sync via **Google Cloud Storage** and/or a **Cloud Run** companion API configured via runtime credentials stored in the OS keychain."
+        },
+        {
+          "value": "azure",
+          "label": "Microsoft Azure",
+          "description": "Encrypted backups or companion API via Azure Blob Storage / Container Apps.",
+          "instructions": "Keep the desktop app offline-first locally, and support optional backup/sync via **Azure Blob Storage** and/or **Azure Container Apps** using credentials stored safely in the OS keychain."
+        },
+        {
+          "value": "hetzner",
+          "label": "Hetzner Cloud",
+          "description": "Backups to Hetzner Object Storage / Storage Box or self-hosted sync VPS.",
+          "instructions": "Keep the desktop app offline-first locally, and support optional encrypted backups to **Hetzner Object Storage** (S3-compatible) or a Hetzner VPS sync endpoint behind Caddy HTTPS.",
+          "miseTools": { "hcloud": "latest" }
+        },
+        {
+          "value": "cloudflare",
+          "label": "Cloudflare",
+          "description": "Zero-egress encrypted backups or file sync via Cloudflare R2.",
+          "instructions": "Keep the desktop app offline-first locally, and support optional encrypted backup and attachment sync to **Cloudflare R2** (S3-compatible endpoint, credentials stored in the OS keychain)."
+        }
+      ],
+      "default": "none"
+    }
+  ],
+  "filesDir": "files"
+}
