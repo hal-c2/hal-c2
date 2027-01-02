@@ -319,7 +319,7 @@ defmodule HalC2.ProviderAuthTest do
       {:ok, for(id <- ids, do: %{"id" => id, "name" => id})}
     end
 
-    def login(_instance, _method, _server, _flow), do: Process.sleep(:infinity)
+    def login(_instance, _method, _server, _flow), do: Process.sleep(600_000)
     def logout(_instance, _session), do: :ok
     def login_key(_instance), do: nil
     def authorization(_url), do: {:ok, %{}}
