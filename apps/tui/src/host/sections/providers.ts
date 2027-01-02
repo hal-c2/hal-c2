@@ -287,12 +287,17 @@ export function providersSection(host: SectionHost): SettingsSection {
     );
   };
 
-  /** The running sign-in as the pasted address needs it; null when it takes none. */
-  const flowOf = (state: ProviderAuthState): typeof flow =>
-    state.flowId &&
-    (state.phase === "waiting" || state.phase === "verifying") &&
-    state.interaction?.type === "browser"
-      ? { id: state.flowId, paste: state.interaction.acceptsCallback === true }
+  /** The sign-in this client runs, from its start to its end; null for none, or another client's. */
+  const flowOf = ({ flowId, phase, interaction }: ProviderAuthState): typeof flow =>
+    flowId && (phase === "starting" || phase === "waiting" || phase === "verifying")
+      ? {
+          id: flowId,
+          // Only while the browser is out does it take the address it ended on.
+          paste:
+            phase === "waiting" &&
+            interaction?.type === "browser" &&
+            interaction.acceptsCallback === true,
+        }
       : null;
 
   /** Signs in to Cursor or Antigravity: the sign-in's own stream tells how it goes, a rejected account in the MC's words. */
@@ -734,7 +739,7 @@ export function providersSection(host: SectionHost): SettingsSection {
     void host.track(
       client.mcCall("provider.auth.cancel", { instanceId: provider.instanceId, flowId }).then(
         () => {},
-        (cause) => host.status(`Could not cancel the sign-in: ${errorText(cause)}`, "error"),
+        (cause) => host.status(`Could not cancel: ${errorText(cause)}`, "error"),
       ),
     );
 
@@ -819,7 +824,7 @@ export function providersSection(host: SectionHost): SettingsSection {
       signedIn
         ? row("sign-out", "Sign out", "", () => signOut(provider))
         : running
-          ? row("cancel-sign-in", "Cancel the sign-in", "", () =>
+          ? row("cancel-sign-in", usesKey ? "Cancel" : "Cancel the sign-in", "", () =>
               cancelSignIn(provider, running.id),
             )
           : row(

@@ -360,14 +360,15 @@ describe("providers settings", () => {
     host.destroy();
   });
 
-  it("follows an Antigravity sign-in with Google, which can be finished by hand or cancelled", async () => {
+  /** The page of `driver`'s one instance, signed out, whose sign-in's states a test pushes. */
+  async function openAccount(driver: string, auth: Record<string, unknown> = {}) {
     const entry = {
-      instanceId: "antigravity",
-      driver: "antigravity",
-      displayName: "Antigravity",
+      instanceId: driver,
+      driver,
+      displayName: driver,
       enabled: true,
       installed: true,
-      auth: { status: "unauthenticated" },
+      auth: { status: "unauthenticated", ...auth },
       models: [],
     };
     const fake = fakeClient({
@@ -378,11 +379,12 @@ describe("providers settings", () => {
       })) as never,
     });
     fake.settings.on("hal-c2.readSettings", () => ({ settings: {}, version: 1 }));
+    fake.settings.on("hal-c2.writeSettings", () => ({ version: 2 }));
     for (const what of ["start", "cancel", "complete"])
       fake.settings.on(`provider.auth.${what}`, () => ({}));
-    let push: (state: Record<string, unknown>) => void = () => {};
+    let told: (state: Record<string, unknown>) => void = () => {};
     fake.settings.providerAuth = (_id, onState) => {
-      push = (state) => onState(state as never);
+      told = (state) => onState(state as never);
       return () => {};
     };
     const host = createHost({
@@ -391,8 +393,6 @@ describe("providers settings", () => {
       log: () => {},
     });
     const section = () => host.state.get("settingsSection") as TuiSettingsSectionState;
-    const offered = () =>
-      section().rows.flatMap(({ id }) => (/sign|connect|paste/.test(id) ? [id] : []));
     const press = async (id: string) => {
       host.dispatch("section.activate", { id });
       await host.settled();
@@ -400,37 +400,117 @@ describe("providers settings", () => {
     fake.connect();
     host.dispatch("section.open", { id: "providers" });
     await host.settled();
-    await press("provider-antigravity");
-    expect(offered()).toEqual(["connect-antigravity"]);
-    expect(section().lines.join(" ")).toContain("Sign in to Antigravity");
+    await press(`provider-${driver}`);
+    return {
+      fake,
+      host,
+      press,
+      entry,
+      page: () => section().lines.join(" ").replace(/\s+/g, " "),
+      offered: () =>
+        section().rows.flatMap(({ id }) => (/sign|connect|paste/.test(id) ? [id] : [])),
+      push: async (state: Record<string, unknown>) => {
+        told(state);
+        await host.settled();
+      },
+    };
+  }
 
-    await press("connect-antigravity");
-    push({
-      phase: "waiting",
-      flowId: "flow-1",
-      authorizationUrl: "https://accounts.google.com/x",
-      interaction: { type: "browser", acceptsCallback: true },
+  const RUNNING = { flowId: "flow-1", interaction: null };
+  const BROWSER = {
+    ...RUNNING,
+    authorizationUrl: "https://accounts.google.com/x",
+    interaction: { type: "browser", acceptsCallback: true },
+  };
+
+  // Review of #4466: Cancel was offered only while the browser was out, and never for an API key.
+  const ACCESS = [
+    {
+      way: "a Google account",
+      auth: {},
+      start: "Sign in to Antigravity",
+      cancel: "Cancel the sign-in",
+      phases: [
+        { phase: "starting", ...RUNNING },
+        { phase: "waiting", ...BROWSER },
+        { phase: "verifying", ...RUNNING },
+      ],
+    },
+    {
+      way: "an API key",
+      auth: { type: "gemini-api-key", label: "Gemini API key" },
+      start: "Connect with Gemini API key",
+      cancel: "Cancel",
+      phases: [
+        { phase: "starting", ...RUNNING },
+        { phase: "verifying", ...RUNNING },
+      ],
+    },
+  ];
+  for (const { way, auth, start, cancel, phases } of ACCESS) {
+    it(`can cancel an Antigravity sign-in with ${way} at each step of it`, async () => {
+      const { fake, host, press, entry, page, offered, push } = await openAccount(
+        "antigravity",
+        auth,
+      );
+      const cancels = () => fake.settings.callsTo("provider.auth.cancel");
+      for (const ending of ["cancelled", "failed"]) {
+        expect(offered()).toEqual(["connect-antigravity"]);
+        expect(page()).toContain(start);
+        await press("connect-antigravity");
+        for (const state of phases) {
+          await push(state);
+          const paste = state.phase === "waiting" ? ["paste-callback"] : [];
+          expect([state.phase, offered()]).toEqual([state.phase, ["cancel-sign-in", ...paste]]);
+          expect(page()).toContain(cancel);
+          if (cancel === "Cancel") expect(page()).not.toMatch(/sign[ -]in/i);
+          const before = cancels().length;
+          await press("cancel-sign-in");
+          expect(
+            cancels()
+              .slice(before)
+              .map(({ payload }) => payload),
+          ).toEqual([{ instanceId: "antigravity", flowId: "flow-1" }]);
+        }
+        // The MC keeps the id of a flow that is over.
+        await push({ phase: ending, ...RUNNING, message: "Over." });
+      }
+
+      // Signed in: the way out takes its place.
+      Object.assign(entry, { auth: { ...auth, status: "authenticated" } });
+      await push({ phase: "succeeded", ...RUNNING, message: "Done." });
+      expect(offered()).toEqual(["sign-out"]);
+      host.destroy();
     });
-    await host.settled();
-    expect(offered()).toEqual(["cancel-sign-in", "paste-callback"]);
-    expect(section().lines.join(" ").replace(/\s+/g, " ")).toContain(
-      "Open https://accounts.google.com/x to sign in with Google.",
-    );
-    await press("cancel-sign-in");
-    expect(fake.settings.callsTo("provider.auth.cancel").map(({ payload }) => payload)).toEqual([
-      { instanceId: "antigravity", flowId: "flow-1" },
-    ]);
-    push({ phase: "cancelled", flowId: null, message: "Google sign-in was cancelled." });
-    await host.settled();
-    expect(offered()).toEqual(["connect-antigravity"]);
+  }
 
-    // Signed in: the way out takes its place.
-    Object.assign(entry, { auth: { status: "authenticated", label: "Google account" } });
-    push({ phase: "succeeded", flowId: null, message: "Signed in with Google." });
-    await host.settled();
-    expect(offered()).toEqual(["sign-out"]);
+  it("shows an Antigravity sign-in's link, and no way to cancel another client's", async () => {
+    const { host, press, page, offered, push } = await openAccount("antigravity");
+    await press("connect-antigravity");
+    await push({ phase: "waiting", ...BROWSER });
+    expect(page()).toContain("Open https://accounts.google.com/x to sign in with Google.");
+    await push({ phase: "starting", flowId: null, message: "In progress in another client." });
+    expect(offered()).toEqual(["connect-antigravity"]);
     host.destroy();
   });
+
+  for (const [driver, connect, pastes] of [
+    ["codex", "connect-chatgpt", ["paste-callback"]],
+    ["cursor", "connect-cursor", []],
+  ] as const) {
+    it(`keeps ${driver}'s rows as they are while it signs in, but to paste an address`, async () => {
+      const { host, press, offered, push } = await openAccount(driver);
+      await press(connect);
+      for (const phase of ["starting", "waiting", "verifying", "cancelled"]) {
+        await push({ phase, ...(phase === "waiting" ? BROWSER : RUNNING) });
+        expect([phase, offered()]).toEqual([
+          phase,
+          [connect, ...(phase === "waiting" ? pastes : [])],
+        ]);
+      }
+      host.destroy();
+    });
+  }
 
   it("lets only the latest Connect press's sign-in report", async () => {
     const { host, fake, streams } = await openCodex();

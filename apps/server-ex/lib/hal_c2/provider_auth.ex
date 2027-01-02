@@ -445,11 +445,12 @@ defmodule HalC2.ProviderAuth do
         not active?(state, flow_id, owner) ->
           {:error, @not_active}
 
-        not is_map(interaction) ->
-          {:error, text(state, :no_link)}
-
+        # Its link is gone from the state once the address was sent.
         state.flow[:callback] ->
           {:error, text(state, :sent)}
+
+        not is_map(interaction) ->
+          {:error, text(state, :no_link)}
 
         # The flow's own way of signing in, whatever the instance's is now.
         state.flow.kind == :acp ->
@@ -867,7 +868,9 @@ defmodule HalC2.ProviderAuth do
       expires: expires,
       kind: kind,
       in_place?: false,
-      made_with: if(kind == :acp, do: HalC2.Acp.SignIn.made_with(instance))
+      made_with: if(kind == :acp, do: HalC2.Acp.SignIn.made_with(instance)),
+      # What an Antigravity flow calls itself, whatever the settings say meanwhile.
+      browser?: kind == :antigravity and google?(instance)
     }
 
     state =
@@ -1054,10 +1057,16 @@ defmodule HalC2.ProviderAuth do
 
   # What a flow says at each step: Antigravity names Google, a Codex ChatGPT
   # sign-in OpenAI, others are generic. A running flow speaks as it started.
+  defp text(%{flow: %{kind: :antigravity} = flow, instance: instance}, key) do
+    # A flow from before a release upgrade did not note it.
+    browser? = Map.get_lazy(flow, :browser?, fn -> google?(instance) end)
+    antigravity_text(browser?, key)
+  end
+
   defp text(%{flow: %{kind: kind}, instance: instance}, key), do: text(kind, instance, key)
   defp text(%{instance: instance}, key), do: text(kind(instance), instance, key)
 
-  defp text(:antigravity, instance, key), do: antigravity_text(instance, key)
+  defp text(:antigravity, instance, key), do: antigravity_text(google?(instance), key)
   defp text(:codex, _instance, key), do: codex_text(key)
   defp text(_kind, _instance, key), do: generic_text(key)
 
@@ -1122,10 +1131,11 @@ defmodule HalC2.ProviderAuth do
     end
   end
 
-  defp antigravity_text(instance, key) do
-    browser? =
-      HalC2.Acp.Antigravity.browser?(HalC2.Acp.Antigravity.config(instance)["authMethod"])
+  # Whether an Antigravity instance signs in with Google in a browser, not with an API key.
+  defp google?(instance),
+    do: HalC2.Acp.Antigravity.browser?(HalC2.Acp.Antigravity.config(instance)["authMethod"])
 
+  defp antigravity_text(browser?, key) do
     case key do
       :starting when browser? -> "Starting Google sign-in."
       :starting -> "Checking credentials."
@@ -1133,7 +1143,8 @@ defmodule HalC2.ProviderAuth do
       :unreached when browser? -> @antigravity_unreached
       :unreached -> "Checking credentials."
       :no_answer -> "Antigravity did not respond. Its runtime may not run on this machine."
-      :never_reached -> @antigravity_never_reached
+      :never_reached when browser? -> @antigravity_never_reached
+      :never_reached -> antigravity_text(browser?, :expired)
       :waiting -> "Open the Google sign-in link. If you are remote, paste the redirect URL here."
       :verifying -> "Checking Antigravity access and models."
       :succeeded when browser? -> "Signed in with Google."
@@ -1142,7 +1153,10 @@ defmodule HalC2.ProviderAuth do
       :expired -> "Connecting to Antigravity took too long. Connect again."
       :cancelled when browser? -> "Google sign-in was cancelled."
       :cancelled -> "Connecting to Antigravity was cancelled."
+      :mode_changed when not browser? -> "Connecting was cancelled: its settings changed."
       :mode_changed -> "Google sign-in was cancelled: the provider's sign-in settings changed."
+      # Without a browser there is no link, so the three below are a Google sign-in's.
+      :no_link when not browser? -> "This connection takes no redirect URL."
       :no_link -> "Wait for the Google sign-in link before you send a redirect URL."
       :sent -> "The sign-in response was already sent. Wait for Google to finish."
       :finishing -> "Waiting for Google to finish sign-in."
