@@ -268,6 +268,32 @@ defmodule HalC2.OpenShell.CommandTest do
       assert File.read!(OpenShell.log_path()) == "two\n"
     end
 
+    # Each reap's own look at the size may be from before another one's cut.
+    test "reaps at the same time do not fail each other, under a gateway that keeps writing" do
+      log = OpenShell.log_path()
+      line = String.duplicate("x", 99) <> "\n"
+      File.write!(log, String.duplicate(line, 20_000))
+
+      writes =
+        Task.async(fn ->
+          gateway = File.open!(log, [:append, :raw])
+          for _ <- 1..2_000, do: :ok = :file.write(gateway, line)
+        end)
+
+      reaps = for _ <- 1..8, do: Task.async(fn -> OpenShell.trim_log(1_000_000, 500_000) end)
+      assert Enum.uniq(Task.await_many(reaps)) == [:ok]
+      Task.await(writes)
+
+      assert :ok = OpenShell.trim_log(1_000_000, 500_000)
+      assert File.stat!(log).size <= 1_000_000
+    end
+
+    test "a log smaller than what is kept of it is cut without an error" do
+      File.write!(OpenShell.log_path(), "one\ntwo\n")
+      assert :ok = OpenShell.trim_log(7, 100)
+      assert File.read!(OpenShell.log_path()) == "two\n"
+    end
+
     test "a log that cannot be cut is said, and does not stop the reap" do
       File.mkdir_p!(OpenShell.log_path())
       assert {:error, :eisdir} = OpenShell.trim_log(-1, 0)

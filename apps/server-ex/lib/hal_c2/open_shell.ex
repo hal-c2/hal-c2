@@ -95,7 +95,7 @@ defmodule HalC2.OpenShell do
   The file is cut in place, never renamed: the gateway and the reaper's unit hold it
   open for appending, so they write on at its new end and nothing restarts. The old
   log is given back before the kept lines are written, so it works on a full disk. A
-  line written in the moment between reading the end and cutting can be lost, as with
+  line written in the moment between reading the size and cutting can be lost, as with
   logrotate's `copytruncate`.
   """
   # Only the gateway's log in the MC's own state directory.
@@ -105,7 +105,8 @@ defmodule HalC2.OpenShell do
 
     case File.stat(path) do
       {:ok, %{size: size}} when size > limit ->
-        with {:ok, result} <- File.open(path, [:read, :append, :raw, :binary], &cut(&1, kept)),
+        with {:ok, result} <-
+               File.open(path, [:read, :append, :raw, :binary], &cut(&1, limit, kept)),
              do: result
 
       {:ok, _} ->
@@ -119,20 +120,18 @@ defmodule HalC2.OpenShell do
     end
   end
 
-  # Counts back from the file's end as it is now, and reads to its end: the gateway may
-  # have written since, or another reap cut it.
-  defp cut(file, kept) do
-    with {:ok, _} <- :file.position(file, {:eof, -kept}),
-         {:ok, tail} <- read_rest(file, []),
+  # Goes by the file's size as it is now: the gateway may have written since, or another
+  # reap cut it. It reads no more than `kept`, however fast the gateway writes.
+  defp cut(file, limit, kept) do
+    with {:ok, size} when size > limit <- :file.position(file, :eof),
+         {:ok, tail} <- :file.pread(file, max(size - kept, 0), kept),
          {:ok, 0} <- :file.position(file, 0),
-         :ok <- :file.truncate(file),
-         do: :file.write(file, whole_lines(tail))
-  end
-
-  defp read_rest(file, read) do
-    case :file.read(file, 1_000_000) do
-      {:ok, data} -> read_rest(file, [read, data])
-      :eof -> {:ok, IO.iodata_to_binary(read)}
+         :ok <- :file.truncate(file) do
+      :file.write(file, whole_lines(tail))
+    else
+      {:ok, _within_limit} -> :ok
+      # Another reap cut it after its size was read.
+      :eof -> :ok
       error -> error
     end
   end

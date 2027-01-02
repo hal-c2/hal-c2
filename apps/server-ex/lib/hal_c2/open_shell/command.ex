@@ -44,6 +44,8 @@ defmodule HalC2.OpenShell.Command do
 
       {:error, message} ->
         IO.puts(:stderr, message)
+        # Halting drops what is still queued, such as a log that could not be cut.
+        Logger.flush()
         System.halt(1)
     end
   end
