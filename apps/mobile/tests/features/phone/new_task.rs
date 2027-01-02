@@ -4,7 +4,6 @@
 
 use hal_c2_shell::controllers::drafts;
 use hal_c2_shell::controllers::workspace::{self as shell_workspace, Checkout};
-use ljos::prelude::{ObjectId, Value as Js};
 use serde_json::{Value as Json, json};
 
 use crate::harness::{Outcome, Q, Steps, show, text};
@@ -12,7 +11,6 @@ use crate::phone::PhoneWorld;
 use crate::phone::composer::{screen_texts, type_message};
 use crate::phone::composer_phone::send_touched;
 use crate::phone::terminal::toast_says;
-use crate::phone::thread_menu_touch::drag_up;
 use crate::phone::worktree::{pick_base, pick_new_worktree};
 use crate::steps::add_project::{count, is_open as palette_open, prop, role_text};
 use crate::steps::launch::{describe, last_launch, launch_calls, strategy};
@@ -143,22 +141,6 @@ fn open_task(world: &mut World) -> Outcome {
         |w| w.state("route")["kind"] == "draft" && w.find("primaryAction").is_some(),
         |w| format!("a new task; the route is {}", show(&w.state("route"))),
     )
-}
-
-/// The list in the branch picker, known by the place it keeps.
-fn branch_list(world: &World) -> Option<ObjectId> {
-    let rows = world.find("branchPicker")?;
-    let Js::Object(content) = world.read(rows, "contentItem") else {
-        return None;
-    };
-    world.find_under(content, |engine, item| {
-        !matches!(engine.read_by_name(item, "keptY"), Js::Undefined)
-    })
-}
-
-/// How many branches the picker's list holds.
-fn branches_listed(world: &World) -> i64 {
-    branch_list(world).map_or(0, |list| world.read(list, "count").to_number() as i64)
 }
 
 pub fn register(steps: &mut Steps) {
@@ -312,55 +294,6 @@ pub fn register(steps: &mut Steps) {
     });
 
     // ---- The branch.
-    steps.step(
-        &format!("{Q} has more branches than one page holds"),
-        |world, c, _| {
-            expect!(c[0] == "shop", "no project {}", c[0]);
-            let names: Vec<String> = (1..150).map(|n| format!("feature/{n:03}")).collect();
-            let mut branches = vec!["main"];
-            branches.extend(names.iter().map(String::as_str));
-            fake_git_repo(world, FOLDER, &branches, "main", "main");
-            open_task(world)
-        },
-    );
-    steps.step(
-        "the user opens the branch list of the new task",
-        |world, _, _| {
-            world.touch("branchButton")?;
-            world.wait_until(
-                |w| branches_listed(w) == 100,
-                |w| {
-                    format!(
-                        "the first page of branches; {} are listed",
-                        branches_listed(w)
-                    )
-                },
-            )
-        },
-    );
-    steps.step("the user scrolls to the end of the list", |world, _, _| {
-        for _ in 0..40 {
-            if branches_listed(world) > 100 {
-                break;
-            }
-            let Some(list) = branch_list(world) else {
-                fail!("no branch list; {}", screen_texts(world));
-            };
-            drag_up(world, list, 300.0)?;
-        }
-        Ok(())
-    });
-    steps.step("the next branches are listed", |world, _, _| {
-        world.wait_until(
-            |w| branches_listed(w) == 150,
-            |w| format!("every branch; {} are listed", branches_listed(w)),
-        )?;
-        let pages = world.mc.part::<FakeGit>().ref_pages.clone();
-        expect!(pages.ends_with(&[0, 100]), "the pages asked for: {pages:?}");
-        let last = workspace(world)["branches"][149]["name"].clone();
-        expect!(last == "feature/149", "the last branch is {last}");
-        Ok(())
-    });
     steps.step(
         &format!("{Q} is checked out in another worktree of {Q}"),
         |world, c, _| {

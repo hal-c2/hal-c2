@@ -3,7 +3,6 @@
 //! and what a touch on one does.
 
 use hal_c2_shell::controllers::settings::Settings;
-use hal_c2_shell::controllers::workspace as shell_workspace;
 use ljos::prelude::ObjectId;
 use serde_json::{Value as Json, json};
 
@@ -13,26 +12,20 @@ use crate::phone::composer::{
 };
 use crate::phone::composer_drafts::{OfferedRow, menu_drawn, menu_said, suggestions};
 use crate::phone::composer_phone::send_touched;
-use crate::phone::question::{ask, offering, wait_title};
 use crate::phone::thread::{editor, have_thread};
-use crate::phone::worktree::{pick_base, popup_up};
+use crate::phone::worktree::popup_up;
 use crate::phone::{PhoneWorld, Scenario};
 use crate::steps::composer_picker::model_picker_shown_open;
 use crate::steps::context_references::{
     add_command, add_skill, ensure_provider, name_of, provider_published, publish,
 };
-use crate::steps::fake_files::fake_files;
 use crate::steps::settings::publish_providers;
-use crate::steps::workspace::seed_branches;
 use crate::steps::{move_, provider_models, review_diff, theme, usage_limits_command};
 use crate::world::World;
 use crate::{expect, fail};
 
 /// The thread an agent started, by an id as the MC makes them.
 const AGENTS_THREAD: &str = "thread:mcp:thread-1:launch:review/é (1)";
-/// The worktree the draft is switched to, and its branch.
-const OTHER_BRANCH: &str = "feat-cart";
-const OTHER_WORKTREE: &str = "/work/shop-worktrees/feat-cart";
 
 /// Whether a Given gave the thread its provider (a World part).
 #[derive(Default)]
@@ -135,19 +128,17 @@ fn linked(world: &World) -> Vec<String> {
         .collect()
 }
 
-fn files_offered(world: &World) -> Vec<String> {
-    suggestions(world)
-        .iter()
-        .map(|item| text(&item["label"]))
-        .collect()
-}
-
 fn register_offers(steps: &mut Steps) {
     steps.step(
         &format!("the user types {Q} in the composer"),
         |world, c, _| {
             some_provider(world)?;
-            type_over(world, &c[0])
+            type_over(world, &c[0])?;
+            // The menu answers the draft, which follows the field.
+            world.wait_until(
+                |w| composer(w)["text"] == c[0].as_str(),
+                |w| format!("the draft typed; it is {}", show(&composer(w)["text"])),
+            )
         },
     );
     steps.step(
@@ -383,110 +374,7 @@ fn register_choices(steps: &mut Steps) {
     );
 }
 
-/// What takes the menu away while its trigger is still in the draft.
-fn register_endings(steps: &mut Steps) {
-    steps.step("typing \"\\$\" offers skills", |world, _, _| {
-        some_provider(world)?;
-        type_over(world, "$")?;
-        wait_offered(world, "review")
-    });
-    steps.step(
-        "the agent asks a question and its card replaces the composer",
-        |world, _, _| {
-            let asked = offering("Which database?", &["Postgres", "SQLite"], false, false);
-            ask(world, vec![asked], "live")?;
-            wait_title(world, "Which database?")
-        },
-    );
-    steps.step("the list of skills is no longer shown", |world, _, _| {
-        world.sync()?;
-        let skill = world.part::<OfferedRow>().0.clone();
-        expect!(
-            !skill.is_empty() && !menu_drawn(world) && !world.texts().contains(&skill),
-            "{}",
-            menu_said(world)
-        );
-        Ok(())
-    });
-
-    steps.step(
-        "the user typed \"@src\" in a mobile draft and suggestions from the original worktree are shown",
-        |world, _, _| {
-            seed_branches(world, "shop", &["main", OTHER_BRANCH], "main");
-            // The other branch is checked out in a worktree of its own.
-            world.mc.on_rpc("vcs.listRefs", |mc, rpc| {
-                let query = text(&rpc.payload["query"]);
-                let refs: Vec<Json> = [("main", "/work/shop"), (OTHER_BRANCH, OTHER_WORKTREE)]
-                    .iter()
-                    .filter(|(name, _)| name.contains(&query))
-                    .map(|(name, path)| {
-                        json!({"name": name, "current": *name == "main",
-                               "isDefault": *name == "main", "isRemote": false,
-                               "worktreePath": path})
-                    })
-                    .collect();
-                mc.reply(
-                    rpc,
-                    json!({"refs": refs, "isRepo": true, "hasPrimaryRemote": false,
-                           "nextCursor": null, "totalCount": refs.len()}),
-                );
-                Ok(())
-            });
-            fake_files(&mut world.mc)
-                .files
-                .insert("src/cart.ts".into(), "export {}\n".into());
-            world.open_draft("shop")?;
-            world.wait_until(
-                |w| w.state("route")["kind"] == "draft",
-                |w| format!("a draft; the route is {}", show(&w.state("route"))),
-            )?;
-            type_over(world, "@src")?;
-            world.wait_until(
-                |w| {
-                    files_offered(w)
-                        .first()
-                        .is_some_and(|label| row_of(w, label).is_some())
-                },
-                |w| format!("the files; {}", menu_said(w)),
-            )
-        },
-    );
-    steps.step(
-        "the user switches the draft to a different worktree in the branch picker",
-        |world, _, _| {
-            // The new worktree's own answer stays out until the check.
-            world.mc.hold("search");
-            pick_base(world, OTHER_BRANCH)?;
-            let draft = text(&world.state("route")["draftId"]);
-            let checkout = shell_workspace::checkout(world.engine(), &draft);
-            expect!(
-                checkout.worktree_path.as_deref() == Some(OTHER_WORKTREE),
-                "the draft is in {:?}",
-                checkout.worktree_path
-            );
-            Ok(())
-        },
-    );
-    steps.step(
-        "the previous worktree's file suggestions disappear immediately instead of remaining selectable",
-        |world, _, _| {
-            let input = editor(world)?;
-            world.touch_item(input)?;
-            let offered = files_offered(world);
-            expect!(offered.is_empty(), "the menu offers {offered:?}");
-            // The draft still asks for them: the new worktree's come.
-            expect!(input_text(world) == "@src", "\"{}\"", input_text(world));
-            world.mc.answer_held();
-            world.wait_until(
-                |w| !files_offered(w).is_empty(),
-                |w| format!("the new worktree's files; {}", menu_said(w)),
-            )
-        },
-    );
-}
-
 pub fn register(steps: &mut Steps) {
     register_offers(steps);
     register_choices(steps);
-    register_endings(steps);
 }

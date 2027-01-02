@@ -194,19 +194,6 @@ fn restored_draft(world: &mut World, body: &str, count: i64) -> Outcome {
     Ok(())
 }
 
-/// Sends the draft as it stands.
-pub fn send_the_message(world: &mut World) -> Outcome {
-    let revision = world.next_edit;
-    world.next_edit += 1;
-    let body = composer_state(world)["text"].clone();
-    world.dispatch(
-        "composer.submit",
-        json!({"edit": {"clientId": "qml", "revision": revision}, "text": body,
-               "intent": "foreground"}),
-    )?;
-    world.sync()
-}
-
 pub fn register(steps: &mut Steps) {
     steps.step(
         &format!("{Q} shows a failing test on lines (\\d+) to (\\d+)"),
@@ -382,7 +369,15 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step("the user sends the message", |world, _, _| {
-        send_the_message(world)
+        let revision = world.next_edit;
+        world.next_edit += 1;
+        let body = composer_state(world)["text"].clone();
+        world.dispatch(
+            "composer.submit",
+            json!({"edit": {"clientId": "qml", "revision": revision}, "text": body,
+                   "intent": "foreground"}),
+        )?;
+        world.sync()
     });
     steps.step("the empty excerpt is not sent", |world, _, _| {
         let message = wait_for_message(world)?;
