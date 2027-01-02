@@ -50,6 +50,7 @@ function inputOf(item: Readonly<Record<string, unknown>>, width: number): Code |
     const text = input.trimEnd();
     return text === "" ? null : codeOf(kept(text), isJson(text) ? "json" : "");
   }
+  if (typeof input === "number" || typeof input === "boolean") return codeOf(String(input), "json");
   if (typeof input !== "object" || input === null || Object.keys(input).length === 0) return null;
   const short = JSON.stringify(input);
   return codeOf(kept(short.length <= width ? short : JSON.stringify(input, null, 2)), "json");

@@ -47,15 +47,18 @@ export function withSubagentsOfRows<
   const rewound = new Set<string | null>(
     projection.runs.flatMap((run) => (run.status === "rolled_back" ? [run.id] : [])),
   );
-  const rows = projection.turnItems.filter(
-    (item): item is SubagentItem =>
+  // One that has several rows is listed once, where it first came, as its latest row has it.
+  const rows = new Map<string, SubagentItem>();
+  for (const item of projection.turnItems)
+    if (
       item.type === "subagent" &&
       item.origin === "provider_native" &&
       !recorded.has(item.subagentId) &&
-      !rewound.has(item.runId),
-  );
-  if (rows.length === 0) return projection;
-  const listed = rows.map((row): OrchestrationV2Subagent => ({
+      !rewound.has(item.runId)
+    )
+      rows.set(item.subagentId, item);
+  if (rows.size === 0) return projection;
+  const listed = [...rows.values()].map((row): OrchestrationV2Subagent => ({
     id: row.subagentId,
     threadId: row.threadId,
     runId: row.runId,

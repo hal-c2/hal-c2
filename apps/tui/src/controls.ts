@@ -56,9 +56,8 @@ export function interactionModeLabel(mode: ProviderInteractionMode): string {
   return mode === "plan" ? "Plan" : "Build";
 }
 
-// Reasoning is stored under a couple of option ids depending on the provider;
-// read any of them.
-const REASONING_OPTION_IDS = new Set([
+/** The ids providers give the model option that chooses how hard it reasons. */
+export const REASONING_OPTION_IDS: ReadonlySet<string> = new Set([
   "reasoningEffort",
   "effort",
   "reasoning",

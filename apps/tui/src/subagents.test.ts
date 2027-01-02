@@ -65,6 +65,20 @@ describe("withSubagentsOfRows", () => {
     ]);
   });
 
+  it("lists a subagent with several rows once, as its latest row has it", () => {
+    const again = row("scout", { title: "scout again", status: "completed" });
+    expect(listed([row("scout"), row("other"), again])).toEqual([
+      "The record",
+      "scout again",
+      "other",
+    ]);
+    // A rewound row is no news of it.
+    expect(listed([row("scout"), row("scout", { title: "gone", runId: "run-2" })])).toEqual([
+      "The record",
+      "scout",
+    ]);
+  });
+
   it("leaves out a task of HAL-C2's own and the row of a rewound turn", () => {
     expect(listed([row("task", { origin: "app_owned" }), row("gone", { runId: "run-2" })])).toEqual(
       ["The record"],

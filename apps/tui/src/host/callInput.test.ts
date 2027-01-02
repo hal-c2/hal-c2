@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import { powershellScopes, readShell } from "../shellScript.ts";
 import { THEME } from "../theme.ts";
-import { breakWords, callInputRows } from "./callInput.ts";
+import { breakWords, callDetailRows, callInputRows } from "./callInput.ts";
 import { createCodeColours, readWithTreeSitter } from "./codeColours.ts";
 
 const colours = createCodeColours();
@@ -65,6 +65,33 @@ describe("callInputRows", () => {
     const rows = await shown(tool({ text: "word ".repeat(50_000) }), 60);
     expect(rows).toHaveLength(201);
     expect(text(rows)).toEndWith("… more lines");
+  });
+});
+
+describe("callDetailRows", () => {
+  const details = (value: unknown) =>
+    text(
+      callDetailRows(
+        { type: "dynamic_tool", input: {}, details: value },
+        400,
+        undefined,
+        THEME,
+      ) as Awaited<ReturnType<typeof shown>>,
+    );
+
+  it.each([
+    [42, "42"],
+    [0, "0"],
+    [false, "false"],
+    ["two words", "two words"],
+    [{ n: 1 }, '{"n":1}'],
+  ])("shows whatever a tool gave as its details: %j", (value, said) => {
+    expect(details(value)).toBe(said);
+  });
+
+  it("shows nothing for a call without any", () => {
+    expect(details(undefined)).toBe("");
+    expect(details(null)).toBe("");
   });
 });
 
