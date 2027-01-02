@@ -301,6 +301,36 @@ defmodule HalC2.Acp.GenerationTest do
       assert {[[%{"content" => [^said]}]], _} = hear(gen, [call(ended)])
     end
 
+    # Upstream #35869. The first generation's null says nothing of the field.
+    test "a null takes back what the call showed, and its end does not bring it back" do
+      {_, gen} = second()
+      null = %{"title" => nil, "content" => nil, "rawInput" => nil, "kind" => "read"}
+
+      {[_, [cleared], [ended]], _} =
+        hear(gen, [chunk("one"), call(null), call(%{"status" => "completed"})])
+
+      assert cleared == %{
+               :cleared => ["title", "content", "rawInput"],
+               "sessionUpdate" => "tool_call_update",
+               "toolCallId" => "t",
+               "content" => [],
+               "kind" => "read"
+             }
+
+      assert ended["content"] == []
+
+      {[_, [%{:cleared => ["content"], "content" => []}], []], _} =
+        hear(gen, [
+          chunk("one"),
+          call(%{"content" => nil, "status" => "failed"}),
+          chunk("late")
+        ])
+
+      {_, first} = answered(%{"agentCapabilities" => %{}})
+      message = call(null)
+      assert {[^message], nil, ^first} = Generation.heard(first, message)
+    end
+
     test "only the newest pieces are kept, and none once the prompt ended" do
       long = String.duplicate("x", div(HalC2.Orchestration.CommandTail.kept(), 3))
       {:hold, gen} = Generation.reply(prompting(), 7, "session/prompt", {:ok, %{}})
