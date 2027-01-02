@@ -169,7 +169,8 @@ fn register_offers(steps: &mut Steps) {
             Ok(())
         },
     );
-    steps.surface_step(&format!("{Q} is offered"), |world, c, _| {
+    // A skill, by its name.
+    steps.surface_step("\"([a-z][a-z:-]*)\" is offered", |world, c, _| {
         if ours(world) {
             return wait_offered(world, &c[0]);
         }
