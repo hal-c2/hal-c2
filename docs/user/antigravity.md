@@ -17,6 +17,7 @@ your project, and enable Antigravity. Install its runtime there, then choose
 **Sign in** and complete the browser sign-in. Wait for HAL-C2 to confirm
 account access and load models before starting a thread. Once the runtime is installed,
 you can also sign in from **Settings › Provider accounts** in the mobile app.
+In the terminal client, all of this is under **Providers** in the command palette.
 
 Installation continues if you leave settings or reconnect. Setup requires
 permission to operate the environment; update an older server if it does not offer

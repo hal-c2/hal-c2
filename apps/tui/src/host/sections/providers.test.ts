@@ -360,6 +360,78 @@ describe("providers settings", () => {
     host.destroy();
   });
 
+  it("follows an Antigravity sign-in with Google, which can be finished by hand or cancelled", async () => {
+    const entry = {
+      instanceId: "antigravity",
+      driver: "antigravity",
+      displayName: "Antigravity",
+      enabled: true,
+      installed: true,
+      auth: { status: "unauthenticated" },
+      models: [],
+    };
+    const fake = fakeClient({
+      getServerConfig: (async () => ({
+        settings: {},
+        providers: [entry],
+        environment: { environmentId: "here", label: "Here", capabilities: {} },
+      })) as never,
+    });
+    fake.settings.on("hal-c2.readSettings", () => ({ settings: {}, version: 1 }));
+    for (const what of ["start", "cancel", "complete"])
+      fake.settings.on(`provider.auth.${what}`, () => ({}));
+    let push: (state: Record<string, unknown>) => void = () => {};
+    fake.settings.providerAuth = (_id, onState) => {
+      push = (state) => onState(state as never);
+      return () => {};
+    };
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 160, rows: 50 },
+      log: () => {},
+    });
+    const section = () => host.state.get("settingsSection") as TuiSettingsSectionState;
+    const offered = () =>
+      section().rows.flatMap(({ id }) => (/sign|connect|paste/.test(id) ? [id] : []));
+    const press = async (id: string) => {
+      host.dispatch("section.activate", { id });
+      await host.settled();
+    };
+    fake.connect();
+    host.dispatch("section.open", { id: "providers" });
+    await host.settled();
+    await press("provider-antigravity");
+    expect(offered()).toEqual(["connect-antigravity"]);
+    expect(section().lines.join(" ")).toContain("Sign in to Antigravity");
+
+    await press("connect-antigravity");
+    push({
+      phase: "waiting",
+      flowId: "flow-1",
+      authorizationUrl: "https://accounts.google.com/x",
+      interaction: { type: "browser", acceptsCallback: true },
+    });
+    await host.settled();
+    expect(offered()).toEqual(["cancel-sign-in", "paste-callback"]);
+    expect(section().lines.join(" ").replace(/\s+/g, " ")).toContain(
+      "Open https://accounts.google.com/x to sign in with Google.",
+    );
+    await press("cancel-sign-in");
+    expect(fake.settings.callsTo("provider.auth.cancel").map(({ payload }) => payload)).toEqual([
+      { instanceId: "antigravity", flowId: "flow-1" },
+    ]);
+    push({ phase: "cancelled", flowId: null, message: "Google sign-in was cancelled." });
+    await host.settled();
+    expect(offered()).toEqual(["connect-antigravity"]);
+
+    // Signed in: the way out takes its place.
+    Object.assign(entry, { auth: { status: "authenticated", label: "Google account" } });
+    push({ phase: "succeeded", flowId: null, message: "Signed in with Google." });
+    await host.settled();
+    expect(offered()).toEqual(["sign-out"]);
+    host.destroy();
+  });
+
   it("lets only the latest Connect press's sign-in report", async () => {
     const { host, fake, streams } = await openCodex();
     const save = fake.settings.hold("hal-c2.writeSettings");
