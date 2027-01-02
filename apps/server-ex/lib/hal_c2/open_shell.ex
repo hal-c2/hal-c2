@@ -85,6 +85,64 @@ defmodule HalC2.OpenShell do
   def db_path, do: canonical(Path.join([HalC2.Paths.state_dir(), "openshell", "openshell.db"]))
   def log_path, do: canonical(Path.join([HalC2.Paths.state_dir(), "logs", "openshell.log"]))
 
+  @log_limit 10_000_000
+  @log_kept 5_000_000
+
+  @doc """
+  Keeps `log_path/0` bounded: a log over `limit` bytes is cut to its newest `kept`,
+  from a whole line on. `:ok`, or `{:error, posix}`. The reaper runs it each minute.
+
+  The file is cut in place, never renamed: the gateway and the reaper's unit hold it
+  open for appending, so they write on at its new end and nothing restarts. The old
+  log is given back before the kept lines are written, so it works on a full disk. A
+  line written in the moment between reading the size and cutting can be lost, as with
+  logrotate's `copytruncate`.
+  """
+  # Only the gateway's log in the MC's own state directory.
+  # sobelow_skip ["Traversal.FileModule"]
+  def trim_log(limit \\ @log_limit, kept \\ @log_kept) do
+    path = log_path()
+
+    case File.stat(path) do
+      {:ok, %{size: size}} when size > limit ->
+        with {:ok, result} <-
+               File.open(path, [:read, :append, :raw, :binary], &cut(&1, limit, kept)),
+             do: result
+
+      {:ok, _} ->
+        :ok
+
+      {:error, :enoent} ->
+        :ok
+
+      error ->
+        error
+    end
+  end
+
+  # Goes by the file's size as it is now: the gateway may have written since, or another
+  # reap cut it. It reads no more than `kept`, however fast the gateway writes.
+  defp cut(file, limit, kept) do
+    with {:ok, size} when size > limit <- :file.position(file, :eof),
+         {:ok, tail} <- :file.pread(file, max(size - kept, 0), kept),
+         {:ok, 0} <- :file.position(file, 0),
+         :ok <- :file.truncate(file) do
+      :file.write(file, whole_lines(tail))
+    else
+      {:ok, _within_limit} -> :ok
+      # Another reap cut it after its size was read.
+      :eof -> :ok
+      error -> error
+    end
+  end
+
+  defp whole_lines(tail) do
+    case :binary.split(tail, "\n") do
+      [_partial, rest] -> rest
+      [_] -> tail
+    end
+  end
+
   @doc """
   What is installed, or nil: `%{"mode" => "managed" | "external", "version", "port",
   "driver", "socket", "previous", "endpoint", "instance"}` (`instance/0` when it

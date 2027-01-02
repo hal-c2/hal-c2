@@ -2,6 +2,7 @@ defmodule HalC2.OpenShell.CommandTest do
   # The MC's home and the platform facts come from the app env.
   use ExUnit.Case, async: false
 
+  alias HalC2.OpenShell
   alias HalC2.OpenShell.Command
   alias HalC2.OpenShell.Manifest
   alias HalC2.OpenShell.Platform
@@ -226,6 +227,112 @@ defmodule HalC2.OpenShell.CommandTest do
                "sandboxes" => nil,
                "drain" => nil
              }
+    end
+  end
+
+  describe "reap" do
+    setup %{tmp_dir: dir} do
+      FakeOpenShell.put_env(home: Path.join(dir, "mc"))
+      File.mkdir_p!(Path.dirname(OpenShell.log_path()))
+      :ok
+    end
+
+    # The gateway and the reaper's unit hold the log open for appending.
+    test "cuts a log past its size to its newest lines, under a gateway that writes on" do
+      log = OpenShell.log_path()
+      gateway = File.open!(log, [:append, :raw])
+      line = fn n -> String.pad_leading("#{n}", 99) <> "\n" end
+      :ok = :file.write(gateway, for(n <- 1..110_000, do: line.(n)))
+      inode = File.stat!(log).inode
+
+      assert {:ok, "OpenShell is not installed" <> _} = Command.command(["reap"])
+
+      kept = File.read!(log)
+      assert byte_size(kept) in 4_999_900..5_000_000
+      assert String.starts_with?(kept, line.(110_000 - div(byte_size(kept), 100) + 1))
+      assert String.ends_with?(kept, line.(110_000))
+
+      :ok = :file.write(gateway, "still here\n")
+      assert File.read!(log) == kept <> "still here\n"
+      assert File.stat!(log).inode == inode
+    end
+
+    test "leaves a log within its size, and a missing one, as they are" do
+      assert {:ok, _} = Command.command(["reap"])
+      refute File.exists?(OpenShell.log_path())
+
+      File.write!(OpenShell.log_path(), "one\ntwo\n")
+      assert {:ok, _} = Command.command(["reap"])
+      assert File.read!(OpenShell.log_path()) == "one\ntwo\n"
+      assert :ok = OpenShell.trim_log(7, 5)
+      assert File.read!(OpenShell.log_path()) == "two\n"
+    end
+
+    # Each reap's own look at the size may be from before another one's cut.
+    test "reaps at the same time do not fail each other, under a gateway that keeps writing" do
+      log = OpenShell.log_path()
+      line = String.duplicate("x", 99) <> "\n"
+      File.write!(log, String.duplicate(line, 20_000))
+
+      writes =
+        Task.async(fn ->
+          gateway = File.open!(log, [:append, :raw])
+          for _ <- 1..2_000, do: :ok = :file.write(gateway, line)
+        end)
+
+      reaps = for _ <- 1..8, do: Task.async(fn -> OpenShell.trim_log(1_000_000, 500_000) end)
+      assert Enum.uniq(Task.await_many(reaps)) == [:ok]
+      Task.await(writes)
+
+      assert :ok = OpenShell.trim_log(1_000_000, 500_000)
+      assert File.stat!(log).size <= 1_000_000
+    end
+
+    test "a log smaller than what is kept of it is cut without an error" do
+      File.write!(OpenShell.log_path(), "one\ntwo\n")
+      assert :ok = OpenShell.trim_log(7, 100)
+      assert File.read!(OpenShell.log_path()) == "two\n"
+    end
+
+    test "a log that cannot be cut is said, and does not stop the reap" do
+      File.mkdir_p!(OpenShell.log_path())
+      assert {:error, :eisdir} = OpenShell.trim_log(-1, 0)
+      File.rmdir!(OpenShell.log_path())
+      File.ln_s!("openshell.log", OpenShell.log_path())
+
+      assert ExUnit.CaptureLog.capture_log(fn ->
+               assert {:ok, _} = Command.command(["reap"])
+             end) =~ "could not be cut to size"
+    end
+
+    # What the reaper's unit runs in a checkout (#4462).
+    test "runs in a checkout that does not build, without compiling or checking deps",
+         %{tmp_dir: dir} do
+      checkout = Path.join(dir, "apps/server-ex")
+      libs = Path.join(dir, "build/#{Mix.env()}/lib")
+      for path <- [Path.join(checkout, "lib"), libs], do: File.mkdir_p!(path)
+      for file <- ["mix.exs", "VERSION"], do: File.cp!(file, Path.join(checkout, file))
+      File.cp_r!("config", Path.join(checkout, "config"))
+      File.write!(Path.join(checkout, "lib/broken.ex"), "defmodule Broken do")
+      # No dep is fetched, and the lock names none.
+      File.write!(Path.join(checkout, "mix.lock"), "%{}")
+
+      for lib <- Path.wildcard(Path.join(Mix.Project.build_path(), "lib/*")) do
+        ebin = Path.join([libs, Path.basename(lib), "ebin"])
+        File.mkdir_p!(Path.dirname(ebin))
+        File.ln_s!(Path.join(lib, "ebin"), ebin)
+      end
+
+      assert {"OpenShell is not installed; no review sandbox to reap.\n", 0} =
+               System.cmd("mix", ["hal_c2.openshell", "reap"],
+                 cd: checkout,
+                 stderr_to_stdout: true,
+                 env: [
+                   {"MIX_ENV", "#{Mix.env()}"},
+                   {"MIX_BUILD_ROOT", Path.join(dir, "build")},
+                   {"MIX_DEPS_PATH", Path.join(dir, "deps")}
+                 ]
+               )
     end
   end
 
