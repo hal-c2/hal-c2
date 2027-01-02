@@ -4454,6 +4454,23 @@ defmodule HalC2.CodeReviewTest do
     refute match?(%{"status" => status} when status in ~w(queued running), review())
   end
 
+  # A machine from before the tier travelled names none: the review runs in this one's own,
+  # which is OpenShell where the setting is unset.
+  test "a review handed over by a machine that names no tier runs in this one's sandbox",
+       context do
+    %{gateway: g} = sandboxed!(context)
+    save_settings(%{"sandbox" => nil})
+    rules!(context, head: 1)
+    ask = %{"repository" => "acme/api", "number" => 1, "trigger" => "watch", "sandbox" => true}
+
+    assert take(ask) == {:ok, nil}
+    await_review(&(&1["verdict"] == "approve"))
+    assert %{"sandboxed" => true} = review()
+    assert_received {:openshell_request, "CreateSandbox", _}
+    assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
+    assert FakeOpenShell.sandboxes(g) == %{}
+  end
+
   # The machine handing a review over chose its sandbox's tier: one that can open only
   # another tier must not run it behind that one's boundary. This one opens OpenShell
   # sandboxes, and no microVM ones without a CLIProxyAPI.
@@ -8249,6 +8266,7 @@ defmodule HalC2.CodeReviewTest do
     end
 
     test "settings exposes sandboxMachines, agentSandboxable for Antigravity, and validates sandbox tier" do
+      start_supervised!(HalC2.OpenShell.Review)
       {:ok, payload} = call("settings", %{})
       assert %{"os" => %{"ready" => _}, "microvm" => %{"ready" => _}} = payload["sandboxMachines"]
 
@@ -8266,12 +8284,42 @@ defmodule HalC2.CodeReviewTest do
                  HalC2.OpenShell.Review.supported?(provider["driverKind"])
       end
 
+      # What an MC without OpenShell says of it, before a review fails on it.
+      assert %{"ready" => false, "reason" => reason} = payload["sandboxMachines"]["openshell"]
+      assert reason =~ "Install it from Settings › Review sandboxes"
+
       for valid <- ~w(os microvm openshell) do
         assert {:ok, _} = save_settings_answer(%{"sandbox" => valid})
       end
 
       assert {:error, %{"message" => msg}} = save_settings_answer(%{"sandbox" => "invalid-tier"})
       assert msg =~ "sandbox"
+    end
+
+    # A machine that could open the OS sandbox does not: unset, the setting is OpenShell, and
+    # nothing falls back from it. A stored choice is kept (the test below).
+    test "an unset sandbox is OpenShell, and never falls back to one this machine has", context do
+      # Running, as on every MC, with no OpenShell installed.
+      start_supervised!(HalC2.OpenShell.Review)
+      HalC2.Test.Env.put_app(:os_type, {:unix, :linux})
+      HalC2.Test.Env.put_app(:bwrap_paths, %{"bwrap" => "/bin/true", "socat" => "/bin/true"})
+
+      HalC2.Test.Env.put_app(:review_sandbox_proxy, %{
+        base: "http://127.0.0.1:8317",
+        key: "cliproxyapi-key"
+      })
+
+      rules!(context, head: 1, association: "NONE")
+      save_settings(%{"sandbox" => nil, "reviewTrustedOnThisMachine" => nil})
+      assert {:ok, %{"settings" => %{"sandbox" => "openshell"}}} = call("settings", %{})
+      assert HalC2.ReviewSandbox.ready?("os")
+
+      start_untrusted()
+      await_review(&(&1["status"] == "failed"))
+      %{"threadId" => thread_id, "error" => error} = review()
+      assert error =~ "OpenShell is not installed on this MC. Install it from Settings"
+      assert HalC2.ReviewSandbox.binding(thread_id) == nil
+      assert HalC2.StreamState.get(HalC2.Streams.state(thread_id), "thread") == %{}
     end
 
     test "untrusted pull requests run in HAL-C2's built-in OS sandbox without OpenShell",

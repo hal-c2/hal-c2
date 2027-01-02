@@ -42,7 +42,9 @@ defmodule HalC2Plugins.CodeReview do
   @id "code-review"
   @tool "code_review_report"
   @modes ~w(local draft automatic)
-  @sandbox_tiers ~w(os microvm openshell)
+  @sandbox_tiers ~w(openshell os microvm)
+  # The tier of a review where the "sandbox" setting is unset, as plugin.json has it too.
+  @default_sandbox "openshell"
   @verdicts ~w(approve comment request-changes)
   @severities ~w(high medium low)
   # How a severity reads on the pull request, and the names reports used before
@@ -282,7 +284,7 @@ defmodule HalC2Plugins.CodeReview do
           ) ->
         {:error, "#{key}: give a whole number of reviews, or 0 for no limit."}
 
-      (settings["sandbox"] || "os") not in @sandbox_tiers ->
+      sandbox_tier(settings) not in @sandbox_tiers ->
         {:error,
          "sandbox: #{inspect(settings["sandbox"])} is not one of #{Enum.join(@sandbox_tiers, ", ")}."}
 
@@ -4490,10 +4492,11 @@ defmodule HalC2Plugins.CodeReview do
       review["sandbox"] == true or settings["reviewTrustedOnThisMachine"] != true or
         not (vouched?(settings, review) and written?(settings, review))
 
-  defp sandbox_tier(settings), do: settings["sandbox"] || "os"
+  defp sandbox_tier(settings), do: settings["sandbox"] || @default_sandbox
 
   # A review handed over to be sandboxed keeps the tier the machine that handed it over
-  # chose (`"sandboxTier"`), so it runs behind the boundary the user picked there.
+  # chose (`"sandboxTier"`), so it runs behind the boundary the user picked there. One
+  # from an older machine that names none runs in this machine's own.
   defp sandbox_tier(settings, review) do
     if review["sandbox"] == true and review["sandboxTier"] in @sandbox_tiers,
       do: review["sandboxTier"],

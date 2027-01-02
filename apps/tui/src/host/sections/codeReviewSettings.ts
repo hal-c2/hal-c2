@@ -49,7 +49,7 @@ export function sandboxWarnings(
   facts: CodeReviewFacts,
 ): SectionItem[] {
   const notes: string[] = [];
-  const tier = typeof values.sandbox === "string" ? values.sandbox : "os";
+  const tier = typeof values.sandbox === "string" ? values.sandbox : "openshell";
   const openShell = tier === "openshell";
   const trustedHere = values.reviewTrustedOnThisMachine === true;
   const provider = facts.providers.find((each) => each.instanceId === values.provider) ?? null;
@@ -88,8 +88,7 @@ export function sandboxWarnings(
       );
   }
   const machine = facts.sandboxMachines[tier];
-  if (!openShell && machine && machine.ready === false && machine.reason)
-    notes.push(machine.reason);
+  if (machine && machine.ready === false && machine.reason) notes.push(machine.reason);
   return errors(notes);
 }
 

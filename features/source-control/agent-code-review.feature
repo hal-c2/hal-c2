@@ -865,8 +865,8 @@ Feature: Agent code review
   Rule: Every review runs in a sandbox, unless the user reviews trusted pull requests here
 
     The agent reviewing a pull request runs in the sandbox the plugin's "Review sandbox"
-    setting picks: the OS sandbox (Bubblewrap, the default), a microVM, or
-    OpenShell. Each gives it a checkout of the pull request whose repository has that
+    setting picks: OpenShell, where it is unset, the OS sandbox (Bubblewrap) or a
+    microVM. Each gives it a checkout of the pull request whose repository has that
     pull request's history and no other's, a home of its own, no
     credential in its environment, and a network that reaches only its model and the one
     tool it reports with. In the OS sandbox and the microVM every agent reaches its model
@@ -1187,8 +1187,14 @@ Feature: Agent code review
       Given pull requests are trusted
       And "code-review" keeps its default of sandboxing every review
       When the user starts a review of #12
-      Then the review of #12 is failed saying "Run `hal-c2-service openshell install`."
+      Then the review of #12 is failed saying "Install it from Settings › Review sandboxes, or run `hal-c2-service openshell install`."
       And no agent ran on this machine for the review of #12
+
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile
+    Scenario: The settings warn that reviews fail on an MC without OpenShell
+      Given the user has picked no review sandbox for "code-review", and OpenShell is not installed
+      When the user opens the settings of "code-review"
+      Then they read to install OpenShell from Settings › Review sandboxes
 
     @desktop @mobile @tui @backlog-desktop @backlog-mobile
     Scenario: The settings warn that an agent that cannot run in a sandbox fails its reviews
@@ -1269,7 +1275,7 @@ Feature: Agent code review
     Scenario: An untrusted pull request on an MC without OpenShell is not reviewed, saying how to set it up
       Given pull requests are not trusted
       When the user starts a review of #12
-      Then the review of #12 is failed saying "Run `hal-c2-service openshell install`."
+      Then the review of #12 is failed saying "Install it from Settings › Review sandboxes, or run `hal-c2-service openshell install`."
 
     @mc
     Scenario: A sandboxed review takes one report, however many its agent sends
@@ -1348,8 +1354,8 @@ Feature: Agent code review
       When the MC starts again
       Then that sandbox and its provider are deleted
 
-    # The built-in sandbox: the plugin's "Review sandbox" setting is "os" (Bubblewrap,
-    # the default) or "microvm"; "openshell" is the OpenShell sandbox above.
+    # The built-in sandbox: the plugin's "Review sandbox" setting is "os" (Bubblewrap)
+    # or "microvm"; "openshell", the default, is the OpenShell sandbox above.
     # Every provider reaches its model only through the MC's per-review CLIProxyAPI
     # gateway on loopback. See also test/hal_c2/review_sandbox_test.exs,
     # prop/hal_c2/review_sandbox_prop_test.exs and
@@ -2426,7 +2432,7 @@ Feature: Agent code review
       And pull requests are trusted
       And "code-review" keeps its default of sandboxing every review
       When the pull request #12 is opened on "acme/api"
-      Then the review of #12 is failed saying "Run `hal-c2-service openshell install`."
+      Then the review of #12 is failed saying "Install it from Settings › Review sandboxes, or run `hal-c2-service openshell install`."
 
     @mc
     Scenario: A review handed over to be sandboxed is refused by a machine that cannot open one
@@ -2435,7 +2441,7 @@ Feature: Agent code review
       And pull requests are trusted
       And the pull request #12 is opened on "acme/api"
       When the user asks "laptop" to review #12
-      Then "laptop" shows its review of #12 failed saying "Run `hal-c2-service openshell install`."
+      Then "laptop" shows its review of #12 failed saying "Install it from Settings › Review sandboxes, or run `hal-c2-service openshell install`."
       And this machine is not reviewing #12
 
     @mc
@@ -2448,7 +2454,7 @@ Feature: Agent code review
       And "laptop" waits only a moment for another machine to take a review
       When the user asks "laptop" to review #12
       And this machine takes #12 after "laptop" stopped waiting for it
-      Then "laptop" shows its review of #12 failed saying "Run `hal-c2-service openshell install`."
+      Then "laptop" shows its review of #12 failed saying "Install it from Settings › Review sandboxes, or run `hal-c2-service openshell install`."
       And this machine is not reviewing #12
 
     # A run cut short before it claimed its commit started no agent: it is queued again,

@@ -215,12 +215,12 @@
       "label": "Review sandbox",
       "type": "choice",
       "options": [
+        { "value": "openshell", "label": "OpenShell (Claude / Codex)" },
         { "value": "os", "label": "OS sandbox (Linux Bubblewrap)" },
-        { "value": "microvm", "label": "MicroVM (Linux KVM)" },
-        { "value": "openshell", "label": "OpenShell (Claude / Codex)" }
+        { "value": "microvm", "label": "MicroVM (Linux KVM)" }
       ],
-      "default": "os",
-      "description": "How sandboxed reviews are isolated. OS sandbox and MicroVM use HAL-C2's built-in agent sandbox and work with any built-in agent except Cursor. OpenShell runs Claude or Codex in an OpenShell container with an API key."
+      "default": "openshell",
+      "description": "How sandboxed reviews are isolated. OpenShell runs Claude or Codex in an OpenShell container, with an API key or through CLIProxyAPI. OS sandbox and MicroVM are HAL-C2's built-in agent sandbox: they need Linux and CLIProxyAPI, and work with any built-in agent except Cursor."
     },
     {
       "key": "reviewTrustedOnThisMachine",

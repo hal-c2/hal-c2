@@ -28,13 +28,13 @@ Item {
             pollMinutes: 5,
             provider: "codex",
             model: "",
-            sandbox: "os",
             prompt: "Review {{pr.number}}."
         })
 
     readonly property var sandboxMachines: ({
             os: { ready: true, reason: null },
-            microvm: { ready: false, reason: "KVM is not available on this machine." }
+            microvm: { ready: false, reason: "KVM is not available on this machine." },
+            openshell: { ready: false, reason: "OpenShell is not installed on this MC. Install it from Settings › Review sandboxes." }
         })
 
     // The agents the `settings` call lists: built-in agents all run in HAL-C2's
@@ -150,9 +150,29 @@ Item {
             compare(loader.item.values.ignoredAuthors, ["dependabot[bot]", "renovate[bot]"]);
         }
 
-        // Under the default OS sandbox, Antigravity, OpenCode, and Claude all run
+        // Unset, the sandbox is OpenShell: the page shows it picked, and says so when this
+        // machine has none, or the agent cannot run in it.
+        function test_an_unset_sandbox_is_openshell_and_warns_as_it_does() {
+            compare(find("codeReviewSetting:sandbox").value, "openshell");
+            const machineWarning = find("codeReviewSandboxMachine");
+            verify(machineWarning.visible);
+            verify(machineWarning.text.indexOf("Install it from Settings") >= 0);
+
+            const agentWarning = find("codeReviewSandboxAgent");
+            verify(!agentWarning.visible);
+            loader.item.set("provider", "antigravity");
+            verify(agentWarning.visible);
+            verify(agentWarning.text.indexOf("Pick Claude or Codex") >= 0);
+
+            loader.item.set("sandbox", "os");
+            verify(!machineWarning.visible);
+            verify(!agentWarning.visible);
+        }
+
+        // Under the OS sandbox, Antigravity, OpenCode, and Claude all run
         // without OpenShell agent or route warnings; only an unsupported agent warns.
         function test_built_in_os_sandbox_allows_antigravity_and_warns_only_when_unsupported() {
+            loader.item.set("sandbox", "os");
             const agentWarning = find("codeReviewSandboxAgent");
             const routeWarning = find("codeReviewSandboxRoute");
             const machineWarning = find("codeReviewSandboxMachine");
