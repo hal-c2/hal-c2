@@ -3,6 +3,7 @@ import { describe, expect, it } from "bun:test";
 import type { ClusterMember, ClusterStatus } from "@hal-c2/contracts";
 
 import { filesOnMachine, makeClusterClient } from "./clusterClient.ts";
+import { withWhatIsAsked } from "./orchestrationV2Adapter.ts";
 import {
   makeTuiClient,
   type OrchestrationShellSnapshot,
@@ -445,7 +446,7 @@ describe("makeClusterClient", () => {
       relationshipToParent: "subagent",
     };
     const child = { ...row, id: "beta", lineage, session: { status: "running" } };
-    const parent = () => last().threads.find((thread) => thread.id === "alpha");
+    const parent = () => withWhatIsAsked(last().threads).find((thread) => thread.id === "alpha");
 
     laptop.pushShell(shell([], [{ ...row, id: "alpha" }]));
     desktop.pushShell(shell([], [{ ...child, hasPendingApprovals: true }]));

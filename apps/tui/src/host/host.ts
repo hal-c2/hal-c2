@@ -118,6 +118,7 @@ import {
   mayShow,
   namingChange,
   NOT_SHOWN,
+  sayable,
   wholeShell,
 } from "./hiddenThreads.ts";
 import { leavingOutRemovedProjects } from "./removedProjects.ts";
@@ -584,6 +585,7 @@ export function createHost(given: HostOptions): Host {
     copy: (text) => options.copyToClipboard?.(text) === true,
     fail: (text) => store.setStatus(text, "error"),
     say: (text, kind) => store.setStatus(text, kind),
+    sayable: (text) => sayable(store.getState().shell, text),
   });
 
   // "reconnecting" is a connection that was up and is lost: the environment is offline.
@@ -949,6 +951,10 @@ export function createHost(given: HostOptions): Host {
         : pageFor(next, next.selection?.kind === "thread" ? next.selection.id : null),
     );
   };
+  const publishStatus = () => {
+    const { shell, status, statusKind: kind } = store.getState();
+    state.set("status", { kind, text: sayable(shell, status) } satisfies TuiStatusState);
+  };
   const publish = () => {
     const next = store.getState();
     const prev = last;
@@ -986,7 +992,7 @@ export function createHost(given: HostOptions): Host {
     if (prev?.shell == null && next.shell !== null && welcomes.isFresh()) queueMicrotask(greet);
     if (!prev || prev.status !== next.status || prev.statusKind !== next.statusKind) {
       statusLog.note({ kind: next.statusKind, text: next.status });
-      state.set("status", { kind: next.statusKind, text: next.status } satisfies TuiStatusState);
+      publishStatus();
     }
     if (
       !prev ||
@@ -1933,7 +1939,7 @@ export function createHost(given: HostOptions): Host {
     space.sync();
     addProject.relayout();
     features.sync();
-    state.set("status", { kind: next.statusKind, text: next.status } satisfies TuiStatusState);
+    publishStatus();
   };
 
   const unknownActions = new Set<string>();
@@ -2816,8 +2822,9 @@ export function createHost(given: HostOptions): Host {
     if (change === "less") {
       composer!.closeMenu();
       threadActions.closeHidden();
-      statusLog.dispatch("status.dismiss");
     }
+    statusLog.namesChanged();
+    publishStatus();
     sections!.namesChanged();
     space.sync();
   };

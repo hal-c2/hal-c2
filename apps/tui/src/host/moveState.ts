@@ -4,7 +4,7 @@ import type { TuiClient } from "../connection.ts";
 import { printable } from "../controlCharacters.ts";
 import type { TuiThreadShell } from "../orchestrationV2Adapter.ts";
 import { shellSummary, type Store } from "../store.ts";
-import { wholeShell } from "./hiddenThreads.ts";
+import { mayShow, wholeShell } from "./hiddenThreads.ts";
 import type { Composer, PickRequest } from "./composerState.ts";
 
 type MoveThread = Pick<TuiThreadShell, "id" | "title">;
@@ -63,7 +63,10 @@ export function createMoveController(ctx: {
     { readonly thread: MoveThread; readonly machine: MoveMachine }
   >();
   /** How the last move ended, kept on the status row over the snapshots the move itself causes. */
-  let told: string | null = null;
+  let told: { readonly text: string; readonly threadId: string } | null = null;
+  const shows = (id: string) => mayShow(store.getState().shell, id);
+  /** The thread as it may be named now: a move goes on once its thread is hidden. */
+  const named = ({ id, title }: MoveThread) => (shows(id) ? `"${title}"` : "the thread");
 
   /** A hidden thread too: a move goes on once its thread is hidden. */
   const shellThread = (id: string) =>
@@ -80,21 +83,26 @@ export function createMoveController(ctx: {
     extra: Pick<ThreadMoveInput, "projectId" | "confirmed"> = {},
   ) => {
     told = null;
-    store.setStatus(`Moving "${thread.title}" to ${machine.label}…`, "busy");
+    store.setStatus(`Moving ${named(thread)} to ${machine.label}…`, "busy");
     track(
       client.moveThread({ threadId: thread.id, machine: machine.id, ...extra }).then(
         (result) => {
           switch (result.status) {
             case "moved":
-              told = result.message || `${thread.title} moved to ${machine.label}.`;
+              // One hidden meanwhile is not opened, nor told of.
+              if (!shows(thread.id)) return store.setStatus("The move is done.", "success");
+              told = {
+                text: result.message || `${thread.title} moved to ${machine.label}.`,
+                threadId: thread.id,
+              };
               store.followProject(result.projectId);
               store.select({ kind: "thread", id: thread.id });
-              store.setStatus(told, "success");
+              store.setStatus(told.text, "success");
               return;
             case "confirm":
               store.setStatus(result.message);
               ctx.pick({
-                title: `Move "${thread.title}" to ${machine.label}?`,
+                title: `Move ${named(thread)} to ${machine.label}?`,
                 status: "ready",
                 options: [
                   ...result.notes.flatMap((note) => noteRows(note, Math.max(16, ctx.width() - 6))),
@@ -102,7 +110,10 @@ export function createMoveController(ctx: {
                   { label: "Cancel", description: "", value: CANCEL },
                 ],
                 onChoose: (value) => {
-                  if (value === CANCEL) store.setStatus(`${thread.title} was not moved.`);
+                  if (value === CANCEL)
+                    store.setStatus(
+                      `${shows(thread.id) ? thread.title : "The thread"} was not moved.`,
+                    );
                   else move(thread, machine, { ...extra, confirmed: true });
                 },
               });
@@ -110,7 +121,7 @@ export function createMoveController(ctx: {
             case "choose_project":
               store.setStatus(result.message);
               ctx.pick({
-                title: `Move "${thread.title}" into which project on ${machine.label}?`,
+                title: `Move ${named(thread)} into which project on ${machine.label}?`,
                 status: "ready",
                 options: result.projects.map((project) => ({
                   label: project.title,
@@ -130,7 +141,7 @@ export function createMoveController(ctx: {
   /** The MC refuses to move a running thread: offer to stop its turn first. */
   const stopAndMove = (thread: MoveThread, machine: MoveMachine) => {
     ctx.pick({
-      title: `Stop "${thread.title}" and move it to ${machine.label}?`,
+      title: `Stop ${named(thread)} and move it to ${machine.label}?`,
       status: "ready",
       options: [
         { label: "Stop and move", description: "Interrupts the running turn.", value: "stop" },
@@ -139,7 +150,7 @@ export function createMoveController(ctx: {
       onChoose: (value) => {
         if (value === CANCEL) return;
         stopping.set(thread.id, { thread, machine });
-        store.setStatus(`Stopping "${thread.title}"…`, "busy");
+        store.setStatus(`Stopping ${named(thread)}…`, "busy");
         track(
           client.interrupt(thread.id).then(
             () => sync(),
@@ -160,11 +171,13 @@ export function createMoveController(ctx: {
       stopping.delete(id);
       if (shellThread(id)) move(thread, machine);
     }
+    if (told !== null && !shows(told.threadId)) told = null;
     if (told === null) return;
     const { shell, status, projectScopeIds } = store.getState();
-    if (status === told) return;
+    if (status === told.text) return;
     // A snapshot's summary replaced it: say it again. Anything else was said after it.
-    if (shell && status === shellSummary(shell, projectScopeIds)) store.setStatus(told, "success");
+    if (shell && status === shellSummary(shell, projectScopeIds))
+      store.setStatus(told.text, "success");
     else told = null;
   };
 
@@ -176,7 +189,7 @@ export function createMoveController(ctx: {
     start: (thread: MoveThread) => {
       let labels = new Map<string, string>();
       const update = ctx.pick({
-        title: `Move "${thread.title}" to`,
+        title: `Move ${named(thread)} to`,
         status: "loading",
         options: [],
         onChoose: (id) => {

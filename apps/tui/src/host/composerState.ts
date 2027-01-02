@@ -1945,7 +1945,7 @@ export function createComposer(options: ComposerOptions): Composer {
     };
   };
   /** What a subagent of the thread asks the user, as the thread's row says. */
-  const childRequestOf = (threadId: string) => rowOf(threadId)?.childRequest;
+  const childRequestOf = (threadId: string) => shownRow(threadId)?.childRequest;
 
   /** The open thread's project, from the sidebar's row while its detail loads. */
   const selectedProjectId = (): string | null => {
@@ -4477,7 +4477,7 @@ export function createComposer(options: ComposerOptions): Composer {
     const [first, ...more] = threads;
     if (!first) return null;
     return more.length === 0
-      ? `“${first.label}” is on ${machineLabel(first.environmentId)}: the agent gets its title and link, and reads its history there.`
+      ? `${mayShow(store.getState().shell, first.threadId) ? `“${first.label}”` : "A referenced thread"} is on ${machineLabel(first.environmentId)}: the agent gets its title and link, and reads its history there.`
       : `${threads.length} threads are on other machines: the agent gets their titles and links, and reads their history there.`;
   };
 

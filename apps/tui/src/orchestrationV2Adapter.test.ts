@@ -16,6 +16,7 @@ import {
   awaitedSubagentsOf,
   continueWorkingSince,
   presentTuiShell,
+  withWhatIsAsked,
   compactsRun,
   drawnMessageText,
   isOwnThread,
@@ -217,13 +218,15 @@ describe("orchestration V2 TUI presentation", () => {
             }),
       });
     const present = (...children: ReturnType<typeof child>[]) =>
-      presentTuiShell({
-        schemaVersion: 1,
-        snapshotSequence: 1,
-        projects: [project],
-        threads: [shell(), ...children],
-        archivedThreads: [],
-      }).threads[0]!;
+      withWhatIsAsked(
+        presentTuiShell({
+          schemaVersion: 1,
+          snapshotSequence: 1,
+          projects: [project],
+          threads: [shell(), ...children],
+          archivedThreads: [],
+        }).threads,
+      )[0]!;
     expect(
       present(
         child("asks", threadId, "user_input"),
@@ -1500,12 +1503,14 @@ describe("side chats", () => {
     pendingRuntimeRequests: asks,
   });
   const rows = (...sideChats: ReadonlyArray<ReturnType<typeof chat>>) =>
-    presentTuiShell({
-      snapshotSequence: 1,
-      projects: [project],
-      threads: [shell({ sideChats } as never)],
-      archivedThreads: [],
-    } as never).threads;
+    withWhatIsAsked(
+      presentTuiShell({
+        snapshotSequence: 1,
+        projects: [project],
+        threads: [shell({ sideChats } as never)],
+        archivedThreads: [],
+      } as never).threads,
+    );
 
   it("are rows of their own, though the MC only names them on their thread's", () => {
     const [thread, quiet, asking] = rows(chat("a"), chat("b", ask("q", "user_input")));

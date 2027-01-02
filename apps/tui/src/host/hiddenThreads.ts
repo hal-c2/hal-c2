@@ -5,7 +5,12 @@ import { hiddenTagsOf, isHiding, visibleThreads } from "@hal-c2/client-runtime/s
 
 import { machineOfProject } from "../clusterClient.ts";
 import type { TuiClient } from "../connection.ts";
-import type { TuiShellSnapshot } from "../orchestrationV2Adapter.ts";
+import { oneLine, plainLines } from "../format.ts";
+import {
+  type TuiShellSnapshot,
+  type TuiSubagent,
+  withWhatIsAsked,
+} from "../orchestrationV2Adapter.ts";
 
 type ShellListener = Parameters<TuiClient["subscribeShell"]>[0];
 
@@ -19,6 +24,87 @@ export const wholeShell = (shell: TuiShellSnapshot | null): TuiShellSnapshot | n
  */
 export const mayShow = (shell: TuiShellSnapshot | null, threadId: string): boolean =>
   !shell?.whole || shell.threads.some(({ id }) => id === threadId);
+
+/** How much of a long title tells it: one that is cut short somewhere still has this much. */
+const TELLING = 24;
+const titlesHidden = new WeakMap<TuiShellSnapshot, ReadonlyArray<string>>();
+/** The titles that may not be read anywhere now, as far as they tell. */
+const hiddenTitles = (shell: TuiShellSnapshot): ReadonlyArray<string> => {
+  const known = titlesHidden.get(shell);
+  if (known) return known;
+  const shown = new Set<string>(shell.threads.map(({ id }) => id));
+  const titles = (shell.whole?.threads ?? []).flatMap(({ id, title }) => {
+    const told = shown.has(id) ? "" : oneLine(plainLines(title)).trim().slice(0, TELLING).trim();
+    return told === "" ? [] : [told];
+  });
+  titlesHidden.set(shell, titles);
+  return titles;
+};
+const WORD = /[\p{L}\p{N}]/u;
+
+/** What stands for a text that names a hidden thread. */
+export const UNSAID = "About a thread that is not shown.";
+
+/**
+ * A text someone else wrote (an MC's refusal, how an action ended) as it may be read now: one
+ * that has a hidden thread's title in it is replaced whole. For the few texts that name threads
+ * without saying which; whatever knows its thread asks `mayShow`.
+ */
+export function sayable(shell: TuiShellSnapshot | null, text: string): string {
+  if (!shell?.whole || text === "") return text;
+  const line = oneLine(plainLines(text));
+  const names = (title: string) => {
+    for (let at = line.indexOf(title); at >= 0; at = line.indexOf(title, at + 1)) {
+      // A short title is part of many a word.
+      const apart = (char: string | undefined) => char === undefined || !WORD.test(char);
+      if (apart(line[at - 1]) && (title.length >= TELLING - 1 || apart(line[at + title.length])))
+        return true;
+    }
+    return false;
+  };
+  return hiddenTitles(shell).some(names) ? UNSAID : text;
+}
+
+type Thread = NonNullable<ReturnType<TuiClient["peekThread"]>>;
+type Row = Thread["activities"][number];
+const unnamed = new WeakMap<Row, Row>();
+
+/**
+ * A thread that is shown, without what it says of a subagent that is not: its title, what it was
+ * asked and what it said. That it worked, and how it ended, stays. The messages and the agent's
+ * own calls are the conversation's, and stay as they are.
+ */
+function withoutHidden(shell: TuiShellSnapshot | null, thread: Thread): Thread {
+  if (!shell?.whole) return thread;
+  const shown = new Set<string>(shell.threads.map(({ id }) => id));
+  const hidden = (id: unknown) => typeof id === "string" && !shown.has(id);
+  const { subagents } = thread as Thread & { readonly subagents?: ReadonlyArray<TuiSubagent> };
+  const activities = thread.activities.map((row) => {
+    const payload = row.payload as Record<string, unknown> | null;
+    if (!hidden(payload?.["childThreadId"])) return row;
+    let bare = unnamed.get(row);
+    if (!bare) {
+      const { icon, status, statusLabel, childThreadId, model } = payload!;
+      const kept = { title: "Subagent", icon, status, statusLabel, childThreadId, model };
+      bare = { ...row, summary: "Subagent", payload: kept } as unknown as Row;
+      unnamed.set(row, bare);
+    }
+    return bare;
+  });
+  return {
+    ...thread,
+    activities,
+    ...(subagents
+      ? {
+          subagents: subagents.map((agent): TuiSubagent => {
+            if (!hidden(agent.childThreadId)) return agent;
+            const { workflow: _, ...rest } = agent;
+            return { ...rest, title: null, prompt: "", progress: null, result: null };
+          }),
+        }
+      : {}),
+  };
+}
 
 /** What is said in place of anything about a thread that may not be shown. */
 export const NOT_SHOWN = "That thread is not shown while tagged threads are hidden.";
@@ -64,24 +150,21 @@ export function hidingTaggedThreads(client: TuiClient): TuiClient {
     const threads = visibleThreads(shell.threads, hiddenTags, (thread) =>
       machineOfProject(thread.projectId),
     );
-    if (threads === shell.threads && !isHiding(hiddenTags)) return shell;
+    const said = withWhatIsAsked(threads);
+    if (threads === shell.threads && !isHiding(hiddenTags))
+      return said === threads ? shell : { ...shell, threads: said };
     // How many older threads the MC left out says how many are hidden, and nobody can tell which.
     const { settledLeftOut: _, ...rest } = shell;
-    const ids = new Set<string>(threads.map(({ id }) => id));
-    return {
-      ...rest,
-      // Nor does a thread say that a side chat of it that is hidden asks something.
-      threads: threads.map((thread) => {
-        const { sideChatRequest, ...row } = thread;
-        return sideChatRequest && !ids.has(sideChatRequest.threadId) ? row : thread;
-      }),
-      whole: shell,
-    };
+    return { ...rest, threads: said, whole: shell };
   };
+  /** The threads read through here, which name their subagents by what each was asked and said. */
+  const reading = new Set<() => void>();
   const tell = () => {
     if (last === null) return;
+    const before = shown;
     shown = decide(last);
     for (const listener of listeners) listener(shown);
+    if (namingChange(before, shown) !== null) for (const again of reading) again();
   };
 
   return {
@@ -110,6 +193,29 @@ export function hidingTaggedThreads(client: TuiClient): TuiClient {
         stop?.();
         stop = null;
       };
+    },
+    subscribeThread: (threadId, onThread, options) => {
+      let held: Parameters<typeof onThread> | null = null;
+      const again = () => {
+        if (held) onThread(withoutHidden(shown, held[0]), held[1]);
+      };
+      reading.add(again);
+      const stopThread = client.subscribeThread(
+        threadId,
+        (...next) => {
+          held = next;
+          again();
+        },
+        options,
+      );
+      return () => {
+        reading.delete(again);
+        stopThread();
+      };
+    },
+    peekThread: (threadId) => {
+      const thread = client.peekThread(threadId);
+      return thread && withoutHidden(shown, thread);
     },
     linkedThreads: async (ref) => {
       const answer = await client.linkedThreads(ref);

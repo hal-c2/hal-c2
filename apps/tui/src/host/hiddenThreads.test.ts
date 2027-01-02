@@ -8,7 +8,7 @@ import { pressKey, type World } from "../../features/support/world.ts";
 import type { TuiClient } from "../connection.ts";
 import { type TuiShellSnapshot, withSideChats } from "../orchestrationV2Adapter.ts";
 import type { TuiSelectState } from "./composerState.ts";
-import { hidingTaggedThreads, mayShow, wholeShell } from "./hiddenThreads.ts";
+import { hidingTaggedThreads, mayShow, sayable, UNSAID, wholeShell } from "./hiddenThreads.ts";
 
 /** An MC whose list and settings come when the test says. */
 function mc() {
@@ -149,6 +149,66 @@ it("hides a side chat by its own tag, and not what its thread's row says of it",
   list({ threads: rows() });
   expect(ids(seen.at(-1))).toEqual(["open", "aside", "other"]);
   expect(seen.at(-1)!.threads[0]!.sideChatRequest?.threadId).toBe("aside");
+});
+
+it("says on a row what is asked under it by threads that are shown, whoever outranks them", () => {
+  const { seen, list, set } = mc();
+  const quiet = {
+    projectId: "p",
+    archivedAt: null,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+  };
+  const asking = (id: string, kind: string, sideChat: boolean, tags: string[] = []) => ({
+    ...quiet,
+    id,
+    tags,
+    lineage: {
+      rootThreadId: "open",
+      parentThreadId: "open",
+      relationshipToParent: sideChat ? "fork" : "subagent",
+      sideChat,
+    },
+    session: { status: "running" },
+    hasPendingApprovals: kind === "approval",
+    hasPendingUserInput: kind === "input",
+    openRequests: [{ id: `r-${id}`, kind }],
+  });
+  const open = () => seen.at(-1)!.threads.find(({ id }) => id === "open")!;
+  const secret = [
+    asking("w1", "approval", false, ["demo"]),
+    asking("c1", "approval", true, ["demo"]),
+  ];
+  const rows = (...more: object[]) => list({ threads: [{ ...quiet, id: "open" }, ...more] });
+  set(false);
+  rows(...secret, asking("w2", "input", false), asking("c2", "input", true));
+  expect(open()).toMatchObject({
+    hasPendingApprovals: true,
+    childRequest: { threadId: "w1" },
+    sideChatRequest: { threadId: "c1" },
+    openRequests: [{ id: "r-w1" }],
+  });
+  set(true);
+  expect(open()).toMatchObject({
+    hasPendingApprovals: false,
+    childRequest: { threadId: "w2", kind: "input" },
+    sideChatRequest: { threadId: "c2", kind: "input" },
+  });
+  expect(open().openRequests).toBeUndefined();
+  rows(...secret);
+  expect(open()).toEqual({ ...quiet, id: "open" } as never);
+});
+
+it("replaces a text that names a hidden thread, and no other", () => {
+  const long = "A title so long that most places cut it short";
+  const threads = ["Fix login", "log", "Shown", long].map((title, n) => ({ id: `t${n}`, title }));
+  const whole = { threads } as unknown as TuiShellSnapshot;
+  const shell = { threads: [threads[2]], whole } as unknown as TuiShellSnapshot;
+  expect(sayable(whole, "Fix login is busy.")).toBe("Fix login is busy.");
+  for (const text of ["Fix login is busy.", "“log” moved", `Moving ${long.slice(0, 30)}…`])
+    expect(sayable(shell, text)).toBe(UNSAID);
+  for (const text of ["", "Shown is busy.", "Nothing to login to.", "A title so long"])
+    expect(sayable(shell, text)).toBe(text);
 });
 
 it("leaves out a pull request's threads that are hidden or not loaded", async () => {

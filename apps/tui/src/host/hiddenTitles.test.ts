@@ -151,7 +151,7 @@ it("the history of a page an agent wrote", async () => {
   expect(pane().rows[0]!.text).toContain("an agent");
 });
 
-it("a thread's menu and its rename close, and an error pinned on the status line goes", async () => {
+it("a thread's menu and its rename close, and an error pinned on the status line is not told", async () => {
   await openMenu(ctx, SECRET);
   expect(state("contextMenu")).not.toBeNull();
   await hide(true);
@@ -169,9 +169,7 @@ it("a thread's menu and its rename close, and an error pinned on the status line
   ctx.host!.dispatch("thread.archive", { key: `local:${threadNamed(ctx, SECRET).id}` });
   await settle(ctx);
   expect(JSON.stringify(state("statusError"))).toContain(SECRET);
-  await hide(true);
-  expect(state("statusError")).toBeNull();
-  expect(await snapshot(ctx)).not.toContain(SECRET);
+  await goesAndComes(() => JSON.stringify([state("statusError"), state("statusRow")]));
 });
 
 it("a side chat that gets a hidden tag goes, and its thread stays", async () => {
