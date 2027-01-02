@@ -3,6 +3,7 @@ import { describe, expect, it } from "bun:test";
 import type { ClusterMember, ClusterStatus } from "@hal-c2/contracts";
 
 import { filesOnMachine, makeClusterClient } from "./clusterClient.ts";
+import { withWhatIsAsked } from "./orchestrationV2Adapter.ts";
 import {
   makeTuiClient,
   type OrchestrationShellSnapshot,
@@ -25,6 +26,7 @@ const shell = (
 function machine(name: string, status?: () => ClusterStatus) {
   let onShell: ((snapshot: OrchestrationShellSnapshot) => void) | null = null;
   let onPhase: ((phase: TuiConnectionPhase) => void) | null = null;
+  let onSettings: ((settings: unknown) => void) | null = null;
   const onPeers = new Map<string, (snapshot: OrchestrationShellSnapshot) => void>();
   const calls: string[] = [];
   const threadSubs = new Set<string>();
@@ -38,6 +40,12 @@ function machine(name: string, status?: () => ClusterStatus) {
       onShell = callback;
       return () => {
         onShell = null;
+      };
+    },
+    subscribeServerSettings: (callback: typeof onSettings) => {
+      onSettings = callback;
+      return () => {
+        onSettings = null;
       };
     },
     subscribePeerShell: (
@@ -270,6 +278,7 @@ function machine(name: string, status?: () => ClusterStatus) {
     threadSubs,
     local,
     capabilities,
+    pushSettings: (settings: unknown) => onSettings?.(settings),
     pushShell: (snapshot: OrchestrationShellSnapshot) => onShell?.(snapshot),
     /** What this machine's MC last heard of `environmentId`. */
     pushPeer: (environmentId: string, snapshot: OrchestrationShellSnapshot) =>
@@ -417,6 +426,17 @@ describe("makeClusterClient", () => {
     expect(shells.at(-1)).toBe(alone);
   });
 
+  it("Given a member whose settings hide tags, when it says so, then the list names them", async () => {
+    const { laptop, desktop, last } = await clustered();
+    laptop.pushShell(shell([{ id: "p1" }], [{ id: "t1" }]));
+    const said = () => last().machines?.find(({ id }) => id === "env-desktop")?.hiddenTags;
+    expect(said()).toBeUndefined();
+    desktop.pushSettings({ hiddenThreadTags: ["demo"], hideTaggedThreads: true });
+    expect(said()).toEqual(["demo"]);
+    desktop.pushSettings({ hiddenThreadTags: ["demo"], hideTaggedThreads: false });
+    expect(said()).toBeNull();
+  });
+
   it("Given a subagent on another machine, when it asks for an approval, then its parent says so until it is answered", async () => {
     const { laptop, desktop, last } = await clustered();
     const row = { archivedAt: null, hasPendingApprovals: false, hasPendingUserInput: false };
@@ -426,7 +446,7 @@ describe("makeClusterClient", () => {
       relationshipToParent: "subagent",
     };
     const child = { ...row, id: "beta", lineage, session: { status: "running" } };
-    const parent = () => last().threads.find((thread) => thread.id === "alpha");
+    const parent = () => withWhatIsAsked(last().threads).find((thread) => thread.id === "alpha");
 
     laptop.pushShell(shell([], [{ ...row, id: "alpha" }]));
     desktop.pushShell(shell([], [{ ...child, hasPendingApprovals: true }]));

@@ -201,7 +201,8 @@ import { openPullRequestMenu } from "./pullRequestMenu.ts";
 import type { CopiedImage } from "./copiedImages.ts";
 import { createFallbackDismissals, spentDefaultKey } from "./fallbackDismissals.ts";
 import { composerSurfaceWidth, type TuiMode } from "./layoutState.ts";
-import { linkedThreads } from "./linkedThread.ts";
+import { mayShow, wholeShell } from "./hiddenThreads.ts";
+import { HIDDEN_LINK, linkedThreads } from "./linkedThread.ts";
 import { memoryMutedThreads, type MutedThreadsStore } from "./mutedThreads.ts";
 import { liftItem, nestItem, newLineInList, type EditPrompt } from "./promptLists.ts";
 import { createPromptStash, type PromptStashStore, type StashPrompt } from "./promptStash.ts";
@@ -1677,7 +1678,11 @@ export function createComposer(options: ComposerOptions): Composer {
   // ── Derived context ──────────────────────────────────────────────────────
 
   const projects = () => store.getState().shell?.projects ?? [];
+  /** A hidden thread's too: what was sent to it, and its draft, go on. */
   const rowOf = (threadId: string) =>
+    wholeShell(store.getState().shell)?.threads.find((thread) => thread.id === threadId);
+  /** The row a user sees, for what they choose or read: none for a thread that is hidden. */
+  const shownRow = (threadId: string) =>
     store.getState().shell?.threads.find((thread) => thread.id === threadId);
   /** The machine of the selected thread while it is away; null when it can be reached. */
   const awayMachine = (): string | null => {
@@ -1940,8 +1945,7 @@ export function createComposer(options: ComposerOptions): Composer {
     };
   };
   /** What a subagent of the thread asks the user, as the thread's row says. */
-  const childRequestOf = (threadId: string) =>
-    store.getState().shell?.threads.find((thread) => thread.id === threadId)?.childRequest;
+  const childRequestOf = (threadId: string) => shownRow(threadId)?.childRequest;
 
   /** The open thread's project, from the sidebar's row while its detail loads. */
   const selectedProjectId = (): string | null => {
@@ -2241,14 +2245,18 @@ export function createComposer(options: ComposerOptions): Composer {
       label: modelChip(model),
     }));
     const elsewhere = threadsElsewhere(draft, promptMachine());
+    const { shell } = store.getState();
     const contexts = (draft.contexts ?? []).map((record) => {
+      const unnamed = record.kind === "thread" && !mayShow(shell, record.threadId);
       const away = elsewhere.find((thread) => thread === record);
       return {
         id: record.contextId as string,
         kind: record.kind as string,
-        label: away
-          ? `${clip(record.label, 24)} · ${clip(machineLabel(away.environmentId), 16)}`
-          : clip(record.label, 32),
+        label: unnamed
+          ? HIDDEN_LINK
+          : away
+            ? `${clip(record.label, 24)} · ${clip(machineLabel(away.environmentId), 16)}`
+            : clip(record.label, 32),
       };
     });
     const citations = (draft.citations ?? []).map(({ id, citation }) => ({
@@ -2288,7 +2296,7 @@ export function createComposer(options: ComposerOptions): Composer {
     const asked = detail ? childRequestOf(detail.id) : undefined;
     const childQuestion = asked ? (options.childQuestion?.() ?? null) : null;
     const askedOpen = asked?.kind === "approval" ? "Review" : "Answer";
-    const besideAsks = !asked && detail ? rowOf(detail.id)?.sideChatRequest : undefined;
+    const besideAsks = !asked && detail ? shownRow(detail.id)?.sideChatRequest : undefined;
     const childRequest =
       (besideAsks && {
         text: `Side chat needs ${besideAsks.kind === "approval" ? "approval" : "an answer"}`,
@@ -4439,7 +4447,7 @@ export function createComposer(options: ComposerOptions): Composer {
   /** The machine a thread is on, by its id in the cluster; this environment outside one. */
   const threadMachine = (threadId: string): string | null => {
     const { shell } = store.getState();
-    const row = shell?.threads.find((thread) => thread.id === threadId);
+    const row = rowOf(threadId);
     // Two machines may share a label, so the project's machine says it first.
     const project = shell?.projects.find((candidate) => candidate.id === row?.projectId);
     const id =
@@ -4471,7 +4479,7 @@ export function createComposer(options: ComposerOptions): Composer {
     const [first, ...more] = threads;
     if (!first) return null;
     return more.length === 0
-      ? `“${first.label}” is on ${machineLabel(first.environmentId)}: the agent gets its title and link, and reads its history there.`
+      ? `${mayShow(store.getState().shell, first.threadId) ? `“${first.label}”` : "A referenced thread"} is on ${machineLabel(first.environmentId)}: the agent gets its title and link, and reads its history there.`
       : `${threads.length} threads are on other machines: the agent gets their titles and links, and reads their history there.`;
   };
 
@@ -5979,7 +5987,7 @@ export function createComposer(options: ComposerOptions): Composer {
           })),
         onChoose: (value) => {
           const picked = value.startsWith(THREAD_VALUE)
-            ? rowOf(value.slice(THREAD_VALUE.length))
+            ? shownRow(value.slice(THREAD_VALUE.length))
             : undefined;
           const key = target();
           if (picked && key && referenceThread(key, picked)) {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { createPropertyMap } from "opentui-qml";
 
 import type { PickRequest } from "./composerState.ts";
+import { UNSAID } from "./hiddenThreads.ts";
 import { STATUS_HISTORY_LIMIT, createStatusLog } from "./statusLog.ts";
 
 function setup() {
@@ -11,6 +12,11 @@ function setup() {
   const copied: string[] = [];
   const said: string[] = [];
   const clipboard = { works: true };
+  let secret: string | null = null;
+  const hide = (title: string | null) => {
+    secret = title;
+    log.namesChanged();
+  };
   const log: ReturnType<typeof createStatusLog> = createStatusLog({
     state,
     now: () => "2026-07-14T00:00:00.000Z",
@@ -22,13 +28,32 @@ function setup() {
     },
     fail: (text) => log.note(error(text)),
     say: (text) => said.push(text),
+    sayable: (text) => (secret !== null && text.includes(secret) ? UNSAID : text),
   });
-  return { state, log, cleared, picks, copied, said, clipboard };
+  return { state, log, cleared, picks, copied, said, clipboard, hide };
 }
 
 const error = (text: string) => ({ kind: "error", text }) as const;
 
 describe("status log", () => {
+  it("keeps an error that names a hidden thread, and says and copies it only once it may", () => {
+    const { state, log, picks, copied, hide } = setup();
+    const pinned = () => (state.get("statusError") as { text: string } | null)?.text;
+    log.note(error("Secret plan is busy."));
+    hide("Secret plan");
+    expect(pinned()).toBe(UNSAID);
+    hide(null);
+    expect(pinned()).toBe("Secret plan is busy.");
+    hide("Secret plan");
+    log.dispatch("status.history");
+    expect(picks.at(-1)!.options[0]).toMatchObject({ label: UNSAID, detail: UNSAID });
+    picks.at(-1)!.onChoose("0");
+    expect(copied).toEqual([UNSAID]);
+    hide(null);
+    log.dispatch("status.history");
+    expect(picks.at(-1)!.options[0]!.label).toBe("Secret plan is busy.");
+  });
+
   it("takes back what an action's last try failed with when it is tried again", () => {
     const { state, log, cleared } = setup();
     log.attempt("stop:a")("Stop failed: no answer");

@@ -67,6 +67,10 @@
       "types": "./src/state/threadExecution.ts",
       "default": "./src/state/threadExecution.ts"
     },
+    "./state/thread-tags": {
+      "types": "./src/state/threadTags.ts",
+      "default": "./src/state/threadTags.ts"
+    },
     "./state/thread-settled": {
       "types": "./src/state/threadSettled.ts",
       "default": "./src/state/threadSettled.ts"

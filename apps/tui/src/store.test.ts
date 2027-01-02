@@ -768,3 +768,77 @@ describe("a side chat", () => {
     expect(store.getState().shell).toBe(before);
   });
 });
+
+describe("threads the user hides", () => {
+  const all = [
+    { id: "t1", projectId: "p1", updatedAt: "2026-07-01T00:00:00.000Z" },
+    { id: "t2", projectId: "p1", updatedAt: "2026-07-01T00:00:00.000Z" },
+    {
+      id: "aside",
+      projectId: "p1",
+      updatedAt: "2026-07-01T00:00:00.000Z",
+      lineage: { parentThreadId: "t2", relationshipToParent: "fork", sideChat: true },
+    },
+  ];
+  const listing = (...ids: string[]) =>
+    shell(
+      [{ id: "p1", title: "Shop" }],
+      all.filter(({ id }) => ids.includes(id)),
+    );
+  const whole = listing("t1", "t2", "aside");
+  const hiding = (...ids: string[]) => ({ ...listing(...ids), whole });
+  const open = (store: ReturnType<typeof createStore>) => store.getState().selection?.id;
+  function started() {
+    const { client, pushShell, threadSubs } = fakeClient();
+    const store = createStore(client);
+    store.start();
+    return { store, pushShell, threadSubs };
+  }
+
+  it("are left when they are on screen, a side chat with its thread", () => {
+    const { store, pushShell, threadSubs } = started();
+    pushShell(whole);
+    for (const id of ["t2", "aside"]) {
+      store.select({ kind: "thread", id });
+      expect(open(store)).toBe(id);
+      threadSubs.length = 0;
+      pushShell(hiding("t1"));
+      expect(open(store)).toBe("t1");
+      expect(threadSubs).toEqual(["t1"]);
+      pushShell(whole);
+    }
+  });
+
+  it("are left when nobody listed them, once hiding is switched on", () => {
+    const { store, pushShell } = started();
+    pushShell(whole);
+    store.openMade("linked");
+    pushShell(whole);
+    expect(open(store)).toBe("linked");
+    pushShell(hiding("t1"));
+    expect(open(store)).toBe("t1");
+  });
+
+  it("do not stay open when they are made hidden, and a shown one does", () => {
+    const { store, pushShell } = started();
+    pushShell(hiding("t1"));
+    store.openMade("made");
+    pushShell(hiding("t1"));
+    expect(open(store)).toBe("made");
+    store.openMade("t2");
+    pushShell(hiding("t1"));
+    expect(open(store)).toBe("t1");
+  });
+
+  it("are not opened, nor is one nobody can judge", () => {
+    const { store, pushShell } = started();
+    pushShell(hiding("t1"));
+    for (const id of ["t2", "unseen"]) {
+      store.select({ kind: "thread", id });
+      expect(open(store)).toBe("t1");
+      expect(store.getState().status).toBe(
+        "That thread is not shown while tagged threads are hidden.",
+      );
+    }
+  });
+});

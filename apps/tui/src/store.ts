@@ -12,6 +12,7 @@ import {
 import { machineOfProject } from "./clusterClient.ts";
 import type { OrchestrationShellSnapshot, TuiClient, TuiThreadPage } from "./connection.ts";
 import { oneLine, plainLines } from "./format.ts";
+import { mayShow, NOT_SHOWN, wholeShell } from "./host/hiddenThreads.ts";
 import { organizeProjects } from "./host/projectCheckouts.ts";
 import { GitActionFailure, gitActionNeedsCommitMessage } from "./gitActions.logic.ts";
 import {
@@ -466,7 +467,8 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
   ) => {
     const rows = selectable(listed);
     if (unlisted !== null) {
-      if (state.shell?.threads.some((thread) => thread.id === unlisted)) unlisted = null;
+      // One the user hides has come too, and is not kept open.
+      if (wholeShell(state.shell)?.threads.some(({ id }) => id === unlisted)) unlisted = null;
       else if (state.selection?.kind === "thread" && state.selection.id === unlisted) return;
       else unlisted = null;
     }
@@ -622,8 +624,11 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       unsubShell = client.subscribeShell((shell) => {
         const open = state.shell?.threads.find((thread) => thread.id === selectedThreadId());
         // A side chat that is gone leaves the user in its thread.
-        if (open && isSideChat(open) && !shell.threads.some(({ id }) => id === open.id))
+        const has = (threadId: string | null) => shell.threads.some(({ id }) => id === threadId);
+        if (open && isSideChat(open) && !has(open.id) && has(open.lineage.parentThreadId))
           applySelection({ kind: "thread", id: open.lineage.parentThreadId! });
+        // Tags are hidden from now on: a thread on screen that no list has may be one of them.
+        if (shell.whole && !state.shell?.whole) unlisted = null;
         const nextShell = withRead(continueWorkingSince(state.shell, shell), state.detail)!;
         const projectScopeIds = listedScope(nextShell);
         state = {
@@ -693,6 +698,8 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       if (target) applySelection(selectionFromRow(target));
     },
     select: (selection) => {
+      if (selection?.kind === "thread" && !mayShow(state.shell, selection.id))
+        return set({ status: NOT_SHOWN, statusKind: "warning" });
       // A thread opened from outside the list (a worker from the agents panel, a
       // page's link) clears a filter that hides it; the next update would
       // otherwise move the selection to a listed row.

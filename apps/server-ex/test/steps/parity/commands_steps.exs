@@ -344,6 +344,9 @@ defmodule HalC2.Steps.Parity.Commands do
   defp prepare("thread.auto-settle.set", context),
     do: on_thread(context, %{"enabled" => false}, &(&1["autoSettleDisabledAt"] != nil))
 
+  defp prepare("thread.tag.set", context),
+    do: on_thread(context, %{"tag" => "demo", "tagged" => true}, &(&1["tags"] == ["demo"]))
+
   defp prepare("thread.active.reorder", context),
     do: on_thread(context, %{"orderKey" => "c0"}, &(&1["activeOrderKey"] == "c0"))
 
@@ -962,6 +965,7 @@ defmodule HalC2.Steps.Parity.Commands do
     "thread.runtime-mode-updated" => {%{}, %{"runtimeMode" => "approval-required"}},
     "thread.settled" => {%{}, %{"settledOverride" => "settled"}},
     "thread.snoozed" => {%{}, %{"snoozedUntil" => "2026-09-02T12:00:00.000Z"}},
+    "thread.tags-updated" => {%{}, %{"tags" => ["demo"]}},
     "thread.unarchived" =>
       {%{"archivedAt" => "2026-09-01T12:00:00.000Z"}, %{"archivedAt" => nil}},
     "thread.unpinned" =>

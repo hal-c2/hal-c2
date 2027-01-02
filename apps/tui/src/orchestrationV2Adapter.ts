@@ -50,6 +50,7 @@ import { withoutUltrathinkPrefix } from "./models.ts";
 import {
   namedBackgroundTasks,
   onePerWorker,
+  otherTasksOf,
   resumedNotification,
   subagentPreview,
   subagentStop,
@@ -84,6 +85,8 @@ export interface TuiMachine {
   readonly projectOrganization?: boolean;
   /** Its MC can start a fresh session in a thread; absent for this machine, and until it has said. */
   readonly freshSessions?: boolean;
+  /** The tags its settings hide, null for none; absent for this machine, and until it has said. */
+  readonly hiddenTags?: ReadonlyArray<string> | null;
 }
 
 export interface OpenRequest {
@@ -154,6 +157,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     readonly heavyUse?: OrchestrationV2ThreadShell["heavyUse"];
     /** The label of the machine it lives on, when the shell spans several. */
     readonly machine?: string;
+    /** The user's tags: a machine's settings can hide threads by them (`host/hiddenThreads.ts`). */
+    readonly tags?: ReadonlyArray<string>;
   };
 export type TuiProjectShell = OrchestrationShellSnapshot["projects"][number] & {
   /** The label of the machine it is on, when the shell spans several. */
@@ -182,6 +187,11 @@ export type TuiShellSnapshot = Omit<OrchestrationShellSnapshot, "threads" | "pro
     readonly id: TuiThreadShell["id"];
     readonly movedTo: OrchestrationV2ThreadMoveTarget;
   }>;
+  /**
+   * This list with the threads the user hides, which `threads` lacks; absent while no tags are
+   * hidden. Read it through `wholeShell` (`host/hiddenThreads.ts`), never to show something.
+   */
+  readonly whole?: TuiShellSnapshot;
 };
 
 function legacyRunState(
@@ -314,6 +324,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     snoozedUntil: nullableIso(thread.snoozedUntil ?? null),
     snoozedAt: nullableIso(thread.snoozedAt ?? null),
     autoSettleDisabledAt: nullableIso(thread.autoSettleDisabledAt ?? null),
+    ...(thread.tags?.length ? { tags: thread.tags } : {}),
     pinnedAt: nullableIso(thread.pinnedAt ?? null),
     pinOrderKey: thread.pinOrderKey ?? null,
     activeOrderKey: thread.activeOrderKey ?? null,
@@ -419,9 +430,9 @@ export const isSideChat = (thread: {
 }): boolean => thread.lineage?.sideChat === true;
 
 /**
- * A thread's row, saying what a side chat of it asks, and a row for each of its side chats. The
- * MC sends none of those: `sideChats` on their thread's names them, with no more than their title
- * and what they ask. The rest is the thread's until the side chat is read (`asRead`).
+ * A thread's row, and a row for each of its side chats. The MC sends none of those: `sideChats`
+ * on their thread's names them, with no more than their title and what they ask. The rest is the
+ * thread's until the side chat is read (`asRead`).
  */
 export function withSideChats(
   thread: TuiThreadShell,
@@ -465,18 +476,43 @@ export function withSideChats(
       ...(openRequests.length === 0 ? {} : { openRequests }),
       hasActionableProposedPlan: false,
       backgroundLiveness: null,
+      // Its own: what its thread is tagged with hides it too (`visibleThreads`).
+      ...(chat.tags?.length ? { tags: chat.tags } : {}),
       ...(thread.machine === undefined ? {} : { machine: thread.machine }),
     };
   });
-  const asking = chats.flatMap(({ id, openRequests }) =>
-    (openRequests ?? []).map(({ kind }) => ({ threadId: id as string, kind })),
-  );
-  const [request] = [
-    ...asking.filter(({ kind }) => kind === "approval"),
-    ...asking.filter(({ kind }) => kind !== "approval"),
-  ];
-  return [request ? { ...thread, sideChatRequest: request } : thread, ...chats];
+  return [thread, ...chats];
 }
+
+/** Each thread says what a side chat of it among `threads` asks: an approval first. */
+function withSideChatRequests(
+  threads: ReadonlyArray<TuiThreadShell>,
+): ReadonlyArray<TuiThreadShell> {
+  const requests = new Map<string, NonNullable<TuiThreadShell["sideChatRequest"]>>();
+  for (const chat of threads) {
+    const parent = chat.openRequests && isSideChat(chat) ? chat.lineage.parentThreadId : null;
+    if (parent === null) continue;
+    for (const { kind } of chat.openRequests!) {
+      const known = requests.get(parent);
+      if (!known || (kind === "approval" && known.kind !== "approval"))
+        requests.set(parent, { threadId: chat.id, kind });
+    }
+  }
+  if (requests.size === 0) return threads;
+  return threads.map((thread) => {
+    const sideChatRequest = requests.get(thread.id);
+    return sideChatRequest ? { ...thread, sideChatRequest } : thread;
+  });
+}
+
+/**
+ * The rows, each saying what the threads under it among them ask of the user. It is done once, on
+ * the whole list with every thread the user hides left out (`host/hiddenThreads.ts`), so a row
+ * never speaks for a thread that is not shown.
+ */
+export const withWhatIsAsked = (
+  threads: ReadonlyArray<TuiThreadShell>,
+): ReadonlyArray<TuiThreadShell> => withChildRequests(withSideChatRequests(threads));
 
 /** A side chat's row with what its thread says of it, itself while that is what it says already. */
 export function asRead(row: TuiThreadShell, thread: OrchestrationThread): TuiThreadShell {
@@ -525,12 +561,9 @@ export const isOwnThread = (thread: {
  * has one: `childRequest` offers it there. Only an approval or a secret marks that thread as
  * needing the user, since its agent can answer a question; one whose subagent ended is left to
  * the subagent's own thread. The thread's own request comes first, then an approval, a secret
- * and a question. The rows of several machines go through it again once they are together: a
- * subagent can run on another machine than its parent.
+ * and a question. A subagent can run on another machine than its parent.
  */
-export function withChildRequests(
-  threads: ReadonlyArray<TuiThreadShell>,
-): ReadonlyArray<TuiThreadShell> {
+function withChildRequests(threads: ReadonlyArray<TuiThreadShell>): ReadonlyArray<TuiThreadShell> {
   const asking = threads.filter(
     (thread) =>
       isSubagentThread(thread) &&
@@ -562,16 +595,12 @@ export function withChildRequests(
   }
   return threads.map((row) => {
     const child = requests.get(row.id);
-    // Not those it has already: the rows of several machines come through here twice.
-    const ofChildren = (asked.get(row.id) ?? []).filter(
-      ({ id }) => !row.openRequests?.some((known) => known.id === id),
-    );
+    const ofChildren = asked.get(row.id) ?? [];
     const thread =
       ofChildren.length > 0
         ? { ...row, openRequests: [...(row.openRequests ?? []), ...ofChildren] }
         : row;
-    const own = !thread.childRequest && (thread.hasPendingApprovals || thread.hasPendingUserInput);
-    if (!child || own || thread.childRequest?.threadId === child.id) return thread;
+    if (!child || thread.hasPendingApprovals || thread.hasPendingUserInput) return thread;
     const kind = kindOf(child);
     return {
       ...thread,
@@ -600,10 +629,8 @@ export function presentTuiShell(snapshot: OrchestrationV2ShellSnapshot): TuiShel
   return {
     snapshotSequence: snapshot.snapshotSequence,
     projects: snapshot.projects,
-    threads: withChildRequests(
-      sourceThreads.flatMap((thread) =>
-        withSideChats(presentTuiThreadShell(thread), thread.sideChats),
-      ),
+    threads: sourceThreads.flatMap((thread) =>
+      withSideChats(presentTuiThreadShell(thread), thread.sideChats),
     ),
     updatedAt,
     ...(snapshot.settledLeftOut ? { settledLeftOut: snapshot.settledLeftOut } : {}),
@@ -1353,6 +1380,8 @@ export interface TuiSubagent {
   readonly id: string;
   /** The worker's own thread (delegated tasks); null for a provider's in-process subagent. */
   readonly childThreadId: string | null;
+  /** The other tasks it was given in that thread, which news can still be of; absent for none. */
+  readonly otherTaskIds?: ReadonlyArray<string>;
   readonly title: string | null;
   readonly prompt: string;
   readonly driver: string;
@@ -2018,6 +2047,7 @@ export function presentTuiThread(sent: OrchestrationV2ThreadProjection): Orchest
             .map((entry): TuiSubagent => ({
               id: entry.id,
               childThreadId: entry.childThreadId,
+              ...otherTasksOf(entry, projection.subagents),
               title: entry.title,
               prompt: entry.prompt,
               driver: entry.driver,

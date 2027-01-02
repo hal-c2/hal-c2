@@ -14,6 +14,7 @@ import { previewAddressProblem } from "./previewAddress.ts";
 import { isSideChat } from "../../orchestrationV2Adapter.ts";
 import { settledLeftOut } from "../../sidebar.logic.ts";
 import { soleProjectScope } from "../../store.ts";
+import { wholeShell } from "../hiddenThreads.ts";
 import { errorText, payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
 const URL_IN_OUTPUT = /https?:\/\/[^\s"'<>)\]]+/g;
@@ -90,10 +91,11 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
     const state = store.getState();
     const checkouts = checkoutsOf(state.shell?.projects ?? [], current);
     const ids = new Set(checkouts.map((checkout) => checkout.id));
+    // Threads the user hides go with it too.
+    const shell = wholeShell(state.shell);
     const threads =
-      (state.shell?.threads ?? []).filter(
-        (thread) => ids.has(thread.projectId) && !isSideChat(thread),
-      ).length + settledLeftOut(state.shell, (id) => ids.has(id as ProjectId));
+      (shell?.threads ?? []).filter((thread) => ids.has(thread.projectId) && !isSideChat(thread))
+        .length + settledLeftOut(shell, (id) => ids.has(id as ProjectId));
     const several = checkouts.length > 1;
     const clears =
       threads === 0

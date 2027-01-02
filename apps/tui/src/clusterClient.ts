@@ -1,3 +1,4 @@
+import { hiddenTagsOf } from "@hal-c2/client-runtime/state/thread-tags";
 import type { ClusterStatus, TerminalSummary } from "@hal-c2/contracts";
 
 import {
@@ -7,7 +8,6 @@ import {
   type TuiClient,
   type TuiOptions,
 } from "./connection.ts";
-import { withChildRequests } from "./orchestrationV2Adapter.ts";
 
 type Shell = OrchestrationShellSnapshot;
 type ThreadId = Parameters<TuiClient["interrupt"]>[0];
@@ -30,6 +30,8 @@ interface Machine {
   projectOrganization: boolean;
   /** Its MC can start a fresh session in a thread (`capabilities.threadFreshSessions`). */
   freshSessions: boolean;
+  /** The tags its settings hide, null for none; undefined until it has said. */
+  hiddenTags: ReadonlyArray<string> | null | undefined;
 }
 
 /** What a client holds, or follows across a lost connection: this needs no machine in reach. */
@@ -242,6 +244,9 @@ export function makeClusterClient(
     return [...away].map(([id, movedTo]) => ({ id: id as ThreadId, movedTo }));
   };
 
+  const hiddenOn = (machine: Machine | undefined) =>
+    machine?.hiddenTags === undefined ? {} : { hiddenTags: machine.hiddenTags };
+
   const merged = (): Shell | null => {
     if (homeShell === null) return null;
     if (status === null || status.members.length === 0) {
@@ -287,7 +292,7 @@ export function makeClusterClient(
           machineId: id,
         })),
       ),
-      threads: withChildRequests([...threads.values()]),
+      threads: [...threads.values()],
       settledLeftOut: parts.flatMap(({ id, shell }) =>
         (shell.settledLeftOut ?? []).map((left) => ({
           ...left,
@@ -304,6 +309,7 @@ export function makeClusterClient(
           ...(off ? { off } : {}),
           ...(members.get(id)?.projectOrganization ? { projectOrganization: true } : {}),
           ...(members.get(id)?.freshSessions ? { freshSessions: true } : {}),
+          ...hiddenOn(members.get(id)),
         })),
       ],
     };
@@ -363,6 +369,7 @@ export function makeClusterClient(
       connected: false,
       projectOrganization: false,
       freshSessions: false,
+      hiddenTags: undefined,
     };
     members.set(id, machine);
     return machine;
@@ -378,13 +385,23 @@ export function makeClusterClient(
   const reach = (machine: Machine) => {
     const client = connect(machine.id);
     Object.assign(machine, { client, reached: true });
+    const stopSettings = client.subscribeServerSettings((settings) => {
+      const hiddenTags = hiddenTagsOf(settings);
+      if (Bun.deepEquals(hiddenTags, machine.hiddenTags)) return;
+      machine.hiddenTags = hiddenTags;
+      changed();
+    });
     // A client that already has its shell says so while it is being subscribed to.
-    machine.stop = client.subscribeShell((snapshot) => {
+    const stopShell = client.subscribeShell((snapshot) => {
       machine.stopHearsay();
       machine.shell = snapshot;
       machine.stale = !machine.connected;
       changed();
     });
+    machine.stop = () => {
+      stopShell();
+      stopSettings();
+    };
   };
 
   /**

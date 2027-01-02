@@ -7,7 +7,8 @@ defmodule HalC2.SideChatPropTest do
   restart.
 
   After every step each thread's row names its living side chats, each once and oldest
-  first, with what each waits on the user for and no such request as the thread's own; no
+  first, with its own tags (never the thread's), what each waits on the user for and no such
+  request as the thread's own; no
   client is sent a side chat's row; a deleted thread leaves none behind. A side chat tells
   its agent the messages its thread's agent got since it was forked, the newest that fit,
   and never one that is queued or was rewound. Its answer, and only its own, can be brought
@@ -88,6 +89,8 @@ defmodule HalC2.SideChatPropTest do
       {3, {:bring_back, nat()}},
       {3, {:bring_back_starting, nat(), oneof(~w(running queued))}},
       {2, {:mode, oneof([:thread, :side]), nat(), mode()}},
+      {6, {:tag, :side, nat(), oneof(~w(demo work)), frequency([{3, true}, {1, false}])}},
+      {1, {:tag, :thread, nat(), oneof(~w(demo work)), boolean()}},
       {2, {:delete_side, nat()}},
       {1, {:delete_thread, nat(), boolean()}},
       {1, {:restart_shell}}
@@ -97,7 +100,8 @@ defmodule HalC2.SideChatPropTest do
   defp mode, do: oneof(~w(approval-required auto-accept-edits full-access))
 
   # model: threads => %{alive?, runs, waiting: the side chat whose answer waits there, mode};
-  # sides => %{parent, from: the ordinal it was forked at, at, runs: its own, request, mode}.
+  # sides => %{parent, from: the ordinal it was forked at, at, runs: its own, request, mode,
+  # tags: its own}.
   # A run is %{n, ordinal, status, size, acts?}.
 
   defp take({:turn, t, status, size}, k, model) do
@@ -141,7 +145,8 @@ defmodule HalC2.SideChatPropTest do
           at: at(k),
           runs: [],
           request: nil,
-          mode: thread.mode
+          mode: thread.mode,
+          tags: []
         })
 
       true ->
@@ -223,6 +228,29 @@ defmodule HalC2.SideChatPropTest do
 
       put = if kind == :side, do: &put_side/3, else: &put_thread/3
       put.(model, id, %{chat | mode: mode})
+    end
+  end
+
+  # A thread's tags are its own: none of its side chats has them, new or old.
+  defp take({:tag, kind, n, tag, tagged}, k, model) do
+    chats = if kind == :side, do: model.sides, else: living(model.threads)
+
+    if chats == %{} do
+      model
+    else
+      {id, chat} = pick(chats, n)
+
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "thread.tag.set",
+          "commandId" => "tag#{k}",
+          "threadId" => id,
+          "tag" => tag,
+          "tagged" => tagged
+        })
+
+      tags = fn held -> if tagged, do: held ++ ([tag] -- held), else: held -- [tag] end
+      if kind == :side, do: put_side(model, id, Map.update!(chat, :tags, tags)), else: model
     end
   end
 
@@ -319,12 +347,17 @@ defmodule HalC2.SideChatPropTest do
     {"thread", row} = Shell.row(node(), id)
 
     expected =
-      for({side, %{parent: ^id} = s} <- model.sides, do: {s.at, side, List.wrap(s.request)})
+      for(
+        {side, %{parent: ^id} = s} <- model.sides,
+        do: {s.at, side, s.tags, List.wrap(s.request)}
+      )
       |> Enum.sort()
 
     named =
       for s <- row["sideChats"] || [],
-          do: {s["createdAt"], s["threadId"], Enum.map(s["pendingRuntimeRequests"], & &1["id"])}
+          do:
+            {s["createdAt"], s["threadId"], s["tags"] || [],
+             Enum.map(s["pendingRuntimeRequests"], & &1["id"])}
 
     law({step, id, :side_chats}, named, expected) and
       law(

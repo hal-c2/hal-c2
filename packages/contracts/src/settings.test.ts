@@ -1356,3 +1356,15 @@ it("drops the old top-level device keys when decoding an old document", () => {
   expect(decoded.deviceOnboardingCompleted).toBeUndefined();
   expect(decoded.deviceHosts).toBeUndefined();
 });
+
+it("reads the hidden thread tags without the entries that are no tag", () => {
+  const read = (hiddenThreadTags: unknown) =>
+    decodeServerSettings({ hiddenThreadTags, hideTaggedThreads: true, snoozeLimitedThreads: true });
+  const settings = read(["demo", 3, " work ", "", null, "demo"]);
+  expect(settings.hiddenThreadTags).toEqual(["demo", "work"]);
+  expect(settings.hideTaggedThreads).toBe(true);
+  expect(settings.snoozeLimitedThreads).toBe(true);
+  expect(read("demo").hiddenThreadTags).toEqual([]);
+  expect(decodeServerSettings({}).hiddenThreadTags).toEqual([]);
+  expect(decodeServerSettings({}).hideTaggedThreads).toBe(false);
+});

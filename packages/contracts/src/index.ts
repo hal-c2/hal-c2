@@ -57,6 +57,7 @@ export * from "./flow.ts";
 export * from "./mermaid.ts";
 export * from "./rpc.ts";
 export * from "./worktreeSetup.ts";
+export * from "./threadTags.ts";
 export * from "./storage.ts";
 export * from "./plugin.ts";
 export * from "./template.ts";

@@ -43,6 +43,7 @@ import { HEAVY_STOP_ACTION } from "./heavyRuns.ts";
 import type { TuiMode, TuiSize } from "./layoutState.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 import { pullRequestOf } from "./sidebarPullRequest.ts";
+import { mayShow, wholeShell } from "./hiddenThreads.ts";
 import { idFromKey, projectKey, threadKey } from "./sidebarState.ts";
 import type { PickRequest } from "./composerState.ts";
 import type { SideChats } from "./sideChats.ts";
@@ -534,6 +535,17 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     ctx.setMode(ctx.restingMode());
   };
 
+  /** Closes the menu and the overlay of a thread that may not be named any more. */
+  const closeHidden = () => {
+    const { shell } = store.getState();
+    const hidden = (key: string) => !mayShow(shell, idFromKey(key));
+    if (menu?.threadKey && hidden(menu.threadKey)) {
+      closeMenu();
+      ctx.setMode(ctx.restingMode());
+    }
+    if (overlay && hidden(overlay.threadKey)) closeOverlay();
+  };
+
   const runMenuAction = (thread: TuiThreadShell, action: ThreadContextMenuAction) => {
     if (thread.offline && !NEEDS_NO_MACHINE.has(action)) {
       return store.setStatus(
@@ -682,7 +694,8 @@ export function createThreadActions(ctx: ThreadActionsContext) {
    * may; the question says so, and keeping the worktree is its first answer.
    */
   const worktreeOffer = (id: string): (() => void) => {
-    const { shell } = store.getState();
+    // Threads the user hides work in it too.
+    const shell = wholeShell(store.getState().shell);
     const thread = shellThread(id);
     const place = (path: string | null) => path?.replace(/(?<=.)\/+$/, "") ?? null;
     const path = place(thread?.worktreePath ?? null);
@@ -1136,6 +1149,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
   };
 
   return {
+    closeHidden,
     dispatch,
     paletteCommands,
     /** The palette opening over an open menu closes the menu. */

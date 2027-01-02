@@ -113,6 +113,14 @@ import { createPluginCatalog, type PluginCatalogOptions } from "./pluginCatalog.
 import type { PluginPort, PluginStore, TuiPluginsState } from "./plugins.ts";
 import { createPluginParts, NO_PLUGIN_EXTRAS, NO_PLUGIN_TABS } from "./pluginParts.ts";
 import { forgettingDeletedThreads } from "./deletedThreads.ts";
+import {
+  hidingTaggedThreads,
+  mayShow,
+  namingChange,
+  NOT_SHOWN,
+  sayable,
+  wholeShell,
+} from "./hiddenThreads.ts";
 import { leavingOutRemovedProjects } from "./removedProjects.ts";
 import { registerSettingsSections } from "./sections/index.ts";
 import { effectiveScopes } from "./sections/secrets.ts";
@@ -459,12 +467,14 @@ export function createHost(given: HostOptions): Host {
   const options: HostOptions = { ...given, copyToClipboard: copiedImages.copyText };
   const { log } = options;
   const client = forgettingDeletedThreads(
-    withFreshRefs(
-      leavingOutRemovedProjects(
-        explainingRefusals(options.client, (refusal) => statusLog.explain(refusal)),
+    hidingTaggedThreads(
+      withFreshRefs(
+        leavingOutRemovedProjects(
+          explainingRefusals(options.client, (refusal) => statusLog.explain(refusal)),
+        ),
       ),
     ),
-    () => store.getState().shell?.threads ?? [],
+    () => wholeShell(store.getState().shell)?.threads ?? [],
     (threadId) => {
       threadView.forgetThread(threadId);
       composer?.forgetThread(threadId);
@@ -575,6 +585,7 @@ export function createHost(given: HostOptions): Host {
     copy: (text) => options.copyToClipboard?.(text) === true,
     fail: (text) => store.setStatus(text, "error"),
     say: (text, kind) => store.setStatus(text, kind),
+    sayable: (text) => sayable(store.getState().shell, text),
   });
 
   // "reconnecting" is a connection that was up and is lost: the environment is offline.
@@ -739,7 +750,8 @@ export function createHost(given: HostOptions): Host {
     paneWidth: () => paneBeside()?.width ?? null,
     layoutChanged: () => publishLayout(),
     openThread: (threadId, unlisted) =>
-      void dispatch("thread.open", { key: threadKey(threadId), unlisted }),
+      // Not in the list yet only when it was just made here.
+      void dispatch("thread.open", { key: threadKey(threadId), unlisted, made: unlisted }),
     status: (text, kind) => store.setStatus(text, kind),
     attempt: statusLog.attempt,
     menu: (spec) => composer!.pick(spec),
@@ -939,6 +951,10 @@ export function createHost(given: HostOptions): Host {
         : pageFor(next, next.selection?.kind === "thread" ? next.selection.id : null),
     );
   };
+  const publishStatus = () => {
+    const { shell, status, statusKind: kind } = store.getState();
+    state.set("status", { kind, text: sayable(shell, status) } satisfies TuiStatusState);
+  };
   const publish = () => {
     const next = store.getState();
     const prev = last;
@@ -976,7 +992,7 @@ export function createHost(given: HostOptions): Host {
     if (prev?.shell == null && next.shell !== null && welcomes.isFresh()) queueMicrotask(greet);
     if (!prev || prev.status !== next.status || prev.statusKind !== next.statusKind) {
       statusLog.note({ kind: next.statusKind, text: next.status });
-      state.set("status", { kind: next.statusKind, text: next.status } satisfies TuiStatusState);
+      publishStatus();
     }
     if (
       !prev ||
@@ -1090,7 +1106,7 @@ export function createHost(given: HostOptions): Host {
     if (!draft?.projectId) return null;
     const made =
       draft.threadId !== null &&
-      store.getState().shell?.threads.some(({ id }) => id === draft.threadId) === true;
+      wholeShell(store.getState().shell)?.threads.some(({ id }) => id === draft.threadId) === true;
     const listed = draft.hasContent && !made;
     return { draftId: draft.draftId, projectId: draft.projectId, listed };
   };
@@ -1484,6 +1500,7 @@ export function createHost(given: HostOptions): Host {
         title: thread.title,
         wait: threadWait(thread),
       })),
+    mayShowThread: (threadId) => mayShow(store.getState().shell, threadId),
     moreThreads: () => (store.getState().shell?.settledLeftOut?.length ?? 0) > 0,
     currentThreadId: () => {
       const selection = store.getState().selection;
@@ -1922,7 +1939,7 @@ export function createHost(given: HostOptions): Host {
     space.sync();
     addProject.relayout();
     features.sync();
-    state.set("status", { kind: next.statusKind, text: next.status } satisfies TuiStatusState);
+    publishStatus();
   };
 
   const unknownActions = new Set<string>();
@@ -2124,6 +2141,11 @@ export function createHost(given: HostOptions): Host {
       case "thread.open": {
         const key = payloadField(payload, "key");
         if (typeof key !== "string") return true;
+        const made = payloadField(payload, "made") === true;
+        if (!made && !mayShow(store.getState().shell, idFromKey(key))) {
+          store.setStatus(NOT_SHOWN, "warning");
+          return true;
+        }
         const listed = rowsNow().find((row) => row.kind === "thread" && row.id === idFromKey(key));
         const place =
           listed?.kind === "thread" && listed.section === "messages"
@@ -2791,12 +2813,29 @@ export function createHost(given: HostOptions): Host {
     });
     return dispose;
   });
+  /**
+   * Some threads may not be named any more, or may be again (`namingChange`). A page that is open
+   * is drawn afresh. What holds the titles it was opened with is closed: the user who hides a
+   * thread is about to show their screen.
+   */
+  const namesChanged = (change: "less" | "more") => {
+    if (change === "less") {
+      composer!.closeMenu();
+      threadActions.closeHidden();
+    }
+    statusLog.namesChanged();
+    publishStatus();
+    sections!.namesChanged();
+    space.sync();
+  };
   let shellSeen = store.getState().shell;
   const unsubscribe = store.subscribe(() => {
     mcClock.follow(store.getState());
     publish();
     if (store.getState().shell !== shellSeen) {
+      const change = namingChange(shellSeen, store.getState().shell);
       shellSeen = store.getState().shell;
+      if (change !== null) namesChanged(change);
       space.threadsChanged();
     }
     composer!.sync();

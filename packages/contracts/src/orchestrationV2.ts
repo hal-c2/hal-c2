@@ -33,6 +33,7 @@ import {
   SpacePageId,
   ThreadId,
   TrimmedNonEmptyString,
+  TrimmedString,
   TurnItemId,
 } from "./baseSchemas.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
@@ -43,6 +44,7 @@ import {
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import {
   OrchestrationCheckpointFilesTotal,
   ThreadLinkedPullRequest,
@@ -444,6 +446,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
    * (thread.auto-settle.set). Survives manual settle, un-settle and activity.
    */
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  /** The user's tags (thread.tag.set); absent for none, and from an older MC. */
+  tags: Schema.optional(StoredThreadTags),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -1749,6 +1753,7 @@ export const OrchestrationV2DomainEvent = Schema.Union([
       "thread.unpinned",
       "thread.pin-reordered",
       "thread.auto-settle-set",
+      "thread.tags-updated",
       "thread.active-reordered",
       "thread.visited",
       "thread.marked-unread",
@@ -1906,6 +1911,8 @@ export const OrchestrationV2SideChatSummary = Schema.Struct({
   threadId: ThreadId,
   title: Schema.String,
   createdAt: Schema.DateTimeUtc,
+  /** Its own tags, without its thread's; absent for none, and from an older MC. */
+  tags: Schema.optional(StoredThreadTags),
   /** What it waits on the user for, newest first; an answer goes to `threadId`. */
   pendingRuntimeRequests: Schema.Array(OrchestrationV2PendingRuntimeRequestSummary),
 });
@@ -2057,6 +2064,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   /** Set while automatic settlement is off for the thread; omitted by older servers. */
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  /** The user's tags (thread.tag.set); absent for none, and from an older MC. */
+  tags: Schema.optional(StoredThreadTags),
   /**
    * Omitted by servers that predate server-side visited tracking; clients fall
    * back to their local visited state when the field is absent.
@@ -2717,6 +2726,7 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
       "thread.unpinned",
       "thread.pin-reordered",
       "thread.auto-settle-set",
+      "thread.tags-updated",
       "thread.active-reordered",
       "thread.visited",
       "thread.marked-unread",
@@ -2974,6 +2984,25 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     enabled: Schema.Boolean,
+  }),
+  /**
+   * Puts a tag on a thread or takes it off. It is not activity: the thread keeps its
+   * place in the lists. Setting what is already so changes nothing.
+   */
+  Schema.Struct({
+    type: Schema.Literal("thread.tag.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    tag: ThreadTag,
+    tagged: Schema.Literal(true),
+  }),
+  // A tag over today's bounds, as an import or another version can leave, comes off too.
+  Schema.Struct({
+    type: Schema.Literal("thread.tag.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    tag: TrimmedString,
+    tagged: Schema.Literal(false),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.visit"),

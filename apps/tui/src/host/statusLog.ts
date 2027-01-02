@@ -47,6 +47,8 @@ export function createStatusLog(ctx: {
   readonly fail: (text: string) => void;
   /** Sets the status line (never an error: that would pin). */
   readonly say: (text: string, kind: "info" | "success" | "warning") => void;
+  /** A message as it may be read now: it may name a thread the user hides (`sayable`). */
+  readonly sayable: (text: string) => string;
 }) {
   let pinned: string | null = null;
   /** What the last try of an action failed with, by its key (`attempt`). */
@@ -63,7 +65,7 @@ export function createStatusLog(ctx: {
   const publish = () =>
     ctx.state.set(
       "statusError",
-      pinned === null ? null : ({ text: pinned } satisfies TuiStatusErrorState),
+      pinned === null ? null : ({ text: ctx.sayable(pinned) } satisfies TuiStatusErrorState),
     );
 
   const dismiss = (): boolean => {
@@ -107,6 +109,8 @@ export function createStatusLog(ctx: {
       if (!listed) keep(message, explanation);
       unshown = { message, explanation, entry: listed ? null : history[0]! };
     },
+    /** Other threads may be named now: the pinned error is said as it may be. */
+    namesChanged: publish,
     /** The error no longer holds: it is unpinned if it still is, and stays in the history. */
     withdraw,
     /**
@@ -161,15 +165,15 @@ export function createStatusLog(ctx: {
       ctx.pick({
         title: "Status history",
         options: shown.map((entry, index) => ({
-          label: oneLine(entry.text),
-          detail: entry.explained ?? entry.text,
+          label: oneLine(ctx.sayable(entry.text)),
+          detail: ctx.sayable(entry.explained ?? entry.text),
           description: new Date(entry.at).toLocaleTimeString(),
           value: String(index),
         })),
         onChoose: (value) => {
           const entry = shown[Number(value)];
           if (!entry) return;
-          if (ctx.copy(entry.explained ?? entry.text))
+          if (ctx.copy(ctx.sayable(entry.explained ?? entry.text)))
             ctx.say("Error copied to clipboard.", "success");
           else ctx.say("Clipboard unavailable here.", "warning");
         },

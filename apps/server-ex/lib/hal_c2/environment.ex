@@ -89,6 +89,7 @@ defmodule HalC2.Environment do
         "threadPinReorder" => true,
         "threadActiveReorder" => true,
         "threadAutoSettleOptOut" => true,
+        "threadTags" => true,
         "threadVisitedTracking" => true,
         "threadTitleRegeneration" => true,
         "projectCloneTracking" => true,

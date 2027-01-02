@@ -155,6 +155,8 @@ export interface SettingsSection {
   readonly machinesChanged?: () => void;
   /** While open: the cluster was read again, or a machine of it was switched off or on. */
   readonly clusterChanged?: () => void;
+  /** While open, before it is drawn afresh: other threads may be named now (`namingChange`). */
+  readonly namesChanged?: () => void;
 }
 
 /** A painted row of the page in view. */
@@ -705,6 +707,11 @@ export function createSettingsSections(ctx: {
       if (current) publish();
     },
     clusterChanged: () => current?.clusterChanged?.(),
+    /** Other threads may be named now than when the open page was drawn. */
+    namesChanged: () => {
+      current?.namesChanged?.();
+      if (current) publish();
+    },
     commands: (): PaletteCommand[] =>
       [...sections.values()].flatMap((section) => [...(section.commands?.() ?? [])]),
     /** Resolves once every call a section started has landed (tests wait on it). */

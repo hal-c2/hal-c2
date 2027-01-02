@@ -1286,6 +1286,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
    * The destination picker: the ways runs go, then the task's project's threads, on the task's own
    * machine, narrowed by what the user types.
    */
+  const DESTINATION = "Destination";
   const pickDestination = (query: string) => {
     if (!editor) return;
     const open = editor;
@@ -1326,7 +1327,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       });
     }
     pick({
-      title: "Destination",
+      title: DESTINATION,
       filter: { query, set: pickDestination },
       loading: false,
       options,
@@ -1998,6 +1999,10 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   return {
     id: "scheduledTasks",
     machinesChanged: () => load(),
+    // It lists threads by their titles.
+    namesChanged: () => {
+      if (picker?.title === DESTINATION) pickDestination(picker.filter?.query ?? "");
+    },
     commands: () => [
       {
         id: "section.scheduledTasks",

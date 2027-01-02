@@ -620,6 +620,7 @@ export function storageSection(
         tone: running() ? "warning" : "dim",
         run: deleteNow,
       });
+      const hiding = host.store.getState().shell?.whole !== undefined;
       for (const run of lastRun ?? []) {
         if (run.error !== null) {
           items.push({ kind: "note", text: `${run.label}: ${run.error}`, tone: "error" });
@@ -638,7 +639,8 @@ export function storageSection(
               : null;
           items.push({
             kind: "note",
-            text: [entry.outcome, entry.threadTitle || entry.path, size, entry.reason]
+            // Whose folder it was is not said by id, so while threads are hidden none is named.
+            text: [entry.outcome, (!hiding && entry.threadTitle) || entry.path, size, entry.reason]
               .filter((part) => part)
               .join(" · "),
             tone: entry.outcome === "failed" ? "error" : "dim",

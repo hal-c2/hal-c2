@@ -16,6 +16,7 @@ import {
   awaitedSubagentsOf,
   continueWorkingSince,
   presentTuiShell,
+  withWhatIsAsked,
   compactsRun,
   drawnMessageText,
   isOwnThread,
@@ -217,13 +218,15 @@ describe("orchestration V2 TUI presentation", () => {
             }),
       });
     const present = (...children: ReturnType<typeof child>[]) =>
-      presentTuiShell({
-        schemaVersion: 1,
-        snapshotSequence: 1,
-        projects: [project],
-        threads: [shell(), ...children],
-        archivedThreads: [],
-      }).threads[0]!;
+      withWhatIsAsked(
+        presentTuiShell({
+          schemaVersion: 1,
+          snapshotSequence: 1,
+          projects: [project],
+          threads: [shell(), ...children],
+          archivedThreads: [],
+        }).threads,
+      )[0]!;
     expect(
       present(
         child("asks", threadId, "user_input"),
@@ -1258,6 +1261,39 @@ describe("orchestration V2 TUI presentation", () => {
     expect(awaited([agent("a")], "running", wake("settled_only"))).toBe(1);
   });
 
+  it("lists a worker once, and keeps the ids of the other tasks it was given", () => {
+    const task = (id: string, childThreadId: string | null, status = "completed") => ({
+      id,
+      childThreadId,
+      status,
+      origin: "app_owned",
+      driver: "codex",
+      providerInstanceId: "codex",
+      title: id,
+      prompt: "",
+      model: null,
+      result: null,
+      startedAt: null,
+      completedAt: null,
+      updatedAt: now,
+    });
+    const subagents = [
+      task("first", "w"),
+      task("other", "v"),
+      task("second", "w"),
+      task("follow-up", "w", "running"),
+      task("own-1", null),
+      task("own-2", null),
+    ];
+    const shown = presentTuiThread({ ...projection(), subagents } as never) as TuiThreadExtras;
+    expect(shown.subagents!.map(({ id, otherTaskIds }) => [id, otherTaskIds])).toEqual([
+      ["other", undefined],
+      ["follow-up", ["first", "second"]],
+      ["own-1", undefined],
+      ["own-2", undefined],
+    ]);
+  });
+
   describe("a notice's actions", () => {
     const stopNotice = (runStatus: string, title: string | null = null) => {
       const base = projection();
@@ -1500,12 +1536,14 @@ describe("side chats", () => {
     pendingRuntimeRequests: asks,
   });
   const rows = (...sideChats: ReadonlyArray<ReturnType<typeof chat>>) =>
-    presentTuiShell({
-      snapshotSequence: 1,
-      projects: [project],
-      threads: [shell({ sideChats } as never)],
-      archivedThreads: [],
-    } as never).threads;
+    withWhatIsAsked(
+      presentTuiShell({
+        snapshotSequence: 1,
+        projects: [project],
+        threads: [shell({ sideChats } as never)],
+        archivedThreads: [],
+      } as never).threads,
+    );
 
   it("are rows of their own, though the MC only names them on their thread's", () => {
     const [thread, quiet, asking] = rows(chat("a"), chat("b", ask("q", "user_input")));

@@ -99,7 +99,8 @@ defmodule HalC2.Orchestration.SideChat do
 
   @doc """
   What the parent's row says of its side chats (`sideChats`), from their rows as
-  `{id, row}`: enough to list each, and what it waits on the user for. Oldest first,
+  `{id, row}`: enough to list each, its own tags, which a client may hide it by, and what
+  it waits on the user for. Oldest first,
   deleted ones left out.
   """
   @spec listed([{String.t(), map}]) :: [map]
@@ -124,6 +125,7 @@ defmodule HalC2.Orchestration.SideChat do
       "createdAt" => row["createdAt"],
       "pendingRuntimeRequests" => requests
     }
+    |> Map.merge(Map.take(row, ["tags"]))
   end
 
   @doc "The runs a side chat (any fork) started itself: those after the ones it was made with."

@@ -84,6 +84,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
 
   @threads ~w(t1 t2 t3)
   @keys ~w(a0 b0 c0)
+  @tags ~w(demo secret)
   @fake_codex Path.expand("../../test/support/fake_codex.py", __DIR__)
   @active ~w(preparing starting running waiting)
   @wait_ms 10_000
@@ -93,7 +94,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
   @stamped %{m5: -300_000, m30: -30_000, p30: 30_000, p5: 300_000}
   @organization ~w(settledOverride settledAt unsettledAt snoozedUntil snoozedAt pinnedAt
                    pinOrderKey activeOrderKey archivedAt deletedAt autoSettleDisabledAt
-                   lastVisitedAt)
+                   lastVisitedAt tags)
   # Visit times a client can send: long before any run here, and long after.
   @visits %{past: "2020-01-01T00:00:00.000Z", future: "2099-01-01T00:00:00.000Z"}
   @stamps ~w(settledAt unsettledAt snoozedAt pinnedAt archivedAt deletedAt autoSettleDisabledAt)
@@ -189,6 +190,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
       {2, {:call, __MODULE__, :pin_reorder, [tid, key]}},
       {2, {:call, __MODULE__, :active_reorder, [tid, key]}},
       {2, {:call, __MODULE__, :auto_settle_set, [tid, boolean()]}},
+      {3, {:call, __MODULE__, :tag_set, [tid, oneof(@tags), boolean()]}},
       {1, {:call, __MODULE__, :archive, [tid]}},
       {1, {:call, __MODULE__, :unarchive, [tid]}},
       {1, {:call, __MODULE__, :delete, [tid]}},
@@ -415,6 +417,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
           pin_key: nil,
           active_key: nil,
           auto_off: false,
+          tags: [],
           newest: nil,
           ran: false,
           pr: nil,
@@ -479,6 +482,13 @@ defmodule HalC2.ThreadOrganizationPropTest do
 
   defp organized(thread, :unpin, _), do: %{thread | pinned: false, pin_key: nil}
   defp organized(thread, :auto_settle_set, [_, enabled]), do: %{thread | auto_off: not enabled}
+
+  defp organized(thread, :tag_set, [_, tag, tagged]),
+    do: %{
+      thread
+      | tags: if(tagged, do: thread.tags ++ ([tag] -- thread.tags), else: thread.tags -- [tag])
+    }
+
   defp organized(thread, :pin_reorder, [_, key]), do: %{thread | pin_key: key}
   defp organized(thread, :active_reorder, [_, key]), do: %{thread | active_key: key}
 
@@ -808,10 +818,10 @@ defmodule HalC2.ThreadOrganizationPropTest do
         end
       end
 
-    # Arranging the active list and turning auto-settle off and on are not activity:
+    # Arranging the active list, tagging and turning auto-settle off and on are not activity:
     # the thread's last activity time, and so its auto-settle idle clock, stays put.
     checks =
-      if fun in [:active_reorder, :auto_settle_set, :visit, :mark_unread] and applied?,
+      if fun in [:active_reorder, :auto_settle_set, :tag_set, :visit, :mark_unread] and applied?,
         do: [{tid, now[tid].updated_at == before[tid].updated_at} | checks],
         else: checks
 
@@ -942,6 +952,9 @@ defmodule HalC2.ThreadOrganizationPropTest do
     do:
       Enum.any?(Registry.lookup(HalC2.Codex.Registry, tid), fn {pid, _} -> Process.alive?(pid) end)
 
+  # No tags reads the same whether the thread never had one or lost its last.
+  defp untagged(fields), do: Map.update!(fields, "tags", &(&1 || []))
+
   # The real thread's organization against the model: its values, which stamps are
   # set, the stamps the command did not set anew kept from before, and a sidebar row
   # that shows the same.
@@ -962,6 +975,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
     values? =
       real["settledOverride"] == model.override and
         real["snoozedUntil"] == wake_time(model.until) and
+        real["tags"] == model.tags and
         real["pinOrderKey"] == model.pin_key and real["activeOrderKey"] == model.active_key and
         running == model.running and (model.status == :deleted or now.request == model.request)
 
@@ -1108,6 +1122,9 @@ defmodule HalC2.ThreadOrganizationPropTest do
 
   def auto_settle_set(tid, enabled),
     do: organize(tid, "thread.auto-settle.set", %{"enabled" => enabled})
+
+  def tag_set(tid, tag, tagged),
+    do: organize(tid, "thread.tag.set", %{"tag" => tag, "tagged" => tagged})
 
   def archive(tid), do: organize(tid, "thread.archive")
 
@@ -1573,8 +1590,8 @@ defmodule HalC2.ThreadOrganizationPropTest do
           {"thread", row} = HalC2.Projection.row(HalC2.Store.path(), tid, state)
 
           %{
-            fields: Map.new(@organization, &{&1, JS.get(thread, &1)}),
-            row: Map.new(@organization -- ["activeOrderKey"], &{&1, row[&1]}),
+            fields: @organization |> Map.new(&{&1, JS.get(thread, &1)}) |> untagged(),
+            row: (@organization -- ["activeOrderKey"]) |> Map.new(&{&1, row[&1]}) |> untagged(),
             running: Enum.any?(statuses, &(&1 in @active)),
             # The finish a mark as unread reads back to: the row's latest run's, or while
             # a newer one runs, the newest started run's that finished.
