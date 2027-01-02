@@ -230,8 +230,8 @@ Feature: Device hosts
       When the user tests that SSH device host
       Then the test fails stating that Node 22.12 or newer is required for agent-device
 
-    # Upstream #39328: testing a host a second time hid the check still running. Dropped: SSH device hosts
-    # are; a remote machine joins the cluster as an MC of its own.
+    # Upstream #39328: testing a host a second time hid the check still running. SSH device hosts are
+    # dropped; a remote machine joins the cluster as an MC of its own.
     @dropped @desktop
     Scenario: Testing an SSH device host again keeps the running check in view
       Given a connection check of the SSH device host "Mac mini" is still running

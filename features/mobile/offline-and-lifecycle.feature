@@ -302,7 +302,7 @@ Feature: Staying useful through backgrounding and bad connections
       | the phone shows cached messages while it catches up    | Syncing messages...  |
 
   # Upstream #37076: a syncing label came and went above the composer on every thread opened, and
-  # moved the composer each time.
+  # moved the composer each time. Moves the passing "Syncing messages..." status above to the thread's header.
   @backlog @mobile
   Scenario Outline: Opening a thread that catches up <how> does not move the composer
     Given the phone shows cached messages of "Fix checkout"

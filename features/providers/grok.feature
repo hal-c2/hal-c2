@@ -1,4 +1,5 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/23586
 #   https://github.com/pingdotgg/t3code/pull/37917
 #   https://github.com/pingdotgg/t3code/pull/39623
 #   https://github.com/pingdotgg/t3code/pull/37335
@@ -545,18 +546,19 @@ Feature: Grok
     Then the Grok process and every process it started are ended
     And the next message starts a fresh Grok process on the same conversation
 
-  # Upstream #36422: Grok queues follow-ups without interrupting the current command.
+  # Upstream #36422: Grok takes follow-ups without interrupting the current command.
+  # Upstream #37335: a steer joins the running turn, where #36422 still queued it.
   @backlog @shared
   Scenario Outline: A message sent while a Grok turn is open does not end Grok's background work
     Given a Grok turn that <state>
     When the user steers the thread with a new message
     Then <outcome>
-    And Grok's session and its background work carry on into the new turn
+    And Grok's session and its background work carry on
 
     Examples:
       | state                                     | outcome                                           |
-      | is still answering                        | the message queues until the answer is finished   |
-      | is running a foreground command           | the message queues and the command keeps running  |
+      | is still answering                        | Grok takes the message into the running turn      |
+      | is running a foreground command           | Grok takes the message and the command keeps running |
       | has answered and waits on background work | Grok is not asked to cancel anything              |
 
   # Upstream #37335: a queued message could not be sent into a running Grok turn, only after it or after Stop.
@@ -568,6 +570,17 @@ Feature: Grok
     Then Grok receives the message and the picture in the running turn
     And the command keeps running to its end
     And the first queued message still waits for the turn to end
+
+  # Upstream #23586: an agent that answered the load late left its thread without model controls until a restart.
+  # Only Grok starts before it has answered (acp-registry.feature, "The first prompt waits until the
+  # agent has answered the session load").
+  @backlog @shared
+  Scenario: A Grok that answers a session load late still gets its model and mode choices
+    Given Grok replayed a session's history and the session was treated as loaded before Grok answered
+    When Grok answers the load with its models and modes
+    Then the thread offers those models and modes
+    And the user can switch the model without restarting the session
+    But a model or mode the user chose before the late answer is kept
 
   Scenario: A Grok failure that is not a usage limit shows Grok's own message and code
     When Grok refuses a message with an error that is not its rate-limit error

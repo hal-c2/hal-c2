@@ -1011,6 +1011,8 @@ Feature: The HAL-C2 MCP server agents receive
     And the agent can then use the tools that access allows
 
   # Upstream #32764: an agent signed in from outside a thread was offered tools that could only refuse it.
+  # Changes the last step of the passing "An agent outside any thread is told which tools need a thread
+  # and how to list threads" (mcp-thread-tools.feature), where those tools are listed and say they need one.
   @backlog @mc
   Scenario: An agent outside HAL-C2 is offered only the tools it can use
     Given an agent outside HAL-C2 has access to the MC's MCP address and works in no thread

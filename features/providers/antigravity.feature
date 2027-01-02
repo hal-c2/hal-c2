@@ -1368,11 +1368,16 @@ Feature: Antigravity
   # Upstream #38864: newer releases title the call "Run mcp_…_html_render", which was not recognised.
   # Upstream #19796: a published page reported as "Running html_render" was hidden.
   @backlog
-  Scenario: An HTML page Antigravity publishes shows in the thread
+  Scenario Outline: An HTML page Antigravity publishes shows in the thread
     When Antigravity publishes an HTML page in the thread
-    And Antigravity reports the call only as "Running html_render"
+    And Antigravity reports the call only as "<title>"
     Then the page shows in the thread as a published page
     And a publish that failed shows no page
+
+    Examples:
+      | title                      |
+      | Running html_render        |
+      | Run mcp_hal-c2_html_render |
 
   # Upstream #38898: the page was published, but its result came wrapped in the terminal's output.
   @backlog
@@ -1432,15 +1437,11 @@ Feature: Antigravity
 
   # Upstream #39165: Antigravity 1.5 takes a message into a running turn; steering used to stop its commands and subagents.
   @backlog @shared
-  Scenario Outline: Steering an Antigravity <version> turn <effect> its running work
-    Given an Antigravity <version> turn has a command and a subagent running
+  Scenario: Steering an Antigravity 1.5 turn keeps its running work
+    Given an Antigravity 1.5 turn has a command and a subagent running
     When the user steers the turn with "use the new API"
-    Then <outcome>
-
-    Examples:
-      | version | effect | outcome                                                                         |
-      | 1.5     | keeps  | the command and the subagent run on and the same turn answers "use the new API" |
-      | 1.4     | stops  | the running turn is interrupted and "use the new API" runs next                 |
+    Then the command and the subagent run on
+    And the same turn answers "use the new API"
 
   # Upstream #28629: the runtime ended quota and provider errors as ordinary replies; the turn
   # now fails on what Antigravity recorded, never on the reply's wording.

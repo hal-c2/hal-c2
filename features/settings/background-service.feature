@@ -98,15 +98,6 @@ Feature: Background activity and the background service
       Then the MC keeps the computer awake through startup and execution
 
     # Upstream #39490: holding off idle as well kept screen lockers from locking the screen on Linux.
-    # Likely already implemented: apps/server-ex/lib/hal_c2/keep_awake.ex holds off only sleep while
-    # someone is at the screen.
-    @backlog @mc
-    Scenario: The screen still locks and turns off while agents work on Linux
-      Given the user is logged in at the screen of a Linux computer
-      When an agent works there for longer than the screen's idle time
-      Then the computer does not sleep
-      But its screen locks and turns off as the user set it to
-
     # Linux: a hold on `idle` tells the desktop that somebody is there, and hypridle and
     # swayidle then never lock the screen. A hold on `sleep` leaves the screen alone.
     @mc

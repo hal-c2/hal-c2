@@ -206,8 +206,8 @@ Feature: Reviewing working tree and branch changes
   # Upstream #37835: spaces at the ends of a file's name were cut off when its full contents were asked for.
   @mc @shared @backlog @priority-low
   Scenario Outline: A file whose name <how> a space can be expanded
-    Given "<file>" changed in <review>
-    When the user expands "<file>"
+    Given <file> changed in <review>
+    When the user expands <file>
     Then the old and new contents of exactly that file are shown
 
     Examples:

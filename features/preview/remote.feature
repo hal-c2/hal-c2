@@ -141,7 +141,7 @@ Feature: Preview across MCs and devices
   # Upstream #38045: the phone opens the page on the phone, over the connection it already has.
   # Upstream #37948: the desktop opens another machine's localhost at its own address, never one of its own servers.
   # Upstream #37947: the environment carries each connection over the client's own connection to it, on every connection mode.
-  @backlog @desktop @mobile @priority-low
+  @backlog @mc @desktop @mobile @priority-low
   Scenario: A client with no MC of its own forwards a dev server's port itself
     Given the client is connected to an MC on another machine and its own machine runs no MC
     And a dev server on that machine listens on port 3000 for that machine only
@@ -172,7 +172,7 @@ Feature: Preview across MCs and devices
 
   # Upstream #37947: the environment marks a refused port, so a proxy's failure is not mistaken for it.
   # Upstream #38045: a port nothing listens on is told apart from a machine out of reach.
-  @backlog @desktop @mobile
+  @backlog @mc @desktop @mobile
   Scenario Outline: A forwarded page that cannot load says what is in the way
     Given a client opens "http://localhost:5199" for a thread on "cups"
     And <situation>
@@ -183,6 +183,21 @@ Feature: Preview across MCs and devices
       | situation                                | message                                         |
       | "cups" cannot be reached                 | Not connected to cups                           |
       | nothing listens on port 5199 on "cups"   | Nothing is listening on port 5199 on cups       |
+
+  # Upstream #39035: the phone said it was not connected when the server was only too old to forward the page.
+  @backlog @mobile @priority-low
+  Scenario: A dev server page on an MC too old to forward it asks for an update
+    Given the phone is connected to "Build box", whose version cannot forward a dev server
+    When the user opens a dev server of "Build box" on the phone
+    Then the page says to update HAL-C2 on "Build box"
+    And it does not say that the phone is disconnected or that nothing listens on the port
+
+  # Upstream #39415: the phone kept offering pages of a machine whose owner had turned this off.
+  @backlog @mobile @priority-low
+  Scenario: The phone does not offer local pages of a machine that does not allow them
+    Given reaching local servers from other machines is turned off on "Build box"
+    When the user looks at a dev server of "Build box" on the phone
+    Then the phone does not offer to open its page on this device
 
   # Until then a forward through an MC on another machine would listen on that machine.
   @desktop
@@ -308,8 +323,9 @@ Feature: Preview across MCs and devices
       And the system browser opens "/cart" on the address the desktop's MC forwards to the dev server
 
     # Upstream #39393: only the app's own browser tabs reached a server on another machine; a database
-    # client or curl could not. HAL-C2's MC refuses a port no tab of the thread names ("Only a dev server
-    # a thread has a tab for is forwarded"); asking for the forward by hand has to become a second way in.
+    # client or curl could not. This relaxes one row of the passing "Only a dev server a thread has a tab for
+    # is forwarded": a port no tab names is still refused to a page or an agent, and forwarded when the user
+    # asks for it by hand. Its other two rows, the MC's and the cluster's own ports, hold for both.
     @backlog @mc @desktop
     Scenario Outline: The user forwards a port of the thread's machine to this one
       When the user asks to forward <port> of the second MC's machine from <place>
@@ -321,6 +337,31 @@ Feature: Preview across MCs and devices
         | port                       | place                            |
         | the listed dev server 3000 | the thread's list of servers     |
         | port 5432, typed by number | the command palette              |
+
+    # The boundary of #39393 on HAL-C2: a second MC's port would hand out its API and the cluster's would
+    # hand out the cluster, whoever asks.
+    @backlog @mc @priority-high
+    Scenario Outline: A port that belongs to HAL-C2 is never forwarded by hand
+      When the user asks to forward <port> of the second MC's machine, typed by number
+      Then the request is refused, saying the port belongs to HAL-C2
+      And nothing listens for it on this machine
+
+      Examples:
+        | port                     |
+        | the second MC's own port |
+        | the cluster's port       |
+
+    # Upstream #39393: a forward reaches whatever listens on the machine, so it takes the access a terminal takes.
+    @backlog @mc @priority-high
+    Scenario Outline: Forwarding by hand takes terminal access to the machine
+      Given a client that may read threads on the second MC but not use its terminals
+      When it asks to <request>
+      Then the request is refused and no forward is opened or closed
+
+      Examples:
+        | request                                        |
+        | forward port 5432 of the second MC's machine   |
+        | stop a forward of that machine's port          |
 
     # Upstream #39393: a forward made by hand holds a port here until it is stopped.
     @backlog @mc @desktop
@@ -334,7 +375,7 @@ Feature: Preview across MCs and devices
 
     # Upstream #39415: anyone who could operate a terminal reached every local port of the host, and its
     # owner could not turn that off.
-    @backlog @mc @desktop @mobile
+    @backlog @mc @desktop
     Scenario: A machine's owner stops other machines from reaching its local servers
       Given the client's MC forwards port 3000 for a thread on the second MC
       When the user turns off reaching local servers from other machines on the second MC
@@ -342,11 +383,4 @@ Feature: Preview across MCs and devices
       And clients no longer offer to forward a port of that machine or to open its local pages
       When the user turns it on again
       Then port 3000 can be forwarded again
-
-    # Upstream #39035: the phone said it was not connected when the server was only too old to forward the page.
-    @backlog @mobile @priority-low
-    Scenario: A dev server page on an MC too old to forward it asks for an update
-      Given the phone is connected to "Build box", whose version cannot forward a dev server
-      When the user opens a dev server of "Build box" on the phone
-      Then the page says to update HAL-C2 on "Build box"
-      And it does not say that the phone is disconnected or that nothing listens on the port
+      But a client that may not change who has access to the second MC cannot turn it on or off

@@ -329,33 +329,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | user@evil.com.ghe.com/o/n |
 
   # Upstream #39480: gh hands the enterprise token to any host it is asked about but github.com.
-  @backlog @mc @priority-high
-  Scenario Outline: The GitHub Enterprise token is sent only to the host it is for
-    Given "GH_HOST" is "github.acme.com" and "<variable>" is set for the MC
-    When a client looks up a repository on "github.other.com"
-    Then no request to "github.other.com" carries that token
-    And a host the user signed in to with the GitHub CLI still gets its own token
-
-    Examples:
-      | variable                |
-      | GH_ENTERPRISE_TOKEN     |
-      | GITHUB_ENTERPRISE_TOKEN |
-
-  # Upstream #39522: glab before 1.131 sends the token in its environment to whatever host a command
-  # names.
-  @backlog @mc @priority-high
-  Scenario Outline: The GitLab token is sent only to GitLab's default host
-    Given "<variable>" is set for the MC and "GITLAB_HOST" is not
-    When a client looks up a repository on "gitlab.other.com", or a link to one is previewed
-    Then no request to "gitlab.other.com" carries that token
-    And a host the user signed in to with the GitLab CLI still gets its own token
-
-    Examples:
-      | variable            |
-      | GITLAB_TOKEN        |
-      | GITLAB_ACCESS_TOKEN |
-      | OAUTH_TOKEN         |
-
+  # Upstream #39522: glab before 1.131 sends the token in its environment to whatever host a command names.
   # hal-c2#3894: the lookup sent GH_ENTERPRISE_TOKEN or GITLAB_TOKEN to whichever server it named.
   @mc @priority-high
   Scenario Outline: A repository lookup on another server is not given the environment's token

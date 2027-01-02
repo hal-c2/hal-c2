@@ -1055,7 +1055,7 @@ Feature: Delegating tasks to subagents
       | names a model the provider does not advertise              | model_unavailable    | Model nope is not advertised by provider codex. Advertised models: gpt-6-luna, gpt-5.5. |
 
   # Upstream #39247: agents were refused models that the model picker offers for their folder.
-  @backlog @mc
+  @backlog @mc @plugin-opencode
   Scenario: An agent can delegate to a model only its project defines
     Given the project of "parent" defines the OpenCode model "uni/medium-local" in its own configuration
     When the agent in "parent" looks up the models it can delegate to

@@ -1088,7 +1088,7 @@ Feature: Agents working with threads through MCP tools
     And no thread is created
 
   # Upstream #39247: a launch is checked against the folder its thread will work in.
-  @backlog @mc
+  @backlog @mc @plugin-opencode
   Scenario: A launched thread may use a model only its own project defines
     Given the project "demo" defines the OpenCode model "uni/medium-local" in its own configuration
     When the agent of "caller" launches a thread in "demo" on "uni/medium-local"

@@ -3,7 +3,6 @@
 #   https://github.com/pingdotgg/t3code/pull/39733
 #   https://github.com/pingdotgg/t3code/pull/39028
 #   https://github.com/pingdotgg/t3code/pull/39238
-#   https://github.com/pingdotgg/t3code/pull/23586
 #   https://github.com/pingdotgg/t3code/pull/39151
 #   https://github.com/pingdotgg/t3code/pull/39147
 #   https://github.com/pingdotgg/t3code/pull/38989
@@ -945,8 +944,8 @@ Feature: ACP registry agents
 
     Examples:
       | links           | outcome                                            |
-      | now links       | the installed command of the package runs the agent |
-      | still links not | preparing fails saying the install did not work    |
+      | links           | the installed command of the package runs the agent |
+      | does not link   | preparing fails saying the install did not work    |
 
   Scenario: An executable override that cannot be found is explained
     Given the instance of "acme" has the executable override "my-acme"
@@ -1383,15 +1382,6 @@ Feature: ACP registry agents
     When two seconds pass without another replayed update
     Then the session is treated as loaded and the turn starts
     And updates of other sessions and keep-alive chunks do not count as activity
-
-  # Upstream #23586: an agent that answered the load late left its thread without model controls until a restart.
-  @backlog @shared
-  Scenario: An agent that answers a session load late still gets its model and mode choices
-    Given "acme" replayed a session's history and the session was treated as loaded before "acme" answered
-    When "acme" answers the load with its models and modes
-    Then the thread offers those models and modes
-    And the user can switch the model without restarting the session
-    But a model or mode the user chose before the late answer is kept
 
   @backlog
   Scenario: A session load that never settles fails after 90 seconds

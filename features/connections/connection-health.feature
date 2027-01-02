@@ -685,7 +685,7 @@ Feature: Connection health
     Then its credential, cached data and drafts are cleared
 
   # Upstream #38980: the notice kept asking to pair again with a connection the user no longer had.
-  @backlog @desktop @priority-low
+  @backlog @desktop @mobile @priority-low
   Scenario: Removing an environment withdraws its notice to pair again
     Given the user is told to pair "Build box" again because its permissions changed
     When the user removes "Build box" from this device

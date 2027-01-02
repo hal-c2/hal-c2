@@ -3,8 +3,6 @@
 #   https://github.com/pingdotgg/t3code/pull/38926
 #   https://github.com/pingdotgg/t3code/pull/39554
 #   https://github.com/pingdotgg/t3code/pull/37638
-#   https://github.com/pingdotgg/t3code/pull/38854
-#   https://github.com/pingdotgg/t3code/pull/38294
 #   https://github.com/pingdotgg/t3code/pull/35768
 #   https://github.com/pingdotgg/t3code/pull/33214
 #   https://github.com/pingdotgg/t3code/pull/33389
@@ -686,14 +684,6 @@ Feature: Threads that work on or link pull requests
     When the user rests the pointer on that link
     Then a card shows "acme/shop" #42, its state, its title, its author and when it was opened
 
-  # Upstream #38294: a pull request link had a card and an issue link showed only its address.
-  @backlog @desktop
-  Scenario: Hovering an issue link shows what it points to
-    Given a message in "Tax work" mentions "https://github.com/acme/shop/issues/51"
-    When the user rests the pointer on the issue link
-    Then a card shows "acme/shop" #51 with its state, title and author
-    And an issue that cannot be read shows its address instead
-
   @desktop
   Scenario: A pull request link that cannot be read shows the address
     Given a message in "Tax work" mentions "https://github.com/acme/shop/pull/42"
@@ -713,21 +703,6 @@ Feature: Threads that work on or link pull requests
     And the MC cannot read pull request 42
     When the user clicks that link
     Then the browser opens "https://github.com/acme/shop/pull/42"
-
-  # Upstream #38854: a Linear issue link in a reply opened the browser while a GitHub one opened
-  # beside the thread. A passing scenario below still sends issue numbers to the browser.
-  @backlog @desktop @mobile
-  Scenario Outline: An issue link opens in HAL-C2 when the project's tracker holds it
-    Given the project of "Tax work" gets its issues from <tracker>
-    And a reply in "Tax work" links to <link>
-    When the user opens the issue link
-    Then <outcome>
-
-    Examples:
-      | tracker                    | link                                        | outcome                                   |
-      | "acme/shop" on GitHub      | issue 51 of "acme/shop"                     | the issue opens in HAL-C2 beside the thread |
-      | the Linear team "SHOP"     | "https://linear.app/acme/issue/SHOP-18/tax" | the issue opens in HAL-C2 beside the thread |
-      | "acme/shop" on GitHub      | "https://linear.app/acme/issue/SHOP-18/tax" | the browser opens the link                |
 
   # Upstream #24738: the phone opened a pull request link in the app only for a project cloned
   # from that exact repository, so a mirror's link went to the GitHub app.

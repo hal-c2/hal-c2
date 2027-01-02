@@ -117,7 +117,8 @@ Feature: Scheduled tasks
       Then the task has run once
       And it has no next run
 
-    # Upstream #37991: finished one-time tasks piled up in the scheduled tasks list for good.
+    # Upstream #37991: finished one-time tasks piled up in the scheduled tasks list for good. The passing
+    # scenario above keeps the finished task in the list with no next run; this takes it out.
     @mc @shared @backlog
     Scenario Outline: A one-time task leaves the list once its turn has completed
       Given a task "Release notes" that runs once on Friday at 15:00

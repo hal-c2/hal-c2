@@ -108,11 +108,11 @@ Feature: Environment themes and the desktop shell theme
     # per-file (316,384 bytes) and total published theme size limits from that cap.
     # Dropped: the clients are QML and a terminal, and none of them can apply CSS (#3981).
     @dropped @mc @priority-low
-    Scenario: A published theme may include up to 50,000 characters of custom CSS
-      Given a theme definition carries up to 50,000 characters of custom CSS
+    Scenario: A published theme may include up to 100,000 characters of custom CSS
+      Given a theme definition carries up to 100,000 characters of custom CSS
       When the MC validates and publishes that theme
       Then the theme is accepted within the expanded per-file and total published size caps
-      And a theme whose custom CSS exceeds 50,000 characters is rejected
+      And a theme whose custom CSS exceeds 100,000 characters is rejected
 
     # Upstream #39217: valid CSS was refused when a string held an escaped quote or "/*".
     # Dropped: the clients are QML and a terminal, and none of them can apply CSS (#3981).

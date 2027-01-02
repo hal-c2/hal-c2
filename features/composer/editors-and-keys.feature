@@ -1292,8 +1292,8 @@ Feature: Editing the draft
 
   # Upstream #26172: Linux middle-click paste ignored gtk-enable-primary-paste across composer, terminal and preview.
   @backlog @desktop
-  Scenario: Middle-click paste on Linux follows gtk-enable-primary-paste
-    Given the user runs HAL-C2 on Linux with "gtk-enable-primary-paste" turned off
+  Scenario: Middle-click paste on GNOME follows gtk-enable-primary-paste
+    Given the user runs HAL-C2 on GNOME with "gtk-enable-primary-paste" turned off
     When the user middle-clicks in the composer, terminal or a preview page after selecting text
     Then the primary selection is not pasted
 

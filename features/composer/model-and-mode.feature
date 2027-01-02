@@ -793,7 +793,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     And the thread's model is not changed to another one
 
   # Upstream #37528: the next message went out on the default model when Pi or an ACP agent left the chosen one out for a moment.
-  @backlog @desktop @plugin-pi @plugin-acp-registry @priority-high
+  @backlog @desktop @priority-high
   Scenario Outline: A model missing from <provider>'s list for a moment is still the one that runs
     Given the thread runs on <provider> with a model and high effort the user chose
     And <provider>'s latest list leaves that model out
@@ -801,10 +801,15 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     Then the message asks for the chosen model with high effort, not the default one
     And once the model is listed again it is no longer marked unavailable
 
+    @plugin-pi
     Examples:
-      | provider           |
-      | Pi                 |
-      | an ACP agent       |
+      | provider |
+      | Pi       |
+
+    @plugin-acp-registry
+    Examples:
+      | provider     |
+      | an ACP agent |
 
   @backlog @desktop @priority-low
   Scenario: Several models are chosen for a new thread with Shift

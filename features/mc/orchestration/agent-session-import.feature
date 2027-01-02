@@ -423,7 +423,7 @@ Feature: Importing history from agents already used on this machine
     And the result says it was truncated
 
   # Upstream #37478: empty Claude homes used up the scan's budget, and a large home's folders were read in no order.
-  @backlog @mc @priority-low
+  @backlog @mc @priority-low @plugin-claude
   Scenario: Recent Claude sessions are found in a large home beside small ones
     Given one Claude home holds more project folders than its share of the scan, and two other Claude homes are empty
     When a client scans for agent sessions

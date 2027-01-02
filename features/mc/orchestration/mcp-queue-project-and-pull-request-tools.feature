@@ -548,6 +548,37 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
       | no remote                             | not listed |
       | a remote on a host the MC cannot read | not listed |
 
+  # These tools act with the MC's own sign-in for the host, which can do more than the agent's user asked
+  # of it, so the limits are the MC's to keep. The limits are HAL-C2's; upstream #26751 states none.
+  @backlog @mc @priority-high
+  Scenario Outline: Who may change a pull request through the MC
+    Given an agent that <access>
+    When it asks the MC to <change> of its project's repository
+    Then the request is refused, saying why
+    And nothing changes on the host
+
+    Examples:
+      | access                                                  | change                                     |
+      | runs in read-only mode                                  | merge a pull request                       |
+      | runs in plan mode                                       | open a pull request                        |
+      | belongs to a turn that has ended                        | close a pull request                       |
+      | is outside HAL-C2 and was not given pull request access | post a review on a pull request            |
+      | is outside HAL-C2 and was not given pull request access | run the failing checks of a pull request again |
+
+  @backlog @mc @priority-high
+  Scenario Outline: An agent changes only pull requests of its own project's repositories
+    Given the agent's project has the remote "acme/app"
+    When the agent asks the MC to <change>
+    Then the request is refused, naming the repositories it may change
+    And nothing changes in "other/repo"
+
+    Examples:
+      | change                                               |
+      | merge "other/repo#7"                                 |
+      | merge "other/repo#7" with its stack                  |
+      | comment on "other/repo#7"                            |
+      | run the failing checks of "other/repo#7" again       |
+
   # Upstream #26752: agents read failing CI by the check's name, without looking up run ids.
   @backlog @mc
   Scenario: An agent reads the logs of a pull request's failing checks
@@ -629,7 +660,7 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
 
   # Upstream #39422: the handoff ended the agent's session while its own call was open, and the thread
   # read as waiting on that call for good.
-  @backlog @mc @shared
+  @backlog @mc @shared @plugin-antigravity
   Scenario: A handoff by an ACP agent does not leave the thread waiting on the handoff
     Given "caller" runs on Antigravity
     When the agent of "caller" hands off to a worktree on new branch "feature/x" without a continuation prompt

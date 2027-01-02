@@ -572,7 +572,7 @@ Feature: Checkpoints, diffs and rewinding
       | thread "t2" ran turns in the worktree of "t1" before moving elsewhere  |
 
   # Upstream #31874: a thread whose subagents had finished could no longer restore its own files.
-  @backlog @mc @shared
+  @backlog @mc
   Scenario: Restoring files is allowed once the thread's own subagents have finished
     Given "t1" delegated work to subagents in its worktree and all of it has finished
     When the user rewinds "t1" to run 1 restoring files

@@ -701,10 +701,19 @@ Feature: Usage
     Then the preview model's tokens are priced at the rate of "<priced>"
     And none of them count as unpriced
 
+    @plugin-pi
+    Examples:
+      | provider | shown                     | priced          |
+      | Pi       | anthropic/claude-opus-4-6 | claude-opus-4-6 |
+
+    @plugin-cursor
+    Examples:
+      | provider | shown              | priced        |
+      | Cursor   | gpt-5.1-codex-high | gpt-5.1-codex |
+
+    @plugin-antigravity
     Examples:
       | provider    | shown                       | priced                 |
-      | Pi          | anthropic/claude-opus-4-6   | claude-opus-4-6        |
-      | Cursor      | gpt-5.1-codex-high          | gpt-5.1-codex          |
       | Antigravity | gemini-3-flash-preview-high | gemini-3-flash-preview |
 
   # Upstream #23963: model price mappings that would loop are rejected before saving.

@@ -247,6 +247,8 @@ Feature: Side chats beside a thread
     And the draft keeps the image
 
   # Upstream #38350: an image, file or reference had to be taken off before "/side" was accepted.
+  # Replaces "A side chat question carries no attachments" above, which the TUI passes today, once a
+  # client carries this.
   @shared @backlog
   Scenario: A side chat question carries the draft's attachments and references
     Given the draft of "Plan billing" holds "/side what is this?", an image and a file reference

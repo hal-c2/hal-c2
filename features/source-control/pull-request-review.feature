@@ -2542,17 +2542,13 @@ Feature: Reviewing a pull request
     And says the host withheld part of it
 
   # Upstream #37007: a file whose diff GitHub leaves out for its size opened to an empty body.
+  # GitLab's has its own scenario below (#37898).
   @mc @desktop @mobile @backlog
-  Scenario Outline: A file whose diff the host left out for its size says so
-    Given <host> left the diff of "dist/app.min.js" out of pull request 42 because it is too large
+  Scenario: A file whose diff GitHub left out for its size says so and can be loaded
+    Given GitHub left the diff of "dist/app.min.js" out of pull request 42 because it is too large
     When the user opens "dist/app.min.js" in its code
     Then the file says its diff is too large to display
-    And <loading>
-
-    Examples:
-      | host   | loading                                              |
-      | GitHub | the user can load that one file's diff in its place  |
-      | GitLab | no way to load it is offered                         |
+    And the user can load that one file's diff in its place
 
   # Upstream #37007: one line of a minified file could be millions of characters long.
   @mc @desktop @mobile @backlog @priority-low
@@ -2929,7 +2925,6 @@ Feature: Reviewing a pull request
       | edit it                       |
       | load more replies of its thread |
 
-  # Upstream #32707: GitHub comments or reviews past ten pages count as cut short, not only review threads.
   @mc
   Scenario Outline: A very long conversation is cut short and says so
     Given a pull request on <host> whose conversation runs to more than ten full pages
@@ -2946,6 +2941,19 @@ Feature: Reviewing a pull request
     Examples: Hosts the MC has no provider for yet
       | host      |
       | Bitbucket |
+
+  # Upstream #32707: only cut review threads were reported; a pull request with 1,100 comments read as complete.
+  @backlog @mc
+  Scenario Outline: A GitHub conversation with more <kind> than are read says it was cut short
+    Given a pull request on GitHub with more than a thousand <kind> and no review threads
+    When the user opens its conversation
+    Then the <kind> read so far are shown
+    And the conversation says it was cut short
+
+    Examples:
+      | kind     |
+      | comments |
+      | reviews  |
 
   @mc
   Scenario: A dismissed review says why it was dismissed

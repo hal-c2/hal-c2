@@ -1440,7 +1440,7 @@ Feature: Codex
     When the user <change>
     Then the running turn and its subagents go on
     And the next turn Codex starts for the goal is on the standard tier
-    And a Codex too old to take the change still gets the message
+    And a Codex too old to take the change keeps its turn, and a message sent with the change still reaches it
 
     Examples:
       | change                                                 |

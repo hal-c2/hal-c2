@@ -769,7 +769,7 @@ Feature: Device hub on an MC
 
   # Upstream #38954: without a Java runtime the listing of virtual devices failed first, and a tablet
   # on the USB cable was never looked for.
-  @mc @desktop @backlog
+  @mc @backlog
   Scenario: A connected Android device is listed when virtual devices cannot be read first
     Given an Android tablet is connected by USB and the Android tools cannot list virtual devices
     When the device list is read for the first time

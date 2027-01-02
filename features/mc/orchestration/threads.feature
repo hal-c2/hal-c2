@@ -131,7 +131,7 @@ Feature: Thread lifecycle in the orchestration engine
     And its title can be regenerated
 
   # Upstream #37364: threads that had copied another thread's title mark stayed on "Regenerating…" for good.
-  @backlog @mc @shared @priority-low
+  @backlog @mc @priority-low
   Scenario: A title mark that no title job will clear is gone after the MC starts
     Given the stored thread "t1" is marked as regenerating its title and no title job for it is waiting or running
     When the MC starts

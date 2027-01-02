@@ -215,7 +215,7 @@ Feature: Forking a thread and merging work back
     And the fork transfer is consumed as portable context
 
   # Upstream #29239: Codex can fork at a finished turn while a later one runs, so its forks keep the native conversation.
-  @backlog @mc
+  @backlog @mc @plugin-codex
   Scenario: A finished Codex turn is forked natively while a later turn runs
     Given "t1" finished run 1 on "codex" and is working on run 2
     And "f1" is a fork of "t1" at run 1
@@ -224,7 +224,7 @@ Feature: Forking a thread and merging work back
     And run 2 of "t1" is not disturbed
 
   # Upstream #29239: a busy Codex thread without a native turn to fork at keeps the transcript.
-  @backlog @mc
+  @backlog @mc @plugin-codex
   Scenario Outline: A busy Codex thread with no native turn to fork at is forked from its transcript
     Given "f1" is a fork of "t1" on "codex" at a finished run, and "t1" is working on a later run
     And <obstacle>

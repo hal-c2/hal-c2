@@ -274,15 +274,20 @@ Feature: Runs and turns
   # that the turn could not start.
   @backlog @mc @shared
   Scenario Outline: A provider CLI refused access to the project folder says how to grant it
-    Given the <provider> CLI exits with code 1 as it starts, printing "Operation not permitted (EPERM)"
+    Given on macOS the <provider> CLI exits with code 1 as it starts, printing "Operation not permitted (EPERM)"
     When the user sends a message on <provider>
     Then the turn fails saying the CLI exited with code 1
     And it says to allow access under System Settings > Privacy & Security > Files and Folders
     And what the CLI printed is in the MC's log and not in the message
 
+    @plugin-claude
     Examples:
       | provider |
       | Claude   |
+
+    @plugin-codex
+    Examples:
+      | provider |
       | Codex    |
 
   # Upstream #16303: known reasons a provider refused a turn were hidden behind a generic failure.

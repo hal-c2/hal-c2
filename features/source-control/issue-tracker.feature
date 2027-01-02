@@ -1,4 +1,6 @@
 # Sources:
+#   https://github.com/pingdotgg/t3code/pull/38854
+#   https://github.com/pingdotgg/t3code/pull/38294
 #   https://github.com/pingdotgg/t3code/pull/38799
 #   https://github.com/pingdotgg/t3code/pull/39809
 #   https://github.com/pingdotgg/t3code/pull/39738
@@ -303,16 +305,8 @@ Feature: Issue tracker
       When the user opens #7
       Then its body and buttons are shown under the list of issues
 
-    # Upstream #38256: the Issues page showed every project's issues at once.
-    @mc @desktop @backlog
-    Scenario: The queue can be narrowed to one project
-      Given "issue-tracker" follows "acme/api" and "acme/web", each with a project on the MC
-      When the user narrows the queue to the project "api"
-      Then only issues of "acme/api" are listed
-      And the queue is still narrowed to "api" when the user comes back to it
-      And a chosen project the client can no longer see is named as unavailable, not dropped
-
-    # Upstream #38799: the list showed one project or all; the choice of one became a set to hide.
+    # Upstream #38256: the Issues page showed every project's issues at once; one could then be chosen.
+    # Upstream #38799: the choice of one project became a set of projects to hide.
     @mc @desktop @backlog
     Scenario: The user hides the projects whose issues they do not want to see
       Given "issue-tracker" follows "acme/api", "acme/web" and "acme/docs", each with a project on the MC
@@ -809,6 +803,28 @@ Feature: Issue tracker
         | place                              | where               |
         | a message in a thread of "api"     | beside the thread   |
         | the text of a pull request         | on the Issues page  |
+
+    # Upstream #38854: a Linear issue link in a reply opened the browser while a GitHub one opened beside the
+    # thread.
+    @desktop @mobile @backlog
+    Scenario Outline: A Linear issue link opens in HAL-C2 when the project's issues come from that team
+      Given the project of "Tax work" gets its issues from <tracker>
+      And a reply in "Tax work" links to "https://linear.app/acme/issue/SHOP-18/tax"
+      When the user opens the issue link
+      Then <outcome>
+
+      Examples:
+        | tracker                | outcome                                     |
+        | the Linear team "SHOP" | the issue opens in HAL-C2 beside the thread |
+        | "acme/shop" on GitHub  | the browser opens the link                  |
+
+    # Upstream #38294: a pull request link had a card and an issue link showed only its address.
+    @backlog @desktop
+    Scenario: Hovering an issue link shows what it points to
+      Given a message in "Tax work" mentions "https://github.com/acme/shop/issues/51"
+      When the user rests the pointer on the issue link
+      Then a card shows "acme/shop" #51 with its state, title and author
+      And an issue that cannot be read shows its address instead
 
     # Upstream #37040: a bare number is asked of the host, which numbers issues and pull requests together.
     @desktop @mobile @backlog

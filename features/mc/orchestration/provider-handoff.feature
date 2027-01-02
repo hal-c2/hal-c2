@@ -396,7 +396,7 @@ Feature: Changing model and provider mid-thread
   # Upstream #37941: a message stopped or refused before the provider took it reached the next turn as
   # text only, so the agent said it saw no image.
   # Upstream #38241: the same images were lost when the next turn had to begin a new Claude session.
-  @mc @shared @backlog @priority-high
+  @mc @backlog @priority-high
   Scenario Outline: An image on a message the provider never took goes with the next one
     Given the user sent "What is in this picture?" with an image to "t1" and the turn ended before the provider took it
     And <session>
