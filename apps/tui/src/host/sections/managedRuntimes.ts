@@ -110,8 +110,7 @@ export function managedRuntimes(
     },
     rows: ({ instanceId }: RuntimeOwner): SectionItem[] => {
       const runtime = runtimes.get(instanceId);
-      const state = runtime?.state;
-      if (!runtime || !state) return [];
+      if (!runtime) return [];
       const row = (id: string, label: string, value: string, run: () => void): SectionItem => ({
         kind: "row",
         id,
@@ -119,6 +118,16 @@ export function managedRuntimes(
         value: allowed() ? value : `${value} · This session may not change it`,
         ...(allowed() && !runtime.asking ? { run } : {}),
       });
+      const { state } = runtime;
+      // The MC checks what is stored itself, so an install need not wait for its first word.
+      if (state === null) {
+        const value = runtime.asking ? "Asking…" : "Checking the Antigravity runtime";
+        return [
+          row("runtime-install", "Install the runtime", value, () =>
+            ask(runtime, "provider.install.start", { instanceId }),
+          ),
+        ];
+      }
       const { installedVersion: installed, operationId, version } = state;
       if (RUNNING[state.phase]) {
         return [

@@ -1,3 +1,5 @@
+import type { ProviderAuthState } from "@hal-c2/contracts";
+
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
 import { managedRuntimes } from "./managedRuntimes.ts";
 import { providerEntries, referenceText, secretSourceRows } from "./providerEntries.ts";
@@ -48,6 +50,7 @@ interface WireProvider {
   readonly driver: string;
   readonly displayName?: string;
   readonly enabled?: boolean;
+  readonly installed?: boolean;
   /** The runtime's reading of the provider: "warning" keeps a signed-in account signed in. */
   readonly status?: string;
   readonly auth?: {
@@ -206,7 +209,7 @@ export function providersSection(host: SectionHost): SettingsSection {
    * A terminal opens the addresses it shows, so one that is no web address is not shown.
    */
   const signInText = (
-    account: "OpenAI" | "Cursor",
+    account: "OpenAI" | "Cursor" | "Google",
     state: {
       readonly phase?: string;
       readonly message?: string | null;
@@ -260,12 +263,7 @@ export function providersSection(host: SectionHost): SettingsSection {
               record.id = state.flowId ?? record.id;
               record.over = ["succeeded", "failed", "cancelled"].includes(state.phase ?? "");
               signIn = signInText("OpenAI", state) ?? signIn;
-              flow =
-                state.flowId &&
-                (state.phase === "waiting" || state.phase === "verifying") &&
-                state.interaction?.type === "browser"
-                  ? { id: state.flowId, paste: state.interaction.acceptsCallback === true }
-                  : null;
+              flow = flowOf(state);
               // Signed in: the page shows the account, not Connect.
               if (state.phase === "succeeded") load();
               host.refresh();
@@ -289,8 +287,16 @@ export function providersSection(host: SectionHost): SettingsSection {
     );
   };
 
-  /** Signs in to Cursor: the sign-in's own stream tells how it goes, a rejected account in the MC's words. */
-  const connectCursor = (provider: WireProvider) => {
+  /** The running sign-in as the pasted address needs it; null when it takes none. */
+  const flowOf = (state: ProviderAuthState): typeof flow =>
+    state.flowId &&
+    (state.phase === "waiting" || state.phase === "verifying") &&
+    state.interaction?.type === "browser"
+      ? { id: state.flowId, paste: state.interaction.acceptsCallback === true }
+      : null;
+
+  /** Signs in to Cursor or Antigravity: the sign-in's own stream tells how it goes, a rejected account in the MC's words. */
+  const connect = (provider: WireProvider, account: "Cursor" | "Google") => {
     stopSignIn?.();
     const at = visit;
     const mine = ++attempt;
@@ -298,7 +304,8 @@ export function providersSection(host: SectionHost): SettingsSection {
     stopSignIn =
       client.subscribeProviderAuth?.(provider.instanceId, (state) => {
         if (!current()) return;
-        signIn = signInText("Cursor", state) ?? signIn;
+        signIn = signInText(account, state) ?? signIn;
+        flow = flowOf(state);
         // Signed in or turned away: the page shows the account the MC kept, if any.
         if (state.phase === "succeeded" || state.phase === "failed") load();
         host.refresh();
@@ -705,6 +712,40 @@ export function providersSection(host: SectionHost): SettingsSection {
         ),
     );
 
+  /** The way to finish a browser sign-in whose last page could not reach the MC, while one waits. */
+  const pasteRow = (provider: WireProvider): SectionItem[] =>
+    flow?.paste
+      ? [
+          {
+            kind: "row",
+            id: "paste-callback",
+            label: "Paste the final address",
+            value: "when its page did not load",
+            run: () =>
+              host.ask({ label: "Final address", placeholder: "http://localhost:…" }, (typed) =>
+                pasteCallback(provider, typed),
+              ),
+          },
+        ]
+      : [];
+
+  const signOut = (provider: WireProvider) => {
+    const at = visit;
+    const name = provider.displayName ?? provider.instanceId;
+    host.confirm(`Sign out of ${name}? Its sessions stop. Threads are kept.`, () => {
+      void host.track(
+        client.mcCall("provider.auth.logout", { instanceId: provider.instanceId }).then(
+          () => {
+            if (visit === at) signIn = null;
+            host.status(`Signed out of ${name}.`, "success");
+            load();
+          },
+          (cause) => host.status(`Could not sign out of ${name}: ${errorText(cause)}`, "error"),
+        ),
+      );
+    });
+  };
+
   /**
    * Codex's ChatGPT account: the email (hidden until asked for), connecting one through
    * HAL-C2, and, for a connected account that is signed out, falling back to the Codex
@@ -746,20 +787,38 @@ export function providersSection(host: SectionHost): SettingsSection {
         run: () => useCodexCliLogin(provider),
       });
     }
-    if (flow?.paste && !signedIn) {
-      rows.push({
-        kind: "row",
-        id: "paste-callback",
-        label: "Paste the final address",
-        value: "when its page did not load",
-        run: () =>
-          host.ask({ label: "Final address", placeholder: "http://localhost:…" }, (typed) =>
-            pasteCallback(provider, typed),
-          ),
-      });
-    }
+    if (!signedIn) rows.push(...pasteRow(provider));
     if (signIn !== null) rows.push({ kind: "note", text: signIn.message, tone: signIn.tone });
     return rows;
+  };
+
+  /** Antigravity's account: a Google sign-in, or for an instance with an API key a connection. */
+  const antigravityAccountRows = (provider: WireProvider): SectionItem[] => {
+    if (provider.enabled === false || provider.installed === false) return [];
+    const { status, type, label } = provider.auth ?? {};
+    const usesKey = type === "gemini-api-key" || type === "agent-platform";
+    const signedIn = status === "authenticated";
+    return [
+      signedIn
+        ? {
+            kind: "row",
+            id: "sign-out",
+            label: "Sign out",
+            value: "",
+            run: () => signOut(provider),
+          }
+        : {
+            kind: "row",
+            id: "connect-antigravity",
+            label: usesKey ? "Connect" : "Sign in to Antigravity",
+            value: usesKey ? `with ${label ?? "its API key"}` : "",
+            run: () => connect(provider, "Google"),
+          },
+      ...(signedIn ? [] : pasteRow(provider)),
+      ...(signIn === null
+        ? []
+        : [{ kind: "note" as const, text: signIn.message, tone: signIn.tone }]),
+    ];
   };
 
   return {
@@ -889,7 +948,7 @@ export function providersSection(host: SectionHost): SettingsSection {
             id: "connect-cursor",
             label: "Sign in to Cursor",
             value: "",
-            run: () => connectCursor(provider),
+            run: () => connect(provider, "Cursor"),
           });
         }
         if (signIn !== null) items.push({ kind: "note", text: signIn.message, tone: signIn.tone });
@@ -903,6 +962,7 @@ export function providersSection(host: SectionHost): SettingsSection {
       });
       items.push(...runtimes.rows(provider), ...runtimes.failure(provider));
       if (provider.driver === "codex") items.push(...codexAccountRows(provider, config));
+      if (provider.driver === "antigravity") items.push(...antigravityAccountRows(provider));
       if (fields.length === 0) {
         items.push({ kind: "note", text: "This provider declares no settings." });
       }
