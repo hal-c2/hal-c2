@@ -82,6 +82,10 @@ The model list comes from your Antigravity account and can differ from other
 Antigravity apps. A resumed thread keeps its selected model. If access to that
 model ends, select another available model before continuing.
 
+From Antigravity 1.4 on, a model's thinking levels are its effort in the message box, each model
+with its own levels and default. They are read with the account's models, so refresh the models
+once if none show.
+
 Use Antigravity's native `/plan` command for planning. HAL-C2's separate Plan mode
 is unavailable. Tool approvals follow [Permission modes](./permission-modes.md).
 Questions with fixed choices still need one of the offered answers, even in
