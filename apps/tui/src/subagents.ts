@@ -101,6 +101,37 @@ export function resumedNotification(
   };
 }
 
+/** The MC's result for a subagent that ended without one. */
+const PLACEHOLDER = /^Child task ended with status\b/i;
+
+/** The most of a report that is read: a preview is a few lines of its start. */
+const PREVIEW_START = 2_000;
+
+/** A code span, kept for what it holds, or an image or link, whose address may hold parentheses. */
+const SPAN_OR_LINK =
+  /`([^`\n]*)`|!\[\]\([^()\s]*\)|!?\[([^\]]+)\]\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\)/g;
+
+/**
+ * What a subagent reported, for a preview: its words on one line, an image as its description
+ * and a link as its label. Empty when it reported nothing of its own.
+ */
+export function subagentPreview(report: string | null | undefined): string {
+  const start =
+    report
+      ?.trim()
+      .slice(0, PREVIEW_START)
+      .replace(/[\uD800-\uDBFF]$/, "") ?? "";
+  if (PLACEHOLDER.test(start)) return "";
+  const labels = (text: string) =>
+    text.replace(SPAN_OR_LINK, (_, code?: string, label?: string) => code ?? label ?? "");
+  // A linked image is a link in a link's label.
+  const words = /\[!\[/.test(start) ? labels(labels(start)) : labels(start);
+  return words
+    .replace(/^[ \t]*[-*][ \t]+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /** What a stop asks for: the run of its own thread, or the one task of the provider's run. */
 export type SubagentStop =
   | { readonly kind: "thread"; readonly threadId: string }

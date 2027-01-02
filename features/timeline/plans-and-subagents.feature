@@ -345,7 +345,7 @@ Feature: Plans and subagents
 
   # Upstream #31888: an unfinished task list update in the timeline looked like a running
   # tool, though the tools it was waiting on were shown below it.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A task list update in the timeline does not look like running work
     Given the agent updated its task list with "Write tests" in progress and then started a command
     When the user looks at the timeline
@@ -546,7 +546,7 @@ Feature: Plans and subagents
 
   # Upstream #30391: a preview cut at 280 characters could keep half an emoji, and the hover card
   # always showed the preview's end.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A long subagent preview is cut before an emoji, not through it
     Given a subagent that reported 300 characters of progress with an emoji at the 280th
     When the user reads the subagent's preview
@@ -1347,7 +1347,7 @@ Feature: Plans and subagents
 
   # Upstream #28446: a background command's label showed the shell wrapper with the script
   # squashed onto one line.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A background command is named without its shell wrapper
     Given Codex runs '/bin/zsh -lc "bun test cart"' as a background command
     When the user looks at the running command
@@ -1377,7 +1377,7 @@ Feature: Plans and subagents
     When it is listed as pending background work
     Then the label is a clean display name
 
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A subagent is described with its status, model, account and workspace
     Given a thread has delegated to subagents
     When the user opens the subagent list or a subagent card
@@ -1407,7 +1407,7 @@ Feature: Plans and subagents
     Then the parent thread is listed in it
     And choosing the parent opens it while "work" can be reached
 
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A subagent's finish notification looks like its card
     Given a delegated task finished
     When the notification appears in the parent thread
@@ -1421,7 +1421,7 @@ Feature: Plans and subagents
     Then the subagent shows that model instead of "Not reported"
     And a known model is kept when a later update leaves the model out
 
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario Outline: A subagent's details show the effort and speed it was started with
     Given a subagent ran on a model with the saved effort "<effort>" and speed "<speed>"
     When the user looks at the subagent's details
@@ -1435,7 +1435,7 @@ Feature: Plans and subagents
 
   # Upstream #15710: a provider's own subagent showed the model's default effort when none was
   # saved or reported; it now shows none, and ignores a report for another model.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A subagent whose effort nobody stated shows none
     Given a provider's own subagent runs with no saved effort
     And its provider reports no effort for the model it runs on
@@ -1458,7 +1458,7 @@ Feature: Plans and subagents
     Then that subagent reads as stopped
     And the Claude run, the other subagent and the thread's queued work keep going
 
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @mc @plugin-claude @priority-low
+  @shared @backlog-desktop @backlog-mobile @mc @plugin-claude @priority-low
   Scenario: A Claude subagent's details show the effort it really runs at
     Given a Claude thread runs at high effort
     When Claude starts a subagent on a model alias such as "opus"
@@ -1572,7 +1572,7 @@ Feature: Plans and subagents
     And the user can answer it from there
     And answering resumes the subagent and clears the notice from the parent
 
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Expanding the lineage keeps the workspace options
     Given a thread with dozens of previous agents
     When the user expands the previous agents or asks to see more
@@ -1610,7 +1610,7 @@ Feature: Plans and subagents
 
   # Upstream #29637: one-line subagent result previews in the timeline kept stray punctuation from
   # Markdown images ("!screenshot") and links whose URLs contained parentheses ("docs)").
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: Subagent timeline previews strip Markdown image markers and links with parenthesised URLs
     Given a subagent's result contains a Markdown image or a Markdown link whose URL contains parentheses
     When the timeline shows the one-line subagent preview

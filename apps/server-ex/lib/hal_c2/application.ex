@@ -159,6 +159,7 @@ defmodule HalC2.Application do
       # Pages that are project files follow them, from what changed while it was stopped.
       HalC2.Space.Files,
       HalC2.ProjectClones,
+      HalC2.Templates,
       HalC2.Preview,
       # Dev servers on another MC, reached from this machine's browser.
       HalC2.PreviewForward,

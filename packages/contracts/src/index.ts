@@ -60,5 +60,6 @@ export * from "./worktreeSetup.ts";
 export * from "./threadTags.ts";
 export * from "./storage.ts";
 export * from "./plugin.ts";
+export * from "./template.ts";
 export * from "./slack.ts";
 export * from "./aws.ts";

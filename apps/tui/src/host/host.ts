@@ -1230,6 +1230,7 @@ export function createHost(given: HostOptions): Host {
     interruptibleRun: (threadId) => client.interruptibleRun(ThreadId.make(threadId)),
     stopWithoutRun: (threadId) => client.stopWithoutRun(ThreadId.make(threadId)),
     stopSubagent: (threadId, ...rest) => client.stopSubagent(ThreadId.make(threadId), ...rest),
+    accountName: (instanceId) => composer?.accountName(instanceId) ?? null,
     mayOperate,
     track,
   });
@@ -1557,8 +1558,16 @@ export function createHost(given: HostOptions): Host {
       return { width, maxRows: Math.max(4, maxRows) };
     },
     setOpen: (open) => setMode(open ? "project" : restingMode()),
-    // The new project opens on a new-thread draft.
-    openDraft: (projectId) => dispatch("thread.new", { projectKey: projectKey(projectId) }),
+    // The new project opens on a new-thread draft (pre-filled when created from a template).
+    openDraft: (projectId, initialPrompt) => {
+      if (initialPrompt && initialPrompt.length > 0 && composer?.draft()?.hasContent) {
+        dispatch("newThread.cancel");
+      }
+      dispatch("thread.new", { projectKey: projectKey(projectId) });
+      if (initialPrompt && initialPrompt.length > 0) {
+        dispatch("composer.text.set", { text: initialPrompt });
+      }
+    },
     publish: (next) => state.set("addProject", next),
   });
   // The cluster: status in settings, invite / join / remove / switch off from the palette.
@@ -2070,7 +2079,10 @@ export function createHost(given: HostOptions): Host {
       threadView.dispatch(action, payload)
     )
       return true;
-    if (composer!.dispatch(action, payload)) return true;
+    if (composer!.dispatch(action, payload)) {
+      if (action === "composer.providers.changed") agents.accountsChanged();
+      return true;
+    }
     if (threadActions.dispatch(action, payload)) return true;
     // ↑/↓ walk the approvals only while the prompt is empty (then they edit it).
     if (

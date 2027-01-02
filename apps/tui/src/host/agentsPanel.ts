@@ -2,7 +2,8 @@ import { isOrchestrationV2WorkActive } from "@hal-c2/contracts";
 import type { PropertyMap } from "opentui-qml";
 
 import type { OrchestrationThread } from "../connection.ts";
-import { effortName } from "../controls.ts";
+import { effortName, speedMarker } from "../controls.ts";
+import { pathLine } from "../controlCharacters.ts";
 import type { TuiSubagent, TuiThreadExtras } from "../orchestrationV2Adapter.ts";
 import type { Store, StoreState } from "../store.ts";
 import {
@@ -12,6 +13,7 @@ import {
   type AgentBlock,
   type TuiAgentsState,
   type AgentEfforts,
+  type AgentWorkspace,
 } from "./agentsState.ts";
 import type { PickRequest } from "./composerState.ts";
 
@@ -55,6 +57,8 @@ export function createAgentsPanel(deps: {
   readonly stopWithoutRun: (threadId: string) => Promise<void>;
   /** Stop one subagent of a provider's run, and nothing else (`subagent.stop`). */
   readonly stopSubagent: (threadId: string, runId: string, subagentId: string) => Promise<void>;
+  /** What the user calls the account an instance is, when its provider has several. */
+  readonly accountName: (instanceId: string) => string | null;
   /** Whether this client may change the thread; a client that may not is offered no stop. */
   readonly mayOperate: () => Promise<boolean>;
   /** The run of a thread an interrupt would stop now, or null when it has none. */
@@ -83,28 +87,47 @@ export function createAgentsPanel(deps: {
       ),
     );
 
-  /** Read live from the thread list: a task's worktree branch is renamed once the task is known. */
-  const branches = (shell: StoreState["shell"]): ReadonlyMap<string, string> => {
+  /**
+   * Where each worker works that has a checkout of its own. The MC's record says which folder
+   * that is; one without (its worktree is still being made, or it is older) is known by its
+   * thread's branch alone. The branch is read live from the thread list: a task's worktree
+   * branch is renamed once the task is known.
+   */
+  const workspaces = (
+    agents: ReadonlyArray<TuiSubagent>,
+    { shell, detail }: StoreState,
+  ): ReadonlyMap<string, AgentWorkspace> => {
     const threads = shell?.threads ?? [];
-    const parent = store.getState().detail?.id;
-    const own = threads.find((thread) => thread.id === parent)?.branch ?? null;
+    const own = threads.find((thread) => thread.id === detail?.id)?.branch ?? null;
+    const parentPath = detail?.worktreePath ?? null;
+    const apart = ({ childThreadId, checkout }: TuiSubagent): AgentWorkspace | null => {
+      if (checkout && checkout.worktreePath === parentPath) return null;
+      const listed = threads.find((thread) => thread.id === childThreadId)?.branch ?? null;
+      const branch = checkout ? (listed ?? checkout.branch) : listed === own ? null : listed;
+      if (branch) return { branch, label: `⎇ ${branch}` };
+      if (!checkout) return null;
+      const folder = checkout.worktreePath?.split(/[\\/]/).findLast((part) => part !== "");
+      return { branch, label: folder ? `in ${pathLine(folder)}` : "in the project's folder" };
+    };
     return new Map(
-      threads.flatMap((thread) =>
-        thread.branch && thread.branch !== own
-          ? [[thread.id as string, thread.branch] as const]
-          : [],
-      ),
+      agents.flatMap((agent) => {
+        const workspace = apart(agent);
+        return workspace ? [[agent.id, workspace] as const] : [];
+      }),
     );
   };
 
-  /** The effort of each worker's own thread, with the model it was chosen for. */
+  /** The effort and speed of each worker's own thread, with the model they were chosen for. */
   const efforts = (shell: StoreState["shell"]): AgentEfforts =>
     new Map(
       (shell?.threads ?? []).flatMap((thread) => {
-        const effort = effortName(thread.modelSelection);
-        return effort === null
+        const { modelSelection } = thread;
+        const effort = [effortName(modelSelection), speedMarker(modelSelection)]
+          .filter(Boolean)
+          .join(" ");
+        return effort === ""
           ? []
-          : [[thread.id as string, { model: thread.modelSelection.model, effort }] as const];
+          : [[thread.id as string, { model: modelSelection.model, effort }] as const];
       }),
     );
 
@@ -125,7 +148,8 @@ export function createAgentsPanel(deps: {
     const built = buildTuiAgentsState({
       agents,
       blocks: blocks(shell),
-      branches: branches(shell),
+      workspaces: workspaces(agents, store.getState()),
+      accountName: deps.accountName,
       efforts: efforts(shell),
       selectedId,
       nowMs: deps.nowMs(),
@@ -350,6 +374,8 @@ export function createAgentsPanel(deps: {
   return {
     dispatch,
     publish,
+    /** The accounts changed, or what they are called. */
+    accountsChanged: publishAgents,
     /** The panel was resized: its rows clip and window to the new size. */
     resize: () => {
       const size = JSON.stringify(deps.size());

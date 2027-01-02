@@ -380,6 +380,7 @@ defmodule HalC2.Rpc do
   def handle("review.getCommitLink", input), do: HalC2.Review.commit_link(input)
   def handle("pullRequests." <> method, input), do: HalC2.PullRequests.handle(method, input)
   def handle("plugins." <> method, input), do: HalC2.Plugins.handle(method, input)
+  def handle("templates." <> method, input), do: HalC2.Templates.handle(method, input)
 
   # Settings → MCP connectors: each project's own `.mcp.json`, read only for a
   # trusted project (`HalC2.Mcp.ProjectConfig.status/2`), never with a value.
@@ -665,6 +666,7 @@ defmodule HalC2.Rpc do
     slack.status slack.manifest integrations.aws.status space.list space.files.list space.page.exportMarkdown space.page.history
     space.page.version space.image.providers space.presence.update mermaid.render
     flow.nodeTypes flow.run.value flow.mermaid speech.backends mcpConnectors.projectConfigs
+    templates.list templates.file
   )
   @pull_request_writes ~w(
     runAction update comment updateComment submitReview replyToThread setThreadResolution
@@ -711,6 +713,14 @@ defmodule HalC2.Rpc do
   def required_scopes("plugins." <> method, _payload)
       when method in ~w(rescan enable disable restart compile install),
       do: ["access:write", "terminal:operate"]
+
+  def required_scopes("templates." <> method, _payload)
+      when method in ~w(rescan install uninstall),
+      do: ["access:write", "terminal:operate"]
+
+  # Scaffolding an app writes a new repo, registers a workspace root, and may run mise setup.
+  def required_scopes("templates.createApp", _payload),
+    do: ["orchestration:operate", "terminal:operate", "source-control:write"]
 
   def required_scopes("server." <> method, _payload)
       when method in ~w(updateServer updateServerWithProgress reclaimStoreSpace),

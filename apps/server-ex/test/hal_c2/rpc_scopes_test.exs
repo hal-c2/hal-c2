@@ -99,6 +99,21 @@ defmodule HalC2.RpcScopesTest do
              ["orchestration:operate", "source-control:write"]
   end
 
+  test "app template catalog reads need orchestration:read, installs need access:write + terminal:operate, and createApp needs source-control:write" do
+    assert Rpc.required_scopes("templates.list", %{}) == ["orchestration:read"]
+    assert Rpc.required_scopes("templates.file", %{}) == ["orchestration:read"]
+
+    for method <- ~w(templates.rescan templates.install templates.uninstall) do
+      assert Rpc.required_scopes(method, %{}) == ["access:write", "terminal:operate"]
+    end
+
+    assert Rpc.required_scopes("templates.createApp", %{
+             "templateId" => "desktop-app",
+             "name" => "demo"
+           }) ==
+             ["orchestration:operate", "terminal:operate", "source-control:write"]
+  end
+
   # A new instance names a driver to run, as a settings write adding one does.
   test "adding a provider instance needs terminal:operate" do
     assert {:error,

@@ -22,6 +22,12 @@ export function clipCells(source: string, width: number): string {
   return fitted;
 }
 
+/** The start of `text`, at most `length` long and never ending inside a character; "…" where cut. */
+export function startOf(text: string, length: number): string {
+  const cut = graphemes.segment(text).containing(length);
+  return cut === undefined ? text : `${text.slice(0, cut.index)}…`;
+}
+
 /**
  * One line cut into rows of `width` display columns with nothing lost, for output that is read
  * verbatim (`wrapCells` breaks prose at its spaces). Past `maxRows` rows it ends in an ellipsis.

@@ -362,6 +362,8 @@ const HOME_ON_PURPOSE: Partial<Record<keyof TuiClient, string>> = {
   cloneRepository: ADDS_HERE,
   createProject: ADDS_HERE,
   createNewProject: ADDS_HERE,
+  listTemplates: ADDS_HERE,
+  createAppFromTemplate: ADDS_HERE,
   subscribeConnection: PAIRED_MC,
   retryNow: PAIRED_MC,
   subscribeCluster: PAIRED_MC,

@@ -44,6 +44,7 @@ const panelWith = (agent: TuiSubagent) => {
     interrupt: async () => {},
     stopWithoutRun: async () => {},
     stopSubagent: async (...asked) => void seen.stopped.push(asked),
+    accountName: () => null,
     mayOperate: async () => true,
     interruptibleRun: async () => null,
     track: () => {},

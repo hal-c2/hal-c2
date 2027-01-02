@@ -38,4 +38,13 @@ describe("waitsForCompaction", () => {
     expect(waitsForCompaction(" /Compact keep the API notes")).toBe(false);
     expect(waitsForCompaction("/logout")).toBe(false);
   });
+
+  it("is a new goal, but not a command that only looks at the goal or ends it", () => {
+    expect(waitsForCompaction("/goal ship the fix")).toBe(true);
+    expect(waitsForCompaction("/goal clear the backlog")).toBe(true);
+    for (const text of ["/goal", " /goal Clear ", "/goal edit", "/goal pause", "/goal resume"]) {
+      expect(waitsForCompaction(text)).toBe(false);
+    }
+    expect(waitsForCompaction("/Goal clear")).toBe(true);
+  });
 });

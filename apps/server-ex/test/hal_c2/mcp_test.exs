@@ -207,6 +207,30 @@ defmodule HalC2.McpTest do
              for(run <- runs(state), do: message(state, run)["freshSession"] == true)
   end
 
+  # hal-c2/hal-c2#4457: a stateless client's bare notifications got HTTP 400, which
+  # Antigravity's MCP client treats as a fatal load failure and aborts the turn.
+  test "a stateless notification without request _meta is accepted, not refused" do
+    {thread_id, _tool} = caller("wait for it")
+    %{authorization: auth} = HalC2.Mcp.server(thread_id, "codex")
+    headers = %{"mcp-protocol-version" => "2026-07-28"}
+
+    for body <- [
+          %{"jsonrpc" => "2.0", "method" => "notifications/roots/list_changed"},
+          %{"jsonrpc" => "2.0", "method" => "notifications/cancelled"},
+          %{
+            "jsonrpc" => "2.0",
+            "method" => "notifications/cancelled",
+            "params" => %{"requestId" => 1}
+          }
+        ] do
+      assert {202, _, nil} = HalC2.Mcp.handle_request(auth, headers, JSON.encode!(body))
+    end
+
+    # A stateless request still has to carry what every request must.
+    bare = %{"jsonrpc" => "2.0", "id" => 1, "method" => "tools/list"}
+    assert {400, _, _} = HalC2.Mcp.handle_request(auth, headers, JSON.encode!(bare))
+  end
+
   test "clients are told that a message can start a fresh session" do
     assert %{"threadFreshSessions" => true} = HalC2.Environment.descriptor()["capabilities"]
   end

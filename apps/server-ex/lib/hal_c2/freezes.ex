@@ -38,20 +38,26 @@ defmodule HalC2.Freezes do
 
   @impl true
   def init(opts) do
-    clock =
-      Keyword.get(opts, :clock, fn ->
-        {System.monotonic_time(:millisecond), System.os_time(:millisecond)}
-      end)
-
-    schedule = Keyword.get(opts, :schedule, &Process.send_after(self(), &1, &2))
-    {seen, _wall} = clock.()
-    schedule.(:tick, @every)
+    # No clock or scheduler is the real one (`now/1`, `tick/1`): a stored
+    # anonymous fun would point into the code a hot load purges.
+    clock = Keyword.get(opts, :clock)
+    schedule = Keyword.get(opts, :schedule)
+    {seen, _wall} = now(clock)
+    tick(%{schedule: schedule})
     {:ok, %{clock: clock, schedule: schedule, seen: seen, last: nil}}
   end
 
+  defp now(nil),
+    do: {System.monotonic_time(:millisecond), System.os_time(:millisecond)}
+
+  defp now(clock), do: clock.()
+
+  defp tick(%{schedule: nil}), do: Process.send_after(self(), :tick, @every)
+  defp tick(%{schedule: schedule}), do: schedule.(:tick, @every)
+
   @impl true
   def handle_info(:tick, state) do
-    state.schedule.(:tick, @every)
+    tick(state)
     {:noreply, look(state)}
   end
 
@@ -59,7 +65,7 @@ defmodule HalC2.Freezes do
   @impl true
   def handle_call(:latest, _from, state) do
     state = look(state)
-    {_, wall} = state.clock.()
+    {_, wall} = now(state.clock)
 
     case state.last do
       {at, freeze} when abs(wall - at) <= @recent -> {:reply, freeze, state}
@@ -67,15 +73,21 @@ defmodule HalC2.Freezes do
     end
   end
 
-  # An upgrade holds this process still while it runs.
+  # An upgrade holds this process still while it runs. A state from before the
+  # clock and scheduler had defaults holds anonymous funs of the purged code.
   @impl true
   def code_change(_old, state, _extra) do
-    {seen, _wall} = state.clock.()
+    state =
+      state
+      |> Map.put(:clock, HalC2.Upgrade.kept_fun(state[:clock]))
+      |> Map.put(:schedule, HalC2.Upgrade.kept_fun(state[:schedule]))
+
+    {seen, _wall} = now(state.clock)
     {:ok, %{state | seen: seen}}
   end
 
   defp look(state) do
-    {now, wall} = state.clock.()
+    {now, wall} = now(state.clock)
     late = now - state.seen - @every
     state = %{state | seen: now}
     if late >= @long, do: %{state | last: {wall, freeze(late, wall)}}, else: state

@@ -43,6 +43,7 @@ defmodule HalC2.MixProject do
             &stage_cursor_acp/1,
             &stage_native_helpers/1,
             &stage_bundled_plugins/1,
+            &stage_bundled_templates/1,
             &write_upgrade_manifest/1
           ]
         ]
@@ -295,6 +296,33 @@ defmodule HalC2.MixProject do
 
     for id <- ids do
       File.cp_r!(Path.join(root, "plugins/#{id}"), Path.join(target, id))
+      File.rm_rf!(Path.join([target, id, ".git"]))
+    end
+
+    release
+  end
+
+  # The bundled app template packages (`priv/bundled-templates.txt`, read by
+  # `HalC2.Templates.Bundled`) ship in the release's priv/bundled-templates/<id>,
+  # copied from the repository's templates/<id> without any `.git` directory.
+  defp stage_bundled_templates(release) do
+    root = Path.expand("../..", __DIR__)
+
+    ids =
+      Path.expand("priv/bundled-templates.txt", __DIR__)
+      |> File.read!()
+      |> String.split(["\n", "\r"], trim: true)
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == "" or String.starts_with?(&1, "#")))
+
+    target =
+      Path.join([release.path, "lib", "hal_c2-#{release.version}", "priv", "bundled-templates"])
+
+    File.rm_rf!(target)
+    File.mkdir_p!(target)
+
+    for id <- ids do
+      File.cp_r!(Path.join(root, "templates/#{id}"), Path.join(target, id))
       File.rm_rf!(Path.join([target, id, ".git"]))
     end
 
