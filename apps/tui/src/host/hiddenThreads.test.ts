@@ -211,6 +211,45 @@ it("replaces a text that names a hidden thread, and no other", () => {
     expect(sayable(shell, text)).toBe(text);
 });
 
+it("says what a new subagent does once the list has it, whichever of the two comes first", () => {
+  const given: string[] = [];
+  let send: (thread: unknown) => void = () => {};
+  let tell: (shell: unknown) => void = () => {};
+  let say: (settings: unknown) => void = () => {};
+  const client = hidingTaggedThreads({
+    subscribeShell: (listener: typeof tell) => ((tell = listener), () => {}),
+    subscribeServerSettings: (listener: typeof say) => ((say = listener), () => {}),
+    subscribeThread: (_id: string, listener: typeof send) => ((send = listener), () => {}),
+  } as unknown as TuiClient);
+  client.subscribeShell(() => {});
+  client.subscribeThread("open" as never, (thread) => {
+    const { subagents } = thread as unknown as { subagents: { title: string | null }[] };
+    given.push(String(subagents[0]!.title));
+  });
+  const list = (...rows: object[]) =>
+    tell({ threads: [{ id: "open", projectId: "p" }, ...rows], projects: [] });
+  const worker = { id: "w", projectId: "p" };
+  const works = (title: string) =>
+    send({ activities: [], subagents: [{ id: "t", childThreadId: "w", title, prompt: "" }] });
+  say({ ...DEFAULT_SERVER_SETTINGS, hiddenThreadTags: ["demo"], hideTaggedThreads: true });
+  list();
+  works("Count");
+  expect(given).toEqual(["null"]);
+  // Another thread is no news to it.
+  list({ id: "other", projectId: "p" });
+  expect(given).toEqual(["null"]);
+  list(worker);
+  expect(given).toEqual(["null", "Count"]);
+  // And told once: it waits for nobody now.
+  list(worker, { id: "more", projectId: "p" });
+  expect(given).toHaveLength(2);
+  list({ ...worker, tags: ["demo"] });
+  expect(given.at(-1)).toBe("null");
+  works("Count on");
+  list({ ...worker, tags: ["demo"] }, { id: "last", projectId: "p" });
+  expect(given.slice(2)).toEqual(["null", "null"]);
+});
+
 it("leaves out a pull request's threads that are hidden or not loaded", async () => {
   const { client, list, set } = mc();
   const linked = async () =>

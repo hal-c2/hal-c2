@@ -4,7 +4,7 @@ import type { TuiClient } from "../connection.ts";
 import { printable } from "../controlCharacters.ts";
 import type { TuiThreadShell } from "../orchestrationV2Adapter.ts";
 import { shellSummary, type Store } from "../store.ts";
-import { mayShow, wholeShell } from "./hiddenThreads.ts";
+import { mayShow, sayable, wholeShell } from "./hiddenThreads.ts";
 import type { Composer, PickRequest } from "./composerState.ts";
 
 type MoveThread = Pick<TuiThreadShell, "id" | "title">;
@@ -105,7 +105,9 @@ export function createMoveController(ctx: {
                 title: `Move ${named(thread)} to ${machine.label}?`,
                 status: "ready",
                 options: [
-                  ...result.notes.flatMap((note) => noteRows(note, Math.max(16, ctx.width() - 6))),
+                  ...result.notes.flatMap((note) =>
+                    noteRows(sayable(store.getState().shell, note), Math.max(16, ctx.width() - 6)),
+                  ),
                   { label: "Move", description: "", value: "move" },
                   { label: "Cancel", description: "", value: CANCEL },
                 ],

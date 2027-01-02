@@ -4,8 +4,32 @@
 // terminal's notifications are the `notifications` key, its alerts being in-app only, and it sets no
 // window title: `page` and `status` are all there is of one.
 //
-// What stays, on purpose: the messages and the agent's own calls in a conversation that is shown.
-// A new surface that can name a thread gets a state here.
+// Where the MC puts a thread's words (the contracts' fields, and the texts apps/server-ex builds
+// from a title). A new one goes on this list, and its words in the fixtures.
+//
+// Covered by a state here:
+//   thread rows: title, sideChats, pending requests         list, notices, menus, `withWhatIsAsked`
+//   a request: prompt, question, secret's reason            on screen, and under a shown parent
+//   subagents: title, prompt, progress, result, checkout    agents panel, `withoutHidden`
+//   a workflow's agents: label                              agents panel, `withoutHidden`
+//   turn items of a subagent, news of delegated tasks       timeline, `withoutHidden`
+//   background work: description, command                   timeline, `withoutHidden`
+//   a move: message, notes, refusals (thread_move.ex)       status line, `sayable`; its pickers
+//   other refusals that start with a title (orchestration,  status line, pinned error, status
+//     side_chat, rollback, thread_archive)                    history, `sayable`
+//   linked threads of a pull request: title                 picker
+//   storage cleanup: threadTitle; page history: threadTitle their pages
+// Open, each a state of `LEAKS` below:
+//   flow runs: the trigger's summary, a node's preview and error        no thread's id with them
+//   scheduled task runs: error                                          no thread's id with it
+//   issue tracker runs: title, summary, error, report                   `threadId`, not read here
+//   an agent's error on a Space page (`errorText`), no state yet         `threadId`, not read here
+// Excepted: a message already sent, the agent's own calls and their results (thread_read and
+//   thread_wait name threads), a handoff's or a merge's summary and the MC's notices in a
+//   conversation that is shown. What the user named themselves: a scheduled task, a page, a flow,
+//   a git branch or a folder, though it may be called as a thread is.
+// Not drawn by the terminal client: push activities, the shell contract's threadTitle (desktop),
+//   a plugin's own pages (memory, web-push), a `turn.finished` for extensions, the CLI's output.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 
@@ -20,6 +44,7 @@ import {
   ui,
 } from "../../features/support/environment.ts";
 import { thread } from "../../features/support/fakeClient.ts";
+import { fakeFlows } from "../../features/support/fakeFlows.ts";
 import { fakeSpaceMc } from "../../features/support/fakeSpaceMc.ts";
 import { vcsStatus } from "../../features/support/gitWorld.ts";
 import { chooseRow } from "../../features/support/settingsWorld.ts";
@@ -37,6 +62,8 @@ import { pressKey, settle, snapshot, typeText, type World } from "../../features
 import type { TuiSelectState } from "./composerState.ts";
 
 const OPEN = "Notes";
+/** A subagent of the open thread that is shown. */
+const CLERK = "Clerk";
 // A hidden thread with its subagent and side chat, those of a shown thread, and one elsewhere.
 const PLAN = "Quokka ledger";
 const PLAN_AGENT = "Zebrafish chores";
@@ -48,9 +75,38 @@ const OLD = "Echidna archive";
 const QUESTION = "Capybara or not?";
 const PROMPT = "Count the mandrills";
 const RESULT = "Okapis were counted";
-const WORDS = [PLAN, PLAN_AGENT, PLAN_CHAT, AGENT, CHAT, AWAY, OLD, QUESTION, PROMPT, RESULT].map(
-  (text) => /[a-z]{6,}/i.exec(text.replace("Count the ", ""))![0].toLowerCase(),
-);
+const MEMBER = "Wallaby step";
+const WORDS = [
+  PLAN,
+  PLAN_AGENT,
+  PLAN_CHAT,
+  AGENT,
+  CHAT,
+  AWAY,
+  OLD,
+  QUESTION,
+  PROMPT,
+  RESULT,
+  MEMBER,
+].map((text) => /[a-z]{6,}/i.exec(text.replace("Count the ", ""))![0].toLowerCase());
+
+/** A question's note, as `source_notes/4` of thread_move.ex writes it. */
+const LEFT = `The terminal default of ${PLAN} is running on here; it will be closed. Its scrollback goes with ${PLAN}.`;
+const TASK = {
+  id: "task-1",
+  title: "Nightly triage",
+  prompt: "Triage the new issues",
+  projectId: "p1",
+  enabled: true,
+  modelSelection: { instanceId: "codex", model: "gpt-5" },
+  schedule: { type: "interval", everyMs: 3_600_000 },
+  workspaceStrategy: { type: "root" },
+  threadId: null,
+  runCount: 1,
+  lastRunStatus: "failed",
+  lastRunError: null,
+  nextRunAt: null,
+};
 
 let ctx: World;
 const ids: Record<string, string> = {};
@@ -187,6 +243,8 @@ beforeEach(async () => {
   add(OPEN);
   add(AGENT, { tags, lineage: under(ids[OPEN]!) });
   add(CHAT, { tags, lineage: under(ids[OPEN]!, true) });
+  add(MEMBER, { tags, lineage: under(ids[OPEN]!) });
+  add(CLERK, { lineage: under(ids[OPEN]!) });
   ctx.hostOptions = { environmentId: () => "env-here", ...ctx.hostOptions } as never;
   await ui(ctx);
   await hide(false);
@@ -197,6 +255,61 @@ afterEach(async () => {
   for (const cleanup of ctx.cleanups.toReversed()) await cleanup();
 });
 
+/** The open thread after a hidden subagent, and one that is shown, worked for it. */
+const worked = (status = "completed") => {
+  const task = {
+    childThreadId: ids[AGENT],
+    title: AGENT,
+    prompt: PROMPT,
+    progress: RESULT,
+    result: RESULT,
+    checkout: { worktreePath: "/trees/ibexes-report", branch: "hal-c2/ibexes-report" },
+  };
+  const agent = {
+    driver: "codex",
+    model: null,
+    status,
+    stop: null,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: "2026-07-15T11:00:00.000Z",
+  };
+  const workflow = {
+    name: "Chores",
+    phases: [],
+    agents: [{ index: 0, label: MEMBER, childThreadId: ids[MEMBER], state: "running" }],
+  };
+  const clerk = { childThreadId: ids[CLERK], title: CLERK, prompt: "File it", progress: null };
+  const news = (id: string, seconds: number, childThreadId: string, turnItem: object) =>
+    activity(id, seconds, {
+      summary: `${AGENT} finished`,
+      payload: {
+        title: `${AGENT} finished`,
+        detail: RESULT,
+        icon: "subagent",
+        status: "completed",
+        childThreadId,
+        turnItem,
+      },
+    } as never);
+  return {
+    subagents: [
+      { id: "task-1", ...agent, ...task },
+      { id: "task-2", ...agent, ...clerk, result: null, workflow },
+    ],
+    messages: [message("m1", "user", "go", 0)],
+    activities: [
+      news("a1", 1, ids[AGENT]!, { type: "subagent", ...task }),
+      // Of two tasks at once: it goes by the first one's thread, and has both answers.
+      news("a2", 2, ids[CLERK]!, {
+        type: "notification",
+        source: { kind: "delegated_task", taskIds: ["task-2", "task-1"] },
+        detail: RESULT,
+      }),
+    ],
+  };
+};
+
 interface State {
   readonly name: string;
   /** Puts it there. Every word in `says` is then published somewhere beside the thread list. */
@@ -205,7 +318,7 @@ interface State {
   /** What is shown for it without a word of it, and has to go too. */
   readonly shows?: () => unknown;
   /** What still happens once it is hidden. */
-  readonly then?: () => Promise<unknown>;
+  readonly later?: () => Promise<unknown>;
 }
 let held: ReturnType<typeof deferred<unknown>>;
 const moved = () => ({
@@ -225,7 +338,7 @@ const STATES: ReadonlyArray<State> = [
       await patch(PLAN, { session: { status: "idle" }, latestTurn: turn("completed") });
     },
     says: ["notifications: quokka"],
-    then: () => asks(PLAN, "approval"),
+    later: () => asks(PLAN, "approval"),
   },
   {
     name: "a draft that mentions it",
@@ -249,7 +362,7 @@ const STATES: ReadonlyArray<State> = [
     set: () => asks(AGENT, kind),
     says: { approval: [], input: ["composer: capybara"], secret: ["composer: ibexes"] }[kind],
     shows: () => state("composer").childRequest,
-    then: () => asks(AGENT, kind),
+    later: () => asks(AGENT, kind),
   })),
   ...(["approval", "input", "secret"] as const).map((kind): State => ({
     name: `what the hidden thread on screen asks (${kind})`,
@@ -258,7 +371,7 @@ const STATES: ReadonlyArray<State> = [
       await asks(PLAN, kind);
     },
     says: ["page: quokka", kind === "approval" ? "approvals: capybara" : "userInput: capybara"],
-    then: () => asks(PLAN, kind),
+    later: () => asks(PLAN, kind),
   })),
   {
     name: "a hidden side chat beside the open thread",
@@ -273,40 +386,31 @@ const STATES: ReadonlyArray<State> = [
   {
     name: "what a hidden subagent was asked and said, in the panel and the conversation",
     set: async () => {
-      const task = { childThreadId: ids[AGENT], title: AGENT, prompt: PROMPT, result: RESULT };
-      await detail(OPEN, {
-        subagents: [
-          {
-            id: "task-1",
-            driver: "codex",
-            model: null,
-            status: "completed",
-            progress: null,
-            stop: null,
-            startedAt: null,
-            completedAt: null,
-            updatedAt: "2026-07-15T11:00:00.000Z",
-            ...task,
-          },
-        ],
-        messages: [message("m1", "user", "go", 0)],
-        activities: [
-          activity("a1", 1, {
-            summary: `${AGENT} finished`,
-            payload: {
-              title: `${AGENT} finished`,
-              detail: RESULT,
-              icon: "subagent",
-              status: "completed",
-              childThreadId: ids[AGENT],
-              turnItem: { type: "subagent", ...task },
-            },
-          } as never),
-        ],
-      });
+      await detail(OPEN, worked());
       ctx.host!.dispatch("rightPanel.open", { id: "agents" });
     },
-    says: ["agents: ibexes", "timeline: okapis"],
+    says: ["agents: ibexes", "agents: okapis", "agents: wallaby", "timeline: okapis"],
+    later: () => detail(OPEN, worked()),
+  },
+  {
+    name: "the work of a hidden subagent that is waited on",
+    set: () => {
+      const awaited = { taskType: "subagent", awaited: true };
+      return detail(OPEN, {
+        ...worked("running"),
+        pendingBackgroundTasks: [
+          { taskId: "task-1", subagentId: "task-1", description: AGENT, ...awaited },
+          {
+            taskId: "b2",
+            taskType: "command_execution",
+            description: PROMPT,
+            command: PROMPT,
+            startedBy: "task-1",
+          },
+        ],
+      });
+    },
+    says: ["timeline: ibexes", "timeline: mandrills"],
   },
   {
     name: "where it can move to",
@@ -327,7 +431,7 @@ const STATES: ReadonlyArray<State> = [
     set: () => move(async () => moved()),
     says: ["status: quokka"],
     // The list comes again, and puts back what the status line said last.
-    then: () => patch(OPEN, { updatedAt: "2026-07-15T11:59:00.000Z" }),
+    later: () => patch(OPEN, { updatedAt: "2026-07-15T11:59:00.000Z" }),
   },
   ...(
     [
@@ -336,7 +440,11 @@ const STATES: ReadonlyArray<State> = [
       [
         "asks",
         () =>
-          held.resolve({ status: "confirm", message: `${PLAN} leaves files behind.`, notes: [] }),
+          held.resolve({
+            status: "confirm",
+            message: `${PLAN} leaves files behind.`,
+            notes: [LEFT],
+          }),
       ],
       [
         "asks for a project",
@@ -356,7 +464,7 @@ const STATES: ReadonlyArray<State> = [
       return move(() => held.promise);
     },
     says: ["status: quokka"],
-    then: async () => {
+    later: async () => {
       end();
       await settle(ctx);
     },
@@ -368,7 +476,7 @@ const STATES: ReadonlyArray<State> = [
       await dispatch("thread.archive", PLAN);
     },
     says: ["statusError: quokka", "statusRow: quokka"],
-    then: () => command("Show status history"),
+    later: () => command("Show status history"),
   },
   {
     name: "what is refused only after it was hidden",
@@ -379,7 +487,7 @@ const STATES: ReadonlyArray<State> = [
       await dispatch("thread.archive", PLAN);
     },
     says: [],
-    then: async () => {
+    later: async () => {
       ctx.held = 0;
       held.reject(new Error(`${PLAN} is busy.`));
       await settle(ctx);
@@ -522,7 +630,7 @@ const STATES: ReadonlyArray<State> = [
 
 describe("with hiding switched on, nothing published names a hidden thread:", () => {
   const cases = STATES.map((each) => [each.name, each] as const);
-  it.each(cases)("%s", async (_name, { set, says, shows, then }) => {
+  it.each(cases)("%s", async (_name, { set, says, shows, later }) => {
     const gone = async () => {
       await expectNone();
       expect(shows?.() ?? null).toBeNull();
@@ -536,9 +644,91 @@ describe("with hiding switched on, nothing published names a hidden thread:", ()
     if (shows) expect(shows()).toBeTruthy();
     await hide(true);
     await gone();
-    await then?.();
+    await later?.();
     await gone();
   });
+});
+
+// The header's "Open". One that stops leaking fails here: it moves up to `STATES`.
+const LEAKS: ReadonlyArray<State> = [
+  {
+    name: "a flow's runs, which a hidden thread's alert or turn started",
+    set: async () => {
+      const flows = fakeFlows(ctx.fake!.settings);
+      const flow = flows.add("Digest");
+      const node = flows.addNode(flow, "Filter");
+      const nodes = [{ nodeId: node, status: "completed", preview: RESULT, error: null }];
+      flows.run(flow, {
+        id: "run-1",
+        status: "running",
+        summary: `${PLAN} (completed)`,
+        nodes,
+      } as never);
+      await command("Open flows");
+      await chooseRow(ctx, "Digest");
+    },
+    says: ["settingsSection: quokka"],
+  },
+  {
+    name: "the issue tracker's runs, whose threads have their titles",
+    set: async () => {
+      const { settings } = ctx.fake!;
+      const run = {
+        id: "r1",
+        status: "failed",
+        action: "followUp",
+        title: PLAN,
+        summary: RESULT,
+        error: null,
+      };
+      settings.pluginsOf = () =>
+        [{ id: "issue-tracker", enabled: true, status: "running" }] as never;
+      settings.on("plugins.call", () => ({ repositories: ["acme/api"], issues: [], runs: [run] }));
+      settings.emitPlugins("");
+      await settle(ctx);
+      await command("Issue queue…");
+    },
+    later: () => command("Issue queue…"),
+    says: ["select: quokka"],
+  },
+  {
+    name: "why a scheduled task's run failed",
+    set: async () => {
+      const { settings } = ctx.fake!;
+      const error = `${PLAN} is moving to laptop. Send the message once it has arrived.`;
+      settings.on("scheduledTasks.list", () => ({ tasks: [TASK] }));
+      settings.on("scheduledTasks.listWebhookDeliveries", () => ({
+        deliveries: [
+          {
+            id: "d1",
+            receivedAt: "2026-07-15T11:00:00.000Z",
+            outcome: "accepted",
+            trigger: "scheduled",
+            detail: null,
+            status: "failed",
+            error,
+          },
+        ],
+      }));
+      await command("Scheduled Tasks");
+      await chooseRow(ctx, TASK.title);
+    },
+    says: ["settingsSection: quokka"],
+  },
+];
+
+describe("a leak known to be open:", () => {
+  it.each(LEAKS.map((each) => [each.name, each] as const))(
+    "%s",
+    async (_name, { set, says, later }) => {
+      await set();
+      await settle(ctx);
+      for (const said of says) expect(published()).toContain(said);
+      await hide(true);
+      await later?.();
+      expect(published()).not.toEqual([]);
+    },
+  );
 });
 
 it("a message already sent in a conversation that is shown stays as it was written", async () => {

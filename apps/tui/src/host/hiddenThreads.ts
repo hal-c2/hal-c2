@@ -9,6 +9,7 @@ import { oneLine, plainLines } from "../format.ts";
 import {
   type TuiShellSnapshot,
   type TuiSubagent,
+  type TuiThreadExtras,
   withWhatIsAsked,
 } from "../orchestrationV2Adapter.ts";
 
@@ -69,37 +70,79 @@ type Thread = NonNullable<ReturnType<TuiClient["peekThread"]>>;
 type Row = Thread["activities"][number];
 const unnamed = new WeakMap<Row, Row>();
 
+/** The row of a subagent that is not shown: that it worked and how it ended, in no words of its own. */
+const withoutWords = (row: Row): Row => {
+  let bare = unnamed.get(row);
+  if (!bare) {
+    const { icon, status, statusLabel, childThreadId, model } = row.payload as Record<
+      string,
+      unknown
+    >;
+    const kept = { title: "Subagent", icon, status, statusLabel, childThreadId, model };
+    bare = { ...row, summary: "Subagent", payload: kept } as unknown as Row;
+    unnamed.set(row, bare);
+  }
+  return bare;
+};
+
 /**
  * A thread that is shown, without what it says of a subagent that is not: its title, what it was
- * asked and what it said. That it worked, and how it ended, stays. The messages and the agent's
- * own calls are the conversation's, and stay as they are.
+ * asked and what it said, the branch and folder named after that, and the work it is waited on
+ * for. That it worked, and how it ended, stays. The messages and the agent's own calls are the
+ * conversation's, and stay as they are. `left` gets the id of each thread left out this way.
  */
-function withoutHidden(shell: TuiShellSnapshot | null, thread: Thread): Thread {
+function withoutHidden(
+  shell: TuiShellSnapshot | null,
+  thread: Thread,
+  left: Set<string> = new Set(),
+): Thread {
+  left.clear();
   if (!shell?.whole) return thread;
   const shown = new Set<string>(shell.threads.map(({ id }) => id));
-  const hidden = (id: unknown) => typeof id === "string" && !shown.has(id);
-  const { subagents } = thread as Thread & { readonly subagents?: ReadonlyArray<TuiSubagent> };
-  const activities = thread.activities.map((row) => {
-    const payload = row.payload as Record<string, unknown> | null;
-    if (!hidden(payload?.["childThreadId"])) return row;
-    let bare = unnamed.get(row);
-    if (!bare) {
-      const { icon, status, statusLabel, childThreadId, model } = payload!;
-      const kept = { title: "Subagent", icon, status, statusLabel, childThreadId, model };
-      bare = { ...row, summary: "Subagent", payload: kept } as unknown as Row;
-      unnamed.set(row, bare);
-    }
-    return bare;
-  });
+  const hidden = (id: unknown): boolean => {
+    if (typeof id !== "string" || shown.has(id)) return false;
+    left.add(id);
+    return true;
+  };
+  const { subagents = [], pendingBackgroundTasks: tasks } = thread as Thread & TuiThreadExtras;
+  const gone = new Set(
+    subagents.filter(({ childThreadId }) => hidden(childThreadId)).map(({ id }) => id),
+  );
+  // The news of several tasks goes by the first one's thread, and has the answers of them all.
+  const tells = (payload: Record<string, unknown> | null) => {
+    const item = payload?.["turnItem"] as
+      | { readonly source?: { readonly taskIds?: ReadonlyArray<string> } }
+      | undefined;
+    return item?.source?.taskIds?.some((id) => gone.has(id)) === true;
+  };
   return {
     ...thread,
-    activities,
-    ...(subagents
+    activities: thread.activities.map((row) => {
+      const payload = row.payload as Record<string, unknown> | null;
+      return hidden(payload?.["childThreadId"]) || tells(payload) ? withoutWords(row) : row;
+    }),
+    ...(subagents.length > 0
       ? {
           subagents: subagents.map((agent): TuiSubagent => {
-            if (!hidden(agent.childThreadId)) return agent;
-            const { workflow: _, ...rest } = agent;
-            return { ...rest, title: null, prompt: "", progress: null, result: null };
+            if (gone.has(agent.id)) {
+              const { workflow: _, checkout: __, ...rest } = agent;
+              return { ...rest, title: null, prompt: "", progress: null, result: null };
+            }
+            const { workflow } = agent;
+            if (!workflow?.agents.some((member) => hidden(member.childThreadId))) return agent;
+            const agents = workflow.agents.map((member) =>
+              hidden(member.childThreadId) ? { ...member, label: "Subagent" } : member,
+            );
+            return { ...agent, workflow: { ...workflow, agents } };
+          }),
+        }
+      : {}),
+    ...(tasks
+      ? {
+          pendingBackgroundTasks: tasks.map((task) => {
+            if (!gone.has(task.subagentId ?? "") && !gone.has(task.startedBy ?? "")) return task;
+            const { command: _, description: __, ...rest } = task;
+            return rest;
           }),
         }
       : {}),
@@ -158,13 +201,20 @@ export function hidingTaggedThreads(client: TuiClient): TuiClient {
     return { ...rest, threads: said, whole: shell };
   };
   /** The threads read through here, which name their subagents by what each was asked and said. */
-  const reading = new Set<() => void>();
+  const reading = new Set<{
+    readonly again: () => void;
+    /** The threads whose words were left out of it as last given. */
+    readonly left: ReadonlySet<string>;
+  }>();
   const tell = () => {
     if (last === null) return;
     const before = shown;
     shown = decide(last);
     for (const listener of listeners) listener(shown);
-    if (namingChange(before, shown) !== null) for (const again of reading) again();
+    const named = namingChange(before, shown) !== null;
+    // A thread can tell of a new subagent before the list has it: nobody could judge it then.
+    for (const { again, left } of reading)
+      if (named || [...left].some((id) => mayShow(shown, id))) again();
   };
 
   return {
@@ -196,10 +246,12 @@ export function hidingTaggedThreads(client: TuiClient): TuiClient {
     },
     subscribeThread: (threadId, onThread, options) => {
       let held: Parameters<typeof onThread> | null = null;
+      const left = new Set<string>();
       const again = () => {
-        if (held) onThread(withoutHidden(shown, held[0]), held[1]);
+        if (held) onThread(withoutHidden(shown, held[0], left), held[1]);
       };
-      reading.add(again);
+      const entry = { again, left };
+      reading.add(entry);
       const stopThread = client.subscribeThread(
         threadId,
         (...next) => {
@@ -209,7 +261,7 @@ export function hidingTaggedThreads(client: TuiClient): TuiClient {
         options,
       );
       return () => {
-        reading.delete(again);
+        reading.delete(entry);
         stopThread();
       };
     },
