@@ -12,7 +12,8 @@ defmodule HalC2.OpenShell.Command do
       uninstall [--drain] [--force]        remove the gateway (or forget a reused one)
       reap [--root DIR]                    delete review sandboxes past their time (the
                                            reaper's timer runs it every minute, naming
-                                           the OpenShell directory it was written for)
+                                           the OpenShell directory it was written for),
+                                           and keep the gateway's log to its size
       run --script FILE [--archive FILE]   (dev) stage it, and write the line that runs
                                            it in the foreground to FILE
 
@@ -97,7 +98,10 @@ defmodule HalC2.OpenShell.Command do
              do: {:ok, "This MC now uses the OpenShell gateway at #{endpoint}."}
 
       {opts, ["reap"], []} ->
-        with :ok <- reaps_here(opts[:root]), do: reap()
+        with :ok <- reaps_here(opts[:root]) do
+          trim_log()
+          reap()
+        end
 
       {opts, ["uninstall"], []} ->
         run(:uninstall, Keyword.take(opts, [:drain, :force]))
@@ -151,6 +155,15 @@ defmodule HalC2.OpenShell.Command do
       else:
         {:error,
          "[reaper-wrong-home] This reaper was written for the HAL-C2 home whose OpenShell directory is #{root}, but it reached #{OpenShell.root()}, so it reaped nothing. Run `hal-c2-service openshell install` from that home again to rewrite its reaper."}
+  end
+
+  # A log that cannot be cut is no reason to leave a sandbox past its time.
+  defp trim_log do
+    with {:error, reason} <- OpenShell.trim_log(),
+         do:
+           Logger.warning(
+             "OpenShell's log #{OpenShell.log_path()} could not be cut to size: #{:file.format_error(reason)}"
+           )
   end
 
   # Only this MC's own sandboxes are listed and deleted, so a shared gateway is no

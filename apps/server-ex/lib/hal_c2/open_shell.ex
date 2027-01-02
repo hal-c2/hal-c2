@@ -85,6 +85,65 @@ defmodule HalC2.OpenShell do
   def db_path, do: canonical(Path.join([HalC2.Paths.state_dir(), "openshell", "openshell.db"]))
   def log_path, do: canonical(Path.join([HalC2.Paths.state_dir(), "logs", "openshell.log"]))
 
+  @log_limit 10_000_000
+  @log_kept 5_000_000
+
+  @doc """
+  Keeps `log_path/0` bounded: a log over `limit` bytes is cut to its newest `kept`,
+  from a whole line on. `:ok`, or `{:error, posix}`. The reaper runs it each minute.
+
+  The file is cut in place, never renamed: the gateway and the reaper's unit hold it
+  open for appending, so they write on at its new end and nothing restarts. The old
+  log is given back before the kept lines are written, so it works on a full disk. A
+  line written in the moment between reading the end and cutting can be lost, as with
+  logrotate's `copytruncate`.
+  """
+  # Only the gateway's log in the MC's own state directory.
+  # sobelow_skip ["Traversal.FileModule"]
+  def trim_log(limit \\ @log_limit, kept \\ @log_kept) do
+    path = log_path()
+
+    case File.stat(path) do
+      {:ok, %{size: size}} when size > limit ->
+        with {:ok, result} <- File.open(path, [:read, :append, :raw, :binary], &cut(&1, kept)),
+             do: result
+
+      {:ok, _} ->
+        :ok
+
+      {:error, :enoent} ->
+        :ok
+
+      error ->
+        error
+    end
+  end
+
+  # Counts back from the file's end as it is now, and reads to its end: the gateway may
+  # have written since, or another reap cut it.
+  defp cut(file, kept) do
+    with {:ok, _} <- :file.position(file, {:eof, -kept}),
+         {:ok, tail} <- read_rest(file, []),
+         {:ok, 0} <- :file.position(file, 0),
+         :ok <- :file.truncate(file),
+         do: :file.write(file, whole_lines(tail))
+  end
+
+  defp read_rest(file, read) do
+    case :file.read(file, 1_000_000) do
+      {:ok, data} -> read_rest(file, [read, data])
+      :eof -> {:ok, IO.iodata_to_binary(read)}
+      error -> error
+    end
+  end
+
+  defp whole_lines(tail) do
+    case :binary.split(tail, "\n") do
+      [_partial, rest] -> rest
+      [_] -> tail
+    end
+  end
+
   @doc """
   What is installed, or nil: `%{"mode" => "managed" | "external", "version", "port",
   "driver", "socket", "previous", "endpoint", "instance"}` (`instance/0` when it
